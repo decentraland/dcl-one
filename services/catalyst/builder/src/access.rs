@@ -2449,23 +2449,22 @@ const BACKED: &str = "(SELECT ic.item_id FROM builder.uploaded_contents u \
        JOIN builder.items v ON v.video = u.hash AND v.video_named_by = u.uploaded_by WHERE u.hash = $1 AND u.video)";
 
 /// [`FILE_READ`]'s answer: public, the signer's own, and the providers
-/// with their virtual third parties' managers and whether a collection of
-/// theirs naming the file was submitted for review.
+/// with their virtual third parties' managers.
 type FileAnswer = (
     bool,
     bool,
-    sqlx::types::Json<Vec<(String, Option<Vec<String>>, bool)>>,
+    sqlx::types::Json<Vec<(String, Option<Vec<String>>)>>,
 );
 
 /// The most providers a file read checks the signer against.
 const FILE_PROVIDERS: i64 = 20;
 
 const FILE_READ: &str = "SELECT p.public, o.own, CASE WHEN p.public OR o.own OR $2::text IS NULL THEN '[]'::jsonb \
-       ELSE COALESCE((SELECT jsonb_agg(jsonb_build_array(t.id, v.managers, t.submitted)) FROM ( \
-         SELECT c.third_party_id AS id, bool_or({published}) AS submitted \
+       ELSE COALESCE((SELECT jsonb_agg(jsonb_build_array(t.id, v.managers)) FROM ( \
+         SELECT DISTINCT c.third_party_id AS id \
            FROM (SELECT DISTINCT i.collection_id AS id FROM {backed} b JOIN builder.items i ON i.id = b.item_id) named \
-           JOIN builder.collections c ON c.id = named.id {chain_join} \
-           WHERE c.third_party_id IS NOT NULL GROUP BY 1 ORDER BY 1 LIMIT $3) t \
+           JOIN builder.collections c ON c.id = named.id \
+           WHERE c.third_party_id IS NOT NULL ORDER BY 1 LIMIT $3) t \
          LEFT JOIN builder.virtual_third_parties v ON v.id = t.id), '[]'::jsonb) END \
      FROM (SELECT {public} AS public OFFSET 0) p \
      CROSS JOIN LATERAL (SELECT CASE WHEN p.public OR $2::text IS NULL THEN false ELSE ( \
@@ -2668,15 +2667,15 @@ pub(crate) fn granted_file_sql() -> String {
 /// published once its collection is; a third-party item once it has an item
 /// curation, [`ITEM_CURATED`]). A signer also reads a file it uploaded
 /// itself, and one that such a name, in an item it has a role on, names: the
-/// owner of its standard collection, or of an item with no collection, a
-/// manager of its third-party collection's provider, and the committee once
-/// that collection was submitted for review. The registry
-/// ([`provider_managers`]) and then the committee are read only for a signed
-/// request of a file no other branch opens that a third-party item names.
+/// owner of its standard collection, or of an item with no collection, and a
+/// manager of its third-party collection's provider. The registry
+/// ([`provider_managers`]) is read only for a signed request of a file no
+/// other branch opens that a third-party item names. The committee opens
+/// nothing here: an approval deploys every file the item names, so a hash
+/// copied from a private item would be published through the curator.
 /// `None` refuses: a hash that is not a canonical CID or that the node
 /// withholds (`content::Denylist`) is refused before any read, and a private
-/// file is refused as an absent one, as it is to the committee while its
-/// index can't tell. Reads no fresh chain fact
+/// file is refused as an absent one. Reads no fresh chain fact
 /// ([`chain_state::published_by_any_pass`]).
 pub async fn read_file(
     state: &SharedState,
@@ -2694,8 +2693,8 @@ pub async fn read_file(
 }
 
 /// `GET /v1/storage/preview/:grant/contents/:hash`: a file an item of the
-/// granted collection names ([`GRANTED_FILE`]), to a signer who reads that
-/// collection in full; to any other signer, a published item's alone. Who
+/// granted collection names ([`GRANTED_FILE`]), to a signer with a role on it;
+/// to any other, the committee included, a published item's alone. Who
 /// uploaded it never matters, so an uploader with no role can't probe which
 /// collection names its file. Never public.
 pub async fn read_granted_file(
@@ -2707,12 +2706,9 @@ pub async fn read_granted_file(
         return Ok(None);
     }
     let listed = listed_collection(state, grant.signer(), &grant.collection().to_string()).await;
-    let (full, unknown) = match listed {
+    let (role, unknown) = match listed {
         Ok(Listed::OwnDraft(_)) => (true, None),
-        Ok(Listed::Found(c, id)) => match collection_read(state, &c, id, grant.signer()).await {
-            Some(read) => (read.full(), None),
-            None => return Ok(None),
-        },
+        Ok(Listed::Found(c, _)) => (c.role(grant.signer()), None),
         Err(error) if error.status() == 404 => return Ok(None),
         // A published item's file needs no role, so it opens while the role can't be told.
         Err(error) => (false, Some(error)),
@@ -2723,7 +2719,7 @@ pub async fn read_granted_file(
         .persistent(false)
         .bind(hash)
         .bind(grant.collection())
-        .bind(full)
+        .bind(role)
         .fetch_one(state.items.pool())
         .await?;
     match unknown {
@@ -2755,15 +2751,12 @@ async fn file_decision(
         return Ok(false);
     };
     let registry = registry(state, since).await?;
-    let manages = named.0.iter().any(|(provider, listed, _)| {
+    Ok(named.0.iter().any(|(provider, listed)| {
         has_manager(
             &provider_managers(Some(&registry), provider, listed.as_deref()),
             signer,
         )
-    });
-    Ok(manages
-        || (named.0.iter().any(|(_, _, submitted)| *submitted)
-            && known_committee(state, since, signer).await))
+    }))
 }
 
 /// `GET /v1/published-collections/:address/items/:id/utility` and `GET

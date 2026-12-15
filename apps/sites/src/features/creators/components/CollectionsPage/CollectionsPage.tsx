@@ -215,14 +215,23 @@ const CollectionsPage = () => {
   const allCount = counts
     ? counts.published + counts.draft + counts.under_review + counts.rejected + counts.disabled + (linkedTotal ?? 0)
     : 0
-  // Counts ignore the status filter but follow the search, so only an unsearched list proves there are no collections.
-  const isEmpty = !!counts && !search && allCount === 0
-  const isLinkedEmpty = !!counts && !search && isLinkedSection && linkedTotal === 0
-  // Without the linked ones an empty list doesn't prove there are no collections.
-  const isLinkedUnavailable = !!data?.isLinkedUnavailable && (isLinkedSection || isEmpty)
+  // The list and the counts are separate reads that can fall on either side of an outage, so the list's own answer
+  // decides what an empty page says; the counts only tell a status filter that nothing is under the others.
+  const isLinkedUnavailable =
+    total === 0 && !!data?.isLinkedUnavailable && (isLinkedSection || status === CollectionStatusFilter.ALL)
+  const provesNothing = !data || total > 0 || !!search || isLinkedUnavailable
+  const isEmpty =
+    !provesNothing &&
+    (status === CollectionStatusFilter.ALL || (!!counts && linkedTotal !== undefined && allCount === 0))
+  const isLinkedEmpty = !provesNothing && isLinkedSection
   const noResults = !!data && total === 0 && hasActiveFilters && !isEmpty && !isLinkedEmpty
+  // The previous filter's empty answer says nothing about the one that is loading.
+  const isStaleEmpty = collections.isPlaceholderData && total === 0 && !search
   const isLoading =
-    !restored || contractLink.isResolving || (!!address && (collections.isLoading || (collections.isFetching && !data)))
+    !restored ||
+    isStaleEmpty ||
+    contractLink.isResolving ||
+    (!!address && (collections.isLoading || (collections.isFetching && !data)))
   // Debounce window (input ahead of the URL) or a refetch with a search applied.
   const isSearching = searchInput.trim() !== search || (!!search && collections.isFetching)
 

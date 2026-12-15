@@ -77,9 +77,9 @@ every asset read would spread identity handling across the asset pipeline.
 - **What a grant opens.** `GET` and `HEAD
   /v1/storage/preview/{grant}/contents/{hash}` serve a file only while an item
   of the granted collection names the hash, in its contents or as its video,
-  in a name that counts. A signer who reads the collection in full (its owner,
-  a manager, or the committee once it was submitted) reads every such file;
-  another signer, its uploader included, reads a published item's alone
+  in a name that counts. A signer with a role on the collection (its owner or
+  a manager) reads every such file; another signer, a curator or the file's
+  uploader included, reads a published item's alone
   (`access::read_granted_file`). The decision is made on every read against
   current rows and the current registry.
 - **Answers.** A grant that doesn't verify answers 401 `Invalid grant`, and a

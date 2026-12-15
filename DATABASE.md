@@ -3956,9 +3956,8 @@ It reads, never writes:
   `(video, video_named_by)` (`items_video_idx`) for each of those wallets,
   then `builder.items` and `builder.collections` by primary key: whether a
   name that counts sits in a published item (a third-party item with an item
-  curation, `item_curations_item_created_key`), or in an item the signer owns,
-  whose third-party collection it manages or, for the committee, whose
-  third-party collection was submitted.
+  curation, `item_curations_item_created_key`), or in an item the signer owns
+  or whose third-party collection it manages.
 - The chain copy row of each standard collection (`shop.collections` by
   network and contract, any age) and the node's own publication records, for
   whether the collection is published.
@@ -3982,7 +3981,8 @@ and generic plans):
 Measured again on PostgreSQL 18 with JIT off, over synthetic rows of the same
 collection, item and chain-copy counts plus 200,000 items for the worst cases
 (medians of 15 runs; custom and generic plans; `before` is the statement
-without the video and committee branches, on the same rows):
+without the video branch; `now` also asked whether each third-party collection
+had been submitted, which the statement no longer does):
 
 | Request | Before | Now |
 | --- | --- | --- |
@@ -4360,7 +4360,7 @@ Statements:
 | a decision about a collection or item | whether it is third-party; the collection row with its provider's row (`LEFT JOIN`) | `collections_pkey`, `items_pkey`, `virtual_third_parties_pkey` |
 | an address's own listings and drafts | the provider ids the wallet manages: the rows naming them or listing the wallet; then `third_party_id = ANY($ids)` | `collections_linked_contract_key` (leading `third_party_id`), `items_collection_created_idx` |
 | item URN in use | the provider's items holding the item part | `collections_linked_contract_key`, `items_collection_created_idx` |
-| a signed read of a private file | the providers of the third-party items naming the hash, at most 20, and whether a collection of theirs was submitted | `item_contents_hash_named_by_idx`, `items_video_idx`, `uploaded_contents` primary key |
+| a signed read of a private file | the providers of the third-party items naming the hash, at most 20 | `item_contents_hash_named_by_idx`, `items_video_idx`, `uploaded_contents` primary key |
 | `GET /v1/thirdParties/{id}/slots` | the provider's items with an item curation | `collections_linked_contract_key`, `items_collection_created_idx`, `item_curations_item_created_key` |
 | a registry read on Polygon | the cursor row, then the latest version per provider at or below its published block | `chain_cursor` primary key, `third_party_registry_provider_version_idx` |
 | `approvalData`'s receipt check on Polygon | the cursor row, then the provider's versions at or below its published block whose receipt holds the digest | `chain_cursor` primary key, `third_party_registry_provider_version_idx` (leading `provider_id`) |
@@ -9704,8 +9704,8 @@ Invariants:
 ## Curation committee
 
 Every builder decision only the committee could grant (`builder::access`:
-the committee's listings, another wallet's collections and items, draft
-reads, curation writes, forum replies), `GET /v1/committee` and the curation
+the committee's listings, another wallet's submitted collections and their
+items, curation writes, forum replies), `GET /v1/committee` and the curation
 console's committee list read the current members of the curation committee
 from the shop's published committee index, below.
 `BUILDER_ADMIN_ADDRESSES` grants no committee role (its wallets' signed

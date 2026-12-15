@@ -1,6 +1,7 @@
 //! The item reads as builder-server answers them: one item by id, the items
 //! of a collection (`getCollectionItems`), an address's items
-//! (`getAddressItems`) and every item (`getItems`, the committee's).
+//! (`getAddressItems`) and every item of a collection submitted for review
+//! (`getItems`, the committee's).
 //!
 //! A listing resolves the page's ids first, ordered by creation and id, with
 //! the total of what matched (counted also for a page past the last), and

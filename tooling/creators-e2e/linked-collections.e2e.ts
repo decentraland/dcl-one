@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { LINKED_CONTRACT, THIRD_PARTY_ID, collection, linkedCollection, linkedItem, thirdParty } from './fixtures'
 import { launchApp, type App } from './helpers/app'
 import { byTestId, check, clickTestId, waitForEnabled, waitForTestId } from './helpers/dom'
+import { TEST_ADDRESS } from './helpers/session'
 
 let app: App | undefined
 afterEach(async () => {
@@ -89,10 +90,35 @@ describe('linked collections', () => {
   it('never tells a creator whose only collections are linked that there are none', async () => {
     app = await launchApp({
       path: '/collections',
-      builder: { collections: [linkedCollection()], isRegistryDown: true }
+      builder: { collections: [linkedCollection({ managers: [TEST_ADDRESS] })], isRegistryDown: true }
     })
     const { page } = app
     await waitForTestId(page, 'linked-collections-unavailable')
+    expect(await page.$(byTestId('collections-empty'))).toBeNull()
+  })
+
+  it('never answers a search with no results while it leaves linked collections out', async () => {
+    app = await launchApp({
+      path: '/collections?q=Robots',
+      builder: {
+        collections: [collection({ name: 'Summer Drop' }), linkedCollection({ managers: [TEST_ADDRESS] })],
+        isRegistryDown: true
+      }
+    })
+    const { page } = app
+    await waitForTestId(page, 'linked-collections-unavailable')
+    expect(await page.$(byTestId('collections-no-results'))).toBeNull()
+  })
+
+  it('lists linked collections as soon as the registry is back, whatever the counts still say', async () => {
+    const builder = { collections: [linkedCollection({ managers: [TEST_ADDRESS] })], isRegistryDown: true }
+    app = await launchApp({ path: '/collections?status=linked', builder })
+    const { page } = app
+    await waitForTestId(page, 'linked-collections-unavailable')
+
+    builder.isRegistryDown = false
+    await clickTestId(page, 'status-filter-all')
+    await waitForTestId(page, 'collections-grid')
     expect(await page.$(byTestId('collections-empty'))).toBeNull()
   })
 })

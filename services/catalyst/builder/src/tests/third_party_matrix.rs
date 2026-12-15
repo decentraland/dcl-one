@@ -946,9 +946,10 @@ async fn while_the_registry_cant_tell_every_third_party_decision_is_503_and_writ
     );
 }
 
-/// A wallet with standard and linked collections, while the registry fails
-/// and while its read hangs: every listing of its own answers the standard
-/// rows, the two Sites reads saying the linked ones are missing.
+/// A wallet with standard and linked collections, while the registry fails:
+/// every listing of its own answers the standard rows, the two Sites reads
+/// saying the linked ones are missing. A hanging read holds its collections
+/// only for the bounded wait.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_wallets_listings_answer_its_standard_rows_while_the_registry_cant_tell() {
     let Some(w) = world().await else { return };

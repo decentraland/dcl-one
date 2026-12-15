@@ -180,10 +180,9 @@ The builder answers items as `github.com/decentraland/builder-server` at
   that counts. A standard item is published once its collection is; a
   third-party item once it has an item curation. A signed request also reads a
   file its signer holds an upload record for, and a file that an item the
-  signer owns, a third-party item whose collection the signer manages or, for
-  the committee, an item of a third-party collection submitted for review
-  names in a name that counts. On-chain managers and other wallets read what
-  an unsigned request reads; a collection with on-chain managers is
+  signer owns, or a third-party item whose collection the signer manages,
+  names in a name that counts. On-chain managers, the committee and other
+  wallets read what an unsigned request reads; a collection with on-chain managers is
   published. A preview grant reads, at its own route, the files of one
   collection by its signer's role on it ([preview read grants](2026-12-08-builder-preview-read-grants.md)).
   `access::read_file` (`services/catalyst/builder/src/access.rs`) decides;

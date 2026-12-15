@@ -138,7 +138,6 @@ impl File {
             || match caller {
                 Owner => self == Draft,
                 Provider => matches!(self, ThirdParty | UncuratedInCurated),
-                Committee => self == UncuratedInCurated,
                 _ => false,
             }
     }
@@ -160,7 +159,6 @@ impl File {
                         | VideoNamedByOther
                 ),
                 Provider => matches!(self, ThirdParty | UncuratedInCurated),
-                Committee => self == UncuratedInCurated,
                 Manager => self == ManagerRecordOnly,
                 Uploader => self != NobodyUploaded,
                 _ => false,
@@ -567,19 +565,13 @@ async fn files_with(
 
 /// Every cell of the table against `f`; the failures, one line each.
 async fn table(f: &Files) -> Vec<String> {
-    table_for(f, true).await
-}
-
-/// [`table`], with the committee index able to tell or not.
-async fn table_for(f: &Files, committee_tells: bool) -> Vec<String> {
     let mut failures = Vec::new();
     for state in FILES {
         let (hash, bytes) = file(&f.pool, &f.store, state).await;
         let absent = dcl_auth::hash_bytes_v1(&unique("never-uploaded"));
         for caller in CALLERS {
             for mount in MOUNTS {
-                let readable = state.readable(caller)
-                    && (committee_tells || caller != Committee || state.public());
+                let readable = state.readable(caller);
                 for method in ["GET", "HEAD"] {
                     let path = format!("{mount}/v1/storage/contents/{hash}");
                     let got = send(&f.app, caller, method, &path, &[]).await;
@@ -738,13 +730,12 @@ async fn a_stale_copy_or_one_without_a_pass_answers_the_same_table() {
 }
 
 #[tokio::test]
-async fn a_committee_source_that_is_down_refuses_a_curator_as_an_absent_file_and_changes_no_other_cell()
- {
+async fn a_committee_source_that_is_down_changes_no_cell() {
     let committee = FakeCommittee::down();
     let Some(f) = files(&committee).await else {
         return;
     };
-    let failures = table_for(&f, false).await;
+    let failures = table(&f).await;
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -2349,7 +2340,7 @@ async fn an_upload_by_any_role_backs_a_name_another_wallet_wrote() {
 }
 
 /// A video only the item's row names, uploaded by one role holder, reads for
-/// the others, and before submission for nobody else.
+/// the others and nobody else, a curator of a sibling's submission included.
 #[tokio::test]
 async fn a_private_video_only_the_items_row_names_reads_for_every_role() {
     let committee = FakeCommittee::with(&[&Committee.address()]);
@@ -2399,20 +2390,36 @@ async fn a_private_video_only_the_items_row_names_reads_for_every_role() {
     )
     .await;
     curate(&f.pool, sibling, "pending").await;
-    assert_eq!(as_each().await, [open, open, closed, closed]);
+    assert_eq!(as_each().await, [open, closed, closed, closed]);
 }
 
-/// The items listing tells a curator an uncurated linked item isn't
-/// published, so a page reads its files signed, and that read opens.
+/// The items listing tells a role holder an uncurated linked item isn't
+/// published, so a page reads its files signed. The committee gets no such
+/// read: an approval deploys every file the item names, so a published item
+/// of another wallet naming the hash would publish the private file.
 #[tokio::test]
-async fn a_curator_sees_an_uncurated_linked_item_unpublished_and_reads_its_file() {
+async fn a_curator_never_opens_a_private_file_a_published_item_names_by_its_hash_alone() {
     let committee = FakeCommittee::with(&[&Committee.address()]);
     let Some(f) = files(&committee).await else {
         return;
     };
     let (hash, _) = file(&f.pool, &f.store, UncuratedInCurated).await;
     let c = collection_of(&f.pool, &hash).await.unwrap();
-    for caller in [Committee, Provider] {
+    let (theirs, _) = file(&f.pool, &f.store, OnChain).await;
+    sqlx::query(
+        "INSERT INTO builder.item_contents (item_id, file, hash, named_by) \
+         SELECT item_id, 'copied.glb', $2, $3 FROM builder.item_contents WHERE hash = $1",
+    )
+    .bind(&theirs)
+    .bind(&hash)
+    .bind(Stranger.address())
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    for (caller, expected) in [
+        (Committee, StatusCode::NOT_FOUND),
+        (Provider, StatusCode::OK),
+    ] {
         let path = format!("/v1/collections/{c}/items");
         let (status, body) = call(&f.app, caller.key(), "GET", &path, None).await;
         assert_eq!(status, 200, "{body}");
@@ -2423,7 +2430,11 @@ async fn a_curator_sees_an_uncurated_linked_item_unpublished_and_reads_its_file(
             .find(|i| i["contents"]["model.glb"] == hash.as_str())
             .unwrap();
         assert_eq!(listed["is_published"], false, "{caller:?}");
-        assert_eq!(read(&f.app, caller, &hash).await, [StatusCode::OK; 4]);
+        assert_eq!(
+            read(&f.app, caller, &hash).await,
+            [expected; 4],
+            "{caller:?}"
+        );
     }
 }
 
