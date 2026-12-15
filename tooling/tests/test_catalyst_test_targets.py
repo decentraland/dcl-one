@@ -1,17 +1,45 @@
 """Compare the shard planner with Cargo's test executables."""
+import io
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 class TargetPlanTests(unittest.TestCase):
+    def test_feature_owners_remain_selected(self):
+        planner = runpy.run_path(str(ROOT / "tooling/catalyst-test-targets.py"))
+        packages = [{"name": f"catalyst-{name}", "targets": [{"name": name, "kind": ["lib"]}]}
+                    for name in ("a", "b", "c", "d", "unused")]
+        args = ["--workspace", "--features", "catalyst-a/foo,catalyst-b/bar catalyst-c/baz",
+                "--features", "catalyst-d/qux"]
+        with mock.patch.object(subprocess, "check_output",
+                               side_effect=[json.dumps({"packages": packages}), "root|", "root|"]):
+            self.assertEqual(planner["exclusions"](args, set()), ["--exclude", "catalyst-unused"])
+
+    def test_failed_cargo_probe_falls_back_to_full_build(self):
+        planner = ROOT / "tooling/catalyst-test-targets.py"
+        metadata = json.dumps({"packages": [{"name": "catalyst-unused", "targets": []}]})
+        for command in (["plan", "--workspace"], ["exclude", "--workspace", "--"]):
+            for probe in ("metadata", "tree"):
+                error = subprocess.CalledProcessError(101, ["cargo", probe])
+                responses = [error] if probe == "metadata" else [metadata, error]
+                with self.subTest(command=command, probe=probe), mock.patch.object(sys, "argv", [str(planner), *command]), \
+                        mock.patch.object(subprocess, "check_output", side_effect=responses), \
+                        mock.patch("sys.stdout", new_callable=io.StringIO) as output, \
+                        mock.patch("sys.stderr", new_callable=io.StringIO) as diagnostic:
+                    runpy.run_path(str(planner), run_name="__main__")
+                    self.assertEqual(output.getvalue(), "")
+                    self.assertIn(probe, diagnostic.getvalue())
+
     def test_shard_inventory_matches_cargo_with_a_feature_gated_integration_test(self):
         planner = [sys.executable, str(ROOT / "tooling/catalyst-test-targets.py")]
         with tempfile.TemporaryDirectory() as temporary:

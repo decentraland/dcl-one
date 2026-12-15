@@ -626,7 +626,7 @@ def external_targets():
 
 def provisioned_selection():
     arguments = SELECTION.split()
-    if os.environ.get("CATALYST_TEST_SHARD", "1/1") != "1/1":
+    if (os.environ.get("CATALYST_TEST_SHARD") or "1/1") != "1/1":
         # A later workspace-wide --lib would rebuild every skipped test harness.
         needed = {f"{kind}/{name}" for name, kind in external_targets()} | {"lib/dcl_auth"}
         extra = run([sys.executable, str(ROOT / "tooling/catalyst-test-targets.py"),
@@ -731,7 +731,7 @@ def check_auth_stress():
 
 
 def regression_targets(required):
-    if os.environ.get("CATALYST_TEST_SHARD", "1/1") == "1/1":
+    if (os.environ.get("CATALYST_TEST_SHARD") or "1/1") == "1/1":
         return compiled_targets(SELECTION.split(), ROOT / "services/catalyst", selected=required, kind="test")
     names = set(required) | {name for name, kind in external_targets() if kind == "test"}
     with tempfile.TemporaryDirectory() as temporary:

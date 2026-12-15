@@ -1096,6 +1096,15 @@ class InventoryTests(unittest.TestCase):
         shards = [cut_shard(rows, f"{i}/3", table)[1] for i in (1, 2, 3)]
         self.assertEqual([len(shard) for shard in shards], [10, 10, 10])
 
+    def test_empty_shard_uses_unsharded_builds(self):
+        with mock.patch.dict(os.environ, {"CATALYST_TEST_SHARD": ""}), \
+                mock.patch.object(guard, "run") as planner, mock.patch.object(guard, "compiled_targets") as build:
+            self.assertEqual(guard.provisioned_selection(), guard.SELECTION.split())
+            planner.assert_not_called()
+            self.assertIs(guard.regression_targets({"required"}), build.return_value)
+            build.assert_called_once_with(guard.SELECTION.split(), ROOT / "services/catalyst",
+                                          selected={"required"}, kind="test")
+
     def test_provisioned_build_keeps_every_required_target(self):
         with mock.patch.dict(os.environ, {"CATALYST_TEST_SHARD": "2/3"}), \
                 mock.patch.object(guard, "run", return_value="--exclude\ncatalyst-social\n") as planner:
