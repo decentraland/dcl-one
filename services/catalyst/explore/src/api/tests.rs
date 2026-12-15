@@ -2271,7 +2271,7 @@ async fn feature_flags_mirror_sends_the_referer_applies_overrides_and_uses_the_e
     let app = router(node.state.clone());
     let (jobs, ctx) = job_ctx().await;
 
-    feature_flags::run_pass(&node.state, &ctx).await.unwrap();
+    flag_plan(&node.state).run(&node.state, &ctx).await.unwrap();
     let (_, doc) = call_json(&app, "GET", "/feature-flags/explorer.json", None).await;
     assert_eq!(
         doc["flags"],
@@ -2303,7 +2303,7 @@ async fn feature_flags_mirror_sends_the_referer_applies_overrides_and_uses_the_e
         "the mirror row is upstream's, untouched by the override"
     );
 
-    feature_flags::run_pass(&node.state, &ctx).await.unwrap();
+    flag_plan(&node.state).run(&node.state, &ctx).await.unwrap();
     assert_eq!(
         mock.hits("flags-304"),
         1,
@@ -2317,7 +2317,7 @@ async fn feature_flags_mirror_sends_the_referer_applies_overrides_and_uses_the_e
 
     mock.flags.lock()["flags"]["explorer-feature-b"] = json!(true);
     *mock.flags_etag.lock() = "\"flags-2\"".into();
-    feature_flags::run_pass(&node.state, &ctx).await.unwrap();
+    flag_plan(&node.state).run(&node.state, &ctx).await.unwrap();
     let (_, doc) = call_json(&app, "GET", "/feature-flags/explorer.json", None).await;
     assert_eq!(doc["flags"]["explorer-feature-b"], true);
     let (_, report) = call_json(&app, "GET", "/mirrors", None).await;
@@ -2363,11 +2363,11 @@ async fn feature_flags_mirror_stores_the_builder_document_and_survives_its_absen
         .await
         .unwrap()
     };
-    feature_flags::run_pass(&node.state, &ctx).await.unwrap();
+    flag_plan(&node.state).run(&node.state, &ctx).await.unwrap();
     let kept = mock.builder_flags.lock().clone();
     assert_eq!(stored().await, kept);
     *mock.builder_flags.lock() = None;
-    feature_flags::run_pass(&node.state, &ctx).await.unwrap();
+    assert!(flag_plan(&node.state).run(&node.state, &ctx).await.is_err());
     assert_eq!(mock.hits("builder-flags"), 2);
     assert_eq!(
         stored().await,
@@ -2401,7 +2401,10 @@ async fn events_flags_refresh_labels_foundation_creators_with_the_mirrors_off() 
         )
     };
 
-    feature_flags::refresh_events(&node.state).await.unwrap();
+    flag_plan(&node.state)
+        .run(&node.state, &job_ctx().await.1)
+        .await
+        .unwrap();
     assert_eq!(
         *mock.events_headers.lock(),
         (
@@ -2429,7 +2432,12 @@ async fn events_flags_refresh_labels_foundation_creators_with_the_mirrors_off() 
     assert_eq!(explorer, None, "the explorer document stays unmirrored");
 
     *mock.events_status.lock() = StatusCode::SERVICE_UNAVAILABLE;
-    assert!(feature_flags::refresh_events(&node.state).await.is_err());
+    assert!(
+        flag_plan(&node.state)
+            .run(&node.state, &job_ctx().await.1)
+            .await
+            .is_err()
+    );
     assert_eq!(
         labelled().await,
         Some(crate::events::foundation::FOUNDATION_NAME.into()),
@@ -2441,7 +2449,10 @@ async fn events_flags_refresh_labels_foundation_creators_with_the_mirrors_off() 
     no_hash.events_flags_url = format!("http://{addr}");
     let no_hash = node_with_db(no_hash, db.pool.clone()).await;
     *mock.events_flags.lock() = json!({"flags": {}, "variants": {}});
-    feature_flags::refresh_events(&no_hash.state).await.unwrap();
+    flag_plan(&no_hash.state)
+        .run(&no_hash.state, &job_ctx().await.1)
+        .await
+        .unwrap();
     assert_eq!(
         labelled().await,
         Some("Alice".into()),
@@ -2454,7 +2465,10 @@ async fn events_flags_refresh_labels_foundation_creators_with_the_mirrors_off() 
             "payload": {"type": "json", "value": format!("[\"{foundation_wallet}\"]")}
         }}
     });
-    feature_flags::refresh_events(&no_hash.state).await.unwrap();
+    flag_plan(&no_hash.state)
+        .run(&no_hash.state, &job_ctx().await.1)
+        .await
+        .unwrap();
     assert_eq!(
         *mock.events_headers.lock(),
         (Some("https://decentraland.org".to_string()), None)
@@ -2465,104 +2479,6 @@ async fn events_flags_refresh_labels_foundation_creators_with_the_mirrors_off() 
         "the Referer alone labels the creators"
     );
 
-    db.teardown().await;
-}
-
-#[tokio::test]
-async fn dapps_flags_refresh_preserves_the_audience_and_last_good_document() {
-    let Some(db) = scratch_database().await else {
-        return;
-    };
-    let reply = Arc::new(Mutex::new((
-        StatusCode::OK,
-        json!({
-            "flags": {"dapps-communities_global_moderators": true},
-            "variants": {"dapps-communities_global_moderators": {
-                "payload": {"value": "0xABC"}
-            }}
-        }),
-    )));
-    let observed = Arc::new(Mutex::new(Vec::new()));
-    let (reply_route, observed_route) = (reply.clone(), observed.clone());
-    let server = Router::new().route(
-        "/dapps.json",
-        get(move |headers: HeaderMap| {
-            let (reply, observed) = (reply_route.clone(), observed_route.clone());
-            async move {
-                observed.lock().push(headers);
-                let (status, body) = reply.lock().clone();
-                (status, Json(body))
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let task = tokio::spawn(axum::serve(listener, server).into_future());
-    let node = node_with_db(Settings::for_tests(sources_at(addr)), db.pool.clone()).await;
-    let snapshot = feature_flags::Snapshot::empty();
-    feature_flags::reload(&snapshot, &db.pool, "dapps")
-        .await
-        .unwrap();
-    assert!(
-        !snapshot.is_sourced(),
-        "a fresh database holds no dapps document from the service"
-    );
-    let url = format!("http://{addr}/dapps.json");
-    let audience = "https://social.example.invalid";
-    feature_flags::refresh_app(
-        &node.state,
-        &snapshot,
-        "dapps",
-        &url,
-        audience,
-        Duration::from_secs(1),
-    )
-    .await
-    .unwrap();
-    assert_eq!(observed.lock()[0][header::REFERER], audience);
-    assert!(observed.lock()[0].get(header::IF_NONE_MATCH).is_none());
-    assert!(snapshot.is_sourced(), "a fetched document is sourced");
-    assert_eq!(
-        snapshot.variant_values("dapps", "communities_global_moderators"),
-        Some(vec!["0xabc".into()])
-    );
-    let last_good = snapshot.document();
-    for invalid in [
-        (StatusCode::SERVICE_UNAVAILABLE, json!({})),
-        (
-            StatusCode::OK,
-            json!({"flags":{"invalid":"true"}, "variants":{}}),
-        ),
-    ] {
-        *reply.lock() = invalid;
-        assert!(
-            feature_flags::refresh_app(
-                &node.state,
-                &snapshot,
-                "dapps",
-                &url,
-                audience,
-                Duration::from_secs(1)
-            )
-            .await
-            .is_err()
-        );
-        assert_eq!(snapshot.document(), last_good);
-        assert!(
-            snapshot.is_sourced(),
-            "a failed refresh keeps the sourced document"
-        );
-        let restarted = feature_flags::Snapshot::empty();
-        feature_flags::reload(&restarted, &db.pool, "dapps")
-            .await
-            .unwrap();
-        assert_eq!(restarted.document(), last_good);
-        assert!(
-            restarted.is_sourced(),
-            "a stored document is sourced after a restart"
-        );
-    }
-    task.abort();
     db.teardown().await;
 }
 
@@ -2582,7 +2498,7 @@ async fn a_fenced_flags_store_is_refused_once_the_lease_is_claimed_again() {
         },
     ));
     let held = leases
-        .try_acquire("social-dapps-flags")
+        .try_acquire(flag_publisher::JOB)
         .await
         .unwrap()
         .unwrap();
@@ -2625,104 +2541,6 @@ async fn a_fenced_flags_store_is_refused_once_the_lease_is_claimed_again() {
     );
 
     held.release().await;
-    db.teardown().await;
-}
-
-/// The fetch a process makes at its start: none while the stored document is
-/// fresh, and what it fetched is not stored over a document another process
-/// stored after this one read the row.
-#[tokio::test]
-async fn a_start_fetch_keeps_a_fresh_document_and_one_stored_meanwhile() {
-    let Some(db) = scratch_database().await else {
-        return;
-    };
-    let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counted = fetches.clone();
-    let server = Router::new().route(
-        "/dapps.json",
-        get(move || {
-            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            async move { Json(json!({"flags": {"dapps-a": true}, "variants": {}})) }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let task = tokio::spawn(axum::serve(listener, server).into_future());
-    let node = node_with_db(Settings::for_tests(sources_at(addr)), db.pool.clone()).await;
-    let url = format!("http://{addr}/dapps.json");
-    let snapshot = feature_flags::Snapshot::empty();
-    let hour = Duration::from_secs(3600);
-    let start = || {
-        feature_flags::refresh_app_at_start(
-            &node.state,
-            &snapshot,
-            "dapps",
-            &url,
-            "https://social.example.invalid",
-            Duration::from_secs(1),
-            hour,
-        )
-    };
-    let made = || fetches.load(std::sync::atomic::Ordering::SeqCst);
-
-    start().await.unwrap();
-    assert_eq!(made(), 1, "no document is stored: the process fetches");
-    assert!(snapshot.enabled("dapps", "a"));
-
-    start().await.unwrap();
-    assert_eq!(made(), 1, "a fresh stored document is not fetched again");
-
-    sqlx::query(
-        "UPDATE explore_api.feature_flags SET fetched_at = fetched_at - interval '2 hours'
-         WHERE app = 'dapps'",
-    )
-    .execute(&db.pool)
-    .await
-    .unwrap();
-    start().await.unwrap();
-    assert_eq!(made(), 2, "an old stored document is fetched again");
-
-    // The row as a slow start fetch read it, replaced before that fetch stores.
-    let (seen, _) = feature_flags::stored_age(&db.pool, "dapps", hour)
-        .await
-        .unwrap();
-    let newer = json!({"flags": {"dapps-a": false}, "variants": {}});
-    sqlx::query(
-        "UPDATE explore_api.feature_flags
-         SET document = $1, fetched_at = fetched_at + interval '1 second' WHERE app = 'dapps'",
-    )
-    .bind(&newer)
-    .execute(&db.pool)
-    .await
-    .unwrap();
-    let older = json!({"flags": {"dapps-a": true}, "variants": {}});
-    assert!(
-        !feature_flags::store_unless_replaced(&db.pool, "dapps", &older, seen)
-            .await
-            .unwrap(),
-        "the document stored meanwhile stays"
-    );
-    assert!(
-        !feature_flags::store_unless_replaced(&db.pool, "dapps", &older, None)
-            .await
-            .unwrap(),
-        "a process that read no row does not replace one inserted meanwhile"
-    );
-    feature_flags::reload(&snapshot, &db.pool, "dapps")
-        .await
-        .unwrap();
-    assert!(!snapshot.enabled("dapps", "a"));
-    let (seen, _) = feature_flags::stored_age(&db.pool, "dapps", hour)
-        .await
-        .unwrap();
-    assert!(
-        feature_flags::store_unless_replaced(&db.pool, "dapps", &older, seen)
-            .await
-            .unwrap(),
-        "an unchanged row is replaced"
-    );
-
-    task.abort();
     db.teardown().await;
 }
 
@@ -5692,7 +5510,7 @@ async fn live_upstream_passes_complete_and_the_boot_routes_answer() {
 
     lists::run_pass(&node.state, &ctx).await.unwrap();
     denylist::run_pass(&node.state, &ctx).await.unwrap();
-    feature_flags::run_pass(&node.state, &ctx).await.unwrap();
+    flag_plan(&node.state).run(&node.state, &ctx).await.unwrap();
 
     let (status, pois) = call_json(&app, "POST", "/dcl-lists/pois", None).await;
     assert_eq!(status, StatusCode::OK);
@@ -5737,6 +5555,7 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
     let node = node_without_db(settings).await;
     let jobs = Jobs::new();
     node.state.spawn_jobs(&jobs);
+    flag_plan(&node.state).spawn(&node.state, &jobs);
     let names: BTreeSet<String> = jobs.report().into_iter().map(|r| r.name).collect();
     assert_eq!(
         names,
@@ -5744,11 +5563,9 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
             "ab-cdn-maintenance",
             "auth-api-identity-sweep",
             "auth-api-socket-push",
-            "events-foundation-flags",
+            "feature-flags-publish",
             "explorer-denylist-mirror",
             "explorer-denylist-reload",
-            "explorer-flags-mirror",
-            "explorer-flags-reload",
             "explorer-lists-mirror",
             "explorer-manifest-reload",
             "explorer-map-grid",
@@ -5801,9 +5618,10 @@ async fn blank_sources_spawn_no_mirror_and_read_no_builtin_upstream() {
     let node = node_without_db(settings).await;
     let jobs = Jobs::new();
     node.state.spawn_jobs(&jobs);
+    flag_plan(&node.state).spawn(&node.state, &jobs);
     let names: BTreeSet<String> = jobs.report().into_iter().map(|r| r.name).collect();
     assert!(names.iter().all(|n| !n.ends_with("-mirror")), "{names:?}");
-    assert!(!names.contains(feature_flags::EVENTS_JOB), "{names:?}");
+    assert!(!names.contains(flag_publisher::JOB), "{names:?}");
     jobs.shutdown(Duration::from_secs(5)).await;
 }
 
@@ -5836,8 +5654,9 @@ async fn the_events_flags_job_follows_its_url_not_the_mirror_switch() {
         let node = node_without_db(settings).await;
         let jobs = Jobs::new();
         node.state.spawn_jobs(&jobs);
+        flag_plan(&node.state).spawn(&node.state, &jobs);
         let names: BTreeSet<String> = jobs.report().into_iter().map(|r| r.name).collect();
-        assert_eq!(names.contains(feature_flags::EVENTS_JOB), runs, "{url:?}");
+        assert_eq!(names.contains(flag_publisher::JOB), runs, "{url:?}");
         assert!(names.iter().all(|n| !n.ends_with("-mirror")), "{names:?}");
         jobs.shutdown(Duration::from_secs(5)).await;
     }
@@ -6527,6 +6346,9 @@ async fn replica_projection_jobs_follow_committed_sql_without_mirrors_or_notific
     replica
         .state
         .spawn_projection_reload(&jobs, Duration::from_millis(20));
+    flag_publisher::spawn_reader(&replica.state, &jobs, Duration::from_millis(20), || async {
+        Ok(())
+    });
     denylist::set_local(&db.pool, "0xprojection", true)
         .await
         .unwrap();
@@ -6836,4 +6658,125 @@ async fn retired_onboarding_routes_are_not_mounted() {
         let (status, _, _) = call(&app, method, path, Some(json!({}))).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
     }
+}
+
+fn flag_plan(state: &Shared) -> flag_publisher::Publisher {
+    let config = Config::parse_for_tests(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
+    flag_publisher::Publisher::new(&state.settings, &config).unwrap()
+}
+
+#[tokio::test]
+async fn flag_publisher_shares_four_parallel_requests_and_isolates_failure() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let requests = seen.clone();
+    let barrier = Arc::new(tokio::sync::Barrier::new(4));
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let failing = fail.clone();
+    let server = Router::new().route(
+        "/{file}",
+        get(
+            move |axum::extract::Path(file): axum::extract::Path<String>, headers: HeaderMap| {
+                let (requests, barrier, failing) =
+                    (requests.clone(), barrier.clone(), failing.clone());
+                async move {
+                    requests.lock().push((file.clone(), headers));
+                    barrier.wait().await;
+                    if file == "dapps.json" && failing.load(Ordering::SeqCst) {
+                        return Json(json!({"flags":{"invalid":"not boolean"},"variants":{}}));
+                    }
+                    Json(json!({"flags":{"enabled":true}, "variants":{}}))
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(axum::serve(listener, server).into_future());
+    let base = format!("http://{addr}");
+    let mut settings = Settings::for_tests(sources_at(addr));
+    settings.events_flags_url = base.clone();
+    settings.events_flags_user_id = Some("event-only".into());
+    let mut config =
+        Config::parse_for_tests(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
+    config.shop.shop_feature_flags_url = base.clone();
+    config.shop.credits_feature_flags_url = base.clone();
+    config.social.social_feature_flags_url = format!("{base}/");
+    config.shop.shop_feature_flags_origin = "https://example.org/shop".into();
+    let plan = flag_publisher::Publisher::new(&settings, &config).unwrap();
+    let node = node_with_db(settings, db.pool.clone()).await;
+    let (jobs, ctx) = job_ctx().await;
+    tokio::time::timeout(Duration::from_secs(5), plan.run(&node.state, &ctx))
+        .await
+        .unwrap()
+        .unwrap();
+    {
+        let calls = seen.lock();
+        assert_eq!(calls.len(), 4);
+        let names = calls
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            names,
+            BTreeSet::from(["builder.json", "dapps.json", "events.json", "explorer.json"])
+        );
+        for (name, headers) in calls.iter() {
+            assert_eq!(headers[header::REFERER], "https://example.org");
+            assert_eq!(
+                headers.contains_key("x-address-hash"),
+                name == "events.json"
+            );
+        }
+    }
+    let snapshot = feature_flags::Snapshot::empty();
+    feature_flags::reload(&snapshot, &db.pool, "dapps")
+        .await
+        .unwrap();
+    let before = snapshot.document();
+    fail.store(true, Ordering::SeqCst);
+    assert!(plan.run(&node.state, &ctx).await.is_err());
+    let published = |app| crate::shared::feature_flags::published(&db.pool, app);
+    let stale = published("dapps").await.unwrap().unwrap();
+    assert!(!stale.healthy);
+    assert_eq!(&stale.document, &*before);
+    assert!(published("explorer").await.unwrap().unwrap().healthy);
+    feature_flags::store(&db.pool, "dapps", &before, None)
+        .await
+        .unwrap();
+    assert!(
+        published("dapps").await.unwrap().is_none(),
+        "legacy writes invalidate the stamp"
+    );
+    task.abort();
+    jobs.shutdown(Duration::from_secs(1)).await;
+    db.teardown().await;
+}
+
+#[test]
+fn flag_publisher_rejects_conflicting_sources_without_exposing_credentials() {
+    let mut settings = Settings::for_tests(Sources::defaults());
+    settings.mirrors_enabled = false;
+    let mut config =
+        Config::parse_for_tests(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
+    config.shop.shop_feature_flags_url = "https://user:secret@example.org".into();
+    let error = flag_publisher::Publisher::new(&settings, &config)
+        .err()
+        .unwrap();
+    assert!(!format!("{error:#}").contains("secret"));
+    config.shop.shop_feature_flags_url = "https://a.example.org".into();
+    for invalid in ["bad-url", "file:///tmp", "https://user:secret@example.org"] {
+        config.shop.shop_base_url = invalid.into();
+        let error = flag_publisher::Publisher::new(&settings, &config)
+            .err()
+            .unwrap();
+        assert!(format!("{error:#}").contains("SHOP_BASE_URL"));
+        assert!(!format!("{error:#}").contains("secret"));
+    }
+    config.shop.shop_feature_flags_origin = "https://example.org".into();
+    assert!(flag_publisher::Publisher::new(&settings, &config).is_ok());
+    config.social.social_feature_flags_url = "https://b.example.org".into();
+    assert!(flag_publisher::Publisher::new(&settings, &config).is_err());
 }

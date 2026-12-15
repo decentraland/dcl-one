@@ -1,6 +1,6 @@
 //! The feature-flags document vocabulary every area reads: a document's
 //! shape, a held snapshot, this node's overrides
-//! (`explore_api.feature_flags_local`) and one fetch from the flags service.
+//! (`explore_api.feature_flags_local`) and a published document.
 //! Explore mirrors and serves the documents.
 
 use std::sync::Arc;
@@ -11,6 +11,26 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgExecutor, PgPool};
 
 use crate::js::is_js_whitespace;
+
+/// The last canonical publication, with age measured on PostgreSQL's clock.
+/// A failed refresh keeps its bytes for readers that allow a grace period.
+pub struct Published {
+    pub document: Value,
+    pub age: std::time::Duration,
+    pub healthy: bool,
+}
+
+pub async fn published(pool: &PgPool, app: &str) -> sqlx::Result<Option<Published>> {
+    let row: Option<(Value, f64, bool)> = sqlx::query_as(
+        "SELECT document, GREATEST(0, EXTRACT(EPOCH FROM timezone('UTC', now()) - fetched_at))::float8,
+                NOT failed FROM explore_api.feature_flags WHERE app = $1 AND published_at = fetched_at",
+    ).bind(app).fetch_optional(pool).await?;
+    Ok(row.map(|(document, seconds, healthy)| Published {
+        document,
+        age: std::time::Duration::try_from_secs_f64(seconds).unwrap_or(std::time::Duration::MAX),
+        healthy,
+    }))
+}
 
 /// The largest flags document read.
 pub const BODY_CAP: usize = 4 << 20;
@@ -223,43 +243,6 @@ pub async fn clear_local_flag(pool: &PgPool, app: &str, name: &str) -> sqlx::Res
         .execute(pool)
         .await?;
     Ok(())
-}
-
-/// One application's document as the service answers it for `referer` (the service picks flags by Referer),
-/// validated. `target` has already passed the caller's SSRF guard.
-pub async fn fetch_document(
-    http: &crate::http::Outbound,
-    target: reqwest::Url,
-    referer: &str,
-    timeout: std::time::Duration,
-) -> anyhow::Result<Value> {
-    fetch_document_with(http, target, &[("referer", referer)], timeout).await
-}
-
-/// [`fetch_document`] sending exactly `headers`.
-pub async fn fetch_document_with(
-    http: &crate::http::Outbound,
-    target: reqwest::Url,
-    headers: &[(&str, &str)],
-    timeout: std::time::Duration,
-) -> anyhow::Result<Value> {
-    let mut request = http.get(target).timeout(timeout);
-    for (name, value) in headers {
-        request = request.header(*name, *value);
-    }
-    let response = request
-        .send()
-        .await
-        .context("fetching application feature flags")?;
-    if !response.status().is_success() {
-        anyhow::bail!("application feature flags answered {}", response.status());
-    }
-    let body = crate::http::read_body_capped(response, BODY_CAP)
-        .await
-        .context("reading application feature flags")?;
-    let doc: Value = serde_json::from_slice(&body).context("feature flags are not JSON")?;
-    validate(&doc)?;
-    Ok(doc)
 }
 
 #[cfg(test)]

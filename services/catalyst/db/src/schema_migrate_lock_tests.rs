@@ -2231,4 +2231,5 @@ const MAIN_STEP_LOCKS: &str = r#"
 0134 -
 0135 shop.land_data ACCESS EXCLUSIVE
 0136 -
+0137 explore_api.feature_flags ACCESS EXCLUSIVE
 "#;

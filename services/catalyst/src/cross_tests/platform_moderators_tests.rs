@@ -124,7 +124,7 @@ async fn the_env_list_applies_until_the_first_dapps_document_then_the_flag_decid
         .unwrap()
         .build_recorder();
     let _recording = dcl_metrics::set_default_local_recorder(&recorder);
-    communities.refresh_flags(&api).await.unwrap();
+    publish_once(&api, &communities).await;
     assert_eq!(
         listed(&gatekeeper),
         [FLAG_WALLET],
@@ -145,11 +145,12 @@ async fn the_env_list_applies_until_the_first_dapps_document_then_the_flag_decid
             "payload": { "type": "string", "value": ENV_WALLET }
         } }
     });
-    communities.refresh_flags(&api).await.unwrap();
+    publish_once(&api, &communities).await;
     assert_eq!(listed(&gatekeeper), [ENV_WALLET], "a later refresh applies");
 
     let jobs = crate::jobs::Jobs::new();
-    follower.spawn_flags_jobs_every(
+    spawn_flags(
+        &follower,
         &jobs,
         api.clone(),
         std::time::Duration::from_secs(60),
@@ -159,7 +160,7 @@ async fn the_env_list_applies_until_the_first_dapps_document_then_the_flag_decid
         !jobs
             .report()
             .iter()
-            .any(|job| job.name == "social-dapps-flags")
+            .any(|job| job.name == crate::explore::api::flag_publisher::JOB)
     );
     tokio::time::timeout(std::time::Duration::from_secs(12), async {
         while !follower.feature_enabled("platform_user_moderators") {
@@ -248,7 +249,8 @@ async fn two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_
     }
     // Both processes have read the empty store before either fetcher can fill it.
     for (communities, jobs) in &processes {
-        communities.spawn_flags_jobs_every(
+        spawn_flags(
+            communities,
             jobs,
             api.clone(),
             FETCH_EVERY,
@@ -275,12 +277,14 @@ async fn two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_
     // A loaded runner can spend longer than FETCH_EVERY in a single pass.
     while !processes.iter().any(|(_, jobs)| {
         jobs.report().iter().any(|job| {
-            job.name == "social-dapps-flags" && job.passes >= 3 && job.last_error.is_none()
+            job.name == crate::explore::api::flag_publisher::JOB
+                && job.passes >= 3
+                && job.last_error.is_none()
         })
     }) || !processes.iter().any(|(_, jobs)| {
-        jobs.report()
-            .iter()
-            .any(|job| job.name == "social-dapps-flags" && job.state == JobState::Standby)
+        jobs.report().iter().any(|job| {
+            job.name == crate::explore::api::flag_publisher::JOB && job.state == JobState::Standby
+        })
     }) {
         assert!(
             tokio::time::Instant::now() < deadline,
@@ -302,7 +306,7 @@ async fn two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_
         .iter()
         .filter(|(_, jobs)| {
             jobs.report().iter().any(|job| {
-                job.name == "social-dapps-flags"
+                job.name == crate::explore::api::flag_publisher::JOB
                     && job.state == JobState::Standby
                     && job.passes == 0
             })
@@ -315,9 +319,10 @@ async fn two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_
     let holder = processes
         .iter()
         .position(|(_, jobs)| {
-            jobs.report()
-                .iter()
-                .any(|job| job.name == "social-dapps-flags" && job.state != JobState::Standby)
+            jobs.report().iter().any(|job| {
+                job.name == crate::explore::api::flag_publisher::JOB
+                    && job.state != JobState::Standby
+            })
         })
         .unwrap();
     let (_, stopped) = processes.remove(holder);
@@ -327,7 +332,8 @@ async fn two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_
     jobs.shutdown(Duration::from_secs(5)).await;
     let jobs = Jobs::with_leases(pool.clone(), leases.clone());
     let before = fetches.lock().len();
-    communities.spawn_flags_jobs_every(
+    spawn_flags(
+        &communities,
         &jobs,
         api.clone(),
         Duration::from_secs(3600),
@@ -348,4 +354,49 @@ async fn two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_
     }
     server.abort();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn plan(
+    api: &crate::explore::api::Shared,
+    communities: &crate::social::communities::SharedState,
+    every: std::time::Duration,
+) -> crate::explore::api::flag_publisher::Publisher {
+    let mut config =
+        crate::config::Config::parse_for_tests(&["x", "--database-url", "postgres:///catalyst"])
+            .unwrap();
+    config.social.social_feature_flags_url = communities.settings.features.base_url.clone();
+    config.social.social_feature_flags_refresh_ms = every.as_millis().try_into().unwrap();
+    crate::explore::api::flag_publisher::Publisher::new(&api.settings, &config).unwrap()
+}
+
+fn spawn_flags(
+    communities: &crate::social::communities::SharedState,
+    jobs: &crate::jobs::Jobs,
+    api: crate::explore::api::Shared,
+    every: std::time::Duration,
+    reload: std::time::Duration,
+) {
+    plan(&api, communities, every).spawn(&api, jobs);
+    let communities = communities.clone();
+    crate::explore::api::flag_publisher::spawn_reader(&api, jobs, reload, move || {
+        let communities = communities.clone();
+        async move { Ok(communities.load_flags().await?) }
+    });
+}
+
+async fn publish_once(
+    api: &crate::explore::api::Shared,
+    communities: &crate::social::communities::SharedState,
+) {
+    let jobs = crate::jobs::Jobs::new();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    jobs.spawn("one-round", move |ctx| async move {
+        let _ = tx.send(ctx);
+        Ok(())
+    });
+    plan(api, communities, std::time::Duration::from_secs(60))
+        .run(api, &rx.await.unwrap())
+        .await
+        .unwrap();
+    communities.load_flags().await.unwrap();
 }
