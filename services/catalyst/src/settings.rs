@@ -159,19 +159,19 @@ pub(crate) fn jobs_from_config(
     } else {
         jobs::Jobs::new().with_wake_pool(pool.clone())
     };
-    // Only fleet jobs need deployment and client-event hints. API-only
-    // replicas listen for local cache reloads on the jobs channel alone.
+    // Only fleet handlers subscribe to the deployment and client-event channels.
+    use crate::shared::notifications::wake::{DEPLOYMENT, PROFILE};
+    use crate::social::segment_webhooks::store::CLIENT_EVENTS_CHANNEL;
     let jobs = if !fleet_jobs {
         jobs
     } else if config.social.badges_processor_enabled {
-        use crate::social::badges::jobs::CLIENT_EVENTS_CHANNEL;
         jobs.with_wake_channels(&[
-            ("new_deployment", "", "new_deployment"),
-            ("new_deployment", "profile:", "profile_deployment"),
+            (DEPLOYMENT, "", DEPLOYMENT),
+            (DEPLOYMENT, "profile:", PROFILE),
             (CLIENT_EVENTS_CHANNEL, "", CLIENT_EVENTS_CHANNEL),
         ])
     } else {
-        jobs.with_wake_channels(&[("new_deployment", "profile:", "profile_deployment")])
+        jobs.with_wake_channels(&[(DEPLOYMENT, "profile:", PROFILE)])
     };
     Ok(jobs
         .with_fleet_jobs(fleet_jobs)

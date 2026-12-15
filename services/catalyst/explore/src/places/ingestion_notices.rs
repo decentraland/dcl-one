@@ -386,6 +386,9 @@ pub async fn pass_failed(pool: &PgPool, failures: u32, at: NaiveDateTime) -> sql
     )
     .await?;
     tx.commit().await?;
+    if queued {
+        crate::jobs::notify(pool, crate::shared::notifications::wake::MODERATION).await;
+    }
     Ok(queued)
 }
 

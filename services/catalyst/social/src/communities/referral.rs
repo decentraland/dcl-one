@@ -492,6 +492,7 @@ impl Referral {
             .await
             .map_err(login_database_error)?;
         tx.commit().await.map_err(login_database_error)?;
+        crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
         if tier {
             crate::jobs::notify(&self.pool, crate::shared::notifications::wake::REFERRAL).await;
         }
@@ -727,6 +728,7 @@ impl Referral {
         sqlx::query("UPDATE social.referral_progress SET reward_tier=NULL,reward_paid=NULL,reward_retry_at=NULL WHERE invited_user=$1 AND reward_tier=$2")
             .bind(invited).bind(tier).execute(&mut *tx).await.map_err(database_error)?;
         tx.commit().await.map_err(database_error)?;
+        crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
         Ok(RewardAttempt::Settled)
     }
     #[cfg(test)]

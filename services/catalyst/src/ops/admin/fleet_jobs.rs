@@ -154,7 +154,8 @@ impl Publisher {
         label: &str,
         now: Instant,
     ) -> sqlx::Result<()> {
-        let reports = jobs.report();
+        let mut reports = jobs.report();
+        reports.extend(jobs.delivery_reports());
         let mut held = jobs.leases().map(|l| l.observations()).unwrap_or_default();
         held.sort_unstable_by_key(|l| l.acquisition);
         let full =
@@ -210,6 +211,7 @@ fn samples(
     let leases = jobs.leases();
     let by_name: HashMap<_, _> = held.iter().map(|h| (h.name.as_str(), h)).collect();
     let mut matched = HashSet::new();
+    let handlers = jobs.delivery_names();
     let mut samples: Vec<_> = reports
         .iter()
         .map(|j| {
@@ -234,6 +236,7 @@ fn samples(
                 detail_sampled_at: Some(sampled_at),
                 name: bounded_text(&j.name, 128),
                 state: match j.state {
+                    JobState::Running if handlers.contains(&j.name) => "handler",
                     JobState::Running => "running",
                     JobState::Standby => "standby",
                     JobState::StoodDown => "stood-down",
@@ -251,23 +254,14 @@ fn samples(
             }
         })
         .collect();
-    let handlers = jobs.delivery_names();
     for lease in held {
         if !matched.contains(&lease.acquisition) {
-            let (state, progress) = if handlers.contains(&lease.name) {
-                ("handler", "lease held by notification-dispatch")
-            } else {
-                (
-                    "unregistered",
-                    "lease sampled without a matching registry entry",
-                )
-            };
             samples.push(JobSample {
                 detail_sampled_at: Some(sampled_at),
                 name: bounded_text(&lease.name, 128),
-                state: state.into(),
+                state: "unregistered".into(),
                 uptime_secs: 0,
-                progress: Some(progress.into()),
+                progress: Some("lease sampled without a matching registry entry".into()),
                 last_error: None,
                 passes: 0,
                 fleet_wide: true,
@@ -644,6 +638,7 @@ mod tests {
             .find(|j| j.job.name == "test-email")
             .unwrap();
         assert_eq!(handler.job.state, "handler");
+        assert_eq!(handler.job.passes, 1);
         assert_eq!(handler.lease_observation, "held");
         assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
     }

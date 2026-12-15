@@ -106,6 +106,7 @@ impl State {
         jobs.register_delivery(
             "shop-notify-availability",
             PeriodicCfg::every(self.settings.watch_interval.max(Duration::from_secs(1)))
+                .with_batched_wakes()
                 .with_wake(crate::shared::notifications::wake::CATALOGUE)
                 .with_jitter(Duration::from_secs(5))
                 .with_error_backoff(Duration::from_secs(600)),

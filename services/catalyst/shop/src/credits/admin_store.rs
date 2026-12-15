@@ -216,8 +216,12 @@ impl Credits {
         grant: GrantRequest<'_>,
     ) -> Result<GrantOutcome, ApiError> {
         let mut tx = self.pool.begin().await?;
+        let notify = grant.kind == "grant";
         let outcome = self.admin_grant_credits_in_tx(&mut tx, grant).await?;
         tx.commit().await?;
+        if notify && !outcome.replayed {
+            crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
+        }
         Ok(outcome)
     }
 

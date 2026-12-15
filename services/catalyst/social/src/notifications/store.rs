@@ -22,6 +22,16 @@ use crate::identity::Address;
 use crate::shared::notifications::UPSERT_TAIL;
 pub(crate) use crate::shared::notifications::details_flag;
 pub(super) use crate::shared::notifications::{DELIVERY_ROWS_SQL, insert_event_notifications};
+/// A pool write commits before the best-effort wake. Transactions must
+/// signal after their outer commit, never from a savepoint.
+pub async fn insert_and_notify(pool: &PgPool, batch: &[NewNotification]) -> sqlx::Result<u64> {
+    let (count, pending) = crate::shared::notifications::queue_notifications(pool, batch).await?;
+    if pending {
+        crate::jobs::notify(pool, crate::shared::notifications::wake::DELIVERY).await;
+    }
+    Ok(count)
+}
+
 pub use crate::shared::notifications::{
     NewNotification, insert_keyed_notification, insert_notifications,
 };
@@ -337,13 +347,16 @@ impl NotificationsStore {
                 "#,
                 tail = *UPSERT_TAIL
             );
-            let inserted: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            let (inserted, pending): (i64, bool) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
                 .bind(kind)
                 .bind(metadata)
                 .bind(broadcast_key)
                 .bind(now)
                 .fetch_one(&self.pool)
                 .await?;
+            if pending {
+                crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
+            }
             return Ok(crate::casts::nonneg_u64(inserted));
         };
         if list.is_empty() {
@@ -369,7 +382,7 @@ impl NotificationsStore {
             "#,
             tail = *UPSERT_TAIL
         );
-        let inserted: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        let (inserted, pending): (i64, bool) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
             .bind(&ids)
             .bind(&targets)
             .bind(kind)
@@ -378,6 +391,9 @@ impl NotificationsStore {
             .bind(now)
             .fetch_one(&self.pool)
             .await?;
+        if pending {
+            crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
+        }
         Ok(crate::casts::nonneg_u64(inserted))
     }
 
@@ -859,7 +875,7 @@ mod pg_tests {
         let mut tx = pool.begin().await.unwrap();
         insert_notifications(&mut *tx, &batch).await.unwrap();
         tx.rollback().await.unwrap();
-        insert_notifications(
+        insert_and_notify(
             &pool,
             &[NewNotification::now(
                 a,
@@ -869,8 +885,8 @@ mod pg_tests {
         )
         .await
         .unwrap();
-        insert_notifications(&pool, &batch).await.unwrap();
-        insert_notifications(&pool, &batch).await.unwrap();
+        insert_and_notify(&pool, &batch).await.unwrap();
+        insert_and_notify(&pool, &batch).await.unwrap();
         // A final, separate notification gives a deterministic end marker.
         sqlx::query("SELECT pg_notify('catalyst_jobs', 'done')")
             .execute(&pool)

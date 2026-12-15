@@ -1914,6 +1914,7 @@ pub struct PeriodicCfg {
     /// failure up to this cap; `None` keeps the plain interval.
     pub error_backoff_max: Option<Duration>,
     wake_topics: Vec<&'static str>,
+    wake_min_gap: Duration,
 }
 
 impl PeriodicCfg {
@@ -1924,6 +1925,7 @@ impl PeriodicCfg {
             run_on_start: true,
             error_backoff_max: None,
             wake_topics: Vec::new(),
+            wake_min_gap: Duration::from_secs(1),
         }
     }
 
@@ -1934,6 +1936,13 @@ impl PeriodicCfg {
         if !self.wake_topics.contains(&topic) {
             self.wake_topics.push(topic);
         }
+        self
+    }
+
+    /// Batch high-rate source changes. Limit early passes to four per
+    /// recovery interval. Low-volume queues keep the one-second default.
+    pub fn with_batched_wakes(mut self) -> Self {
+        self.wake_min_gap = (self.interval / 4).max(Duration::from_secs(1));
         self
     }
 

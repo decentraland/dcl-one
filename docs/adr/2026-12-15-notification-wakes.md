@@ -11,9 +11,12 @@ receives a topic or the next deadline arrives. No process starts per event.
 The 23 former periodic registrations are now handlers. Each has one
 pending signal and at most one pass in flight. A single scheduler polls
 the active passes concurrently and sleeps until the next deadline or
-signal. A blocked provider, panic or retry delay on one route leaves the
-others runnable. On shutdown, dispatch stops accepting work and drains
-active passes within the server's shutdown budget.
+signal. Asynchronous network waits, handler panics and retry delays leave
+other handlers runnable. All handlers share a Tokio task. Synchronous
+blocking or CPU-heavy work would stall them all, so handlers must yield
+and move blocking computation to a blocking pool. On shutdown the
+dispatcher releases idle leases immediately and releases each remaining
+lease when its pass finishes, within the server's shutdown budget.
 
 ## Channels and delivery
 
@@ -39,7 +42,9 @@ could put a queue on a server unable to deliver it. Each eligible replica
 therefore competes only for the routes it can run. A takeover checks
 durable inputs even if the previous owner missed a signal. The operator
 console lists the local dispatcher and labels its held leases as `handler`.
-Per-handler metrics keep their original names.
+Each handler has its own status, pass count, progress and last error.
+The console also reports standby and ineligible handlers. Metrics keep
+their original names. Each lease acquisition applies the startup jitter.
 
 Keep the sender and signing configuration consistent on all replicas
 eligible for Social email and on all Credits writers. With the existing
@@ -59,8 +64,10 @@ The listener needs one additional session per participating server.
 No additional broker or event table is required. The source transaction
 and the signal have different failure boundaries. A failed post-commit
 signal delays processing until another wake or the scheduled pass.
-Signals inside a transaction disappear on rollback and can prevent
-commit if PostgreSQL exhausts its notification queue.
+Writers send the new hints only after the outer transaction commits.
+The underlying work survives a full PostgreSQL notification queue.
+High-volume index, catalogue and activity handlers batch early wakes
+for a quarter of the recovery interval, with a one-second minimum.
 
 Watch publication-to-notice delay, outstanding work, database calls per
 pass and notification queue usage. Keep existing intervals until recovery

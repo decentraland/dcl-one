@@ -1172,8 +1172,7 @@ async fn a_room_closed_out_of_band_reaches_its_audience_as_ended() {
     assert_eq!(rig.start(&rig.owner).await, "Ok");
     voice_updates(&mut to_member);
     voice_updates(&mut to_guest);
-    let id = crate::CommunityId::from_uuid(rig.community);
-    directory.community_voice_room_closed(id).await;
+    directory.community_voice_rooms_closed().await;
     assert!(voice_updates(&mut to_member).is_empty());
     assert!(voice_updates(&mut to_guest).is_empty());
     assert!(
@@ -1211,7 +1210,7 @@ async fn a_room_closed_out_of_band_reaches_its_audience_as_ended() {
     let initial = wait_for_dispatch(&jobs, 0).await;
     assert!(voice_updates(&mut to_member).is_empty());
     rig.voice.live.lock().clear();
-    directory.community_voice_room_closed(id).await;
+    directory.community_voice_rooms_closed().await;
     let closed = wait_for_dispatch(&jobs, initial).await;
     for rx in [&mut to_member, &mut to_guest] {
         let ended = voice_updates(rx);
@@ -1222,7 +1221,7 @@ async fn a_room_closed_out_of_band_reaches_its_audience_as_ended() {
         );
         assert!(ended[0].ended_at.is_some());
     }
-    directory.community_voice_room_closed(id).await;
+    directory.community_voice_rooms_closed().await;
     wait_for_dispatch(&jobs, closed).await;
     assert!(
         jobs.shutdown(std::time::Duration::from_secs(5))
@@ -1235,7 +1234,7 @@ async fn a_room_closed_out_of_band_reaches_its_audience_as_ended() {
     rig.voice.live.lock().clear();
     assert_eq!(rig.start(&rig.owner).await, "Ok");
     assert_eq!(rig.end(&rig.owner).await, "Ok");
-    directory.community_voice_room_closed(id).await;
+    directory.community_voice_rooms_closed().await;
     let seen = voice_updates(&mut to_member);
     assert_eq!(seen.len(), 2, "STARTED and one ENDED: {seen:?}");
     rig.drop().await;
