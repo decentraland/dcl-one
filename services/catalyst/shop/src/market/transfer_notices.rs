@@ -238,7 +238,7 @@ pub fn spawn(state: &Arc<MarketplaceState>, jobs: &Jobs) {
              (MARKETPLACE_NFT_INDEX_ENABLED, MARKETPLACE_TRADE_EVENTS_INDEX_ENABLED)"
         );
     }
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "transfer-received-notifications",
         PeriodicCfg::every(Duration::from_secs(POLL_SECS))
             .with_wake(crate::shared::notifications::wake::NFT)

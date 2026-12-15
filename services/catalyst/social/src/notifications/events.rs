@@ -611,7 +611,7 @@ pub async fn run_once(pool: &PgPool, links: &Links, now: NaiveDateTime) -> anyho
 }
 
 pub fn spawn(pool: PgPool, links: Links, jobs: &crate::jobs::Jobs) {
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "event-notifications",
         crate::jobs::PeriodicCfg::every(Duration::from_secs(60))
             .with_wake(crate::shared::notifications::wake::EVENTS)

@@ -410,7 +410,7 @@ async fn catalogue_listings(
 
 pub fn spawn_job(state: &Arc<MarketplaceState>, shop_base_url: String, jobs: &Jobs) {
     let state = state.clone();
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "favorite-discount-notifications",
         PeriodicCfg::every(INTERVAL)
             .with_wake(crate::shared::notifications::wake::COUPONS)

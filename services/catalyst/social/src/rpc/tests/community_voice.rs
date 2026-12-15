@@ -1184,8 +1184,35 @@ async fn a_room_closed_out_of_band_reaches_its_audience_as_ended() {
             .unwrap()
             .is_some()
     );
+    // Start the actual dispatcher while the room is still active. Only a
+    // committed close signal should advance the next check before its timer.
+    let jobs = crate::jobs::Jobs::new().with_wake_pool(rig.pool.clone());
+    crate::rpc::register_voice_notifications(&jobs, rig.ctx.clone(), 60_000);
+    jobs.start_notification_dispatcher();
+    async fn wait_for_dispatch(jobs: &crate::jobs::Jobs, after: u64) -> u64 {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let reports = jobs.report();
+                if reports.iter().any(|job| {
+                    job.name == "job-wakes" && job.progress.as_deref() == Some("listening")
+                }) && let Some(job) = reports
+                    .iter()
+                    .find(|job| job.name == "notification-dispatch" && job.passes > after)
+                {
+                    assert_eq!(job.last_error, None);
+                    return job.passes;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+    let initial = wait_for_dispatch(&jobs, 0).await;
+    assert!(voice_updates(&mut to_member).is_empty());
     rig.voice.live.lock().clear();
-    rig.ctx.poll_community_voice_notifications().await.unwrap();
+    directory.community_voice_room_closed(id).await;
+    let closed = wait_for_dispatch(&jobs, initial).await;
     for rx in [&mut to_member, &mut to_guest] {
         let ended = voice_updates(rx);
         assert_eq!(ended.len(), 1, "{ended:?}");
@@ -1196,7 +1223,12 @@ async fn a_room_closed_out_of_band_reaches_its_audience_as_ended() {
         assert!(ended[0].ended_at.is_some());
     }
     directory.community_voice_room_closed(id).await;
-    rig.ctx.poll_community_voice_notifications().await.unwrap();
+    wait_for_dispatch(&jobs, closed).await;
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(5))
+            .await
+            .is_empty()
+    );
     assert!(voice_updates(&mut to_member).is_empty(), "once");
 
     // ended by the procedure: the runtime's closed-room report adds nothing

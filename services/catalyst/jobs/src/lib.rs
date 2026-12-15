@@ -18,6 +18,10 @@
 //! with [`Jobs::new`] and no leases (tests, a node
 //! that never runs a second process) runs them unconditionally.
 //!
+//! The local notification dispatcher runs fleet-wide handlers registered
+//! through [`Jobs::register_delivery`]. Each handler follows the same lease
+//! rules as an independent periodic job.
+//!
 //! The lease keeps a fleet-wide job to one runner at a time only up to its
 //! cancellation point. Every lease statement and the keeper's wait for the
 //! lease session are bounded by [`LeaseSettings::keepalive`], so this process
@@ -33,6 +37,7 @@
 //! call, a blob) cannot be made atomic with the check and keep their own
 //! guard (a durable claim on the row, a compare against a value read).
 
+mod dispatch;
 mod instrumentation;
 mod wake;
 pub use instrumentation::FAMILIES;
@@ -326,6 +331,7 @@ pub struct Jobs {
     standby_jobs: &'static [&'static str],
     first_pass_now: bool,
     wakes: wake::Wakes,
+    deliveries: Mutex<dispatch::Deliveries>,
 }
 
 impl Default for Jobs {
@@ -346,6 +352,7 @@ impl Jobs {
             standby_jobs: &[],
             first_pass_now: false,
             wakes: wake::Wakes::default(),
+            deliveries: Mutex::default(),
         }
     }
 
@@ -363,6 +370,7 @@ impl Jobs {
             standby_jobs: &[],
             first_pass_now: false,
             wakes: wake::Wakes::default(),
+            deliveries: Mutex::default(),
         }
         .with_wake_pool(pool);
         let keepalive = leases.settings.keepalive;

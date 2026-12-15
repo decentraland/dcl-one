@@ -2,8 +2,8 @@
 //! (`events::hooks`), the places moderation (`places::moderation`) and the
 //! place ingestion (`places::ingestion_notices`) capture in their own
 //! transaction, one table (`explore.moderation_hooks`)
-//! whose `channel` names the webhook each row goes to, and one leased
-//! worker (`moderation-hook`, every minute) that posts outside the
+//! whose `channel` names the webhook each row goes to, and the leased
+//! dispatcher handler (`moderation-hook`, on wake or every minute) that posts outside the
 //! transaction: at least once (Slack has no idempotency contract), six
 //! attempts with exponential backoff from thirty seconds, thirty days of
 //! retention for completed and exhausted rows, deliverable retries never
@@ -431,7 +431,7 @@ pub(crate) fn spawn(
     links: Links,
     jobs: &crate::jobs::Jobs,
 ) {
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "moderation-hook",
         crate::jobs::PeriodicCfg::every(Duration::from_secs(60)).with_wake(WAKE_TOPIC),
         move |_| {

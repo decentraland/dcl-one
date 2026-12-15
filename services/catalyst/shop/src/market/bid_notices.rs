@@ -366,7 +366,7 @@ pub fn spawn(settings: Settings, sales_index_enabled: bool, pool: PgPool, jobs: 
         sales_index_enabled,
         "bid_received producer up: reads the published Polygon sales and nft indexes"
     );
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "bid-notifications",
         PeriodicCfg::every(Duration::from_secs(POLL_SECS))
             .with_wake(crate::shared::notifications::wake::SALES)

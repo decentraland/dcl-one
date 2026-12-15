@@ -351,7 +351,7 @@ pub fn spawn(
         sales_index_enabled,
         "royalties_earned producer up: reads the published Polygon nft and sales indexes"
     );
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "royalty-notifications",
         PeriodicCfg::every(Duration::from_secs(POLL_SECS))
             .with_wake(crate::shared::notifications::wake::NFT)

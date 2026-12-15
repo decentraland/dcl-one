@@ -7,7 +7,7 @@
 //! `from` is the signer, and its `to` is told `tip_received`. The forward
 //! arrives before the index reaches the transaction, so it is kept as a
 //! claim (`shop.tip_claim`) and resolved then, by the request itself or the
-//! `tip-notifications` job. A claim is kept until the published index can
+//! `tip-notifications` handler. A claim is kept until the published index can
 //! decide it, through any outage or lag: it expires only once the published
 //! head's block time is [`CLAIM_WINDOW_SECS`] past the claim with no transfer
 //! of the signer in that transaction, so the transaction was not mined within
@@ -812,7 +812,7 @@ pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
         );
     }
     let pool = state.pool.clone();
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "tip-notifications",
         PeriodicCfg::every(Duration::from_secs(POLL_SECS))
             .with_wake(crate::shared::notifications::wake::TIPS)

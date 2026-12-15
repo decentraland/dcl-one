@@ -207,7 +207,7 @@ pub async fn run_once(pool: &PgPool) -> anyhow::Result<u64> {
 }
 
 pub fn spawn(pool: PgPool, jobs: &crate::jobs::Jobs) {
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "land-transfer-notifications",
         crate::jobs::PeriodicCfg::every(Duration::from_secs(POLL_SECS))
             .with_wake(crate::shared::notifications::wake::LAND)
@@ -239,7 +239,7 @@ mod tests {
                     job.name == "job-wakes" && job.progress.as_deref() == Some("listening")
                 }) && let Some(job) = reports
                     .iter()
-                    .find(|job| job.name == "land-transfer-notifications" && job.passes > after)
+                    .find(|job| job.name == "notification-dispatch" && job.passes > after)
                 {
                     assert_eq!(job.last_error, None);
                     return job.passes;
@@ -446,6 +446,7 @@ mod tests {
         )
         .with_first_pass_now(true);
         spawn(pool.clone(), &jobs);
+        jobs.start_notification_dispatcher();
         let initial = wait_for_land_pass(&jobs, 0).await;
         event(base + 10, 0, estate, "43", wallet.clone()).await;
         let count = || {
