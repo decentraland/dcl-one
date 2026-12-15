@@ -31,7 +31,8 @@ thread_local! {
     static MADE: RefCell<HashMap<String, MessageDescriptor>> = RefCell::default();
 }
 
-/// The descriptor of a shape's component message: none for a shape that is not whole.
+/// The descriptor of a shape's component message: none for a shape that is not whole, or has a
+/// message inside itself.
 ///
 /// Each shape's messages are in a package of their own (`shape<n>`, `n` counting the shapes
 /// made): the writer and the reader keep what they make of a message by its full name.
@@ -162,6 +163,39 @@ fn message(fields: &str, count: usize, package: &str) -> Option<DescriptorProto>
     Some(made)
 }
 
+/// Whether some message is inside itself, however far down. A scene can hand the core a shape
+/// of its own making, and the writer goes as deep as the value does.
+fn circular(messages: &[DescriptorProto]) -> bool {
+    let places: HashMap<&str, usize> = messages
+        .iter()
+        .enumerate()
+        .map(|(at, message)| (message.name(), at))
+        .collect();
+    let inside = messages
+        .iter()
+        .map(|message| {
+            let types = message.field.iter().filter_map(|field| {
+                let (_, name) = field.type_name.as_deref()?.rsplit_once('.')?;
+                places.get(name).copied()
+            });
+            types.collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    // take away each message with nothing inside it but what is taken away already
+    let mut left = (0..messages.len()).collect::<Vec<_>>();
+    let mut taken = vec![false; messages.len()];
+    loop {
+        let before = left.len();
+        left.retain(|&at| {
+            taken[at] = inside[at].iter().all(|&of| taken[of]);
+            !taken[at]
+        });
+        if left.len() == before {
+            return before > 0;
+        }
+    }
+}
+
 fn made_of(shape: &str, package: &str) -> Option<MessageDescriptor> {
     let messages = shape.split('|').collect::<Vec<_>>();
     let mut file = FileDescriptorProto {
@@ -174,6 +208,9 @@ fn made_of(shape: &str, package: &str) -> Option<MessageDescriptor> {
         let mut made = message(fields, messages.len(), package)?;
         made.name = Some(format!("M{at}"));
         file.message_type.push(made);
+    }
+    if circular(&file.message_type) {
+        return None;
     }
     let pool =
         DescriptorPool::from_file_descriptor_set(FileDescriptorSet { file: vec![file] }).ok()?;

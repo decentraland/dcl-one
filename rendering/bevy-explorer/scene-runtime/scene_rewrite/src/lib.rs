@@ -5,7 +5,7 @@
 
 pub mod carried;
 pub mod census;
-pub mod codecs;
+mod codecs;
 pub mod core;
 pub mod fit;
 mod print;

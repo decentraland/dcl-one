@@ -134,6 +134,17 @@ pub(super) fn run_script(
     let wasm = std::fs::read(format!("{GUESTS}/built/js_guest.wasm"))
         .expect("build the interpreter guest first");
     let module = Module::new(&ENGINE, wasm).unwrap();
+    run_script_in(module, script, engine, network, ticks)
+}
+
+/// The same, in the guest `module`.
+pub(super) fn run_script_in(
+    module: Module,
+    script: &str,
+    engine: Engine,
+    network: Option<fn() -> HttpClient>,
+    ticks: usize,
+) -> Vec<String> {
     let source = format!(
         r#"
         const {{ crdtSendToRenderer }} = require('~system/EngineApi');

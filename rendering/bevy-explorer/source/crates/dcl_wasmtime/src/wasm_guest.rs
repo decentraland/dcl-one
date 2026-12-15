@@ -2071,6 +2071,55 @@ mod tests {
         assert!(rewriter().is_some());
     }
 
+    // Every shape of the tables is one the guest's core writes a component in: one it did not
+    // take would leave the component to the scene's javascript, and say nothing.
+    #[test]
+    #[cfg_attr(
+        not(feature = "embed-scene-runtime"),
+        ignore = "needs the scene runtime built: see scene-runtime/README.md"
+    )]
+    fn the_guest_takes_every_shape_of_the_tables() {
+        prepare_runtime_files();
+        let (_, tables) = runtime(RuntimeAsset::Tables).unwrap();
+        let tables = String::from_utf8(tables.unwrap().into_owned()).unwrap();
+        // a line of its length, and then the shape
+        let mut lines = tables.lines();
+        let mut shapes = Vec::new();
+        while let Some(line) = lines.next() {
+            if let Some(length) = line.strip_prefix("shape\t") {
+                let shape = lines.next().unwrap();
+                assert_eq!(length, shape.len().to_string());
+                shapes.push(shape);
+            }
+        }
+        assert!(!shapes.is_empty());
+        let script = format!(
+            r##"
+            const store = require('~system/EngineApi').ecs.store;
+            let id = 5000;
+            const takes = (shape) => {{
+                const own = {{ iterator() {{}}, has() {{}}, get() {{}} }};
+                const kind = `PBThing:${{shape}}`;
+                return store.take(id++, kind, new Map(), new Set(), own, (value) => value).written;
+            }};
+            async function run() {{
+                const shapes = {shapes};
+                console.log(`refused ${{shapes.filter((shape) => !takes(shape)).join(' ')}}.`);
+                // two messages with the same one inside, the later of them the one before it
+                console.log(`shared ${{takes('1:a:present:#1,2:b:present:#2|1:x:default:float|1:c:present:#1')}}`);
+                const not = [
+                    '1:a:present:#0', '1:a:present:#1|1:b:present:#0', '1:a:present:#1', '1:a:default',
+                    '1:a:default:number', '1:a:repeated:float', '1:a:packed:string', '1:a:oneof:float',
+                ];
+                console.log(`taken ${{not.filter(takes).join(' ')}}.`);
+            }}
+            "##,
+            shapes = serde_json::to_string(&shapes).unwrap()
+        );
+        let logs = http::run_script_in(interpreter().unwrap(), &script, Engine::default(), None, 3);
+        http::assert_logged(&logs, &["refused .", "shared true", "taken ."]);
+    }
+
     // The same bundle has to drive the engine the same way in the guest as in V8.
     #[test]
     #[ignore = "needs the guest and the scene built: see scene-runtime/README.md"]

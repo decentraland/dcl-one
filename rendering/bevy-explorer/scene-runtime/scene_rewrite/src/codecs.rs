@@ -13,11 +13,12 @@
 //! A codec is known by its print (`print.rs`), learnt with what it writes from a build of each
 //! SDK with its names kept (`learnt`): for each field, its number, where on the value it is,
 //! when it is written and as what. When the tables are packed, each learnt codec of a
-//! component is made a shape, with the prints of it and of every codec it calls (`natives`). A
-//! bundle's component is in a shape when the bundle has all the prints of it, and has those of
-//! no other shape of it (`native`).
+//! component is made a shape, with the print of it and of each codec it calls, in the order it
+//! calls them (`natives`). A bundle's component is in a shape when the codec the bundle defines
+//! it with is that one, and each codec that one calls is the one called there (`native_in`): a
+//! print does not say which codecs a codec calls, and two that write alike have one print.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use oxc::{
     allocator::Allocator,
@@ -25,10 +26,11 @@ use oxc::{
     ast_visit::{walk, Visit},
     parser::Parser,
     span::SourceType,
+    syntax::symbol::SymbolId,
 };
 
 use crate::{
-    read::{Bound, Form},
+    read::{Bound, Form, Found, Name},
     seams::Script,
 };
 
@@ -110,6 +112,20 @@ impl Codec {
     }
 }
 
+/// What a generated namespace is given, `(function (a) { ... })(b || (b = {}))`: `b`.
+fn given<'s>(script: &'s Script, namespace: &Found) -> Option<&'s Name> {
+    if namespace.form == Form::Declaration || namespace.argument.is_none() {
+        return None;
+    }
+    let names = &script.read.names;
+    let name = names.get(names.partition_point(|name| name.start < namespace.end))?;
+    script.text[namespace.end as usize..name.start as usize]
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .eq(")(".chars())
+        .then_some(name)
+}
+
 /// The codecs of a build of the SDK with its names kept. Each is a generated namespace,
 /// `(function (PBName2) { function encode(message, writer) { ... } ... })(PBName || ...)`, and is
 /// known by its `encode`.
@@ -139,23 +155,11 @@ pub fn learnt(reference: &Script) -> Result<Vec<Codec>, String> {
             })
             .max_by_key(|outer| outer.start)
             .ok_or_else(|| failed("it is in no function"))?;
-        if namespace.form != Form::Expression || namespace.argument.is_none() {
-            return Err(failed("it is not in a generated namespace"));
-        }
-        let given = names
-            .iter()
-            .find(|name| name.start >= namespace.end)
-            .ok_or_else(|| failed("its namespace is given nothing"))?;
-        let between: String = text[namespace.end as usize..given.start as usize]
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
+        let given = given(reference, namespace)
+            .ok_or_else(|| failed("it is not in a generated namespace"))?;
         let Bound::To(symbol) = given.bound else {
             return Err(failed("its namespace is given a name bound to nothing"));
         };
-        if between != ")(" {
-            return Err(failed("its namespace is not called with its own name"));
-        }
         found.push((
             index,
             symbol,
@@ -658,7 +662,18 @@ pub fn written(codecs: &[Codec]) -> String {
     out
 }
 
+/// Whether a text is a name and nothing else: what is said of a codec goes into the script of
+/// each bundle that has it.
+#[cfg(not(target_arch = "wasm32"))]
+fn a_name(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+
 /// The codecs of a file `written` wrote.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn parsed(text: &str) -> Result<Vec<Codec>, String> {
     let broken = |why: &str| format!("the codecs are not whole: {why}");
     let mut codecs: Vec<Codec> = Vec::new();
@@ -673,6 +688,9 @@ pub fn parsed(text: &str) -> Result<Vec<Codec>, String> {
                 rest = after[length..]
                     .strip_prefix('\n')
                     .ok_or_else(|| broken("a print's end"))?;
+                if !a_name(name) {
+                    return Err(broken("a codec's name"));
+                }
                 codecs.push(Codec {
                     name: (*name).to_owned(),
                     module: (*module).to_owned(),
@@ -691,8 +709,12 @@ pub fn parsed(text: &str) -> Result<Vec<Codec>, String> {
                     .ok_or_else(|| broken("how a field is written"))?;
                 let kind = match kind.strip_prefix('@') {
                     Some(at) => Kind::Message(at.parse().map_err(|_| broken("a codec's place"))?),
-                    None => Kind::Scalar((*kind).to_owned()),
+                    None if wire(kind).is_some() => Kind::Scalar((*kind).to_owned()),
+                    None => return Err(broken("what a field is written as")),
                 };
+                if !path.split('.').all(a_name) {
+                    return Err(broken("where a field is"));
+                }
                 codec.fields.push(Field {
                     number: number.parse().map_err(|_| broken("a field's number"))?,
                     path: path.split('.').map(str::to_owned).collect(),
@@ -714,58 +736,38 @@ pub fn parsed(text: &str) -> Result<Vec<Codec>, String> {
     Ok(codecs)
 }
 
-/// What the packed tables say of the codecs: the prints, the shapes (`shape_of`), and for each
-/// component the ways a bundle can have it.
+/// What the packed tables say of the codecs: the prints, the codecs, the shapes (`shape_of`),
+/// and for each component the ways a bundle can have it.
 #[derive(Default, PartialEq, Eq, Debug)]
 pub struct Natives {
     pub prints: Vec<String>,
+    pub codecs: Vec<Calls>,
     pub shapes: Vec<String>,
     pub components: Vec<(String, Vec<Way>)>,
 }
 
-/// A way a bundle can have a component, by a learnt codec of it: that codec's own print, the
-/// prints of it and of every codec it calls (indices into `Natives::prints`), and the shape
-/// those are (an index into `Natives::shapes`), none for a codec that writes a map.
+/// A learnt codec, as a bundle is known to have it by: its print (an index into
+/// `Natives::prints`), and the codecs it calls in the order it first calls each (indices into
+/// `Natives::codecs`, of codecs before it).
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Calls {
+    pub print: usize,
+    pub calls: Vec<usize>,
+}
+
+/// A way a bundle can have a component: its codec (an index into `Natives::codecs`), and the
+/// shape that is (an index into `Natives::shapes`), none for a codec the core does not write
+/// as (`shape_of`).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Way {
-    pub own: usize,
-    pub prints: Vec<usize>,
+    pub codec: usize,
     pub shape: Option<usize>,
 }
 
 impl Natives {
-    /// The components whose codecs a bundle has, given the bundle's prints: those it has the
-    /// own print of a learnt codec of. Each with the shape they are where the ways it has whole
-    /// (every print) are of one shape, and none where they are of two, of none or none is whole:
-    /// those the core is not to write. A component the bundle has no codec of is not here.
-    pub fn native<'n>(&'n self, has: &dyn Fn(&str) -> bool) -> Vec<(&'n str, Option<&'n str>)> {
-        let present = self
-            .prints
-            .iter()
-            .map(|print| has(print))
-            .collect::<Vec<_>>();
-        self.components
-            .iter()
-            .filter(|(_, ways)| ways.iter().any(|way| present[way.own]))
-            .map(|(name, ways)| {
-                let mut shapes = ways
-                    .iter()
-                    .filter(|way| way.prints.iter().all(|&at| present[at]))
-                    .map(|way| way.shape);
-                let shape = match shapes.next() {
-                    Some(Some(shape)) if shapes.all(|other| other == Some(shape)) => {
-                        Some(self.shapes[shape].as_str())
-                    }
-                    _ => None,
-                };
-                (name.as_str(), shape)
-            })
-            .collect()
-    }
-
     /// As the file of the packed tables: each print and each shape as a line of its length and
-    /// then itself, then a line for each way of a component: its own print, its prints, and its
-    /// shape (`-` for none).
+    /// then itself, a line for each codec, of its print and those it calls, then a line for each
+    /// way of a component: its codec and its shape (`-` for none).
     pub fn written(&self) -> String {
         let mut out = String::new();
         for print in &self.prints {
@@ -774,15 +776,14 @@ impl Natives {
         for shape in &self.shapes {
             out.push_str(&format!("shape\t{}\n{shape}\n", shape.len()));
         }
+        for codec in &self.codecs {
+            let calls = codec.calls.iter().map(usize::to_string).collect::<Vec<_>>();
+            out.push_str(&format!("codec\t{}\t{}\n", codec.print, calls.join(",")));
+        }
         for (name, ways) in &self.components {
             for way in ways {
-                let prints = way.prints.iter().map(usize::to_string).collect::<Vec<_>>();
                 let shape = way.shape.map_or("-".to_owned(), |shape| shape.to_string());
-                out.push_str(&format!(
-                    "component\t{name}\t{}\t{}\t{shape}\n",
-                    way.own,
-                    prints.join(",")
-                ));
+                out.push_str(&format!("component\t{name}\t{}\t{shape}\n", way.codec));
             }
         }
         out
@@ -806,32 +807,37 @@ impl Natives {
                         _ => natives.shapes.push(text.to_owned()),
                     }
                 }
-                ["component", name, own, prints, shape] => {
-                    let print = |at: &str| {
+                ["codec", print, calls] => {
+                    let place = |at: &str, of: usize| {
                         at.parse::<usize>()
                             .ok()
-                            .filter(|&at| at < natives.prints.len())
-                            .ok_or_else(|| broken("a print's place"))
+                            .filter(|&at| at < of)
+                            .ok_or_else(|| broken("the place of what a codec is of"))
                     };
-                    let own = print(own)?;
-                    let prints = prints
+                    let print = place(print, natives.prints.len())?;
+                    // none calls itself, or one that calls it
+                    let calls = calls
                         .split(',')
-                        .map(print)
+                        .filter(|at| !at.is_empty())
+                        .map(|at| place(at, natives.codecs.len()))
                         .collect::<Result<Vec<_>, _>>()?;
-                    if !prints.contains(&own) {
-                        return Err(broken("a way without its own print"));
-                    }
-                    let shape = match *shape {
-                        "-" => None,
-                        shape => Some(
-                            shape
-                                .parse::<usize>()
-                                .ok()
-                                .filter(|&at| at < natives.shapes.len())
-                                .ok_or_else(|| broken("a shape's place"))?,
-                        ),
+                    natives.codecs.push(Calls { print, calls });
+                    rest = after;
+                }
+                ["component", name, codec, shape] => {
+                    let place = |at: &str, of: usize| {
+                        at.parse::<usize>()
+                            .ok()
+                            .filter(|&at| at < of)
+                            .ok_or_else(|| broken("the place of what a component is of"))
                     };
-                    let way = Way { own, prints, shape };
+                    let way = Way {
+                        codec: place(codec, natives.codecs.len())?,
+                        shape: match *shape {
+                            "-" => None,
+                            shape => Some(place(shape, natives.shapes.len())?),
+                        },
+                    };
                     match natives.components.last_mut() {
                         Some((last, ways)) if last == name => ways.push(way),
                         _ => natives.components.push(((*name).to_owned(), vec![way])),
@@ -840,7 +846,7 @@ impl Natives {
                 }
                 _ => {
                     return Err(broken(
-                        "a line that is neither a print, a shape nor a component",
+                        "a line that is neither a print, a shape, a codec nor a component",
                     ))
                 }
             }
@@ -849,7 +855,8 @@ impl Natives {
     }
 }
 
-/// The codecs a codec calls, itself included: what a bundle has to have the prints of.
+/// The codecs a codec calls, itself included.
+#[cfg(not(target_arch = "wasm32"))]
 fn closure(codecs: &[Codec], at: usize) -> Vec<usize> {
     let mut all = vec![at];
     let mut next = 0;
@@ -870,6 +877,7 @@ fn closure(codecs: &[Codec], at: usize) -> Vec<usize> {
 /// and every message it calls, `|` between, its own first; a message its fields as it writes
 /// them, `,` between, each `number:property:how:type`. None for a codec that writes a map,
 /// which the guest makes no shape of, or a list of numbers unpacked, which it writes packed.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn shape_of(codecs: &[Codec], at: usize) -> Option<String> {
     let all = closure(codecs, at);
     let mut messages = Vec::new();
@@ -903,43 +911,22 @@ pub fn shape_of(codecs: &[Codec], at: usize) -> Option<String> {
     Some(messages.join("|"))
 }
 
-/// Of every build's codecs, the shape of each component and the prints that tell it. A build's
-/// own codec of a component is a way whole in a bundle of it, so such a bundle has its
-/// component in its own shape or, with the prints of another shape too, left to its codec.
+/// Of every build's codecs, the shape of each component and the codec that tells it.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn natives(builds: &[(String, Vec<Codec>)]) -> Natives {
     let mut natives = Natives::default();
-    let mut prints: HashMap<String, usize> = HashMap::new();
-    let mut shapes: HashMap<String, usize> = HashMap::new();
+    let mut places = Places::default();
     for (_, codecs) in builds {
         for (at, codec) in codecs.iter().enumerate() {
             let Some(name) = codec.component() else {
                 continue;
             };
-            let shape = shape_of(codecs, at).map(|shape| {
-                *shapes.entry(shape.clone()).or_insert_with(|| {
-                    natives.shapes.push(shape);
-                    natives.shapes.len() - 1
-                })
-            });
-            let mut place = |print: &String| {
-                *prints.entry(print.clone()).or_insert_with(|| {
-                    natives.prints.push(print.clone());
-                    natives.prints.len() - 1
-                })
+            let Some(codec) = places.codec(&mut natives, codecs, at, &mut Vec::new()) else {
+                continue;
             };
-            let own = place(&codec.print);
-            let mut called = closure(codecs, at)
-                .into_iter()
-                .map(|called| place(&codecs[called].print))
-                .collect::<Vec<_>>();
-            called.sort_unstable();
-            called.dedup();
-            let way = Way {
-                own,
-                prints: called,
-                shape,
-            };
+            let shape = shape_of(codecs, at)
+                .map(|shape| place(&mut places.shapes, &mut natives.shapes, shape));
+            let way = Way { codec, shape };
             match natives.components.iter_mut().find(|(of, _)| of == name) {
                 Some((_, ways)) if ways.contains(&way) => {}
                 Some((_, ways)) => ways.push(way),
@@ -951,27 +938,176 @@ pub fn natives(builds: &[(String, Vec<Codec>)]) -> Natives {
     natives
 }
 
-/// The components a bundle's own SDK has codecs of, each with the shape its prints tell, and
-/// none where they tell none: that of a codec no table has among them, which an SDK newer than
-/// the tables can bring.
-pub fn native_in<'n>(bundle: &'n Script, natives: &'n Natives) -> Vec<(&'n str, Option<&'n str>)> {
-    let prints: HashSet<&str> = bundle
-        .prints
-        .iter()
-        .map(|print| print.text.as_str())
-        .collect();
-    let mut native = natives.native(&|print| prints.contains(print));
-    for name in defined(&bundle.text) {
-        if native.iter().all(|(known, _)| *known != name) {
-            native.push((name, None));
-        }
-    }
-    native
+/// Where each thing of a list is, for it to be there once.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct Places {
+    prints: HashMap<String, usize>,
+    codecs: HashMap<Calls, usize>,
+    shapes: HashMap<String, usize>,
 }
 
-/// The protobuf messages a script defines components of, as the SDK's generated code says it
-/// of each: `protocolBuffer: "PBThing"`.
-fn defined(text: &str) -> impl Iterator<Item = &str> {
+#[cfg(not(target_arch = "wasm32"))]
+fn place<T: Clone + Eq + std::hash::Hash>(
+    places: &mut HashMap<T, usize>,
+    list: &mut Vec<T>,
+    thing: T,
+) -> usize {
+    *places.entry(thing.clone()).or_insert_with(|| {
+        list.push(thing);
+        list.len() - 1
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Places {
+    /// Where a build's codec is among the packed ones, those it calls put before it. None for
+    /// one that calls itself, however far down; `within` is what it is called from.
+    fn codec(
+        &mut self,
+        natives: &mut Natives,
+        codecs: &[Codec],
+        at: usize,
+        within: &mut Vec<usize>,
+    ) -> Option<usize> {
+        if within.contains(&at) {
+            return None;
+        }
+        within.push(at);
+        let mut called: Vec<usize> = Vec::new();
+        for field in &codecs[at].fields {
+            match field.kind {
+                Kind::Message(codec) if !called.contains(&codec) => called.push(codec),
+                _ => {}
+            }
+        }
+        let calls = called
+            .into_iter()
+            .map(|codec| self.codec(natives, codecs, codec, within))
+            .collect::<Option<Vec<_>>>()?;
+        within.pop();
+        let print = place(
+            &mut self.prints,
+            &mut natives.prints,
+            codecs[at].print.clone(),
+        );
+        let codec = Calls { print, calls };
+        Some(place(&mut self.codecs, &mut natives.codecs, codec))
+    }
+}
+
+/// The codecs of a bundle, whatever its names are.
+struct Codecs<'s> {
+    script: &'s Script,
+    /// the functions of each generated namespace, by what the namespace is given
+    namespaces: HashMap<SymbolId, Vec<usize>>,
+}
+
+impl<'s> Codecs<'s> {
+    fn of(script: &'s Script) -> Self {
+        let functions = &script.read.functions;
+        let mut order = (0..functions.len()).collect::<Vec<_>>();
+        order.sort_by_key(|&at| functions[at].start);
+        let mut namespaces: HashMap<SymbolId, Vec<usize>> = HashMap::new();
+        // the functions around, each with what it is given if it is a namespace
+        let mut around: Vec<(u32, Option<SymbolId>)> = Vec::new();
+        for at in order {
+            let function = &functions[at];
+            while around.last().is_some_and(|(end, _)| *end <= function.start) {
+                around.pop();
+            }
+            if let Some((_, Some(symbol))) = around.last() {
+                namespaces.entry(*symbol).or_default().push(at);
+            }
+            let symbol = given(script, function).and_then(|name| match name.bound {
+                Bound::To(symbol) => Some(symbol),
+                _ => None,
+            });
+            around.push((function.end, symbol));
+        }
+        Self { script, namespaces }
+    }
+
+    /// What `encode` is called of between two places, `name.encode(...)`, each once and in the
+    /// order it first is.
+    fn called(&self, start: u32, end: u32) -> Vec<SymbolId> {
+        let names = &self.script.read.names;
+        let from = names.partition_point(|name| name.start < start);
+        let mut called = Vec::new();
+        for name in names[from..].iter().take_while(|name| name.start < end) {
+            match name.bound {
+                Bound::To(symbol)
+                    if self.script.text[name.end as usize..].starts_with(".encode(")
+                        && !called.contains(&symbol) =>
+                {
+                    called.push(symbol);
+                }
+                _ => {}
+            }
+        }
+        called
+    }
+
+    /// Whether what is called by a name is a learnt codec, and all it calls are those that calls.
+    fn is(&self, symbol: SymbolId, natives: &Natives, codec: usize) -> bool {
+        let Calls { print, calls } = &natives.codecs[codec];
+        let functions = self.namespaces.get(&symbol);
+        functions.into_iter().flatten().any(|&at| {
+            if self.script.prints[at].text != natives.prints[*print] {
+                return false;
+            }
+            let function = &self.script.read.functions[at];
+            let called = self.called(function.start, function.end);
+            called.len() == calls.len()
+                && called
+                    .iter()
+                    .zip(calls)
+                    .all(|(&symbol, &codec)| self.is(symbol, natives, codec))
+        })
+    }
+}
+
+/// The components a bundle's own SDK has codecs of, each with the shape it is in where the
+/// codec it is defined with is a learnt one, and none where it is not: that of an SDK newer than
+/// the tables, or one the core does not write as. One defined more than once, by a bundle with
+/// more than one copy of the SDK, has a shape when each codec it is defined with is of that one.
+/// (A copy of the CommonJS build calls its codecs through the modules they are in, which tells
+/// nothing of them: such a definition is passed over where there is another.)
+pub fn native_in<'n>(bundle: &'n Script, natives: &'n Natives) -> Vec<(&'n str, Option<&'n str>)> {
+    let codecs = Codecs::of(bundle);
+    let mut shapes: BTreeMap<&str, Vec<Option<usize>>> = BTreeMap::new();
+    for (name, start, end) in defined(&bundle.text) {
+        let shapes = shapes.entry(name).or_default();
+        let ways = natives
+            .components
+            .binary_search_by(|(of, _)| of.as_str().cmp(name))
+            .map_or(&[][..], |at| &natives.components[at].1);
+        for symbol in codecs.called(start, end) {
+            shapes.push(
+                ways.iter()
+                    .find(|way| codecs.is(symbol, natives, way.codec))
+                    .and_then(|way| way.shape),
+            );
+        }
+    }
+    shapes
+        .into_iter()
+        .map(|(name, shapes)| {
+            let shape = match shapes.first() {
+                Some(Some(shape)) if shapes.iter().all(|other| *other == Some(*shape)) => {
+                    Some(natives.shapes[*shape].as_str())
+                }
+                _ => None,
+            };
+            (name, shape)
+        })
+        .collect()
+}
+
+/// The protobuf messages a script names as components', `protocolBuffer: "PBThing"`: each with
+/// where what defines it is, from its start to that name. That is empty where the name is in no
+/// definition, as in the data of a composite.
+fn defined(text: &str) -> impl Iterator<Item = (&str, u32, u32)> {
     const SAYS: &str = "protocolBuffer";
     text.match_indices(SAYS).filter_map(|(at, _)| {
         let rest = text[at + SAYS.len()..].trim_start_matches(['"', '\'']);
@@ -979,8 +1115,31 @@ fn defined(text: &str) -> impl Iterator<Item = &str> {
         let quote = rest.chars().next().filter(|c| "\"'`".contains(*c))?;
         let (name, _) = rest[1..].split_once(quote)?;
         let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
-        (!name.is_empty() && name.chars().all(plain)).then_some(name)
+        let start = definition(text, at).unwrap_or(at);
+        (!name.is_empty() && name.chars().all(plain)).then_some((name, start as u32, at as u32))
     })
+}
+
+/// Where the definition starts that a component's message is named in, as the SDK's generated
+/// code has it: `{ COMPONENT_ID: 1, serialize() { ... }, ..., jsonSchema: { ..., <at> } }`.
+fn definition(text: &str, at: usize) -> Option<usize> {
+    let mut closed = 0;
+    let mut opened = 0;
+    for (place, byte) in text.as_bytes()[..at].iter().enumerate().rev() {
+        match byte {
+            b'}' => closed += 1,
+            b'{' if closed > 0 => closed -= 1,
+            b'{' => {
+                opened += 1;
+                if opened == 2 {
+                    let inside = text[place + 1..].trim_start();
+                    return inside.starts_with("COMPONENT_ID").then_some(place);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -1094,6 +1253,21 @@ var PBThing;
     }
 
     #[test]
+    fn a_table_with_more_than_names_in_it_is_refused() {
+        let table = written(&learnt(&script(REFERENCE)).unwrap());
+        assert!(parsed(&table).is_ok());
+        for (is, not) in [
+            ("\tlabel\t", "\tla\"bel\t"),
+            ("\tshape.size\t", "\tshape.\t"),
+            ("\tdefault\tstring\n", "\tdefault\tstring\"\n"),
+            ("codec\tPBThing\t", "codec\tPB\\Thing\t"),
+        ] {
+            assert!(table.contains(is), "{is}");
+            assert!(parsed(&table.replace(is, not)).is_err(), "{not}");
+        }
+    }
+
+    #[test]
     fn a_packed_list_that_writes_no_item_is_not_learnt() {
         let reference = REFERENCE.replace(
             "    for (let v of message.weights)\n      writer.float(v);\n",
@@ -1110,59 +1284,162 @@ var PBThing;
         assert!(learnt(&reference).unwrap_err().contains("field 1"));
     }
 
-    fn equipped(fields: Vec<Field>, print: &str) -> Codec {
-        Codec {
-            name: "PBAvatarEquippedData".to_owned(),
-            module: format!("@dcl/ecs{COMPONENTS_AT}avatar_equipped_data.gen.js"),
-            print: print.to_owned(),
-            fields,
-        }
-    }
-
-    fn two_lists(print: &str) -> Codec {
-        equipped(
-            vec![
-                field(1, "wearableUrns", How::Repeated, scalar("string")),
-                field(2, "emoteUrns", How::Repeated, scalar("string")),
-            ],
-            print,
+    /// A message's codec as the SDK's generated code has it, in the file of a component.
+    fn codec(file: &str, name: &str, writes: &str) -> String {
+        format!(
+            "// node_modules/@dcl/ecs{COMPONENTS_AT}{file}.gen.js\nvar {name};\n(function({name}2) {{\n  function encode(message, writer = w.Writer.create()) {{\n    {writes}\n    return writer;\n  }}\n  {name}2.encode = encode;\n}})({name} || ({name} = {{}}));\n"
         )
     }
 
-    #[test]
-    fn a_component_is_in_the_shape_of_the_codec_whose_prints_a_bundle_has() {
-        // an older build, without the engine's newer field, is a shape of its own
-        let older = equipped(
-            vec![
-                field(1, "wearableUrns", How::Repeated, scalar("string")),
-                field(3, "forceRender", How::Repeated, scalar("string")),
-            ],
-            "older",
-        );
-        let builds = vec![
-            ("new".to_owned(), vec![two_lists("new")]),
-            ("old".to_owned(), vec![older]),
-        ];
+    fn definition(name: &str) -> String {
+        format!(
+            "var {name}Schema = {{ COMPONENT_ID: 1, serialize(value, builder) {{ const writer = {name}.encode(value); }}, jsonSchema: {{ protocolBuffer: \"{name}\" }} }};\n"
+        )
+    }
+
+    const BOX: &str = "message.side !== 0 && writer.uint32(13).float(message.side);";
+    const TEXTS: &str = "for (const v of message.urns) writer.uint32(10).string(v);";
+
+    /// An SDK of two components, the one with two nested messages.
+    fn sdk(the_box: &str, plane: &str, equipped: &str) -> String {
+        let meshes = "message.box !== void 0 && PBMeshRenderer_BoxMesh.encode(message.box, writer.uint32(10).fork()).ldelim(); message.plane !== void 0 && PBMeshRenderer_PlaneMesh.encode(message.plane, writer.uint32(18).fork()).ldelim();";
+        [
+            "var w = require(\"x\");\n".to_owned(),
+            codec("mesh_renderer", "PBMeshRenderer_BoxMesh", the_box),
+            codec("mesh_renderer", "PBMeshRenderer_PlaneMesh", plane),
+            codec("mesh_renderer", "PBMeshRenderer", meshes),
+            definition("PBMeshRenderer"),
+            codec("avatar_equipped_data", "PBAvatarEquippedData", equipped),
+            definition("PBAvatarEquippedData"),
+        ]
+        .concat()
+    }
+
+    fn script(text: &str) -> Script {
+        Script::of(text.to_owned(), "the script").unwrap()
+    }
+
+    fn natives_of(sdks: &[&str]) -> Natives {
+        let builds = sdks
+            .iter()
+            .map(|sdk| (String::new(), learnt(&script(sdk)).unwrap()))
+            .collect::<Vec<_>>();
         let natives = natives(&builds);
-        assert_eq!(
-            natives.native(&|print| print == "new"),
-            [(
-                "PBAvatarEquippedData",
-                Some("1:wearableUrns:repeated:string,2:emoteUrns:repeated:string")
-            )]
-        );
-        assert_eq!(
-            natives.native(&|print| print == "older"),
-            [(
-                "PBAvatarEquippedData",
-                Some("1:wearableUrns:repeated:string,3:forceRender:repeated:string")
-            )]
-        );
-        // a bundle with the prints of both keeps its own codec
-        assert_eq!(natives.native(&|_| true), [("PBAvatarEquippedData", None)]);
-        // and one with the prints of neither has no codec of it: not one to say anything of
-        assert!(natives.native(&|print| print == "other").is_empty());
         assert_eq!(Natives::parsed(&natives.written()).unwrap(), natives);
+        natives
+    }
+
+    /// The shapes a bundle's two components are found in.
+    fn found(bundle: &str, natives: &Natives) -> [Option<String>; 2] {
+        let bundle = script(bundle);
+        let native = native_in(&bundle, natives);
+        let names = native.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+        assert_eq!(names, ["PBAvatarEquippedData", "PBMeshRenderer"]);
+        [0, 1].map(|at| native[at].1.map(str::to_owned))
+    }
+
+    const EQUIPPED: &str = "1:urns:repeated:string";
+    const MESHES: &str =
+        "1:box:present:#1,2:plane:present:#2|1:side:default:float|1:side:default:float";
+
+    #[test]
+    fn a_component_is_in_the_shape_of_the_codec_it_is_defined_with() {
+        let older = TEXTS.replace("10", "26");
+        let [new, old] = [sdk(BOX, BOX, TEXTS), sdk(BOX, BOX, &older)];
+        let natives = natives_of(&[&new, &old]);
+        let meshes = Some(MESHES.to_owned());
+        assert_eq!(
+            found(&new, &natives),
+            [Some(EQUIPPED.to_owned()), meshes.clone()]
+        );
+        assert_eq!(
+            found(&old, &natives),
+            [Some("3:urns:repeated:string".to_owned()), meshes]
+        );
+    }
+
+    #[test]
+    fn a_nested_codec_no_table_has_is_not_taken_for_another_that_is_called() {
+        // both meshes are written alike, and have one print
+        let natives = natives_of(&[&sdk(BOX, BOX, TEXTS)]);
+        let more = format!("{BOX} message.more !== 0 && writer.uint32(21).float(message.more);");
+        let equipped = Some(EQUIPPED.to_owned());
+        for newer in [sdk(BOX, &more, TEXTS), sdk(&more, BOX, TEXTS)] {
+            assert_eq!(found(&newer, &natives), [equipped.clone(), None]);
+            // and is a shape of its own once it is learnt, the other way known as well
+            let learnt = natives_of(&[&sdk(BOX, BOX, TEXTS), &newer]);
+            let [_, meshes] = found(&newer, &learnt);
+            assert!(meshes.is_some_and(|shape| shape != MESHES));
+        }
+    }
+
+    #[test]
+    fn a_component_is_not_taken_for_another_written_alike() {
+        // the print of the component's older codec is there, as another component's
+        let natives = natives_of(&[&sdk(BOX, BOX, TEXTS)]);
+        let newer = sdk(BOX, BOX, &TEXTS.replace("10", "26"))
+            + &codec("other", "PBOther", TEXTS)
+            + &definition("PBOther");
+        let newer = script(&newer);
+        assert_eq!(
+            native_in(&newer, &natives),
+            [
+                ("PBAvatarEquippedData", None),
+                ("PBMeshRenderer", Some(MESHES)),
+                ("PBOther", None)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_component_named_in_a_composite_is_not_defined_there() {
+        let sdk = sdk(BOX, BOX, TEXTS);
+        let natives = natives_of(&[&sdk]);
+        let data = "var composite = { components: [{ name: \"core::X\", jsonSchema: { properties: {}, protocolBuffer: \"PBMeshRenderer\" }, data: {} }] };\n";
+        // before what defines it and after, with the code of another between
+        for bundle in [
+            sdk.replace(
+                &definition("PBMeshRenderer"),
+                &(data.to_owned() + &definition("PBMeshRenderer")),
+            ),
+            sdk.clone() + data,
+        ] {
+            assert_eq!(
+                found(&bundle, &natives),
+                [Some(EQUIPPED.to_owned()), Some(MESHES.to_owned())]
+            );
+        }
+    }
+
+    #[test]
+    fn a_component_of_two_copies_is_in_a_shape_both_have() {
+        let one = sdk(BOX, BOX, TEXTS);
+        let older = sdk(BOX, BOX, &TEXTS.replace("10", "26"));
+        let natives = natives_of(&[&one, &older]);
+        let copy = |sdk: &str| {
+            let names = ["PBMeshRenderer", "PBAvatarEquippedData"];
+            names.iter().fold(sdk.to_owned(), |sdk, name| {
+                sdk.replace(name, &format!("Second{name}"))
+                    .replace(&format!("\"Second{name}\""), &format!("\"{name}\""))
+            })
+        };
+        let meshes = Some(MESHES.to_owned());
+        assert_eq!(
+            found(&(one.clone() + &copy(&one)), &natives),
+            [Some(EQUIPPED.to_owned()), meshes.clone()]
+        );
+        assert_eq!(
+            found(&(one.clone() + &copy(&older)), &natives),
+            [None, meshes.clone()]
+        );
+        // a copy that calls its codecs through their modules tells nothing
+        let common = definition("PBAvatarEquippedData")
+            .replace("= PBAvatar", "= module_1.PBAvatar")
+            .replace("var PB", "var Common");
+        assert_eq!(
+            found(&(one + &common), &natives),
+            [Some(EQUIPPED.to_owned()), meshes]
+        );
     }
 
     #[test]
@@ -1177,34 +1454,19 @@ var PBThing;
 
     #[test]
     fn a_component_with_a_codec_of_no_shape_is_left_to_it() {
-        // a codec that writes a map, which the core has no shape of
-        let mut mapped = equipped(
-            vec![field(3, "forceRender", How::Repeated, scalar("string"))],
-            "mapped",
-        );
-        mapped.fields[0].how = How::Map;
-        let builds = vec![
-            ("new".to_owned(), vec![two_lists("new")]),
-            ("old".to_owned(), vec![mapped]),
-        ];
-        let natives = natives(&builds);
-        assert_eq!(
-            natives.native(&|print| print == "mapped"),
-            [("PBAvatarEquippedData", None)]
-        );
-        assert_eq!(natives.native(&|_| true), [("PBAvatarEquippedData", None)]);
-        assert_eq!(Natives::parsed(&natives.written()).unwrap(), natives);
+        // a list of numbers unpacked, which the core does not write
+        let unpacked = "for (const v of message.urns) writer.uint32(13).float(v);";
+        let unpacked = sdk(BOX, BOX, unpacked);
+        let natives = natives_of(&[&sdk(BOX, BOX, TEXTS), &unpacked]);
+        assert_eq!(found(&unpacked, &natives), [None, Some(MESHES.to_owned())]);
     }
 
     #[test]
-    fn a_codec_no_table_has_is_left_to_write_its_component() {
-        let natives = natives(&[("new".to_owned(), vec![two_lists("new")])]);
-        // one component the tables know with another codec, one they do not know at all, and a
-        // name that is no component's
+    fn a_component_no_table_has_is_left_to_the_bundle() {
+        // named in each way a minifier writes it, and a name that is no component's
         let bundle = r#"var a={protocolBuffer:"PBAvatarEquippedData"},b={protocolBuffer:`PBNewer`},c={"protocolBuffer": 'PBNewest'},d=e.protocolBuffer,f="PBOther";"#;
-        let bundle = Script::of(bundle.to_owned(), "the bundle").unwrap();
         assert_eq!(
-            native_in(&bundle, &natives),
+            native_in(&script(bundle), &natives_of(&[&sdk(BOX, BOX, TEXTS)])),
             [
                 ("PBAvatarEquippedData", None),
                 ("PBNewer", None),
@@ -1215,27 +1477,13 @@ var PBThing;
 
     #[test]
     fn a_list_of_numbers_written_unpacked_has_no_shape() {
-        let list = |kind: &str| vec![field(1, "wearableUrns", How::Repeated, scalar(kind))];
-        assert!(shape_of(&[equipped(list("float"), "numbers")], 0).is_none());
-        assert!(shape_of(&[equipped(list("string"), "texts")], 0).is_some());
-    }
-
-    #[test]
-    fn a_component_the_bundle_has_no_codec_of_is_not_told_of() {
-        let reference = Script::of(REFERENCE.to_owned(), "the reference").unwrap();
-        let learnt = learnt(&reference).unwrap();
-        let natives = natives(&[("reference".to_owned(), learnt.clone())]);
-        // the prints of the codecs it calls, without its own
-        let called: Vec<&str> = learnt
-            .iter()
-            .filter(|codec| codec.component().is_none())
-            .map(|codec| codec.print.as_str())
-            .collect();
-        assert!(!called.is_empty());
-        assert!(natives.native(&|print| called.contains(&print)).is_empty());
-        // with its own as well
-        let told = natives.native(&|_| true);
-        assert_eq!(told.len(), 1);
-        assert!(told[0].1.is_some());
+        let list = |kind: &str| Codec {
+            name: "PBList".to_owned(),
+            module: String::new(),
+            print: String::new(),
+            fields: vec![field(1, "items", How::Repeated, scalar(kind))],
+        };
+        assert!(shape_of(&[list("float")], 0).is_none());
+        assert!(shape_of(&[list("string")], 0).is_some());
     }
 }
