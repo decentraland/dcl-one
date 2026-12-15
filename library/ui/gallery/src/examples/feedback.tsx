@@ -88,7 +88,7 @@ const tagVariants: TagVariant[] = [
 const toastVariants: ToastVariant[] = ['text', 'confirmation', 'error']
 const alertTones: AlertTone[] = ['warning', 'error', 'info', 'success']
 
-type ModalDemoProps = Omit<ModalProps, 'onClose' | 'actions' | 'layout'> & {
+type ModalDemoProps = Omit<ModalProps, 'onClose' | 'actions' | 'actionsLayout' | 'layout'> & {
   layout?: Exclude<ModalProps['layout'], 'bare'>
   open?: boolean
   trigger: string
@@ -176,6 +176,46 @@ function ModalDemo({
             </Button>
           ))}
         />
+      ) : null}
+    </>
+  )
+}
+
+/** The purchase layout with a pair that stacks on a phone: the shop's "Offer sent!". */
+function StackedPurchaseDemo() {
+  const [open, setOpen] = useState(false)
+  const close = () => setOpen(false)
+  return (
+    <>
+      <Button size="md" variant="secondary" onClick={() => setOpen(true)}>
+        Open stacked purchase dialog
+      </Button>
+      {open ? (
+        <Modal
+          layout="purchase"
+          title="Offer sent!"
+          titleIcon={<GeneralVerified size={32} />}
+          onClose={close}
+          actionsLayout="stack-on-phone"
+          actions={[
+            <Button
+              key="offers"
+              size="lg"
+              viewport="responsive"
+              variant="secondary"
+              onClick={close}
+            >
+              My offers
+            </Button>,
+            <Button key="continue" size="lg" viewport="responsive" onClick={close}>
+              Continue shopping
+            </Button>
+          ]}
+        >
+          <p className={textClasses.bodyMd} style={{ margin: 0 }}>
+            Your offer has been sent successfully! You can find your bid in your offers.
+          </p>
+        </Modal>
       ) : null}
     </>
   )
@@ -869,23 +909,8 @@ export const feedbackEntries: GalleryEntry[] = [
         id: 'purchase-stacked',
         title:
           'Purchase layout with actionsLayout="stack-on-phone": long labels stack on a phone, the main one on top',
-        note: 'Under 768px the actions take a row each at full width, and the main one comes first in the document too, so Tab follows the order on screen.',
-        render: () => (
-          <ModalDemo
-            trigger="Open stacked purchase dialog"
-            layout="purchase"
-            title="Offer sent!"
-            titleIcon={<GeneralVerified size={32} />}
-            actionsLayout="stack-on-phone"
-            actionSize="lg"
-            secondaryVariant="secondary"
-            actions={['My offers', 'Continue shopping']}
-          >
-            <p className={textClasses.bodyMd} style={{ margin: 0 }}>
-              Your offer has been sent successfully! You can find your bid in your offers.
-            </p>
-          </ModalDemo>
-        )
+        note: 'The two actions are a pair, [secondary, main]. Under 768px they take a row each at full width, and the main one comes first in the document too, so Tab follows the order on screen.',
+        render: () => <StackedPurchaseDemo />
       },
       {
         id: 'purchase-busy',

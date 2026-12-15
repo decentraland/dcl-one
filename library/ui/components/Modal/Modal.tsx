@@ -1,13 +1,4 @@
-import {
-  Children,
-  cloneElement,
-  Fragment,
-  isValidElement,
-  useEffect,
-  useId,
-  useRef,
-  useState
-} from 'react'
+import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import type { DialogHTMLAttributes, ReactNode, RefObject } from 'react'
 import { CheckboxLabel } from '../CheckboxLabel/CheckboxLabel'
 import type { CheckboxLabelProps } from '../CheckboxLabel/CheckboxLabel'
@@ -65,7 +56,10 @@ type ModalCommonProps = Omit<
   quietFocus?: boolean
 }
 
-type FramedProps = {
+type FramedLayout =
+  'message' | 'gallery' | 'drawer' | 'sheet' | 'detail' | 'scene' | 'list' | 'titled' | 'purchase'
+
+type FramedParts = {
   /**
    * `gallery` fills the screen on a phone and is a centered media surface on a desktop. `drawer`
    * is a side panel at the right edge, full height and up to 360px wide (85% of a phone), its
@@ -85,8 +79,7 @@ type FramedProps = {
    * its end and the subtitle under them, over a line. The children and the actions follow 32px apart, the actions 16px
    * from the bottom (the children 32px from it when there are no actions), start-aligned.
    */
-  layout?:
-    'message' | 'gallery' | 'drawer' | 'sheet' | 'detail' | 'scene' | 'list' | 'titled' | 'purchase'
+  layout?: FramedLayout
   /**
    * For `detail` and `scene`, render the dialog open in the initial document with its title as the
    * page's h1. A `scene` stays in the page flow below 600px. A `detail` opens modal on every viewport.
@@ -113,15 +106,6 @@ type FramedProps = {
    */
   image?: ReactNode
   checkbox?: CheckboxLabelProps
-  /** One or two actions, such as Buttons, the main one last. */
-  actions?: ReactNode
-  /**
-   * `titled` and `purchase` only. `stack-on-phone`: on a phone the actions stack at full width with the main one on top,
-   * as the shop modals' frames draw a pair whose labels don't fit side by side ("Continue shopping", "Assign to
-   * avatar"). The main one also comes first in the document there, so the keyboard reaches them in the order they show;
-   * side by side it stays last. `row` (default) keeps them side by side at every width.
-   */
-  actionsLayout?: 'row' | 'stack-on-phone'
   divider?: boolean
   /** Shows the close button in the corner. Defaults to `true`; without it an action must close the dialog. */
   closeButton?: boolean
@@ -140,6 +124,27 @@ type FramedProps = {
    */
   variant?: 'web' | 'explorer'
 }
+
+/** The actions side by side at every width (the default). */
+type RowActions = {
+  /** One or two actions, such as Buttons, the main one last. */
+  actions?: ReactNode
+  actionsLayout?: 'row'
+}
+
+/**
+ * `titled` and `purchase` only: two actions that stack on a phone at full width with the main one on top, as the shop
+ * modals' frames draw a pair whose labels don't fit side by side ("Continue shopping", "Assign to avatar"). The main
+ * one also comes first in the document there, so the keyboard reaches them in the order they show; side by side it
+ * stays last. The pair is explicit, `[secondary, main]`, so the dialog can order the two whatever draws them.
+ */
+type StackedActions = {
+  layout: 'titled' | 'purchase'
+  actions: readonly [secondary: ReactNode, main: ReactNode]
+  actionsLayout: 'stack-on-phone'
+}
+
+type FramedProps = FramedParts & (RowActions | StackedActions)
 
 /** A dialog without the framed layouts' parts. */
 type BareProps = {
@@ -177,15 +182,18 @@ const DETAIL_DESKTOP = '(min-width: 768px)'
 const PHONE = '(max-width: 767px)'
 
 /**
- * A stacking modal's actions, the main one (the last) first when `mainFirst`. The children keep the same keys in either
- * order, so a resize moves them; an outer fragment keeps its own key, so a caller that changes it still resets them.
+ * A stacking modal's pair, the main one first when `mainFirst`. Each keeps the same key in either order, so a resize
+ * moves them and keeps their state and focus; a key the caller puts on either still resets it.
  */
-function mainActionFirst(actions: ReactNode, mainFirst: boolean): ReactNode {
-  const fragment =
-    isValidElement<{ children?: ReactNode }>(actions) && actions.type === Fragment ? actions : null
-  const list = Children.toArray(fragment ? fragment.props.children : actions)
-  const ordered = mainFirst ? [...list].reverse() : list
-  return fragment ? cloneElement(fragment, undefined, ordered) : ordered
+function orderedPair(
+  [secondary, main]: readonly [ReactNode, ReactNode],
+  mainFirst: boolean
+): ReactNode {
+  const pair = [
+    <Fragment key="secondary">{secondary}</Fragment>,
+    <Fragment key="main">{main}</Fragment>
+  ]
+  return mainFirst ? pair.reverse() : pair
 }
 const nativeDialogs = new Set<HTMLDialogElement>()
 
@@ -289,7 +297,10 @@ export function Modal({
   const stacksOnPhone = actionsLayout === 'stack-on-phone' && (titled || purchase)
   const phone = useMediaQuery(PHONE, false, stacksOnPhone)
   // Any other modal draws its actions as given.
-  const orderedActions = stacksOnPhone ? mainActionFirst(actions, phone) : actions
+  const orderedActions =
+    stacksOnPhone && Array.isArray(actions) && actions.length === 2
+      ? orderedPair([actions[0], actions[1]], phone)
+      : actions
   // The titled layout keeps its actions in the content column, 32px under the rest, as its design does.
   const actionRow =
     actions != null ? (
