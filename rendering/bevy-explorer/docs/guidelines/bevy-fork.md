@@ -77,6 +77,11 @@ across workers:
 
 ## GPU upload and render assets
 
+- Each view groups visible `Mesh3d` entries by material type after extraction and asset
+  preparation. Main and prepass specialization and queueing share the groups. Each group
+  preserves visibility order and reuses its storage while populated. The original visibility
+  lists remain available to other passes.
+
 - Byte-budgeted, prioritised per-frame uploads: `RenderAssetTransferPriority`,
   `RenderAssetBytesPerFrame::new_with_priorities`, `request_bytes`. `RenderAssets` keeps the
   previous GPU copy while a re-upload is pending (`get_latest`, `set_stale`), and GPU textures
