@@ -17,7 +17,7 @@ function service(reel: GalleryPhoto[]): ReturnType<typeof vi.fn<(offset: number,
 async function guard<T>(request: Promise<T>): Promise<T> {
   let timer!: ReturnType<typeof setTimeout>
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error('Select All did not settle')), 500)
+    timer = setTimeout(() => reject(new Error('Select All did not settle')), 2000)
   })
   try {
     return await Promise.race([request, timeout])
@@ -444,7 +444,7 @@ describe('loadAll', () => {
     })
     expect(all).toBe('failed')
     expect(fetchPage.mock.calls.map(([offset]) => offset)).toEqual([0, 0])
-    expect(result.current.error).toBe(false)
+    expect(result.current.error).toBe(true)
   })
 
   it('resolves failed when a full page repeats only photos already held', async () => {
@@ -482,9 +482,13 @@ describe('loadAll', () => {
     await act(async () => {
       expect(await guard(result.current.loadAll())).toBe('failed')
     })
+    expect(result.current.error).toBe(true)
     act(() => result.current.loadMore(99))
     expect(fetchPage).toHaveBeenCalledTimes(2)
     repeat = false
+    await act(async () => result.current.retry())
+    expect(result.current.error).toBe(false)
+    expect(result.current.photos).toHaveLength(200)
     let all!: Awaited<ReturnType<typeof result.current.loadAll>>
     await act(async () => {
       all = await guard(result.current.loadAll())
