@@ -10,7 +10,7 @@ import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { communityIdOf } from '@explorer-core/engine/communityChannel'
 import { track } from '@explorer-core/lib/analytics'
 import { autoTranslates, setAutoTranslate } from '@explorer-core/features/chat/translation'
-import { GeneralLeftArrow, MenusDelete, MenusNotifications, MenusTranslate } from '@dcl/one-ui'
+import { focusMenu, GeneralLeftArrow, MenusDelete, MenusNotifications, MenusTranslate } from '@dcl/one-ui'
 import { ContextMenu, type ContextMenuItem } from '../../design'
 import { releasePointerFocus, useMenuOpener, type PressedWith } from '../../lib/pressedWith'
 import { KebabDots } from './ChatIcons'
@@ -40,13 +40,6 @@ export const MENU_LAYER = 'data-chat-menu'
  *  active, though a menu the pointer opened holds no focus. Each menu reports its own open and close, so two
  *  menus open at once keep the chat active until both have closed. */
 export const SetChatMenuOpen = createContext<(open: boolean) => void>(() => {})
-
-function focusMenu(layer: HTMLElement | null): void {
-  const menu = layer?.querySelector<HTMLElement>('[role="menu"]')
-  const first = menu?.querySelector<HTMLElement>('[role^="menuitem"]:not([aria-disabled="true"]):not(:disabled)')
-  const target = first ?? menu
-  target?.focus()
-}
 
 /** A menu anchored to the button that opens it, painted in its own layer (the chat panel clips
  *  what it paints). `anchor` places the menu from the button's rectangle and the HUD's scale; the

@@ -14120,7 +14120,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",
-      "sha256": "5dc4ad6fc66932c452e842a29573336ded4d3d5cecd4ec8b7f43d20ae404502e"
+      "sha256": "b1575873a02a93667bc621c799ede96a3c98849863345d22c6adccea8871cc7a"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootUrlSync.test.ts",
@@ -15074,7 +15074,7 @@
     },
     {
       "path": "library/explorer-core/lib/hudAutomation.ts",
-      "sha256": "5224f34f7c988efda95aafbb61525ecf1db31d1a30d12a8294058013859f9354"
+      "sha256": "c8d90d0d392dca33460d1b6f4c4a409df533e7b0bec8fdea7a6a45360c81d3f6"
     },
     {
       "path": "library/explorer-core/lib/hudLogRing.ts",
@@ -17406,7 +17406,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/ConversationMenu.tsx",
-      "sha256": "e59cabd6d575fd5550479422c53bd0e9407c9040a581078484e0e4079268f251"
+      "sha256": "ddc9964939779be1b836dd14bc0eca0466b46332c9e910559ab45089b040ec4e"
     },
     {
       "path": "library/ui/apps/hud/features/chat/ConversationRail.tsx",
@@ -22286,7 +22286,7 @@
     },
     {
       "path": "library/ui/components/ContextMenu/AnchoredMenu.tsx",
-      "sha256": "665e2d528b385d65077dd4304a549487a1597f63645fc1fdd98bfce8024eb630"
+      "sha256": "9fcff055cc776e39470ed5e649b075fbe10fe898527aa506a3c940db0777b317"
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.module.css",
@@ -22294,7 +22294,7 @@
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.tsx",
-      "sha256": "fd5e253c4a0236415e5165e025ebb5fd0a392da9421a99997ab8ddccd52ec015"
+      "sha256": "7c311fb02fee2e594f75b786d2ef051f6837554f7fdfb117c79d4ebca7c30476"
     },
     {
       "path": "library/ui/components/ContextMenu/KebabMenu.tsx",
@@ -22310,7 +22310,7 @@
     },
     {
       "path": "library/ui/components/ContextMenu/pressedWith.ts",
-      "sha256": "f00c0b64be635cee30f9c02ce7e75d6acd5bccbaf0c736c0c632d3564746db26"
+      "sha256": "f9a09a4e02d19c52b6e6d47f06e770082bbda3ce9ba32e1ea8cfc6f8bf58cfc1"
     },
     {
       "path": "library/ui/components/CopyFeedback/CopyFeedback.module.css",
@@ -23250,7 +23250,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "99068f1db7d4356fd2abe6282f915bf424e7b09c59df27d1b243a1fe4fefe2ce"
+      "sha256": "74235ad74a37500acdc482cacbcc63467adeb7c748cdc330bd2ea9a26d1b1a5c"
     },
     {
       "path": "library/ui/link.helpers.ts",
