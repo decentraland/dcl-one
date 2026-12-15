@@ -301,8 +301,10 @@ across workers:
   global.
 - `ZeroScaled`, a component that `Transform` requires, records that the entity or an ancestor has
   a scale of exactly zero on all three axes, which the sanitised global can no longer tell.
-  Transform propagation writes it beside the global, with `set_if_neq`, and gives a `ZeroScaled`
-  entity a global scale of `f32::EPSILON` (`GlobalTransform::mul_transform_with_zero_scale`):
+  Transform propagation writes it beside the global, and marks the global changed when it flips,
+  since the children depend on both and a scale of zero and one of `f32::EPSILON` give equal
+  globals. A `ZeroScaled` entity has a global scale of `f32::EPSILON`
+  (`GlobalTransform::mul_transform_with_zero_scale`):
   the first zero keeps its rotation and translation, with each axis set to that length, and
   below it an entity's own scale is left out. `TransformHelper` and `TransformHelperPub` follow
   the same rule through `GlobalTransform::try_from_chain`; code that composes a global from
