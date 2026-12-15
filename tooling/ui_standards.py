@@ -59,10 +59,13 @@ files passes. After removing raw controls, `--write-control-ceiling` records the
 current totals; it refuses one above the recorded or the base ceiling. The count
 reads source text with comments removed (CONTROL_TOKEN): a comment opens only at
 a line's start or after whitespace, a bracket, `;`, `,` or `=`, so a `//` or `/*`
-in a regex literal or a URL in JSX text is code, and a single quote right after a
-word (an apostrophe in JSX text) opens no string. It is a measure, not a parser: a
-comment straight after other code (`x// …`) or a quote in JSX text that closes on
-the same line can still be misread.
+inside a regex literal after other characters (`/^https:\/\//`) or a URL in JSX
+text is code, and a single quote right after a word (an apostrophe in JSX text)
+opens no string. It is a measure, not a parser. A comment right after any other
+character, whether code, an operator or a keyword (`x// …`, `ok &&// …`,
+`return/* … */`), is read as code and its controls count. A `/*` right after a
+bracket inside a regex literal (`/[/*]/`) opens a comment that can hide a later
+real control. A quote in JSX text that closes on the same line can be misread.
 """
 import argparse
 import json
@@ -1015,9 +1018,11 @@ WIDGET_ROLE = re.compile(
 
 
 # The control count's comment stripper, apart from TOKEN, which the import checks read. A comment opens only at the start
-# of a line or after whitespace, a bracket, `;`, `,` or `=`, so the `//` or `/*` inside a regex literal (`/^https:\/\//`,
-# `/\/*$/`) or in JSX text (a URL) stays code. A single quote opens a string only where no word ends, so an apostrophe in
-# JSX text (`Don't`) cannot pair with a later one and keep a real comment between them as text.
+# of a line or after whitespace, a bracket, `;`, `,` or `=`, so the `//` or `/*` inside a regex literal after other
+# characters (`/^https:\/\//`, `/\/*$/`) or in JSX text (a URL) stays code. A single quote opens a string only where no
+# word ends, so an apostrophe in JSX text (`Don't`) cannot pair with a later one and keep a real comment between them as
+# text. The limits are in the module's docstring: a comment right after an operator or a keyword stays code too, and a
+# `/*` right after a bracket in a regex literal (`/[/*]/`) still opens one.
 CONTROL_TOKEN = re.compile(
     r"(?P<comment>(?:^|(?<=[\s{}()\[\];,=]))(?://[^\n]*|/\*.*?(?:\*/|\Z)))"
     r"|(?P<string>(?<![\w$])'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"|`(?:\\.|[^`\\])*`)"
@@ -1083,14 +1088,25 @@ def base_control_sources(base, paths=CONTROL_PATHS):
     texts = {}
     at = 0
     for oid in oids:
-        end = out.index(b'\n', at)
+        def missing(detail):
+            return ValueError(f'git cat-file did not return blob {oid} of {base}: {detail}')
+        # Each record is `<oid> blob <size>\n`, the size's bytes, then `\n`.
+        end = out.find(b'\n', at)
+        if end < 0:
+            raise missing(f'no line end after its header {out[at:at + 80]!r}')
         header = out[at:end].split()
-        if len(header) != 3 or header[0].decode('ascii') != oid or header[1] != b'blob':
-            raise ValueError(f'git cat-file did not return blob {oid} of {base}: {out[at:end]!r}')
+        if len(header) != 3 or header[0] != oid.encode('ascii') or header[1] != b'blob' or not header[2].isdigit():
+            raise missing(repr(out[at:end]))
         size = int(header[2])
-        # Decoded as git() decodes `git show`: UTF-8, with surrogateescape for bytes that are not.
-        texts[oid] = out[end + 1:end + 1 + size].decode('utf-8', errors='surrogateescape')
-        at = end + 1 + size + 1
+        start, stop = end + 1, end + 1 + size
+        if stop > len(out):
+            raise missing(f'it declares {size} bytes and {len(out) - start} follow')
+        if out[stop:stop + 1] != b'\n':
+            raise missing(f'no line end after its {size} bytes')
+        # Read as git() reads `git show` and read_text a working-tree file: UTF-8, with surrogateescape for bytes that
+        # are not, and universal newlines, so a CRLF or a lone CR ends a line (and a line comment) in all three.
+        texts[oid] = out[start:stop].decode('utf-8', errors='surrogateescape').replace('\r\n', '\n').replace('\r', '\n')
+        at = stop + 1
     return {name: texts[oid] for name, oid in blobs.items()}
 
 

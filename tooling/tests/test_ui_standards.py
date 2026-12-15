@@ -885,6 +885,52 @@ class UiStandardsIntegrationTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'did not return blob 0{40}'):
                 ui_standards.base_control_sources('HEAD')
 
+    def test_base_control_sources_end_lines_as_the_working_tree_reads_them(self):
+        # git() and read_text read with universal newlines: a CRLF or a lone CR ends a line, and a line comment with it.
+        # The batch reads each blob the same way, and the blob after them still starts at its own offset.
+        self.git('config', 'core.autocrlf', 'false')
+        root = ui_standards.CONTROL_PATHS[0]
+        sources = {'market/Crlf.tsx': b'// a note\r\nexport const A = () => <button type="button">A</button>\r\n',
+                   'market/Lone.tsx': b'// a note\rexport const B = () => <button type="button">B</button>\r',
+                   'market/Next.tsx': self.BUTTON.encode()}
+        for name, raw in sources.items():
+            (self.root / root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / root / name).write_bytes(raw)
+        self.write_control_ceiling(3)
+        self.git('add', '-A')
+        self.commit('line ends')
+        read = ui_standards.base_control_sources('HEAD')
+        self.assertEqual(read, {f'{root}/{name}': raw.decode().replace('\r\n', '\n').replace('\r', '\n')
+                                for name, raw in sources.items()})
+        counts = ui_standards.control_file_counts(read)
+        self.assertEqual(counts, ui_standards.control_file_counts(ui_standards.tracked_control_sources()))
+        self.assertEqual(sum(counts.values()), 3)
+        # The tree is the base: nothing gained, nothing to report.
+        self.assertEqual(ui_standards.control_ceiling('HEAD'), [])
+
+    def test_base_control_sources_refuse_a_record_the_batch_cuts_short(self):
+        self.shop({'market/Account.tsx': self.BUTTON, 'market/Store.tsx': self.BUTTON.replace('Pick', 'Drop')})
+        listing = self.git('ls-tree', '-r', '-z', 'HEAD', '--', ui_standards.CONTROL_PATHS[0])
+        oids = [entry.split('\t', 1)[0].split()[2] for entry in listing.split('\0') if entry]
+        first = f'{oids[0]} blob 3\nabc\n'.encode()
+        cases = {
+            'a final blob shorter than it declares': (first + f'{oids[1]} blob 50\nabc'.encode(),
+                                                      f'blob {oids[1]} of HEAD: it declares 50 bytes and 3 follow'),
+            'a header with no line end': (first + f'{oids[1]} blob 3'.encode(),
+                                          f'blob {oids[1]} of HEAD: no line end after its header'),
+            'a blob with no line end after it': (first + f'{oids[1]} blob 3\nabc'.encode(),
+                                                 f'blob {oids[1]} of HEAD: no line end after its 3 bytes'),
+        }
+        real = subprocess.run
+        for case, (stdout, message) in cases.items():
+            def batch(args, *rest, **kwargs):
+                if args[:3] == ['git', 'cat-file', '--batch']:
+                    return subprocess.CompletedProcess(args, 0, stdout, b'')
+                return real(args, *rest, **kwargs)
+            with self.subTest(case), patch.object(ui_standards.subprocess, 'run', batch):
+                with self.assertRaisesRegex(ValueError, re.escape(message)):
+                    ui_standards.base_control_sources('HEAD')
+
     def test_control_ceiling_counts_tracked_files_only_and_skips_tests(self):
         shop = self.shop({'market/Account.tsx': self.BUTTON}, ceiling=1)
         (shop / 'market/Scratch.tsx').write_text(self.BUTTON)
