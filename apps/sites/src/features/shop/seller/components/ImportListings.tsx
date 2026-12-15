@@ -8,17 +8,17 @@
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { Link } from "react-router";
 
-import { Button, Checkbox, EmptyState, InputWebCreatorTools, ManaAmount as SharedManaAmount } from "@dcl/one-ui";
+import { Button, Checkbox, EmptyState, InputWebCreatorTools, ManaAmount as SharedManaAmount, Modal } from "@dcl/one-ui";
 import { CENTS_PER_CREDIT, formatMana, formatUsd, parseManaWei, usdCents } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { ChainId } from "@shop/model/chain";
 import { primaryListingUses, usdCentsToUsdWei } from "../../market/lib/trades";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { LoadFailure, Loading, ManaAmount, useShopProvider, useWalletBlock, writeFailureText } from "../../market/components/kit";
+import { LoadFailure, Loading, useShopProvider, useWalletBlock, writeFailureText } from "../../market/components/kit";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { useImportable } from "../hooks";
 import { countConfirmations, importListing, IMPORTED_LISTING_TERM_MS, RelistFailedError, type ImportItem, type ImportPhase } from "../lib/import";
@@ -35,7 +35,11 @@ const PHASE_TEXT: Record<ImportPhase["step"], string> = {
 
 type Outcome = { state: "done" } | { state: "failed"; message: string; unlisted: boolean } | { state: "working"; phase: string };
 
-export function ImportListingsView({ creations, owned }: { creations: ImportItem[]; owned: ImportItem[] }) {
+/**
+ * The import dialog, the Shop's purchase modal: the creations to price in its body, Cancel and List in its actions, and
+ * the owned resales that stay in MANA under them.
+ */
+export function ImportListingsView({ creations, owned, onClose }: { creations: ImportItem[]; owned: ImportItem[]; onClose: () => void }) {
   // Resales (tokens the account owns) are the Marketplace's (market/access.tsx): their panel and its "Change price"
   // only for a seller, a web3 wallet; a creator's own listings are the Shop's and always shown.
   const marketplace = useMarketplace("web3");
@@ -105,98 +109,148 @@ export function ImportListingsView({ creations, owned }: { creations: ImportItem
     await qc.invalidateQueries({ queryKey: ["store-sale-state"] });
   }
 
-  if (creations.length === 0 && owned.length === 0)
-    return (
-      <EmptyState appearance="shop" titleAs="h2" variant="inline" title="You are all set!" subtitle="Nothing of yours is listed in MANA only." actions={<Button size="md" href={shopPath("myItems")}>My items</Button>} data-testid="shop-import-empty" />
+  const resales = marketplace ? owned : [];
+  const resalesTitle = useId();
+  const allListed = creations.length > 0 && creations.every((c) => outcomes[c.oldTradeId]?.state === "done");
+  const subtitle = creations.length > 0 ? `${creations.length} ${creations.length === 1 ? "creation" : "creations"} listed in MANA only` : undefined;
+
+  const actions =
+    creations.length === 0 ? (
+      <>
+        <Button size="md" variant="outline" onClick={onClose}>
+          Close
+        </Button>
+        <Button size="md" href={shopPath("myItems")}>
+          My items
+        </Button>
+      </>
+    ) : allListed ? (
+      <Button size="md" onClick={onClose}>
+        Close
+      </Button>
+    ) : (
+      <>
+        <Button size="md" variant="outline" disabled={running} onClick={onClose}>
+          Cancel
+        </Button>
+        <Button size="md" disabled={!provider || !!block || running || chosen.length === 0 || invalid} onClick={() => void run()}>
+          {running ? "Listing…" : `List ${chosen.length} ${chosen.length === 1 ? "item" : "items"}`}
+        </Button>
+      </>
     );
 
   return (
-    <div className="mk-section" data-testid="shop-import">
-      {creations.length > 0 ? (
-        <>
-          <p>
-            Your creations can now be priced in Credits. We suggest prices from today's MANA rate; adjust them before listing. Each item replaces its old MANA listing.
-          </p>
-          {block}
-          <ul className={styles.importList}>
-            {creations.map((c) => {
-              const outcome = outcomes[c.oldTradeId];
-              const wei = parseManaWei(c.manaWei);
-              return (
-                <li key={c.oldTradeId} className={styles.importRow} data-testid="shop-import-row">
-                  <label className={styles.importItem}>
-                    <Checkbox
-                      checked={!!selected[c.oldTradeId]}
+    <Modal layout="purchase" title="Bring your listings into the Shop" subtitle={subtitle} actions={actions} dismissible={!running} closeButton={!running} closeOnBackdrop={false} onClose={onClose}>
+      <div className={styles.body} data-testid="shop-import">
+        {creations.length === 0 && resales.length === 0 ? (
+          <EmptyState appearance="shop" titleAs="h2" variant="inline" title="You are all set!" subtitle="Nothing of yours is listed in MANA only." data-testid="shop-import-empty" />
+        ) : null}
+        {creations.length > 0 ? (
+          <>
+            <p className={styles.lead}>Your creations can now be priced in Credits. We suggest prices from today's MANA rate; adjust them before listing. Each item replaces its old MANA listing.</p>
+            {block}
+            <ul className={styles.importList}>
+              {creations.map((c) => {
+                const outcome = outcomes[c.oldTradeId];
+                const wei = parseManaWei(c.manaWei);
+                return (
+                  <li key={c.oldTradeId} className={styles.importRow} data-testid="shop-import-row">
+                    <label className={styles.importItem}>
+                      <Checkbox
+                        checked={!!selected[c.oldTradeId]}
+                        disabled={running || outcome?.state === "done"}
+                        onCheckedChange={(checked) => setSelected((s) => ({ ...s, [c.oldTradeId]: checked }))}
+                        aria-label={`Include ${c.name}`}
+                      />
+                      <span className={styles.importName}>{c.name}</span>
+                      <span className={styles.importMana}>
+                        {wei === null ? "—" : <SharedManaAmount amount={formatMana(wei, { group: true })} network="polygon" iconSize={16} />}
+                      </span>
+                    </label>
+                    <InputWebCreatorTools
+                      label={`Price in Credits for ${c.name}`}
+                      labelHidden
+                      inputMode="numeric"
+                      value={prices[c.oldTradeId] ?? ""}
+                      onChange={(e) => setPrices((p) => ({ ...p, [c.oldTradeId]: e.target.value }))}
                       disabled={running || outcome?.state === "done"}
-                      onCheckedChange={(checked) => setSelected((s) => ({ ...s, [c.oldTradeId]: checked }))}
-                      aria-label={`Include ${c.name}`}
+                      placeholder="Credits"
                     />
-                    <span className={styles.importName}>{c.name}</span>
-                    <span className={styles.importMana}>
-                      {wei === null ? "—" : <SharedManaAmount amount={formatMana(wei, { group: true })} network="polygon" iconSize={16} />}
+                    <p className={styles.importStatus} role={outcome?.state === "failed" ? "alert" : "status"}>
+                      {outcome?.state === "done" ? "Listed in the Shop" : outcome?.state === "working" ? outcome.phase : outcome?.state === "failed" ? outcome.message : c.suggestedCredits === null ? "Set a price" : ""}
+                    </p>
+                  </li>
+                );
+              })}
+            </ul>
+            <p className={styles.note}>
+              {chosen.length} {chosen.length === 1 ? "item" : "items"} selected · {formatUsd(usdCents(totalCents))}
+              {confirmations ? ` · ${confirmations.total} wallet confirmations` : ""}
+            </p>
+          </>
+        ) : null}
+        {resales.length > 0 ? (
+          <section className={styles.body} aria-labelledby={resalesTitle} data-testid="shop-import-owned">
+            <h3 className={styles.legend} id={resalesTitle}>
+              Resales stay in MANA
+            </h3>
+            <p className={styles.note}>These are tokens you own, not your creations. Their listings stay as they are and buyers pay them in MANA.</p>
+            <ul className={styles.importList}>
+              {resales.map((o) => {
+                const wei = parseManaWei(o.manaWei);
+                return (
+                  <li key={o.oldTradeId} className={styles.importRow}>
+                    <span className={styles.importItem}>
+                      <span className={styles.importName}>{o.name}</span>
+                      <span className={styles.importMana}>{wei === null ? "—" : <SharedManaAmount amount={formatMana(wei, { group: true })} network="polygon" iconSize={16} />}</span>
                     </span>
-                  </label>
-                  <InputWebCreatorTools
-                    label={`Price in Credits for ${c.name}`}
-                    labelHidden
-                    inputMode="numeric"
-                    value={prices[c.oldTradeId] ?? ""}
-                    onChange={(e) => setPrices((p) => ({ ...p, [c.oldTradeId]: e.target.value }))}
-                    disabled={running || outcome?.state === "done"}
-                    placeholder="Credits"
-                  />
-                  <p className={styles.importStatus} role={outcome?.state === "failed" ? "alert" : "status"}>
-                    {outcome?.state === "done" ? "Listed in the Shop" : outcome?.state === "working" ? outcome.phase : outcome?.state === "failed" ? outcome.message : c.suggestedCredits === null ? "Set a price" : ""}
-                  </p>
-                </li>
-              );
-            })}
-          </ul>
-          <p className="mk-hint">
-            {chosen.length} {chosen.length === 1 ? "item" : "items"} selected · {formatUsd(usdCents(totalCents))}
-            {confirmations ? ` · ${confirmations.total} wallet confirmations` : ""}
-          </p>
-          <div className="mk-actions">
-            <Button size="md" disabled={!provider || !!block || running || chosen.length === 0 || invalid} onClick={() => void run()}>
-              {running ? "Listing…" : `List ${chosen.length} ${chosen.length === 1 ? "item" : "items"}`}
-            </Button>
-          </div>
-        </>
-      ) : null}
-      {marketplace && owned.length > 0 ? (
-        <div className="mk-panel" data-testid="shop-import-owned">
-          <h3 className="mk-panel__title">Resales stay in MANA</h3>
-          <p className="mk-hint">These are tokens you own, not your creations. Their listings stay as they are and buyers pay them in MANA.</p>
-          <ul className="mk-list">
-            {owned.map((o) => {
-              const wei = parseManaWei(o.manaWei);
-              return (
-                <li key={o.oldTradeId} className="mk-row">
-                  <span className="mk-row__main">{o.name}</span>
-                  <span>{wei === null ? "—" : <ManaAmount wei={wei} />}</span>
-                  {o.tokenId ? (
-                    <Link className="mk-link" to={shopPath("tokenSell", { contractAddress: o.contractAddress, tokenId: o.tokenId })}>
-                      Change price
-                    </Link>
-                  ) : (
-                    <span />
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      ) : null}
-    </div>
+                    {o.tokenId ? (
+                      <Link className="mk-link" to={shopPath("tokenSell", { contractAddress: o.contractAddress, tokenId: o.tokenId })}>
+                        Change price
+                      </Link>
+                    ) : (
+                      <span />
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        ) : null}
+      </div>
+    </Modal>
   );
 }
 
-/** The import tool as a panel: My Store renders it, and so can the Activity page's listings section. */
+/**
+ * The import tool as a panel's content: what there is to move and the button that opens the dialog. My Store renders
+ * it, and so can the Activity page's listings section.
+ */
 export default function ImportListings() {
   const { account } = useShopWallet();
+  const marketplace = useMarketplace("web3");
   const query = useImportable(account);
+  const [open, setOpen] = useState(false);
   if (!account) return null;
   if (query.isPending) return <Loading label="Looking for listings to move…" />;
   if (query.isError) return <LoadFailure error={query.error} what="Your listings" onRetry={() => void query.refetch()} />;
-  return <ImportListingsView creations={query.data.creations} owned={query.data.owned} />;
+  const { creations, owned } = query.data;
+  const resales = marketplace ? owned.length : 0;
+  if (creations.length === 0 && resales === 0)
+    return (
+      <EmptyState appearance="shop" titleAs="h2" variant="inline" title="You are all set!" subtitle="Nothing of yours is listed in MANA only." actions={<Button size="md" href={shopPath("myItems")}>My items</Button>} data-testid="shop-import-empty" />
+    );
+  return (
+    <div className={styles.launcher} data-testid="shop-import-launcher">
+      <p className={styles.lead}>
+        {creations.length > 0
+          ? `${creations.length} of your ${creations.length === 1 ? "creations is" : "creations are"} listed in MANA only. Price ${creations.length === 1 ? "it" : "them"} in Credits to list ${creations.length === 1 ? "it" : "them"} in the Shop.`
+          : `${resales} of your resales ${resales === 1 ? "stays" : "stay"} in MANA.`}
+      </p>
+      <Button size="md" onClick={() => setOpen(true)}>
+        {creations.length > 0 ? "Review and list" : "See resales"}
+      </Button>
+      {open ? <ImportListingsView creations={creations} owned={owned} onClose={() => setOpen(false)} /> : null}
+    </div>
+  );
 }

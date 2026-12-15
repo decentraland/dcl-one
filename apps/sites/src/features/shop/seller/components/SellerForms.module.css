@@ -137,3 +137,12 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* The panel's way into the import dialog: what there is to move, then the button. */
+.launcher {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dcl-space-16);
+}

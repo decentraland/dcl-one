@@ -42,6 +42,14 @@ const PROBLEM_TEXT: Record<SaleInputProblem, string> = {
   uses: "The unit limit is a whole number, at least 1.",
 };
 
+/** A discount's target: the collection on its chain, so a review is never carried to another collection. */
+function saleTarget(chainId: ChainId, contractAddress: string): string {
+  return `${chainId}:${contractAddress.toLowerCase()}`;
+}
+
+/** The terms a review showed and a submission publishes, kept for the result whatever the page does meanwhile. */
+type SubmittedSale = { target: string; contractAddress: string; name: string; pct: number; endsAtMs: number; cap: string; discounted: number; classic: number; unlisted: number };
+
 /** The sale price of `credits` under `pct` off, rounded up to whole credits as a charge is. */
 export function salePrice(credits: number, pct: number): number {
   const cents = discountedCents(usdCents(credits * CENTS_PER_CREDIT), (pct * COUPON_PPM) / 100);
@@ -72,13 +80,27 @@ export function CreatorSaleModal({
   const [pct, setPct] = useState(20);
   const [days, setDays] = useState(7);
   const [cap, setCap] = useState("");
-  const [reviewing, setReviewing] = useState(false);
   const write = useWrite();
+  // The review belongs to the collection (and chain) it was made for: a page that swaps or loses the collection, even
+  // for a moment, sends the creator back to the form, and a review never comes back for a collection that returns.
+  const target = collection ? saleTarget(chainId, collection.contractAddress) : null;
+  const [reviewedFor, setReviewedFor] = useState<string | null>(null);
+  const [submitted, setSubmitted] = useState<SubmittedSale | null>(null);
+  const [lastTarget, setLastTarget] = useState(target);
+  if (lastTarget !== target) {
+    setLastTarget(target);
+    setReviewedFor(null);
+    // A failure belongs to the collection it was for; a write still running keeps its own terms (below).
+    if (!write.busy && write.state.kind !== "done") write.reset();
+  }
+  const reviewing = reviewedFor !== null && reviewedFor === target;
   const items = collection?.items ?? [];
   const example = collection?.examplePriceCredits ?? null;
-  const discounted = items.filter((i) => i.state === "discounted").length;
-  const classic = items.filter((i) => i.state === "classic").length;
-  const unlisted = items.filter((i) => i.state === "unlisted").length;
+  const counts = {
+    discounted: items.filter((i) => i.state === "discounted").length,
+    classic: items.filter((i) => i.state === "classic").length,
+    unlisted: items.filter((i) => i.state === "unlisted").length,
+  };
   const problem = useMemo(() => {
     if (!Number.isInteger(pct) || pct < MIN_SALE_PCT || pct > MAX_SALE_PCT) return "pct" as const;
     if (days * DAY > MAX_SALE_DURATION_MS) return "duration" as const;
@@ -93,7 +115,7 @@ export function CreatorSaleModal({
         {block}
       </Modal>
     );
-  if (write.state.kind === "done" && collection)
+  if (write.state.kind === "done" && submitted)
     return (
       <Modal
         layout="purchase"
@@ -107,15 +129,26 @@ export function CreatorSaleModal({
         }
       >
         <p className={styles.lead} role="status" data-testid="shop-sale-started">
-          {pct}% off “{collection.name}” until {formatDate(now() + days * DAY)}.
+          {submitted.pct}% off “{submitted.name}” until {formatDate(submitted.endsAtMs)}.
         </p>
       </Modal>
     );
 
+  // What the review shows: the terms being published while a write runs, whatever the page does meanwhile; otherwise
+  // the form's own.
+  const shown: SubmittedSale | null = write.busy
+    ? submitted
+    : reviewing && collection
+      ? { target: target!, contractAddress: collection.contractAddress, name: collection.name, pct, endsAtMs: now() + days * DAY, cap, ...counts }
+      : null;
+
   const submit = () => {
-    if (!collection) return;
+    // Only the reviewed collection, on the reviewed chain, with the terms on screen.
+    if (!collection || !reviewing || !shown || shown.target !== target || write.busy) return;
+    const sale = shown;
+    setSubmitted(sale);
     void write.run("Sign the discount in your wallet…", "Discount started.", async (progress, review) => {
-      const payload = await createCollectionSale({ provider, review, chainId, collections: [collection.contractAddress], discountPct: pct, endsAtMs: now() + days * DAY, uses: cap ? Number(cap) : undefined });
+      const payload = await createCollectionSale({ provider, review, chainId, collections: [sale.contractAddress], discountPct: sale.pct, endsAtMs: sale.endsAtMs, uses: sale.cap ? Number(sale.cap) : undefined });
       progress("Publishing the discount…");
       try {
         const sale = await postCoupon(payload, review);
@@ -132,19 +165,19 @@ export function CreatorSaleModal({
   return (
     <Modal
       layout="purchase"
-      title={reviewing ? "Review your discount" : "New discount"}
-      subtitle={subtitle}
+      title={shown ? "Review your discount" : "New discount"}
+      subtitle={shown ? `${shown.name}` : subtitle}
       dismissible={!write.busy}
       closeButton={!write.busy}
       closeOnBackdrop={false}
       onClose={onClose}
       actions={
-        reviewing ? (
+        shown ? (
           <>
-            <Button size="md" variant="outline" disabled={write.busy} onClick={() => setReviewing(false)}>
+            <Button size="md" variant="outline" disabled={write.busy} onClick={() => setReviewedFor(null)}>
               Back
             </Button>
-            <Button size="md" disabled={write.busy || discounted === 0} onClick={submit}>
+            <Button size="md" disabled={write.busy || shown.discounted === 0} onClick={submit}>
               {write.busy ? "Starting…" : "Start discount"}
             </Button>
           </>
@@ -153,15 +186,15 @@ export function CreatorSaleModal({
             <Button size="md" variant="outline" onClick={onClose}>
               Cancel
             </Button>
-            <Button size="md" disabled={!collection || !!problem} onClick={() => setReviewing(true)}>
+            <Button size="md" disabled={!collection || !!problem} onClick={() => setReviewedFor(target)}>
               Review discount
             </Button>
           </>
         )
       }
     >
-      <div className={styles.body} role="group" aria-label={collection ? `Discount ${collection.name}` : "New discount"}>
-        {!reviewing ? (
+      <div className={styles.body} role="group" aria-label={shown ? `Discount ${shown.name}` : collection ? `Discount ${collection.name}` : "New discount"}>
+        {!shown ? (
           <>
             {picker}
             {collection ? (
@@ -198,25 +231,25 @@ export function CreatorSaleModal({
         ) : (
           <ul className={styles.steps}>
             <li data-state="done">
-              {pct}% off, starts now, ends {formatDate(now() + days * DAY)}
-              {cap ? `, for ${cap} units` : ""}
+              {shown.pct}% off, starts now, ends {formatDate(shown.endsAtMs)}
+              {shown.cap ? `, for ${shown.cap} units` : ""}
             </li>
             <li data-state="done">
-              {discounted} {discounted === 1 ? "item gets" : "items get"} the discount
+              {shown.discounted} {shown.discounted === 1 ? "item gets" : "items get"} the discount
             </li>
-            {classic > 0 ? (
+            {shown.classic > 0 ? (
               <li data-state="todo">
-                {classic} {classic === 1 ? "item is" : "items are"} listed in MANA only and {classic === 1 ? "is" : "are"} not discounted; move {classic === 1 ? "it" : "them"} into the Shop first.
+                {shown.classic} {shown.classic === 1 ? "item is" : "items are"} listed in MANA only and {shown.classic === 1 ? "is" : "are"} not discounted; move {shown.classic === 1 ? "it" : "them"} into the Shop first.
               </li>
             ) : null}
-            {unlisted > 0 ? (
+            {shown.unlisted > 0 ? (
               <li data-state="todo">
-                {unlisted} {unlisted === 1 ? "item is" : "items are"} not listed and {unlisted === 1 ? "stays" : "stay"} as {unlisted === 1 ? "it is" : "they are"}
+                {shown.unlisted} {shown.unlisted === 1 ? "item is" : "items are"} not listed and {shown.unlisted === 1 ? "stays" : "stay"} as {shown.unlisted === 1 ? "it is" : "they are"}
               </li>
             ) : null}
           </ul>
         )}
-        <WriteStatus state={write.state} />
+        {write.busy || submitted?.target === target ? <WriteStatus state={write.state} /> : null}
       </div>
     </Modal>
   );
