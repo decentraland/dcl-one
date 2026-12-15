@@ -1,33 +1,33 @@
 From 0000000000000000000000000000000000000000
-Subject: Ignore stale shadow removals when specializing material pipelines
+Subject: Backport bevyengine/bevy#21599 (8e05017d59) and test shadow removal
 Date: 2026-12-14T22:58:49+00:00
 
 ---
 diff --git a/crates/bevy_pbr/src/render/light.rs b/crates/bevy_pbr/src/render/light.rs
-index 4f4b0d7490312f896e1c379341c5353eaf6804ab..57c39f31e74e6f6451c39a43afb4d1148613c0e1 100644
+index 4f4b0d7490312f896e1c379341c5353eaf6804ab..81b728e8fc7125e4ce7bf00fbaff396aecbb2a63 100644
 --- a/crates/bevy_pbr/src/render/light.rs
 +++ b/crates/bevy_pbr/src/render/light.rs
-@@ -1717,13 +1717,18 @@ pub fn check_light_entities_needing_specialization<M: Material>(
+@@ -1715,6 +1715,7 @@ fn despawn_entities(commands: &mut Commands, entities: Vec<Entity>) {
+ // collection.
+ pub fn check_light_entities_needing_specialization<M: Material>(
      needs_specialization: Query<Entity, (With<MeshMaterial3d<M>>, Changed<NotShadowCaster>)>,
++    mesh_materials: Query<Entity, With<MeshMaterial3d<M>>>,
      mut entities_needing_specialization: ResMut<EntitiesNeedingSpecialization<M>>,
      mut removed_components: RemovedComponents<NotShadowCaster>,
-+    materials: Query<(), With<MeshMaterial3d<M>>>,
  ) {
-     for entity in &needs_specialization {
-         entities_needing_specialization.push(entity);
+@@ -1723,7 +1724,10 @@ pub fn check_light_entities_needing_specialization<M: Material>(
      }
  
      for removed in removed_components.read() {
 -        entities_needing_specialization.entities.push(removed);
-+        // Removal also fires on despawn and is broadcast to every material type.
-+        // Re-inserting those ticks after material cleanup would retain dead entities.
-+        if materials.contains(removed) {
++        // Only require specialization if the entity still exists.
++        if mesh_materials.contains(removed) {
 +            entities_needing_specialization.entities.push(removed);
 +        }
      }
  }
  
-@@ -2402,3 +2407,35 @@ impl ShadowPassNode {
+@@ -2402,3 +2406,35 @@ impl ShadowPassNode {
          Ok(())
      }
  }
