@@ -2,7 +2,7 @@ import '@testing-library/jest-dom/vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { act, fireEvent, render } from '@testing-library/react'
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ScrollThumb, type ScrollThumbProps } from './ScrollThumb'
 
@@ -24,12 +24,12 @@ function Scroller({ swap }: { swap: { current: (long: boolean) => void } }) {
   )
 }
 
-function Plain({ tone }: Pick<ScrollThumbProps, 'tone'>) {
+function Plain({ tone, size }: Pick<ScrollThumbProps, 'tone' | 'size'>) {
   const ref = useRef<HTMLDivElement>(null)
   return (
     <div>
       <div ref={ref} data-testid="scroller" />
-      <ScrollThumb target={ref} length={50} tone={tone} />
+      <ScrollThumb target={ref} length={50} tone={tone} size={size} />
     </div>
   )
 }
@@ -185,6 +185,19 @@ describe('ScrollThumb', () => {
     const { container } = render(<Plain />)
     const track = container.querySelector('[aria-hidden="true"]') as HTMLElement
     expect(['web', 'dark', 'solid', 'outline'].filter((tone) => track.classList.contains(tone))).toEqual([])
+  })
+
+  it('marks the dark tone at md, and no other tone or size', () => {
+    const track = (ui: ReactElement): HTMLElement => {
+      const { container, unmount } = render(ui)
+      const el = container.querySelector('[aria-hidden="true"]') as HTMLElement
+      unmount()
+      return el
+    }
+    expect(track(<Plain tone="dark" size="md" />)).toHaveAttribute('data-size', 'md')
+    expect(track(<Plain tone="dark" />)).not.toHaveAttribute('data-size')
+    expect(track(<Plain tone="dark" size="lg" />)).not.toHaveAttribute('data-size')
+    expect(track(<Plain size="md" />)).not.toHaveAttribute('data-size')
   })
 
   it('moves the pill with a scroll that does not come from it, such as the keyboard', () => {

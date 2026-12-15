@@ -18,6 +18,7 @@ import { ShopCredits } from '../../foundations/icons/shop'
 import { imageSource } from '../../link.helpers'
 import { CurrencyTips } from '../CurrencyTip/CurrencyTip'
 import { FavoriteCounter } from '../FavoriteCounter/FavoriteCounter'
+import { RarityTag, type RarityTagRarity } from '../RarityTag/RarityTag'
 import thumbShadow from '../../assets/thumb-shadow.svg'
 import styles from './ShopCard.module.css'
 
@@ -125,9 +126,9 @@ export type ShopCardProps = {
   /**
    * `shop` is the in-world Shop's card, its actions on hover or focus. `catalogue` is a web grid's, whose
    * actions a touch screen always shows. In both, a price too long to share the meta row wraps under the label.
-   * `tile` is a profile grid's short card: the name and the rarity label under the thumbnail, and, when it has
-   * a price or actions, a lift on hover or focus that shows them in a framed panel under the card, over the
-   * cards beside and below it.
+   * `tile` is a profile grid's card, the design's explorer-shop-card at size=md: under the thumbnail the name, the
+   * rarity as a `RarityTag` and the price below it. Hover or focus swaps the tag and the price for its 32px actions;
+   * a tile without actions does not answer the pointer.
    */
   variant?: 'shop' | 'catalogue' | 'tile'
   /** Renders the name as a heading of this level, so a grid of cards can be navigated by heading. */
@@ -214,8 +215,6 @@ function ShopCardBody({
     styles.card,
     variant === 'catalogue' && styles.catalogue,
     variant === 'tile' && styles.tile,
-    variant === 'tile' && (price != null || actions != null) && styles.lifts,
-    variant === 'tile' && price != null && styles.priced,
     selected && styles.selected,
     actions != null && styles.hasActions
   ]
@@ -360,25 +359,25 @@ function ShopCardBody({
           data-price-status={priceStatus || undefined}
         >
           <span className={styles.tags}>
-            {rarity != null && (
-              <span className={styles.rarity} title={rarityDescription}>
-                {rarityLabel ?? rarity}
-              </span>
-            )}
+            {rarity != null &&
+              (variant === 'tile' ? (
+                <span className={styles.rarityTag} title={rarityDescription}>
+                  <RarityTag
+                    rarity={tint as RarityTagRarity}
+                    label={rarityLabel ?? rarity}
+                    appearance="semi-transparent"
+                  />
+                </span>
+              ) : (
+                <span className={styles.rarity} title={rarityDescription}>
+                  {rarityLabel ?? rarity}
+                </span>
+              ))}
             {badges != null && <span className={styles.badges}>{badges}</span>}
           </span>
-          {price != null && variant !== 'tile' && priceLine}
+          {price != null && priceLine}
         </span>
-        {variant === 'tile' ? (
-          (price != null || actions != null) && (
-            <span className={styles.panel}>
-              {price != null && priceLine}
-              {actions != null && <span className={styles.actions}>{actions}</span>}
-            </span>
-          )
-        ) : (
-          actions != null && <span className={styles.actions}>{actions}</span>
-        )}
+        {actions != null && <span className={styles.actions}>{actions}</span>}
         {compactAction != null && <span className={styles.compactAction}>{compactAction}</span>}
         {footer}
       </div>

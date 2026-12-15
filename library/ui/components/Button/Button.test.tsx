@@ -1199,3 +1199,20 @@ describe('when a default Button sets neither round nor icon size', () => {
     expect(button).not.toHaveAttribute('data-icon-size')
   })
 })
+
+describe('when a Button keeps its label as written', () => {
+  it('should mark the plain label style on a link, and nothing by default', () => {
+    render(
+      <>
+        <Button variant="tertiary" size="md" labelStyle="plain" href="/portfolio">
+          My portfolio
+        </Button>
+        <Button variant="tertiary" size="md">
+          Follow
+        </Button>
+      </>
+    )
+    expect(screen.getByRole('link', { name: 'My portfolio' })).toHaveAttribute('data-label-style', 'plain')
+    expect(screen.getByRole('button', { name: 'Follow' })).not.toHaveAttribute('data-label-style')
+  })
+})

@@ -105,6 +105,17 @@ describe('ConnectionStatus', () => {
     expect(screen.getByRole('img', { name })).toHaveAttribute('data-status', status)
   })
 
+  it('marks the dot that leads a name, and no other', () => {
+    render(
+      <>
+        <ConnectionStatus status="online" variant="name" data-testid="name" />
+        <ConnectionStatus status="away" data-testid="picture" />
+      </>
+    )
+    expect(screen.getByTestId('name')).toHaveAttribute('data-variant', 'name')
+    expect(screen.getByTestId('picture')).not.toHaveAttribute('data-variant')
+  })
+
   it('is hidden from assistive technology with an empty label', () => {
     render(<ConnectionStatus status="online" label="" data-testid="dot" />)
     expect(screen.queryByRole('img')).toBeNull()

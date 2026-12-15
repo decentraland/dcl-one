@@ -41,7 +41,7 @@
 .grid {
   display: grid;
   grid-template-columns: repeat(4, 240px);
-  gap: 16px 20px;
+  gap: 16px;
   margin-top: 44px;
   padding-bottom: 15px;
 }

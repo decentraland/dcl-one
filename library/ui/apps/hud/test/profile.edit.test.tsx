@@ -55,7 +55,7 @@ const addLink = async (title: string, url: string): Promise<void> => {
   await userEvent.click(within(dialog).getByRole('button', { name: 'SAVE' }))
 }
 
-describe('editing About Me and the info fields', () => {
+describe('editing About and the info fields', () => {
   it('is offered on your own passport only', () => {
     const { unmount } = render(<ProfilePassport profile={profile} isSelf editing={editing()} onClose={vi.fn()} />)
     expect(screen.getByRole('button', { name: 'Edit profile' })).toBeInTheDocument()
@@ -91,7 +91,7 @@ describe('editing About Me and the info fields', () => {
 
     expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument()
     expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['OVERVIEW', 'BADGES', 'PHOTOS', 'CREATIONS'])
-    expect(screen.getByRole('heading', { name: 'About Me' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'About' })).toBeInTheDocument()
     // Its own pencil stands down while it is open; the links keep theirs.
     expect(screen.queryByRole('button', { name: 'Edit profile' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Edit links' })).toBeInTheDocument()
@@ -432,7 +432,7 @@ describe('the keyboard follows an editor open and shut', () => {
 })
 
 describe('editing the links', () => {
-  it('opens on its own pencil, beside the read-only About Me', async () => {
+  it('opens on its own pencil, beside the read-only About', async () => {
     await openLinks(editing())
     expect(screen.queryByLabelText('About me')).toBeNull()
     expect(screen.getByText('gm from the plaza')).toBeInTheDocument()

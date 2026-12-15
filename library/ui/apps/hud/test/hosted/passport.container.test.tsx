@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { screen, act, fireEvent, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { Passport, openPassport } from '../../features/profile/Passport'
+import { Passport, openPassport, passportPresence } from '../../features/profile/Passport'
 import { SessionProvider } from '../../features/session/SessionContext'
 import { fakeProfileState, fakeSession, renderSettled } from '../harness'
 import { receiveProfile, seedProfiles, setProfileRequester } from '../../features/session/profileStore'
@@ -56,7 +56,22 @@ describe('Passport container', () => {
       s.friends.mutuals = { '0xabc': [{ address: '0x1', name: 'Mojito' }, { address: '0x2', name: 'Sharknado' }] }
     })
     expect(s.friends.loadMutuals).toHaveBeenCalledWith('0xABC')
-    expect(screen.getByText('2 Mutual')).toBeTruthy()
+    expect(screen.getByText('2').parentElement).toHaveTextContent('2 Mutual')
+  })
+
+  it("shows a friend's presence, your own as online, and nobody else's", () => {
+    const friends = {
+      list: [
+        { address: '0xAAA', name: 'Ana', status: 'online' as const },
+        { address: '0xbbb', name: 'Bo', status: 'away' as const },
+        { address: '0xccc', name: 'Cy', status: 'offline' as const }
+      ]
+    }
+    expect(passportPresence(friends, '0xaaa', false)).toBe('online')
+    expect(passportPresence(friends, '0xBBB', false)).toBe('away')
+    expect(passportPresence(friends, '0xccc', false)).toBeUndefined()
+    expect(passportPresence(friends, '0xddd', false)).toBeUndefined()
+    expect(passportPresence(friends, '0xddd', true)).toBe('online')
   })
 
   it('asks for no mutual friends on your own passport', async () => {
