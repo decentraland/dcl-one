@@ -1792,6 +1792,15 @@ export const feedbackEntries: GalleryEntry[] = [
             />
           </div>
         )
+      },
+      {
+        id: 'indeterminate',
+        title: 'Indeterminate: work of unknown duration',
+        render: () => (
+          <div className={`${layout.stack} ${layout.field}`}>
+            <ProgressBar aria-label="Completing transaction..." indeterminate />
+          </div>
+        )
       }
     ]
   },

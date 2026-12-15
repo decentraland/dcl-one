@@ -90,6 +90,14 @@ describe('CloseButton', () => {
       expect(button).toHaveAttribute('data-size', 'sm')
       expect(button.querySelector('svg')).toHaveAttribute('width', '16')
     })
+
+    it('should ignore a cover appearance, whose CSS would hide the small cross', () => {
+      render(<CloseButton variant="filled" size="sm" appearance="desktop-cover" />)
+      const button = screen.getByRole('button', { name: 'Close' })
+      expect(button).not.toHaveAttribute('data-appearance')
+      expect(button.querySelectorAll('svg')).toHaveLength(1)
+      expect(button.querySelector('svg')).toHaveAttribute('width', '16')
+    })
   })
 
   describe('when another look is given a size', () => {

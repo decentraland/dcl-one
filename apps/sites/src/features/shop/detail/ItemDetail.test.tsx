@@ -466,7 +466,7 @@ describe("the item route (a collection item, sold by its creator)", () => {
     itemPage({ session: "web3", offers: { kind: "storeMint" } });
     await waitFor(() => expect(balanceReads()).toBe(1));
     const dialog = await openBuyNow();
-    expect(within(dialog).getByTestId("payment-method-step")).toHaveTextContent("Mana Balance:1,000");
+    expect(within(dialog).getByTestId("payment-method-step")).toHaveTextContent(/MANA Balance:\s*1,000/);
     expect(balanceReads()).toBe(1);
   });
 
