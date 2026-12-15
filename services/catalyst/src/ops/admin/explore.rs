@@ -193,7 +193,7 @@ pub async fn poi_update(
     .await
 }
 
-/// `POST /admin/api/places/poi-delete` `{position}`: hidden, mirrored or not.
+/// Hides a parcel with `POST /admin/api/places/poi-delete` and `{position}`.
 pub async fn poi_delete(
     session: AdminSession,
     State(state): State<SharedState>,

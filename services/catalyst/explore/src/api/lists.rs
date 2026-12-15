@@ -48,7 +48,7 @@ pub async fn values<'e>(pool: impl sqlx::PgExecutor<'e>, list: &str) -> sqlx::Re
     Ok(rows.into_iter().map(|(v,)| v).collect())
 }
 
-/// `present = true` adds a value the upstream lacks, `false` hides a mirrored one.
+/// `present = true` adds a value to the effective list. `false` hides it.
 pub async fn set_local(pool: &PgPool, list: &str, value: &str, present: bool) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO explore_api.lists_local (list, value, present)
@@ -73,8 +73,8 @@ pub async fn clear_local(pool: &PgPool, list: &str, value: &str) -> sqlx::Result
     Ok(())
 }
 
-/// Makes the mirror equal to `values` in one transaction: insert the new
-/// ones, delete the ones that are gone; the overlay is not touched.
+/// Replaces the base rows with `values` in one transaction. The overlay
+/// still applies to the new base rows.
 pub async fn replace(pool: &PgPool, list: &str, values: &[String]) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
     sqlx::query(

@@ -202,10 +202,11 @@ open **Explorer overlays** and use **Add POI** for each selected parcel. Use
 each with a JSON `position` field.
 
 Verify the effective set with `POST /dcl-lists/pois` against the destination.
-An empty destination serves `{"data":[]}`. For a locally derived Genesis City
-place, check its `poi` category after the next full Places derive pass or daily
-POI reconciliation. These edits publish list membership. Scene deployments
-and files have their own migration steps.
+An empty destination serves `{"data":[]}`. The next full Places derive pass or
+daily POI reconciliation removes stale `poi` tags from enabled, locally derived
+Genesis City places, including when the Lists mirror is disabled. Use the POI
+route to verify membership. The `lists` entry on `/mirrors` tracks banned-name
+refreshes. Scene deployments and files have their own migration steps.
 
 ## Usage
 

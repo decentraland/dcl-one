@@ -1,9 +1,8 @@
 //! The explorer-api surface unity-explorer hits at boot, served in-process:
 //! the realm-provider about doc over this node's own sync status
 //! ([`realm_provider`]), the asset-bundle Registry gateway
-//! ([`registry`]), three mirrors with a local overlay and a persisted
-//! pass marker: banned names ([`lists`]), the config denylist ([`denylist`])
-//! and the feature flags ([`feature_flags`]), local POIs ([`lists`]), and the
+//! ([`registry`]), banned names and local POIs ([`lists`]), the config denylist
+//! ([`denylist`]), feature flags ([`feature_flags`]), and the
 //! tile grid behind the api.decentraland.org map routes, built from this node's own LAND and
 //! marketplace indexes ([`map`]), plus the
 //! asset-bundle CDN as a bounded read-through cache of upstream's
@@ -17,6 +16,9 @@
 //! (`tests/fixtures/explorer-boot/corpus.json`): each
 //! service answers under its gateway prefix ([`router`]) or as its own
 //! vhost router ([`service_routers`]).
+//!
+//! The banned-name, config-denylist and feature-flag mirrors have a local
+//! overlay and a persisted pass marker. POIs come from stored rows and operator edits.
 //!
 //! Sources are explicit upstream endpoints ([`Sources`]); a private, local or
 //! self-referential source is refused at startup ([`Settings::validate`]),

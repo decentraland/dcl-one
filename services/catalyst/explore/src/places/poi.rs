@@ -150,7 +150,7 @@ mod tests {
             .unwrap()
     }
 
-    async fn mirror(pool: &PgPool, values: &[&str]) {
+    async fn store_base(pool: &PgPool, values: &[&str]) {
         let values: Vec<String> = values.iter().map(|v| v.to_string()).collect();
         crate::api::lists::replace(pool, POIS, &values)
             .await
@@ -195,7 +195,7 @@ mod tests {
 
         // A listed parcel adds the category once, after the existing ones;
         // mirrored, disabled and world rows stay as they are.
-        mirror(&pool, &["10,11", "30,30", "40,40", "50,50"]).await;
+        store_base(&pool, &["10,11", "30,30", "40,40", "50,50"]).await;
         assert_eq!(
             sync(&pool).await.unwrap(),
             SyncSummary {
@@ -210,8 +210,8 @@ mod tests {
         assert_eq!(sync(&pool).await.unwrap(), SyncSummary::default());
         assert_eq!(categories(&pool, "derived").await, ["art", "poi"]);
 
-        // The mirror dropping the value removes the category; rows outside
-        // the sync's scope keep a poi they hold.
+        // Dropping the value from the base list removes the category.
+        // Rows outside the sync's scope keep their tags.
         for id in ["mirrored", "off", "world"] {
             sqlx::query("UPDATE explore.place SET categories = ARRAY['poi'] WHERE id = $1")
                 .bind(id)
@@ -219,7 +219,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        mirror(&pool, &["99,99"]).await;
+        store_base(&pool, &["99,99"]).await;
         assert_eq!(
             sync(&pool).await.unwrap(),
             SyncSummary {
@@ -232,13 +232,13 @@ mod tests {
             assert_eq!(categories(&pool, id).await, ["poi"], "{id}");
         }
 
-        // The operator overlay adds a parcel and hides a mirrored one.
+        // The operator overlay adds a parcel and hides one from the base list.
         crate::api::lists::set_local(&pool, POIS, "10,10", true)
             .await
             .unwrap();
         sync(&pool).await.unwrap();
         assert_eq!(categories(&pool, "derived").await, ["art", "poi"]);
-        mirror(&pool, &["99,99", "20,20"]).await;
+        store_base(&pool, &["99,99", "20,20"]).await;
         crate::api::lists::set_local(&pool, POIS, "10,10", false)
             .await
             .unwrap();
@@ -269,7 +269,7 @@ mod tests {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
-        mirror(&pool, &["11,11"]).await;
+        store_base(&pool, &["11,11"]).await;
         for (id, pos) in [("visited", "11,11"), ("outside", "12,12")] {
             place(&pool, id, &[pos], json!({})).await;
         }
@@ -339,7 +339,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_overlay_alone_adds_but_never_removes() {
+    async fn the_overlay_alone_adds_and_removes() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
@@ -350,11 +350,22 @@ mod tests {
             .await
             .unwrap();
 
-        // No mirrored list (no lists source, or a mirror not yet filled): one
-        // operator-added parcel gains the category, and no other place loses it.
+        // With no base rows, the overlay adds one tag and removes a stale tag.
         crate::api::lists::set_local(&pool, POIS, "10,10", true)
             .await
             .unwrap();
+        assert_eq!(
+            sync(&pool).await.unwrap(),
+            SyncSummary {
+                added: 1,
+                removed: 1
+            }
+        );
+        assert!(categories(&pool, "held").await.is_empty());
+        assert_eq!(categories(&pool, "added").await, ["art", "poi"]);
+
+        // Restoring a base row brings its tag back alongside the overlay.
+        store_base(&pool, &["20,20"]).await;
         assert_eq!(
             sync(&pool).await.unwrap(),
             SyncSummary {
@@ -363,18 +374,6 @@ mod tests {
             }
         );
         assert_eq!(categories(&pool, "held").await, ["poi"]);
-        assert_eq!(categories(&pool, "added").await, ["art", "poi"]);
-
-        // Once the mirror holds the list, the merged list decides removals.
-        mirror(&pool, &["30,30"]).await;
-        assert_eq!(
-            sync(&pool).await.unwrap(),
-            SyncSummary {
-                added: 0,
-                removed: 1
-            }
-        );
-        assert!(categories(&pool, "held").await.is_empty());
         assert_eq!(categories(&pool, "added").await, ["art", "poi"]);
     }
 
@@ -396,7 +395,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(categories(&pool, &id).await, ["game"]);
-        mirror(&pool, &["60,61"]).await;
+        store_base(&pool, &["60,61"]).await;
         sync(&pool).await.unwrap();
         assert_eq!(categories(&pool, &id).await, ["game", "poi"]);
         super::super::derive::upsert_page(&pool, vec![derived()], None)
