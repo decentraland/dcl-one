@@ -66,33 +66,119 @@ describe("the notifications panel on a 390px phone", () => {
   });
 });
 
-describe("the notifications panel's dismissal on a desktop", () => {
-  const BELL = 'header nav button[aria-label^="Notifications"]';
-  const open = () => page.evaluate<boolean>(`Boolean(document.querySelector(${JSON.stringify(PANEL)}))`);
-  const bellFocused = () => page.evaluate<boolean>(`document.activeElement === document.querySelector(${JSON.stringify(BELL)})`);
+const BELL = 'header nav button[aria-label^="Notifications"]';
+const isOpen = () => page.evaluate<boolean>(`Boolean(document.querySelector(${JSON.stringify(PANEL)}))`);
+const isModal = () => page.evaluate<boolean>(`Boolean(document.querySelector(${JSON.stringify(PANEL)})?.matches(":modal"))`);
+// Where the focus is: "bell", "panel" (inside the open panel), "body", or "page" (any other control).
+const focus = () =>
+  page.evaluate<string>(`(() => {
+    const el = document.activeElement;
+    if (el === document.querySelector(${JSON.stringify(BELL)})) return "bell";
+    if (el?.closest(${JSON.stringify(PANEL)})) return "panel";
+    return !el || el === document.body ? "body" : "page";
+  })()`);
 
-  async function reopen() {
-    await at(1440, 900);
-    // The fixture opens with the panel up; the bell closes it and opens it again, as a visitor's click does.
-    await page.press(await page.center(BELL));
-    await page.until(`!document.querySelector(${JSON.stringify(PANEL)})`);
-    await page.press(await page.center(BELL));
-    await page.until(`document.querySelector(${JSON.stringify(PANEL)})`);
-  }
+async function key(name: "Tab" | "Escape", shift = false) {
+  const code = name === "Tab" ? 9 : 27;
+  const modifiers = shift ? 8 : 0;
+  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: name, code: name, windowsVirtualKeyCode: code, modifiers });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: name, code: name, windowsVirtualKeyCode: code, modifiers });
+  await page.evaluate("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))");
+}
 
-  it("closes on Escape and gives the focus back to the bell", async () => {
-    await reopen();
-    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-    await page.until(`!document.querySelector(${JSON.stringify(PANEL)})`);
-    expect(await open()).toBe(false);
-    expect(await bellFocused()).toBe(true);
+/** The page at `width` with the panel closed, then the bell pressed: the bell is the panel's opener. */
+async function openFromBell(width: number) {
+  await page.send("Emulation.setDeviceMetricsOverride", { width, height: 780, deviceScaleFactor: 1, mobile: false });
+  await page.load();
+  await page.evaluate("(location.hash = 'closed', location.reload(), true)");
+  await page.until(`document.querySelector(${JSON.stringify(BELL)}) && !document.querySelector(${JSON.stringify(PANEL)})`);
+  await page.press(await page.center(BELL));
+  await page.until(`document.querySelector(${JSON.stringify(PANEL)})`);
+}
+
+describe("the notifications panel and the keyboard on a 1440px desktop", () => {
+  it("stays a panel under the bell, not a modal", async () => {
+    await openFromBell(1440);
+    expect(await isModal()).toBe(false);
+    expect(await focus()).toBe("bell");
   }, 60_000);
 
-  it("closes on a click outside it", async () => {
-    await reopen();
+  it("takes Tab through its own controls, then closes once the focus leaves it, leaving the focus where it went", async () => {
+    await openFromBell(1440);
+    const seen: string[] = [];
+    for (let n = 0; n < 12 && (await isOpen()); n++) {
+      await key("Tab");
+      seen.push(await focus());
+    }
+    expect(seen[0]).toBe("panel");
+    expect(await isOpen()).toBe(false);
+    expect(seen.at(-1)).toBe("page");
+  }, 60_000);
+
+  it("closes when Shift+Tab leaves the bell, leaving the focus on the control before it", async () => {
+    await openFromBell(1440);
+    await key("Tab", true);
+    expect(await isOpen()).toBe(false);
+    expect(await focus()).toBe("page");
+  }, 60_000);
+
+  it("closes on Escape from inside it and gives the focus back to the bell", async () => {
+    await openFromBell(1440);
+    await key("Tab");
+    expect(await focus()).toBe("panel");
+    await key("Escape");
+    expect(await isOpen()).toBe(false);
+    expect(await focus()).toBe("bell");
+  }, 60_000);
+
+  it("closes on a press outside it", async () => {
+    await openFromBell(1440);
     await page.press({ x: 200, y: 600 });
     await page.until(`!document.querySelector(${JSON.stringify(PANEL)})`);
-    expect(await open()).toBe(false);
+    expect(await isOpen()).toBe(false);
+  }, 60_000);
+});
+
+describe("the notifications panel and the keyboard on a 390px phone", () => {
+  it("opens as a modal and moves the focus into it", async () => {
+    await openFromBell(390);
+    expect(await isModal()).toBe(true);
+    expect(await focus()).toBe("panel");
+  }, 60_000);
+
+  it.each([false, true])("keeps Tab (shift: %s) off the page it covers", async (shift) => {
+    await openFromBell(390);
+    for (let n = 0; n < 10; n++) {
+      await key("Tab", shift);
+      expect(["panel", "body"]).toContain(await focus());
+      expect(await isOpen()).toBe(true);
+    }
+  }, 60_000);
+
+  it("closes on Escape and gives the focus back to the bell", async () => {
+    await openFromBell(390);
+    await key("Escape");
+    expect(await isOpen()).toBe(false);
+    expect(await focus()).toBe("bell");
+  }, 60_000);
+
+  it("closes from its close and gives the focus back to the bell", async () => {
+    await openFromBell(390);
+    await page.press(await page.center(`${PANEL} button[aria-label="Close"]`));
+    await page.until(`!document.querySelector(${JSON.stringify(PANEL)})`);
+    expect(await focus()).toBe("bell");
+  }, 60_000);
+});
+
+describe("the notifications panel when the window crosses 1024px while it is open", () => {
+  it("becomes a modal on the narrow side and a panel again on the wide side, staying open", async () => {
+    await openFromBell(1440);
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 780, deviceScaleFactor: 1, mobile: false });
+    await page.until(`document.querySelector(${JSON.stringify(PANEL)})?.matches(":modal")`);
+    expect(await isOpen()).toBe(true);
+    expect(await focus()).toBe("panel");
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 780, deviceScaleFactor: 1, mobile: false });
+    await page.until(`document.querySelector(${JSON.stringify(PANEL)}) && !document.querySelector(${JSON.stringify(PANEL)}).matches(":modal")`);
+    expect(await isOpen()).toBe(true);
   }, 60_000);
 });

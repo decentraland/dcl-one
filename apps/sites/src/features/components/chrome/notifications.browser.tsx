@@ -65,9 +65,9 @@ const creditsRows = (
 });
 
 // The signed-in bar as SitesTopBar composes it on a Shop page, with the bell's panel open: anchored to the bell, as on
-// every Sites page. `#empty` draws the panel with no notifications, `#figma` with Figma's sample list.
+// every Sites page. `#empty` draws the panel with no notifications, `#figma` with Figma's sample list, `#closed` starts with the panel closed.
 function Fixture() {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(location.hash !== "#closed");
   const sample =
     location.hash === "#empty" ? [] : location.hash === "#figma" ? figmaRows : location.hash === "#credits" ? creditsRows : rows;
   return (
