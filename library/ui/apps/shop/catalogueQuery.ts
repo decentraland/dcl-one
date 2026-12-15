@@ -99,8 +99,12 @@ export function serverSort(filters: Pick<CatalogueFilters, 'search' | 'sort'>): 
 /** The web Shop's default status (its items grid's `defaultStatusFor`): what is on sale, or everything while searching. */
 export const defaultStatus = (search: string): CatalogueStatus => (search !== '' ? 'all' : 'on_sale')
 
-/** The status the catalogue reads: the one picked in the filters, else the default for the search. */
-export const statusOf = (filters: Pick<CatalogueFilters, 'status' | 'search'>): CatalogueStatus => filters.status ?? defaultStatus(filters.search)
+/**
+ * The status the catalogue reads: what is on sale inside a campaign's scope (the web's event page locks it so, a search
+ * included), else the one picked in the filters, else the default for the search.
+ */
+export const statusOf = (filters: Pick<CatalogueFilters, 'status' | 'search' | 'contracts'>): CatalogueStatus =>
+  filters.contracts.length > 0 ? 'on_sale' : (filters.status ?? defaultStatus(filters.search))
 
 /** Deals are on-sale listings, so they read the listings feed whatever the status says. */
 export const readsListings = (filters: CatalogueFilters, creatorSales: boolean): boolean => statusOf(filters) === 'on_sale' || (creatorSales && filters.deals)

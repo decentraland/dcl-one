@@ -7,7 +7,6 @@ import { TabsBar } from '../../components/TabsBar/TabsBar'
 import { CheckboxLabel } from '../../components/CheckboxLabel/CheckboxLabel'
 import { GeneralSearch } from '../../foundations/icons/general'
 import type { FilterStatus } from '../../../shop/discovery/lib/urlFilters'
-import { RARITIES } from '../../../shop/discovery/lib/rarity'
 import { ShopStatusFilter } from './ShopCatalogueFilters'
 import { ShopFilterSection, ShopRarityFilter } from './ShopCategoryFilter'
 import { ShopSkeletonCards } from './ShopLoading'
@@ -126,15 +125,13 @@ export function ShopInventoryFilters({
   showRarity,
   onRarity,
   status,
-  onStatus,
-  statusLabel
+  onStatus
 }: {
   rarities: readonly string[]
   showRarity: boolean
   onRarity: (rarity: string) => void
   status: FilterStatus
   onStatus: (status: FilterStatus) => void
-  statusLabel: string
 }) {
   const [rarityOpen, setRarityOpen] = useState(false)
   const [statusOpen, setStatusOpen] = useState(true)
@@ -147,7 +144,6 @@ export function ShopInventoryFilters({
           title="Rarity"
           open={rarityOpen}
           onToggle={() => setRarityOpen(!rarityOpen)}
-          summary={RARITIES.filter((r) => rarities.includes(r)).join(', ')}
         >
           <ShopRarityFilter rarities={[...rarities]} onToggle={onRarity} />
         </ShopFilterSection>
@@ -158,7 +154,6 @@ export function ShopInventoryFilters({
         title="Status"
         open={statusOpen}
         onToggle={() => setStatusOpen(!statusOpen)}
-        summary={status === 'all' ? '' : statusLabel}
       >
         <ShopStatusFilter status={status} onChange={onStatus} />
       </ShopFilterSection>

@@ -20,6 +20,8 @@ export {
   type BlogLinkProps,
   BlogNotFound,
   type BlogNotFoundKind,
+  BlogPreviewRefused,
+  type BlogPreviewRefusal,
   type BlogRouting,
   BlogRoutingProvider,
   BlogSearchForm,
@@ -140,10 +142,12 @@ export {
   type LegalTocEntry
 } from './legal/LegalPageLayout'
 export { ExploreBand, type ExploreBandLabels } from './places/ExploreBand'
+export { PlaceShareMenu } from './places/PlaceShareMenu'
 export { JumpInModal, type JumpInModalPlace } from './places/JumpInModal'
 export { LiveNow as PlacesLiveNow } from './places/LiveNow'
 export {
   PlaceDetail,
+  showsLiveScene,
   type PlaceDetailCreator,
   type PlaceDetailProps,
   type SceneChatView
@@ -229,7 +233,6 @@ export { default as catchTheVibeRoustanUrl } from './assets/catch_the_vibe/roust
 export { default as catchTheVibeRoustanVideoUrl } from './assets/catch_the_vibe/roustan.mp4'
 export { default as creatorHubBannerUrl } from './assets/creator-hub-banner.png'
 export { default as dclLogoUrl } from './assets/dcl-logo.svg?url'
-export { default as dclNameUrl } from './assets/dcl_name.svg?url'
 export { default as downloadStepsMacosBraveStep1Url } from './assets/download-steps/macos-brave-step1.webp'
 export { default as downloadStepsMacosChromeStep1Url } from './assets/download-steps/macos-chrome-step1.webp'
 export { default as downloadStepsMacosFirefoxStep1Url } from './assets/download-steps/macos-firefox-step1.webp'
@@ -249,7 +252,6 @@ export { default as errorsLostUrl } from './assets/errors/lost.webp'
 export { default as errorsNotFoundAvatarUrl } from './assets/errors/not-found-avatar.webp'
 export { default as errorsWaveUrl } from './assets/errors/wave.webp'
 export { default as genesisPlazaUrl } from './assets/genesis-plaza.webp'
-export { default as googlePlayCtaUrl } from './assets/google_play_cta.svg?url'
 export { default as weeklyRitualsMobileMondayMobileUrl } from './assets/weekly-rituals/mobile/Monday-Mobile.webp'
 export { default as weeklyRitualsMobileTuesdayMobileUrl } from './assets/weekly-rituals/mobile/Tuesday-Mobile.webp'
 export { default as weeklyRitualsMobileWednesdayMobileUrl } from './assets/weekly-rituals/mobile/Wednesday-Mobile.webp'

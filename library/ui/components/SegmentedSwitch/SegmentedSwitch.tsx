@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import type { KeyboardEvent, ReactNode } from 'react'
+import type { CSSProperties, KeyboardEvent, ReactNode } from 'react'
 import styles from './SegmentedSwitch.module.css'
 
 export type SegmentedSwitchSize = 'lg' | 'md' | 'sm' | 'xs' | 'xxs'
@@ -57,6 +57,7 @@ function SegmentedSwitchBase<V extends string>({
 }: SharedProps<V> & { kind: 'icon' | 'text'; segments: readonly Segment<V>[] }) {
   const refs = useRef<(HTMLButtonElement | null)[]>([])
   const selectedIndex = segments.findIndex(segment => segment.value === value)
+  const iconOnly = segments.every(segment => segment.iconOnly)
   // An unknown value selects nothing; the first option then holds the Tab stop so the group stays reachable.
   const tabStop = selectedIndex === -1 ? 0 : selectedIndex
 
@@ -86,10 +87,20 @@ function SegmentedSwitchBase<V extends string>({
       aria-labelledby={ariaLabelledBy}
       aria-disabled={disabled || undefined}
       data-kind={kind}
+      data-icon-only={iconOnly || undefined}
       data-size={size}
       data-device={device}
       className={[styles.root, className].filter(Boolean).join(' ')}
     >
+      {/* One pill for the whole group, placed from the selected index so it slides between options. With nothing
+          selected there is no pill; the first selection then shows it in place. */}
+      {selectedIndex !== -1 && (
+        <span
+          aria-hidden="true"
+          className={styles.indicator}
+          style={{ '--ss-index': selectedIndex, '--ss-count': segments.length } as CSSProperties}
+        />
+      )}
       {segments.map((segment, index) => {
         const checked = index === selectedIndex
         return (

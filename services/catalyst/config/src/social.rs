@@ -241,9 +241,9 @@ pub struct SocialConfig {
     #[arg(long, env = "RESTRICTED_NAMES", default_value = "")]
     pub restricted_names: String,
 
-    /// Base of community thumbnail URLs (old CDN_URL); default PUBLIC_URL. Emitted URLs carry
-    /// `?v=<hash>` and are long-cached: a caching CDN here must key on the `v` parameter only
-    /// and strip other query parameters.
+    /// Base of community thumbnail URLs. Blank or unset uses `<PUBLIC_URL>/social-api`.
+    /// Emitted URLs carry `?v=<hash>` and are long-cached. A caching CDN must
+    /// key on the `v` parameter only and strip other query parameters.
     #[arg(long, env = "COMMUNITIES_CDN_URL")]
     pub communities_cdn_url: Option<String>,
 
@@ -260,11 +260,6 @@ pub struct SocialConfig {
     /// The social API the listing mirrors from (the mirror posture's).
     #[arg(long, env = "COMMUNITIES_UPSTREAM_URL", default_value = "")]
     pub communities_upstream_url: String,
-
-    /// The base the upstream serves community thumbnails under (the mirror
-    /// posture's).
-    #[arg(long, env = "COMMUNITIES_MIRROR_THUMBNAIL_URL", default_value = "")]
-    pub communities_mirror_thumbnail_url: String,
 
     #[arg(long, env = "COMMUNITIES_MIRROR_INTERVAL_SECS", default_value_t = 3600)]
     pub communities_mirror_interval_secs: u64,
@@ -735,12 +730,8 @@ pub struct SocialConfig {
     #[arg(long, env = "FIRST_WEAR_IMAGE_BASE")]
     pub first_wear_image_base: Option<String>,
 
-    /// Base of the notification icons (upstream `CDN_URL`), e.g. `<base>/credits/notification-icon.png`.
-    #[arg(
-        long,
-        env = "NOTIFICATIONS_CDN_URL",
-        default_value = "https://assets-cdn.decentraland.org"
-    )]
+    /// Credits, referral and streaming icons. Empty uses PUBLIC_URL/notifications/assets.
+    #[arg(long, env = "NOTIFICATIONS_CDN_URL", default_value = "")]
     pub notifications_cdn_url: String,
 
     /// Tick of the notification outbox worker.
@@ -1014,7 +1005,7 @@ pub struct SocialConfig {
 }
 
 /// The Pulse room authority (`comms::gatekeeper`).
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct RoomAuthorityConfig {
     // comms::gatekeeper: the Pulse room authority (the application relay's
     // admission check, POST /internal/pulse/room-authority/v1).

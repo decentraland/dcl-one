@@ -6,10 +6,12 @@ import { creditsCardEntry } from './creditsCard'
 import { feedbackEntries } from './feedback'
 import { formEntries } from './forms'
 import { navigationEntries } from './navigation'
+import { shopFiltersEntry } from './shopFilters'
 
 export const entries: readonly GalleryEntry[] = [
   ...actionEntries,
   ...formEntries,
+  shopFiltersEntry,
   ...navigationEntries,
   ...cardEntries,
   creditsCardEntry,
@@ -31,6 +33,11 @@ export const exclusions: readonly Exclusion[] = [
     name: 'InteractiveParcelMap',
     reason:
       'Paints listings over the live map service atlas or tiles. The gallery loads bundled assets only; the Shop LAND map and the Creator Hub tile editor render it with live data.'
+  },
+  {
+    name: 'OverlayLayer',
+    reason:
+      "Gives an overlay's own layer (useOverlayLayer) to the tips and menus inside it; it draws nothing of its own. The overlays that use it (the Sites checkout, the Creators dialogs, the cart drawer) need their apps' data, and Modal, which the gallery shows, provides the same through its dialog."
   },
   {
     name: 'ChromeBody',

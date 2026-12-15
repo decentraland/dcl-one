@@ -127,6 +127,11 @@ const fn same(family: &'static str, key: &'static str, value: &'static str) -> R
     row(family, key, Is(value), Is(value), Is(value))
 }
 
+/// Leave the public URL to the node in every posture.
+const fn own(family: &'static str, key: &'static str, url: &'static str) -> Row {
+    row(family, key, Own(url), Own(url), Own(url))
+}
+
 use Value::{Default, From, Is, Own};
 
 const DCL_PEERS: &str = "https://peer.decentraland.org/content,https://peer-eu1.decentraland.org/content,https://peer.dclnodes.io/content";
@@ -361,11 +366,6 @@ const ROWS: &[Row] = &[
     ),
     upstream(
         "mirrors",
-        "COMMUNITIES_MIRROR_THUMBNAIL_URL",
-        "https://assets-cdn.decentraland.org",
-    ),
-    upstream(
-        "mirrors",
         "EXPLORER_LISTS_SOURCE_URL",
         "https://dcl-lists.decentraland.org",
     ),
@@ -571,6 +571,13 @@ const ROWS: &[Row] = &[
     ),
     mirrored("polls", "PRICE_POLL_ENABLED"),
     upstream("polls", "COINGECKO_URL", "https://api.coingecko.com/api/v3"),
+    // The bridge quote a NAME paid with credits needs; without it no NAME route
+    // is issued.
+    upstream(
+        "upstreams",
+        "CREDITS_NAME_ROUTE_ACROSS_API_URL",
+        "https://app.across.to/api",
+    ),
     upstream(
         "polls",
         "PRICE_FALLBACK_SOURCES",
@@ -636,6 +643,12 @@ const ROWS: &[Row] = &[
         "ABGEN_UPSTREAM_AB_CDN",
         "https://ab-cdn.decentraland.org",
     ),
+    // The satellite map's KTX2 tiles, which /satellite-maps serves as JPEG.
+    upstream(
+        "upstreams",
+        "SATELLITE_MAPS_UPSTREAM_URL",
+        "https://abgen-cdn.decentraland.org/SatelliteMaps",
+    ),
     // Temporary: imposter tiles the /bvimposters store lacks, read through
     // from the community CDN the explorer's tiles were baked into, until this
     // node bakes its own (decentraland/dcl-one#1711); then this row goes.
@@ -651,15 +664,11 @@ const ROWS: &[Row] = &[
         "PROFILE_IMAGES_ORIGIN_URL",
         "https://profile-images.decentraland.org",
     ),
-    // lamb2's default snapshot base: a mirror's profiles name Decentraland's
-    // profile images, as the Catalyst it replaces does; island and journey
-    // name their own `/profile-images`.
-    row(
+    // Readers use the node's image route even when it fills misses from an origin.
+    own(
         "upstreams",
         "PROFILE_CDN_BASE_URL",
-        Is("https://profile-images.decentraland.org"),
-        Own("<PUBLIC_URL>/profile-images"),
-        Own("<PUBLIC_URL>/profile-images"),
+        "<PUBLIC_URL>/profile-images",
     ),
     upstream(
         "upstreams",
@@ -712,30 +721,17 @@ const ROWS: &[Row] = &[
         "MAP_SATELLITE_BASE_URL",
         "https://genesis.city/map/latest",
     ),
-    // lamb2's /about parcel view; island and journey draw their own minimap.
-    row(
+    own(
         "map",
         "MAP_PARCEL_VIEW_URL",
-        Is("https://api.decentraland.org/v1/minimap.png"),
-        Own("<PUBLIC_URL>/api/v1/minimap.png"),
-        Own("<PUBLIC_URL>/api/v1/minimap.png"),
+        "<PUBLIC_URL>/api/v1/minimap.png",
     ),
-    row(
+    own(
         "map",
         "MAP_ESTATE_VIEW_URL",
-        Own("<PUBLIC_URL>/api/v1/estatemap.png"),
-        Own("<PUBLIC_URL>/api/v1/estatemap.png"),
-        Own("<PUBLIC_URL>/api/v1/estatemap.png"),
+        "<PUBLIC_URL>/api/v1/estatemap.png",
     ),
-    // The image lamb2's `/lands` answers is the marketplace subgraph's
-    // `nft.image`, under Decentraland's map API.
-    row(
-        "map",
-        "LAND_IMAGE_BASE_URL",
-        Is("https://api.decentraland.org"),
-        Own("<PUBLIC_URL>/api"),
-        Own("<PUBLIC_URL>/api"),
-    ),
+    own("map", "LAND_IMAGE_BASE_URL", "<PUBLIC_URL>/api"),
     same(
         "caches",
         "PROFILE_IMAGES_CACHE_MAX_BYTES",
@@ -1088,16 +1084,56 @@ pub fn worlds_names_reader(config: &Config) -> anyhow::Result<Option<&'static st
 
 const UNSCORED_VOTES: &str = "DATA_WRITES_ENABLED=true but SNAPSHOT_SCORE_URL is empty: every \
      local favorite and like is stored with 0 voting power and none weighs in like_rate or \
-     like_score; set SNAPSHOT_SCORE_URL (the mirror posture's default is \
-     https://score.snapshot.org/)";
+     like_score; set SNAPSHOT_SCORE_URL to a score API that answers (the mirror posture's \
+     default is https://score.snapshot.org/)";
 
 /// A node that takes user writes records favorites and likes with the
 /// voter's Snapshot voting power. With `SNAPSHOT_SCORE_URL` empty every
-/// local vote carries 0 and none moves `like_rate` or `like_score`, so
-/// that combination is warned about at startup.
-pub fn unscored_votes(config: &Config) -> Option<&'static str> {
-    (config.writes.data_writes_enabled && config.explore.snapshot_score_url.trim().is_empty())
-        .then_some(UNSCORED_VOTES)
+/// local vote carries 0 and none moves `like_rate` or `like_score`. A
+/// mirror has the score API as its default, so one that takes user writes
+/// with the URL blanked is refused; island, journey and a node with no
+/// posture ask no third party by default and get the warning returned here.
+/// The indexer records no vote, so only `serve` runs this.
+pub fn unscored_votes(config: &Config) -> anyhow::Result<Option<&'static str>> {
+    if !config.writes.data_writes_enabled || !config.explore.snapshot_score_url.trim().is_empty() {
+        return Ok(None);
+    }
+    let mirror = config
+        .node
+        .node_posture
+        .as_deref()
+        .is_some_and(|p| Posture::parse(p).ok() == Some(Posture::Mirror));
+    if mirror {
+        anyhow::bail!(
+            "{ENV}=mirror takes user writes (DATA_WRITES_ENABLED=true) and weighs each place like \
+             by the voter's Snapshot voting power, but SNAPSHOT_SCORE_URL is empty: every local \
+             favorite and like would be stored with 0 voting power and none would weigh in \
+             like_rate or like_score. Unset it to ask https://score.snapshot.org/, or set it to \
+             another score API that answers: a placeholder URL starts, but every vote it fails \
+             to score is again stored with 0. Turning DATA_WRITES_ENABLED off also starts the \
+             node, but it is the whole data-plane write switch: it also closes RSVPs, signed \
+             trades and rentals, among others (DATA_WRITES_ENABLED in `catalyst serve --help` \
+             lists them)"
+        );
+    }
+    Ok(Some(UNSCORED_VOTES))
+}
+
+const UNMIRRORED_WORLD_MANIFEST: &str = "WORLD_MANIFEST_UPSTREAM_URL is set but \
+     EXPLORER_MIRRORS_ENABLED=false: the world manifest is copied only with the explorer mirrors, \
+     and while that URL is set this node only compares the manifest it computes with a copy, so \
+     /world-manifest.json serves the copy an earlier pass stored, or answers 503 without one. \
+     Set EXPLORER_MIRRORS_ENABLED=true, or unset WORLD_MANIFEST_UPSTREAM_URL to serve the \
+     computed manifest";
+
+/// Naming a world manifest copy hands the route to the copy, but only the
+/// explorer mirrors fetch it; with them off the route answers 503 (as the
+/// world manifest ADR records), so that combination is warned about at
+/// startup.
+pub fn unmirrored_world_manifest(config: &Config) -> Option<&'static str> {
+    (!config.explore.world_manifest_upstream().is_empty()
+        && !config.explore.explorer_mirrors_enabled)
+        .then_some(UNMIRRORED_WORLD_MANIFEST)
 }
 
 /// Wearable and emote ownership is read from the nft index alone, which a
@@ -1565,6 +1601,7 @@ const THIRD_PARTY_SECRETS: &[(&str, Option<&str>, &str)] = &[
         "SendGrid's mail API",
     ),
     ("SLACK_BOT_TOKEN", None, "Slack Web API"),
+    ("SHOP_SLACK_BOT_TOKEN", None, "Shop Slack Web API"),
     ("MAGIC_SECRET_KEY", None, "Magic account deletion API"),
     (
         "ANALYTICS_API_TOKEN",

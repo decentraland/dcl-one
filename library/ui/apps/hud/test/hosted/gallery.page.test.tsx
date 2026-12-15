@@ -2,12 +2,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { GalleryPage } from '../../features/gallery/GalleryPage'
+import { reelToastPlace } from '../../features/gallery/reelActions'
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { pending } from '@explorer-core/lib/analytics'
 import type { GalleryState, ProfileState, ReelPage } from '../../features/session/useEngineSession'
 import { fakeProfileState } from '../harness'
 import type { GalleryPhoto } from '@explorer-core/engine/protocol'
 import { PopupHost, ToastHost, closeTopPopup, dismissToast, hasOpenPopup, openPopup } from '../../design'
+import { expectConsoleOutput } from '@explorer-core/test/console'
 
 const profile: ProfileState = fakeProfileState({
   data: { address: '0xme', name: 'Mojito', hasClaimedName: true, isGuest: false }
@@ -52,6 +54,9 @@ function renderPage(g: GalleryState, props: Partial<Parameters<typeof GalleryPag
   )
 }
 
+// The page's header band: the heading's own row.
+const header = (): HTMLElement => screen.getByRole('heading', { name: 'Gallery' }).parentElement as HTMLElement
+
 // A thumbnail answers clicks and hover once its image has loaded.
 async function loadThumbnails(): Promise<HTMLElement[]> {
   const buttons = await screen.findAllByRole('button', { name: 'Open photo' })
@@ -66,6 +71,14 @@ beforeEach(() => {
   Object.assign(navigator, { clipboard: { writeText: vi.fn(async () => undefined) } })
 })
 
+// A toast outlives the page that showed it.
+const GONE_KEYS = ['camera-reel', 'camera-reel-delete', 'camera-reel-download']
+afterEach(() => {
+  act(() => {
+    for (const key of GONE_KEYS) dismissToast(key)
+  })
+})
+
 describe('GalleryPage', () => {
   it('renders nothing when closed, and reads nothing', () => {
     const g = gallery(photos, { open: false })
@@ -74,9 +87,84 @@ describe('GalleryPage', () => {
     expect(g.fetchPage).not.toHaveBeenCalled()
   })
 
+  it("places the camera reel's notices on its header band while it is open, and not as the lobby's compact page", async () => {
+    expect(reelToastPlace()).toBeUndefined()
+    const closed = renderPage(gallery(photos, { open: false }))
+    expect(reelToastPlace()).toBeUndefined()
+    closed.unmount()
+    const open = renderPage(gallery(photos))
+    await screen.findAllByRole('button', { name: 'Open photo' })
+    expect(reelToastPlace()).toEqual({ y: 104 })
+    open.unmount()
+    expect(reelToastPlace()).toBeUndefined()
+    const compact = render(<GalleryPage gallery={gallery(photos)} profile={profile} onNavigate={vi.fn()} onJumpIn={vi.fn()} compact={{ onTravel: vi.fn() }} />)
+    await screen.findAllByRole('button', { name: 'Open photo' })
+    expect(reelToastPlace()).toBeUndefined()
+    compact.unmount()
+  })
+
   it('shows the empty state when the reel is empty', async () => {
-    renderPage(gallery([]))
+    const { container } = renderPage(gallery([]))
     expect(await screen.findByText('There are no photos yet')).toBeInTheDocument()
+    expect(screen.getByText('camera')).toBeInTheDocument()
+    // The picture is decoration: the title says it.
+    expect(container.querySelector('img[alt=""][width="100"]')).not.toBeNull()
+  })
+
+  it('shows the storage meter from the first frame, reading -/- over an empty bar until the reel answers', async () => {
+    let answer: (page: ReelPage) => void = () => {}
+    const g = gallery(photos, { fetchPage: vi.fn(() => new Promise<ReelPage>((resolve) => (answer = resolve))) })
+    renderPage(g)
+    expect(screen.getByText('Storage -/- photos taken')).toBeInTheDocument()
+    const bar = screen.getByRole('progressbar', { name: 'Storage' })
+    expect(bar).toHaveAttribute('aria-valuenow', '0')
+    expect(bar).toHaveAttribute('aria-valuetext', 'Unknown')
+    expect(screen.getByRole('status', { name: 'Loading' })).toBeInTheDocument()
+    await act(async () => answer({ ok: true, photos, total: 2, max: 500 }))
+    expect(await screen.findByText('Storage 2/500 photos taken')).toBeInTheDocument()
+    expect(bar).toHaveAttribute('aria-valuenow', '2')
+    expect(bar).toHaveAttribute('aria-valuemax', '500')
+    expect(bar).toHaveAttribute('aria-valuetext', '2 of 500 photos')
+  })
+
+  it('keeps reading -/- when the service gives no limit', async () => {
+    renderPage(gallery(photos, { fetchPage: vi.fn(async (): Promise<ReelPage> => ({ ok: true, photos, total: 2, max: 0 })) }))
+    await screen.findAllByRole('button', { name: 'Open photo' })
+    expect(screen.getByText('Storage -/- photos taken')).toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: /Your Gallery is full/ })).toBeNull()
+  })
+
+  it("warns that the storage is full only at the account's limit, with that limit in the text", async () => {
+    const full = 'Your Gallery is full: 2/2. Please download/delete some photos to restore Camera access.'
+    renderPage(gallery(photos, { fetchPage: vi.fn(async (): Promise<ReelPage> => ({ ok: true, photos, total: 2, max: 2 })) }))
+    const mark = await screen.findByRole('img', { name: full })
+    // The tip shows the sentence and leaves saying it to the mark's name.
+    const tip = within(header()).getByRole('tooltip')
+    expect(tip).toHaveTextContent(full)
+    expect(tip.firstElementChild).toHaveAttribute('aria-hidden', 'true')
+    expect(mark).not.toHaveAttribute('aria-describedby')
+  })
+
+  it('counts the photos over a lowered limit in the storage-full text, as the meter does', async () => {
+    renderPage(gallery(photos, { fetchPage: vi.fn(async (): Promise<ReelPage> => ({ ok: true, photos, total: 2, max: 1 })) }))
+    expect(await screen.findByText('Storage 2/1 photos taken')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: /^Your Gallery is full: 2\/1\./ })).toBeInTheDocument()
+  })
+
+  it('reads -/- with no warning while the first page has failed', async () => {
+    expectConsoleOutput('warn', [['[gallery] reel page failed', new Error('bridge gone')]])
+    renderPage(gallery(photos, { fetchPage: vi.fn(async (): Promise<ReelPage> => Promise.reject(new Error('bridge gone'))) }))
+    expect(await screen.findByText("Your photos couldn't be loaded")).toBeInTheDocument()
+    expect(screen.getByText('Storage -/- photos taken')).toBeInTheDocument()
+    expect(screen.getByRole('progressbar', { name: 'Storage' })).toHaveAttribute('aria-valuetext', 'Unknown')
+    expect(screen.queryByRole('img', { name: /Your Gallery is full/ })).toBeNull()
+  })
+
+  it('has no storage warning under the limit', async () => {
+    renderPage(gallery(photos))
+    expect(await screen.findByText('Storage 2/500 photos taken')).toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: /Your Gallery is full/ })).toBeNull()
+    expect(within(header()).queryByRole('tooltip')).toBeNull()
   })
 
   it('reads the first page from offset 0, groups by month and shows storage usage', async () => {
@@ -100,6 +188,7 @@ describe('GalleryPage', () => {
   })
 
   it('a first page that fails (even by rejecting) shows an error with Retry, not the empty reel', async () => {
+    expectConsoleOutput('warn', [['[gallery] reel page failed', new Error('bridge gone')]])
     let fail = true
     const fetchPage = vi.fn(async (offset: number, limit: number): Promise<ReelPage> => {
       if (fail) throw new Error('bridge gone')
@@ -256,6 +345,23 @@ describe('GalleryPage', () => {
     expect(screen.getByRole('button', { name: 'Previous photo' })).toBeInTheDocument()
   })
 
+  it("places the camera reel's notices over the opened photo, and at the top of the screen while a popup is over it", async () => {
+    renderPage(gallery(photos))
+    const [first] = await loadThumbnails()
+    expect(reelToastPlace()).toEqual({ y: 104 })
+    await userEvent.click(first)
+    expect(reelToastPlace()).toEqual({ y: 44, dx: -240 })
+    let close = (): void => undefined
+    act(() => {
+      close = openPopup(() => <div />)
+    })
+    expect(reelToastPlace()).toBeUndefined()
+    act(() => close())
+    expect(reelToastPlace()).toEqual({ y: 44, dx: -240 })
+    act(() => closeTopPopup())
+    expect(reelToastPlace()).toEqual({ y: 104 })
+  })
+
   it('Jump In travels to where the photo was taken, from its metadata', async () => {
     const onJumpIn = vi.fn(() => 'sent' as const)
     renderPage(gallery(photos, { metas: { 'p-feb': { sceneName: 'Genesis Plaza', x: -9, y: 14, realm: 'main' } } }), { onJumpIn })
@@ -309,6 +415,21 @@ describe('GalleryPage', () => {
       expect(decodeURIComponent(url)).toContain('Happening right now in @decentraland.\n\nCome hang out 👋')
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith(url)
       open.mockRestore()
+    })
+
+    it('takes the storage warning down once a delete makes room', async () => {
+      const g = gallery(photos, {
+        fetchPage: vi.fn(async (): Promise<ReelPage> => ({ ok: true, photos, total: 2, max: 2 })),
+        remove: vi.fn(async () => ({ ok: true, current: 1, max: 2 }))
+      })
+      renderPage(g)
+      expect(await screen.findByRole('img', { name: /Your Gallery is full/ })).toBeInTheDocument()
+      const menu = await openMenu()
+      await userEvent.click(within(menu).getByRole('menuitem', { name: 'Delete' }))
+      await userEvent.click(screen.getByRole('button', { name: 'DELETE' }))
+      expect(await screen.findByText('Storage 1/2 photos taken')).toBeInTheDocument()
+      expect(screen.queryByRole('img', { name: /Your Gallery is full/ })).toBeNull()
+      expect(within(header()).queryByRole('tooltip')).toBeNull()
     })
 
     it('Delete asks first, then deletes and drops the photo', async () => {
@@ -377,7 +498,6 @@ describe('GalleryPage', () => {
 
 describe('selecting', () => {
   const reelOf = (n: number): GalleryPhoto[] => Array.from({ length: n }, (_, i): GalleryPhoto => ({ id: `r${i}`, url: `https://img/${i}.jpg`, dateTime: FEB }))
-  const GONE_KEYS = ['camera-reel', 'camera-reel-delete', 'camera-reel-download']
 
   function mountPage(g: GalleryState): ReturnType<typeof render> & { reopen: (open: boolean) => void } {
     const page = (open: boolean): React.JSX.Element => (
@@ -416,7 +536,6 @@ describe('selecting', () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, blob: async () => new Blob(['jpeg']) })))
   })
   afterEach(() => {
-    for (const key of GONE_KEYS) dismissToast(key)
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
@@ -557,7 +676,8 @@ describe('selecting', () => {
     for (const box of boxes()) fireEvent.click(box)
     expect(screen.getByText('100 selected')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'SELECT ALL' })).toBeInTheDocument()
-  })
+    // 100 clicks, each one a render of the 100 photos
+  }, 20_000)
 
   it('Select all with a failed page selects nothing and says so', async () => {
     viewport()

@@ -46,6 +46,19 @@ pub struct WorldsContentConfig {
     #[arg(long, env = "WORLDS_CONTENT_MIRROR_NAMES", default_value = "")]
     pub worlds_content_mirror_names: String,
 
+    /// Further restrict scheduled scene passes to these comma-separated names.
+    #[arg(
+        long,
+        env = "WORLDS_CONTENT_MIRROR_SCHEDULED_NAMES",
+        default_value = ""
+    )]
+    pub worlds_content_mirror_scheduled_names: String,
+
+    /// Only mirror worlds the source serves and explicitly marks unrestricted.
+    /// Applies to scheduled passes and on-demand world fills.
+    #[arg(long, env = "WORLDS_CONTENT_MIRROR_PUBLIC_ONLY", default_value_t = false, action = clap::ArgAction::Set)]
+    pub worlds_content_mirror_public_only: bool,
+
     /// A world read through from WORLDS_CONTENT_MIRROR_SOURCE whose scene was
     /// signed by someone other than the NAME holder is accepted when the
     /// upstream lists the signer on the world's deployment allow-list and names
@@ -74,7 +87,7 @@ pub struct WorldsContentConfig {
 }
 
 /// Worlds: the write surface, world and player storage, the scene host and archipelago.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct WorldsConfig {
     // worlds: the stage-5 worlds bundle (the old catalyrst-worlds write
     // surface, catalyrst-world-storage, catalyrst-scene-state, archipelago's
