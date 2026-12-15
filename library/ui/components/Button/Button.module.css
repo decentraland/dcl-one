@@ -679,6 +679,41 @@
     background: rgba(0, 0, 0, 0.5);
   }
 
+  /* dialogConfirm and dialogCancel: the confirmation dialog's two buttons. Cancel is black at 40, 60 and 90% over
+     Brand/Purple Dark, blended in linear light; a browser blends in sRGB, where that black comes out darker, so the
+     fills are the opaque results, which have no token. */
+  :where(.hud)[data-variant='dialogConfirm'] {
+    background: var(--dcl-brand-ruby);
+  }
+  :where(.hud)[data-variant='dialogConfirm']:hover:not(:disabled) {
+    background: #f52b52;
+  }
+  :where(.hud)[data-variant='dialogConfirm']:active:not(:disabled) {
+    background: #c82343;
+  }
+  :where(.hud)[data-variant='dialogCancel'] {
+    background: #3b0d62;
+  }
+  :where(.hud)[data-variant='dialogCancel']:hover:not(:disabled) {
+    background: #2f0950;
+  }
+  :where(.hud)[data-variant='dialogCancel']:active:not(:disabled) {
+    background: #140226;
+  }
+  .hud:is([data-variant='dialogConfirm'], [data-variant='dialogCancel']) {
+    transition:
+      background-color 100ms linear,
+      transform 83ms linear;
+  }
+  .hud:is([data-variant='dialogConfirm'], [data-variant='dialogCancel']):active:not(:disabled) {
+    transform: none;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .hud:is([data-variant='dialogConfirm'], [data-variant='dialogCancel']):hover:not(:disabled) {
+      transform: scale(1.05);
+    }
+  }
+
   /* tint: a faint white fill on a dark or purple surface (CONTINUE SHOPPING) */
   :where(.hud)[data-variant='tint'] {
     background: var(--dcl-transparencies-white-10);
