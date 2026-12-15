@@ -26,13 +26,14 @@ import type { ConfirmedIntent } from "@shop/market/lib/intentProvider";
 import { approveCallData, checkSendIntent, resetCallData, stepsOf, venueCallData, venueContract, type EthereumChainId, type EthereumPurchaseIntent, type SendRequest, type SendStep } from "@shop/market/lib/sendIntent";
 import { ReviewEndedError } from "@shop/model/review";
 import { newAttemptId } from "@web-core/web-lock";
-import { broadcast, estimateGasAt, headAtLeast, onceBlockIsThere, pendingNonce, type BroadcastOutcome, type Sleep } from "./chain";
+import { ERC20_ABI } from "@shop/market/lib/contracts";
+import { broadcast, callAt, estimateGasAt, headAtLeast, isRevert, onceBlockIsThere, pendingNonce, type BroadcastOutcome, type Sleep } from "./chain";
 import { withDeadline } from "./deadline";
-import type { SendLock } from "./lock";
+import { SendLockUnavailableError, type SendLock } from "./lock";
 import { minedFloor, onChain, recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
 import { resolveRecords, standingOf, type Standing } from "./resolve";
 import type { SignerFactory } from "./thirdweb";
-import { intentPurchaseKey, pairedCause, venueState } from "./venue";
+import { ethereumMana, intentPurchaseKey, isUsdPegged, pairedCause, venueState } from "./venue";
 
 /** How long the in-app wallet may take to load, connect and sign. A signature that comes later is dropped, never sent. */
 export const SIGNER_DEADLINE_MS = 60_000;
@@ -159,13 +160,20 @@ export function createEthereumSender(deps: SenderDeps) {
         if (state.kind === "ended") throw new SendRefusedError("simulation", pairedCause(state.cause, intent.venue));
         if (state.kind === "unknown") throw new SendRefusedError("unreadable");
       }
+      // A price in USD is held to its cap by the allowance alone: one raised since the review would let it take more.
+      if (step === "buy" && intent.venue.kind === "trade" && isUsdPegged(intent.venue)) {
+        const allowance = await readable(() => onceBlockIsThere(() => callAt(chainId, block, { address: ethereumMana(chainId), abi: ERC20_ABI, functionName: "allowance", args: [self as Hex, tx.to as Hex] }), deps.sleep));
+        if ((allowance as bigint) > intent.venue.manaCap) throw new SendRefusedError("intent");
+      }
       const call = { from: self, to: tx.to, data: tx.data };
       let estimate: bigint;
       try {
         estimate = await onceBlockIsThere(() => estimateGasAt(chainId, call, block), deps.sleep);
-      } catch {
+      } catch (e) {
         const state = await venueState(intent.venue, chainId, block, now);
-        throw new SendRefusedError("simulation", state.kind === "ended" ? pairedCause(state.cause, intent.venue) : null);
+        if (state.kind === "ended") throw new SendRefusedError("simulation", pairedCause(state.cause, intent.venue));
+        // Only a revert says the step wouldn't go through: a node that didn't answer says nothing of it.
+        throw new SendRefusedError(isRevert(e) ? "simulation" : "unreadable");
       }
       if (estimate > tx.gas) throw new SendRefusedError("fee");
 
@@ -213,6 +221,8 @@ export function createEthereumSender(deps: SenderDeps) {
         throw new SendRefusedError(open.some((r) => r.purchase === purchase && r.nonce === nonce) ? "pending" : "pool");
       }
       return hash;
+    }).catch((e: unknown) => {
+      throw e instanceof SendLockUnavailableError ? new SendRefusedError("lock") : e;
     });
   };
 }

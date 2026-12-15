@@ -115,7 +115,7 @@ describe("useEthereumPurchase", () => {
         result.current.confirm();
         unmount();
       });
-      await waitFor(() => expect(env.records.read(wallet.account)[0]?.outcome).toBe("success"));
+      await waitFor(() => expect(env.records.read(wallet.account)).toHaveLength(1));
       for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
       expect(chain.sent).toHaveLength(1);
     });

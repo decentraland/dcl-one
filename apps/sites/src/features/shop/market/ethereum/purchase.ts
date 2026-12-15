@@ -7,7 +7,6 @@
 import type { Hex } from "viem";
 
 import type { ShopEthereumFunds, ShopEthereumRefusal, ShopEthereumSendState, ShopEthereumSentStep, ShopEthereumStep } from "@dcl/one-ui";
-import { ASSET_TYPE } from "@shop/market/lib/intentParts";
 import { confirmIntent, intentProvider, type ConfirmedIntent, type RequestProvider } from "@shop/market/lib/intentProvider";
 import {
   approveCallData,
@@ -29,7 +28,7 @@ import type { SendLock } from "./lock";
 import { minedFloor, onChain, recordsOf, settleRecords, unresolved, type RecordStore, type SendRecord } from "./records";
 import { droppedRecord, LOST_AFTER_MS, minedRecord, resolveRecords, standingOf } from "./resolve";
 import { SendRefusedError } from "./sender";
-import { ethereumMana, pairedCause, purchaseKey, screenStep, spenderLabel, venueOf, venueState, type EthereumPurchase } from "./venue";
+import { ethereumMana, isUsdPegged, pairedCause, purchaseKey, screenStep, spenderLabel, venueOf, venueState, type EthereumPurchase } from "./venue";
 
 /**
  * The gas a purchase step may take before its approve has landed, when it can't be estimated yet. Measured on a fork of
@@ -59,6 +58,12 @@ const RECEIPT_POLL_MS = 3_000;
 const LOST_CHECK_MS = 30_000;
 
 const withMargin = (gas: bigint) => (gas * GAS_MARGIN_PCT + 99n) / 100n;
+
+/**
+ * The most the base fee can be two blocks from now: it rises by an eighth a block at most. A fee quoted before the lock,
+ * the reads and the signature can be a block old when the step is broadcast, and one left under the base fee is stuck.
+ */
+const inTwoBlocks = (baseFee: bigint) => (baseFee * 81n + 63n) / 64n;
 
 /** What the review shows and what confirming binds. */
 export type Review = { spender: string; price: bigint; approve: bigint | null; fee: { likely: bigint; max: bigint }; steps: readonly ShopEthereumStep[] };
@@ -103,6 +108,8 @@ export type PurchaseDeps = {
 };
 
 export const IDLE: PurchaseView = { funds: "checking", review: null, send: null, txUrlHash: null, replaceable: false, mustStayOpen: false, busy: false };
+
+const UNKNOWN_FUNDS: ShopEthereumFunds = { mana: { needed: 0n, balance: null }, eth: null };
 
 /** One purchase's store: its view, and the actions the screens call. */
 export class EthereumPurchaseStore {
@@ -157,9 +164,13 @@ export class EthereumPurchaseStore {
     void this.fromRecords(mine).then((recovered) => (recovered || !mine() ? undefined : this.refresh()));
   }
 
-  /** The account signed out or changed: no step is sent from here any more. What was sent goes on, on the chain. */
+  /**
+   * The account signed out or changed: no step is sent from here any more, and nothing is watched for it. What was sent
+   * goes on, on the chain, and its records are read again when the account is back.
+   */
   end(): void {
     this.ended = true;
+    this.take();
   }
 
   /**
@@ -189,6 +200,10 @@ export class EthereumPurchaseStore {
         this.plan = null;
         this.set({ funds: result.funds, review: null });
       }
+    } catch {
+      // Nothing known of what it needs: the checks offer to look again.
+      this.plan = null;
+      this.set({ funds: UNKNOWN_FUNDS, review: null });
     } finally {
       this.set({ busy: false });
     }
@@ -262,8 +277,11 @@ export class EthereumPurchaseStore {
     const noFee = { mana: { needed, balance: manaBalance }, eth: null };
     if (state.kind === "ended") return { kind: "ended", cause: pairedCause(state.cause, venue), funds: noFee };
     if (state.kind === "unknown" || allowance === null || terms === null) return { kind: "unknown", funds: noFee };
-    // An allowance that is set but short is reset to zero first: Ethereum's MANA won't change one nonzero to another.
-    const approve = allowance >= needed ? null : { token: mana, spender, amount: needed, reset: allowance > 0n };
+    // A price in USD is held to its cap by the allowance alone, so it has to be exactly that; any other price takes its own
+    // amount, whatever is allowed. An allowance already set is reset to zero first: Ethereum's MANA won't change one
+    // nonzero amount to another.
+    const covered = isUsdPegged(venue) ? allowance === needed : allowance >= needed;
+    const approve = covered ? null : { token: mana, spender, amount: needed, reset: allowance > 0n };
     const draft = { kind: "ethereumPurchase" as const, account, chainId, venue, approve, fee: { maxFeePerGas: 1n, maxPriorityFeePerGas: 0n, gas: { approve: null, buy: 1n } } };
     let approveEstimate: bigint | null = null;
     let buyEstimate: bigint;
@@ -280,7 +298,7 @@ export class EthereumPurchaseStore {
     const max = ((gas.approve ?? 0n) * approves + gas.buy) * terms.maxFeePerGas;
     const likelyApprove = approveEstimate === null ? 0n : approve?.reset ? approveEstimate + APPROVE_FROM_ZERO_GAS : approveEstimate;
     const likely = (likelyApprove + buyEstimate) * (terms.baseFeePerGas + terms.maxPriorityFeePerGas);
-    const price = venue.kind === "trade" && venue.trade.received[0]?.assetType === ASSET_TYPE.USD_PEGGED_MANA ? (this.purchase.kind === "trade" ? (this.purchase.manaQuote ?? needed) : needed) : needed;
+    const price = isUsdPegged(venue) && this.purchase.kind === "trade" ? (this.purchase.manaQuote ?? needed) : needed;
     const steps: ShopEthereumStep[] = [...(approve ? ["approve" as const] : []), screenStep(this.purchase, "buy")];
     const review: Review = { spender: spenderLabel(this.purchase), price, approve: approve ? approve.amount : null, fee: { likely, max }, steps };
     return {
@@ -379,7 +397,10 @@ export class EthereumPurchaseStore {
     });
   }
 
-  /** The step's transaction at today's fee, or `moved` when it no longer fits the confirmed ceiling. */
+  /**
+   * The step's transaction at today's fee, never above what was confirmed, or `moved` when what was confirmed is no longer
+   * enough: its gas, or a fee that would leave it waiting within two blocks.
+   */
   private async stepTransaction(
     intent: EthereumPurchaseIntent,
     plan: Plan,
@@ -404,11 +425,12 @@ export class EthereumPurchaseStore {
       const state = block === null ? null : await venueState(intent.venue, chainId, block, this.deps.now());
       return { kind: "failed", cause: state?.kind === "ended" ? pairedCause(state.cause, intent.venue) : null };
     }
-    if (gas > ceiling || terms.maxFeePerGas > intent.fee.maxFeePerGas) {
+    const { maxFeePerGas: most, maxPriorityFeePerGas: mostTip } = intent.fee;
+    const tip = minOf(terms.maxPriorityFeePerGas, mostTip);
+    if (gas > ceiling || inTwoBlocks(terms.baseFeePerGas) + tip > most) {
       return { kind: "moved", plan: { ...plan, terms, gas: { approve: step === "buy" ? plan.gas.approve : maxOf(gas, plan.gas.approve ?? 0n), buy: step === "buy" ? gas : plan.gas.buy } } };
     }
-    const tip = terms.maxPriorityFeePerGas < intent.fee.maxPriorityFeePerGas ? terms.maxPriorityFeePerGas : intent.fee.maxPriorityFeePerGas;
-    return { kind: "send", request: { chainId, from: account.toLowerCase(), to, data, value: 0n, gas, maxFeePerGas: terms.maxFeePerGas, maxPriorityFeePerGas: tip } };
+    return { kind: "send", request: { chainId, from: account.toLowerCase(), to, data, value: 0n, gas, maxFeePerGas: minOf(terms.maxFeePerGas, most), maxPriorityFeePerGas: tip } };
   }
 
   /** The step's plan at today's fee when it no longer fits what was confirmed; null when it fits or can't be read. */
@@ -478,10 +500,15 @@ export class EthereumPurchaseStore {
       .catch(() => false);
   }
 
-  /** Writes how records ended, under the account's lock. Without the lock or the storage the chain is read again later. */
+  /**
+   * Writes how records ended, under the account's lock. Without the lock or the storage, or once the account is no longer
+   * this one, nothing is written: the chain is read again later.
+   */
   private keep(settled: readonly SendRecord[]): Promise<void> {
     const { account, lock, records } = this.deps;
-    return lock(account, async () => settleRecords(records, account, settled)).catch(() => undefined);
+    return lock(account, async () => {
+      if (!this.ended) settleRecords(records, account, settled);
+    }).catch(() => undefined);
   }
 
   /** Watches a step found on its way in the records, then shows how the records settle. */
@@ -555,6 +582,7 @@ function stateOf(record: SendRecord): ShopEthereumSentStep["state"] {
 }
 
 const maxOf = (a: bigint, b: bigint): bigint => (a > b ? a : b);
+const minOf = (a: bigint, b: bigint): bigint => (a < b ? a : b);
 
 function ceilingFor(venue: EthereumVenue): bigint {
   if (venue.kind === "legacy") return venue.fingerprint ? BUY_GAS_CEILING.estate : BUY_GAS_CEILING.legacy;

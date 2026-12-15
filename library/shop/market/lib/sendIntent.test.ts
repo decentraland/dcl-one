@@ -153,6 +153,13 @@ describe("checkEthereumPurchaseIntent", () => {
 
   describe("when a trade is not shaped as a resale of the reviewed NFT for one MANA payment", () => {
     const withTrade = (t: OnChainTrade) => intent({ ...VENUES.trade, trade: t } as EthereumVenue);
+
+    it("should take an Estate only with the fingerprint its seller signed for", () => {
+      const estate = (extra: OnChainTrade["sent"][number]["extra"]) =>
+        intent({ ...VENUES.trade, nft: { contract: ESTATE, tokenId: 3n }, trade: trade({ sent: [{ ...trade().sent[0]!, contractAddress: ESTATE as `0x${string}`, value: 3n, extra }] }) } as EthereumVenue);
+      expect(reason(() => checkEthereumPurchaseIntent(estate(FINGERPRINT), CHAIN_ID, NOW))).toBe("passed");
+      expect(reason(() => checkEthereumPurchaseIntent(estate("0x"), CHAIN_ID, NOW))).toBe("sent");
+    });
     const base = trade();
 
     it("should refuse an extra sent asset", () => {

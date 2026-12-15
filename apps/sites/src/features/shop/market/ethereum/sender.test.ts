@@ -10,10 +10,11 @@ import { approveCallData, resetCallData, venueCallData, venueContract, type Ethe
 import { ReviewEndedError } from "@shop/model/review";
 import { RpcError } from "../lib/rpc";
 import { RPC_DEADLINE_MS } from "./chain";
+import { SendLockUnavailableError } from "./lock";
 import { localRecordStore, type SendRecord } from "./records";
 import { LOST_AFTER_MS } from "./resolve";
 import { createEthereumSender, SendRefusedError, SIGNER_DEADLINE_MS } from "./sender";
-import { fakeChain, installChain, memoryRecords, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
+import { ERC20_READS, fakeChain, installChain, memoryRecords, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
 import { intentPurchaseKey, purchaseKey, tradeSignatureKeys, venueOf, type EthereumPurchase } from "./venue";
 
 const NOW = 1_800_000_000_000;
@@ -368,6 +369,59 @@ describe("the Ethereum purchase sender", () => {
       await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "listing-ended" });
     });
 
+    it("should hold a USD price to its cap by the allowance, read where the purchase is simulated", async () => {
+      const t = {
+        signer: SELLER,
+        signature: `0x${"11".repeat(65)}` as Hex,
+        checks: { uses: 1n, expiration: BigInt(NOW / 1000 + 3600), effective: 0n, salt: `0x${"00".repeat(32)}` as Hex, contractSignatureIndex: 0n, signerSignatureIndex: 0n, allowedRoot: `0x${"00".repeat(32)}` as Hex, allowedProof: [], externalChecks: [] },
+        sent: [{ assetType: 3n, contractAddress: net.land.toLowerCase() as Hex, value: 7n, beneficiary: signer.address as Hex, extra: "0x" as Hex }],
+        received: [{ assetType: 2n, contractAddress: MANA as Hex, value: 4n, beneficiary: SELLER, extra: "0x" as Hex }],
+      };
+      const venue = { kind: "trade" as const, marketplace: TRADES, nft: { contract: net.land.toLowerCase(), tokenId: 7n }, trade: t, manaCap: 10n };
+      const buy = (v: EthereumVenue) => {
+        const base = intentFor(signer.address, v, 10n);
+        const intent = { ...base, approve: null, fee: { ...base.fee, gas: { approve: null, buy: 300_000n } } };
+        return sender()(signer.address, requestOf(intent, "buy"), confirmIntent(intent), "buy", LIVE);
+      };
+      await expect(buy(venue)).rejects.toMatchObject({ reason: "unreadable" });
+      scriptCall(chain, MANA, ERC20_READS, "allowance", 11n);
+      await expect(buy(venue)).rejects.toMatchObject({ reason: "intent" });
+      expect(signer.signed).toEqual([]);
+      // A fixed price can't take more than its amount, whatever is allowed.
+      const fixed = { ...venue, manaCap: 4n, trade: { ...t, received: [{ ...t.received[0]!, assetType: 1n }] } };
+      await expect(buy(fixed)).resolves.toMatch(/^0x[0-9a-f]{64}$/);
+      mine(records.read(signer.address)[0]!.hash);
+      scriptCall(chain, MANA, ERC20_READS, "allowance", 10n);
+      await expect(buy(venue)).resolves.toMatch(/^0x[0-9a-f]{64}$/);
+    });
+
+    it("should name an Estate's trade as ended once the Estate no longer holds what was signed for", async () => {
+      const estate = net.estate.toLowerCase() as Hex;
+      const t = {
+        signer: SELLER,
+        signature: `0x${"11".repeat(65)}` as Hex,
+        checks: { uses: 1n, expiration: BigInt(NOW / 1000 + 3600), effective: 0n, salt: `0x${"00".repeat(32)}` as Hex, contractSignatureIndex: 0n, signerSignatureIndex: 0n, allowedRoot: `0x${"00".repeat(32)}` as Hex, allowedProof: [], externalChecks: [] },
+        sent: [{ assetType: 3n, contractAddress: estate, value: 3n, beneficiary: signer.address as Hex, extra: `0x${"f0".repeat(32)}` as Hex }],
+        received: [{ assetType: 1n, contractAddress: MANA as Hex, value: 5n, beneficiary: SELLER, extra: "0x" as Hex }],
+      };
+      const venue: EthereumVenue = { kind: "trade", marketplace: TRADES, nft: { contract: estate, tokenId: 3n }, trade: t, manaCap: 5n };
+      for (const [fn, result] of [["paused", false], ["cancelledSignatures", false], ["signatureUses", 0n], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, TRADES, TRADES_STATE, fn, result);
+      scriptCall(chain, estate, ERC721_ABI, "ownerOf", SELLER);
+      const VERIFY = parseAbi(["function verifyFingerprint(uint256,bytes) view returns (bool)"]);
+      const asked: readonly unknown[][] = [];
+      const answer = (same: boolean) =>
+        chain.calls.set(`${estate}:${toFunctionSelector(getAbiItem({ abi: VERIFY, name: "verifyFingerprint" }) as never)}`, (call) => {
+          (asked as unknown[][]).push([...decodeFunctionData({ abi: VERIFY, data: call.data }).args]);
+          return encodeFunctionResult({ abi: VERIFY, functionName: "verifyFingerprint", result: same } as never);
+        });
+      const intent = intentFor(signer.address, venue, 5n);
+      answer(false);
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "listing-ended" });
+      expect(asked).toEqual([[3n, t.sent[0]!.extra]]);
+      answer(true);
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).resolves.toMatch(/^0x[0-9a-f]{64}$/);
+    });
+
     it("should name a gone legacy order as ended, never sold", async () => {
       scriptCall(chain, LEGACY, LEGACY_ORDER, "orderByAssetId", [`0x${"00".repeat(32)}`, `0x${"00".repeat(20)}`, `0x${"00".repeat(20)}`, 0n, 0n]);
       const venue: EthereumVenue = { kind: "legacy", marketplace: LEGACY, nft: net.land.toLowerCase(), tokenId: 7n, price: 5n, fingerprint: null };
@@ -400,6 +454,19 @@ describe("the Ethereum purchase sender", () => {
       };
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
       await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: null });
+      expect(signer.signed).toEqual([]);
+    });
+
+    it.each([
+      ["a node that is busy", new RpcError("RPC eth_estimateGas answered 429", 429)],
+      ["a node that fails", new RpcError("RPC eth_estimateGas answered 502", 502)],
+      ["no answer", new TypeError("fetch failed")],
+    ])("should not call %s a step that would fail", async (_, error) => {
+      chain.estimate = () => {
+        throw error;
+      };
+      const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "unreadable", cause: null });
       expect(signer.signed).toEqual([]);
     });
 
@@ -536,6 +603,14 @@ describe("the Ethereum purchase sender", () => {
       await waiting;
       expect(chain.asked).toEqual([]);
       expect(signer.signed).toEqual([]);
+    });
+  });
+
+  describe("when this browser has no Web Locks", () => {
+    it("should refuse as any other step that isn't sent", async () => {
+      const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
+      const refused = sender((() => Promise.reject(new SendLockUnavailableError())) as never)(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE);
+      await expect(refused).rejects.toMatchObject({ name: "SendRefusedError", reason: "lock", code: 4100 });
     });
   });
 

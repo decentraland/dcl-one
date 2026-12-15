@@ -16,10 +16,11 @@
 // book marketplace, not expired. Every transaction is then compared, byte for byte, with the one call its step may make.
 // The checks are pure: no reads; the clock comes in as a parameter.
 
-import { encodeFunctionData, parseAbi, type Hex } from "viem";
+import { encodeFunctionData, type Hex } from "viem";
 
 import { CHAIN } from "../../model/chain";
 import { landNetwork } from "../../land/contracts";
+import { controllerAbi } from "../../names/mana";
 import { NAME_PRICE_WEI, validateName } from "../../names/name";
 import { deployedOffChainMarketplaces, ERC20_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken, MARKETPLACE_ABI } from "./contracts";
 import { ADDRESS, ASSET_TYPE, HEX, lower, mismatch, WORD, ZERO_ADDRESS } from "./intentParts";
@@ -29,9 +30,6 @@ export type EthereumChainId = typeof CHAIN.ETHEREUM | typeof CHAIN.SEPOLIA;
 
 /** The most tip a send may offer, per gas: a bound on the account's ETH, not on who can take it. */
 export const MAX_PRIORITY_FEE_PER_GAS = 3_000_000_000n;
-
-/** DCLControllerV2's registration: the NAME goes to `beneficiary` for the controller's `PRICE` in MANA. */
-export const NAME_CONTROLLER_ABI = parseAbi(["function register(string _name, address _beneficiary)"]);
 
 /** One asset of a trade as `accept` takes it. */
 export type OnChainTradeAsset = { assetType: bigint; contractAddress: Hex; value: bigint; beneficiary: Hex; extra: Hex };
@@ -195,6 +193,9 @@ function checkTradeShape(venue: Extract<EthereumVenue, { kind: "trade" }>, chain
   const sent = trade.sent[0]!;
   if (sent.assetType !== ASSET_TYPE.ERC721 || !sameAddress(sent.contractAddress, venue.nft.contract) || sent.value !== venue.nft.tokenId) mismatch("sent");
   if (!(sameAddress(sent.beneficiary, account) || sameAddress(sent.beneficiary, ZERO_ADDRESS))) mismatch("sent");
+  // An Estate is signed for with the fingerprint of what it holds, which the marketplace checks when it hands it over. One
+  // signed without it can't be bought.
+  if (sameAddress(sent.contractAddress, landNetwork(chainId).estate) && sent.extra === "0x") mismatch("sent");
   // Exactly one MANA payment, never an NFT or an item that would pull the account's own token.
   if (trade.received.length !== 1) mismatch("received");
   const received = trade.received[0]!;
@@ -247,7 +248,7 @@ export function venueCallData(intent: EthereumPurchaseIntent): Hex {
     case "trade":
       return encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [[venue.trade]] } as never);
     case "name":
-      return encodeFunctionData({ abi: NAME_CONTROLLER_ABI, functionName: "register", args: [venue.name, intent.account as Hex] });
+      return encodeFunctionData({ abi: controllerAbi, functionName: "register", args: [venue.name, intent.account as Hex] });
   }
 }
 

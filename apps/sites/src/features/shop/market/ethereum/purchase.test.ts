@@ -2,7 +2,7 @@ import { keccak256, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
-import { LEGACY_MARKETPLACE, manaToken } from "@shop/market/lib/contracts";
+import { ERC721_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, manaToken } from "@shop/market/lib/contracts";
 import { registerBoundSender } from "@shop/market/lib/intentProvider";
 import { NAME_PRICE_WEI, registrarAbi } from "@shop/names/name";
 import { parseAbi } from "viem";
@@ -165,6 +165,102 @@ describe("an email account's Ethereum purchase", () => {
       await settle(s);
       expect(s.snapshot().send).toMatchObject({ kind: "complete" });
       expect(chain.sent).toHaveLength(2);
+    });
+  });
+
+  describe("when the fee moves within what was confirmed", () => {
+    // Reviewed at a base fee of 10 gwei and a tip of 1: at most 21 gwei a gas.
+    const MOST = 21_000_000_000n;
+    /** The highest base fee at which two blocks of rise and the tip still fit the confirmed most. */
+    const LIMIT = ((MOST - 1_000_000_000n) * 64n) / 81n;
+    const bought = async (move: () => void) => {
+      scriptCall(chain, MANA, ERC20_READS, "allowance", NAME_PRICE_WEI);
+      const s = store();
+      await s.refresh();
+      move();
+      await s.confirm();
+      await settle(s);
+      return s.snapshot().send?.kind;
+    };
+
+    it.each([
+      ["rises by 1 wei", 10_000_000_001n, MOST],
+      ["falls", 9_000_000_000n, 19_000_000_000n],
+      ["rises to the most that leaves two blocks of room", LIMIT, MOST],
+    ])("should send without asking when the base fee %s", async (_, baseFee, signedAt) => {
+      expect(await bought(() => (chain.baseFee = baseFee))).toBe("complete");
+      expect(signer.signed[0]).toMatchObject({ maxFeePerGas: signedAt, maxPriorityFeePerGas: 1_000_000_000n });
+    });
+
+    it("should ask once it leaves less room", async () => {
+      expect(await bought(() => (chain.baseFee = LIMIT + 1n))).toBe("fee-moved");
+      expect(signer.signed).toEqual([]);
+    });
+
+    it("should send with the confirmed tip when only the suggested one rises", async () => {
+      expect(await bought(() => (chain.tip = 2_900_000_000n))).toBe("complete");
+      expect(signer.signed[0]).toMatchObject({ maxFeePerGas: MOST, maxPriorityFeePerGas: 1_000_000_000n });
+    });
+  });
+
+  describe("when the price is in USD", () => {
+    const STATE = parseAbi(["function paused() view returns (bool)", "function cancelledSignatures(bytes32) view returns (bool)", "function signatureUses(bytes32) view returns (uint256)", "function contractSignatureIndex() view returns (uint256)", "function signerSignatureIndex(address) view returns (uint256)"]);
+    const MARKET = latestOffChainMarketplace(TEST_CHAIN).address;
+    const SELLER = `0x${"b2".repeat(20)}`;
+    const QUOTE = 100n * 10n ** 18n;
+    const CAP = 105n * 10n ** 18n;
+    const trade = (assetType: 1 | 2) =>
+      ({
+        kind: "trade",
+        trade: {
+          id: "t", contract: MARKET, signer: SELLER, signature: `0x${"11".repeat(65)}`, type: "public_nft_order", network: "ETHEREUM", chainId: TEST_CHAIN,
+          checks: { uses: 1, expiration: clock + 3_600_000, effective: 0, salt: "0x01", contractSignatureIndex: 0, signerSignatureIndex: 0, allowedRoot: "0x", externalChecks: [] },
+          sent: [{ assetType: 3, contractAddress: net.land, tokenId: "7", extra: "" }],
+          received: [{ assetType, contractAddress: MANA, amount: (assetType === 2 ? 5n * 10n ** 18n : CAP).toString(), extra: "", beneficiary: SELLER }],
+        },
+        manaQuote: assetType === 2 ? QUOTE : null,
+        item: { name: "LAND", kind: "LAND" },
+      }) as unknown as EthereumPurchase;
+    const reviewed = async (assetType: 1 | 2, allowance: bigint) => {
+      for (const [fn, result] of [["paused", false], ["cancelledSignatures", false], ["signatureUses", 0n], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, MARKET, STATE, fn, result);
+      scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+      scriptCall(chain, MANA, ERC20_READS, "allowance", allowance);
+      const s = store(trade(assetType));
+      await s.refresh();
+      return s;
+    };
+    const UNLIMITED = 2n ** 256n - 1n;
+
+    it("should reset an allowance that isn't the cap, approve the cap and buy", async () => {
+      const s = await reviewed(2, UNLIMITED);
+      expect(s.snapshot().review).toMatchObject({ price: QUOTE, approve: CAP, steps: ["approve", "buy"] });
+      const take = chain.broadcast;
+      chain.broadcast = (raw) => {
+        // The chain, after the reset and then the approve.
+        scriptCall(chain, MANA, ERC20_READS, "allowance", chain.sent.length === 1 ? 0n : CAP);
+        return take(raw);
+      };
+      await s.confirm();
+      await settle(s);
+      expect(s.snapshot().send?.kind).toBe("complete");
+      expect(chain.sent).toHaveLength(3);
+    });
+
+    it("should take the cap already allowed as it is", async () => {
+      expect((await reviewed(2, CAP)).snapshot().review).toMatchObject({ approve: null, steps: ["buy"] });
+    });
+
+    it("should leave a larger allowance alone when the price is fixed", async () => {
+      expect((await reviewed(1, UNLIMITED)).snapshot().review).toMatchObject({ approve: null, steps: ["buy"] });
+    });
+
+    it("should send nothing when the allowance was raised after the review", async () => {
+      const s = await reviewed(2, CAP);
+      scriptCall(chain, MANA, ERC20_READS, "allowance", CAP + 1n);
+      await s.confirm();
+      await settle(s);
+      expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected" });
+      expect(signer.signed).toEqual([]);
     });
   });
 
@@ -591,14 +687,40 @@ describe("an email account's Ethereum purchase", () => {
   });
 
   describe("when the account signs out or changes between two steps", () => {
-    it.each([
-      ["a sign-out", () => void (signedIn = false)],
-      ["another account, then this one again", (s: EthereumPurchaseStore) => s.end()],
-    ] as const)("should send no further step after %s", async (_, leave) => {
+    it("should write nothing to its records once its store ended, even what it had already read", async () => {
+      const step: SendRecord = { purchase: purchaseKey(NAME, TEST_CHAIN), step: "buy", attempt: "a1", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock };
+      records.write(signer.address, [step]);
+      chain.receipts.set(step.hash, { status: 1, gasUsed: 1n, price: 1n, block: chain.block });
+      let release = () => {};
+      void lock(signer.address, () => new Promise<void>((resolve) => (release = resolve)));
+      const s = store();
+      s.start();
+      for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+      s.end();
+      release();
+      for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+      expect(records.read(signer.address)).toEqual([step]);
+      expect(s.snapshot().send).toBeNull();
+    });
+
+    it("should send no further step, and watch nothing for it, once its store ended", async () => {
       const s = store();
       const take = chain.broadcast;
       chain.broadcast = (raw) => {
-        leave(s);
+        s.end();
+        return take(raw);
+      };
+      await s.refresh();
+      await s.confirm();
+      expect(chain.sent).toHaveLength(1);
+      expect(chain.asked.slice(chain.asked.indexOf("eth_sendRawTransaction") + 1)).toEqual([]);
+    });
+
+    it("should send no further step after a sign-out", async () => {
+      const s = store();
+      const take = chain.broadcast;
+      chain.broadcast = (raw) => {
+        signedIn = false;
         return take(raw);
       };
       await s.refresh();
@@ -630,6 +752,25 @@ describe("an email account's Ethereum purchase", () => {
       await s.confirm();
       expect(s.snapshot().send).toMatchObject({ kind: "complete" });
     });
+  });
+
+  it.each([
+    ["a token id that is no number", { sent: [{ assetType: 3, contractAddress: net.land, tokenId: "7x", extra: "" }], received: [{ assetType: 1, contractAddress: MANA, amount: "5", extra: "", beneficiary: MANA }] }],
+    ["an amount that is no number", { sent: [{ assetType: 3, contractAddress: net.land, tokenId: "7", extra: "" }], received: [{ assetType: 1, contractAddress: MANA, amount: "5.5", extra: "", beneficiary: MANA }] }],
+  ])("should offer to look again, never stay looking, over a trade with %s", async (_, legs) => {
+    const trade = { id: "t", contract: latestOffChainMarketplace(TEST_CHAIN).address, signer: MANA, signature: `0x${"11".repeat(65)}`, type: "public_nft_order", network: "ETHEREUM", chainId: TEST_CHAIN, checks: { uses: 1, expiration: clock + 1, effective: 0, salt: "0x01", contractSignatureIndex: 0, signerSignatureIndex: 0, allowedRoot: "0x", externalChecks: [] }, ...legs };
+    const s = store({ kind: "trade", trade: trade as never, item: { name: "LAND", kind: "LAND" } });
+    await s.refresh();
+    expect(s.snapshot()).toMatchObject({ funds: { mana: { balance: null }, eth: null }, review: null, busy: false });
+  });
+
+  it("should offer to look again when a read throws", async () => {
+    records.show = () => {
+      throw new Error("unexpected");
+    };
+    const s = store();
+    await s.refresh();
+    expect(s.snapshot()).toMatchObject({ funds: { mana: { balance: null }, eth: null }, review: null, busy: false });
   });
 
   it("should confirm a review once", async () => {

@@ -7,6 +7,7 @@ import { encodeAbiParameters, hashTypedData, keccak256, parseAbi, type Hex } fro
 import type { ShopEthereumItem, ShopEthereumRefusal, ShopEthereumStep } from "@dcl/one-ui";
 import { withCapHeadroom, type ManaWei } from "@shop/model/money";
 import { landNetwork } from "@shop/land/contracts";
+import { ASSET_TYPE } from "@shop/market/lib/intentParts";
 import { ERC721_ABI, LEGACY_MARKETPLACE, manaToken, marketplaceForTrade } from "@shop/market/lib/contracts";
 import { registrarAbi } from "@shop/names/name";
 import type { EthereumChainId, EthereumPurchaseIntent, EthereumVenue, OnChainTrade } from "@shop/market/lib/sendIntent";
@@ -120,24 +121,32 @@ export function venueOf(purchase: EthereumPurchase, account: string, chainId: Et
         fingerprint,
       };
     }
-    case "trade": {
-      const market = marketplaceForTrade({ contract: purchase.trade.contract, chainId });
-      const sent = purchase.trade.sent[0];
-      const leg = purchase.trade.received[0];
-      if (!market || !sent || sent.assetType !== TRADE_ASSET.ERC721 || !leg || !("amount" in leg)) return null;
-      let manaCap: bigint;
-      if (leg.assetType === TRADE_ASSET.ERC20) manaCap = BigInt(leg.amount);
-      else {
-        const quote = purchase.manaQuote ?? null;
-        const capped = quote === null ? null : withCapHeadroom(quote, USD_PEGGED_HEADROOM_PCT);
-        if (capped === null) return null;
-        manaCap = capped;
-      }
-      const trade = onChainTrade(purchase.trade, account) as unknown as OnChainTrade;
-      return { kind: "trade", marketplace: market.address.toLowerCase(), nft: { contract: sent.contractAddress.toLowerCase(), tokenId: BigInt(sent.tokenId) }, trade, manaCap };
-    }
+    case "trade":
+      return tradeVenue(purchase, account, chainId);
     case "name":
       return { kind: "name", controller: landNetwork(chainId).nameController.toLowerCase(), name: purchase.name };
+  }
+}
+
+/** A signed trade's venue; null too when its amounts or its token id are no numbers. */
+function tradeVenue(purchase: Extract<EthereumPurchase, { kind: "trade" }>, account: string, chainId: EthereumChainId): EthereumVenue | null {
+  try {
+    const market = marketplaceForTrade({ contract: purchase.trade.contract, chainId });
+    const sent = purchase.trade.sent[0];
+    const leg = purchase.trade.received[0];
+    if (!market || !sent || sent.assetType !== TRADE_ASSET.ERC721 || !leg || !("amount" in leg)) return null;
+    let manaCap: bigint;
+    if (leg.assetType === TRADE_ASSET.ERC20) manaCap = BigInt(leg.amount);
+    else {
+      const quote = purchase.manaQuote ?? null;
+      const capped = quote === null ? null : withCapHeadroom(quote, USD_PEGGED_HEADROOM_PCT);
+      if (capped === null) return null;
+      manaCap = capped;
+    }
+    const trade = onChainTrade(purchase.trade, account) as unknown as OnChainTrade;
+    return { kind: "trade", marketplace: market.address.toLowerCase(), nft: { contract: sent.contractAddress.toLowerCase(), tokenId: BigInt(sent.tokenId) }, trade, manaCap };
+  } catch {
+    return null;
   }
 }
 
@@ -222,19 +231,25 @@ export async function venueState(venue: EthereumVenue, chainId: EthereumChainId,
         const read = (functionName: "paused" | "contractSignatureIndex") => callAt(chainId, block, { address: venue.marketplace, abi: TRADES_STATE_ABI, functionName });
         const slot = (functionName: "cancelledSignatures" | "signatureUses") =>
           Promise.all(keys.map((key) => callAt(chainId, block, { address: venue.marketplace, abi: TRADES_STATE_ABI, functionName, args: [key] })));
-        const [paused, cancelled, uses, contractIndex, signerIndex, owner] = (await Promise.all([
+        // An Estate still holds what its seller signed for: the marketplace refuses it otherwise.
+        const whole =
+          venue.nft.contract.toLowerCase() === landNetwork(chainId).estate.toLowerCase()
+            ? callAt(chainId, block, { address: venue.nft.contract, abi: ESTATE_REGISTRY_ABI, functionName: "verifyFingerprint", args: [venue.nft.tokenId, trade.sent[0]!.extra] })
+            : true;
+        const [paused, cancelled, uses, contractIndex, signerIndex, owner, same] = (await Promise.all([
           read("paused"),
           slot("cancelledSignatures"),
           slot("signatureUses"),
           read("contractSignatureIndex"),
           callAt(chainId, block, { address: venue.marketplace, abi: TRADES_STATE_ABI, functionName: "signerSignatureIndex", args: [trade.signer] }),
           callAt(chainId, block, { address: venue.nft.contract, abi: ERC721_ABI, functionName: "ownerOf", args: [venue.nft.tokenId] }),
-        ])) as readonly [boolean, readonly boolean[], readonly bigint[], bigint, bigint, string];
+          whole,
+        ])) as readonly [boolean, readonly boolean[], readonly bigint[], bigint, bigint, string, boolean];
         if (uses.some((used) => used >= trade.checks.uses)) return { kind: "ended", cause: "sold" };
         if (cancelled.some(Boolean) || contractIndex !== trade.checks.contractSignatureIndex || signerIndex !== trade.checks.signerSignatureIndex) {
           return { kind: "ended", cause: "listing-ended" };
         }
-        if (trade.checks.expiration <= nowSeconds || owner.toLowerCase() !== trade.signer.toLowerCase()) return { kind: "ended", cause: "listing-ended" };
+        if (trade.checks.expiration <= nowSeconds || owner.toLowerCase() !== trade.signer.toLowerCase() || !same) return { kind: "ended", cause: "listing-ended" };
         // A paused venue can't sell now, which says nothing of the listing itself.
         return paused ? { kind: "ended", cause: null } : { kind: "live" };
       }
@@ -248,6 +263,12 @@ export async function venueState(venue: EthereumVenue, chainId: EthereumChainId,
     return { kind: "unknown" };
   }
 }
+
+/**
+ * Whether the venue takes MANA for a price in USD: it converts at the oracle's rate when the purchase is mined and takes
+ * no maximum, so the allowance is all that holds it to the cap the review showed.
+ */
+export const isUsdPegged = (venue: EthereumVenue): boolean => venue.kind === "trade" && venue.trade.received[0]?.assetType === ASSET_TYPE.USD_PEGGED_MANA;
 
 /** The book's MANA token on `chainId`, lowercase. */
 export const ethereumMana = (chainId: EthereumChainId): string => manaToken(chainId).address.toLowerCase();

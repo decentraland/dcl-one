@@ -49,6 +49,9 @@ export async function headAtLeast(chainId: EthereumChainId, floor: bigint, sleep
 
 const NO_SUCH_BLOCK = /header not found|unknown block|block not found|block .*not (?:yet )?available|missing trie node/i;
 
+/** Whether an estimate failed because the call would revert, rather than because nobody answered it. */
+export const isRevert = (e: unknown): boolean => e instanceof RpcError && (e.code === 3 || /revert|always failing|gas required exceeds|out of gas|invalid opcode/i.test(e.message));
+
 /** `read`, asked again while the node that answers doesn't have the block it names yet. Any other failure is thrown. */
 export async function onceBlockIsThere<T>(read: () => Promise<T>, sleep: Sleep): Promise<T> {
   for (let tries = 1; ; tries++) {
@@ -157,7 +160,7 @@ export function broadcastOutcome(error: unknown): BroadcastOutcome {
   if (!(error instanceof RpcError)) return { kind: "unknown" };
   // A JSON-RPC error carries a code; an HTTP failure carries the status, which says nothing of the transaction.
   if (error.code !== null && error.code >= 100 && error.code < 600) return { kind: "unknown" };
-  if (/already known|known transaction/i.test(error.message)) return { kind: "sent" };
+  if (/already known|\bknown transaction/i.test(error.message)) return { kind: "sent" };
   const refusal = DEFINITIVE.find((pattern) => pattern.test(error.message));
   return refusal ? { kind: "refused", reason: refusal.source } : { kind: "unknown" };
 }

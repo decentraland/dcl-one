@@ -141,6 +141,8 @@ describe("broadcastOutcome", () => {
     ["intrinsic gas too low", new RpcError("intrinsic gas too low", -32000), "refused"],
     ["an underpriced replacement", new RpcError("replacement transaction underpriced", -32000), "refused"],
     ["already known", new RpcError("already known", -32000), "sent"],
+    ["a known transaction", new RpcError("known transaction: 0xab", -32000), "sent"],
+    ["an unknown one", new RpcError("unknown transaction type", -32000), "unknown"],
     ["an HTTP error", new RpcError("RPC eth_sendRawTransaction answered 503", 503), "unknown"],
     ["an internal error", new RpcError("internal error", -32603), "unknown"],
     ["a timeout", new DOMException("timed out", "TimeoutError"), "unknown"],

@@ -9,7 +9,8 @@ import { describe, expect, it } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
 import { ERC20_ABI, LEGACY_MARKETPLACE, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
-import { NAME_CONTROLLER_ABI, type OnChainTrade } from "@shop/market/lib/sendIntent";
+import { type OnChainTrade } from "@shop/market/lib/sendIntent";
+import { controllerAbi } from "@shop/names/mana";
 import { BUY_GAS_CEILING, GAS_MARGIN_PCT } from "./purchase";
 
 const FORK = process.env.ETH_FORK_RPC_URL;
@@ -105,7 +106,7 @@ describe.skipIf(!FORK)("the purchase steps' gas ceilings on a mainnet fork", () 
       measured.trade = measured.trade && measured.trade > gas ? measured.trade : gas;
     }
 
-    measured.name = await estimate(net.nameController, net.nameController, encodeFunctionData({ abi: NAME_CONTROLLER_ABI, functionName: "register", args: [`gasprobe${Date.now() % 1_000_000}`, BUYER] }));
+    measured.name = await estimate(net.nameController, net.nameController, encodeFunctionData({ abi: controllerAbi, functionName: "register", args: [`gasprobe${Date.now() % 1_000_000}`, BUYER] }));
 
     for (const [venue, gas] of Object.entries(measured)) {
       expect(withMargin(gas), venue).toBeLessThanOrEqual(BUY_GAS_CEILING[venue as keyof typeof BUY_GAS_CEILING]);
