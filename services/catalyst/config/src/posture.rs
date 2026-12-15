@@ -484,7 +484,7 @@ const ROWS: &[Row] = &[
         "mirrors",
         "MATIC_COLLECTIONS_SUBGRAPH_URL",
         From(
-            "collections subgraph of the served matic chain, for its mirror and the lambdas catalogue's fallback",
+            "collections subgraph of the served matic chain, for its mirror, the lambdas catalogue's fallback and historical curation repair",
             matic_collections_source,
         ),
         Is(""),
@@ -885,10 +885,9 @@ pub fn startup_line(config: &Config) -> String {
 /// mirror of a network the collections index leaves to it and for the
 /// lambdas catalogue's fallback ([`CATALOGUE_FALLBACK_READS`]); it sets no
 /// marketplace subgraph and no mirror over owned networks. Anything else on
-/// was set explicitly, in the environment or the arguments. A node that does not project the mainnet
-/// catalogue (another posture, or the index off) says so rather than that the
-/// marketplace reads its own indexes. `None` off mainnet, where the subgraphs
-/// are the sources.
+/// was set explicitly, in the environment or the arguments. A node with the
+/// mainnet catalogue projection off reports that state. `None` off mainnet,
+/// where the subgraphs are the sources.
 pub fn subgraph_fallbacks_line(config: &Config) -> Option<String> {
     if ChainPair::from_eth_network(&config.node.eth_network) != Some(ChainPair::Mainnet) {
         return None;

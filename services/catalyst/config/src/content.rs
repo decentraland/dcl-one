@@ -552,7 +552,7 @@ pub struct ValidatorConfig {
     // content validator (src/content/validator): the access policy of local
     // deploys (the old catalyrst-server names); its chain checks read
     // ETH_RPC_URL and RPC_ENDPOINT_POLYGON.
-    /// Legacy HTTPS URL accepted for configuration compatibility. Shop and Builder read the published registry index.
+    /// Legacy URL accepted for configuration compatibility. Startup still requires HTTPS and a public host outside this node. Shop and Builder read the published registry index.
     #[arg(
         long,
         env = "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL",
