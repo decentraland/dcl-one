@@ -370,6 +370,49 @@ class TokensReportTest(unittest.TestCase):
         self.assertEqual(ui_standards.kit_issues({'removed': 2}, {}), [
             'removed: the ceiling records a kit that is not in KIT_PATHS; run --write-kit-ceiling'])
 
+    def test_control_count_counts_raw_elements_and_widget_roles_outside_comments(self):
+        source = ('// <button> in a comment\n'
+                  '/* <input /> and role="dialog" */\n'
+                  'const a = i < input.length\n'
+                  'const b = <button type="button" />\n'
+                  'const c = <input\n  value="x" />\n'
+                  'const d = <select>{options}</select>\n'
+                  'const e = <textarea/>\n'
+                  'const f = <div role="dialog" />\n'
+                  "const g = <div role={'tab'} />\n"
+                  'const h = <div role="status" />\n'
+                  'const i = <div data-role="tab" />\n'
+                  'const j = <Button /> <buttonish /> <div role="tabs" />\n'
+                  'const k = <div role="button" tabIndex={0} onClick={buy}>Buy</div>\n'
+                  'const l = <div contentEditable role="textbox" />\n')
+        self.assertEqual(ui_standards.control_count(source), 8)
+
+    def test_control_path_skips_tests_fixtures_stories_and_other_files(self):
+        root = ui_standards.CONTROL_PATHS[0]
+        self.assertEqual(ui_standards.control_path(f'{root}/market/Account.tsx'), root)
+        self.assertEqual(ui_standards.control_path(f'{root}/Menu.jsx'), root)
+        for name in (f'{root}/market/Account.test.tsx', f'{root}/market/account.browser.tsx',
+                     f'{root}/market/Account.stories.tsx', f'{root}/market/Account.spec.jsx',
+                     f'{root}/market/account.ts', f'{root}ping/Cart.tsx', 'apps/sites/src/Home.tsx'):
+            self.assertIsNone(ui_standards.control_path(name), name)
+
+    def test_control_totals_sum_each_path_and_name_the_files_that_gained(self):
+        self.assertEqual(ui_standards.control_totals({'p/a/A.tsx': 2, 'p/B.tsx': 1}, ('p', 'q')), {'p': 3, 'q': 0})
+        before = {'p/A.tsx': 2, 'p/B.tsx': 1}
+        current = {'p/A.tsx': 3, 'p/B.tsx': 0, 'p/C.tsx': 1}
+        self.assertEqual(ui_standards.gained_controls('p', before, current, ('p',)),
+                         ' (p/A.tsx: 3, the base revision 2; p/C.tsx: 1, the base revision 0)')
+        self.assertEqual(ui_standards.gained_controls('p', before, before, ('p',)), '')
+
+    def test_control_ceiling_fails_above_the_ceiling_and_on_an_entry_that_names_no_path(self):
+        self.assertEqual(ui_standards.control_issues({'p': 2}, {'p': 2}, {}, {}, ('p',)), [])
+        self.assertEqual(ui_standards.control_issues({'p': 2}, {'p': 1}, {}, {}, ('p',)), [])
+        self.assertEqual(ui_standards.control_issues({'p': 2}, {'p': 3}, {'p/A.tsx': 2}, {'p/A.tsx': 3}, ('p',)), [
+            'p: 3 raw controls, the ceiling is 2; build them from the @dcl/one-ui components instead'
+            ' (p/A.tsx: 3, the base revision 2)'])
+        self.assertEqual(ui_standards.control_issues({'p': 0, 'gone': 1}, {'p': 0}, {}, {}, ('p',)), [
+            'gone: the ceiling records a path that is not in CONTROL_PATHS; run --write-control-ceiling'])
+
 
 class UiStandardsIntegrationTest(unittest.TestCase):
     def setUp(self):
@@ -764,6 +807,108 @@ class UiStandardsIntegrationTest(unittest.TestCase):
             ui_standards.kit_ceiling('HEAD')
         self.write_ceiling({**dict.fromkeys(ui_standards.KIT_PATHS, 0), ui_standards.KIT_PATHS[0]: 1})
         self.assertEqual(ui_standards.kit_ceiling('HEAD'), [])
+
+    BUTTON = 'export const Pick = () => <button type="button">Pick</button>\n'
+
+    def shop(self, files, ceiling=None):
+        """Commit these Shop component files (name to source) and, when given, the recorded control ceiling."""
+        shop = self.root / ui_standards.CONTROL_PATHS[0]
+        for name, text in files.items():
+            (shop / name).parent.mkdir(parents=True, exist_ok=True)
+            (shop / name).write_text(text)
+        if ceiling is not None:
+            self.write_control_ceiling(ceiling)
+        self.git('add', '-A')
+        self.commit('shop')
+        return shop
+
+    def write_control_ceiling(self, total):
+        file = self.root / ui_standards.CONTROL_FILE
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(json.dumps({**dict.fromkeys(ui_standards.CONTROL_PATHS, 0), ui_standards.CONTROL_PATHS[0]: total}))
+
+    def test_control_ceiling_counts_tracked_files_only_and_skips_tests(self):
+        shop = self.shop({'market/Account.tsx': self.BUTTON}, ceiling=1)
+        (shop / 'market/Scratch.tsx').write_text(self.BUTTON)
+        (shop / 'market/Account.test.tsx').write_text(self.BUTTON)
+        self.git('add', str(shop / 'market/Account.test.tsx'))
+        self.assertEqual(ui_standards.control_ceiling('HEAD'), [])
+        self.git('add', '-N', str(shop / 'market/Scratch.tsx'))
+        self.assertEqual(ui_standards.control_ceiling('HEAD'), [
+            f'{ui_standards.CONTROL_PATHS[0]}: 2 raw controls, the ceiling is 1; build them from the @dcl/one-ui '
+            f'components instead ({ui_standards.CONTROL_PATHS[0]}/market/Scratch.tsx: 1, the base revision 0)'])
+
+    def test_control_ceiling_fails_on_a_ceiling_raised_by_hand_above_the_base(self):
+        shop = self.shop({'market/Account.tsx': self.BUTTON}, ceiling=1)
+        (shop / 'seller/Store.tsx').parent.mkdir(parents=True)
+        (shop / 'seller/Store.tsx').write_text(self.BUTTON)
+        self.write_control_ceiling(2)
+        self.git('add', '-A')
+        root = ui_standards.CONTROL_PATHS[0]
+        self.assertEqual(ui_standards.control_ceiling('HEAD'), [
+            f'{root}: 2 is above the recorded ceiling of 1; a ceiling is never raised',
+            f'{root}: 2 raw controls, the base revision has 1; raw controls only go down'
+            f' ({root}/seller/Store.tsx: 1, the base revision 0)'])
+
+    def test_control_ceiling_writer_refuses_a_raise_even_after_the_file_is_deleted(self):
+        shop = self.shop({'market/Account.tsx': self.BUTTON}, ceiling=1)
+        (shop / 'market/Account.tsx').write_text(self.BUTTON + self.BUTTON.replace('Pick', 'Drop'))
+        file = self.root / ui_standards.CONTROL_FILE
+        self.assertEqual(len(ui_standards.control_ceiling('HEAD', write=True)), 1)
+        file.unlink()
+        self.assertEqual(len(ui_standards.control_ceiling('HEAD', write=True)), 1)
+        self.assertFalse(file.exists())
+
+    def test_control_ceiling_writer_lowers_the_ceiling(self):
+        shop = self.shop({'market/Account.tsx': self.BUTTON * 2}, ceiling=2)
+        (shop / 'market/Account.tsx').write_text(self.BUTTON.replace('button', 'Button'))
+        self.assertEqual(ui_standards.control_ceiling('HEAD'), [])
+        self.assertEqual(ui_standards.control_ceiling('HEAD', write=True), [])
+        self.assertEqual(ui_standards.control_ceiling('HEAD'), [])
+        self.assertEqual(json.loads((self.root / ui_standards.CONTROL_FILE).read_text()), {ui_standards.CONTROL_PATHS[0]: 0})
+
+    def test_control_ceiling_fails_when_controls_grow_back_under_a_ceiling_a_removal_did_not_lower(self):
+        shop = self.shop({'market/Account.tsx': self.BUTTON, 'cart/Line.tsx': '<div role="dialog" />\n'}, ceiling=2)
+        (shop / 'cart/Line.tsx').write_text('<Modal />\n')
+        self.git('add', '-A')
+        self.commit('replace the dialog and keep the ceiling')
+        self.assertEqual(ui_standards.control_ceiling('HEAD'), [])
+        (shop / 'detail/Notify.tsx').parent.mkdir(parents=True)
+        (shop / 'detail/Notify.tsx').write_text('<input type="email" />\n')
+        self.git('add', '-A')
+        root = ui_standards.CONTROL_PATHS[0]
+        self.assertEqual(ui_standards.control_ceiling('HEAD'), [
+            f'{root}: 2 raw controls, the base revision has 1; raw controls only go down'
+            f' ({root}/detail/Notify.tsx: 1, the base revision 0)'])
+
+    def test_control_ceiling_counts_a_hand_built_button_or_text_field_in_a_new_file(self):
+        root = ui_standards.CONTROL_PATHS[0]
+        for name, source in (('Buy.tsx', '<div role="button" tabIndex={0} onClick={buy}>Buy</div>\n'),
+                             ('Note.tsx', '<div contentEditable role="textbox" />\n')):
+            with self.subTest(name=name):
+                shop = self.shop({'market/Account.tsx': self.BUTTON}, ceiling=1)
+                (shop / 'detail' / name).parent.mkdir(parents=True, exist_ok=True)
+                (shop / 'detail' / name).write_text(source)
+                self.git('add', '-A')
+                self.assertEqual(ui_standards.control_ceiling('HEAD'), [
+                    f'{root}: 2 raw controls, the ceiling is 1; build them from the @dcl/one-ui components instead'
+                    f' ({root}/detail/{name}: 1, the base revision 0)'])
+                self.git('rm', '-q', '--cached', str(shop / 'detail' / name))
+                (shop / 'detail' / name).unlink()
+
+    def test_control_ceiling_lets_a_control_move_between_files(self):
+        shop = self.shop({'market/Account.tsx': self.BUTTON, 'market/Sidebar.tsx': ''}, ceiling=1)
+        (shop / 'market/Account.tsx').write_text('')
+        (shop / 'market/Sidebar.tsx').write_text(self.BUTTON)
+        self.git('add', '-A')
+        self.assertEqual(ui_standards.control_ceiling('HEAD'), [])
+
+    def test_control_ceiling_passes_when_the_base_records_none_and_fails_when_the_file_is_missing(self):
+        self.shop({'market/Account.tsx': self.BUTTON})
+        with self.assertRaises(ValueError):
+            ui_standards.control_ceiling('HEAD')
+        self.write_control_ceiling(1)
+        self.assertEqual(ui_standards.control_ceiling('HEAD'), [])
 
     def test_untracked_unicode_styles_fail_then_module_passes(self):
         (self.path / 'Botón.tsx').write_text('export const Button = () => null\n')
