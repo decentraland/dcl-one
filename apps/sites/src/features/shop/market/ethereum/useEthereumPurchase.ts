@@ -11,6 +11,7 @@ import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { landChainId } from "@/data/lib/shop/land-chain";
 import { useEthereumByEmail } from "./capability";
+import { webSendLock } from "./lock";
 import { EthereumPurchaseStore, type PurchaseDeps, type PurchaseView } from "./purchase";
 import { localRecordStore, recordsOf, type RecordStore, type SendRecord } from "./records";
 import { useEthereumUsd } from "./usd";
@@ -38,7 +39,7 @@ const idleSnapshot = () => IDLE;
 /** What the hook reads and writes through; the Sites fake shop and tests pass their own. */
 export type EthereumPurchaseEnv = Omit<PurchaseDeps, "account" | "provider" | "chainId"> & { chainId?: EthereumChainId };
 
-const siteEnv = (): EthereumPurchaseEnv => ({ records: localRecordStore(), now: Date.now, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) });
+const siteEnv = (): EthereumPurchaseEnv => ({ records: localRecordStore(), lock: webSendLock, now: Date.now, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) });
 
 /** The store of `purchase` for `account`, made once per page. */
 export function purchaseStore(purchase: EthereumPurchase, account: string, deps: Omit<PurchaseDeps, "account">): EthereumPurchaseStore {

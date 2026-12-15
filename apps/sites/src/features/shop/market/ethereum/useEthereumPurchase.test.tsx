@@ -5,7 +5,7 @@ import { renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { fakeChain, installChain, memoryRecords, TEST_CHAIN, type FakeChain } from "./testing";
+import { fakeChain, installChain, memoryRecords, queueLock, TEST_CHAIN, type FakeChain } from "./testing";
 import type { EthereumPurchase } from "./venue";
 
 const capability = vi.hoisted(() => ({ on: false }));
@@ -22,7 +22,7 @@ describe("useEthereumPurchase", () => {
   let chain: FakeChain;
   let restore: () => void;
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>;
-  const env = { chainId: TEST_CHAIN, records: memoryRecords(), now: () => 0, sleep: async () => {} };
+  const env = { chainId: TEST_CHAIN, records: memoryRecords(), lock: queueLock(), now: () => 0, sleep: async () => {} };
 
   beforeEach(() => {
     chain = fakeChain();

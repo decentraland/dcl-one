@@ -8,7 +8,7 @@ import { NAME_PRICE_WEI, registrarAbi } from "@shop/names/name";
 import { parseAbi } from "viem";
 import { EthereumPurchaseStore, pairedCause, UNCONFIRMED_AFTER_MS } from "./purchase";
 import type { SendRecord } from "./records";
-import { createEthereumSender } from "./sender";
+import { createEthereumSender, SendRefusedError } from "./sender";
 import { ERC20_READS, fakeChain, installChain, memoryRecords, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
 import { purchaseKey, type EthereumPurchase } from "./venue";
 
@@ -27,7 +27,8 @@ describe("an email account's Ethereum purchase", () => {
   let sleeps = 0;
 
   function store(purchase: EthereumPurchase = NAME, wait?: (ms: number) => Promise<void>) {
-    const send = createEthereumSender({ buildChainId: () => TEST_CHAIN, now: () => clock, lock: queueLock(), records, signer: async () => signer, capable: () => true });
+    const lock = queueLock();
+    const send = createEthereumSender({ buildChainId: () => TEST_CHAIN, now: () => clock, lock, records, signer: async () => signer, capable: () => true });
     const provider = { request: async () => Promise.reject(new Error("plain request")) };
     registerBoundSender(provider, (tx, intent, step) => send(signer.address, tx, intent, step));
     return new EthereumPurchaseStore(purchase, {
@@ -35,6 +36,7 @@ describe("an email account's Ethereum purchase", () => {
       account: signer.address,
       provider: () => provider,
       records,
+      lock,
       now: () => clock,
       sleep:
         wait ??
@@ -250,6 +252,73 @@ describe("an email account's Ethereum purchase", () => {
       s.start();
       for (let i = 0; i < 20 && s.snapshot().send === null; i++) await new Promise((r) => setTimeout(r, 0));
       expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", steps: [{ step: "approve", state: "confirmed", fee: 7n }, { step: "register", state: "waiting" }] });
+    });
+  });
+
+  describe("when another tab is sending the same purchase", () => {
+    const other = (over: Partial<SendRecord> = {}): SendRecord => ({ purchase: purchaseKey(NAME, TEST_CHAIN), step: "buy", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock, ...over });
+
+    it("should send nothing and let the dialog close, the other tab's step shown on its way", async () => {
+      const s = store(NAME, () => new Promise(() => {}));
+      await s.refresh();
+      records.write(signer.address, [other()]);
+      await s.confirm();
+      expect(chain.sent).toHaveLength(0);
+      expect(s.snapshot()).toMatchObject({ send: { kind: "sending" }, busy: false, mustStayOpen: false });
+    });
+
+    it("should let the dialog close when that step reads as unconfirmed", async () => {
+      const s = store();
+      await s.refresh();
+      records.write(signer.address, [other({ sentAt: clock - UNCONFIRMED_AFTER_MS })]);
+      await s.confirm();
+      expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, busy: false, mustStayOpen: false });
+    });
+
+    it("should let the dialog close when that step is mined meanwhile", async () => {
+      const s = store();
+      await s.refresh();
+      const step = other();
+      records.write(signer.address, [step]);
+      // The sender reads no receipt yet; the store, right after, reads it mined.
+      let reads = 0;
+      const get = chain.receipts.get.bind(chain.receipts);
+      chain.receipts.get = (hash) => (hash === step.hash && ++reads > 1 ? { status: 1, gasUsed: 1n, price: 1n, block: chain.block } : get(hash));
+      await s.confirm();
+      expect(s.snapshot()).toMatchObject({ send: { kind: "complete" }, busy: false, mustStayOpen: false });
+    });
+
+    it("should stop as rejected, closable, when the records say nothing", async () => {
+      const provider = { request: async () => Promise.reject(new Error("plain request")) };
+      registerBoundSender(provider, async () => Promise.reject(new SendRefusedError("pending")));
+      const s = new EthereumPurchaseStore(NAME, { chainId: TEST_CHAIN, account: signer.address, provider: () => provider, records, lock: queueLock(), now: () => clock, sleep: async () => {} });
+      await s.refresh();
+      await s.confirm();
+      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected" }, busy: false, mustStayOpen: false });
+    });
+  });
+
+  describe("when another tab writes its record while a followed step is being settled", () => {
+    it("should keep that record and settle only its own", async () => {
+      const mine: SendRecord = { purchase: purchaseKey(NAME, TEST_CHAIN), step: "buy", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock };
+      const theirs: SendRecord = { purchase: `${TEST_CHAIN}:name:other`, step: "buy", hash: `0x${"cd".repeat(32)}`, nonce: 5, maxFee: "1", sentAt: clock };
+      records.write(signer.address, [mine]);
+      let reads = 0;
+      const get = chain.receipts.get.bind(chain.receipts);
+      chain.receipts.get = (hash) => {
+        if (hash !== mine.hash) return get(hash);
+        // The first read finds the step on its way; the watch then finds it mined; the settling read is the third.
+        if (++reads === 3) records.write(signer.address, [...records.read(signer.address), theirs]);
+        return reads === 1 ? undefined : { status: 1, gasUsed: 1n, price: 1n, block: chain.block };
+      };
+      const s = store();
+      s.start();
+      await settle(s);
+      for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+      expect(reads).toBeGreaterThanOrEqual(3);
+      const kept = records.read(signer.address);
+      expect(kept.find((r) => r.hash === theirs.hash)).toEqual(theirs);
+      expect(kept.find((r) => r.hash === mine.hash)?.outcome).toBe("success");
     });
   });
 });

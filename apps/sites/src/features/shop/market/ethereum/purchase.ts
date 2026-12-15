@@ -23,7 +23,8 @@ import {
 import { ERC20_ABI } from "@shop/market/lib/contracts";
 import { ReviewEndedError } from "@shop/model/review";
 import { balanceAt, callAt, estimateGasAt, headBlock, quoteFeeTerms, receiptOf, type FeeTerms } from "./chain";
-import { recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
+import type { SendLock } from "./lock";
+import { recordsOf, settleRecord, unresolved, type RecordStore, type SendRecord } from "./records";
 import { resolveRecord } from "./resolve";
 import { SendRefusedError } from "./sender";
 import { ethereumMana, purchaseKey, screenStep, spenderLabel, venueOf, venueState, type EthereumPurchase } from "./venue";
@@ -81,6 +82,8 @@ export type PurchaseDeps = {
   account: string;
   provider: () => RequestProvider | null;
   records: RecordStore;
+  /** The account's send lock, the sender's own: the records are written only while it is held. */
+  lock: SendLock;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
 };
@@ -291,8 +294,10 @@ export class EthereumPurchaseStore {
         hash = (await wallet.request({ method: "eth_sendTransaction", params: [sendRequestParams(tx.request)] })) as Hex;
       } catch (e) {
         if (e instanceof SendRefusedError && e.reason === "pending") {
-          await this.fromRecords();
-          return;
+          // Another tab or dialog has a step of this purchase on its way. This one sent nothing, so it can close.
+          this.set({ mustStayOpen: false });
+          if (!(await this.fromRecords())) return this.fail("rejected", null);
+          return this.set({ busy: false });
         }
         if (e instanceof SendRefusedError && e.reason === "fee") {
           const moved = await this.replan(intent, plan, step);
@@ -405,12 +410,13 @@ export class EthereumPurchaseStore {
 
   /** Watches a step found on its way in the records, then shows how the records settle. */
   private async follow(hash: Hex): Promise<void> {
+    const { account, chainId, lock, records } = this.deps;
     await this.watch(hash);
-    const records = this.deps.records.read(this.deps.account);
-    const record = records.find((r) => r.hash === hash);
+    const record = records.read(account).find((r) => r.hash === hash);
     if (record && unresolved(record)) {
-      const resolved = await resolveRecord(this.deps.chainId, this.deps.account, record).catch(() => record);
-      if (resolved !== record) this.deps.records.write(this.deps.account, records.map((r) => (r.hash === hash ? resolved : r)));
+      const resolved = await resolveRecord(chainId, account, record).catch(() => record);
+      // Without the lock or the storage nothing is written: the records are read from the chain again next time.
+      if (resolved !== record) await lock(account, async () => settleRecord(records, account, resolved)).catch(() => undefined);
     }
     await this.fromRecords();
   }

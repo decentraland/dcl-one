@@ -89,3 +89,13 @@ export function recordsOf(records: readonly SendRecord[], purchase: string): Sen
 
 /** A record whose outcome isn't known yet: on its way, or unconfirmed. */
 export const unresolved = (record: SendRecord): boolean => record.outcome === undefined;
+
+/**
+ * Writes how `settled` ended over the record with its hash, in the records as they stand now, so one written meanwhile
+ * by another tab is kept. Call it holding the account's send lock.
+ */
+export function settleRecord(store: RecordStore, account: string, settled: SendRecord): void {
+  const records = store.read(account);
+  if (!records.some((r) => r.hash === settled.hash && unresolved(r))) return;
+  store.write(account, records.map((r) => (r.hash === settled.hash ? settled : r)));
+}
