@@ -51,6 +51,7 @@ const CleanAssets: React.FC<Props> = ({
   assets,
   codeScanned,
   isScanning,
+  scanFailed = false,
   selectedAssets,
   onSelect,
   onSelectAll,
@@ -164,7 +165,8 @@ const CleanAssets: React.FC<Props> = ({
   }, [selectedAssets, usedFileSelected, handleRemoveSelected]);
 
   const isBusy = isScanning || isRemoving;
-  const isEmpty = !isBusy && unusedAssets.length === 0;
+  const hasFailed = !isBusy && scanFailed;
+  const isEmpty = !isBusy && !scanFailed && unusedAssets.length === 0;
 
   return (
     <Modal
@@ -219,6 +221,22 @@ const CleanAssets: React.FC<Props> = ({
               <Spinner size={34} />
               <p className="StatusTitle">
                 {isScanning ? 'Scanning scene assets…' : 'Removing selected assets…'}
+              </p>
+            </div>
+          ) : hasFailed ? (
+            <div
+              className="Status Failed"
+              role="alert"
+            >
+              <span
+                className="EmptyIcon"
+                aria-hidden
+              >
+                <FiAlertTriangle />
+              </span>
+              <p className="StatusTitle">Scan failed</p>
+              <p className="StatusText">
+                The scene's files could not be read, so nothing is listed. Scan again to retry.
               </p>
             </div>
           ) : isEmpty ? (

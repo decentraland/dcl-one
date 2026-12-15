@@ -1,6 +1,4 @@
 import { type MouseEvent, useCallback } from 'react';
-import { Tooltip } from '@dcl/one-ui';
-import IconButton from '/@/atoms/IconButton';
 import Spinner from '/@/atoms/Spinner';
 import Text from '/@/atoms/Text';
 
@@ -8,6 +6,7 @@ import { t } from '/@/modules/store/translation/utils';
 import { isTimeAgo, minutes } from '/shared/time';
 
 import { Dropdown } from '../Dropdown';
+import { CardAction } from './CardAction';
 
 import type { Props } from './types';
 
@@ -45,14 +44,6 @@ export function ProjectCard({
     [],
   );
 
-  const handleClickAction = useCallback(
-    (e: MouseEvent<HTMLButtonElement>) => {
-      e.stopPropagation();
-      action?.onClick();
-    },
-    [action],
-  );
-
   return (
     <div
       className="ProjectCard"
@@ -85,18 +76,7 @@ export function ProjectCard({
           <Text variant="h6">{title}</Text>
           {action ? (
             <div className="action">
-              <Tooltip
-                label={action.label}
-                side="top"
-                portal
-              >
-                <IconButton
-                  aria-label={action.label}
-                  onClick={handleClickAction}
-                >
-                  {action.icon}
-                </IconButton>
-              </Tooltip>
+              <CardAction {...action} />
             </div>
           ) : (
             !!dropdownOptions?.length && (

@@ -5,8 +5,6 @@ import { SearchField, SelectField } from '../../FiltersBar';
 import { Bar } from './Bar';
 import { ManageTabs } from './ManageTabs';
 
-export { SearchField, SelectField };
-
 const ALL = 'all';
 
 type ViewValue = FilterBy | typeof ALL;

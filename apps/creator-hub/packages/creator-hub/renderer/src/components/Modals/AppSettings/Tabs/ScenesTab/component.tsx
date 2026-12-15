@@ -1,5 +1,5 @@
 import { useCallback, useId } from 'react';
-import { WarningAmberIcon } from '/@/atoms/icons-material';
+import { FolderOpenedIcon, WarningAmberIcon } from '/@/atoms/icons-material';
 import Button from '/@/atoms/Button';
 import IconButton from '/@/atoms/IconButton';
 import Radio, { RadioGroup } from '/@/atoms/Radio';
@@ -9,7 +9,6 @@ import TextField from '/@/atoms/TextField';
 import { DEPENDENCY_UPDATE_STRATEGY } from '/shared/types/settings';
 import { t } from '/@/modules/store/translation/utils';
 import type { ScenesTabProps } from '../../types';
-import { FolderOpenedIcon } from './FolderOpenedIcon';
 
 import './styles.css';
 
@@ -82,7 +81,7 @@ const ScenesTab: React.FC<ScenesTabProps> = ({
                   onClick={onOpenFolder}
                   aria-label={t('modal.app_settings.fields.scenes_folder.change_button')}
                 >
-                  <FolderOpenedIcon />
+                  <FolderOpenedIcon fontSize="small" />
                 </IconButton>
               </span>
             }

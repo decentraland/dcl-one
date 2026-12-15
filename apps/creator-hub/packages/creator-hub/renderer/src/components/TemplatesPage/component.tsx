@@ -1,16 +1,15 @@
 import { useCallback, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { CodeIcon } from '/@/atoms/icons-material';
 import Text from '/@/atoms/Text';
 
 import { useWorkspace } from '/@/hooks/useWorkspace';
 import { ProjectCard } from '/@/components/ProjectCard';
 import { t } from '/@/modules/store/translation/utils';
-import { TEMPLATES, Difficulty, type Template } from '/@/modules/templates';
+import { TEMPLATES, Difficulty } from '/@/modules/templates';
 
 import NewScenePng from '/assets/images/new-scene.png';
 
-import { analytics, misc } from '#preload';
+import { analytics } from '#preload';
 import { Container } from '../Container';
 import { FilterPills, FiltersBar, SelectField, type FilterOption } from '../FiltersBar';
 import { Navbar, NavbarItem } from '../Navbar';
@@ -18,6 +17,7 @@ import { Title } from '../Title';
 import { TutorialsWrapper } from '../Tutorials';
 import { CreateProject } from '../Modals/CreateProject';
 
+import { templateCodeAction } from './code-action';
 import { SortBy, type ModalType, type CreateProjectValue } from './types';
 import { sortTemplatesBy } from './utils';
 
@@ -72,15 +72,6 @@ export function TemplatesPage() {
       setOpenModal(undefined);
     },
     [createProject],
-  );
-
-  const handleViewCode = useCallback(
-    ({ repo }: Template) =>
-      () => {
-        void analytics.track('Template Code Viewed', { template: repo });
-        misc.openExternal(repo);
-      },
-    [],
   );
 
   const handleClickDifficulty = useCallback((value?: Difficulty) => {
@@ -141,11 +132,7 @@ export function TemplatesPage() {
                 description={template.description}
                 imageUrl={template.imageUrl}
                 videoUrl={template.videoUrl}
-                action={{
-                  icon: <CodeIcon fontSize="inherit" />,
-                  label: t('templates.actions.code'),
-                  onClick: handleViewCode(template),
-                }}
+                action={templateCodeAction(template.repo)}
                 width={320}
                 height={320}
                 onClick={handleClickTemplate(template.repo)}

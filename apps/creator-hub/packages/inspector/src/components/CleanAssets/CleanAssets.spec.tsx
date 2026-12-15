@@ -16,7 +16,12 @@ const assets: AssetFile[] = [
 function renderModal(
   selected: string[],
   codeScanned = true,
-  overrides: { assets?: AssetFile[]; isScanning?: boolean; onClose?: () => void } = {},
+  overrides: {
+    assets?: AssetFile[];
+    isScanning?: boolean;
+    scanFailed?: boolean;
+    onClose?: () => void;
+  } = {},
 ) {
   render(
     <CleanAssets
@@ -24,6 +29,7 @@ function renderModal(
       assets={overrides.assets ?? assets}
       codeScanned={codeScanned}
       isScanning={overrides.isScanning ?? false}
+      scanFailed={overrides.scanFailed}
       selectedAssets={new Set(selected)}
       onClose={overrides.onClose ?? vi.fn()}
       onScan={vi.fn()}
@@ -91,6 +97,20 @@ describe('CleanAssets', () => {
       expect(screen.queryByRole('button', { name: /Remove selected/ })).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'OK' }));
       expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('when the scan failed', () => {
+    it('should say so instead of claiming that every file is in use', () => {
+      renderModal([], false, { assets: [], scanFailed: true });
+      expect(screen.getByRole('alert').textContent).toContain('Scan failed');
+      expect(screen.queryByText('No unused assets')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'OK' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Scan again' })).toHaveProperty('disabled', false);
+      expect(screen.getByRole('button', { name: /Remove selected/ })).toHaveProperty(
+        'disabled',
+        true,
+      );
     });
   });
 

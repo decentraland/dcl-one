@@ -21,15 +21,17 @@ const plaza: PlaceAnalyticsSummary = {
   hasNoData: false,
 };
 
-function renderTable(sortBy?: SortBy) {
+const museum: PlaceAnalyticsSummary = { ...plaza, placeId: 'world:museum.dcl.eth', name: 'Museum' };
+
+function renderTable(sortBy?: SortBy, places = [plaza], pinnedPlaceIds: string[] = []) {
   const onSelectPlace = vi.fn();
   const onTogglePin = vi.fn();
   render(
     <TestProviders>
       <PlacesTable
-        places={[plaza]}
+        places={places}
         sortBy={sortBy}
-        pinnedPlaceIds={[]}
+        pinnedPlaceIds={pinnedPlaceIds}
         onTogglePin={onTogglePin}
         onSelectPlace={onSelectPlace}
       />
@@ -94,6 +96,19 @@ describe('PlacesTable', () => {
       expect(columnHeader('Total Visits').getAttribute('aria-sort')).toBe('descending');
       expect(columnHeader('Place').getAttribute('aria-sort')).toBeNull();
       expect(columnHeader('Place').querySelector('.SortChevron')).toBeNull();
+    });
+
+    it('should keep the chevron but not announce a sort when pinned places come before the rest', () => {
+      renderTable(SortBy.NAME_ASC, [plaza, museum], [plaza.placeId]);
+
+      expect(columnHeader('Place').getAttribute('aria-sort')).toBeNull();
+      expect(columnHeader('Place').querySelector('.SortChevron svg')).not.toBeNull();
+    });
+
+    it('should announce the sort when every listed place is pinned', () => {
+      renderTable(SortBy.NAME_ASC, [museum, plaza], [plaza.placeId, museum.placeId]);
+
+      expect(columnHeader('Place').getAttribute('aria-sort')).toBe('ascending');
     });
   });
 });

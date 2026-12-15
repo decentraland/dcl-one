@@ -52,15 +52,57 @@ function Accordion({
   );
 }
 
-/** A read-only command line with a copy button and an optional label above it. */
-function CommandField({ label, value }: { label?: string; value: string }) {
+/** An icon-only copy button: its tip shows the confirmation and a live region announces it. */
+function CopyButton({
+  className,
+  value,
+  label,
+  copiedLabel,
+}: {
+  className: string;
+  value: string;
+  label: string;
+  copiedLabel: string;
+}) {
   const [copied, setCopied] = useState(false);
+  const [pointed, setPointed] = useState(false);
   const copy = useCallback(() => {
     void misc.copyToClipboard(value).then(() => {
       setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      setTimeout(() => setCopied(false), 2000);
     });
   }, [value]);
+  return (
+    <>
+      <Tooltip
+        label={copied ? copiedLabel : label}
+        open={pointed || copied}
+        onOpenChange={setPointed}
+        side="top"
+        portal
+      >
+        <IconButton
+          size="small"
+          className={className}
+          aria-label={label}
+          onClick={copy}
+        >
+          <ContentCopyIcon tone={copied ? 'primary' : 'inherit'} />
+        </IconButton>
+      </Tooltip>
+      {/* A changed aria-label is not announced on a focused button, so the confirmation is said here. */}
+      <span
+        role="status"
+        className="CopyStatus"
+      >
+        {copied ? copiedLabel : ''}
+      </span>
+    </>
+  );
+}
+
+/** A read-only command line with a copy button and an optional label above it. */
+function CommandField({ label, value }: { label?: string; value: string }) {
   return (
     <div className="CommandFieldWrapper">
       {label !== undefined && (
@@ -73,14 +115,12 @@ function CommandField({ label, value }: { label?: string; value: string }) {
       )}
       <div className="CommandField">
         <code>{value}</code>
-        <IconButton
-          size="small"
+        <CopyButton
           className="CommandFieldCopy"
-          aria-label={t('modal.app_settings.fields.ai_connect.copy')}
-          onClick={copy}
-        >
-          <ContentCopyIcon tone={copied ? 'primary' : 'inherit'} />
-        </IconButton>
+          value={value}
+          label={t('modal.app_settings.fields.ai_connect.copy')}
+          copiedLabel={t('popup.copied_to_clipboard')}
+        />
       </div>
     </div>
   );
@@ -338,7 +378,6 @@ const AiTab: React.FC<BaseTabProps & { children?: ReactNode }> = ({
   }, [settings.aiAssistant, recheckProviders]);
 
   const [mcpInfo, setMcpInfo] = useState<{ url: string; token: string } | null>(null);
-  const [mcpCopied, setMcpCopied] = useState(false);
   useEffect(() => {
     if (!settings.exposeMcpServer) {
       setMcpInfo(null);
@@ -375,14 +414,6 @@ const AiTab: React.FC<BaseTabProps & { children?: ReactNode }> = ({
       null,
       2,
     );
-
-  const handleCopyMcpConfig = useCallback(() => {
-    if (mcpConfigSnippet === null || mcpConfigSnippet === undefined) return;
-    void misc.copyToClipboard(mcpConfigSnippet).then(() => {
-      setMcpCopied(true);
-      setTimeout(() => setMcpCopied(false), 2000);
-    });
-  }, [mcpConfigSnippet]);
 
   return (
     <div className="FormContainer AiTab">
@@ -464,18 +495,12 @@ const AiTab: React.FC<BaseTabProps & { children?: ReactNode }> = ({
                   minRows={7}
                   readOnly
                   endAdornment={
-                    <IconButton
-                      size="small"
+                    <CopyButton
                       className="McpConfigCopy"
-                      aria-label={
-                        mcpCopied
-                          ? t('modal.app_settings.fields.mcp_server.copied')
-                          : t('modal.app_settings.fields.mcp_server.copy')
-                      }
-                      onClick={handleCopyMcpConfig}
-                    >
-                      <ContentCopyIcon tone={mcpCopied ? 'primary' : 'inherit'} />
-                    </IconButton>
+                      value={mcpConfigSnippet}
+                      label={t('modal.app_settings.fields.mcp_server.copy')}
+                      copiedLabel={t('modal.app_settings.fields.mcp_server.copied')}
+                    />
                   }
                 />
                 <Text

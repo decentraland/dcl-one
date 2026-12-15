@@ -1,7 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useDispatch, useSelector } from 'react-redux';
-import { Tooltip } from '@dcl/one-ui';
 import { cx } from '/@/lib/cx';
 import {
   ChevronRightIcon,
@@ -13,11 +12,10 @@ import {
   AccountTreeOutlinedIcon,
   WidgetsOutlinedIcon,
 } from '/@/atoms/icons-material';
-import IconButton from '/@/atoms/IconButton';
 import Spinner from '/@/atoms/Spinner';
 import Text from '/@/atoms/Text';
 
-import { analytics, misc } from '#preload';
+import { misc } from '#preload';
 
 import { type Project } from '/shared/types/projects';
 import NewScenePng from '/assets/images/new-scene.png';
@@ -31,6 +29,8 @@ import type { AppState } from '../../modules/store';
 import { UpdateAvailableModal } from '../Modals/UpdateAvailableModal';
 import { CreateProject } from '../Modals/CreateProject';
 import { Navbar, NavbarItem } from '../Navbar';
+import { CardAction } from '../ProjectCard';
+import { templateCodeAction } from '../TemplatesPage/code-action';
 import { Footer } from '../Footer';
 import { CreatorFundBanner } from './CreatorFundBanner';
 import { DOCS, LearnTab, VIDEOS } from './resources';
@@ -66,14 +66,6 @@ const Row: React.FC<RowProps> = React.memo(({ title, description, children, onCl
 /** A Home row card (Figma scene-card, template-card, learn-video-card and learn-and-more-card). */
 const HomeCard: React.FC<HomeCardProps> = React.memo(
   ({ title, description, imageUrl, videoUrl, icon, meta, action, external, onClick }) => {
-    const handleClickAction = useCallback(
-      (e: React.MouseEvent<HTMLButtonElement>) => {
-        e.stopPropagation();
-        action?.onClick();
-      },
-      [action],
-    );
-
     return (
       <div
         className={cx('HomeCard', { Doc: !!icon })}
@@ -108,19 +100,10 @@ const HomeCard: React.FC<HomeCardProps> = React.memo(
               {title}
             </Text>
             {action && (
-              <Tooltip
-                label={action.label}
-                side="top"
-                portal
-              >
-                <IconButton
-                  className="HomeCardAction"
-                  aria-label={action.label}
-                  onClick={handleClickAction}
-                >
-                  {action.icon}
-                </IconButton>
-              </Tooltip>
+              <CardAction
+                {...action}
+                className="HomeCardAction"
+              />
             )}
             {external && <OpenInNewIcon className="HomeCardExternal" />}
           </div>
@@ -212,14 +195,6 @@ const TemplatesRow: React.FC = React.memo(() => {
     [getAvailableProject],
   );
 
-  const handleViewCode = useCallback(
-    (repo: string) => () => {
-      void analytics.track('Template Code Viewed', { template: repo });
-      void misc.openExternal(repo);
-    },
-    [],
-  );
-
   const handleCreateProject = useCallback(
     (value: { name: string; path: string }) => {
       if (!newProject) return;
@@ -251,11 +226,7 @@ const TemplatesRow: React.FC = React.memo(() => {
               description={template.description}
               imageUrl={template.imageUrl}
               videoUrl={template.videoUrl}
-              action={{
-                icon: <CodeIcon fontSize="inherit" />,
-                label: t('templates.actions.code'),
-                onClick: handleViewCode(template.repo),
-              }}
+              action={templateCodeAction(template.repo)}
               onClick={handleClickTemplate(template.repo)}
             />
           ))}

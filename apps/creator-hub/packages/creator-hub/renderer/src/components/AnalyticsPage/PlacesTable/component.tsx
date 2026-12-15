@@ -35,11 +35,20 @@ type Props = {
   onSelectPlace: (placeId: string) => void;
 };
 
-function HeaderCell({ label, sorted }: { label: string; sorted?: SortedColumn['direction'] }) {
+function HeaderCell({
+  label,
+  sorted,
+  announceSort = true,
+}: {
+  label: string;
+  sorted?: SortedColumn['direction'];
+  /** False when the rows are not all in the column's order, so `aria-sort` would be untrue. */
+  announceSort?: boolean;
+}) {
   return (
     <th
       scope="col"
-      aria-sort={sorted}
+      aria-sort={announceSort ? sorted : undefined}
     >
       {label}
       {sorted && (
@@ -59,6 +68,9 @@ export function PlacesTable({ places, sortBy, pinnedPlaceIds, onTogglePin, onSel
   const sorted = sortBy ? getSortedColumn(sortBy) : undefined;
   const sortedAs = (column: SortedColumn['column']) =>
     sorted?.column === column ? sorted.direction : undefined;
+  // Pinned places come first whatever the sort, so with both kinds listed the rows are in two runs.
+  const pinnedCount = places.filter(place => pinnedPlaceIds.includes(place.placeId)).length;
+  const announceSort = pinnedCount === 0 || pinnedCount === places.length;
 
   const getDropdownOptions = useCallback(
     (place: PlaceAnalyticsSummary) => [
@@ -87,10 +99,12 @@ export function PlacesTable({ places, sortBy, pinnedPlaceIds, onTogglePin, onSel
           <HeaderCell
             label={t('analytics.list.columns.place')}
             sorted={sortedAs('place')}
+            announceSort={announceSort}
           />
           <HeaderCell
             label={t('analytics.list.columns.total_visits')}
             sorted={sortedAs('total_visits')}
+            announceSort={announceSort}
           />
           {/* new_users: awaiting a first-time-visitor metric.
           <th scope="col">{t('analytics.list.columns.new_users')}</th> */}
