@@ -825,12 +825,15 @@ preview socket; the engine relays it (`textureOptimization`, from `getTextureOpt
 ## Performance issue report offer
 
 The engine decides once that a freeze (one sampled frame of 1 s or more, under a minute) or a low
-frame rate (10 s of sampled frames under 15 FPS) happened, logs it under `perf` and relays it
+frame rate (a 15 s performance sample under 15 FPS) happened, logs it under `perf` and relays it
 (`performanceIssue`, from `getPerformanceIssueStream`, `bridge-scene/src/domains/performanceIssue.ts`);
 the shared HUD's `library/ui/apps/hud/features/performance/performanceIssueToast.tsx` offers to report
 it. Expectations:
 
-- One issue per episode: after one, the engine stays quiet until 10 s pass at 15 FPS or more.
+- One issue per episode: after one, the engine offers nothing until a sample completes at 15 FPS or
+  more.
+- After the player answers an offer (Report or Dismiss), the HUD shows none for 10 minutes; an offer
+  taken down by a popup or a sign-out holds nothing.
 - One persistent toast under its own key: title, the request to report, what was measured ("The
   client froze for 2.5 seconds.", "The frame rate averaged 9 FPS."), "Don't show this again", Dismiss
   (accessible name "Dismiss the performance issue offer") and **Report** (accessible name "Report the
@@ -842,7 +845,7 @@ it. Expectations:
 - **Simulate a freeze** in the debug panel's Performance section (`/simulate_freeze`) shows it in a
   running client, beside the detector's state; `?mock=1&perfissue=1` shows it without an engine.
 - Tests: `library/ui/apps/hud/test/performanceIssueToast.test.tsx` (copy, the pref, Report on web and
-  native through the session, the held offer, the popup, unattended and sign-out rules),
+  native through the session, the held offer, the cooldown, the popup, unattended and sign-out rules),
   `src/test/bridgePerformanceIssue.test.ts` (the relay), the detector's unit tests in
   `src/perf/performance_issue.rs` and the debug-panel e2e scenario.
 

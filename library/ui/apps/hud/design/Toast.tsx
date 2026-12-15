@@ -33,6 +33,8 @@ export interface ToastOptions {
   dismissible?: boolean
   /** The Dismiss button's accessible name when "Dismiss" alone is ambiguous (default: Dismiss). */
   dismissLabel?: string
+  /** Runs when the player presses the Dismiss button, after the toast is taken down. */
+  onDismiss?: () => void
   /** The text is still changing (a progress count): assistive tech waits for the settled text. */
   busy?: boolean
   /**
@@ -154,7 +156,16 @@ export function ToastHost(): React.JSX.Element {
                     </Button>
                   )}
                   {t.dismissible === true && (
-                    <ControlButton size="sm" shape="circle" aria-label={t.dismissLabel ?? 'Dismiss'} aria-pressed={undefined} onClick={() => remove(t.id)}>
+                    <ControlButton
+                      size="sm"
+                      shape="circle"
+                      aria-label={t.dismissLabel ?? 'Dismiss'}
+                      aria-pressed={undefined}
+                      onClick={() => {
+                        remove(t.id)
+                        t.onDismiss?.()
+                      }}
+                    >
                       <Close size={14} />
                     </ControlButton>
                   )}

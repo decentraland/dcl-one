@@ -147,16 +147,20 @@ current use so the pressure tiers and the cache trimming they drive can be exerc
 
 ## The issue signal
 
-While sampling, one frame of a second or more (a freeze), or 10 s of sampled frames whose mean frame
-rate is under 15 FPS, is a performance issue (`src/perf/performance_issue.rs`). Frames outside
-sampling and frames of a minute or more (a suspend) discard the window. One issue per episode: after
-an issue nothing is reported until a whole window passes at 15 FPS or more. Each measured issue logs
-one line at warn level under the target `perf`, with the frame-time breakdown and the bottleneck,
-and the HUD offers the player to report it: a toast with **Report** and "Don't show this again",
-not shown while a popup is open or on an unattended run. A warning is not a benchmark exception; an e2e run greps its
-log for `[perf]` to catch a regression.
+While sampling, one frame of a second or more (a freeze), or a completed performance sample (15 s
+of sampled time) whose mean frame rate is under 15 FPS, is a performance issue
+(`src/perf/performance_issue.rs`). It reads the same frames as the sample: frames outside sampling
+and frames of a minute or more (a suspend) are not sampled. Each slow sample logs at most one line
+at warn level under the target `perf`, with the frame-time breakdown and the bottleneck (and the
+sample's p99 for a low frame rate). A warning is not a benchmark exception; an e2e run greps its log
+for `[perf]` to catch a regression.
 
-The Performance section shows the detector's window, its episode latch and the last issue.
+The HUD offers the player to report an issue: a toast with **Report** and "Don't show this again",
+not shown while a popup is open or on an unattended run. One offer per episode: after an issue
+nothing is offered until a sample completes at 15 FPS or more, and after the player answers an
+offer (Report or Dismiss) the HUD shows none for 10 minutes.
+
+The Performance section shows the detector's episode latch and the last issue offered.
 **Simulate a freeze** (`/simulate_freeze`) feeds it a 2.5 s frame, whatever the latch; that issue
 is logged at info level, never as a `perf` warning.
 

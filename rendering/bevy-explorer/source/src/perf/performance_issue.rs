@@ -1,120 +1,148 @@
-//! The one decision that a performance issue happened: one sampled frame of a second or more (a
-//! freeze), or 10 s of sampled frames whose mean frame rate is under 15 FPS. Each issue is logged
-//! at warn level under the target `perf`, with the frame-time breakdown, and sent as a
-//! [`PerformanceIssueDetected`] event, which the HUD's stream offers the player to report. A
-//! freeze simulated by `/simulate_freeze` is sent the same way but logged at info level, outside
-//! `perf`: it is not a measurement.
+//! The one decision that a performance issue happened, read from the performance sample: one
+//! sampled frame of a second or more (a freeze), or a completed sample
+//! ([`PerformanceSnapshot`], 15 s of sampled time) whose mean frame rate is under 15 FPS. Each
+//! issue is sent as a [`PerformanceIssueDetected`] event, which the HUD's stream offers the player
+//! to report. A freeze simulated by `/simulate_freeze` is sent the same way but logged at info
+//! level, outside `perf`: it is not a measurement.
 //!
-//! - Only sampled frames count: the loading screen, a window without focus, a hidden web tab and
-//!   the first frame after any of them never read as an issue, and they discard the window.
-//! - A frame of a minute or more is a suspend or a debugger stop, not a freeze: it discards the
-//!   window too.
-//! - One issue per episode: after an issue the detector stays quiet until a whole window passes at
+//! - Only frames the sample counts ([`PerformancePopulatingSample::frame_sampled`]) are read: the
+//!   loading screen, a window without focus, a hidden web tab, a suspend and the first frame after
+//!   any of them never read as an issue.
+//! - The warn line under the target `perf` carries the frame-time breakdown, at most one per
+//!   sample, whatever the offer did.
+//! - One offer per episode: after an issue the detector offers nothing until a sample completes at
 //!   15 FPS or more.
-//! - Windows sit end to end: a slow stretch that straddles two windows counts in each by its share,
-//!   so 10 s at 8 FPS that starts mid-window can pass unreported when the frames around it are fast.
 
 use bevy::prelude::*;
 use bevy_console::ConsoleCommand;
-use common::{perf::FrameTimeBreakdown, rpc::RpcStreamSender};
+use common::{
+    perf::{FrameTimeBreakdown, PerformanceSnapshot},
+    rpc::RpcStreamSender,
+};
 use system_bridge::{PerformanceIssue, SystemApi};
 
 use super::{frame_inputs::FrameInputs, populating_sample::PerformancePopulatingSample};
 
 const PERFORMANCE_ISSUE_LOG_TARGET: &str = "perf";
 const FREEZE_FRAME_SECONDS: f64 = 1.0;
-const LOW_FRAME_RATE_FPS: f64 = 15.0;
-const LOW_FRAME_RATE_WINDOW_SECONDS: f64 = 10.0;
-/// A frame this long is a suspend or a debugger stop.
-const SUSPENDED_FRAME_SECONDS: f64 = 60.0;
+const LOW_FRAME_RATE_FPS: f32 = 15.0;
 /// The frame `/simulate_freeze` feeds in place of the next sampled frame.
-const SIMULATED_FREEZE_SECONDS: f64 = 2.5;
+const SIMULATED_FREEZE_SECONDS: f32 = 2.5;
 
 /// An issue the detector decided on this frame.
 #[derive(Event, Clone, Copy, Debug)]
 pub(crate) struct PerformanceIssueDetected(pub PerformanceIssue);
 
-/// The low frame rate window under way and the episode latch. Written by
-/// [`detect_performance_issue_system`] and `/simulate_freeze` only.
+/// The episode latch and the sample's log mark. Written by [`detect_performance_issue_system`]
+/// and `/simulate_freeze` only.
 #[derive(Resource, Debug, Default)]
 pub(crate) struct PerformanceIssueDetector {
-    window_seconds: f64,
-    window_frame_count: u32,
-    /// An issue was reported and no healthy window has passed since.
+    /// An issue was offered and no sample at 15 FPS or more has completed since.
     latched: bool,
+    /// The sample under way already has its `perf` warn line.
+    logged_this_sample: bool,
     simulated_freeze_pending: bool,
     last_issue: Option<PerformanceIssue>,
 }
 
-/// An issue [`PerformanceIssueDetector::advance`] completed; `simulated` when `/simulate_freeze`
-/// fed it.
+/// What a completed sample says about the frame rate: its mean, its length and its p99 frame time.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct DetectedIssue {
-    issue: PerformanceIssue,
-    simulated: bool,
+struct CompletedSample {
+    mean_fps: f32,
+    duration_seconds: f64,
+    p99_ms: f32,
+}
+
+impl From<&PerformanceSnapshot> for CompletedSample {
+    fn from(snapshot: &PerformanceSnapshot) -> Self {
+        Self {
+            mean_fps: snapshot.cpu_frame_times.mean_fps(),
+            duration_seconds: snapshot.snapshot_duration_seconds,
+            p99_ms: snapshot.cpu_frame_times.p99_ms,
+        }
+    }
+}
+
+/// A `perf` warn line, or the info line of a simulated freeze.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum IssueLog {
+    Freeze { seconds: f32 },
+    LowFrameRate(CompletedSample),
+    SimulatedFreeze,
+}
+
+/// What one frame decided: the issue to offer and the line to log, each optional.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct FrameVerdict {
+    offer: Option<PerformanceIssue>,
+    log: Option<IssueLog>,
 }
 
 impl PerformanceIssueDetector {
-    /// Advances by one frame and returns the issue it completes, if any. A simulated freeze is
-    /// always returned, whatever the latch, and leaves the latch as it is.
-    fn advance(&mut self, frame_sampled: bool, frame_delta_seconds: f64) -> Option<DetectedIssue> {
-        if !frame_sampled || frame_delta_seconds >= SUSPENDED_FRAME_SECONDS {
-            self.discard_window();
-            return None;
+    /// Advances by one frame: `completed_sample` is the sample this frame completed, if any. A
+    /// simulated freeze is always offered, whatever the latch, and leaves the latch as it is.
+    fn advance(
+        &mut self,
+        frame_sampled: bool,
+        frame_delta_seconds: f64,
+        completed_sample: Option<CompletedSample>,
+    ) -> FrameVerdict {
+        if !frame_sampled {
+            return FrameVerdict::default();
         }
         if std::mem::take(&mut self.simulated_freeze_pending) {
-            self.discard_window();
             let issue = PerformanceIssue::Freeze {
-                seconds: SIMULATED_FREEZE_SECONDS as f32,
+                seconds: SIMULATED_FREEZE_SECONDS,
             };
             self.last_issue = Some(issue);
-            return Some(DetectedIssue {
-                issue,
-                simulated: true,
-            });
+            return FrameVerdict {
+                offer: Some(issue),
+                log: Some(IssueLog::SimulatedFreeze),
+            };
+        }
+        let mut verdict = FrameVerdict::default();
+        // the frame that completes a sample belongs to it, so the sample is read first
+        if let Some(sample) = completed_sample {
+            if sample.mean_fps >= LOW_FRAME_RATE_FPS {
+                self.latched = false;
+            } else {
+                verdict.offer = self.offer_once(PerformanceIssue::LowFrameRate {
+                    fps: sample.mean_fps,
+                });
+                verdict.log = self.log_once(IssueLog::LowFrameRate(sample));
+            }
         }
         if frame_delta_seconds >= FREEZE_FRAME_SECONDS {
-            // the freeze would drag the window's mean down and report the same event twice
-            self.discard_window();
-            return self.report_once(PerformanceIssue::Freeze {
-                seconds: frame_delta_seconds as f32,
-            });
+            let seconds = frame_delta_seconds as f32;
+            verdict.offer = verdict
+                .offer
+                .or_else(|| self.offer_once(PerformanceIssue::Freeze { seconds }));
+            verdict.log = verdict
+                .log
+                .or_else(|| self.log_once(IssueLog::Freeze { seconds }));
         }
-        self.window_seconds += frame_delta_seconds;
-        self.window_frame_count += 1;
-        if self.window_seconds < LOW_FRAME_RATE_WINDOW_SECONDS {
-            return None;
+        if completed_sample.is_some() {
+            self.logged_this_sample = false;
         }
-        let mean_fps = f64::from(self.window_frame_count) / self.window_seconds;
-        self.discard_window();
-        if mean_fps >= LOW_FRAME_RATE_FPS {
-            self.latched = false;
-            return None;
-        }
-        self.report_once(PerformanceIssue::LowFrameRate {
-            fps: mean_fps as f32,
-        })
+        verdict
     }
 
-    /// The measured issue, unless the episode already reported one.
-    fn report_once(&mut self, issue: PerformanceIssue) -> Option<DetectedIssue> {
+    /// The measured issue, unless the episode already offered one.
+    fn offer_once(&mut self, issue: PerformanceIssue) -> Option<PerformanceIssue> {
         if std::mem::replace(&mut self.latched, true) {
             return None;
         }
         self.last_issue = Some(issue);
-        Some(DetectedIssue {
-            issue,
-            simulated: false,
-        })
+        Some(issue)
     }
 
-    fn discard_window(&mut self) {
-        self.window_seconds = 0.0;
-        self.window_frame_count = 0;
+    /// The line, unless the sample already has one.
+    fn log_once(&mut self, log: IssueLog) -> Option<IssueLog> {
+        (!std::mem::replace(&mut self.logged_this_sample, true)).then_some(log)
     }
 
-    /// The state for the Performance debug section: the window's seconds and frames, the latch,
-    /// a pending simulated freeze and the last issue reported.
+    /// The state for the Performance debug section: the latch, a pending simulated freeze and the
+    /// last issue offered.
     pub(crate) fn debug_summary(&self) -> String {
         let last = match self.last_issue {
             None => "none".to_owned(),
@@ -122,9 +150,7 @@ impl PerformanceIssueDetector {
             Some(PerformanceIssue::LowFrameRate { fps }) => format!("low frame rate {fps:.1} FPS"),
         };
         format!(
-            "{:.1} s / {} / {}{} / {last}",
-            self.window_seconds,
-            self.window_frame_count,
+            "{}{} / {last}",
             if self.latched { "latched" } else { "armed" },
             if self.simulated_freeze_pending {
                 ", simulated freeze pending"
@@ -135,35 +161,47 @@ impl PerformanceIssueDetector {
     }
 }
 
-/// Advances the detector with the frame; sends each issue and logs it, a simulated one at info
-/// level outside the target `perf`. Runs after the sample advanced, in its chain.
+/// Advances the detector with the frame and the sample it completed; sends each offered issue and
+/// writes each log line, a simulated freeze's at info level outside the target `perf`. Runs after
+/// the sample advanced, in its chain.
 pub(crate) fn detect_performance_issue_system(
     sample: Res<PerformancePopulatingSample>,
     inputs: Res<FrameInputs>,
     breakdown: Res<FrameTimeBreakdown>,
+    mut snapshots: EventReader<PerformanceSnapshot>,
     mut detector: ResMut<PerformanceIssueDetector>,
     mut issues: EventWriter<PerformanceIssueDetected>,
 ) {
-    let Some(DetectedIssue { issue, simulated }) =
-        detector.advance(sample.frame_sampled(), inputs.frame_delta_seconds)
-    else {
-        return;
-    };
-    issues.write(PerformanceIssueDetected(issue));
-    let breakdown = describe_frame_time_breakdown(&breakdown);
-    match issue {
+    let completed_sample = snapshots.read().last().map(CompletedSample::from);
+    let verdict = detector.advance(
+        sample.frame_sampled(),
+        inputs.frame_delta_seconds,
+        completed_sample,
+    );
+    if let Some(issue) = verdict.offer {
+        issues.write(PerformanceIssueDetected(issue));
+    }
+    match verdict.log {
+        None => {}
         // not a measurement: kept out of the `perf` warnings a run is judged by
-        PerformanceIssue::Freeze { seconds } if simulated => {
-            info!("a simulated {seconds:.1} s freeze was sent for the report offer")
+        Some(IssueLog::SimulatedFreeze) => {
+            info!(
+                "a simulated {SIMULATED_FREEZE_SECONDS:.1} s freeze was sent for the report offer"
+            )
         }
-        PerformanceIssue::Freeze { seconds } => warn!(
+        Some(IssueLog::Freeze { seconds }) => warn!(
             target: PERFORMANCE_ISSUE_LOG_TARGET,
-            "a frame took {:.0} ms; {breakdown}",
+            "a frame took {:.0} ms; {}",
             seconds * 1000.0,
+            describe_frame_time_breakdown(&breakdown),
         ),
-        PerformanceIssue::LowFrameRate { fps } => warn!(
+        Some(IssueLog::LowFrameRate(sample)) => warn!(
             target: PERFORMANCE_ISSUE_LOG_TARGET,
-            "mean frame rate {fps:.1} FPS over {LOW_FRAME_RATE_WINDOW_SECONDS:.0} s of sampled time; {breakdown}",
+            "mean frame rate {:.1} FPS over {:.0} s of sampled time (p99 {:.0} ms); {}",
+            sample.mean_fps,
+            sample.duration_seconds,
+            sample.p99_ms,
+            describe_frame_time_breakdown(&breakdown),
         ),
     }
 }
@@ -223,118 +261,119 @@ pub(super) fn simulate_freeze(
 mod tests {
     use super::*;
 
-    fn measured(issue: PerformanceIssue) -> Option<DetectedIssue> {
-        Some(DetectedIssue {
-            issue,
-            simulated: false,
+    const FAST_FRAME: f64 = 1.0 / 60.0;
+
+    fn sample(mean_fps: f32) -> Option<CompletedSample> {
+        Some(CompletedSample {
+            mean_fps,
+            duration_seconds: 15.0,
+            p99_ms: 120.0,
         })
     }
 
-    // binary fractions, so a window's frames add up to exactly its length
-    const FAST_FRAME: f64 = 1.0 / 16.0;
-    const SLOW_FRAME: f64 = 0.125;
-
-    /// Feeds every frame of a window but its last.
-    fn feed_window_but_last(detector: &mut PerformanceIssueDetector, frame_delta_seconds: f64) {
-        let frames = (LOW_FRAME_RATE_WINDOW_SECONDS / frame_delta_seconds) as u32;
-        for _ in 0..frames - 1 {
-            assert_eq!(detector.advance(true, frame_delta_seconds), None);
-        }
-    }
-
-    fn feed_window(
-        detector: &mut PerformanceIssueDetector,
-        frame_delta_seconds: f64,
-    ) -> Option<DetectedIssue> {
-        feed_window_but_last(detector, frame_delta_seconds);
-        detector.advance(true, frame_delta_seconds)
+    fn offered(verdict: FrameVerdict) -> Option<PerformanceIssue> {
+        verdict.offer
     }
 
     #[test]
     fn a_frame_of_a_second_is_a_freeze() {
         let mut detector = PerformanceIssueDetector::default();
-        assert_eq!(detector.advance(true, 0.999), None);
+        assert_eq!(offered(detector.advance(true, 0.999, None)), None);
         assert_eq!(
-            detector.advance(true, 1.0),
-            measured(PerformanceIssue::Freeze { seconds: 1.0 })
+            detector.advance(true, 1.0, None),
+            FrameVerdict {
+                offer: Some(PerformanceIssue::Freeze { seconds: 1.0 }),
+                log: Some(IssueLog::Freeze { seconds: 1.0 }),
+            }
         );
     }
 
     #[test]
     fn an_unsampled_frame_is_never_an_issue() {
         let mut detector = PerformanceIssueDetector::default();
-        assert_eq!(detector.advance(false, 5.0), None);
+        assert_eq!(detector.advance(false, 5.0, None), FrameVerdict::default());
     }
 
     #[test]
-    fn a_frame_of_a_minute_is_a_suspend_not_a_freeze() {
-        let mut detector = PerformanceIssueDetector::default();
-        feed_window_but_last(&mut detector, SLOW_FRAME);
-        assert_eq!(detector.advance(true, SUSPENDED_FRAME_SECONDS), None);
-        assert_eq!(detector.advance(true, SLOW_FRAME), None);
-    }
-
-    #[test]
-    fn a_window_under_15_fps_is_a_low_frame_rate() {
+    fn a_sample_under_15_fps_is_a_low_frame_rate_and_its_line_carries_p99() {
         let mut detector = PerformanceIssueDetector::default();
         assert_eq!(
-            feed_window(&mut detector, SLOW_FRAME),
-            measured(PerformanceIssue::LowFrameRate { fps: 8.0 })
+            detector.advance(true, FAST_FRAME, sample(9.0)),
+            FrameVerdict {
+                offer: Some(PerformanceIssue::LowFrameRate { fps: 9.0 }),
+                log: Some(IssueLog::LowFrameRate(sample(9.0).unwrap())),
+            }
         );
     }
 
     #[test]
-    fn a_window_at_16_fps_is_no_issue() {
+    fn a_sample_at_15_fps_is_no_issue() {
         let mut detector = PerformanceIssueDetector::default();
-        assert_eq!(feed_window(&mut detector, FAST_FRAME), None);
+        assert_eq!(
+            detector.advance(true, FAST_FRAME, sample(15.0)),
+            FrameVerdict::default()
+        );
     }
 
     #[test]
-    fn a_pause_discards_the_window_and_a_whole_window_follows() {
+    fn an_episode_offers_once_until_a_healthy_sample_and_logs_every_slow_sample() {
         let mut detector = PerformanceIssueDetector::default();
-        feed_window_but_last(&mut detector, SLOW_FRAME);
-        assert_eq!(detector.advance(false, SLOW_FRAME), None);
-        assert!(feed_window(&mut detector, SLOW_FRAME).is_some());
+        assert!(offered(detector.advance(true, FAST_FRAME, sample(9.0))).is_some());
+        let again = detector.advance(true, FAST_FRAME, sample(9.0));
+        assert_eq!(again.offer, None);
+        assert!(again.log.is_some());
+        let freeze = detector.advance(true, 2.0, None);
+        assert_eq!(freeze.offer, None);
+        assert_eq!(freeze.log, Some(IssueLog::Freeze { seconds: 2.0 }));
+        assert_eq!(
+            detector.advance(true, FAST_FRAME, sample(30.0)),
+            FrameVerdict::default()
+        );
+        assert!(offered(detector.advance(true, FAST_FRAME, sample(9.0))).is_some());
     }
 
     #[test]
-    fn a_freeze_discards_the_window() {
+    fn a_sample_has_at_most_one_line() {
         let mut detector = PerformanceIssueDetector::default();
-        feed_window_but_last(&mut detector, SLOW_FRAME);
-        assert!(matches!(
-            detector.advance(true, 2.0),
-            Some(DetectedIssue {
-                issue: PerformanceIssue::Freeze { .. },
-                simulated: false
-            })
-        ));
-        assert_eq!(detector.advance(true, SLOW_FRAME), None);
+        assert!(detector.advance(true, 2.0, None).log.is_some());
+        assert_eq!(detector.advance(true, 3.0, None).log, None);
+        // the slow sample those freezes belong to completes: its line was the first freeze's
+        assert_eq!(detector.advance(true, FAST_FRAME, sample(9.0)).log, None);
+        assert!(detector.advance(true, 2.0, None).log.is_some());
     }
 
     #[test]
-    fn a_slow_episode_reports_once_until_a_healthy_window() {
-        let mut detector = PerformanceIssueDetector::default();
-        assert!(feed_window(&mut detector, SLOW_FRAME).is_some());
-        assert_eq!(feed_window(&mut detector, SLOW_FRAME), None);
-        assert_eq!(detector.advance(true, 2.0), None);
-        assert_eq!(feed_window(&mut detector, FAST_FRAME), None);
-        assert!(feed_window(&mut detector, SLOW_FRAME).is_some());
+    fn a_freeze_that_completes_a_healthy_sample_is_offered() {
+        let mut detector = PerformanceIssueDetector {
+            latched: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            offered(detector.advance(true, 2.0, sample(40.0))),
+            Some(PerformanceIssue::Freeze { seconds: 2.0 })
+        );
     }
 
     #[test]
     fn a_simulated_freeze_waits_for_a_sampled_frame_and_ignores_the_latch() {
         let mut detector = PerformanceIssueDetector::default();
-        assert!(feed_window(&mut detector, SLOW_FRAME).is_some());
+        assert!(offered(detector.advance(true, FAST_FRAME, sample(9.0))).is_some());
         detector.simulated_freeze_pending = true;
-        assert_eq!(detector.advance(false, FAST_FRAME), None);
         assert_eq!(
-            detector.advance(true, FAST_FRAME),
-            Some(DetectedIssue {
-                issue: PerformanceIssue::Freeze { seconds: 2.5 },
-                simulated: true,
-            })
+            detector.advance(false, FAST_FRAME, None),
+            FrameVerdict::default()
         );
-        assert_eq!(detector.advance(true, FAST_FRAME), None);
+        assert_eq!(
+            detector.advance(true, FAST_FRAME, None),
+            FrameVerdict {
+                offer: Some(PerformanceIssue::Freeze { seconds: 2.5 }),
+                log: Some(IssueLog::SimulatedFreeze),
+            }
+        );
+        assert_eq!(
+            detector.advance(true, FAST_FRAME, None),
+            FrameVerdict::default()
+        );
     }
 
     #[test]
@@ -343,12 +382,16 @@ mod tests {
             simulated_freeze_pending: true,
             ..Default::default()
         };
-        assert!(detector
-            .advance(true, FAST_FRAME)
-            .is_some_and(|detected| detected.simulated));
         assert_eq!(
-            detector.advance(true, 2.0),
-            measured(PerformanceIssue::Freeze { seconds: 2.0 })
+            detector.advance(true, FAST_FRAME, None).log,
+            Some(IssueLog::SimulatedFreeze)
+        );
+        assert_eq!(
+            detector.advance(true, 2.0, None),
+            FrameVerdict {
+                offer: Some(PerformanceIssue::Freeze { seconds: 2.0 }),
+                log: Some(IssueLog::Freeze { seconds: 2.0 }),
+            }
         );
     }
 }

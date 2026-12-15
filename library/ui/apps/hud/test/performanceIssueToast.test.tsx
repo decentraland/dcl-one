@@ -6,8 +6,10 @@ import type { UnattendedRun } from '@explorer-core/hostContract'
 import { dismissToast, openPopup, resetPopups, ToastHost } from '../design'
 import {
   describePerformanceIssue,
+  OFFER_COOLDOWN_MS,
   offerPerformanceIssueReport,
-  PERFORMANCE_ISSUE_TOAST_KEY
+  PERFORMANCE_ISSUE_TOAST_KEY,
+  resetPerformanceIssueOfferCooldown
 } from '../features/performance/performanceIssueToast'
 import { enterAsGuest, renderSession } from './harness'
 
@@ -24,6 +26,7 @@ beforeEach(() => setPref(PREF.performanceIssuePromptDismissed, '0'))
 afterEach(() => {
   act(() => dismissToast(PERFORMANCE_ISSUE_TOAST_KEY))
   act(() => resetPopups())
+  resetPerformanceIssueOfferCooldown()
   host.native = false
   host.unattended = false
   vi.restoreAllMocks()
@@ -46,15 +49,32 @@ describe('performance issue report offer', () => {
     expect(screen.queryByText('Performance issue detected')).toBeNull()
   })
 
-  it('keeps the shown offer until it goes, then offers the next issue', async () => {
+  it('keeps the shown offer until it goes, then offers the next issue', () => {
     render(<ToastHost />)
     act(() => offerPerformanceIssueReport(freeze, { popupOpen: false, report: () => undefined }))
     act(() => offerPerformanceIssueReport({ type: 'lowFrameRate', fps: 9 }, { popupOpen: false, report: () => undefined }))
     expect(screen.getAllByText('Performance issue detected')).toHaveLength(1)
     expect(screen.getByText('The client froze for 2.5 seconds.')).toBeTruthy()
-    await userEvent.click(screen.getByRole('button', { name: 'Dismiss the performance issue offer' }))
+    // taken down without an answer (a popup, a sign-out): no cooldown
+    act(() => dismissToast(PERFORMANCE_ISSUE_TOAST_KEY))
     act(() => offerPerformanceIssueReport({ type: 'lowFrameRate', fps: 9 }, { popupOpen: false, report: () => undefined }))
     expect(screen.getByText('The frame rate averaged 9 FPS.')).toBeTruthy()
+  })
+
+  it.each([
+    ['Dismiss', 'Dismiss the performance issue offer'],
+    ['Report', 'Report the performance issue']
+  ])('offers nothing for the cooldown after %s', async (_, name) => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+    render(<ToastHost />)
+    act(() => offerPerformanceIssueReport(freeze, { popupOpen: false, report: () => undefined }))
+    await userEvent.click(screen.getByRole('button', { name }))
+    now.mockReturnValue(1_000_000 + OFFER_COOLDOWN_MS - 1)
+    act(() => offerPerformanceIssueReport(freeze, { popupOpen: false, report: () => undefined }))
+    expect(screen.queryByText('Performance issue detected')).toBeNull()
+    now.mockReturnValue(1_000_000 + OFFER_COOLDOWN_MS)
+    act(() => offerPerformanceIssueReport(freeze, { popupOpen: false, report: () => undefined }))
+    expect(screen.getByText('Performance issue detected')).toBeTruthy()
   })
 
   it('unticking writes the choice back, and Report keeps a ticked one', async () => {

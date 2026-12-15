@@ -1,8 +1,10 @@
 // The offer to report a freeze or a sustained low frame rate the engine detected
 // (src/perf/performance_issue.rs). A toast, not a popup: it takes no focus and never stands
 // between the player and the world. The engine sends one issue per episode; while the offer is up,
-// later ones are dropped, and a popup opening takes it down. "Don't show this again" is stored as it
-// is ticked, so every way the toast goes away keeps the choice.
+// later ones are dropped, and a popup opening takes it down. Once the player answers it (Report or
+// Dismiss), no offer is shown for OFFER_COOLDOWN_MS, so an issue that keeps coming back does not
+// keep asking. "Don't show this again" is stored as it is ticked, so every way the toast goes away
+// keeps the choice.
 
 import type { PerformanceIssue } from '@explorer-core/engine/generated'
 import { getPref, PREF, setPref } from '@explorer-core/lib/prefs'
@@ -11,6 +13,21 @@ import { dismissToast, hasOpenPopup, isToastShown, showToast, subscribePopups } 
 import styles from './performanceIssueToast.module.css'
 
 export const PERFORMANCE_ISSUE_TOAST_KEY = 'performance-issue'
+
+/** How long no offer is shown after the player answered one. */
+export const OFFER_COOLDOWN_MS = 10 * 60 * 1000
+
+/** `Date.now()` before which no offer is shown; 0 until the player answers one. */
+let offersHeldUntilMs = 0
+
+/** Clears the cooldown; for tests. */
+export function resetPerformanceIssueOfferCooldown(): void {
+  offersHeldUntilMs = 0
+}
+
+function holdOffers(): void {
+  offersHeldUntilMs = Date.now() + OFFER_COOLDOWN_MS
+}
 
 let stopWatchingPopups: (() => void) | null = null
 
@@ -33,9 +50,11 @@ export function describePerformanceIssue(issue: PerformanceIssue): string {
     : `The frame rate averaged ${issue.fps.toFixed(0)} FPS.`
 }
 
-/** Offers the report unless the player opted out, a popup holds the screen or the offer is up. */
+/** Offers the report unless the player opted out or answered one within the cooldown, a popup
+ *  holds the screen or the offer is up. */
 export function offerPerformanceIssueReport(issue: PerformanceIssue, options: { popupOpen: boolean; report: () => void }): void {
   if (options.popupOpen || isToastShown(PERFORMANCE_ISSUE_TOAST_KEY)) return
+  if (Date.now() < offersHeldUntilMs) return
   if (getPref(PREF.performanceIssuePromptDismissed) === '1') return
   showToast(
     <div className={styles.content}>
@@ -53,7 +72,15 @@ export function offerPerformanceIssueReport(issue: PerformanceIssue, options: { 
       duration: null,
       dismissible: true,
       dismissLabel: 'Dismiss the performance issue offer',
-      action: { label: 'Report', ariaLabel: 'Report the performance issue', onClick: options.report }
+      onDismiss: holdOffers,
+      action: {
+        label: 'Report',
+        ariaLabel: 'Report the performance issue',
+        onClick: () => {
+          holdOffers()
+          options.report()
+        }
+      }
     }
   )
   watchPopups()

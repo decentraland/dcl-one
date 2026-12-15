@@ -110,7 +110,7 @@ impl Plugin for PerformanceMonitoringPlugin {
                     ("System (OS / CPU / cores / RAM)", "system.info"),
                     ("Engine memory (MiB)", "engineMemoryMiB"),
                     (
-                        "Performance issue detector (window s / frames / episode, simulation / last issue)",
+                        "Performance issue detector (episode, simulation / last issue)",
                         "performanceIssue",
                     ),
                 ],
