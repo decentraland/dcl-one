@@ -613,7 +613,7 @@ fn dispatch_group(
         .map(|&j| network_config.projections[j].lease.as_str())
         .collect();
     let line = format!("walking together: {}", names.join(", "));
-    let (sup, stop) = (network_config.clone(), ctx.cancel.clone());
+    let (config, stop) = (network_config.clone(), ctx.cancel.clone());
     // The walk's count lives with the supervisor, so it outlives the task
     // even when the task panics.
     let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -621,17 +621,17 @@ fn dispatch_group(
     let handle = tasks.spawn(async move {
         let cost = RpcCost::group(walkers[0].index.net().db_name());
         let walk = chain_group::walk_together(
-            &sup.pool,
-            crate::chain_index::rpc::Rpc::at(&sup.http, &url)
-                .with_cooldowns(&sup.cooldowns)
+            &config.pool,
+            crate::chain_index::rpc::Rpc::at(&config.http, &url)
+                .with_cooldowns(&config.cooldowns)
                 .with_cost(&cost),
-            &sup.settings,
+            &config.settings,
             walkers,
             &at,
-            sup.member_deadline,
+            config.member_deadline,
             &counted,
-            sup.shadow.as_deref(),
-            sup.portal.as_deref(),
+            config.shadow.as_deref(),
+            config.portal.as_deref(),
         );
         tokio::select! {
             biased;
@@ -657,7 +657,7 @@ fn dispatch_group(
 /// task of its own so a slow fold holds back only its projection.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the supervisor's state, the slot and what its walk left"
+    reason = "the network configuration, the slot and what its walk left"
 )]
 fn dispatch_close(
     ctx: &JobContext,
@@ -670,7 +670,7 @@ fn dispatch_close(
     running: &mut HashMap<tokio::task::Id, Running>,
 ) {
     let acquisition = slot.acquisition.as_ref().expect("a member holds its lease");
-    let (sup, index, holdings, lease, lost, stop, checkpoint) = (
+    let (config, index, holdings, lease, lost, stop, checkpoint) = (
         network_config.clone(),
         acquisition.index.clone(),
         acquisition.holdings.clone(),
@@ -681,28 +681,33 @@ fn dispatch_close(
     );
     let handle = tasks.spawn(async move {
         let close = async {
-            let projection = &sup.projections[i];
+            let projection = &config.projections[i];
             let cost = RpcCost::new(index.indexer(), index.net().db_name(), "close");
             let source = Shadowed::new(
                 AdmittedPortal::new(
                     chain_walk::RpcSource::new(
-                        crate::chain_index::rpc::Rpc::at(&sup.http, &projection.url)
-                            .with_cooldowns(&sup.cooldowns)
+                        crate::chain_index::rpc::Rpc::at(&config.http, &projection.url)
+                            .with_cooldowns(&config.cooldowns)
                             .with_cost(&cost),
                     ),
-                    sup.portal.as_deref(),
+                    config.portal.as_deref(),
                 ),
-                sup.shadow.as_deref(),
+                config.shadow.as_deref(),
             );
             let owner = holdings
-                .owner(&sup.pool, lease.as_ref(), index.as_ref(), &sup.settings)
+                .owner(
+                    &config.pool,
+                    lease.as_ref(),
+                    index.as_ref(),
+                    &config.settings,
+                )
                 .await?;
             let mut out = out;
             let closed = chain_walk::close(
-                &sup.pool,
+                &config.pool,
                 &source,
                 index.as_ref(),
-                &sup.settings,
+                &config.settings,
                 &owner,
                 close_options,
                 &mut out,
@@ -729,7 +734,7 @@ fn dispatch_close(
         // The close's outcome stands; only then is the hint read, in this
         // projection's own task.
         let alone = match &attempt {
-            Attempt::Ran(Ok(_)) => hint(&sup, index.as_ref(), &lost, &stop).await,
+            Attempt::Ran(Ok(_)) => hint(&config, index.as_ref(), &lost, &stop).await,
             _ => false,
         };
         Done::Closed(attempt, checkpoint, alone)
@@ -760,7 +765,7 @@ async fn hint(
 /// holds back no one else. The read ends at once when `stop` fires.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the supervisor's state, the slot and what its walk left"
+    reason = "the network configuration, the slot and what its walk left"
 )]
 fn dispatch_hint(
     stop: &CancellationToken,
@@ -773,14 +778,14 @@ fn dispatch_hint(
     running: &mut HashMap<tokio::task::Id, Running>,
 ) {
     let acquisition = slot.acquisition.as_ref().expect("a member holds its lease");
-    let (sup, index, lost, stop) = (
+    let (config, index, lost, stop) = (
         network_config.clone(),
         acquisition.index.clone(),
         acquisition.lost.clone(),
         stop.clone(),
     );
     let handle = tasks.spawn(async move {
-        let alone = hint(&sup, index.as_ref(), &lost, &stop).await;
+        let alone = hint(&config, index.as_ref(), &lost, &stop).await;
         Done::Attempted(Attempt::Ran(Ok(out)), checkpoint, alone)
     });
     running.insert(handle.id(), Running::one(i));
@@ -812,7 +817,7 @@ fn progress_line(network_config: &NetworkConfig, slots: &[Slot]) -> String {
 /// short gets a fresh index.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the supervisor's state, the task and the mode"
+    reason = "the network configuration, the task and the mode"
 )]
 async fn settle(
     ctx: &JobContext,
@@ -1025,7 +1030,7 @@ fn idle_publication(o: &PassOutcome) -> bool {
 /// Records the end of slot `i`'s lease request, attempt or close.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the supervisor's state, the task and the mode"
+    reason = "the network configuration, the task and the mode"
 )]
 async fn settle_one(
     ctx: &JobContext,
@@ -1167,7 +1172,7 @@ async fn settle_one(
 /// reached the target.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the supervisor's state, the member and the mode"
+    reason = "the network configuration, the member and the mode"
 )]
 fn settle_member(
     ctx: &JobContext,
@@ -2129,9 +2134,9 @@ mod tests {
                 } else {
                     Arc::new(|| Arc::new(crate::market::committee_index::POLYGON))
                 };
-                let mut sup = network_config(vec![job]);
-                sup.settings.idle_backoff = enabled;
-                let job = &sup.projections[0];
+                let mut config = network_config(vec![job]);
+                config.settings.idle_backoff = enabled;
+                let job = &config.projections[0];
                 let mut slot = slot(job, Some(checkpoint(99)), Instant::now());
                 let mut series = Vec::new();
                 for _ in 0..4 {
@@ -2153,7 +2158,7 @@ mod tests {
                     let now = Instant::now();
                     settle_one(
                         &ctx,
-                        &sup,
+                        &config,
                         std::slice::from_ref(&job.cfg),
                         &mut slot,
                         0,
@@ -2233,20 +2238,21 @@ mod tests {
             axum::routing::post(|| async { axum::http::StatusCode::SERVICE_UNAVAILABLE }),
         );
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let sup = network_config(vec![
+        let config = network_config(vec![
             projection("a", &url),
             projection("b", &url),
             projection("c", "https://other.invalid/"),
         ]);
-        let rpc = crate::chain_index::rpc::Rpc::at(&sup.http, &url).with_cooldowns(&sup.cooldowns);
+        let rpc =
+            crate::chain_index::rpc::Rpc::at(&config.http, &url).with_cooldowns(&config.cooldowns);
         assert!(rpc.head_block().await.is_err());
-        let until = sup.cooldowns.until(&url).unwrap();
+        let until = config.cooldowns.until(&url).unwrap();
         let now = Instant::now();
         let budget = Budget::strict(3, 0);
-        for (i, p) in sup.projections.iter().enumerate() {
+        for (i, p) in config.projections.iter().enumerate() {
             let mut s = slot(p, Some(checkpoint(50)), now);
             fall_back(&mut s, budget, now);
-            assert_eq!(defer_for_rpc(&sup, i, &mut s), i < 2);
+            assert_eq!(defer_for_rpc(&config, i, &mut s), i < 2);
             assert!(s.must_walk_alone());
             assert_eq!(s.begin_attempt(|| panic!("lost carried budget")), budget);
             if i < 2 {
@@ -2344,8 +2350,8 @@ mod tests {
         for answer in [true, false] {
             let mut p = projection("mana-transfers-index-matic", "http://rpc");
             p.make = Arc::new(move || Arc::new(Answers(answer)) as Arc<dyn ChainIndex>);
-            let sup = Arc::new(network_config(vec![p]));
-            let mut s = slot(&sup.projections[0], None, Instant::now());
+            let config = Arc::new(network_config(vec![p]));
+            let mut s = slot(&config.projections[0], None, Instant::now());
             let (mut tasks, mut running) = (JoinSet::new(), HashMap::new());
             let out = PassOutcome {
                 paused: true,
@@ -2353,7 +2359,7 @@ mod tests {
             };
             dispatch_hint(
                 &CancellationToken::new(),
-                &sup,
+                &config,
                 0,
                 &mut s,
                 out.clone(),
@@ -2377,57 +2383,57 @@ mod tests {
     /// is left out before its turn, and joins once it is due as well.
     #[tokio::test]
     async fn a_paused_projection_joins_a_shared_walk_once_due() {
-        let sup = network_config(vec![
+        let config = network_config(vec![
             projection("mana-transfers-index-matic", "http://rpc"),
             projection("trade-events-index-matic", "http://rpc"),
         ]);
         let now = Instant::now();
         let mut slots = vec![
-            slot(&sup.projections[0], Some(checkpoint(98)), now),
+            slot(&config.projections[0], Some(checkpoint(98)), now),
             slot(
-                &sup.projections[1],
+                &config.projections[1],
                 Some(checkpoint(98)),
                 now + Duration::from_secs(1),
             ),
         ];
         assert!(
-            companions(&sup, &slots, 0, now).is_empty(),
+            companions(&config, &slots, 0, now).is_empty(),
             "not due yet, nor invitable"
         );
         slots[1].due = now;
-        assert_eq!(companions(&sup, &slots, 0, now), vec![1]);
+        assert_eq!(companions(&config, &slots, 0, now), vec![1]);
         // One in backoff, at another endpoint, or walking alone next stays out.
         slots[1].acquisition.as_mut().unwrap().failures = 1;
-        assert!(companions(&sup, &slots, 0, now).is_empty());
+        assert!(companions(&config, &slots, 0, now).is_empty());
         slots[1].acquisition.as_mut().unwrap().failures = 0;
         slots[1].after_alone(true);
-        assert!(companions(&sup, &slots, 0, now).is_empty());
+        assert!(companions(&config, &slots, 0, now).is_empty());
     }
 
     #[tokio::test]
     async fn an_early_invitation_requires_matching_source_history_and_a_live_lease() {
-        let mut sup = network_config(vec![
+        let mut config = network_config(vec![
             projection("a", "http://rpc"),
             projection("b", "http://other"),
         ]);
         let now = Instant::now();
         let mut slots = vec![
-            slot(&sup.projections[0], Some(checkpoint(98)), now),
+            slot(&config.projections[0], Some(checkpoint(98)), now),
             slot(
-                &sup.projections[1],
+                &config.projections[1],
                 Some(checkpoint(98)),
                 now + Duration::from_secs(1),
             ),
         ];
         slots[1].invitable = true;
-        assert!(companions(&sup, &slots, 0, now).is_empty());
-        sup.projections[1].url = "http://rpc".into();
-        assert_eq!(companions(&sup, &slots, 0, now), [1]);
+        assert!(companions(&config, &slots, 0, now).is_empty());
+        config.projections[1].url = "http://rpc".into();
+        assert_eq!(companions(&config, &slots, 0, now), [1]);
         slots[1].checkpoint.as_mut().unwrap().full_history = false;
-        assert!(companions(&sup, &slots, 0, now).is_empty());
+        assert!(companions(&config, &slots, 0, now).is_empty());
         slots[1].checkpoint = Some(checkpoint(98));
         slots[1].acquisition.as_ref().unwrap().lost.cancel();
-        assert!(companions(&sup, &slots, 0, now).is_empty());
+        assert!(companions(&config, &slots, 0, now).is_empty());
     }
 
     /// A walk that met a held sales admission fence, alone or as a shared
@@ -2462,18 +2468,18 @@ mod tests {
         let jobs = Jobs::new();
         let (tx, rx) = tokio::sync::oneshot::channel();
         jobs.spawn("admission-fence-test", move |ctx| async move {
-            let sup = Arc::new(network_config(vec![projection(
+            let config = Arc::new(network_config(vec![projection(
                 "sales-index-matic",
                 "http://rpc",
             )]));
-            let cfgs = vec![sup.projections[0].cfg.clone()];
+            let cfgs = vec![config.projections[0].cfg.clone()];
             let interval = cfgs[0].interval;
             let now = Instant::now();
-            let mut slots = vec![slot(&sup.projections[0], Some(checkpoint(70)), now)];
+            let mut slots = vec![slot(&config.projections[0], Some(checkpoint(70)), now)];
             let (mut tasks, mut running) = (JoinSet::new(), HashMap::new());
             settle_member(
                 &ctx,
-                &sup,
+                &config,
                 &cfgs,
                 &mut slots,
                 0,
@@ -2493,7 +2499,7 @@ mod tests {
             );
             settle_one(
                 &ctx,
-                &sup,
+                &config,
                 &cfgs,
                 &mut slots[0],
                 0,
