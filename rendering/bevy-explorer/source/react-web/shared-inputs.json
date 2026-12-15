@@ -10300,6 +10300,10 @@
           "kind": "directory"
         },
         {
+          "name": "EventBanner",
+          "kind": "directory"
+        },
+        {
           "name": "EventCard",
           "kind": "directory"
         },
@@ -11467,6 +11471,23 @@
         },
         {
           "name": "EquippedItemCard.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/EventBanner",
+      "entries": [
+        {
+          "name": "EventBanner.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "EventBanner.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "EventBanner.tsx",
           "kind": "regular"
         }
       ]
@@ -22144,12 +22165,20 @@
       "sha256": "4f797207c2707aa043561caa981f1887cb307d4e869ccf729b25330d60d8de8e"
     },
     {
+      "path": "library/ui/components/EventBanner/EventBanner.module.css",
+      "sha256": "75bf38f38c8c75d09c856eadc66192c3b740c2b474e3784623e7b7be22ff6030"
+    },
+    {
+      "path": "library/ui/components/EventBanner/EventBanner.tsx",
+      "sha256": "ccfffae0a84eb0ffa2241349cb7503b351ac4bf1f1bd09e1e8c1599b9f7d61c1"
+    },
+    {
       "path": "library/ui/components/EventCard/EventCard.module.css",
-      "sha256": "f9c178fb1b5655558ab77d7cc0ca7866084b51e98f61933ffccc38a2fcaaa6dd"
+      "sha256": "9b7ba697083e4aab19b9e22df5056f00bd6ac12cb89512409d79e7552cd5ac03"
     },
     {
       "path": "library/ui/components/EventCard/EventCard.tsx",
-      "sha256": "9b08269c1442f4faeff7df94ca4a6a6e3c26ea802e267a0cdc25f113d9230855"
+      "sha256": "4a953fc8a8232bf304cf52077c77382d8bc40b32c36331e5bf292aec66346da2"
     },
     {
       "path": "library/ui/components/EventEntry/EventEntry.module.css",
@@ -22977,7 +23006,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "99068f1db7d4356fd2abe6282f915bf424e7b09c59df27d1b243a1fe4fefe2ce"
+      "sha256": "b9573c8fcdc4d601627663204ca4ed7579054517e5d87c0495661e9f4270fb43"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -85602,6 +85631,186 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/EventBanner/EventBanner.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/CardActionButton/CardActionButton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/CardActionButton/CardActionButton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/CardActionButton/CardActionButton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/CardImage/CardImage.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/CardImage/CardImage.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/CardImage/CardImage.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/EventBanner/EventBanner.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/EventBanner/EventBanner.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/EventBanner/EventBanner.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/foundations/icons/menus.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/foundations/icons/menus.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/foundations/icons/menus.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/EventCard/EventCard.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -85674,6 +85883,36 @@
     {
       "from": "library/ui/components/EventCard/EventCard.tsx",
       "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventCard/EventCard.tsx",
+      "to": "library/ui/components/Skeleton/Skeleton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventCard/EventCard.tsx",
+      "to": "library/ui/components/Skeleton/Skeleton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventCard/EventCard.tsx",
+      "to": "library/ui/components/Skeleton/Skeleton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventCard/EventCard.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventCard/EventCard.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventCard/EventCard.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
       "kind": "test:runtime"
     },
     {
@@ -90429,6 +90668,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/EquippedItemCard/EquippedItemCard.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/EventBanner/EventBanner.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/EventBanner/EventBanner.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/EventBanner/EventBanner.tsx",
       "kind": "test:runtime"
     },
     {
@@ -97849,6 +98103,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/EquippedItemCard/EquippedItemCard.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/EventBanner/EventBanner.tsx",
       "kind": "type"
     },
     {

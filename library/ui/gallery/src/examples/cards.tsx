@@ -10,10 +10,13 @@ import {
   CommunityCard,
   EquippedItemCard,
   CopyFeedback,
+  EventBanner,
   EventCard,
   EventCardAction,
   EventCardActionLink,
+  EventCardEmptySlot,
   EventCardHost,
+  EventCardSkeleton,
   GeneralAddToCalendar,
   GeneralDislike,
   GeneralDislikeFilled,
@@ -178,6 +181,38 @@ function EventExample({
 }
 
 const eventWidth = { width: 340, maxWidth: '100%' }
+
+/** The Explorer calendar's banner: a carousel of highlighted events, each live or upcoming. */
+function EventBannerExample({ live }: { live: boolean }) {
+  const [page, setPage] = useState(0)
+  const [reminded, setReminded] = useState(false)
+  return (
+    <div style={{ width: 358, height: 907, maxWidth: '100%' }}>
+      <EventBanner
+        title="Decentraland MVMF 2026"
+        image={covers.festival}
+        onOpen={() => undefined}
+        host="DCL Foundation"
+        time={{ label: 'Mon, Jul 24 · 2:00 PM', dateTime: '2026-07-24T14:00:00Z' }}
+        live={live}
+        players={live ? 24 : undefined}
+        playersLabel={live ? '24 online' : undefined}
+        attendees={live ? { label: 'Friends here', people: attendees } : undefined}
+        reminded={reminded}
+        onRemind={() => setReminded((previous) => !previous)}
+        onAddToCalendar={() => undefined}
+        onJumpIn={() => undefined}
+        onShare={() => undefined}
+        pagination={{
+          count: 3,
+          current: page,
+          onSelect: setPage,
+          pageLabel: (n, total) => `Highlighted event ${n} of ${total}`
+        }}
+      />
+    </div>
+  )
+}
 
 function PlaceDetailPreview() {
   const [open, setOpen] = useState(false)
@@ -436,7 +471,14 @@ export const cardEntries: GalleryEntry[] = [
     group: 'Cards',
     summary:
       'An event in a list (small), a day column (day) or a recurring event’s artwork alone (web), with its host, attendees and actions. The cover uses the internal CardImage.',
-    components: ['EventCard', 'EventCardHost', 'EventCardAction', 'EventCardActionLink'],
+    components: [
+      'EventCard',
+      'EventCardHost',
+      'EventCardAction',
+      'EventCardActionLink',
+      'EventCardEmptySlot',
+      'EventCardSkeleton'
+    ],
     examples: [
       {
         id: 'small',
@@ -577,7 +619,89 @@ export const cardEntries: GalleryEntry[] = [
             <EventCardHost creator={{ name: people.grace.name }} byLabel="hosted by" />
           </div>
         )
+      },
+      {
+        id: 'explorer',
+        title:
+          'Day, opened by a button (no route), with its community and named faces: upcoming and live',
+        note: 'Hover the community logo or a face for the name.',
+        render: () => (
+          <div className={layout.row}>
+            <div style={eventWidth}>
+              <EventCard
+                variant="day"
+                title="Builders meetup"
+                onOpen={() => undefined}
+                image={covers.plaza}
+                creator={{ name: people.grace.name }}
+                time={{ label: '2:00 PM' }}
+                community={{ name: 'Builders Guild', thumbnail: covers.place }}
+                actions={
+                  <EventCardAction
+                    aria-label="Remind me"
+                    aria-pressed={false}
+                    label="Remind me"
+                    icon={<GeneralReminderOff size={24} aria-hidden="true" />}
+                  />
+                }
+              />
+            </div>
+            <div style={eventWidth}>
+              <EventCard
+                variant="day"
+                title="Music festival main stage"
+                onOpen={() => undefined}
+                image={covers.festival}
+                creator={host}
+                time={{ label: 'Started 5 min ago' }}
+                live
+                players={24}
+                playersLabel="24 online"
+                attendees={{ label: 'Friends here', people: attendees }}
+                attendeeNames
+                community={{ name: 'Festival Crew', thumbnail: covers.place }}
+                actions={
+                  <>
+                    <JumpInCTA size="lg" onClick={() => undefined} />
+                    <EventCardAction
+                      aria-label="Share"
+                      icon={<MenusShare size={24} aria-hidden="true" />}
+                    />
+                  </>
+                }
+              />
+            </div>
+          </div>
+        )
+      },
+      {
+        id: 'slots',
+        title: 'Day slots: empty, create (hover or focus it) and loading',
+        render: () => (
+          <div className={layout.row}>
+            <div style={eventWidth}>
+              <EventCardEmptySlot />
+            </div>
+            <div style={eventWidth}>
+              <EventCardEmptySlot onCreate={() => undefined} />
+            </div>
+            <div style={eventWidth}>
+              <EventCardSkeleton />
+            </div>
+          </div>
+        )
       }
+    ]
+  },
+  {
+    name: 'EventBanner',
+    group: 'Cards',
+    summary:
+      'The highlighted event beside the Explorer calendar, as tall as its container: upcoming (date, REMIND ME, add to calendar, share) or live (scene tag, JUMP IN, share, live bar), with its pagination dots.',
+    components: ['EventBanner'],
+    examples: [
+      { id: 'default', title: 'Upcoming', render: () => <EventBannerExample live={false} /> },
+      { id: 'live', title: 'Live', render: () => <EventBannerExample live /> }
     ]
   },
   {

@@ -76,6 +76,11 @@ export * from './components/CommunityCard/CommunityCard'
 export * from './components/CreditsButton/CreditsButton'
 export * from './components/CopyFeedback/CopyFeedback'
 export * from './components/EventCard/EventCard'
+export {
+  EventBanner,
+  type EventBannerPagination,
+  type EventBannerProps
+} from './components/EventBanner/EventBanner'
 export * from './components/ButtonDownload/ButtonDownload'
 export * from './components/JumpInCTA/JumpInCTA'
 export * from './components/NavCreditsBalance/NavCreditsBalance'
