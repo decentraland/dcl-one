@@ -552,7 +552,13 @@ async fn the_managers_fork_spends_a_name_credit_through_the_route_this_node_sign
         random,
     );
     let signature = routes.co_signer.sign_external_call(&call).unwrap();
-    let answered = answer(&routes, &call, &signature, &quote);
+    let answered = answer(
+        &routes,
+        &call,
+        &signature,
+        &quote.id,
+        quote.expected_fill_time,
+    );
 
     // A NAME credit worth the price, signed by the node's credits signer.
     let credit = |salt: u8| CreditIdentity {

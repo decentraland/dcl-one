@@ -15,6 +15,30 @@ ALTER TABLE IF EXISTS credits.name_routes DROP CONSTRAINT IF EXISTS name_routes_
 ALTER TABLE IF EXISTS credits.name_routes
     ADD CONSTRAINT name_routes_data_hash_check CHECK (data_hash ~ '^0x[0-9a-f]{64}$');
 
+-- The rest of a route's signed call (`target`, `call_data`, `salt`) and
+-- Across's fill estimate, so a repeated request for the same live route is
+-- answered with that route, re-signed, never a new quote. Nullable with no
+-- default: an older row (none) is never answered again.
+ALTER TABLE IF EXISTS credits.name_routes ADD COLUMN IF NOT EXISTS target text;
+ALTER TABLE IF EXISTS credits.name_routes ADD COLUMN IF NOT EXISTS call_data text;
+ALTER TABLE IF EXISTS credits.name_routes ADD COLUMN IF NOT EXISTS salt text;
+ALTER TABLE IF EXISTS credits.name_routes ADD COLUMN IF NOT EXISTS fill_secs bigint;
+ALTER TABLE IF EXISTS credits.name_routes DROP CONSTRAINT IF EXISTS name_routes_target_check;
+ALTER TABLE IF EXISTS credits.name_routes ADD CONSTRAINT name_routes_target_check CHECK (target ~ '^0x[0-9a-f]{40}$');
+ALTER TABLE IF EXISTS credits.name_routes DROP CONSTRAINT IF EXISTS name_routes_call_data_check;
+ALTER TABLE IF EXISTS credits.name_routes ADD CONSTRAINT name_routes_call_data_check CHECK (call_data ~ '^0x([0-9a-f]{2})*$');
+ALTER TABLE IF EXISTS credits.name_routes DROP CONSTRAINT IF EXISTS name_routes_salt_check;
+ALTER TABLE IF EXISTS credits.name_routes ADD CONSTRAINT name_routes_salt_check CHECK (salt ~ '^0x[0-9a-f]{64}$');
+ALTER TABLE IF EXISTS credits.name_routes DROP CONSTRAINT IF EXISTS name_routes_fill_secs_check;
+ALTER TABLE IF EXISTS credits.name_routes ADD CONSTRAINT name_routes_fill_secs_check CHECK (fill_secs >= 0);
+
+-- A credit holding a NAME line is reserved with its signature withheld, which
+-- leaves only with its route; the route's transaction clears the flag. The
+-- default keeps every existing credit as it is (its signature was handed out),
+-- with no rewrite.
+ALTER TABLE IF EXISTS credits.authorizations
+    ADD COLUMN IF NOT EXISTS signature_withheld boolean NOT NULL DEFAULT false;
+
 -- A credit spent through a NAME route that was not issued for it settles as
 -- `name_route_other_credit`, with the route's NAME when this node issued it.
 -- The check is re-created with the wider set; settled rows keep their kind.

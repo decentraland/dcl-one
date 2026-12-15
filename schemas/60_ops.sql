@@ -737,6 +737,12 @@ CREATE INDEX fulfillment_outbox_external_ref_idx ON credits.fulfillment_outbox (
 -- names the salt, however late. `submitted_tx_hash` is the transaction the
 -- client reported submitting the credit in: a fact about an attempt, never
 -- a verdict (the outcome is `status` and `usage_settlements`).
+-- `signature_withheld`: a credit holding a NAME line (it holds only that line)
+-- is reserved with its signature withheld. The signature leaves only with its
+-- NAME route, and the transaction that stores the route clears the flag
+-- (src/credits/name_route). Until then nothing spendable exists, so a cancel
+-- releases it outright, and its expiry releases it at once; neither waits
+-- for the index. A withheld credit is never submitted, alerted or revoked.
 CREATE TABLE credits.authorizations (
     id text NOT NULL,
     address text NOT NULL,
@@ -763,6 +769,7 @@ CREATE TABLE credits.authorizations (
     -- A request that names its purchase (operationId) keeps what it asked for, so the same
     -- operation with other lines is refused (src/credits/handlers/authorize.rs).
     request_digest text,
+    signature_withheld boolean NOT NULL DEFAULT false,
     CONSTRAINT authorizations_pkey PRIMARY KEY (id),
     CONSTRAINT authorizations_address_check CHECK (address ~ '^0x[0-9a-f]{40}$'),
     CONSTRAINT authorizations_status_check CHECK (status IN ('authorized', 'retired', 'released', 'consumed', 'expired')),
@@ -863,8 +870,12 @@ CREATE INDEX usage_settlements_authorization_idx ON credits.usage_settlements (a
 -- `data_hash` is `keccak256` of the call's `data` (the executor's arguments),
 -- which the usage index matches against the executor's `Executed` log when it
 -- indexes it (credits.name_route_executions): the log carries no `expiresAt`
--- or `salt`, so `call_hash` cannot be recomputed from it. No route body or
--- signature is kept. The maintenance tick purges rows a day past their expiry.
+-- or `salt`, so `call_hash` cannot be recomputed from it. `target`,
+-- `call_data` and `salt` are the rest of the signed call, and `fill_secs`
+-- Across's fill estimate: what a repeated request for the same live route is
+-- answered with, the same call re-signed (both signatures are deterministic),
+-- never a new quote. No signature is kept. The maintenance tick purges rows a
+-- day past their expiry.
 CREATE TABLE credits.name_routes (
     call_hash text NOT NULL,
     sender text NOT NULL,
@@ -877,12 +888,20 @@ CREATE TABLE credits.name_routes (
     relayed_at timestamp without time zone,
     authorization_id text,
     data_hash text,
+    target text,
+    call_data text,
+    salt text,
+    fill_secs bigint,
     CONSTRAINT name_routes_pkey PRIMARY KEY (call_hash),
     CONSTRAINT name_routes_call_hash_check CHECK (call_hash ~ '^0x[0-9a-f]{64}$'),
     CONSTRAINT name_routes_sender_check CHECK (sender ~ '^0x[0-9a-f]{40}$'),
     CONSTRAINT name_routes_manager_check CHECK (manager ~ '^0x[0-9a-f]{40}$'),
     CONSTRAINT name_routes_name_check CHECK (name ~ '^[A-Za-z0-9]{2,15}$'),
-    CONSTRAINT name_routes_data_hash_check CHECK (data_hash ~ '^0x[0-9a-f]{64}$')
+    CONSTRAINT name_routes_data_hash_check CHECK (data_hash ~ '^0x[0-9a-f]{64}$'),
+    CONSTRAINT name_routes_target_check CHECK (target ~ '^0x[0-9a-f]{40}$'),
+    CONSTRAINT name_routes_call_data_check CHECK (call_data ~ '^0x([0-9a-f]{2})*$'),
+    CONSTRAINT name_routes_salt_check CHECK (salt ~ '^0x[0-9a-f]{64}$'),
+    CONSTRAINT name_routes_fill_secs_check CHECK (fill_secs >= 0)
 );
 
 -- The maintenance tick's purge (expires_at < a day ago, oldest first).
@@ -891,6 +910,8 @@ CREATE INDEX name_routes_expires_idx ON credits.name_routes (expires_at);
 -- The routes the usage index stamps on an indexed execution (one probe per
 -- `Executed` log, in the window's transaction).
 CREATE INDEX name_routes_data_hash_idx ON credits.name_routes (data_hash);
+-- A route request finds its authorization's live route by this (name_route::live_route).
+CREATE INDEX name_routes_authorization_idx ON credits.name_routes (authorization_id);
 
 -- The NAME executor's `Executed((address target, bytes data, bytes extra))`
 -- logs (src/credits/usage.rs), read in the usage index's request whenever the

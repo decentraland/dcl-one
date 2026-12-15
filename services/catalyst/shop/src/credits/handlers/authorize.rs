@@ -316,7 +316,7 @@ pub async fn cancel(
         .credits
         .retire_intents(&salts, signer.as_str())
         .await?;
-    tracing::info!(address = %signer.as_str(), submitted = salts.len(), retired = retired.retired, "retired reserved credits");
+    tracing::info!(address = %signer.as_str(), submitted = salts.len(), retired = retired.retired, released = retired.released, "retired reserved credits");
     Ok(Json(CancelOut {
         released: retired.retired,
         retired: retired.retired,
@@ -455,7 +455,7 @@ mod tests {
                 amount: "1000000000000000000".into(),
                 available_amount: "1000000000000000000".into(),
                 expires_at: 1_690_000_600,
-                signature: "0xsig".into(),
+                signature: Some("0xsig".into()),
                 contract: "0xcontract".into(),
             },
             max_credited_value: "1000000000000000000".into(),

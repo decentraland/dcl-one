@@ -1463,7 +1463,7 @@ fn the_shops_route_vector_is_the_one_this_node_builds() {
         "creditsManager": format!("{DCL_ONE_POLYGON_MANAGER:#x}"),
         "executor": format!("{TEST_EXECUTOR:#x}"),
         "binding": format!("0x{}", hex::encode(route::binding(name, beneficiary))),
-        "externalCall": super::answer(&routes, &call, "0x", &quote)["externalCall"],
+        "externalCall": super::answer(&routes, &call, "0x", &quote.id, quote.expected_fill_time)["externalCall"],
         "callHash": crate::credits::digest::bytes32_hex(call.hash()),
     });
     let text = serde_json::to_string_pretty(&vector).unwrap() + "\n";
@@ -1618,4 +1618,349 @@ async fn a_malformed_oracle_rate_answers_unavailable() {
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{rate}: {v}");
         assert_eq!(stored(&lane.pool).await, 0, "{rate}");
     }
+}
+
+/// Cancels `salt` for the lane's buyer, as the dialog does after a refused route.
+async fn cancel(lane: &Lane, salt: &str) -> (StatusCode, Value) {
+    call(
+        &lane.app,
+        &lane.buyer,
+        "post",
+        "/credits/credits/authorize/cancel",
+        &[],
+        Some(json!({ "salts": [salt] })),
+    )
+    .await
+}
+
+async fn status_of(pool: &PgPool, id: &str) -> (String, bool) {
+    sqlx::query_as("SELECT status, signature_withheld FROM credits.authorizations WHERE id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// The buyer's wallet holds exactly one NAME's worth of credits.
+async fn one_names_worth(lane: &Lane) {
+    sqlx::query("UPDATE credits.wallets SET available = $2::numeric / 10, earned_available = 0 WHERE address = $1")
+        .bind(&lane.buyer.address)
+        .bind(NAME_CENTS)
+        .execute(&lane.pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_name_credit_is_signed_only_beside_its_stored_route() {
+    let Some(lane) = lane(Without::default()).await else {
+        return;
+    };
+    let (status, credit) = name_credit(&lane, NAME).await;
+    assert_eq!(status, StatusCode::OK, "{credit}");
+    let id = credit["credit"]["id"].as_str().unwrap().to_string();
+    assert!(
+        credit["credit"].get("signature").is_none(),
+        "the authorization answers the NAME's credit unsigned: {credit}"
+    );
+    assert_eq!(
+        status_of(&lane.pool, &id).await,
+        ("authorized".to_string(), true),
+        "reserved with its signature withheld"
+    );
+
+    let (status, answer) = route(&lane, LEGACY, &format!("name={NAME}&chainId=137")).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let carried = &answer["credit"];
+    assert_eq!(
+        carried["id"], credit["credit"]["id"],
+        "the route carries the credit it was issued for"
+    );
+    for field in ["amount", "availableAmount", "expiresAt", "contract"] {
+        assert_eq!(
+            carried[field], credit["credit"][field],
+            "{field} is the authorization's"
+        );
+    }
+    let signature = carried["signature"].as_str().unwrap();
+    assert!(
+        signature.len() == 132 && signature.starts_with("0x"),
+        "signed beside the route: {signature}"
+    );
+    assert_eq!(
+        status_of(&lane.pool, &id).await,
+        ("authorized".to_string(), false),
+        "the stored route cleared the flag"
+    );
+    assert_eq!(stored(&lane.pool).await, 1);
+
+    // A NAME's credit holds that line alone.
+    let (status, v) = call(
+        &lane.app,
+        &lane.buyer,
+        "post",
+        "/credits/credits/authorize/batch",
+        &[],
+        Some(json!({ "items": [{ "usdPriceCents": NAME_CENTS, "name": "another1" }, { "usdPriceCents": NAME_CENTS, "name": "another2" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    assert!(v.to_string().contains("a NAME is authorized alone"), "{v}");
+}
+
+#[tokio::test]
+async fn a_refused_route_leaves_the_balance_spendable_at_once() {
+    fn costly(swap: &mut SwapAndDepositData) {
+        swap.swapTokenAmount += alloy_primitives::uint!(40_000_000_000_000_000_000_U256);
+    }
+    type Refuse = fn(&Lane);
+    let refusals: [(&str, Refuse, StatusCode, &str); 2] = [
+        (
+            "Across is down",
+            |lane| *lane.across.down.lock().unwrap() = true,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "ROUTE_UNAVAILABLE",
+        ),
+        (
+            "the route costs too much",
+            |lane| *lane.across.change.lock().unwrap() = Some(costly),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "ROUTE_COST_TOO_HIGH",
+        ),
+    ];
+    for (why, refuse, expected, code) in refusals {
+        let Some(lane) = lane(Without::default()).await else {
+            return;
+        };
+        one_names_worth(&lane).await;
+        let (status, credit) = name_credit(&lane, NAME).await;
+        assert_eq!(status, StatusCode::OK, "{why}: {credit}");
+        let id = credit["credit"]["id"].as_str().unwrap().to_string();
+        refuse(&lane);
+        let (status, v) = route(&lane, LEGACY, &format!("name={NAME}&chainId=137")).await;
+        assert_eq!(
+            (status, v["code"].as_str()),
+            (expected, Some(code)),
+            "{why}: {v}"
+        );
+        let (status, v) = cancel(&lane, &id).await;
+        assert_eq!(status, StatusCode::OK, "{why}: {v}");
+        assert!(
+            v["spendableAtSeconds"].is_null(),
+            "{why}: spendable now: {v}"
+        );
+        assert_eq!(
+            status_of(&lane.pool, &id).await.0,
+            "released",
+            "{why}: released outright"
+        );
+        let (status, again) = name_credit(&lane, NAME).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{why}: the balance is spendable again at once: {again}"
+        );
+    }
+
+    // A contract wallet's route is refused the same way.
+    let Some(lane) = lane(Without {
+        plain_accounts: Some(Ok(true)),
+        ..Without::default()
+    })
+    .await
+    else {
+        return;
+    };
+    one_names_worth(&lane).await;
+    let (_, credit) = name_credit(&lane, NAME).await;
+    let id = credit["credit"]["id"].as_str().unwrap().to_string();
+    let (status, v) = route(&lane, LEGACY, &format!("name={NAME}&chainId=137")).await;
+    assert_eq!(
+        (status, v["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("CONTRACT_WALLET")),
+        "{v}"
+    );
+    cancel(&lane, &id).await;
+    let (status, again) = name_credit(&lane, NAME).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a contract wallet's balance is spendable again at once: {again}"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_and_a_route_on_one_credit_settle_by_its_lock() {
+    // The cancel first: released, and the route is then refused, with no signature.
+    let Some(lane) = lane(Without::default()).await else {
+        return;
+    };
+    let (_, credit) = name_credit(&lane, NAME).await;
+    let id = credit["credit"]["id"].as_str().unwrap().to_string();
+    cancel(&lane, &id).await;
+    assert_eq!(
+        status_of(&lane.pool, &id).await,
+        ("released".to_string(), true)
+    );
+    let (status, v) = route(&lane, LEGACY, &format!("name={NAME}&chainId=137")).await;
+    assert_eq!(
+        (status, v["code"].as_str()),
+        (StatusCode::CONFLICT, Some("NAME_NOT_AUTHORIZED")),
+        "{v}"
+    );
+    assert!(v.get("credit").is_none());
+    assert_eq!(stored(&lane.pool).await, 0);
+
+    // The route first: its signature is out, so the cancel retires it, held until it expires.
+    let (_, credit) = name_credit(&lane, NAME).await;
+    let id = credit["credit"]["id"].as_str().unwrap().to_string();
+    let (status, _) = route(
+        &lane,
+        LEGACY,
+        &format!("name={NAME}&chainId=137&creditId={id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, v) = cancel(&lane, &id).await;
+    assert!(
+        !v["spendableAtSeconds"].is_null(),
+        "retired: spendable only once the chain is read past its expiry: {v}"
+    );
+    assert_eq!(
+        status_of(&lane.pool, &id).await,
+        ("retired".to_string(), false)
+    );
+
+    // Under the lock: a cancel waits for the transaction that stores a route, and retires what it left.
+    let (_, credit) = name_credit(&lane, NAME).await;
+    let id = credit["credit"]["id"].as_str().unwrap().to_string();
+    let mut holder = lane.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM credits.authorizations WHERE id = $1 FOR UPDATE")
+        .bind(&id)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let cancelling = {
+        let (app, buyer, id) = (lane.app.clone(), lane.buyer.clone(), id.clone());
+        tokio::spawn(async move {
+            call(
+                &app,
+                &buyer,
+                "post",
+                "/credits/credits/authorize/cancel",
+                &[],
+                Some(json!({ "salts": [id] })),
+            )
+            .await
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(
+        !cancelling.is_finished(),
+        "the cancel waits on the credit's row lock"
+    );
+    sqlx::query("UPDATE credits.authorizations SET signature_withheld = false WHERE id = $1")
+        .bind(&id)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    holder.commit().await.unwrap();
+    cancelling.await.unwrap();
+    assert_eq!(
+        status_of(&lane.pool, &id).await.0,
+        "retired",
+        "the cancel read the flag the route's transaction left"
+    );
+}
+
+#[tokio::test]
+async fn a_live_route_is_answered_again_until_it_nears_its_expiry() {
+    let Some(lane) = lane(Without::default()).await else {
+        return;
+    };
+    let (_, credit) = name_credit(&lane, NAME).await;
+    let id = credit["credit"]["id"].as_str().unwrap().to_string();
+    let query = format!("name={NAME}&chainId=137&creditId={id}");
+    let (status, first) = route(&lane, LEGACY, &query).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let (status, second) = route(&lane, LEGACY, &query).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(
+        second, first,
+        "the same route, the same call and signatures, the same credit"
+    );
+    assert_eq!(lane.across.asked.lock().unwrap().len(), 1, "one quote");
+    assert_eq!(stored(&lane.pool).await, 1, "one stored route");
+
+    // Under its minimum life: no second live route.
+    sqlx::query("UPDATE credits.name_routes SET expires_at = timezone('UTC', now()) + interval '30 seconds'")
+        .execute(&lane.pool)
+        .await
+        .unwrap();
+    let (status, v) = route(&lane, LEGACY, &query).await;
+    assert_eq!(
+        (status, v["code"].as_str()),
+        (StatusCode::CONFLICT, Some("ROUTE_PENDING")),
+        "{v}"
+    );
+    assert_eq!(lane.across.asked.lock().unwrap().len(), 1);
+
+    // Once it expires, a new route is issued for the still-live credit.
+    sqlx::query(
+        "UPDATE credits.name_routes SET expires_at = timezone('UTC', now()) - interval '1 second'",
+    )
+    .execute(&lane.pool)
+    .await
+    .unwrap();
+    let (status, third) = route(&lane, LEGACY, &query).await;
+    assert_eq!(status, StatusCode::OK, "{third}");
+    assert_ne!(
+        third["externalCall"]["salt"], first["externalCall"]["salt"],
+        "a new route"
+    );
+    assert_eq!(lane.across.asked.lock().unwrap().len(), 2);
+    assert_eq!(stored(&lane.pool).await, 2);
+}
+
+#[tokio::test]
+async fn a_withheld_credit_is_released_at_expiry_and_never_alerted_or_stamped() {
+    let Some(lane) = lane(Without::default()).await else {
+        return;
+    };
+    let (_, credit) = name_credit(&lane, NAME).await;
+    let id = credit["credit"]["id"].as_str().unwrap().to_string();
+    let (status, v) = call(
+        &lane.app,
+        &lane.buyer,
+        "post",
+        "/credits/credits/authorize/submitted",
+        &[],
+        Some(json!({ "salts": [id], "txHash": format!("0x{}", "d4".repeat(32)) })),
+    )
+    .await;
+    assert_eq!(
+        (status, v["recorded"].as_i64()),
+        (StatusCode::OK, Some(0)),
+        "a credit never handed out is never submitted: {v}"
+    );
+    // Expired a minute ago, while the index has read nothing past it: the clock alone releases it.
+    sqlx::query("UPDATE credits.authorizations SET expires_at = timezone('UTC', now()) - interval '1 minute' WHERE id = $1")
+        .bind(&id)
+        .execute(&lane.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE credits.usage_index_cursor SET folded_block_time = timezone('UTC', now()) - interval '1 day'")
+        .execute(&lane.pool)
+        .await
+        .unwrap();
+    let credits = crate::credits::store::Credits::new(lane.pool.clone()).with_usage_index(137);
+    crate::credits::maintenance::run_once(&credits)
+        .await
+        .unwrap();
+    assert_eq!(status_of(&lane.pool, &id).await.0, "released");
+    let alerts: i64 = sqlx::query_scalar("SELECT count(*) FROM credits.alerts")
+        .fetch_one(&lane.pool)
+        .await
+        .unwrap();
+    assert_eq!(alerts, 0, "no alert for a credit that could never be spent");
 }

@@ -6227,6 +6227,9 @@ operator must hear about (`shop/src/credits/alerts.rs`), one row per
     another pledge of the same wallet with that hash was consumed. The sweep
     expires a pledge only once the CreditUsed index has folded past its
     expiry (`usage::expiry_bound_sql`), and none on a node without the index;
+    a NAME credit whose signature was never handed out (`signature_withheld`)
+    is released at its expiry by the clock and raises neither alert ("Credits
+    NAME route workload");
   - `repeated_expiry`, keyed by wallet, item and the newest attempt this sweep
     expired: three or more expired or released pledges of the wallet for one
     line item, or for the collection a line names with no item, token or name
@@ -6707,11 +6710,31 @@ through (`GET /credits/credits-name-route`, `shop/src/credits/name_route`).
 Each answered route is one row of `credits.name_routes`: the manager's hash of
 the co-signed custom external call (`call_hash`, the primary key), the sender,
 chain and manager it was signed for, the NAME, Across's quote id, the call's
-expiry, the authorization it was issued for (`authorization_id`) and the
-`keccak256` of the call's `data` (`data_hash`). No route body or signature is
-kept. A buyer asks for a route a few times per NAME (a retry takes a new
-quote, at most 10 a minute per wallet), so the table holds about one row per
-NAME bought, each for its 10-minute life plus a day.
+expiry, the authorization it was issued for (`authorization_id`), the
+`keccak256` of the call's `data` (`data_hash`), the rest of the call (`target`,
+`call_data`, `salt`) and Across's fill estimate (`fill_secs`). No signature is
+kept: both are deterministic, so a repeated request for a live route is
+answered with the same call re-signed, never a new quote (at most 10 requests
+a minute per wallet). The table holds about one row per NAME bought, each for
+its 10-minute life plus a day.
+
+The NAME's credit is reserved with its signature withheld
+(`credits.authorizations.signature_withheld`, true only for a credit holding
+a NAME line, which holds that line alone): `/credits/authorize` answers it
+unsigned, and it is signed only in the route answer that carries its stored
+route. So nothing spendable exists until a route is stored, and the readers
+that assume an `authorized` credit's signature is out treat a withheld one
+apart:
+
+| Reader | A withheld credit |
+| --- | --- |
+| The held sum (`authorize`, `wallet`, the metrics and ledger figures) | Held, like any live pledge, until it is released |
+| The cancel (`retire_intents`) | Released outright, so its balance is spendable at once; a credit whose signature left is retired as before |
+| The expiry sweep (`alerts::expiry_ctes`) | Released at its expiry by the clock, with no wait for the CreditUsed index (it could never be spent) |
+| `submitted_unconsumed`, `repeated_expiry` | Never alerted: it was never submitted, and no attempt to spend it existed |
+| The submission stamp (`record_submission`) | Never stamped |
+| The revocation outbox | Never queued: only a consumed credit's revocation is, and a withheld one can't be consumed |
+| The reconcile | Reads no authorization |
 
 A route is issued only for the signer's live NAME authorization: after the
 issuance gate and before anything is quoted, one `SELECT` of
@@ -6720,10 +6743,22 @@ chain and manager (`authorizations_address_status_expiry_idx`) for an
 `authorized`, unexpired row with a `primary_name_registration` line naming
 the NAME (case-insensitive): the credit the request names (`creditId`, by
 `id`), else the latest to expire. The condition is one SQL
-fragment (`live_name_authorization!`) shared with the relay. The row is
-written after every refusal (the request, the names index, a contract
-wallet's signature, the issuance gate, the authorization, the signer's code,
-the rate and the route's checks) and before the co-signature, in one `INSERT` by primary key. The
+fragment (`live_name_authorization!`) shared with the relay. The issuance then
+takes that authorization's row lock (`FOR UPDATE` by `id`, the condition
+checked again) and looks up its live route: one probe of
+`name_routes_authorization_idx` for the row of that `authorization_id`,
+sender and NAME, unexpired and unrelayed. A live route with at least a
+minute left is answered again; one with less answers 409 `ROUTE_PENDING`
+until it expires, so an authorization never has two live routes. With none,
+the lock is let go while Across is asked, and taken again after the route's
+checks: the route row is written (one `INSERT` by primary key) and the
+credit's `signature_withheld` cleared, in that one transaction, only if the
+authorization is still live and still has no live route. The row is written
+after every refusal (the request, the names index, a contract wallet's
+signature, the issuance gate, the authorization, the signer's code, the rate
+and the route's checks) and before both signatures. A cancel's `UPDATE` of
+the same row waits on that lock, so it releases a credit the transaction left
+withheld and retires one it cleared. The
 relay reads and spends it in one statement before it relays a `useCredits` to
 the NAME executor (`name_route::guard_relayed`): an `UPDATE ... SET
 relayed_at` by `call_hash` that matches the sender, chain and manager, an
@@ -6781,12 +6816,14 @@ most once and only before its expiry, with the credit of its own
 authorization. It references no authorization by key: the issuance and the
 relay join the authorization by `id`, so either can expire or be purged
 first. An execution row names the call its manager ran; it is never updated.
-Migration step `0137_credits_name_route_settlement` adds `authorization_id`
-and `data_hash` (with its shape check) to an applied `credits.name_routes`,
+Migration step `0137_credits_name_route_settlement` adds `authorization_id`,
+`data_hash`, `target`, `call_data`, `salt` and `fill_secs` (each with its shape
+check) to an applied `credits.name_routes`, `signature_withheld` (default
+false, so every existing credit stays as it is) to `credits.authorizations`,
 and `route_name` with the wider kind check (and the check tying the two) to
 `credits.usage_settlements`; it rewrites no row. `credits.name_route_executions`
-is new, and `name_routes_data_hash_idx` is new on the applied table, both
-created by the schema's object pass.
+is new, and `name_routes_data_hash_idx` and `name_routes_authorization_idx`
+are new on the applied table, all created by the schema's object pass.
 
 ## Relayer nonce lock
 
