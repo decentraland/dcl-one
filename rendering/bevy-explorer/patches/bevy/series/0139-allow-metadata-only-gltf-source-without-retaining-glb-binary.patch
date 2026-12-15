@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000
+Subject: Allow metadata-only glTF source without retaining GLB binary buffers
+Date: 2026-12-14T23:01:26+00:00
+
+---
+diff --git a/crates/bevy_gltf/src/loader/mod.rs b/crates/bevy_gltf/src/loader/mod.rs
+index 74447cf1e7952725f29e5ab02475cce0dba7537c..3d0226156e9dd5386f590f792b400fa91da25eb7 100644
+--- a/crates/bevy_gltf/src/loader/mod.rs
++++ b/crates/bevy_gltf/src/loader/mod.rs
+@@ -264,6 +264,9 @@
+     pub load_lights: bool,
+     /// If true, the loader will include the root of the gltf root node.
+     pub include_source: bool,
++    /// Keep source metadata without the GLB binary chunk. Full source takes precedence.
++    #[serde(default)]
++    pub include_document: bool,
+     /// force immediate upload for the meshes/textures in this gltf
+     pub transfer_priority: RenderAssetTransferPriority,
+ }
+@@ -276,6 +279,7 @@
+             load_cameras: true,
+             load_lights: true,
+             include_source: false,
++            include_document: false,
+             transfer_priority: RenderAssetTransferPriority::default(),
+         }
+     }
+@@ -504,7 +508,7 @@
+     load_context: &'b mut LoadContext<'c>,
+     settings: &'b GltfLoaderSettings,
+ ) -> Result<Gltf, GltfError> {
+-    let gltf = prefer_extension_sources(parse_gltf(bytes)?);
++    let mut gltf = prefer_extension_sources(parse_gltf(bytes)?);
+ 
+     let file_name = load_context
+         .asset_path()
+@@ -515,7 +519,13 @@
+             "Gltf file name invalid",
+         ))))?
+         .to_string();
+-    let buffer_data = load_buffers(&gltf, load_context, loader.uri_resolver.as_ref()).await?;
++    let buffer_data = load_buffers(
++        &mut gltf,
++        settings.include_source,
++        load_context,
++        loader.uri_resolver.as_ref(),
++    )
++    .await?;
+ 
+     let linear_textures = get_linear_textures(&gltf.document);
+     let uris = GltfUris {
+@@ -1263,7 +1273,7 @@
+         animations,
+         #[cfg(feature = "bevy_animation")]
+         named_animations,
+-        source: if settings.include_source {
++        source: if settings.include_source || settings.include_document {
+             Some(gltf)
+         } else {
+             None
+@@ -2204,14 +2214,25 @@
+ }
+ 
+ /// Loads the raw glTF buffer data for a specific glTF file.
++fn take_binary(gltf: &mut gltf::Gltf, full_source: bool) -> Option<Vec<u8>> {
++    if full_source {
++        gltf.blob.clone()
++    } else {
++        gltf.blob.take()
++    }
++}
++
+ async fn load_buffers(
+-    gltf: &gltf::Gltf,
++    gltf: &mut gltf::Gltf,
++    full_source: bool,
+     load_context: &mut LoadContext<'_>,
+     uri_resolver: Option<&GltfUriResolver>,
+ ) -> Result<Vec<Vec<u8>>, GltfError> {
+     const VALID_MIME_TYPES: &[&str] = &["application/octet-stream", "application/gltf-buffer"];
+ 
+-    let mut buffer_data = Vec::new();
++    let mut binary = take_binary(gltf, full_source);
++    let mut first_binary: Option<usize> = None;
++    let mut buffer_data: Vec<Vec<u8>> = Vec::new();
+     for buffer in gltf.buffers() {
+         match buffer.source() {
+             gltf::buffer::Source::Uri(uri) => {
+@@ -2234,8 +2255,12 @@
+                 buffer_data.push(buffer_bytes);
+             }
+             gltf::buffer::Source::Bin => {
+-                if let Some(blob) = gltf.blob.as_deref() {
+-                    buffer_data.push(blob.into());
++                if let Some(blob) = binary.take() {
++                    first_binary = Some(buffer_data.len());
++                    buffer_data.push(blob);
++                } else if let Some(index) = first_binary {
++                    // Preserve the old behavior for multiple references to one BIN chunk.
++                    buffer_data.push(buffer_data[index].clone());
+                 } else {
+                     return Err(GltfError::MissingBlob);
+                 }
+@@ -3271,3 +3296,18 @@
+         }
+     }
+ }
++
++#[cfg(test)]
++mod document_source_tests {
++    #[test]
++    fn only_full_source_keeps_the_bin_chunk() {
++        let mut model = gltf::Gltf::from_slice(br#"{"asset":{"version":"2.0"}}"#).unwrap();
++        model.blob = Some(vec![1, 2, 3, 4]);
++        let before = model.blob.as_ref().unwrap().as_ptr();
++        assert_eq!(super::take_binary(&mut model, true), model.blob);
++        let moved = super::take_binary(&mut model, false).unwrap();
++        assert_eq!(before, moved.as_ptr());
++        assert!(model.blob.is_none());
++        assert_eq!(model.document.as_json().asset.version, "2.0");
++    }
++}

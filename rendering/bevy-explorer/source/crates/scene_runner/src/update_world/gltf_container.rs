@@ -103,11 +103,8 @@ impl GltfDefinition {
 
 /// The mesh/skin/material/animation names a scene sees in `GltfContainerLoadingState`.
 ///
-/// Extracted once per glTF, after which `Gltf::source` is dropped: bevy retains the whole
-/// parsed document *and* the GLB binary blob there for the asset's lifetime, and these four
-/// lists were the only thing we ever read from it (24MB on cleantheclub, 57MB on flagtag,
-/// measured headless). Cached rather than re-read because a second container sharing the
-/// same glTF arrives after the source is gone.
+/// Extract the four lists once and drop the source document. Later containers
+/// sharing the same asset read the cached names after the document is gone.
 #[derive(Clone, Default)]
 pub struct GltfNames {
     pub meshes: Vec<String>,
@@ -444,7 +441,7 @@ pub fn scene_gltf_loader_settings(
         } else {
             RenderAssetUsages::RENDER_WORLD
         };
-        s.include_source = true;
+        s.include_document = true;
         s.transfer_priority = transfer_priority;
     }
 }
@@ -459,6 +456,7 @@ fn collider_gltf_loader_settings(s: &mut GltfLoaderSettings) {
     s.load_meshes = RenderAssetUsages::MAIN_WORLD;
     s.load_materials = RenderAssetUsages::empty();
     s.include_source = false;
+    s.include_document = false;
 }
 
 fn update_gltf(
