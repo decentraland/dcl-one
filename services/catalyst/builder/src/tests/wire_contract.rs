@@ -24,7 +24,7 @@ const SIGNED: &[(&str, &str, &str)] = &[
         r#"{"collection":{"id":"{id}","name":"Hats"}}"#,
     ),
     ("GET", "/v1/collections/{id}/items", ""),
-    ("GET", "/v1/collections/{id}/preview-grant", ""),
+    ("GET", "/v1/collections/{id}/preview-access", ""),
     ("GET", "/v1/items/{id}", ""),
     (
         "PUT",
@@ -263,11 +263,7 @@ async fn the_collection_listing_answers_privately_only_when_signed() {
 
 #[tokio::test]
 async fn a_granted_file_read_that_does_not_verify_answers_a_private_401_whatever_the_hash() {
-    let app = app(state_with_settings(crate::Settings {
-        preview_grant_secret: Some("example-secret-0123456789abcdef0123456789abcdef".into()),
-        ..crate::Settings::default()
-    })
-    .await);
+    let app = app(state_with_settings(crate::Settings::default()).await);
     let invalid =
         json!({ "ok": false, "data": { "message": "Invalid grant" }, "error": "Unauthenticated" });
     for mount in ["", "/builder-api"] {

@@ -251,7 +251,7 @@ impl Config {
     /// bearers, service tokens, the console's session key): a short one is
     /// guessable or brute-forced offline, so startup refuses it. Bearers this
     /// node sends elsewhere keep their issuer's length.
-    pub const OPERATOR_SECRETS: [&'static str; 28] = [
+    pub const OPERATOR_SECRETS: [&'static str; 27] = [
         "SESSION_SECRET",
         "CATALYRST_CONTENT_ADMIN_TOKEN",
         "COMMUNITIES_ADMIN_TOKEN",
@@ -261,7 +261,6 @@ impl Config {
         "CATALYRST_EVENTS_ADMIN_TOKEN",
         "CATALYRST_BUILDER_ADMIN_TOKEN",
         "WEARABLE_VALIDATOR_CALLBACK_SECRET",
-        "BUILDER_PREVIEW_GRANT_SECRET",
         "CATALYRST_CAMERA_REEL_ADMIN_TOKEN",
         "CATALYRST_WORLDS_ADMIN_TOKEN",
         "SCENE_HOST_ADMIN_TOKEN",
@@ -335,7 +334,7 @@ impl Config {
         Ok(())
     }
 
-    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 95] {
+    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 94] {
         [
             ("SEGMENT_SIGNING_KEY", &mut self.social.segment_signing_key),
             ("ETH_RPC_URL", &mut self.content.eth_rpc_url),
@@ -456,10 +455,6 @@ impl Config {
             (
                 "WEARABLE_VALIDATOR_CALLBACK_SECRET",
                 &mut self.create.wearable_validator_callback_secret,
-            ),
-            (
-                "BUILDER_PREVIEW_GRANT_SECRET",
-                &mut self.create.builder_preview_grant_secret,
             ),
             (
                 "CATALYRST_CAMERA_REEL_ADMIN_TOKEN",
@@ -1770,7 +1765,6 @@ mod tests {
             "SESSION_SECRET",
             "AB_REGISTRY_ADMIN_TOKEN",
             "WEARABLE_VALIDATOR_CALLBACK_SECRET",
-            "BUILDER_PREVIEW_GRANT_SECRET",
         ] {
             assert!(
                 !help.contains(&format!("[env: {var}=")),

@@ -89,7 +89,7 @@ async fn with_writes_off_every_write_is_refused_on_both_mounts_and_reads_answer(
                 "HEAD",
                 format!("{mount}/v1/storage/preview/v1.e30.AAAA/contents/not-a-hash"),
             ),
-            ("GET", format!("{mount}/v1/collections/{ID}/preview-grant")),
+            ("GET", format!("{mount}/v1/collections/{ID}/preview-access")),
         ] {
             let (status, _, body) = send(&app, method, &path).await;
             assert_eq!(

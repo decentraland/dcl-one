@@ -67,8 +67,7 @@ pub const UNSETTLED_FOR: TimeDelta = TimeDelta::days(7);
 /// How long a settled request is kept.
 pub const KEPT_FOR: TimeDelta = TimeDelta::days(30);
 
-/// A secret setting (`WEARABLE_VALIDATOR_CALLBACK_SECRET`,
-/// `BUILDER_PREVIEW_GRANT_SECRET`), never printed.
+/// `WEARABLE_VALIDATOR_CALLBACK_SECRET`, never printed.
 #[derive(Clone)]
 pub struct Secret(String);
 

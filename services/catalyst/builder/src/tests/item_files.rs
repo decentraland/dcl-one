@@ -25,13 +25,13 @@ use super::support::{
     FakeCommittee, address, call, fresh_pass, index_without_subgraphs, request, signed,
     temp_storage, unique,
 };
+use crate::preview_grant::testing::Form;
 use crate::storage::Storage;
 
 const MOUNTS: [&str; 2] = ["", "/builder-api"];
 const PROVIDER_ID: &str = "urn:decentraland:matic:collections-thirdparty:files";
 const PUBLIC_CACHE: &str = "public,max-age=31536000,immutable";
 const PRIVATE_CACHE: &str = "private, no-store";
-const GRANT_SECRET: &str = "example-secret-0123456789abcdef0123456789abcdef";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Caller {
@@ -509,12 +509,11 @@ struct Files {
 }
 
 async fn files(committee: &FakeCommittee) -> Option<Files> {
-    files_with(committee, Some(GRANT_SECRET), |_| {}).await
+    files_with(committee, |_| {}).await
 }
 
 async fn files_with(
     committee: &FakeCommittee,
-    grant_secret: Option<&str>,
     tune: impl FnOnce(&mut crate::State),
 ) -> Option<Files> {
     let pool = super::support::own_pool(8).await?;
@@ -539,7 +538,6 @@ async fn files_with(
         std::sync::Arc::default(),
         crate::Settings {
             writes_enabled: true,
-            preview_grant_secret: grant_secret.map(crate::preview_grant::Secret::from),
             ..crate::Settings::default()
         },
     )
@@ -1537,10 +1535,54 @@ async fn item_file_authority_is_live_and_sql_failure_is_not_a_cacheable_miss() {
     }
 }
 
-/// A preview grant of `collection` to `caller`, minted at `now`.
+/// The parts of a ten-minute preview grant `caller`'s identity makes for
+/// `collection` at `now`, through a fresh ephemeral key delegated for a day.
+fn grant_parts(
+    caller: Caller,
+    collection: Uuid,
+    now: chrono::DateTime<chrono::Utc>,
+    form: Form,
+) -> crate::preview_grant::testing::Parts {
+    let root = dcl_auth::Wallet::from_hex(caller.key().unwrap()).unwrap();
+    let ephemeral = dcl_auth::Wallet::random().unwrap();
+    let expiration =
+        dcl_auth::js_date::to_iso_string((now + chrono::TimeDelta::days(1)).timestamp_millis())
+            .unwrap();
+    crate::preview_grant::testing::parts(
+        &root,
+        &ephemeral,
+        collection,
+        u32::try_from(now.timestamp()).unwrap(),
+        600,
+        &expiration,
+        form,
+    )
+}
+
 fn grant_at(caller: Caller, collection: Uuid, now: chrono::DateTime<chrono::Utc>) -> String {
-    let secret = crate::preview_grant::Secret::from(GRANT_SECRET);
-    crate::preview_grant::mint(&secret, collection, &caller.address(), now).0
+    grant_parts(caller, collection, now, Form::Lowercase).token()
+}
+
+/// A grant of `collection` from `caller`'s identity whose grant message
+/// another ephemeral key signed.
+fn forged_grant(caller: Caller, collection: Uuid) -> String {
+    let now = chrono::Utc::now();
+    let mut parts = grant_parts(caller, collection, now, Form::Lowercase);
+    let message = crate::preview_grant::grant_message(
+        collection,
+        now.timestamp(),
+        now.timestamp() + i64::from(parts.ttl),
+    );
+    parts.grant_signature =
+        crate::preview_grant::testing::sig(&dcl_auth::Wallet::random().unwrap(), &message);
+    parts.token()
+}
+
+/// A valid grant with one byte of its login signature changed.
+fn tampered_grant(caller: Caller, collection: Uuid) -> String {
+    let mut parts = grant_parts(caller, collection, chrono::Utc::now(), Form::Lowercase);
+    parts.login_signature[10] ^= 0x01;
+    parts.token()
 }
 
 fn grant(caller: Caller, collection: Uuid) -> String {
@@ -1649,7 +1691,7 @@ async fn a_grant_reads_exactly_what_its_signer_reads_inside_its_collection() {
 }
 
 #[tokio::test]
-async fn a_curator_gets_no_grant_for_an_unsubmitted_collection_and_its_owner_does() {
+async fn a_curator_has_no_preview_access_to_an_unsubmitted_collection_and_its_owner_does() {
     let committee = FakeCommittee::with(&[&Committee.address()]);
     let Some(f) = files(&committee).await else {
         return;
@@ -1657,7 +1699,7 @@ async fn a_curator_gets_no_grant_for_an_unsubmitted_collection_and_its_owner_doe
     let (draft, bytes) = file(&f.pool, &f.store, Draft).await;
     let c = collection_of(&f.pool, &draft).await.unwrap();
     for mount in MOUNTS {
-        let path = format!("{mount}/v1/collections/{c}/preview-grant");
+        let path = format!("{mount}/v1/collections/{c}/preview-access");
         let listing = format!("{mount}/v1/collections/{c}/items");
         let (status, body) = call(&f.app, Committee.key(), "GET", &path, None).await;
         assert_eq!(
@@ -1676,21 +1718,15 @@ async fn a_curator_gets_no_grant_for_an_unsubmitted_collection_and_its_owner_doe
         );
         let (status, body) = call(&f.app, Owner.key(), "GET", &path, None).await;
         assert_eq!(status, 200, "{body}");
-        assert_eq!(body["data"]["collectionId"], c.to_string());
-        let token = body["data"]["grant"].as_str().unwrap();
-        let expires =
-            chrono::DateTime::parse_from_rfc3339(body["data"]["expiresAt"].as_str().unwrap())
-                .unwrap();
-        let ttl = expires.with_timezone(&chrono::Utc) - chrono::Utc::now();
-        assert!(
-            ttl > chrono::TimeDelta::minutes(9) && ttl <= chrono::TimeDelta::minutes(10),
-            "{ttl}"
+        assert_eq!(
+            body["data"],
+            serde_json::json!({ "collectionId": c.to_string() })
         );
         let got = send(
             &f.app,
             Anonymous,
             "GET",
-            &granted(mount, token, &draft),
+            &granted(mount, &grant(Owner, c), &draft),
             &[],
         )
         .await;
@@ -1702,17 +1738,19 @@ async fn a_curator_gets_no_grant_for_an_unsubmitted_collection_and_its_owner_doe
         &f.app,
         Committee.key(),
         "GET",
-        &format!("/v1/collections/{submitted}/preview-grant"),
+        &format!("/v1/collections/{submitted}/preview-access"),
         None,
     )
     .await;
-    assert_eq!(status, 200, "a curator previews a collection under review");
-    let token = body["data"]["grant"].as_str().unwrap();
+    assert_eq!(
+        status, 200,
+        "a curator previews a collection under review: {body}"
+    );
     let got = send(
         &f.app,
         Anonymous,
         "GET",
-        &granted("", token, &on_chain),
+        &granted("", &grant(Committee, submitted), &on_chain),
         &[],
     )
     .await;
@@ -1801,7 +1839,7 @@ async fn a_grant_stops_reading_when_its_signer_loses_the_role_or_the_item_drops_
 }
 
 #[tokio::test]
-async fn an_expired_forged_or_unconfigured_grant_is_401_whatever_the_hash() {
+async fn an_expired_or_forged_grant_is_401_whatever_the_hash() {
     let committee = FakeCommittee::down();
     let Some(f) = files(&committee).await else {
         return;
@@ -1815,16 +1853,22 @@ async fn an_expired_forged_or_unconfigured_grant_is_401_whatever_the_hash() {
         c,
         chrono::Utc::now() - chrono::TimeDelta::minutes(11),
     );
-    let other =
-        crate::preview_grant::Secret::from("example-secret-fedcba9876543210fedcba9876543210");
-    let forged = crate::preview_grant::mint(&other, c, &Owner.address(), chrono::Utc::now()).0;
-    let valid = grant(Owner, c);
-    let (head, tag) = valid.rsplit_once('.').unwrap();
-    let tampered = format!("{head}.{}", tag.chars().rev().collect::<String>());
+    let forged = forged_grant(Owner, c);
+    let tampered = tampered_grant(Owner, c);
+    // Expiry is told only to a token whose signatures verify.
+    let mut expired_tampered = grant_parts(
+        Owner,
+        c,
+        chrono::Utc::now() - chrono::TimeDelta::minutes(11),
+        Form::Lowercase,
+    );
+    expired_tampered.grant_signature[10] ^= 0x01;
+    let expired_tampered = expired_tampered.token();
     for (token, message) in [
         (expired.as_str(), "Expired grant"),
         (forged.as_str(), "Invalid grant"),
         (tampered.as_str(), "Invalid grant"),
+        (expired_tampered.as_str(), "Invalid grant"),
         ("v1.e30.AAAA", "Invalid grant"),
         ("not-a-grant", "Invalid grant"),
     ] {
@@ -1855,29 +1899,30 @@ async fn an_expired_forged_or_unconfigured_grant_is_401_whatever_the_hash() {
         }
     }
 
-    let Some(unset) = files_with(&committee, None, |_| {}).await else {
+    for mount in MOUNTS {
+        let path = format!("{mount}/v1/collections/{c}/preview-access");
+        assert_eq!(call(&f.app, None, "GET", &path, None).await.0, 401);
+    }
+}
+
+/// The client may send either casing of the ephemeral address compactly,
+/// or the whole delegation; each reads the same file.
+#[tokio::test]
+async fn a_grant_in_each_form_reads_the_same_draft_file() {
+    let committee = FakeCommittee::down();
+    let Some(f) = files(&committee).await else {
         return;
     };
-    let (draft, _) = file(&unset.pool, &unset.store, Draft).await;
-    let c = collection_of(&unset.pool, &draft).await.unwrap();
-    let got = send(
-        &unset.app,
-        Anonymous,
-        "GET",
-        &granted("", &grant(Owner, c), &draft),
-        &[],
-    )
-    .await;
-    assert_eq!(got.status, StatusCode::UNAUTHORIZED);
-    for mount in MOUNTS {
-        let path = format!("{mount}/v1/collections/{c}/preview-grant");
-        let (status, body) = call(&unset.app, Owner.key(), "GET", &path, None).await;
+    let (draft, bytes) = file(&f.pool, &f.store, Draft).await;
+    let c = collection_of(&f.pool, &draft).await.unwrap();
+    for form in [Form::Lowercase, Form::Checksummed, Form::Full] {
+        let token = grant_parts(Owner, c, chrono::Utc::now(), form).token();
+        let got = send(&f.app, Anonymous, "GET", &granted("", &token, &draft), &[]).await;
         assert_eq!(
-            (status, body["error"].as_str()),
-            (503, Some("Preview grants are not configured on this node")),
-            "{body}"
+            (got.status, &got.body),
+            (StatusCode::OK, &bytes),
+            "{form:?}"
         );
-        assert_eq!(call(&unset.app, None, "GET", &path, None).await.0, 401);
     }
 }
 
@@ -2000,7 +2045,7 @@ async fn a_granted_read_ignores_signature_headers() {
 #[tokio::test]
 async fn a_granted_read_spends_the_signers_read_budget() {
     let committee = FakeCommittee::down();
-    let Some(f) = files_with(&committee, Some(GRANT_SECRET), |state| {
+    let Some(f) = files_with(&committee, |state| {
         state.limits.wallet_reads = crate::limits::budget(2, std::time::Duration::from_secs(60));
     })
     .await
@@ -2114,7 +2159,7 @@ async fn the_granted_scope_check_reads_by_index() {
 #[tokio::test]
 async fn a_rejected_path_or_a_spent_source_budget_still_answers_privately() {
     let committee = FakeCommittee::down();
-    let Some(f) = files_with(&committee, Some(GRANT_SECRET), |state| {
+    let Some(f) = files_with(&committee, |state| {
         state.limits.source_reads = crate::limits::budget(1, std::time::Duration::from_secs(60));
     })
     .await
@@ -2182,7 +2227,7 @@ async fn a_rejected_path_or_a_spent_source_budget_still_answers_privately() {
 #[tokio::test]
 async fn a_grant_that_does_not_verify_spends_no_wallet_budget() {
     let committee = FakeCommittee::down();
-    let Some(f) = files_with(&committee, Some(GRANT_SECRET), |state| {
+    let Some(f) = files_with(&committee, |state| {
         state.limits.wallet_reads = crate::limits::budget(1, std::time::Duration::from_secs(60));
     })
     .await
@@ -2197,8 +2242,7 @@ async fn a_grant_that_does_not_verify_spends_no_wallet_budget() {
         chrono::Utc::now() - chrono::TimeDelta::minutes(11),
     );
     let valid = grant(Owner, c);
-    let (head, tag) = valid.rsplit_once('.').unwrap();
-    let tampered = format!("{head}.{}", tag.chars().rev().collect::<String>());
+    let tampered = tampered_grant(Owner, c);
     for token in [&expired, &tampered] {
         for _ in 0..3 {
             assert_eq!(

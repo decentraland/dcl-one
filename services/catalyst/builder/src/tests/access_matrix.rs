@@ -665,7 +665,7 @@ enum Op {
     ReadCollection,
     SaveCollection,
     CollectionItems,
-    PreviewGrant,
+    PreviewAccess,
     ReadItem,
     SaveItem,
     DeleteItem,
@@ -803,7 +803,7 @@ impl Op {
             ("GET", "/v1/collections/{id}") => Op::ReadCollection,
             ("PUT", "/v1/collections/{id}") => Op::SaveCollection,
             ("GET", "/v1/collections/{id}/items") => Op::CollectionItems,
-            ("GET", "/v1/collections/{id}/preview-grant") => Op::PreviewGrant,
+            ("GET", "/v1/collections/{id}/preview-access") => Op::PreviewAccess,
             ("GET", "/v1/items/{id}") => Op::ReadItem,
             ("PUT", "/v1/items/{id}") => Op::SaveItem,
             ("DELETE", "/v1/items/{id}") => Op::DeleteItem,
@@ -950,7 +950,7 @@ impl Op {
                 | Op::ApprovalData
                 | Op::SaveCollection
                 | Op::CollectionItems
-                | Op::PreviewGrant
+                | Op::PreviewAccess
                 | Op::ReadItem
                 | Op::SaveItem
                 | Op::DeleteItem
@@ -1073,9 +1073,9 @@ impl Op {
                 format!("/v1/collections/{}/items", f.collection_id(kind)),
                 Payload::None,
             ),
-            Op::PreviewGrant => (
+            Op::PreviewAccess => (
                 "GET",
-                format!("/v1/collections/{}/preview-grant", f.collection_id(kind)),
+                format!("/v1/collections/{}/preview-access", f.collection_id(kind)),
                 Payload::None,
             ),
             Op::Lock | Op::OwnerSync | Op::Terms | Op::Publish => {
@@ -1542,7 +1542,7 @@ impl Op {
                 _ if kind.published() || owner || manager || committee => ok(),
                 _ => unauthorized(),
             },
-            Op::PreviewGrant => match kind {
+            Op::PreviewAccess => match kind {
                 Missing => not_found(&collection, "collections"),
                 Malformed => refused(
                     400,
@@ -1770,7 +1770,6 @@ async fn matrix_with(committee: &FakeCommittee, connections: u32, rpc: bool) -> 
                 &forum.start().await,
             )),
             validator_secret: Some(VALIDATOR_SECRET.into()),
-            preview_grant_secret: Some("example-secret-0123456789abcdef0123456789abcdef".into()),
             admin_addresses: vec![Admin.address()],
             ..crate::Settings::default()
         },
@@ -2233,7 +2232,7 @@ async fn assert_cannot_tell(stale: bool) {
                     if stale
                         && matches!(
                             op,
-                            Op::ReadCollection | Op::CollectionItems | Op::PreviewGrant
+                            Op::ReadCollection | Op::CollectionItems | Op::PreviewAccess
                         )
                         && caller == Owner
                         && kind.base() != Published
@@ -2308,7 +2307,7 @@ async fn a_committee_source_that_is_down_refuses_only_what_the_committee_decides
                     }
                     // Refused without a committee read before review; after it, the
                     // committee only widens the listing's view.
-                    Op::PreviewGrant => false,
+                    Op::PreviewAccess => false,
                     Op::ReadItem => {
                         !matches!(
                             kind.base(),
@@ -2944,13 +2943,13 @@ async fn independent_forum_cells_can_post_each_third_party_collection() {
     }
 }
 
-/// The preview grant answers each caller as the collection's item listing
-/// does, by id and by contract address, except the committee on a
+/// The preview access check answers each caller as the collection's item
+/// listing does, by id and by contract address, except the committee on a
 /// collection not yet submitted for review, which the listing admits and
-/// the grant refuses.
+/// the check refuses.
 #[tokio::test]
-async fn a_preview_grant_is_minted_as_the_listing_decides_but_never_to_the_committee_before_review()
-{
+async fn preview_access_is_decided_as_the_listing_decides_but_never_for_the_committee_before_review()
+ {
     let committee = FakeCommittee::with(&[&Committee.address()]);
     let Some(m) = matrix(&committee).await else {
         return;
@@ -2964,7 +2963,7 @@ async fn a_preview_grant_is_minted_as_the_listing_decides_but_never_to_the_commi
             for caller in CALLERS {
                 for mount in MOUNTS {
                     let listing = format!("{mount}/v1/collections/{id}/items");
-                    let grant = format!("{mount}/v1/collections/{id}/preview-grant");
+                    let grant = format!("{mount}/v1/collections/{id}/preview-access");
                     let (listed, listed_body) =
                         call(&m.app, caller, "GET", &listing, Payload::None).await;
                     let (granted, body) = call(&m.app, caller, "GET", &grant, Payload::None).await;
@@ -2983,11 +2982,8 @@ async fn a_preview_grant_is_minted_as_the_listing_decides_but_never_to_the_commi
                         ));
                     }
                     if granted.is_success()
-                        && (body["data"]["collectionId"]
-                            != json!(f.collection.unwrap().to_string())
-                            || !body["data"]["grant"]
-                                .as_str()
-                                .is_some_and(|g| g.starts_with("v1.")))
+                        && body["data"]
+                            != json!({ "collectionId": f.collection.unwrap().to_string() })
                     {
                         wrong.push(format!("{kind:?} {grant} as {caller:?}: body {body}"));
                     }

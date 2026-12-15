@@ -1028,7 +1028,7 @@ pub async fn collection_items(
         .ok_or_else(|| ApiError::forbidden("Unauthorized").with_data(json!({ "eth_address": s })))
 }
 
-/// `GET /v1/collections/:idOrContractAddress/preview-grant`: who
+/// `GET /v1/collections/:idOrContractAddress/preview-access`: who
 /// [`collection_items`] admits, except a signer whose only standing on a
 /// collection not yet submitted for review is the committee, which a grant
 /// would open no file for ([`read_file`] gives the committee only published

@@ -1547,6 +1547,13 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
         "validator::claims::MAX_FINDINGS",
         "validator::claims::LOGGED_ERROR",
         "preview_grant::MAX_TOKEN",
+        "preview_grant::MAX_EXPIRATION",
+        "preview_grant::MAX_LOGIN_PAYLOAD",
+        "preview_grant::CLOCK_SKEW",
+        "preview_grant::COMPACT",
+        "preview_grant::FULL",
+        "preview_grant::CHECKSUMMED",
+        "preview_grant::HEADER",
     ];
     let mut wrong = numeric_constants(std::path::Path::new(concat!(
         env!("DCL_ONE_ROOT"),

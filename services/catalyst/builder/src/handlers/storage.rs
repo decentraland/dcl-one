@@ -120,13 +120,7 @@ pub async fn get_granted_content(
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let verified = state
-        .settings
-        .preview_grant_secret
-        .as_ref()
-        .ok_or(preview_grant::Refusal::Invalid)
-        .and_then(|secret| preview_grant::verify(secret, &token, state.now()));
-    let grant = match verified {
+    let grant = match preview_grant::verify(&token, state.now()) {
         Ok(grant) => grant,
         Err(preview_grant::Refusal::Expired) => {
             return ApiError::unauthenticated("Expired grant").into_response();
