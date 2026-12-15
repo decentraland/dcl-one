@@ -39,6 +39,8 @@ import {
   ShopCardSkeleton,
   ShopDiscountBadge,
   WearableCard,
+  WearableSlot,
+  GeneralHidePreview,
   type ShopCardRarity,
   type WearableCardRarity,
   VideoCard
@@ -1133,6 +1135,48 @@ export const cardEntries: GalleryEntry[] = [
         title: 'Tiles to pick: a count, the chosen one ringed, and one a note covers',
         note: 'Press a tile to choose it. The covered one takes no press.',
         render: () => <SelectableWearableCards />
+      }
+    ]
+  },
+  {
+    name: 'WearableSlot',
+    group: 'Cards',
+    summary:
+      "A category slot of the Explorer HUD backpack: the category's glyph and the equipped item on its rarity, orange while it filters.",
+    components: ['WearableSlot'],
+    examples: [
+      {
+        id: 'states',
+        title: 'Empty, holding an item, selected, and hidden by another item',
+        note: 'Point at a slot that holds an item for its unequip button. A host passes its own rarity tile.',
+        render: () => (
+          <div className={layout.tiles}>
+            <WearableSlot label="Upper body" icon={<BackpackUpperBody size={40} aria-hidden="true" />} />
+            <WearableSlot
+              label="Upper body"
+              icon={<BackpackUpperBody size={40} aria-hidden="true" />}
+              thumbnail={covers.wearable}
+              rarity="epic"
+              onUnequip={() => undefined}
+            />
+            <WearableSlot
+              label="Upper body"
+              icon={<BackpackUpperBody size={40} aria-hidden="true" />}
+              thumbnail={covers.wearable}
+              rarity="legendary"
+              selected
+            />
+            <WearableSlot
+              label="Upper body"
+              icon={<BackpackUpperBody size={40} aria-hidden="true" />}
+              thumbnail={covers.wearable}
+              rarity="rare"
+              hidden
+              onToggleHidden={() => undefined}
+              hiddenIcon={<GeneralHidePreview size={20} aria-hidden="true" />}
+            />
+          </div>
+        )
       }
     ]
   },

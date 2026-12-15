@@ -319,6 +319,8 @@ export type {
   WearableCardProps,
   WearableCardRarity
 } from './components/WearableCard/WearableCard'
+export { WearableSlot } from './components/WearableSlot/WearableSlot'
+export type { WearableSlotLabels, WearableSlotProps } from './components/WearableSlot/WearableSlot'
 
 export { ProgressBar } from './components/ProgressBar/ProgressBar'
 export type { ProgressBarProps } from './components/ProgressBar/ProgressBar'

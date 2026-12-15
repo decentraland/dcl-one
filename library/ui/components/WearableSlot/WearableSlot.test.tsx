@@ -1,12 +1,11 @@
 import '@testing-library/jest-dom/vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { Slot } from '../design/Slot'
-import { rarityTile } from '../design/rarityArt'
+import { WearableSlot as Slot } from './WearableSlot'
 
 const glyph = <svg data-testid="glyph" />
 
-describe('Slot', () => {
+describe('WearableSlot', () => {
   describe('when it is empty', () => {
     it('is one button named by its category, with no picture and no unequip button', () => {
       render(<Slot label="Hat" icon={glyph} onUnequip={vi.fn()} />)
@@ -38,9 +37,14 @@ describe('Slot', () => {
       expect(onSelect).not.toHaveBeenCalled()
     })
 
-    it("draws its rarity's tile behind the picture", () => {
+    it("draws the host's tile for its rarity behind the picture", () => {
+      const { container } = render(<Slot label="Hat" icon={glyph} thumbnail="hat.png" rarity="epic" tile="epic-tile.webp" />)
+      expect((container.querySelector('[data-rarity]') as HTMLElement).style.getPropertyValue('--slot-tile')).toContain('epic-tile.webp')
+    })
+
+    it("washes the preview in its rarity's colour without a host tile", () => {
       const { container } = render(<Slot label="Hat" icon={glyph} thumbnail="hat.png" rarity="epic" />)
-      expect((container.querySelector('[data-rarity]') as HTMLElement).style.getPropertyValue('--slot-tile')).toContain(rarityTile('epic'))
+      expect((container.querySelector('[data-rarity]') as HTMLElement).style.getPropertyValue('--slot-tile')).toBe('')
     })
   })
 
