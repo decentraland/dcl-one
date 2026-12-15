@@ -1390,6 +1390,10 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       dmStore(msg.address).length = 0
       return
     }
+    if (msg.kind === 'getFriendCount') {
+      reply({ kind: 'friendCount', address: msg.address, total: 34 })
+      return
+    }
     if (msg.kind === 'getMutualFriends') {
       reply({
         kind: 'mutualFriends',

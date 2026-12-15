@@ -166,10 +166,17 @@ export function Passport({
   const friendUser = { address: userId, name: profile.name, picture: profile.picture }
   const inviteItems = useInviteToCommunityItems(userId, offersInvite(isSelf))
   // Waits for your own profile, so your own passport never asks.
-  const { loadMutuals } = session.friends
+  const { loadMutuals, loadFriendCount } = session.friends
   useEffect(() => {
     if (meKnown && !isSelf) loadMutuals(userId)
   }, [meKnown, isSelf, userId, loadMutuals])
+  // Asked when the passport opens and again when the count may have changed: your friendship with
+  // this player, or on your own passport the length of your friends list.
+  const relationship = relationshipOf(session.friends, userId)
+  const countChanges = isSelf ? session.friends.list.length : relationship
+  useEffect(() => {
+    if (meKnown) loadFriendCount(userId)
+  }, [meKnown, userId, countChanges, loadFriendCount])
 
   // Only your own passport can be edited, so the claimed-name list is only worth fetching there.
   useEffect(() => {
@@ -209,7 +216,7 @@ export function Passport({
             }
           : undefined
       }
-      relationship={relationshipOf(session.friends, userId)}
+      relationship={relationship}
       presence={passportPresence(session.friends, userId, isSelf)}
       blockedBy={session.friends.blockedBy.includes(a)}
       onAddFriend={() => openFriendRequest('send', friendUser)}
@@ -243,6 +250,7 @@ export function Passport({
       }
       inviteItems={inviteItems}
       mutuals={isSelf ? undefined : session.friends.mutuals[a]}
+      friendCount={session.friends.friendCounts[a]}
       onClose={onClose}
       photoActions={{
         setPublic: session.gallery.setPublic,

@@ -58,7 +58,12 @@ export function toWearableWithBlobs(contents: Record<string, Blob>, id = 'previe
   }
 }
 
-export function toEmoteWithBlobs(contents: Record<string, Blob>, id = 'preview-item'): EmoteWithBlobs {
+/** `loop`: the preview plays the emote over and over (the thumbnail editor), else once. */
+export function toEmoteWithBlobs(
+  contents: Record<string, Blob>,
+  id = 'preview-item',
+  { loop = false }: { loop?: boolean } = {}
+): EmoteWithBlobs {
   return {
     id,
     name: '',
@@ -76,7 +81,7 @@ export function toEmoteWithBlobs(contents: Record<string, Blob>, id = 'preview-i
           contents: Object.entries(contents).map(([key, blob]) => ({ key, blob }))
         }
       ],
-      loop: false
+      loop
     }
   }
 }

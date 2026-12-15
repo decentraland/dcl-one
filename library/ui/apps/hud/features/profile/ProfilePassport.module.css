@@ -232,9 +232,21 @@
   flex: none;
   margin: 0 2px;
 }
-.mutual {
+/* The friends row: how many friends the player has, then the faces and the count of those you share. */
+.friendsRow {
+  display: flex;
+  align-items: center;
+  gap: 16px;
   height: 28px;
   margin-top: 6px;
+}
+.friendCount {
+  color: var(--pearl);
+  font-size: var(--type-16);
+  white-space: nowrap;
+}
+.friendCountNumber {
+  font-weight: var(--fw-semibold);
 }
 
 .headActions {
