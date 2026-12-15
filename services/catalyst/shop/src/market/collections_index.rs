@@ -7657,7 +7657,7 @@ mod tests {
     ) -> (T, std::time::Duration) {
         let (release, guard) = std::sync::mpsc::channel::<()>();
         let mut watchdog = tokio::task::spawn_blocking(move || {
-            guard.recv_timeout(std::time::Duration::from_secs(60))
+            guard.recv_timeout(crate::shared::test_wait::HANG_GUARD)
         });
         tokio::time::pause();
         let start = tokio::time::Instant::now();
@@ -7696,7 +7696,11 @@ mod tests {
                 (at + std::time::Duration::from_millis(1))
                     .saturating_duration_since(tokio::time::Instant::now())
             },
-            work,
+            // Keep SQL on the same real-time hang guard as the clock driver.
+            super::super::curation_attestation::TEST_SQL_DEADLINE.scope(
+                std::time::Instant::now() + crate::shared::test_wait::HANG_GUARD,
+                work,
+            ),
         )
         .await;
         for due in dues {

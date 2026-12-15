@@ -13,6 +13,7 @@ use catalyst::db::scratch::{OwnedDatabase, Schema};
 use catalyst::explore::api::ab_cdn::{Cache, NodeHoldings};
 use catalyst::explore::publication::PgLedger;
 use catalyst::explore::publication::manifests::PgManifests;
+use catalyst::shared::test_wait;
 use parking_lot::Mutex;
 use reqwest::StatusCode;
 use reqwest::header::HeaderMap;
@@ -318,15 +319,14 @@ impl Fleet {
 
     async fn wait_published(&self, key: &str, body: &[u8]) {
         assert!(
-            until(async || self.published(key, body).await).await,
+            test_wait::until(async || self.published(key, body).await).await,
             "{key} published"
         );
     }
 
     async fn wait_stored(&self, key: &str, body: &[u8]) {
-        // A publication lock alone can take 30 seconds under contention.
         assert!(
-            catalyst::shared::test_wait::until(async || {
+            test_wait::until(async || {
                 self.manifest_row(key).await.flatten().as_deref() == Some(body)
             })
             .await,

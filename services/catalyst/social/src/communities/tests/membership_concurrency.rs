@@ -322,7 +322,14 @@ async fn ownership_transfer_and_ban_share_the_guard_before_owner_authorization()
     .signed(&owner)
     .await;
     let app = rig.app.clone();
-    let ban = tokio::spawn(async move { hit(&app, case).await });
+    // Only this ban waits for the test to observe its blocker and release the row.
+    let ban = tokio::spawn(super::super::write_support::TEST_MEMBERSHIP_LIMITS.scope(
+        (
+            crate::shared::test_wait::HANG_GUARD,
+            "SET LOCAL lock_timeout = '30s'",
+        ),
+        async move { hit(&app, case).await },
+    ));
     blocked_by(&rig.pool, transfer_pid).await;
     barrier.rollback().await.unwrap();
     let (status, body) = tokio::time::timeout(std::time::Duration::from_secs(10), transfer)
