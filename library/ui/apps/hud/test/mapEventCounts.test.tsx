@@ -7,6 +7,7 @@ import { eventOf, placeOf } from '@explorer-core/test/mapFixtures'
 vi.mock('@explorer-core/features/map/mapApi', async (importOriginal) => ({ ...(await importOriginal<object>()), setEventAttending: vi.fn() }))
 
 import { EventInfo } from '../features/map/panel/EventInfo'
+import { PlaceInfo } from '../features/map/panel/PlaceInfo'
 
 const LIVE = eventOf({ id: 'e', name: 'Party', x: 0, y: 0, live: true, start_at: '2099-01-01T10:00:00.000Z', total_attendees: 4 })
 
@@ -29,5 +30,37 @@ describe('map event panel: live count', () => {
     const badge = show(null)
     expect(badge.textContent).toBe('LIVE')
     expect(screen.queryByText('0')).toBeNull()
+  })
+})
+
+describe('map place panel: stats row', () => {
+  function showPlace(userCount: number | null): HTMLElement {
+    const place = placeOf({ id: 'plaza', title: 'Genesis Plaza', positions: ['0,0'], user_count: userCount })
+    const { container } = render(
+      <PlaceInfo
+        view={{ place, origin: { x: 0, y: 0 }, liveEvent: null } as never}
+        referrer={undefined}
+        isHome={false}
+        navigating={false}
+        onPlaceChange={() => {}}
+        onStartNavigation={() => {}}
+        onStopNavigation={() => {}}
+        onJumpIn={() => {}}
+        onOpenEvent={() => {}}
+        onOpenPhoto={() => {}}
+      />
+    )
+    return container.querySelector('[class*="stats"]') as HTMLElement
+  }
+
+  it('draws the green dot and the number for a known count, zero included', () => {
+    expect(showPlace(7).querySelector('[class*="statsDot"]')).not.toBeNull()
+    expect(showPlace(0).querySelector('[class*="statsDot"]')).not.toBeNull()
+  })
+
+  it('draws neither the dot nor a number while the count is unknown', () => {
+    const stats = showPlace(null)
+    expect(stats.querySelector('[class*="statsDot"]')).toBeNull()
+    expect(stats.textContent).not.toMatch(/^\s*\d/)
   })
 })

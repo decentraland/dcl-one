@@ -9,7 +9,8 @@
 //         updates add and remove channels.
 import { getPlayer } from '@dcl/sdk/players'
 import { BevyApi } from '../bevy-api'
-import { dataUrlBytes, getJson, HttpError, serviceBase, signed, signedForm } from '../http'
+import { withKnownCounts } from '@explorer-core/features/places/population'
+import { dataUrlBytes, getJson, HttpError, serviceBase, signed, signedForm, signedWithState } from '../http'
 import { destinationsByIds, type DestinationRaw } from '../destinations'
 import { fetchIdentities } from './profile'
 import type { ProfileIdentity } from './profile'
@@ -317,7 +318,11 @@ async function detail(id: string): Promise<{ members: CommunityMember[]; places:
   const [destinations, photosRes] = await Promise.all([
     placeRows.length > 0
       ? serviceBase('places')
-          .then((b) => signed<(PlaceRaw & Partial<DiscoverPlace>)[]>(`${b}/api/destinations`, 'POST', placeRows.map((pl) => pl.id)))
+          .then(async (b) => {
+            // an unavailable population leaves each place's live count unknown, never 0
+            const { data, population } = await signedWithState<(PlaceRaw & Partial<DiscoverPlace>)[]>(`${b}/api/destinations`, 'POST', placeRows.map((pl) => pl.id))
+            return Array.isArray(data) ? withKnownCounts(data, population) : undefined
+          })
           .catch((e: unknown) => {
             console.error('[communities] places details failed', e)
             return undefined

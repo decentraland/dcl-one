@@ -8,8 +8,8 @@
 import type { DiscoverPlace, PlacePhoto, SearchPlacesRequest, SignedPlace } from '@explorer-core/engine/protocol'
 import { BevyApi } from '../bevy-api'
 import type { Ctx } from '../bridge'
-import type { PopulationState } from '../http'
-import { serviceBase, signed, signedBody, signedBodyWithState, signedWithState, withKnownCounts } from '../http'
+import { withKnownCounts, type PopulationState } from '@explorer-core/features/places/population'
+import { serviceBase, signed, signedBody, signedBodyWithState, signedWithState } from '../http'
 
 type PlaceRaw = Partial<Omit<DiscoverPlace, 'description' | 'image' | 'contact_name' | 'world_name'>> & {
   id: string

@@ -68,6 +68,17 @@ describe('the lobby counts while it stays open', () => {
     expect(result.current.online).toBe(3)
   })
 
+  it('counts the landing place by the server count when the wallet list is longer', async () => {
+    // fails under the old max(list, count) rule, which answered 5
+    vi.mocked(fetchConnected).mockResolvedValueOnce(place({ connected_addresses: wallets(5), user_count: 3 }))
+    const { result } = renderHook(() => useLanding(home))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(result.current.online).toBe(3)
+    expect(result.current.connected).toHaveLength(5)
+  })
+
   it('shows no number for the landing place when the server could not count', async () => {
     vi.mocked(fetchConnected).mockResolvedValueOnce(place({ connected_addresses: null, user_count: 0 }))
     const { result } = renderHook(() => useLanding(home))

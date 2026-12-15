@@ -6,9 +6,10 @@ import { reportSchemaDrift } from "../schema-drift";
 import { getJSON, getJSONWithState, signedGetJSONWithState } from "../client";
 const read = <T,>(body: T, population: "fresh" | "stale" | "unavailable" | null = null) => ({ body, population });
 import type { DestinationSchema } from "../generated-schemas/places";
-import { fetchDestinations, loadWorldPlace, resolveLegacyPlace } from "./destinations";
+import { fetchDestinations, hiddenFromBrowse, loadWorldPlace, resolveLegacyPlace } from "./destinations";
 import { mapPlace } from "./index";
 import type { AuthIdentity } from "../../auth/types";
+import { destination } from "./destination.fixture";
 
 describe("when browsing the unified destinations feed", () => {
   let row: z.infer<typeof DestinationSchema>;
@@ -92,5 +93,21 @@ describe("when browsing the unified destinations feed", () => {
       await expect(loadWorldPlace("sample.dcl.eth")).resolves.toBeNull();
       expect(reportSchemaDrift).toHaveBeenCalledOnce();
     });
+  });
+});
+
+describe("when hiding unfinished entries from the browse view", () => {
+  const quietWorld = (user_count: number | null) => destination({ world: true, world_name: "quiet.dcl.eth", owner: null, contact_name: "SDK", user_count });
+
+  it("should hide a junk World only when its count is known to be empty", () => {
+    expect(hiddenFromBrowse(quietWorld(0))).toBe(true);
+    expect(hiddenFromBrowse(quietWorld(2))).toBe(false);
+    expect(hiddenFromBrowse(quietWorld(null))).toBe(false);
+  });
+
+  it("should keep a placeholder-cover World whose count is unknown", () => {
+    const cover = { image: null, owner: "0x00000000000000000000000000000000000000aa" };
+    expect(hiddenFromBrowse(destination({ ...cover, world: true, user_count: 0 }))).toBe(true);
+    expect(hiddenFromBrowse(destination({ ...cover, world: true, user_count: null }))).toBe(false);
   });
 });

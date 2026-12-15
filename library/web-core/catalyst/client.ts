@@ -174,7 +174,9 @@ export function requestUrl(path: string, opts: RequestOpts = {}): string {
 }
 
 /** What the server says about the population behind a live count (`X-Population-State`): `unavailable`
- *  means the counts in the body are not a reading, so a surface shows none. `null`: the route sent no state. */
+ *  means the counts in the body are not a reading, so a surface shows none. `null`: the route sent no state.
+ *  The same reading as `library/explorer-core/features/places/population.ts`, which this library may not import
+ *  (`boundary.test.ts`): keep the two in step. */
 export type PopulationState = "fresh" | "stale" | "unavailable";
 
 export function populationState(headers: Pick<Headers, "get">): PopulationState | null {

@@ -77,20 +77,9 @@ export type GetOptions = {
   headers?: Record<string, string>;
 };
 
-/** What the server said about the population behind a live count (`X-Population-State`): `unavailable` means the
-    counts in the body are not a reading, so a surface shows none. `null` is a route that does not send it. */
-export type PopulationState = "fresh" | "stale" | "unavailable";
-export const POPULATION_STATE_HEADER = "x-population-state";
-
-export function populationState(headers: Pick<Headers, "get">): PopulationState | null {
-  const value = headers.get(POPULATION_STATE_HEADER);
-  return value === "fresh" || value === "stale" || value === "unavailable" ? value : null;
-}
-
-/** A live count as shown: unknown (`null`) when the response that carried it says the population is unavailable. */
-export function countFrom(count: number | null | undefined, state: PopulationState | null): number | null {
-  return state === "unavailable" ? null : (count ?? null);
-}
+// The `X-Population-State` reading is the explorer core's: one helper for every client of the places service.
+import { countFrom, populationState, type PopulationState } from "@explorer-core/features/places/population";
+export { countFrom, populationState, type PopulationState };
 
 type Fetched = { status: number; text: string; population: PopulationState | null };
 

@@ -96,6 +96,16 @@ describe('place detail', () => {
     expect(detail.queryByLabelText(/online$/)).toBeNull()
   })
 
+  it('shows the server count when the wallet list is longer than it', async () => {
+    // fails under the old max(list, count) rule, which showed 5
+    const session = fakeSession()
+    vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'plaza', connected_addresses: ['0x1', '0x2', '0x3', '0x4', '0x5'], user_count: 3 })
+    show(session, PLAZA)
+    const detail = within(screen.getByRole('dialog', { name: 'Genesis Plaza' }))
+    expect(await detail.findByLabelText('3 online')).toBeInTheDocument()
+    expect(detail.queryByLabelText('5 online')).toBeNull()
+  })
+
   it('shows the count of a place whose wallet list is empty', async () => {
     const session = fakeSession()
     vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'plaza', connected_addresses: [], user_count: 6 })

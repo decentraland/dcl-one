@@ -50,14 +50,16 @@ export async function fetchDestinations(params: DestinationParams = {}, options:
   return { data, total: envelope.total, copy: readCopy(raw), received: envelope.data.length };
 }
 
-/** Hide unfinished catalogue entries on the default public view; explicit searches and personal views keep their matches. */
+/** Hide unfinished catalogue entries on the default public view; explicit searches and personal views keep their matches.
+    A World's empty-looking entry is hidden only on a known count: an unknown count (`null`) neither shows a placeholder
+    World nor hides a World that may have players. */
 export function hiddenFromBrowse(place: Place): boolean {
   const title = place.title?.trim().toLowerCase() ?? "";
   if (title === "empty" || title.includes("interactive-text")) return true;
   if (!place.world && place.title?.startsWith("Road at ") && place.categories.length === 0) return true;
-  if (isPlaceholderThumbnail(place.image) && !(place.world && (place.user_count ?? 0) > 0)) return true;
+  if (isPlaceholderThumbnail(place.image) && !(place.world && (place.user_count === null || place.user_count > 0))) return true;
   const contact = place.contact_name?.trim().toLowerCase();
-  return !place.owner && (!contact || contact === "sdk") && (!place.world || (place.user_count ?? 0) === 0);
+  return !place.owner && (!contact || contact === "sdk") && (!place.world || place.user_count === 0);
 }
 
 /** The place at a `x,y` parcel, for the `/places/place/<x,y>` address. */

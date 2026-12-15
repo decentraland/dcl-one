@@ -9,7 +9,7 @@ export const PLACES_LIMIT = 40;
 export { isPlaceholderThumbnail, placeViewerOf, type PlaceViewer } from "../place-view";
 
 /** `population` is the state the answer carried: `unavailable` makes the place's live count unknown (null). */
-export function normalizePlace(p: PlaceWire, population: PopulationState | null = null) {
+export function normalizePlace(p: PlaceWire, population: PopulationState | null) {
   return {
     ...p,
     title: p.title ?? null,

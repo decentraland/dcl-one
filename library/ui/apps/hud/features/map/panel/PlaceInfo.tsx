@@ -292,9 +292,9 @@ export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, o
           created by <b>{place.contact_name}</b>
         </p>
         <div className={styles.stats}>
-          <span className={styles.statsDot} />
           {place.user_count != null && (
             <>
+              <span className={styles.statsDot} />
               <MaskIcon src={PANEL_ART.players} size={22} />
               <span>{place.user_count}</span>
             </>

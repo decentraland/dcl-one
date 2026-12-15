@@ -4,6 +4,7 @@
 // it was served from), NOT the world realm the engine is connected to — so it can't be used
 // to locate the catalyst. Every service base comes from the ENGINE via
 // `BevyApi.getServiceUrls()`: its override, else its composition from the base domain.
+import { populationState, type PopulationState } from '@explorer-core/features/places/population'
 import { BevyApi } from './bevy-api'
 
 /** The services the bridge calls, by their web param (crates/system_api_types/src/services.rs). */
@@ -65,27 +66,6 @@ export async function getJson<T>(url: string): Promise<T | undefined> {
 
 type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
-/** What the places and events services say about the live counts in an answer (`X-Population-State`):
- *  `unavailable` means the counts are not a reading, so a surface shows none. `null`: the route sent no state. */
-export type PopulationState = 'fresh' | 'stale' | 'unavailable'
-
-/** The state in a kernel answer's headers: a `Headers`, or the plain object it becomes once serialized. */
-export function populationOf(headers: unknown): PopulationState | null {
-  let value: unknown
-  if (headers != null && typeof (headers as { get?: unknown }).get === 'function') {
-    value = (headers as { get(name: string): unknown }).get('x-population-state')
-  } else if (headers != null && typeof headers === 'object') {
-    const entry = Object.entries(headers).find(([name]) => name.toLowerCase() === 'x-population-state')
-    value = entry?.[1]
-  }
-  return value === 'fresh' || value === 'stale' || value === 'unavailable' ? value : null
-}
-
-/** The rows with `user_count` unknown (null) when the answer said the population is unavailable. */
-export function withKnownCounts<T extends { user_count?: number | null }>(rows: T[], state: PopulationState | null): T[] {
-  return state === 'unavailable' ? rows.map((row) => ({ ...row, user_count: null })) : rows
-}
-
 /** A JSON request the engine signs as the player; the whole parsed body, for answers that carry
  *  more than `data` (a page's `total`). */
 export async function signedBody<T>(url: string, method: Method = 'GET', body?: object): Promise<T | undefined> {
@@ -108,7 +88,7 @@ export async function signedBodyWithState<T>(
     meta: META
   })
   if (!result.ok) throw new HttpError(result.status, result.body, result.statusText)
-  const population = populationOf(result.headers)
+  const population = populationState(result.headers)
   if (!result.body) return { body: undefined, population }
   return { body: JSON.parse(result.body) as T, population }
 }

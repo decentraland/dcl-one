@@ -185,14 +185,17 @@ function isJunkContactName(name?: string | null): boolean {
   return !trimmed || trimmed === 'sdk'
 }
 
-/** Test deploys, auto roads, "Empty" scenes and placeholder covers — hidden like decentraland.org/places does. */
+/** Test deploys, auto roads, "Empty" scenes and placeholder covers — hidden like decentraland.org/places does. A
+ *  World's empty-looking entry is hidden only on a known count: an unknown one (`null`) neither shows a placeholder
+ *  World nor hides a World that may have players. */
 export function isHiddenPlace(p: DiscoverPlace): boolean {
+  const players = placePlayers(p)
   const title = (p.title ?? '').trim().toLowerCase()
   if (title.includes('interactive-text') || title === 'empty') return true
   if (!p.world && (p.title?.startsWith('Road at ') ?? false) && (p.categories?.length ?? 0) === 0) return true
-  if (isPlaceholderImage(p.image) && !(p.world && (placePlayers(p) ?? 0) > 0)) return true
+  if (isPlaceholderImage(p.image) && !(p.world && (players === null || players > 0))) return true
   if (p.owner || !isJunkContactName(p.contact_name)) return false
-  return p.world ? (placePlayers(p) ?? 0) === 0 : true
+  return p.world ? players === 0 : true
 }
 
 export type PlaceTeleport =

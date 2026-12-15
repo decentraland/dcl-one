@@ -89,14 +89,14 @@ const CompatiblePlaceRowSchema = PlaceRowSchema.extend({
 });
 
 /** `population` is the state the response carried: `unavailable` makes the row's live count unknown (null). */
-export function parsePlace(raw: unknown, population: PopulationState | null = null): Place | null {
+export function parsePlace(raw: unknown, population: PopulationState | null): Place | null {
   const r = CompatiblePlaceRowSchema.safeParse(raw);
   if (r.success) return normalizePlace(r.data, population);
   reportSchemaDrift("Place", r.error.issues);
   return null;
 }
 
-export function parsePlaces(raw: unknown[], population: PopulationState | null = null): Place[] {
+export function parsePlaces(raw: unknown[], population: PopulationState | null): Place[] {
   return (raw ?? []).map((row) => parsePlace(row, population)).filter((p): p is Place => p !== null);
 }
 
