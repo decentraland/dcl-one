@@ -7,6 +7,7 @@
 //! reader lands).
 
 pub mod admin;
+pub mod compare;
 pub mod content_quality;
 pub mod derive;
 pub mod destinations;

@@ -16,6 +16,68 @@ The `creator_address` filter of `/api/places`, `/api/map/places` and `/api/desti
 
 `GET /api/places` also reads `only_served_creator`, a parameter of this node's own. As `true` beside `creator_address`, it narrows the filter to the column alone, so every row answered serves that wallet as its `creator_address`, and the page and `total` count nothing else; any other value, or the flag without `creator_address`, changes nothing. It reads `place_creator_idx` only. The tip screen in `apps/sites` (`fetchCreatorPlace`) asks with it, so a mirrored document's own creator never selects the place it shows. The flag does not tell a place a wallet deployed from one whose scene names that wallet: a deployer who names a wallet as creator makes their place a candidate for that wallet's tip screen, which shows a place only when exactly one is answered, so a second place naming the wallet leaves the screen without one. The screen applies the same comparison to the rows it receives, which covers a node that does not read the parameter.
 
+## Comparing a derived catalogue with the mirrored one
+
+A node that mirrors the old places service holds its Genesis catalogue as mirrored rows. Turning the mirror off with `PLACES_DERIVE_FROM_CONTENT` on makes the `places-derive` job derive a place from every active scene deployment the node holds. The job neither updates nor removes a Genesis row the mirror wrote, so those rows stay beside the derived ones. Before doing so, measure how the two catalogues differ:
+
+```sh
+catalyst explore compare-places --database-url "$DATABASE_URL" --samples 5 | jq .
+```
+
+The command is read-only. It derives, in memory, the places a whole-catalogue pass would hold from every active scene deployment, whatever `PLACES_DERIVE_FROM_CONTENT` and `PLACES_MIRROR_UPSTREAM` say on the node, and compares them with the mirrored Genesis rows. Every read shares one read-only transaction, so the scenes and the places come from one instant and no row is written, stamped or pruned; it can run beside a serving node. That transaction holds an `ACCESS SHARE` lock on each table it reads (`content.deployments`, `content.local_entities`, `content.content_files`, `explore.place`) until it ends: a migration that needs an `ACCESS EXCLUSIVE` lock on one of them waits behind it, and the node's traffic on that table queues behind the migration. Do not run it beside `catalyst schema migrate`. It reads every active scene deployment and every mirrored Genesis place once. Logs go to standard error and the report, one JSON object, to standard output. `--samples` (0 to 100, 5 by default) bounds every list of rows in the report; a sampled text is cut to 200 characters and a list to 20 items.
+
+Each derived place is matched to one mirrored row, at most, in three steps:
+
+1. By id: the mirrored row whose id is the UUIDv5 (URL namespace) of the derived place's deployment entity id. That is the id a place takes from the deployment that creates it ([decision](../../../docs/adr/2026-12-02-place-ids-from-the-creating-deployment.md)), wherever its parcels are. A place the old service created with a random id, or one redeployed since it was created, which keeps the id of the deployment that created it (the command does not follow a place back through its redeployments), is matched in the next steps. A disabled row is matched by id only where no enabled row is left on the derived place's base parcel once the enabled rows are matched by id: the old service lists that enabled row there, so the derived place is matched to it in the next step. The disabled row is left to the later steps: another derived place that shares one of its parcels, with no enabled row there, can still be matched to it, and otherwise it ends in `only_mirrored`. That is the case of a place replaced by another scene's place, whose scene was then undeployed so the first scene is active again.
+2. By base parcel: among the rows left, the one with the same base parcel; an enabled row first, then the newest deployment, then the smallest id.
+3. By a shared parcel: among the rows left, an enabled row first, then the row sharing the most parcels, then as on a base parcel. A disabled row is matched only where no enabled row shares a parcel, so a derived place whose only neighbour is a disabled row left by a replaced scene is matched to it rather than counted in `only_derived`. The derived places are taken in base parcel order, each to its best row still free.
+
+`totals`:
+
+- `scenes`: active scene deployments read; `scenes_without_a_place` of them name no scene or no base parcel, and no place is derived from them.
+- `derived`: the places the pass would hold, one per base parcel (a later deployment on a base parcel replaces an earlier one); `mirrored`: the mirrored Genesis rows, disabled ones included.
+- `matched_by_id`: pairs on the id; `matched`: pairs on the base parcel; `matched_by_overlap`: pairs on a shared parcel alone.
+- `only_derived`: derived places with no mirrored row. A scene this node accepted itself and the old service does not list is among them only when no mirrored row is left for it in the steps above: a disabled row can be, by its id, on its base parcel, or by a parcel no enabled row shares.
+- `only_mirrored`: mirrored rows with no derived place; `only_mirrored_disabled` of them are disabled.
+
+`derived` is `matched_by_id` + `matched` + `matched_by_overlap` + `only_derived`, and `mirrored` is `matched_by_id` + `matched` + `matched_by_overlap` + `only_mirrored`. `only_derived` and `only_mirrored` list sample rows of each.
+
+`fields` has one entry per compared field, over the pairs matched on their base parcel, except `base_position`, on which those pairs agree by construction. `matched_by_id.fields` and `matched_by_overlap.fields` have every field, `base_position` included, for the pairs matched by id and by a shared parcel; `matched_by_id.samples` names those pairs with both base parcels, and `matched_by_overlap.samples` also says how many parcels they share. Each entry carries:
+
+- `differing`: the pairs whose values differ;
+- `following_legacy_rule`: how many of those hold, on the mirrored side, exactly what the old service's rule gives for the same scene. The rest are differences the rule does not account for: a mirrored row that is stale, edited, or built from another deployment. A field with no such rule omits the key;
+- `legacy_rule_note`, on `image` only: how its `following_legacy_rule` is decided, since the command does not rebuild the old service's image (below);
+- `order_only`, on `positions` only: the pairs that cover the same parcels and store the list differently (another order, or a parcel repeated). They are not in `differing`;
+- `expected_to_differ` and `reason`, on `owner` and `creator_address`: a pair may differ by design (below);
+- `differing_as_expected`, on the same two: how many of `differing` are such pairs. A pair can count both here and in `following_legacy_rule` (a scene that names no owner, whose mirrored row stores none, and whose derived place serves the signer), so the two do not add up;
+- `unexplained`, on every field: the pairs of `differing` that neither `following_legacy_rule` nor `differing_as_expected` counts, each pair once. On a field with neither rule it equals `differing`;
+- `samples`: rows with both values, the ones neither a legacy rule nor an expected difference accounts for first. On `owner` and `creator_address` each sample says whether it differs as expected (`as_expected`).
+
+The values are compared as stored, apart from representation: an empty text counts as none, wallets compare in lowercase, `deployed_at` to the millisecond, `image` by the content hash after `/contents/`, since each catalogue names its own content server, and `positions` as a set of parcels, since the map and the derive job's overlap check read them without order. The compared fields and the old service's rule for each:
+
+| Field | Derived place | Old service's rule |
+| --- | --- | --- |
+| `title` | the scene's title, trimmed; none when empty | the first 50 characters, or `Untitled` |
+| `description` | the scene's description, trimmed | the description with its markup stripped, safe links kept |
+| `positions` | the scene's parcels in the order it lists them | the deployment's pointers, sorted; compared as a set, and a difference of order alone is counted in `order_only` |
+| `base_position` | the scene's base parcel, else the deployment's first pointer | the scene's base parcel, else the first sorted pointer |
+| `owner` | what the derive job serves ([above](#places-derived-from-scene-deployments)) | the scene metadata's `owner` |
+| `creator_address` | what the derive job serves, from the deployment's metadata (the command does not read `scene.json`) | the creator the scene names |
+| `contact_name` | the scene's contact name | the same, none when it is the template's `author-name` |
+| `content_rating` | the scene's rating, none when it names none | the scene's rating in the stored codes (`E` reads `T`, `M` reads `A`, none or unknown reads `RP`); on a redeployment the old service keeps a place's stricter earlier rating, which counts here as not following the rule |
+| `categories` | at most three known categories from the scene's tags | none; compared as a set, without `poi` and `featured` |
+| `image` | the scene's navmap thumbnail among its files | without a thumbnail the old service stores a generated map image, and a derived place none. The command does not rebuild that image's URL: a differing pair follows the rule when the derived image is none and the mirrored one is not a content file (no `/contents/` hash). With a thumbnail on either side, a differing pair does not follow it |
+| `sdk` | the scene's `runtimeVersion` | none |
+| `deployed_at` | the deployment's timestamp | none |
+| `disabled` | never | none; an operator's or the old service's disable |
+
+Expected differences:
+
+- `owner` and `creator_address`: a derived place can serve the address that signed its deployment ([above](#places-derived-from-scene-deployments)), and the old service stores what the scene names. The command decides each pair by the value it observes, not by the derive rule: a differing pair counts in `differing_as_expected` when the derived value is the deployment's signer, in lowercase, and the mirrored value is another. A differing pair whose derived value is not the signer is not expected. Their `following_legacy_rule` counts the rows where the mirrored value is the one the scene names.
+- `not_compared` lists what differs by construction and is not compared row by row: the id (the derive job decides a place's id when it writes the row and the command does not evaluate it: the `id` of an `only_derived` row is the base parcel id the derivation computes, which the job may replace; a mirrored row is matched on its id only in the first step above, and the command does not evaluate what is recorded under the old id, such as this node's likes and favorites and an operator's moderation and ranking decisions), the counters and rates (`likes`, `dislikes`, `favorites`, `like_rate`, `like_score`, `user_visits`), curation (`highlighted`, `highlighted_image`, `ranking`, `exclude_from_ranking`, the `poi` and `featured` categories), `created_at` and `updated_at`, and the world flag (only Genesis rows are read).
+
+Two things the job does are outside the comparison. It reads each scene's stored `scene.json` for `sdk` and the scene's creator, where the command reads the deployment's metadata alone. And it applies the moderation and ranking decisions an operator recorded for a place id to the row it writes under that id; the command applies none.
+
 ## Player counts
 
 Genesis City cards and the most-active sort use the player count recorded for each hot scene’s base parcel. World cards use the recorded world population. Both come from the latest presence snapshot, collected every five minutes by default and cached by Places for 30 seconds. The optional connected-wallet list comes from the scene or world room. The catalogue’s `as_of` marks the catalogue mirror’s last pass.
