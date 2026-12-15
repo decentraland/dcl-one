@@ -87,7 +87,7 @@ struct Upstream {
     scenes_queries: Vec<String>,
     /// Holds the next `/scenes` request until the test releases it.
     gate: Option<Arc<Gate>>,
-    /// Every request the upstream answered, whatever its path.
+    /// Every request, including 503s counted before the per-path handlers.
     requests: usize,
     /// Simulate an unavailable origin while recording attempted requests.
     unavailable: bool,
@@ -893,8 +893,8 @@ async fn worlds_cutover_serves_local_data_and_never_asks_the_retired_source() {
             .await
             .unwrap();
     }
-    // Keep every non-fixture host off the network and record attempts, including
-    // an accidental fallback to the built-in Worlds host.
+    // Observe non-fixture hosts for initial Content requests. The Worlds fill
+    // and scheduled refresh are guarded separately by the absent mirror settings.
     let unexpected_host = Arc::new(AtomicBool::new(false));
     let probe = unexpected_host.clone();
     let proxy_target = former_source.clone();
@@ -949,11 +949,11 @@ async fn worlds_cutover_serves_local_data_and_never_asks_the_retired_source() {
     assert_eq!(content_calls(&peer, &control_cid), 1);
     assert_eq!(retired.lock().requests, before_controls + 2);
     let retired_calls = retired.lock().requests;
-    let peer_calls = peer.lock().requests;
     drop(storage);
 
     // Rebuild the serving states and job registry over the same persisted inputs.
     for admitted in [true, false] {
+        let peer_calls = peer.lock().requests;
         let storage = Arc::new(Storage::from_config(&folder.0).await.unwrap());
         let http = catalyst::http::Outbound::for_tests();
         let mirror = MirrorSettings::from_config(&config, &[]).unwrap();
@@ -1072,8 +1072,8 @@ async fn worlds_cutover_serves_local_data_and_never_asks_the_retired_source() {
             }
         );
         let world = WorldName::parse(selected).unwrap();
-        let access = policy
-            .can_access(
+        let can_access = || {
+            policy.can_access(
                 &world,
                 &visitor,
                 None,
@@ -1081,10 +1081,9 @@ async fn worlds_cutover_serves_local_data_and_never_asks_the_retired_source() {
                 None,
                 chrono::Utc::now().naive_utc(),
             )
-            .await
-            .unwrap();
+        };
         assert_eq!(
-            access,
+            can_access().await.unwrap(),
             if admitted {
                 Access::Allowed(AccessGrant::AllowListed)
             } else {
@@ -1106,6 +1105,7 @@ async fn worlds_cutover_serves_local_data_and_never_asks_the_retired_source() {
             .execute(pool)
             .await
             .unwrap();
+            assert_eq!(can_access().await.unwrap(), Access::NotAllowed);
         } else {
             // An arbitrary missing CID can still ask the Content peer.
             assert_eq!(

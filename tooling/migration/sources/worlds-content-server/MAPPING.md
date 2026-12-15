@@ -216,9 +216,12 @@ blocks are allowed. Take both exports from the running configurations.
 `BLOCKED_WORLD_NAMES` matches the whole world name, including for names without
 rows. Use it to carry the source's exact blocks. The shared banned-name list
 strips name suffixes during its checks and can affect sibling names.
-Verify the block on deployment, `/about`, `/permissions`, and room admission.
-A blocked name can still have held scenes listed by `/scenes`. Files requested
-by CID follow the separate content denylist.
+Verify the block on deployment, `/about`, and room admission.
+For `GET /permissions`, expect the default access setting. Stored grants and
+the owner can still appear. A name blocked only on the target can still acquire
+scenes by mirroring or by a fill while the Worlds source is configured.
+`/scenes` can list held scenes for blocked names. Files requested by CID
+follow the separate content denylist.
 
 The `world_scene` load locks affected worlds and active identities in order,
 stages exact retiring bindings, deletes their backing scenes, then retires
