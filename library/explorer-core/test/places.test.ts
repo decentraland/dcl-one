@@ -133,7 +133,7 @@ describe('placeTeleport', () => {
 })
 
 describe('isHiddenPlace with an unknown count', () => {
-  const junkWorld: DiscoverPlace = { id: 'w2', title: 'Quiet', image: '', positions: ['0,0'], owner: null, contact_name: 'sdk', world: true, world_name: 'quiet.dcl.eth' }
+  const junkWorld: DiscoverPlace = { id: 'w2', title: 'Quiet', description: '', image: '', positions: ['0,0'], owner: null, contact_name: 'sdk', world: true, world_name: 'quiet.dcl.eth' }
 
   it('hides a junk World only when its count is known to be empty', () => {
     expect(isHiddenPlace({ ...junkWorld, image: 'https://img/real.png', user_count: 0 })).toBe(true)

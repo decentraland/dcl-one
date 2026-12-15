@@ -61,6 +61,7 @@ describe('map place panel: stats row', () => {
   it('draws neither the dot nor a number while the count is unknown', () => {
     const stats = showPlace(null)
     expect(stats.querySelector('[class*="statsDot"]')).toBeNull()
-    expect(stats.textContent).not.toMatch(/^\s*\d/)
+    // the number's own span is gone, leaving the like rate alone
+    expect(stats.querySelectorAll('span').length).toBeLessThan(showPlace(7).querySelectorAll('span').length)
   })
 })
