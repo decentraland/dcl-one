@@ -12,6 +12,7 @@
 - Tracked documentation must stand alone without local plans or private ledger exports.
 - For tracked documentation, ADRs, agent instructions, comments and PR prose, apply the [public-prose rule](rendering/bevy-explorer/docs/guidelines/contributing.md#public-prose), including its pre-publication search.
 - Make focused edits; preserve other agents' work.
+- When a change alters what a page, component or scene looks like, capture it yourself before you ask a question or finish: one pair of your branch and `main` at the same size for each view, look or window shape it changes, checked to show your change, attached to the question or the PR description. A preview link counts only when it serves your branch. If you cannot render it, say so and what you need; never promise captures later or leave them to someone else, and never ask someone to choose between visual options they cannot see.
 - Top-level tool versions (toolchains and system tools) are pinned in `tooling/versions.toml`, per the [Windows tool versions ADR](docs/adr/2026-12-01-windows-tool-versions.md); library dependencies stay in each workspace's own manifest and lockfile. Consumers still repeat some of these versions; a version change updates those copies in the same change.
 - When a build, test or tool fails because a tool is missing or at the wrong version: on Windows, run `make windoctor`, show the user the install commands it prints, and after the user approves them run `make windoctor-install DEPS=<tool> YES=1`; `YES=1` also runs the commands the wrapper prints for the Visual Studio C++ Build Tools, rustup and rust-script when one is missing; on Linux and macOS, use the Nix development shell (`nix develop`, [development](docs/development.md)).
 - Before merging a PR or enabling auto-merge, follow [PR merge verification](docs/pr-merge-verification.md).
@@ -20,10 +21,14 @@ For formal verification of LiveKit or networking decisions, or maintenance of
 their proof evidence, use
 [verify-dcl-networking](.claude/skills/verify-dcl-networking/SKILL.md).
 
+Before writing a new Explorer engine feature or mechanism, use
+[engine-design-note](.claude/skills/engine-design-note/SKILL.md); before requesting the engine
+code owner's review, use [engine-pr-ready](.claude/skills/engine-pr-ready/SKILL.md).
+
 For an issue-based review of service availability or recovery across replicas, use
 [service-reliability-reviewer](.claude/skills/service-reliability-reviewer/SKILL.md).
 
-To remove an upstream dependency or independently review a proposed removal, use
+To isolate `dcl-one` from upstream content or independently review a proposed removal, use
 [upstream-removal-specialist](services/catalyst/.claude/agents/upstream-removal-specialist.md).
 From the repository root, give a fresh agent session the linked instructions.
 Sessions started in `services/catalyst/` can use the registered

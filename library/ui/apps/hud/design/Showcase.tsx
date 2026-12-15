@@ -578,22 +578,19 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
   ),
 
   ShopCardTile: () => (
-    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 150px)', gap: '28px 24px', paddingBottom: 115 }}>
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 150px)', gap: '26px 24px' }}>
       <ShopCard
         variant="tile"
         name="On sale emote"
         rarity="epic"
-        categoryIcon={<Icon name="emotes" size={15} />}
-        ribbon="On sale"
+        categoryIcon={<Icon name="emotes" size={20} />}
         price={<ShopCardPrice kind="credits" coin amount="13" />}
         headingLevel={3}
         actions={
           <>
-            <Button appearance="hud" size="card">
-              Buy
-            </Button>
-            <Button appearance="hud" variant="secondary" size="cardIcon" href="https://decentraland.org/shop/item/0xa42e166edac870aa5351b098ae6458d39ca0fca6/0" target="_blank" rel="noopener" aria-label="Open On sale emote on the web">
-              <GeneralExternalLink size={20} aria-hidden="true" />
+            <Button size="sm">Buy</Button>
+            <Button variant="secondaryLight" size="sm" href="https://decentraland.org/shop/item/0xa42e166edac870aa5351b098ae6458d39ca0fca6/0" target="_blank" rel="noopener" aria-label="Open On sale emote on the web">
+              <GeneralExternalLink size={16} aria-hidden="true" />
             </Button>
           </>
         }
@@ -602,16 +599,15 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
         variant="tile"
         name="Listed item"
         rarity="legendary"
-        categoryIcon={<Icon name="emotes" size={15} />}
+        categoryIcon={<Icon name="emotes" size={20} />}
         headingLevel={3}
         actions={
-          <Button appearance="hud" variant="secondary" size="card" href="https://decentraland.org/shop/item/0xa42e166edac870aa5351b098ae6458d39ca0fca6/0" target="_blank" rel="noopener">
+          <Button variant="secondaryLight" size="sm" href="https://decentraland.org/shop/item/0xa42e166edac870aa5351b098ae6458d39ca0fca6/0" target="_blank" rel="noopener" endIcon={<GeneralExternalLink aria-hidden="true" />}>
             View
-            <GeneralExternalLink size={20} aria-hidden="true" />
           </Button>
         }
       />
-      <ShopCard variant="tile" name="Base item" rarity="base" categoryIcon={<Icon name="emotes" size={15} />} headingLevel={3} />
+      <ShopCard variant="tile" name="Base item" rarity="base" categoryIcon={<Icon name="emotes" size={20} />} headingLevel={3} />
     </div>
   ),
 

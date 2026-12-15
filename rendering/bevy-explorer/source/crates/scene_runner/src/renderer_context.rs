@@ -3,7 +3,7 @@ use std::{num::NonZeroU64, sync::Arc};
 use bevy::{platform::collections::HashSet, prelude::*};
 
 use common::{
-    structs::{PortableExperiencesToggle, SpawnPoint},
+    structs::{names_local_file_paths, PortableExperiencesToggle, SpawnPoint},
     util::{dcl_assert, RingBuffer},
 };
 use console::log_ring;
@@ -193,6 +193,14 @@ pub(crate) const STARTUP_TICKS: u32 = 5;
 impl RendererSceneContext {
     pub fn broken(&self) -> bool {
         matches!(self.state, SceneState::Broken)
+    }
+
+    /// Whether the player is asked (`SendLocalFilePaths`) before what the scene plays on them goes
+    /// out to other players: it is a portable served by a local dev server. Any other scene of such
+    /// a server is the realm's own, and the players in that realm have it from the same server,
+    /// paths and all.
+    pub fn asks_to_send_local_file_paths(&self) -> bool {
+        self.is_portable && names_local_file_paths(&self.hash)
     }
 
     /// The scene has run past its [`STARTUP_TICKS`] with nothing blocking it (its glTFs loaded).

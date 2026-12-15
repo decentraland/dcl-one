@@ -12906,7 +12906,7 @@ async fn credits_attach_the_maintenance_tick_and_no_fulfilment_or_escrow_job() {
     };
     let state = test_state(pool, StateCfg::default());
     let jobs = crate::jobs::Jobs::new();
-    state.spawn_jobs(&jobs);
+    state.spawn_jobs(&jobs).await;
     let names: Vec<String> = jobs.report().into_iter().map(|j| j.name).collect();
     assert!(
         names.iter().any(|n| n == super::maintenance::JOB_NAME),
