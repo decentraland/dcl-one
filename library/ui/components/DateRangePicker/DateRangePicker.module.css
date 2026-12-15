@@ -294,7 +294,7 @@
   }
 
   /* The selects need a wider column than a month's name: below 1024px the presets go above the two months, below 768px
-     the months go one under the other, and on the narrowest phones the selects take the row under the arrows. */
+     the months go one under the other, and below 390px the selects take the row under the arrows. */
   @media (max-width: 1023px) {
     .picker[data-month-select]:not([data-compact]):has(.presets) {
       grid-template-columns: minmax(0, 1fr);
@@ -323,7 +323,7 @@
     }
   }
 
-  @media (max-width: 359px) {
+  @media (max-width: 389px) {
     .picker[data-month-select] .monthSelects {
       margin: var(--dcl-space-32) 0 var(--dcl-space-8);
     }

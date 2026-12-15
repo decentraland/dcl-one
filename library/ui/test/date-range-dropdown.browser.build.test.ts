@@ -241,11 +241,23 @@ describe('when the first month is named by its month and year selects', () => {
     `)
   const whole = { count: 2, clipped: [], underArrow: false, scroll: 0 }
 
+  // The page's font is the machine's. A wide one leaves room for Inter and for what each platform falls back to.
+  const openWide = async (width: number, extra: string) => {
+    await open(width, 'start', extra)
+    await b.evaluate(`
+      (() => {
+        const style = document.createElement('style')
+        style.textContent = '* { font-family: Verdana, "DejaVu Sans", sans-serif !important }'
+        document.head.append(style)
+      })()
+    `)
+  }
+
   // Spanish has the longest month name of the languages tried: septiembre.
-  it.each([320, 360, 390, 767, 768, 820, 1023, 1024, 1440])(
+  it.each([320, 360, 389, 390, 767, 768, 820, 1023, 1024, 1440])(
     'should show them whole and clear of the arrows beside the presets at %ipx',
     async (width) => {
-      await open(width, 'start', '&months=select&presets=1&min=2020-01-01&locale=es')
+      await openWide(width, '&months=select&presets=1&min=2020-01-01&locale=es')
       await b.evaluate(
         '[...document.querySelectorAll("[role=dialog] button")].find(b => b.textContent === "Custom")?.click()'
       )
@@ -254,10 +266,11 @@ describe('when the first month is named by its month and year selects', () => {
     }
   )
 
-  it.each([320, 360, 390, 641, 767])(
+  it.each([320, 360, 389, 390, 641, 767])(
     'should show them whole in the two-month layout a host keeps at %ipx',
     async (width) => {
-      await open(width, 'start', '&months=select&presets=1&min=2020-01-01&locale=es&compact=0')
+      await openWide(width, '&months=select&presets=1&min=2020-01-01&locale=es&compact=0')
+      await frames()
       expect(await selects()).toEqual(whole)
     }
   )
