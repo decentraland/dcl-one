@@ -1,27 +1,11 @@
-/* Not in Figma: the Explorer HUD's control hints, a 38px dark square that opens a 482px list above it, and the
-   key outline its rows show. These rules sit outside the cascade layer: the button is a native control a
-   host's reset would restyle, and the caller places the button with its own class. The button's 22 % black,
-   its 6 % white hover, the box sizes, the half-pixel offsets and the 19px line height have no token. */
+/* The Explorer HUD's control hints: Figma's button-icon (Squared Dark, md, a shared Button) that opens a 482px list
+   above it, and the key outline its rows show. The list is not in Figma. These rules sit outside the cascade layer,
+   and the caller places the button with its own class. The box sizes, the half-pixel offsets and the 19px line
+   height have no token. */
 .root {
   position: relative;
-  width: 38px;
-  height: 38px;
-}
-.button {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 38px;
-  height: 38px;
-  border: 0;
-  border-radius: var(--dcl-radius-md);
-  background: rgba(0, 0, 0, 0.22); /* = HUD --scrim-40 */
-  color: var(--dcl-neutrals-snow);
-  cursor: pointer;
-}
-.button:hover,
-.button[aria-expanded='true'] {
-  background: rgba(255, 255, 255, 0.06); /* = HUD --fill-faint */
+  width: 40px;
+  height: 40px;
 }
 .popover {
   position: absolute;

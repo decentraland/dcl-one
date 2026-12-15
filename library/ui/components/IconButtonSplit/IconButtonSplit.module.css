@@ -1,0 +1,40 @@
+@layer dcl.reset, dcl.foundations, dcl.components;
+
+@layer dcl.components {
+  /* Figma's icon button-split: a Transparencies/Black 60 plate, 1px of padding and 1px between its two buttons,
+     where a 1px White 10 rule runs the button's length. Its corners follow the buttons' size, as button-icon's do;
+     the 4px corners of xxs have no token. */
+  .root {
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    padding: 1px;
+    border-radius: var(--dcl-radius-md);
+    background: var(--dcl-transparencies-black-60);
+  }
+  .root[data-orientation='vertical'] {
+    flex-direction: column;
+  }
+  .root[data-size='xl'] {
+    border-radius: var(--dcl-radius-lg);
+  }
+  .root[data-size='sm'] {
+    border-radius: var(--dcl-radius-sm);
+  }
+  .root[data-size='xs'] {
+    border-radius: var(--dcl-radius-xs);
+  }
+  .root[data-size='xxs'] {
+    border-radius: 4px;
+  }
+  .rule {
+    flex: none;
+    align-self: stretch;
+    width: 1px;
+    background: var(--dcl-transparencies-white-10);
+  }
+  .root[data-orientation='vertical'] .rule {
+    width: auto;
+    height: 1px;
+  }
+}

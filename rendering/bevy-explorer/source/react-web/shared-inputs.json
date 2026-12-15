@@ -2083,10 +2083,6 @@
           "kind": "regular"
         },
         {
-          "name": "icon-keyboard.webp",
-          "kind": "regular"
-        },
-        {
           "name": "icon-left-click.webp",
           "kind": "regular"
         },
@@ -2100,14 +2096,6 @@
         },
         {
           "name": "icon-randomize-outfit.png",
-          "kind": "regular"
-        },
-        {
-          "name": "icon-redo.png",
-          "kind": "regular"
-        },
-        {
-          "name": "icon-undo.png",
           "kind": "regular"
         },
         {
@@ -10332,6 +10320,10 @@
           "kind": "directory"
         },
         {
+          "name": "IconButtonSplit",
+          "kind": "directory"
+        },
+        {
           "name": "InputExplorerNames",
           "kind": "directory"
         },
@@ -11644,6 +11636,23 @@
         },
         {
           "name": "HintsButton.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/IconButtonSplit",
+      "entries": [
+        {
+          "name": "IconButtonSplit.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "IconButtonSplit.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "IconButtonSplit.tsx",
           "kind": "regular"
         }
       ]
@@ -15466,10 +15475,6 @@
       "sha256": "9db3361f689b4791caf416de1ad07a1c3814688345c0ccf94891ac2fe491824b"
     },
     {
-      "path": "library/ui/apps/hud/assets/backpack/icon-keyboard.webp",
-      "sha256": "a07a0c7ad60853f0f7fdb8e7495c2b905ded923531e13d8dca94665500522d0e"
-    },
-    {
       "path": "library/ui/apps/hud/assets/backpack/icon-left-click.webp",
       "sha256": "a2ea59f35cad4e7260e2fc4eea05f6226d2ea414f18d11f904fb43d0ec4a2ed1"
     },
@@ -15480,14 +15485,6 @@
     {
       "path": "library/ui/apps/hud/assets/backpack/icon-randomize-outfit.png",
       "sha256": "820a328ecee1e9fa89fd13070a06915a87668264e8e15f2b30d2825f43854ae1"
-    },
-    {
-      "path": "library/ui/apps/hud/assets/backpack/icon-redo.png",
-      "sha256": "2ab29ff49b2e1e3c76f2090910fa37c523fbfa620b8ab60df53a3e7f17478f29"
-    },
-    {
-      "path": "library/ui/apps/hud/assets/backpack/icon-undo.png",
-      "sha256": "a3c2e15c0b82fd1a8438bee8f0ad33f99cdd2902aeea44e5df46718c542e382f"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/icon-visible.webp",
@@ -17135,7 +17132,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/HintsButton.tsx",
-      "sha256": "43319d315358e92faddc2f9cde31f40c0215758e8f95463fa4b554b2a80db4a3"
+      "sha256": "9b960a278387981f6dfe0d91a021751144c029d33ec5000658056a063e89f06a"
     },
     {
       "path": "library/ui/apps/hud/design/IconButton.tsx",
@@ -17251,11 +17248,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
-      "sha256": "9007470ff2df72aa45ddd82936e08b5046efcb609b33fd4b36b9905f522238d0"
+      "sha256": "e85aa417311e9eeb85407bacdc7508cd01bcd9b1e2fac8febac743e563c15688"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "6b797e59cde3d855d0f5829cd28f5f63c48ca777c8445a08d69889e8f6daddd2"
+      "sha256": "fe118afb3cee726c7e94c387aa9116a593a2bf530122fc4b61a752095292870d"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -18895,7 +18892,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hintsButton.test.tsx",
-      "sha256": "de3f5ed9a4b4e98e3ed53ab25f7e2ddfe56d228f9d594364daf6dd3cb8ddb621"
+      "sha256": "26cb1fbb22acdc19241f093f7579cc66018204c36901a35761cab5dc24c567d9"
     },
     {
       "path": "library/ui/apps/hud/test/host.ts",
@@ -21911,7 +21908,7 @@
     },
     {
       "path": "library/ui/components/Button/Button.module.css",
-      "sha256": "778a5ef51277760d996ae1e25e062a395c1042b1d79b4eed452dccfa3d5be0ef"
+      "sha256": "126a96652c222d615ff0c25273d344a6db721b6ac695d4dda91b491ea76dc2aa"
     },
     {
       "path": "library/ui/components/Button/Button.module.css.d.ts",
@@ -21919,7 +21916,7 @@
     },
     {
       "path": "library/ui/components/Button/Button.tsx",
-      "sha256": "f6fdc2d5703bb481e3b791e13a66fcd59e01f6870c4e1dd92524650b9f86cbfd"
+      "sha256": "563b6b89d4c4acce51137ea47505d9bb89da9a3e41a11ecfc06060a03758dc56"
     },
     {
       "path": "library/ui/components/Button/buttonSize.module.css",
@@ -22247,11 +22244,19 @@
     },
     {
       "path": "library/ui/components/HintsButton/HintsButton.module.css",
-      "sha256": "39e6a55ebea9029ddf4c7fd656e936a5a2a7052e078592fc18027eec64ae92fc"
+      "sha256": "85979cf9b3392f59e036299500b1a2610b06a788e00727c23488abe305eaeeea"
     },
     {
       "path": "library/ui/components/HintsButton/HintsButton.tsx",
-      "sha256": "dafaa046751f33a5ef93439bfa58586ca968b543979e9b0f69dd01ab9aed850c"
+      "sha256": "61a42c3eb192681196146e2e59d6fc053f8c9ac6d16ac8fa26018af518cf7918"
+    },
+    {
+      "path": "library/ui/components/IconButtonSplit/IconButtonSplit.module.css",
+      "sha256": "31c701d91b9ac8a36d0d9f47d3b078ff085b73b9201e1ec3e9449e060b4afe54"
+    },
+    {
+      "path": "library/ui/components/IconButtonSplit/IconButtonSplit.tsx",
+      "sha256": "f7d11f5043481af109074b0161af002852a2b5002eee6d598ab41a74d268d660"
     },
     {
       "path": "library/ui/components/InputExplorerNames/InputExplorerNames.module.css",
@@ -23031,7 +23036,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "2024e65980d2b9ed5b122141cbaf9924c1f54bdefa21c1a620df674e4d06c4e4"
+      "sha256": "8634376aa8b0429cf447ae8f4ab1ce7305a4ac2a4c649970ecbb254d6db01903"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -28297,21 +28302,6 @@
     },
     {
       "from": "library/ui/apps/hud/design/HintsButton.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-keyboard.webp",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/design/HintsButton.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-keyboard.webp",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/design/HintsButton.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-keyboard.webp",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/design/HintsButton.tsx",
       "to": "library/ui/index.ts",
       "kind": "native:runtime"
     },
@@ -30828,36 +30818,6 @@
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
       "to": "library/ui/apps/hud/assets/backpack/icon-randomize-outfit.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-redo.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-redo.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-redo.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-undo.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-undo.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-undo.png",
       "kind": "test:runtime"
     },
     {
@@ -86047,6 +86007,21 @@
     },
     {
       "from": "library/ui/components/HintsButton/HintsButton.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/HintsButton/HintsButton.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/HintsButton/HintsButton.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/HintsButton/HintsButton.tsx",
       "to": "library/ui/components/HintsButton/HintsButton.module.css",
       "kind": "native:runtime"
     },
@@ -86073,6 +86048,36 @@
     {
       "from": "library/ui/components/HintsButton/HintsButton.tsx",
       "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/IconButtonSplit/IconButtonSplit.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/IconButtonSplit/IconButtonSplit.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/IconButtonSplit/IconButtonSplit.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/IconButtonSplit/IconButtonSplit.tsx",
+      "to": "library/ui/components/IconButtonSplit/IconButtonSplit.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/IconButtonSplit/IconButtonSplit.tsx",
+      "to": "library/ui/components/IconButtonSplit/IconButtonSplit.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/IconButtonSplit/IconButtonSplit.tsx",
+      "to": "library/ui/components/IconButtonSplit/IconButtonSplit.module.css",
       "kind": "test:runtime"
     },
     {
@@ -90723,6 +90728,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/HintsButton/HintsButton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/IconButtonSplit/IconButtonSplit.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/IconButtonSplit/IconButtonSplit.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/IconButtonSplit/IconButtonSplit.tsx",
       "kind": "test:runtime"
     },
     {
@@ -98092,6 +98112,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/IconButtonSplit/IconButtonSplit.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/InputExplorerNames/InputExplorerNames.tsx",
       "kind": "type"
     },
@@ -98917,21 +98942,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-keyboard.webp",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-keyboard.webp",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-keyboard.webp",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/backpack/icon-left-click.webp",
       "kind": "native:asset"
     },
@@ -98973,36 +98983,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/backpack/icon-randomize-outfit.png",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-redo.png",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-redo.png",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-redo.png",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-undo.png",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-undo.png",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-undo.png",
       "kind": "test:asset"
     },
     {

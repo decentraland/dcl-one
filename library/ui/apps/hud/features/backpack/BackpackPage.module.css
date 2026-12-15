@@ -208,40 +208,6 @@
   transform: translateX(-50%);
   pointer-events: auto;
 }
-.historyGroup {
-  display: flex;
-  align-items: center;
-  height: 38px;
-  overflow: hidden;
-  border-radius: var(--r-md);
-  background: var(--scrim-40);
-}
-.historyDivider {
-  width: 1px;
-  height: 18px;
-  background: var(--fill-5);
-}
-.historyBtn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 38px;
-  border: 0;
-  background: transparent;
-  color: var(--text);
-  cursor: pointer;
-}
-.historyBtn:hover:not(:disabled) {
-  background-color: var(--fill-faint);
-}
-/* Locked: the content fades, the container stays. */
-.historyBtn:disabled {
-  cursor: default;
-}
-.historyBtn:disabled > * {
-  opacity: 0.2;
-}
 .card {
   position: absolute;
   left: 532px;

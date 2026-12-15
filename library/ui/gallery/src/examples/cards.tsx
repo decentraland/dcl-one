@@ -1153,8 +1153,20 @@ export const cardEntries: GalleryEntry[] = [
         render: () => (
           <div className={layout.stack}>
             <EmoteSlot number={1} />
-            <EmoteSlot number={2} name="Wave" thumbnail={covers.emote} rarity="epic" onUnequip={() => undefined} />
-            <EmoteSlot number={3} name="Dance with me" thumbnail={covers.emote} rarity="legendary" selected />
+            <EmoteSlot
+              number={2}
+              name="Wave"
+              thumbnail={covers.emote}
+              rarity="epic"
+              onUnequip={() => undefined}
+            />
+            <EmoteSlot
+              number={3}
+              name="Dance with me"
+              thumbnail={covers.emote}
+              rarity="legendary"
+              selected
+            />
           </div>
         )
       }
@@ -1173,7 +1185,10 @@ export const cardEntries: GalleryEntry[] = [
         note: 'Point at a slot that holds an item for its unequip button. A host passes its own rarity tile.',
         render: () => (
           <div className={layout.tiles}>
-            <WearableSlot label="Upper body" icon={<BackpackUpperBody size={40} aria-hidden="true" />} />
+            <WearableSlot
+              label="Upper body"
+              icon={<BackpackUpperBody size={40} aria-hidden="true" />}
+            />
             <WearableSlot
               label="Upper body"
               icon={<BackpackUpperBody size={40} aria-hidden="true" />}

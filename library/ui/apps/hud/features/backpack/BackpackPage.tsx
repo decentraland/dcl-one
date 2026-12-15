@@ -4,7 +4,7 @@
 // grid, and a right-hand detail panel. Wearables + Emotes tabs. Data via the bridge relay
 // of fetchWearablesPage; equipping goes back through setAvatar.
 
-import { Button, EmoteSlot, EmptyState, GeneralDownArrow, GeneralFilters, GeneralMarketplace, KeyCap, MaskIcon, RarityTag, Skeleton, Tag, TitleBar, Tooltip, type TitleBarSection } from '@dcl/one-ui'
+import { Button, EmoteSlot, EmptyState, GeneralDownArrow, GeneralFilters, GeneralMarketplace, GeneralRedo, GeneralUndo, IconButtonSplit, KeyCap, MaskIcon, RarityTag, Skeleton, Tag, TitleBar, Tooltip, type TitleBarSection } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { track } from '@explorer-core/lib/analytics'
 import { useOptionalSession } from '../session/SessionContext'
@@ -26,8 +26,6 @@ import hiddenIcon from '../../assets/backpack/icon-hidden.webp'
 import visibleIcon from '../../assets/backpack/icon-visible.webp'
 import leftClickIcon from '../../assets/backpack/icon-left-click.webp'
 import randomizeIcon from '../../assets/backpack/icon-randomize-outfit.png'
-import undoIcon from '../../assets/backpack/icon-undo.png'
-import redoIcon from '../../assets/backpack/icon-redo.png'
 import { COLOR_LABEL, COLOR_PRESETS, COLOR_TARGET } from '@explorer-core/features/backpack/avatarColors'
 import { isCompatible } from '@explorer-core/engine/bodyShape'
 import { hiddenBy } from '@explorer-core/engine/avatarHides'
@@ -288,15 +286,11 @@ function RandomizeBar({
   const busy = locked || history.rolling
   return (
     <div className={styles.randomizeBar}>
-      <div className={styles.historyGroup}>
-        <button type="button" className={styles.historyBtn} aria-label="Undo outfit" disabled={busy || !history.canUndo} onClick={onUndo}>
-          <MaskIcon src={undoIcon} size={20} />
-        </button>
-        <span className={styles.historyDivider} aria-hidden="true" />
-        <button type="button" className={styles.historyBtn} aria-label="Redo outfit" disabled={busy || !history.canRedo} onClick={onRedo}>
-          <MaskIcon src={redoIcon} size={20} />
-        </button>
-      </div>
+      <IconButtonSplit
+        aria-label="Outfit history"
+        start={{ label: 'Undo outfit', icon: <GeneralUndo />, disabled: busy || !history.canUndo, onClick: onUndo }}
+        end={{ label: 'Redo outfit', icon: <GeneralRedo />, disabled: busy || !history.canRedo, onClick: onRedo }}
+      />
       <Button variant="secondaryDark" size="md" disabled={busy} leadingIcon={<MaskIcon src={randomizeIcon} size={20} />} onClick={onRandomize}>
         RANDOMIZE
       </Button>
