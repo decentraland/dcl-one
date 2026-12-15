@@ -22313,7 +22313,7 @@
     },
     {
       "path": "library/ui/components/EventCard/EventCard.module.css",
-      "sha256": "f9c178fb1b5655558ab77d7cc0ca7866084b51e98f61933ffccc38a2fcaaa6dd"
+      "sha256": "29b25719ad38a5e3e2573b8138f0b211fe8cbb8fda553148cfa7590f4b3a67d0"
     },
     {
       "path": "library/ui/components/EventCard/EventCard.tsx",
