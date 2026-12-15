@@ -44,6 +44,10 @@ export type WearablePreviewProps = {
   disableFace?: boolean
   disableDefaultWearables?: boolean
   disableDefaultEmotes?: boolean
+  /** `off`: no floor shadow under the subject (a wearable-preview option both renderers read). */
+  shadow?: 'off'
+  /** `off`: no floor glow under the subject (a wearable-preview option both renderers read). */
+  glow?: 'off'
   unityMode?: PreviewUnityMode
   dev?: boolean
   /** The renderer the preview reports drawing with (`bevy`, `unity`, or `babylon` for Unity's own fallback). */
