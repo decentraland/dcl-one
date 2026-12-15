@@ -353,12 +353,12 @@ export interface ConfirmOptions {
   cancelLabel?: string
 }
 
-/** showConfirmation with no picture: `body` is the line under `title` and sizes the card. */
+/** showConfirmation with no picture: `body` is the line under `title`, laid out as a block. */
 export function showConfirm(opts: ConfirmOptions): Promise<boolean> {
   return showConfirmation({
     text: opts.title,
     subText: opts.body,
-    subTextGrows: true,
+    subTextBlock: true,
     cancelLabel: opts.cancelLabel ?? 'Cancel',
     confirmLabel: opts.confirmLabel ?? 'Confirm'
   })

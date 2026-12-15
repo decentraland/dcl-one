@@ -16,8 +16,8 @@ export interface ConfirmationUser {
 export interface ConfirmationDialogProps {
   text: string
   subText?: ReactNode
-  /** `subText` sizes the card. Without it `subText` keeps a fixed 48px and a longer one spills over its neighbours. */
-  subTextGrows?: boolean
+  /** `subText` holds elements: they flow as a block from the top, instead of one text centred in its 48px. */
+  subTextBlock?: boolean
   cancelLabel: string
   confirmLabel: string
   /** The picture above the question; with `user`, the mark on their picture. */
@@ -45,7 +45,7 @@ function Face({ user }: { user: ConfirmationUser }): React.JSX.Element {
 export function ConfirmationDialog({
   text,
   subText,
-  subTextGrows = false,
+  subTextBlock = false,
   cancelLabel,
   confirmLabel,
   image,
@@ -62,7 +62,7 @@ export function ConfirmationDialog({
   const hasSubText = subText != null && subText !== false && !(typeof subText === 'string' && subText.trim() === '')
   return (
     <ModalCard look="confirmation" ariaLabel={text} className={styles.card}>
-      {hasImage && <span className={styles.light} aria-hidden="true" />}
+      {hasImage && <span className={styles.light} data-faces={user != null || undefined} data-sub={hasSubText || undefined} aria-hidden="true" />}
       <div className={styles.column}>
         {hasImage && user == null && (
           <div className={styles.picture} data-rim={imageRim || undefined}>
@@ -85,7 +85,7 @@ export function ConfirmationDialog({
         )}
         <h2 className={styles.text}>{text}</h2>
         {hasSubText && (
-          <div className={styles.subText} data-grows={subTextGrows || undefined}>
+          <div className={styles.subText} data-block={subTextBlock || undefined}>
             {subText}
           </div>
         )}

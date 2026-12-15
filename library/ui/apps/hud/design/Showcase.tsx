@@ -347,7 +347,16 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
           onCancel={nothing}
           onConfirm={nothing}
         />
-        <ConfirmationDialog text="Sign out?" subText="You leave the world and return to the start screen." subTextGrows cancelLabel="Cancel" confirmLabel="Sign Out" onCancel={nothing} onConfirm={nothing} />
+        <ConfirmationDialog text="Sign out?" subText="You leave the world and return to the start screen." subTextBlock cancelLabel="Cancel" confirmLabel="Sign Out" onCancel={nothing} onConfirm={nothing} />
+        <ConfirmationDialog
+          text="Are you sure you want to ban [SomePlayerName15] from the [Decentraland Community Thirty] Community?"
+          subText="Once you transfer ownership of a Community, you will be demoted from Owner to Moderator. This action cannot be undone by you."
+          cancelLabel="CANCEL"
+          confirmLabel="BAN"
+          image={confirmDeleteImage}
+          onCancel={nothing}
+          onConfirm={nothing}
+        />
       </div>
     )
   },
