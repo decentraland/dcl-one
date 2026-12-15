@@ -89,3 +89,25 @@ describe("loadInput zip bounds", () => {
     assert.equal(loaded.ctx?.inputKind, "zip");
   });
 });
+
+describe("loadInput keeps the item's data block for the renderer", () => {
+  const json = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+  const glb = new Uint8Array([1, 2, 3]);
+
+  it("from entity metadata: the wearable's data or the emote's emoteDataADR74, as given", async () => {
+    const data = { category: "hat", outlineCompatible: false, futureField: [1], representations: [] };
+    const wearable = await loadInput({ files: new Map([["a.glb", glb]]), metadata: { data } }, {});
+    assert.deepEqual(wearable.ctx?.item.data, data);
+    const emoteData = { category: "dance", loop: true, startAnimation: { loop: false }, representations: [] };
+    const emote = await loadInput({ files: new Map([["a.glb", glb]]), metadata: { emoteDataADR74: emoteData } }, {});
+    assert.deepEqual(emote.ctx?.item.data, emoteData);
+  });
+
+  it("from a Builder manifest: its data block, with the renderer's fields a flat manifest keeps beside it", async () => {
+    const nested = await loadInput({ files: new Map([["a.glb", glb], ["wearable.json", json({ data: { category: "hat", useVertexColor: true } })]]) }, {});
+    assert.deepEqual(nested.ctx?.item.data, { category: "hat", useVertexColor: true });
+    const springBones = { version: 1, models: {} };
+    const flat = await loadInput({ files: new Map([["a.glb", glb], ["wearable.json", json({ category: "hat", outlineCompatible: false, springBones, name: "x" })]]) }, {});
+    assert.deepEqual(flat.ctx?.item.data, { outlineCompatible: false, springBones });
+  });
+});

@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { captureRequest, digest, digestJson, inputDigest, plannedCaptures, recipeRequests, rendererBuild, resolveCaptures, stressRequests, validCapture } from "./captures.js";
+import { loadInput } from "../loader.js";
 import { manifest } from "../manifest/index.js";
 import type { CaptureRecord, CaptureRequest, CheckContext, Renderer } from "../types.js";
 import { pngBytes } from "#test/helpers/synthetic.js";
@@ -264,5 +265,33 @@ describe("captures passthrough", () => {
     assert.deepEqual(rendered.map((batch) => batch.length), [1]);
     assert.deepEqual(ctx.captures?.map((capture) => capture.request.id), [fresh.id, otherRule.request.id]);
     assert.equal(ctx.captures?.[0].request.key, fresh.key);
+  });
+});
+
+describe("inputDigest", () => {
+  it("changes with every field the engine reads and a main file's published hash, whatever the key order", async () => {
+    const base = await inputDigest(context());
+    const variants: Partial<CheckContext>[] = [
+      { item: { ...context().item, removesDefaultHiding: ["hands"] } },
+      { item: { ...context().item, data: { outlineCompatible: false } } },
+      { item: { ...context().item, data: { useVertexColor: true } } },
+      { item: { ...context().item, data: { springBones: { version: 1, models: {} } } } },
+      { content: [{ file: "model.glb", hash: "bafkreipublished" }] }
+    ];
+    for (const variant of variants) assert.notEqual(await inputDigest(context(variant)), base, JSON.stringify(variant));
+    const ordered = await inputDigest(context({ item: { ...context().item, data: { a: 1, b: { c: 2, d: 3 } } } }));
+    assert.equal(await inputDigest(context({ item: { ...context().item, data: { b: { d: 3, c: 2 }, a: 1 } } })), ordered);
+    // another file's published hash is not the renderer's
+    assert.equal(await inputDigest(context({ content: [{ file: "thumbnail.png", hash: "bafkreithumb" }] })), base);
+  });
+
+  it("digests a Builder zip manifest without removesDefaultHiding as keeping the hands under an upper body", async () => {
+    const manifestFile = (extra: object) => new TextEncoder().encode(JSON.stringify({ category: "upper_body", hides: [], replaces: [], representations: [{ bodyShapes: [MALE], mainFile: "model.glb", contents: ["model.glb"] }], ...extra }));
+    const digestOf = async (extra: object) => {
+      const loaded = await loadInput({ files: new Map([["model.glb", new Uint8Array([1, 2, 3])], ["wearable.json", manifestFile(extra)]]) }, {});
+      return inputDigest(loaded.ctx!);
+    };
+    assert.equal(await digestOf({}), await digestOf({ removesDefaultHiding: ["hands"] }));
+    assert.notEqual(await digestOf({}), await digestOf({ removesDefaultHiding: [] }));
   });
 });

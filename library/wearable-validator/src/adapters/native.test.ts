@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { pngBytes } from "#test/helpers/synthetic.js";
 import { RenderError } from "../logic/captures.js";
+import { contentHash } from "../logic/content-hash.js";
 import { manifest } from "../manifest/index.js";
 import type { CaptureRequest, RenderInput } from "../types.js";
 import { createNativeRenderer, MAX_PICTURE_BYTES, probeRenderer } from "./native.js";
@@ -128,6 +129,57 @@ describe("createNativeRenderer", () => {
       await renderer.stop();
       const [job] = await jobsIn(log);
       assert.deepEqual([job.view, job.pose, job.times, job.entity.emoteDataADR74.loop], ["avatar", undefined, [0, 0.5, 1], true]);
+    });
+  });
+
+  it("hands the renderer the item's whole data block, with what the normalized item owns put back", async () => {
+    await withFakeRenderer(async (command, log) => {
+      const renderer = await createNativeRenderer({ command, ...OPTIONS });
+      const springBones = { version: 1, models: { anyhash: { hair: { stiffness: 1 } } } };
+      const item = {
+        ...input.item,
+        category: "upper_body",
+        hides: ["hands"],
+        removesDefaultHiding: ["hands"],
+        data: { category: "hat", hides: [], representations: "raw", removesDefaultHiding: "raw", outlineCompatible: false, useVertexColor: true, springBones, futureField: 7 }
+      };
+      await renderer.capture({ ...input, item, category: "upper_body" }, [request(renderer.buildId, { view: "avatar" })]);
+      await renderer.stop();
+      const [{ entity }] = await jobsIn(log);
+      const { representations, ...rest } = entity.data;
+      assert.deepEqual(rest, { category: "upper_body", hides: ["hands"], replaces: [], removesDefaultHiding: ["hands"], outlineCompatible: false, useVertexColor: true, springBones, futureField: 7 });
+      assert.deepEqual(representations.map((rep: { mainFile: string }) => rep.mainFile), ["male.glb", "female.glb"]);
+    });
+  });
+
+  it("names each wearable main file's published hash, else its CIDv1, and no other file's", async () => {
+    await withFakeRenderer(async (command, log) => {
+      const renderer = await createNativeRenderer({ command, ...OPTIONS });
+      const files = new Map([...input.files, ["texture.png", pngBytes(2, 2)]]);
+      const item = { ...input.item, representations: [
+        { bodyShapes: [MALE], mainFile: "male.glb", contents: ["male.glb", "texture.png"] },
+        { bodyShapes: [FEMALE], mainFile: "female.glb", contents: ["female.glb"] }
+      ] };
+      const content = [{ file: "male.glb", hash: "bafkreipublished" }, { file: "texture.png", hash: "bafkreitexture" }];
+      await renderer.capture({ ...input, files, item, content }, [request(renderer.buildId, { view: "avatar" })]);
+      await renderer.stop();
+      const [{ entity }] = await jobsIn(log);
+      const [male, female] = entity.data.representations;
+      assert.deepEqual(male.contents.map(({ key, hash }: { key: string; hash?: string }) => [key, hash]), [["male.glb", "bafkreipublished"], ["texture.png", undefined]]);
+      assert.equal(female.contents[0].hash, await contentHash(input.files.get("female.glb")!, 1));
+    });
+  });
+
+  it("keeps an emote's own fields and its normalized loop, and names no hash", async () => {
+    await withFakeRenderer(async (command, log) => {
+      const renderer = await createNativeRenderer({ command, ...OPTIONS });
+      const item = { ...input.item, category: "dance", loop: true, data: { loop: "raw", startAnimation: { loop: true }, outcomes: [] } };
+      await renderer.capture({ ...input, itemType: "emote", category: "dance", item }, [request(renderer.buildId, { view: "avatar", timeFraction: 0 })]);
+      await renderer.stop();
+      const [{ entity }] = await jobsIn(log);
+      const { representations, ...rest } = entity.emoteDataADR74;
+      assert.deepEqual(rest, { category: "dance", loop: true, startAnimation: { loop: true }, outcomes: [] });
+      assert.ok(representations.every((rep: { contents: { hash?: string }[] }) => rep.contents.every((content) => content.hash === undefined)));
     });
   });
 

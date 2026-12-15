@@ -52,6 +52,8 @@ all answer the same 401. `services/catalyst/tests/fixtures/validator-signature/v
 
 - 1 to 50 items, each with 1 to 256 files (`path → hash`); paths are relative and stay inside the item. An emote is
   told by `metadata.emoteDataADR74`.
+- The renderer is given the item's `data` (or `emoteDataADR74`) as the builder would deploy it, and the hash
+  `contents` gives each model file, which is how a model's spring bone parameters (`data.springBones`) are found.
 - The claim lasts 30 minutes. `POST …/claims/<validationId>/lease` with `{"claimId"}` extends it 30 minutes from now,
   up to two hours after the claim, and answers `{"leaseUntil"}`; 409 means the claim is no longer the request's
   current one, and the job stops without posting. The job works on a claim for two hours less five minutes kept for

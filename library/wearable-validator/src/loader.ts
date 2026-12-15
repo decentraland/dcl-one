@@ -360,13 +360,19 @@ function normalizeBuilderManifest(raw: Record<string, unknown>, kind: "wearable"
     removesDefaultHiding: pick<string[]>("removesDefaultHiding") ?? builderDefaultHiding(pick<string>("category"), pick<string[]>("hides")),
     representations: pick<NormalizedItem["representations"]>("representations"),
     requiredPermissions: pick<string[]>("requiredPermissions"),
-    springBones: pick<unknown>("springBones")
+    springBones: pick<unknown>("springBones"),
+    data: { ...flatRenderFields(raw), ...record(data) }
   };
   if (kind === "emote") {
     item.emoteData = { category: pick<string>("category"), loop: (pick<boolean>("loop") ?? (raw.play_mode === "loop")) || undefined };
     item.loop = item.emoteData.loop;
   }
   return item;
+}
+
+// a flat manifest keeps these beside the fields every manifest normalizes; a `data` block's own value wins
+function flatRenderFields(raw: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(["outlineCompatible", "useVertexColor", "springBones"].filter((key) => raw[key] !== undefined).map((key) => [key, raw[key]]));
 }
 
 /** @dcl/schemas entity metadata (Wearable | Emote). */
@@ -405,7 +411,8 @@ function normalizeEntityMetadata(raw: unknown): NormalizedItem {
       outcomes: Array.isArray(emoteData.outcomes) ? emoteData.outcomes : undefined,
       startAnimation: emoteData.startAnimation
     } : undefined,
-    loop
+    loop,
+    data: { ...data }
   };
 }
 

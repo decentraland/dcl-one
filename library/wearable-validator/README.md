@@ -61,9 +61,12 @@ const result = await validate(zipBytes, {
 await renderer.stop(); // on shutdown
 ```
 
-- **The pictures:** a bare base avatar, a transparent background and a camera fitted to the item. `render-valid` counts
-  the pixels whose alpha is above `renderValid.backgroundTolerance`; the model is shown each picture laid over
-  `rendering.background`.
+- **The pictures:** a bare base avatar, a transparent background and a camera fitted to the item. The renderer is
+  given the item's whole data block as it would be deployed (`removesDefaultHiding`, `outlineCompatible`,
+  `springBones` included), with each wearable model file's content hash: the published one from `content` when the
+  input has it, else the file's CIDv1. That hash is how the engine finds the model's spring bone parameters.
+  `render-valid` counts the pixels whose alpha is above `renderValid.backgroundTolerance`; the model is shown each
+  picture laid over `rendering.background`.
 - **Isolation:** `user: { uid, gid }` starts the renderer as another user, which cannot read the caller's environment
   (the caller must be root). The renderer inherits only the variables it needs, and a model that names a file outside
   the item is refused before it is drawn. `probeRenderer()` draws a stock item by its urn: whether a host can render.

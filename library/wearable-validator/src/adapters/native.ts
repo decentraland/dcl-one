@@ -15,6 +15,7 @@ import { pathToFileURL } from "node:url";
 import { digest, digestJson, RenderError } from "../logic/captures.js";
 import { isGlb, isGltfJson, readGlbJsonChunk } from "../logic/gltf.js";
 import { decodePngSafe } from "../logic/images.js";
+import { renderedItem } from "../logic/render-item.js";
 import { manifest } from "../manifest/index.js";
 import type { CaptureRecord, CaptureRequest, RenderInput, Renderer } from "../types.js";
 
@@ -235,21 +236,17 @@ async function writeItem(input: RenderInput, directory: string, user: RendererUs
   }
   await mkdir(directory, { recursive: true });
   await shareReadOnly(dirname(directory), user);
-  const representations = (input.item.representations ?? []).map((rep) => ({
-    bodyShapes: rep.bodyShapes,
-    mainFile: rep.mainFile,
+  const { data, hashes } = await renderedItem(input);
+  data.representations = (input.item.representations ?? []).map((rep, index) => ({
+    ...(data.representations as object[])[index],
     contents: rep.contents.map((key) => {
       const url = urls.get(key);
       if (!url) throw new Error(`Add the declared preview file "${key}".`);
-      return { key, url };
-    }),
-    overrideHides: rep.overrideHides ?? [],
-    overrideReplaces: rep.overrideReplaces ?? []
+      const hash = key === rep.mainFile && Object.hasOwn(hashes, key) ? hashes[key] : undefined;
+      return hash === undefined ? { key, url } : { key, url, hash };
+    })
   }));
-  const id = "urn:decentraland:off-chain:preview:visual-review";
-  return input.itemType === "emote"
-    ? { id, emoteDataADR74: { category: input.category, loop: input.item.loop ?? false, representations } }
-    : { id, data: { category: input.category, hides: input.item.hides ?? [], replaces: input.item.replaces ?? [], representations } };
+  return { id: "urn:decentraland:off-chain:preview:visual-review", [input.itemType === "emote" ? "emoteDataADR74" : "data"]: data };
 }
 
 // the engine fetches whatever URI a model names, from inside the renderer's network: only embedded data, or a

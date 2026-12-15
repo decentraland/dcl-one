@@ -6,6 +6,7 @@
  */
 import { imageSize } from "image-size";
 import { decodePngSafe, isPngBytes, onBackdrop } from "./images.js";
+import { renderedItem } from "./render-item.js";
 import type { CaptureRecord, CaptureRequest, CheckContext, RenderInput, ReviewImage } from "../types.js";
 
 export async function digest(bytes: Uint8Array): Promise<string> {
@@ -31,7 +32,7 @@ export function digestJson(value: unknown): Promise<string> {
   return digest(new TextEncoder().encode(canonical));
 }
 
-/** Everything that changes what the renderer draws: declared file bytes plus the metadata the previewer reads. */
+/** Everything that changes what the renderer draws: declared file bytes plus the metadata the engine reads. */
 export async function inputDigest(ctx: CheckContext): Promise<string> {
   const paths = [...new Set(ctx.item.representations?.flatMap((rep) => rep.contents) ?? [])].sort();
   const files: [string, string][] = [];
@@ -39,16 +40,13 @@ export async function inputDigest(ctx: CheckContext): Promise<string> {
     const bytes = ctx.files.get(path);
     if (bytes) files.push([path, await digest(bytes)]);
   }
-  return digestJson({
-    files,
-    category: ctx.category,
-    itemType: ctx.itemType,
-    representations: ctx.item.representations,
-    hides: ctx.item.hides ?? [],
-    replaces: ctx.item.replaces ?? [],
-    loop: ctx.item.loop,
-    springBones: ctx.item.springBones
-  });
+  // v names the digest's shape: one that changes must never equal a digest of an earlier shape
+  return digestJson({ v: 2, files, itemType: ctx.itemType, ...(await renderedItem(renderInput(ctx))) });
+}
+
+/** What a renderer is handed of the item; the category is undefined only before the recipe checks for it. */
+function renderInput(ctx: CheckContext): RenderInput {
+  return { files: ctx.files, item: ctx.item, itemType: ctx.itemType, category: ctx.category!, content: ctx.content };
 }
 
 /** The renderer's build, else the one build every supplied capture shares; undefined for none or mixed. */
@@ -102,7 +100,7 @@ export async function resolveCaptures(ctx: CheckContext, requests: CaptureReques
   if (missing.length) {
     const renderer = ctx.services?.renderer;
     if (!renderer) return `Supply ${missing.length} missing or stale rendered views, or configure services.renderer to capture them.`;
-    const input: RenderInput = { files: ctx.files, item: ctx.item, itemType: ctx.itemType, category: ctx.category! };
+    const input = renderInput(ctx);
     const ahead = await recipeAhead(ctx, renderer.buildId, requests);
     let generated: CaptureRecord[];
     try {

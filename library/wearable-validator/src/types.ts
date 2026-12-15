@@ -120,6 +120,8 @@ export interface NormalizedItem {
   springBones?: unknown;
   emoteData?: { category?: string; loop?: boolean; outcomes?: unknown[]; startAnimation?: unknown };
   requiredPermissions?: string[];
+  /** The item's data block as given: an entity's `data` or `emoteDataADR74`, or a Builder manifest's. */
+  data?: Record<string, unknown>;
 }
 
 export interface ParsedModel {
@@ -239,6 +241,8 @@ export interface RenderInput {
   item: NormalizedItem;
   itemType: ItemType;
   category: string;
+  /** The hash each file was published under, when the item comes from a deployment or a Builder claim. */
+  content?: { file: string; hash: string }[];
 }
 
 export interface Renderer {
