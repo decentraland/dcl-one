@@ -1,5 +1,5 @@
-//! Gatekeeper, recovery, presence and topology metric contracts.
-use dcl_metrics::{CounterFamily, Descriptor, GaugeFamily, Unit};
+//! Gatekeeper, recovery, presence, topology and population metric contracts.
+use dcl_metrics::{CounterFamily, Descriptor, GaugeFamily, HistogramFamily, Unit};
 
 pub(crate) const WORK_REJECTED: CounterFamily<1> = CounterFamily::new(
     "comms_cluster_work_rejected_total",
@@ -151,6 +151,12 @@ pub(crate) const FEED_INVALID_SUBJECT: CounterFamily<0> = CounterFamily::new(
     Some(Unit::Count),
     &[],
 );
+pub(crate) const STATISTICS_MEMBER_RECORDS_DROPPED: CounterFamily<0> = CounterFamily::new(
+    "comms_statistics_member_records_dropped_total",
+    "Member records and removals dropped from statistics updates as malformed, repeated or overridden. Counted when an update is accepted, including changes the reader later ignores behind a revision gap.",
+    Some(Unit::Count),
+    &[],
+);
 pub(crate) const WS_PENDING_EVICTED: CounterFamily<0> = CounterFamily::new(
     "comms_ws_pending_evictions_total",
     "Pending connector handshakes evicted to admit newer sockets.",
@@ -265,6 +271,39 @@ pub(crate) const WORLD_PRESENCE_WALLETS: GaugeFamily<0> = GaugeFamily::new(
     None,
     &[],
 );
+pub(crate) const POPULATION_STATE: GaugeFamily<1> = GaugeFamily::new(
+    "comms_population_state",
+    "Currency of the population view: 1 for the state it is in (fresh, stale, unavailable), 0 for the others.",
+    None,
+    &["state"],
+);
+pub(crate) const POPULATION_AGE_SECONDS: GaugeFamily<0> = GaugeFamily::new(
+    "comms_population_age_seconds",
+    "Seconds since the population view last applied an update from Pulse; unset before the first.",
+    Some(Unit::Seconds),
+    &[],
+);
+pub(crate) const POPULATION_MEMBERS: GaugeFamily<1> = GaugeFamily::new(
+    "comms_population_members",
+    "Members in the population view by realm class: genesis, world, other (a stated realm that is neither) or none (no realm stated yet). Reads 0 while the view is unavailable; see comms_population_state.",
+    None,
+    &["realm_class"],
+);
+pub(crate) const POPULATION_GAPS: CounterFamily<0> = CounterFamily::new(
+    "comms_population_gap_total",
+    "Revision gaps the population view opened; each leaves it stale until the next snapshot.",
+    Some(Unit::Count),
+    &[],
+);
+pub(crate) const POPULATION_REBUILD_SECONDS: HistogramFamily<0> = HistogramFamily::new(
+    "comms_population_rebuild_seconds",
+    "Time to rebuild the population indexes from a complete snapshot.",
+    Some(Unit::Seconds),
+    &[],
+    &[
+        0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 1.0,
+    ],
+);
 pub(crate) const ISLAND_CLEANUP_UNCERTAIN: CounterFamily<0> = CounterFamily::new(
     "comms_island_cleanup_uncertain_total",
     "Island cleanup failures with an uncertain dispatch outcome.",
@@ -356,6 +395,7 @@ pub const FAMILIES: &[Descriptor] = &[
     WORK_QUEUED.descriptor,
     FEED_OVERSIZED.descriptor,
     FEED_INVALID_SUBJECT.descriptor,
+    STATISTICS_MEMBER_RECORDS_DROPPED.descriptor,
     WS_PENDING_EVICTED.descriptor,
     WS_PENDING_HELD.descriptor,
     WS_UNATTRIBUTED.descriptor,
@@ -376,4 +416,9 @@ pub const FAMILIES: &[Descriptor] = &[
     WORLD_PRESENCE_SESSIONS.descriptor,
     WORLD_PRESENCE_WALLETS.descriptor,
     ISLAND_CLEANUP_UNCERTAIN.descriptor,
+    POPULATION_STATE.descriptor,
+    POPULATION_AGE_SECONDS.descriptor,
+    POPULATION_MEMBERS.descriptor,
+    POPULATION_GAPS.descriptor,
+    POPULATION_REBUILD_SECONDS.descriptor,
 ];
