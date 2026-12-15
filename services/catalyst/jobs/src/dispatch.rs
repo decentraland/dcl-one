@@ -139,7 +139,7 @@ impl Jobs {
                     state: t.state.unwrap_or(super::JobState::Running),
                     started_at: h.registered,
                     progress: t.progress.clone(),
-                    last_error: t.last_error.clone(),
+                    last_error: t.lease_error.clone().or_else(|| t.last_error.clone()),
                     passes: t.passes,
                     fleet_wide: true,
                 }
@@ -253,10 +253,13 @@ impl Route {
             && self.guard.is_none()
         {
             match leases.try_acquire(&self.name).await {
-                Ok(guard) => self.guard = guard,
+                Ok(guard) => {
+                    self.trace.lock().lease_error = None;
+                    self.guard = guard;
+                }
                 Err(error) => {
                     tracing::warn!(route = %self.name, %error, "notification lease unavailable");
-                    self.trace.lock().last_error = Some(format!("lease unavailable: {error}"));
+                    self.trace.lock().lease_error = Some(format!("lease unavailable: {error}"));
                 }
             }
             if self.guard.is_none() {
@@ -300,6 +303,12 @@ impl Route {
             }
         };
         cancel.cancel();
+        // A lease loss can race the handler's own cancellation or fence check.
+        // Drain it above, then let dispatch reacquire without charging a retry
+        // or clearing the previous failure streak. Still report handler panics.
+        if result.is_ok() && self.guard.as_ref().is_some_and(|g| g.lost().is_cancelled()) {
+            return self;
+        }
         let now = Instant::now();
         let (outcome, error) = match result {
             Ok(Ok(delay)) => {
@@ -535,9 +544,10 @@ mod tests {
                         tx.send((name, Instant::now())).unwrap();
                         if name == "busy" {
                             ctx.cancel.cancelled().await;
-                            if !first {
-                                finish.notified().await;
+                            if first {
+                                anyhow::bail!("cancelled by lease loss");
                             }
+                            finish.notified().await;
                         }
                         Ok(Duration::from_secs(600))
                     }
@@ -566,6 +576,13 @@ mod tests {
             }
             names.sort();
             assert_eq!(names, ["busy", "idle"]);
+            let busy = jobs
+                .delivery_reports()
+                .into_iter()
+                .find(|r| r.name == "busy")
+                .unwrap();
+            assert_eq!(busy.passes, 0, "a cancelled pass did not complete");
+            assert!(busy.last_error.is_none());
             let drain = async {
                 while leases.held().iter().any(|n| n == "idle") {
                     tokio::time::sleep(Duration::from_millis(10)).await;
@@ -630,7 +647,23 @@ mod tests {
         }
         register(&owner, "owner", "ws");
         register(&owner, "owner", "email");
+        // Emulate a failed connection followed by a successful poll while
+        // the legacy server still owns this lease. No handler has run yet.
+        let ws = owner.deliveries.lock().handlers[0].trace.clone();
+        ws.lock().lease_error = Some("lease unavailable".into());
+        assert!(owner.delivery_reports()[0].last_error.is_some());
         owner.start_notification_dispatcher();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while ws.lock().lease_error.is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let standby_report = &owner.delivery_reports()[0];
+        assert_eq!(standby_report.state, crate::JobState::Standby);
+        assert!(standby_report.last_error.is_none());
+        assert_eq!(standby_report.passes, 0);
         let event = next(&mut events).await;
         assert_eq!(event, ("owner", "email"));
         legacy.release().await;

@@ -43,8 +43,10 @@ therefore competes only for the routes it can run. A takeover checks
 durable inputs even if the previous owner missed a signal. The operator
 console lists the local dispatcher and labels its held leases as `handler`.
 Each handler has its own status, pass count, progress and last error.
-A successful pass clears that error. Losing a lease session preserves
-the handler’s failure count and any outstanding retry deadline on that server.
+A successful pass clears the handler error. A successful lease poll clears
+a connection error even when another server owns the lease. Losing a
+session preserves the existing failure count and retry deadline. A pass
+cancelled by lease loss drains without adding a failure or resetting the count.
 The console also reports standby and ineligible handlers. Metrics keep
 their original names. Each lease acquisition applies the startup jitter.
 
@@ -68,9 +70,10 @@ and the signal have different failure boundaries. A failed post-commit
 signal delays processing until another wake or the scheduled pass.
 Writers send the new hints only after the outer transaction commits.
 Place ingestion signals each page, prune or final transaction that queues
-a hook, even when a later page fails. Producers that may queue email use
-`queue_notifications` and signal pending mail after commit. The explicit
-`insert_notifications_without_wake` helper is for inbox-only writes.
+a hook, even when a later page fails. Producers that may queue email can
+use `queue_notifications` to signal only pending mail, or use
+`insert_notifications_without_wake` and send a `DELIVERY` wake unconditionally
+after the outer commit. Inbox-only writes need no delivery wake.
 The underlying work survives a full PostgreSQL notification queue.
 High-volume index, catalogue and activity handlers batch early wakes
 for a quarter of the recovery interval, with a one-second minimum.
