@@ -1088,9 +1088,14 @@ pub(crate) fn render(kind: &str, payload: &Value, shop: &str) -> String {
             text("dataHash"),
         ),
         SPENT_ELSEWHERE => format!(
-            ":warning: Credits: credit {salt} was authorized for the NAME {} and spent on something else. Wallet {address} was debited {} credits, and no NAME is reported bought; tx {tx}.",
+            ":warning: Credits: credit {salt} was authorized for the NAME {} and spent on something else. Wallet {address} was debited {} credits, and this use was not reported as a NAME purchase{}; tx {tx}.",
             payload["name"].as_str().unwrap_or("(unknown)"),
             text("debitedCredits"),
+            if payload["nameBought"] == true {
+                ". Its NAME was bought before"
+            } else {
+                ""
+            },
         ),
         PURCHASE_SETTLED => settled_message(&[payload], shop),
         super::daily_summary::DAILY_SUMMARY => super::daily_summary::message(payload),

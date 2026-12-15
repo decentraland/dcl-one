@@ -1082,6 +1082,15 @@ impl Credits {
             .await?;
         }
         if let Some(name) = &elsewhere {
+            // Its route may have been paid first, whatever that use settled
+            // as: the purchase, or a remainder when another use came before.
+            let name_bought: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM credits.usage_settlements \
+                 WHERE authorization_id = $1 AND kind IN ('purchase', 'remainder'))",
+            )
+            .bind(&c.salt)
+            .fetch_one(&mut *tx)
+            .await?;
             tracing::warn!(credit = %c.salt, %address, tx = %c.tx_hash, name = ?name, "credits-settlement: a NAME's credit was spent on something else; debited, not reported as bought");
             alerts::record(
                 &mut tx,
@@ -1089,7 +1098,8 @@ impl Credits {
                 &format!("{chain_id}:{}:{}", c.block_number, c.log_index),
                 serde_json::json!({
                     "salt": c.salt, "address": address, "txHash": c.tx_hash,
-                    "name": name, "debitedCredits": amount, "valueWei": c.value_wei,
+                    "name": name, "nameBought": name_bought, "debitedCredits": amount,
+                    "valueWei": c.value_wei,
                 }),
             )
             .await?;

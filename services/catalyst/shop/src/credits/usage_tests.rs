@@ -1820,6 +1820,12 @@ impl NameCredits {
         let id = salt();
         let later = super::store::now() + chrono::Duration::minutes(10);
         authorization(&self.db.pool, &id, &self.wallet, 1_000, "authorized", later).await;
+        // 0.05 USD a MANA: a remainder of 10 MANA is 5 credits.
+        sqlx::query("UPDATE credits.authorizations SET oracle_rate = 5000000, oracle_decimals = 8 WHERE id = $1")
+            .bind(&id)
+            .execute(&self.db.pool)
+            .await
+            .unwrap();
         let name_line = sale_kind == "primary_name_registration";
         sqlx::query(
             "INSERT INTO credits.authorization_lines (authorization_id, position, quoted_cents, charged_cents, sale_kind, asset_kind, asset_chain_id, asset_contract, contract_address, item_id, registered_name) \
@@ -1924,11 +1930,13 @@ async fn a_names_credit_spent_on_something_else_is_flagged_not_bought() {
     let bought = t.credit("bought").await;
     let late = t.credit("late").await;
     let twice = t.credit("twice").await;
+    let between = t.credit("between").await;
     let item = t.line("", "primary_mint").await;
     let moved = t.credit("moved").await;
     t.route(&elsewhere, "elsewhere", &executor).await;
     let bought_swap = t.route(&bought, "bought", &executor).await;
     let late_swap = t.route(&late, "late", &executor).await;
+    let between_swap = t.route(&between, "between", &executor).await;
     t.route(&moved, "moved", &former).await;
     let logs = [
         t.spend(1_500, &elsewhere, None),
@@ -1943,6 +1951,10 @@ async fn a_names_credit_spent_on_something_else_is_flagged_not_bought() {
         t.spend(1_507, &item, None),
         // Its route calls an executor the registry no longer lists.
         t.spend(1_508, &moved, None),
+        // Elsewhere, its own route, and elsewhere again.
+        t.spend(1_509, &between, None),
+        t.spend(1_510, &between, Some(&between_swap)),
+        t.spend(1_511, &between, None),
     ]
     .concat();
     let (index, _) = stub_index(&t.db.pool, 137, &t.manager, logs).await;
@@ -1950,7 +1962,7 @@ async fn a_names_credit_spent_on_something_else_is_flagged_not_bought() {
     assert!(index.credits.attach_revenue_events(captured.events.clone()));
     let out = index.run_pass(None, true).await.unwrap();
     assert!(
-        out.published && out.consumed == 9 && out.failed == 0,
+        out.published && out.consumed == 12 && out.failed == 0,
         "{out:?}"
     );
     let want: Vec<(i64, String)> = [
@@ -1963,36 +1975,69 @@ async fn a_names_credit_spent_on_something_else_is_flagged_not_bought() {
         (1_506, SPENT_ELSEWHERE),
         (1_507, "purchase"),
         (1_508, "purchase"),
+        (1_509, SPENT_ELSEWHERE),
+        (1_510, "remainder"),
+        (1_511, SPENT_ELSEWHERE),
     ]
     .map(|(block, kind)| (block, kind.to_string()))
     .into();
     assert_eq!(t.kinds().await, want);
 
-    // Debited once each, whatever they paid: six credits' 100.
-    assert!(balance_is(&t.db.pool, &t.wallet, "8400").await);
-    for id in [&elsewhere, &bought, &late, &twice, &item, &moved] {
+    // Each credit's first use is its 100, whatever it paid, and each later one
+    // its own value: 5.
+    let debits: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT block_number, trim_scale(debited_credits)::text FROM credits.usage_settlements ORDER BY block_number",
+    )
+    .fetch_all(&t.db.pool)
+    .await
+    .unwrap();
+    let later_uses = [1_502, 1_504, 1_506, 1_510, 1_511];
+    assert_eq!(
+        debits,
+        want.iter()
+            .map(|(block, _)| {
+                let first = !later_uses.contains(block);
+                (*block, if first { "100" } else { "5" }.to_string())
+            })
+            .collect::<Vec<_>>()
+    );
+    assert!(balance_is(&t.db.pool, &t.wallet, "8275").await);
+    for id in [&elsewhere, &bought, &late, &twice, &between, &item, &moved] {
         assert_eq!(auth_status(&t.db.pool, id).await, "consumed");
     }
     let alerts = t.alerted(super::alerts::SPENT_ELSEWHERE).await;
     assert_eq!(
         alerts
             .iter()
-            .map(|a| (a["salt"].as_str().unwrap(), a["name"].as_str().unwrap()))
+            .map(|a| (
+                a["salt"].as_str().unwrap(),
+                a["name"].as_str().unwrap(),
+                a["nameBought"].as_bool().unwrap()
+            ))
             .collect::<Vec<_>>(),
         [
-            (elsewhere.as_str(), "elsewhere"),
-            (&bought, "bought"),
-            (&late, "late"),
-            (&twice, "twice"),
-            (&twice, "twice"),
+            (elsewhere.as_str(), "elsewhere", false),
+            (&bought, "bought", true),
+            (&late, "late", false),
+            (&twice, "twice", false),
+            (&twice, "twice", false),
+            (&between, "between", false),
+            (&between, "between", true),
         ],
-        "one alert per log"
+        "one alert per log, which says when the NAME was bought before"
     );
     let text = super::alerts::render(super::alerts::SPENT_ELSEWHERE, &alerts[0], "");
     assert!(
         text.contains("the NAME elsewhere and spent on something else")
-            && text.contains("debited 100 credits")
+            && text.contains(
+                "debited 100 credits, and this use was not reported as a NAME purchase; tx"
+            )
             && text.contains(&format!("0x{:064x}", 1_500)),
+        "{text}"
+    );
+    let text = super::alerts::render(super::alerts::SPENT_ELSEWHERE, &alerts[1], "");
+    assert!(
+        text.contains("not reported as a NAME purchase. Its NAME was bought before; tx"),
         "{text}"
     );
     let sorted = |mut v: Vec<String>| {
@@ -2042,17 +2087,39 @@ async fn a_names_credit_spent_on_something_else_is_flagged_not_bought() {
         "a NAME registered with what was left is shown, with the route's transaction"
     );
     assert_eq!(shown(&item), (None, Some("7".into()), tx(1_507)));
+    assert_eq!(
+        shown(&between),
+        (Some("between".into()), None, tx(1_510)),
+        "its route's use is what it bought, though another came first"
+    );
     let day = super::store::now();
     let figures = super::daily_summary::figures(&index.credits, day.date(), day)
         .await
         .unwrap();
+    let bought_that_day = &figures["purchases"];
     assert_eq!(
         (
-            &figures["purchases"]["items"],
-            &figures["purchases"]["credits"]
+            &bought_that_day["items"],
+            &bought_that_day["checkouts"],
+            bought_that_day["itemCredits"]
+                .as_str()
+                .unwrap()
+                .parse::<f64>()
+                .unwrap(),
+            bought_that_day["credits"]
+                .as_str()
+                .unwrap()
+                .parse::<f64>()
+                .unwrap(),
         ),
-        (&json!(3), &json!("600")),
+        (&json!(3), &json!(3), 300.0, 725.0),
         "spent elsewhere is no item, but its credits are spent: {figures}"
+    );
+    let text = super::daily_summary::message(&figures);
+    assert!(
+        text.contains("*Items bought*  3 items in 3 checkouts · 300 credits ($30.00) · AOV $10.00")
+            && text.contains("120 MANA moved ($72.50)"),
+        "the items' line is the purchases' alone: {text}"
     );
     let snapshot = super::metrics::Snapshot::read(&index.credits)
         .await
@@ -2061,9 +2128,9 @@ async fn a_names_credit_spent_on_something_else_is_flagged_not_bought() {
 
     let again = index.run_pass(None, true).await.unwrap();
     assert!(again.published && again.consumed == 0, "{again:?}");
-    assert!(balance_is(&t.db.pool, &t.wallet, "8400").await);
+    assert!(balance_is(&t.db.pool, &t.wallet, "8275").await);
     assert_eq!(t.kinds().await, want);
-    assert_eq!(t.alerted(super::alerts::SPENT_ELSEWHERE).await.len(), 5);
+    assert_eq!(t.alerted(super::alerts::SPENT_ELSEWHERE).await.len(), 7);
     t.db.drop().await;
 }
 
