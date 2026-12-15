@@ -610,3 +610,32 @@
     }
   }
 }
+
+@media (max-width: 767px) and (prefers-reduced-motion: no-preference) {
+  :global(body[data-mobile-dialog-motion]) .root[open][data-page][data-mobile-navigation] {
+    animation: enterDetail 240ms ease-out;
+  }
+
+  /* A server-rendered dialog moves to the top layer during hydration. Start sliding there. */
+  :global(body[data-mobile-dialog-motion])
+    .root[open][data-page][data-mobile-navigation]:not(:modal) {
+    animation-delay: 600ms;
+    animation-fill-mode: backwards;
+  }
+
+  :global(body[data-mobile-dialog-motion])
+    .root[open][data-page][data-mobile-navigation][data-exiting] {
+    animation: none;
+    pointer-events: none;
+    z-index: 1300;
+  }
+}
+
+@keyframes enterDetail {
+  from {
+    translate: 100vw 0;
+  }
+  to {
+    translate: 0 0;
+  }
+}

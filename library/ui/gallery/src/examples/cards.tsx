@@ -28,8 +28,10 @@ import {
   GeneralReminderOn,
   JumpInCTA,
   MenusShare,
+  Modal,
   Photo,
   PlaceCard,
+  PlaceDetailPanel,
   ProfilePic,
   ShopCard,
   ShopCardFavorite,
@@ -176,6 +178,38 @@ function EventExample({
 }
 
 const eventWidth = { width: 340, maxWidth: '100%' }
+
+function PlaceDetailPreview() {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <Button onClick={() => setOpen(true)}>Open place details</Button>
+      <Modal
+        open={open}
+        layout="detail"
+        title="Genesis Plaza"
+        className={layout.placeDetails}
+        mobileBackLabel="Back to gallery"
+        onClose={() => setOpen(false)}
+        image={
+          <PlaceDetailPanel
+            title="Genesis Plaza"
+            image={covers.plaza}
+            description="Welcome to Genesis Plaza."
+            location="0,0"
+            online={2}
+            parcels={4}
+            categoryIds={['social']}
+            favorites="12"
+            likeRate="98%"
+            visits="813"
+            travel={<JumpInCTA href="#genesis" label="Jump in" />}
+          />
+        }
+      />
+    </>
+  )
+}
 
 const attendees = Object.entries(people).map(([id, person]) => ({
   id,
@@ -629,8 +663,41 @@ export const cardEntries: GalleryEntry[] = [
             </div>
           </div>
         )
+      },
+      {
+        id: 'hud',
+        title: 'The Explorer HUD tile',
+        note: 'Not in Figma. The photo fills its frame; hover, keyboard focus or an open menu draw the orange outline and show the options trigger.',
+        render: () => (
+          <div className={layout.row}>
+            <Photo
+              appearance="hud"
+              style={{ width: 306, height: 230 }}
+              src={covers.gallery}
+              label="Open gallery photo"
+              onOpen={() => undefined}
+              menu={{ label: 'Photo options', onClick: () => undefined }}
+            />
+            <Photo
+              appearance="hud"
+              style={{ width: 306, height: 230 }}
+              src={covers.gallery}
+              label="Open gallery photo"
+              onOpen={() => undefined}
+              menu={{ label: 'Photo options', expanded: true, onClick: () => undefined }}
+            />
+            <Photo appearance="hud" style={{ width: 306, height: 230 }} label="Loading photo" />
+          </div>
+        )
       }
     ]
+  },
+  {
+    name: 'PlaceDetailPanel',
+    group: 'Cards',
+    summary: 'A place’s live activity, actions and destination.',
+    components: ['PlaceDetailPanel'],
+    examples: [{ id: 'details', title: 'Place details', render: () => <PlaceDetailPreview /> }]
   },
   {
     name: 'PlaceCard',

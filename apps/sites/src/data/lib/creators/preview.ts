@@ -15,7 +15,7 @@ import {
   type WearableWithBlobs
 } from '@dcl/schemas'
 import type { AvatarAttributes } from './avatar'
-import { getContentsStorageUrl, storageNeedsSigning } from './builder'
+import { getContentsStorageUrl } from './builder'
 import { isImageFile, isModelFile } from './itemFiles'
 import { ItemType, type Item } from './items'
 
@@ -243,10 +243,10 @@ export function getPreviewZoom(emote: PreviewEmote | undefined): number {
 
 /**
  * Whether the preview iframe can't load an item's files from their storage URLs: it reads them unsigned, and the
- * node keeps a draft's files private until it is published. A Decentraland host's builder-server serves them all.
+ * node keeps a draft's files private until it is published.
  */
 export function isPrivateDraft(item: Pick<Item, 'isPublished'>): boolean {
-  return !item.isPublished && storageNeedsSigning()
+  return !item.isPublished
 }
 
 /** The preview's options plus `blobs`, several items as files, which only a recent wearable-preview reads. */

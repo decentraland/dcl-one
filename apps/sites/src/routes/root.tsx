@@ -53,11 +53,12 @@ import { readWallet } from "@/data/lib/auth/wallet-cookie";
 import { browserCatalystBase } from "@/data/lib/catalyst/bases";
 import { isCommitteeMember } from "@/data/lib/catalyst/creator-hub/committee-membership.server";
 import { nodeAbout } from "@/data/lib/catalyst/node-network.server";
-import { followsNodeNetwork, isDecentralandHost } from "@/data/lib/creators/config/env";
+import { followsNodeNetwork } from "@/data/lib/creators/config/env";
 import { intercomAppId } from "@/data/lib/help/config.server";
 import { serverShopApiMode } from "@/data/lib/shop/mode";
 import { homeMeta, notFoundMeta } from "./lib/social-meta";
 import type { Route } from "./+types/root";
+import { HolidayDecorationsServerContext, holidayDecorationsOffIn } from "./shop/frames/holidayDecorations";
 
 /** Reads or mints the session id once per request, before every loader, and sets its cookie once. */
 export const middleware = [sessionMiddleware];
@@ -86,8 +87,8 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const shared = context.get(publicResponseContext);
   const wallet = shared ? null : readWallet(request);
   const [about, committee] = await Promise.all([
-    // A local node's lambdas address is the token metadata base its builder accepts, so it is read there too.
-    isDecentralandHost(requestUrl.host) ? undefined : nodeAbout(),
+    // The node's lambdas address is the token metadata base its builder accepts.
+    nodeAbout(),
     wallet && isCreatorPath(requestUrl.pathname)
       ? isCommitteeMember(wallet, request.signal).catch(() => false)
       : false
@@ -114,6 +115,8 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     shopApiMode,
     wallet,
     locale: shared ? undefined : sitesLanguage(parseCookies(request.headers.get("cookie")).lang).code,
+    /** The Shop's holiday decorations, which a visitor may turn off; on for a response a shared cache may store. */
+    holidayDecorationsOff: shared ? false : holidayDecorationsOffIn(request.headers.get("cookie")),
     /** The curation committee seat; read only for a Creator Hub path, false on every other path. */
     committee,
     /**
@@ -215,13 +218,16 @@ export function RouteHeadScripts() {
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const data = useRouteLoaderData("root") as
-    | { thirdwebClientId?: string; walletConnectProjectId?: string; magicApiKey?: string; segmentWriteKey?: string; segmentApiHost?: string; shopSegmentWriteKey?: string; authSegmentWriteKey?: string; docsBase?: string; commitHash?: string; pulseServer?: string; nodeNetworkId?: number; nodeLambdasUrl?: string; catalystBase?: string; publicPageBase?: string; shopApiMode?: string; locale?: SitesLocale }
+    | { thirdwebClientId?: string; walletConnectProjectId?: string; magicApiKey?: string; segmentWriteKey?: string; segmentApiHost?: string; shopSegmentWriteKey?: string; authSegmentWriteKey?: string; docsBase?: string; commitHash?: string; pulseServer?: string; nodeNetworkId?: number; nodeLambdasUrl?: string; catalystBase?: string; publicPageBase?: string; shopApiMode?: string; locale?: SitesLocale; holidayDecorationsOff?: boolean }
     | undefined;
   const [selectedLocale, setLocale] = useState<SitesLocale>();
   const homeData = useRouteLoaderData("routes/_index") as { locale?: SitesLocale } | undefined;
   const downloadSuccess = useRouteLoaderData("routes/download_success") as { locale?: SitesLocale } | undefined;
   const locale = downloadSuccess?.locale ?? selectedLocale ?? homeData?.locale ?? data?.locale ?? "en";
-  const localized = useMatches().some(({ handle }) => (handle as SitesLocaleHandle | undefined)?.sitesLocalized === true);
+  const matches = useMatches();
+  const path = matches.at(-1)?.pathname ?? "/";
+  const mobileDialogMotion = !isShopPath(path) && !/^\/play(?:\/|$)/.test(path);
+  const localized = matches.some(({ handle }) => (handle as SitesLocaleHandle | undefined)?.sitesLocalized === true);
   const publicEnv = JSON.stringify({
     thirdwebClientId: data?.thirdwebClientId ?? "",
     walletConnectProjectId: data?.walletConnectProjectId ?? "",
@@ -269,10 +275,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <Meta />
         <Links />
       </head>
-      <body>
+      <body data-mobile-dialog-motion={mobileDialogMotion || undefined}>
         <SitesLocaleContext.Provider value={{ locale, onSelect: setLocale }}>
           <ThumbnailPublicBase.Provider value={data?.publicPageBase ?? ""}>
-            {children}
+            <HolidayDecorationsServerContext.Provider value={!data?.holidayDecorationsOff}>{children}</HolidayDecorationsServerContext.Provider>
           </ThumbnailPublicBase.Provider>
         </SitesLocaleContext.Provider>
         <ScrollRestoration />

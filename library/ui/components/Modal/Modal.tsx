@@ -4,6 +4,7 @@ import { CheckboxLabel } from '../CheckboxLabel/CheckboxLabel'
 import type { CheckboxLabelProps } from '../CheckboxLabel/CheckboxLabel'
 import { NavArrow } from '../NavArrow/NavArrow'
 import { CloseButton } from '../CloseButton/CloseButton'
+import { useMobileDialogMotion } from './useMobileDialogMotion'
 import styles from './Modal.module.css'
 import { ModalPortalContext, useOverlayLayer } from '../Tooltip/ModalPortalContext'
 
@@ -41,9 +42,8 @@ export type ModalProps = Omit<
   layout?:
     'message' | 'gallery' | 'drawer' | 'sheet' | 'detail' | 'scene' | 'list' | 'titled' | 'purchase'
   /**
-   * `scene` only: the dialog is the page's main content, such as a place's own page. It is
-   * server-rendered shown, so it paints before the page hydrates, its title is the page's `h1`, and
-   * on a phone (below 600px) it sits in the page flow, without a backdrop or a scroll lock.
+   * For `detail` and `scene`, render the dialog open in the initial document with its title as the
+   * page's h1. A `scene` stays in the page flow below 600px. A `detail` opens modal on every viewport.
    */
   pageContent?: boolean
   /** A closed dialog keeps its children mounted without locking scroll or taking focus. */
@@ -190,11 +190,12 @@ export function Modal({
   const titleRef = useRef<HTMLHeadingElement>(null)
   const descriptionId = useId()
   const dismiss = () => {
-    if (dismissible) onClose()
+    if (dismissible) leave(onClose)
   }
 
   const inPage = pageContent && layout === 'scene'
   const detailed = layout === 'detail' || layout === 'scene'
+  const serverOpen = pageContent && detailed
   const desktopCoverClose = layout === 'detail' && desktopDetailClose === 'cover'
   const titled = layout === 'titled'
   const purchase = layout === 'purchase'
@@ -207,7 +208,7 @@ export function Modal({
       </div>
     ) : null
   // A page's own card names the page too, so its title is the page's main heading.
-  const Heading = inPage ? 'h1' : 'h2'
+  const Heading = serverOpen ? 'h1' : 'h2'
   const heading = (
     <Heading
       id={titleId}
@@ -243,7 +244,7 @@ export function Modal({
         return
       }
       if (modal) return
-      if (inPage) hide(dialog)
+      if (serverOpen) hide(dialog)
       modal = true
       // The scrollbar's width becomes padding, so hiding it does not shift the page.
       const scrollbar = window.innerWidth - root.clientWidth
@@ -277,7 +278,7 @@ export function Modal({
       const target = returnTo?.isConnected ? returnTo : returnFocusFallbackRef?.current
       if (target?.isConnected) target.focus()
     }
-  }, [dialog, returnFocusRef, returnFocusFallbackRef, initialFocusRef, inPage, open])
+  }, [dialog, returnFocusRef, returnFocusFallbackRef, initialFocusRef, inPage, open, serverOpen])
 
   useEffect(() => {
     if (!dialog || !open) return
@@ -297,6 +298,7 @@ export function Modal({
     return () => document.removeEventListener('keydown', dismissFromOutside)
   }, [dialog, open, dismissOverlay, inPage])
 
+  const leave = useMobileDialogMotion(dialog, open, !dismissible)
   const describedByIds = [description != null ? descriptionId : undefined, describedBy]
     .filter(Boolean)
     .join(' ')
@@ -310,12 +312,12 @@ export function Modal({
       ref={setDialog}
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-layout={layout === 'message' ? undefined : layout}
-      data-page={inPage || undefined}
+      data-page={serverOpen || undefined}
       data-mobile-navigation={(layout === 'detail' && Boolean(mobileBackLabel)) || undefined}
       // The purchase card ends 16px under its actions and 32px under its children without them.
       data-actions={(purchase && actions != null) || undefined}
       // A page dialog is server-rendered shown; the effect then decides between the page and the top layer.
-      open={(open && inPage) || undefined}
+      open={(open && serverOpen) || undefined}
       aria-labelledby={titleId}
       aria-describedby={describedByIds || undefined}
       onKeyDown={(event) => {
@@ -361,7 +363,7 @@ export function Modal({
         if (!open || dialog.open) return
         nativeDialogs.delete(dialog)
         // A forced close that only dismissed an overlay keeps the dialog open.
-        if (!reopen && dismissible && closeOnEscape) onClose()
+        if (!reopen && dismissible && closeOnEscape) dismiss()
         else {
           show(dialog, mobileBackRef.current)
           // Showing again moves focus to the dialog's first control; put it back where it was.
