@@ -29,7 +29,7 @@ the upstream.
 | `event` | `events` | `explore.event` | `id` | `updated_at` (`EventModel.update` sets it on every write, attendee counts and the recurrence cron included) |
 | `attendance` | `event_attendees` | `explore.event_attendance_local` (`going`) | `event_id, signer` | none (`created_at` nullable; a cancel deletes the row) |
 | `attendance_reconcile` | whole normalized `event_attendees` set | unchanged imported attendance and its provenance | `event_id, signer` | whole set; upstream deletes cancel RSVPs |
-| `profile_subscription` | `profile_subscriptions` | `explore.event_profile_subscriptions` | `endpoint` | none (source has no timestamps) |
+| `profile_subscription` | `profile_subscriptions` | `explore.event_profile_subscriptions` | `endpoint` | whole set (source has no timestamps) |
 | `profile_settings` | `profile_settings` | `explore.event_profile_settings` | `user` | none (updates keep the old `updated_at`) |
 
 Notes:
@@ -79,13 +79,22 @@ Notes:
   by permission, for operator review. A row saved on this node after
   upstream's last save keeps its own permissions and grant.
   `email_verified_at` and `email_updated_at` are also preserved as UTC, including nulls.
-- Browser subscription endpoints, users and push keys are retained for the existing
-  settings/subscription APIs; the target does not send browser pushes. The source
-  has no creation timestamp, so the target stamps first import and preserves it
-  on reruns. Keep target subscription writes disabled during import: these rows
-  cannot be ordered against target edits.
-- Deletions upstream are not propagated (engine contract), except event
-  soft-deletes, which are flags in `raw`.
+- `profile_subscription` imports the full snapshot in one transaction. Keep
+  subscription writes on the target disabled throughout the import. The source
+  has no timestamps. The target stamps first import and retains that timestamp
+  when the browser rotates its keys.
+- The importer fingerprints each endpoint and the row it wrote in
+  `dcl_migration.event_subscription_loaded`. It refreshes and removes only
+  unchanged imports. Local edits survive. Locally deleted rows stay absent
+  while the source still lists them. A source deletion retires the receipt.
+  Rows without receipts, including earlier imports, remain untouched even if
+  their endpoints match. Compare owners and keys securely before cutover.
+- An empty subscription snapshot with outstanding receipts stops the step.
+  Verify the source before passing `--allow-empty events/profile_subscription`.
+  The target retains these subscriptions for the settings and subscription
+  APIs. It sends no browser pushes.
+- Other source deletions outside attendance and subscriptions require manual
+  review. Event soft-deletes remain flags in `raw`.
 
 ## Not migrated
 
