@@ -37,7 +37,9 @@ failed the listings of wallets that hold standard collections only.
 - **An upload takes over a name nobody backs.** When a role holder uploads a
   file to an item, each of the item's names for that hash whose wallet holds
   no upload record passes to the uploader. A video's name passes only through
-  the videos route, and counts only with that route's record. Naming a hash
+  the videos route, and an item's `video` opens only with that route's record;
+  a `video.mp4` entry opens with any record of its writer, though no
+  publication takes it without the videos route's. Naming a hash
   still opens nothing, and a name whose wallet holds the bytes never moves.
 - **Files open by role.** A signed read opens a file a counting name, the
   item's video included, gives to the owner or a manager of the provider. A
@@ -57,6 +59,9 @@ failed the listings of wallets that hold standard collections only.
   listings wait at most 2 seconds for the registry, then answer 200 with the
   standard rows. `GET /v1/{address}/collections` and `GET /v1/curations` add
   `third_parties_unavailable: true` beside `data`, and no field otherwise.
+  The wallet's item listing and drafts leave linked rows out without saying so,
+  and the committee's listing and the public search answer linked rows without
+  `is_programmatic`.
   Reads and writes of a linked collection by id still answer 503.
 - **`/create` shows the outage under the Linked filter.** The Linked and All
   chips drop their counts and the Linked filter says that linked collections

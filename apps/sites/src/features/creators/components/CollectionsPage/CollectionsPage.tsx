@@ -225,8 +225,8 @@ const CollectionsPage = () => {
     (status === CollectionStatusFilter.ALL || (!!counts && linkedTotal !== undefined && allCount === 0))
   const isLinkedEmpty = !provesNothing && isLinkedSection
   const noResults = !!data && total === 0 && hasActiveFilters && !isEmpty && !isLinkedEmpty
-  // The previous filter's empty answer says nothing about the one that is loading.
-  const isStaleEmpty = collections.isPlaceholderData && total === 0 && !search
+  // The previous filter's or search's empty answer says nothing about the one that is loading.
+  const isStaleEmpty = collections.isPlaceholderData && total === 0
   const isLoading =
     !restored ||
     isStaleEmpty ||
@@ -366,6 +366,7 @@ const CollectionsPage = () => {
           <Button
             type="button"
             variant="secondary"
+            disabled={collections.isFetching}
             onClick={() => {
               void collections.refetch()
               void summary.refetch()
