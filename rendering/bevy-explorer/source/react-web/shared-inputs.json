@@ -12441,6 +12441,14 @@
         {
           "name": "ProfilePic.tsx",
           "kind": "regular"
+        },
+        {
+          "name": "blockie.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "blockie.ts",
+          "kind": "regular"
         }
       ]
     },
@@ -22657,11 +22665,15 @@
     },
     {
       "path": "library/ui/components/ProfilePic/ProfilePic.module.css",
-      "sha256": "ff68fe2d5c8cfa970e389ddea5f7197e11e57a4150009a15f07d7cbb557ee5dc"
+      "sha256": "9a13a1d16161d7946931bde0e53c59ae1c335cd980b29d84fe45f2b40afe8f9b"
     },
     {
       "path": "library/ui/components/ProfilePic/ProfilePic.tsx",
-      "sha256": "a877d08a759bd1bc14fd3a758748818e2c27b0e562208e4ee2c238c0f101ff3a"
+      "sha256": "0a41bb1fe255fb3038d8b00f77a991e6fb7094e49207947b3556688a50df9d41"
+    },
+    {
+      "path": "library/ui/components/ProfilePic/blockie.ts",
+      "sha256": "b5bca3a06f1a30d6150ae48f5954fce10733c28aa239307f37499a9c40194300"
     },
     {
       "path": "library/ui/components/ProgressBar/ProgressBar.module.css",
@@ -88060,6 +88072,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "to": "library/ui/components/ProfilePic/blockie.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "to": "library/ui/components/ProfilePic/blockie.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "to": "library/ui/components/ProfilePic/blockie.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/ProgressBar/ProgressBar.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -98217,6 +98244,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/ProfilePic/blockie.ts",
       "kind": "type"
     },
     {
