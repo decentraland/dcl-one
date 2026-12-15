@@ -24,7 +24,7 @@ export type MenuWhileOpen = (close: () => void) => () => void
 
 export type ContextMenuItem =
   | { kind: 'separator' }
-  | { kind: 'title'; label: ReactNode }
+  | { kind: 'title'; label: ReactNode; groupOptions?: boolean }
   | { kind: 'caption'; label: ReactNode; avatar?: ReactNode }
   /** Another player's head (the default `user` type), or with `type: 'profile'` the player's own. */
   | ({ kind: 'header' } & MenuHeaderProps)
@@ -55,6 +55,8 @@ export type ContextMenuItem =
     }
 
 export interface ContextMenuProps {
+  /** Focus the first enabled row when opened from the keyboard. */
+  focusFirst?: boolean
   items: ContextMenuItem[]
   'aria-label'?: string
   /** Scroll past a long list's maximum height (a submenu's list of names). */
@@ -105,6 +107,26 @@ function rowsOf(menu: HTMLElement): HTMLElement[] {
 /** The first enabled row of a list, where the focus goes as the keyboard opens it. */
 export const FIRST_ROW = '[role^="menuitem"]:not([aria-disabled="true"]):not(:disabled)'
 
+// Keep the original row indices and one arrow-key sequence across labelled radio groups.
+function groupOptions(items: ContextMenuItem[], rows: ReactNode[]): ReactNode[] {
+  const result: ReactNode[] = []
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]
+    if (item.kind !== 'title' || !item.groupOptions || typeof item.label !== 'string') {
+      result.push(rows[i])
+      continue
+    }
+    const start = i
+    while (items[i + 1]?.kind === 'option') i++
+    result.push(
+      <div role="group" aria-label={item.label} key={start}>
+        {rows.slice(start, i + 1)}
+      </div>
+    )
+  }
+  return result
+}
+
 /**
  * A stacked menu surface: a header, titles, captions, separators, items, switches, exclusive options and rows that open
  * a list. It is one Tab stop: Up and Down move between its enabled rows and wrap, Home and End go to the first and the
@@ -113,6 +135,7 @@ export const FIRST_ROW = '[role^="menuitem"]:not([aria-disabled="true"]):not(:di
  */
 export function ContextMenu({
   items,
+  focusFirst = false,
   scroll = false,
   width,
   whileSubmenuOpen,
@@ -122,6 +145,10 @@ export function ContextMenu({
   'aria-label': ariaLabel
 }: ContextMenuProps) {
   const closeList = useContext(CloseList)
+  const root = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (focusFirst) root.current?.querySelector<HTMLElement>(FIRST_ROW)?.focus({ preventScroll: true })
+  }, [focusFirst])
   const reasonsId = useId()
   // The row that is the menu's Tab stop: the last one focused, else the first enabled one.
   const [current, setCurrent] = useState<number | null>(null)
@@ -132,6 +159,7 @@ export function ContextMenu({
   const menu = (
       <div
         {...(footer == null ? { className: surfaceClass, style: surfaceStyle } : {})}
+        ref={root}
         role="menu"
         aria-label={ariaLabel}
         onFocus={(event) => {
@@ -154,7 +182,7 @@ export function ContextMenu({
           if (MENU_KEYS.has(event.key)) event.stopPropagation()
         }}
       >
-        {items.map((item, index) => {
+        {groupOptions(items, items.map((item, index) => {
           if (item.kind === 'separator') return <div className={styles.sep} role="separator" key={index} />
 
           if (item.kind === 'title') {
@@ -257,7 +285,7 @@ export function ContextMenu({
               {item.kind === 'submenu' && <Chevron />}
             </button>
           )
-        })}
+        }))}
       </div>
   )
   return (
@@ -320,8 +348,7 @@ function ToggleItem({
       tabIndex={tabIndex}
       data-menu-row={index}
       onClick={(event) => {
-        const label = (event.target as HTMLElement).closest('label')
-        if (!label || !event.currentTarget.contains(label)) change(!on)
+        change(!on)
         if (pressedWith(event) === 'pointer') {
           // The row takes the focus on a pointer click: a later key press would ring it, and Space would press it again.
           const row = event.currentTarget
@@ -350,7 +377,7 @@ function ToggleItem({
       {/* The row is the control (a menuitemcheckbox, whose children are presentational): the switch only shows its
           state. Inert, it takes no focus or click, which lands on the row, and hidden, it is no second control. */}
       <span className={styles.toggleMark} aria-hidden="true" inert>
-        <Switch appearance="hud" checked={on} onCheckedChange={change} label={name ?? ''} labelHidden tabIndex={-1} disabled={item.disabled} />
+        <Switch appearance="hud" checked={on} label={name ?? ''} labelHidden disabled={item.disabled} />
       </span>
     </div>
   )
@@ -467,7 +494,9 @@ export function Submenu({
         if (!open) fromKeyboard.current = false
         setOpen(true)
       }}
-      onMouseLeave={() => setOpen(false)}
+      onMouseLeave={() => {
+        if (!flyout.current?.contains(document.activeElement)) setOpen(false)
+      }}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false)
       }}

@@ -181,7 +181,7 @@ describe('ContextMenu', () => {
     expect(outer).not.toHaveBeenCalled()
   })
 
-  it('toggles once, not twice, from a click on the switch itself', () => {
+  it('toggles once for a scripted click on the inert switch input', () => {
     const onChange = vi.fn()
     const view = render(<ContextMenu items={[{ kind: 'toggle', label: 'Mute', onChange }]} />)
     fireEvent.click(view.container.querySelector('input')!)
@@ -429,7 +429,7 @@ describe('Submenu', () => {
     const row = screen.getByRole('menuitem', { name: 'Invite' })
     expect(row).toHaveClass('mine')
     expect(screen.getByTestId('icon')).toBeInTheDocument()
-    fireEvent.click(row)
+    fireEvent.click(row, { detail: 1 })
     fireEvent.mouseLeave(row.parentElement as HTMLElement)
     expect(row).toHaveAttribute('aria-expanded', 'false')
   })
@@ -445,12 +445,12 @@ describe('Submenu', () => {
       </div>
     )
     const row = screen.getByRole('menuitem', { name: 'Invite' })
-    fireEvent.click(row)
+    fireEvent.click(row, { detail: 1 })
     const flyout = document.getElementById(row.getAttribute('aria-controls') as string) as HTMLElement
     const flipped = flyout.className
     spy.mockImplementation(() => rect(10, 10))
     fireEvent.mouseLeave(row.parentElement as HTMLElement)
-    fireEvent.click(row)
+    fireEvent.click(row, { detail: 1 })
     const straight = (document.getElementById(row.getAttribute('aria-controls') as string) as HTMLElement).className
     spy.mockRestore()
     expect(flipped).not.toBe(straight)
