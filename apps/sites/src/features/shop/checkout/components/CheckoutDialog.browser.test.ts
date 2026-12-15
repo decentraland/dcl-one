@@ -50,6 +50,10 @@ describe("the checkout dialog's name and first focus", () => {
   it("takes the focus as it opens, and is named by its title and what is bought, the title drawn once", async () => {
     await open();
     expect(await focused()).toBe("checkout");
+    // The name the browser computes for assistive technology, read from its accessibility tree.
+    await page.send("Accessibility.enable");
+    const tree = (await page.send("Accessibility.getFullAXTree")) as { nodes: { ignored?: boolean; role?: { value?: string }; name?: { value?: string } }[] };
+    expect(tree.nodes.filter((node) => !node.ignored && node.role?.value === "dialog").map((node) => node.name?.value)).toEqual(["Buy Item — Nacho Hat"]);
     const name = await page.evaluate<{ labelled: string; title: string; drawn: number }>(`(() => {
       const dialog = document.querySelector("[data-testid=checkout]");
       const title = document.getElementById(dialog.getAttribute("aria-labelledby"));
@@ -105,15 +109,133 @@ describe("the checkout dialog's focus", () => {
     expect(await focused()).toBe("checkout");
   }, 30_000);
 
-  it.each(["above", "before"])("leaves a focus lost in a wallet's dialog opened over it (drawn %s it) to that dialog", async (where) => {
+  it.each(["above", "before"])("never takes the focus back from a wallet's dialog opened over it (drawn %s it)", async (where) => {
     await open(`wallet=${where}`);
     await page.press(await page.center("[data-testid=open-wallet]"));
     await page.until("document.querySelector('[data-testid=wallet]')?.open === true");
+    // While the wallet's control is there, the focus is the wallet's.
+    expect(await page.evaluate<boolean>("document.querySelector('[data-testid=wallet]').contains(document.activeElement)")).toBe(true);
     await page.press(await page.center("[data-testid=approve]"));
     // The wallet's Approve went and the checkout's network switch with it, in the same render.
     await page.until("document.querySelector('[data-testid=approve]') === null && document.querySelector('[data-testid=switch]') === null");
     expect(await page.evaluate<boolean>("document.querySelector('[data-testid=checkout]').contains(document.activeElement)")).toBe(false);
     expect(await focused()).not.toBe("checkout");
+  }, 30_000);
+});
+
+describe("a wallet's dialog opened from inside the checkout", () => {
+  it("keeps its own Tab and Shift+Tab, which the checkout does not take, though React brings them to it", async () => {
+    await open("nested=1");
+    await page.press(await page.center("[data-testid=open-nested]"));
+    await page.until("document.querySelector('[data-testid=nested-wallet]')?.open === true");
+    await page.evaluate("(document.querySelector('[data-testid=nested-approve]').focus(), true)");
+    expect(await focused()).toBe("nested-approve");
+    await key("Tab");
+    expect(await focused()).toBe("nested-reject");
+    await key("Tab", true);
+    expect(await focused()).toBe("nested-approve");
+  }, 30_000);
+});
+
+describe("the checkout dialog after an approval step drawn in its place", () => {
+  it("takes the focus back when the step gives the page back, and still returns it to Buy now as it closes", async () => {
+    await open("replace=1");
+    await page.press(await page.center("[data-testid=approve-step]"));
+    await page.until("document.querySelector('[data-testid=authorize]')?.open === true && document.querySelector('[data-testid=checkout]') === null");
+    // The step's own Escape does nothing; its Approve gives the page back.
+    await key("Escape");
+    expect(await page.evaluate<boolean>("document.querySelector('[data-testid=authorize]')?.open === true")).toBe(true);
+    await page.press(await page.center("[data-testid=authorized]"));
+    await page.until("document.querySelector('[data-testid=checkout]')?.open === true");
+    expect(await focused()).toBe("checkout");
+    await key("Escape");
+    await page.until("document.documentElement.dataset.closed === '1'");
+    expect(await focused()).toBe("buy-now");
+  }, 30_000);
+});
+
+describe("the checkout dialog's buttons in a short window", () => {
+  it("scrolls the card, its buttons last and reachable, over the card's own surface", async () => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 480, deviceScaleFactor: 1, mobile: false });
+    try {
+      await open("long=1");
+      const box = await page.evaluate<{ scrolls: boolean; sticky: string; background: string; reached: boolean; gap: number }>(`(() => {
+        const dialog = document.querySelector("[data-testid=checkout]");
+        const ctas = dialog.querySelector("[data-testid=buy]").parentElement;
+        const scrolls = dialog.scrollHeight > dialog.clientHeight;
+        dialog.scrollTop = dialog.scrollHeight;
+        const card = dialog.getBoundingClientRect();
+        const buy = dialog.querySelector("[data-testid=buy]").getBoundingClientRect();
+        return {
+          scrolls,
+          sticky: getComputedStyle(ctas).position,
+          background: getComputedStyle(ctas).backgroundColor,
+          reached: buy.bottom <= card.bottom && buy.top >= card.top,
+          gap: Math.round(card.bottom - buy.bottom),
+        };
+      })()`);
+      expect(box).toEqual({ scrolls: true, sticky: "static", background: "rgba(0, 0, 0, 0)", reached: true, gap: 16 });
+    } finally {
+      await page.send("Emulation.clearDeviceMetricsOverride");
+    }
+  }, 30_000);
+});
+
+describe("a row whose label is too long to share a phone's row", () => {
+  type Fit = { label: string; inside: boolean; stacked: boolean; first: string; reached: boolean };
+  /** Each control's label within its own box, the two one over the other with the main one first, both reachable. */
+  const fit = () =>
+    page.evaluate<Fit>(`(() => {
+      const dialog = document.querySelector("[data-testid=checkout]");
+      const long = dialog.querySelector("[data-testid=long]");
+      const cancel = dialog.querySelector("[data-testid=cancel]");
+      const inside = [long, cancel].every((control) => {
+        const box = control.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(control);
+        return [...range.getClientRects()].filter((r) => r.width > 0).every((r) => r.left >= box.left - 0.5 && r.right <= box.right + 0.5);
+      });
+      const a = long.getBoundingClientRect();
+      const b = cancel.getBoundingClientRect();
+      long.scrollIntoView({ block: "nearest" });
+      const card = dialog.getBoundingClientRect();
+      const now = long.getBoundingClientRect();
+      return {
+        label: long.textContent.trim(),
+        inside,
+        stacked: a.bottom <= b.top + 0.5,
+        first: a.top < b.top ? "long" : "cancel",
+        reached: now.top >= card.top && now.bottom <= card.bottom,
+      };
+    })()`);
+
+  it.each([360, 390])("at %i px keeps every label inside its control, stacked with the main action first", async (width) => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 640, deviceScaleFactor: 1, mobile: false });
+    try {
+      const seen: Fit[] = [];
+      for (const which of ["switch", "switching", "tx"]) {
+        await open(`labels=${which}`);
+        seen.push(await fit());
+      }
+      expect(seen).toEqual([
+        { label: "Switch to Ethereum", inside: true, stacked: true, first: "long", reached: true },
+        { label: "Confirm in your wallet…", inside: true, stacked: true, first: "long", reached: true },
+        { label: "View transaction", inside: true, stacked: true, first: "long", reached: true },
+      ]);
+      expect(await page.evaluate<string>("document.querySelector('[data-testid=long]').tagName")).toBe("A");
+    } finally {
+      await page.send("Emulation.clearDeviceMetricsOverride");
+    }
+  }, 60_000);
+
+  it("keeps the two side by side on a desktop", async () => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    try {
+      await open("labels=switch");
+      expect(await fit()).toEqual({ label: "Switch to Ethereum", inside: true, stacked: false, first: "cancel", reached: true });
+    } finally {
+      await page.send("Emulation.clearDeviceMetricsOverride");
+    }
   }, 30_000);
 });
 
@@ -126,7 +248,6 @@ describe("the checkout dialog's closing", () => {
     expect(await focused()).toBe("buy-now");
   }, 30_000);
 
-  // Last in the file: the press is a user gesture, so the purchase's leave hold makes the browser ask before the next load.
   it("neither closes nor asks to on Escape or the backdrop while a purchase runs, and shows no close button", async () => {
     await open("busy=1");
     await key("Escape");
