@@ -5,14 +5,14 @@
 use std::sync::LazyLock;
 
 use bevy::{
-    platform::collections::{HashMap, HashSet},
+    platform::collections::{hash_map::Entry, HashMap, HashSet},
     prelude::*,
 };
 use common::sets::PostUpdateSets;
 use dcl_component::SceneEntityId;
 use scene_runner::update_world::{
     gltf_container::{mesh_to_convex_hull, mesh_to_parry_shape},
-    mesh_collider::{ColliderId, SceneColliderData, SharedShape},
+    mesh_collider::{ColliderId, ScaleShapeExt, SceneColliderData, SharedShape},
 };
 
 use crate::{
@@ -325,8 +325,14 @@ fn remove_colliders(data: &mut SceneColliderData, entity: Entity) {
     }
 }
 
-/// The stones' and leaves' collider shapes by mesh and rounded scale.
-type MeshShapes = HashMap<(AssetId<Mesh>, IVec3), SharedShape>;
+/// A stone's or leaves' collider shape.
+struct MeshShape {
+    unscaled: SharedShape,
+    /// By the scale's number of [`SHAPE_SCALE_STEP`]s.
+    scaled: HashMap<IVec3, SharedShape>,
+}
+
+type MeshShapes = HashMap<AssetId<Mesh>, MeshShape>;
 
 /// Sets an entity's colliders; false when its mesh has not loaded yet.
 fn build_colliders(
@@ -398,8 +404,8 @@ fn set_capsules(
     }
 }
 
-/// `make`'s shape of the mesh at the entity's scale, rounded to [`SHAPE_SCALE_STEP`]; None while
-/// the mesh is loading, Some(None) when `make` makes nothing of it.
+/// `make`'s shape of the mesh, made once and scaled to the entity's scale rounded to
+/// [`SHAPE_SCALE_STEP`]; None while the mesh is loading, Some(None) when `make` makes nothing of it.
 fn scaled_shape(
     mesh: &Handle<Mesh>,
     transform: &Transform,
@@ -407,20 +413,23 @@ fn scaled_shape(
     shapes: &mut MeshShapes,
     make: fn(&Mesh) -> Option<SharedShape>,
 ) -> Option<Option<SharedShape>> {
+    let MeshShape { unscaled, scaled } = match shapes.entry(mesh.id()) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => {
+            let Some(unscaled) = make(meshes.get(mesh)?) else {
+                return Some(None);
+            };
+            entry.insert(MeshShape {
+                unscaled,
+                scaled: HashMap::default(),
+            })
+        }
+    };
     let steps = (transform.scale / SHAPE_SCALE_STEP).round().as_ivec3();
-    let key = (mesh.id(), steps);
-    if let Some(shape) = shapes.get(&key) {
-        return Some(Some(shape.clone()));
-    }
-    let scaled = meshes
-        .get(mesh)?
-        .clone()
-        .scaled_by(steps.as_vec3() * SHAPE_SCALE_STEP);
-    let shape = make(&scaled);
-    if let Some(shape) = &shape {
-        shapes.insert(key, shape.clone());
-    }
-    Some(shape)
+    let shape = scaled
+        .entry(steps)
+        .or_insert_with(|| unscaled.scale_ext(steps.as_vec3() * SHAPE_SCALE_STEP));
+    Some(Some(shape.clone()))
 }
 
 /// Colliders for the solids over the ground collider's patch, and for the trees beside it whose

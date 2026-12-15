@@ -60,6 +60,32 @@ fn a_trees_leaves_stop_only_the_camera() {
     assert_eq!(nearest(&data, ColliderLayers::CAMERA), None);
 }
 
+/// A model's shape is made once: at another scale it comes from that one, the mesh no longer
+/// needed, and instances at one scale share it.
+#[test]
+fn a_models_shape_is_made_once_and_scaled() {
+    for make in [mesh_to_convex_hull, mesh_to_parry_shape] {
+        let mut meshes = Assets::<Mesh>::default();
+        let mesh = meshes.add(Mesh::from(Cuboid::from_size(Vec3::splat(2.0))));
+        let mut shapes = MeshShapes::default();
+        let mut at = |meshes: &Assets<Mesh>, scale| {
+            let transform = Transform::from_scale(Vec3::splat(scale));
+            scaled_shape(&mesh, &transform, meshes, &mut shapes, make)
+                .flatten()
+                .expect("a shape")
+        };
+        at(&meshes, 1.0);
+        meshes.remove(&mesh);
+
+        let shape = at(&meshes, 1.5);
+        let half = shape.compute_local_aabb().half_extents();
+        for side in [half.x, half.y, half.z] {
+            assert!((side - 1.5).abs() < 1e-6, "{half:?}");
+        }
+        assert!(std::sync::Arc::ptr_eq(&shape.0, &at(&meshes, 1.51).0));
+    }
+}
+
 /// A tree whose leaves have not loaded has no colliders yet, so one that goes while it waits
 /// leaves nothing behind.
 #[test]
