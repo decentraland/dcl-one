@@ -7,6 +7,8 @@ vi.mock('/@/modules/store/translation/utils', () => ({
     key === 'analytics.list.minutes' ? `${values?.value} min` : key,
 }));
 
+import { SortBy } from '/shared/types/place-analytics';
+
 import {
   NO_VALUE,
   formatCount,
@@ -17,6 +19,7 @@ import {
   formatPercentage,
   getDeltaDirection,
   getRetentionColor,
+  getSortedColumn,
 } from './utils';
 
 describe('formatCount', () => {
@@ -134,5 +137,32 @@ describe('getDeltaDirection', () => {
   it('should treat no change and missing data as flat, so no arrow is drawn', () => {
     expect(getDeltaDirection(0)).toBe('flat');
     expect(getDeltaDirection(null)).toBe('flat');
+  });
+});
+
+describe('getSortedColumn', () => {
+  describe('when the list is sorted by name', () => {
+    it('should mark the Place column ascending for A-Z', () => {
+      expect(getSortedColumn(SortBy.NAME_ASC)).toEqual({
+        column: 'place',
+        direction: 'ascending',
+      });
+    });
+
+    it('should mark the Place column descending for Z-A', () => {
+      expect(getSortedColumn(SortBy.NAME_DESC)).toEqual({
+        column: 'place',
+        direction: 'descending',
+      });
+    });
+  });
+
+  describe('when the list is sorted by visits', () => {
+    it('should mark the Total Visits column, most first', () => {
+      expect(getSortedColumn(SortBy.MOST_VISITS)).toEqual({
+        column: 'total_visits',
+        direction: 'descending',
+      });
+    });
   });
 });
