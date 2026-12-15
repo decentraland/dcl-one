@@ -41,6 +41,38 @@ describe('FriendEntry', () => {
     })
   })
 
+  describe('when a Sites profile row has a cta', () => {
+    let onOpen: ReturnType<typeof vi.fn<() => void>>
+
+    beforeEach(() => {
+      onOpen = vi.fn()
+      const Link = ({ to, ...props }: Omit<ComponentProps<'a'>, 'href'> & { to: string }) => (
+        <a href={to} {...props} />
+      )
+      render(
+        <FriendEntry
+          appearance="web"
+          avatar={<span />}
+          name="PlayerName"
+          href="/profile/0x123"
+          linkComponent={Link}
+          onOpen={onOpen}
+          cta={<button type="button">View profile</button>}
+        />
+      )
+    })
+
+    it('should keep the cta out of the accessibility tree and, as inert, out of the tab order', () => {
+      expect(screen.queryByRole('button', { name: 'View profile' })).toBeNull()
+      // jsdom does not apply inert, so the attribute stands for the browser's behaviour.
+      expect(screen.getByText('View profile').closest('[inert]')).not.toBeNull()
+    })
+
+    it('should keep the row a single profile link', () => {
+      expect(screen.getAllByRole('link')).toHaveLength(1)
+    })
+  })
+
   describe('when rendered in the HUD', () => {
     let onOpen: ReturnType<typeof vi.fn<() => void>>
     let onMenu: ReturnType<typeof vi.fn<() => void>>

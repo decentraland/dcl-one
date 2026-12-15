@@ -73,3 +73,49 @@ describe('when loading more Profile friends on scroll fails', () => {
     }
   )
 })
+
+describe('when a Profile friend row is hovered', () => {
+  it('should show View profile at the row end and pass its press to the row link', async () => {
+    await browser.session.send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false
+    })
+    await browser.session.navigate(browser.origin)
+    const row = await browser.evaluate<{ x: number; y: number; height: number }>(`(async () => {
+      const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      for (let i = 0; i < 120 && !document.querySelector('main button'); i++) await settle();
+      document.querySelector('main button').click();
+      await settle();
+      const box = document.querySelector('dialog[open] li').firstElementChild.getBoundingClientRect();
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2, height: box.height };
+    })()`)
+    await browser.session.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x: row.x,
+      y: row.y
+    })
+
+    const hovered = await browser.evaluate<{
+      shown: boolean
+      ctaHitsLink: boolean
+      inRow: boolean
+    }>(`(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const item = document.querySelector('dialog[open] li');
+      const cta = [...item.querySelectorAll('button')].find(button => button.textContent.trim() === 'View profile');
+      const box = cta.getBoundingClientRect();
+      const rowBox = item.firstElementChild.getBoundingClientRect();
+      const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      return {
+        shown: box.width > 0 && box.height > 0,
+        ctaHitsLink: hit?.closest('a') === item.querySelector('a'),
+        inRow: box.right <= rowBox.right && box.top >= rowBox.top && box.bottom <= rowBox.bottom
+      };
+    })()`)
+
+    expect(row.height).toBe(50)
+    expect(hovered).toEqual({ shown: true, ctaHitsLink: true, inRow: true })
+  })
+})

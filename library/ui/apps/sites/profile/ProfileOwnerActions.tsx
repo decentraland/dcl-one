@@ -205,6 +205,11 @@ export function ProfileFriendsDialog({
                     href={friend.href}
                     linkComponent={Link}
                     onOpen={close}
+                    cta={
+                      <Button variant="secondaryLight" size="sm" viewport="desktop">
+                        View profile
+                      </Button>
+                    }
                     avatar={
                       <ProfilePic
                         name={friend.name}
