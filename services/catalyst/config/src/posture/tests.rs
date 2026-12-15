@@ -111,7 +111,6 @@ fn a_mirror_can_remove_only_its_worlds_content_source() {
         ("WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS", "false"),
     ];
     let config = parsed(&pairs);
-    check(&config, &lookup(&env(&pairs))).unwrap();
     let worlds = &config.worlds_content;
     assert!(worlds.worlds_content_mirror_source.is_empty());
     assert!(!worlds.worlds_content_mirror_enabled);

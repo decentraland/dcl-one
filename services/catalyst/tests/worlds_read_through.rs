@@ -12,7 +12,9 @@
 //! it.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use alloy::signers::{Signer, local::PrivateKeySigner};
@@ -28,7 +30,7 @@ use tower::ServiceExt;
 
 use catalyst::auth::hash::hash_bytes_v1;
 use catalyst::chain_index::{ChainIndex, IndexSettings};
-use catalyst::comms::access::Access;
+use catalyst::comms::access::{Access, AccessGrant};
 use catalyst::comms::world_identity::WorldName;
 use catalyst::config::Config;
 use catalyst::content::ContentState;
@@ -42,6 +44,7 @@ use catalyst::worlds;
 use catalyst::worlds::mirror::MirrorSettings;
 use catalyst::worlds::policy::{PersonalWorldsPolicy, Policy};
 use catalyst::worlds::{Settings, WorldReadThrough, WorldsState};
+use catalyst_config::posture;
 
 use crate::db;
 
@@ -831,6 +834,14 @@ async fn hold_local_scene(
     (entity_id, [main, model])
 }
 
+struct CutoverDirectory(PathBuf);
+
+impl Drop for CutoverDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn worlds_cutover_serves_local_data_and_never_asks_the_retired_source() {
     let Some(scratch) = db::scratch_database().await else {
@@ -840,20 +851,29 @@ async fn worlds_cutover_serves_local_data_and_never_asks_the_retired_source() {
     let pool = &scratch.pool;
     let (retired, former_source) = start_fake().await;
     let (peer, peer_source) = start_fake().await;
-    let config = Config::parse_env_for_tests([
-        ("DATABASE_URL", "postgres:///fixture"),
-        ("PUBLIC_URL", "https://node.example.org"),
-        ("SYNC_SOURCE", peer_source.as_str()),
-        ("READ_THROUGH_ENABLED", "true"),
-        ("WORLDS_CONTENT_MIRROR_ENABLED", "false"),
-        ("WORLDS_CONTENT_MIRROR_SOURCE", ""),
-        ("WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS", "false"),
-        ("BLOCKED_WORLD_NAMES", "blocked.dcl.eth"),
-    ])
-    .unwrap();
-    let folder =
-        std::env::temp_dir().join(format!("catalyst-worlds-cutover-{}", uuid::Uuid::new_v4()));
-    let storage = Arc::new(Storage::from_config(&folder).await.unwrap());
+    let config_for = |worlds_source: &str| {
+        let mut env: HashMap<_, _> = [
+            ("DATABASE_URL", "postgres:///fixture"),
+            ("PUBLIC_URL", "https://node.example.org"),
+            ("SYNC_SOURCE", peer_source.as_str()),
+            ("READ_THROUGH_ENABLED", "true"),
+            ("WORLDS_CONTENT_MIRROR_ENABLED", "false"),
+            ("WORLDS_CONTENT_MIRROR_SOURCE", worlds_source),
+            ("WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS", "false"),
+            ("BLOCKED_WORLD_NAMES", "blocked.dcl.eth"),
+        ]
+        .map(|(key, value)| (key, value.to_owned()))
+        .into_iter()
+        .collect();
+        let defaults = posture::expand(posture::Posture::Mirror, &|key| env.get(key).cloned());
+        env.extend(defaults);
+        Config::parse_env_for_tests(env).unwrap()
+    };
+    let config = config_for("");
+    let folder = CutoverDirectory(
+        std::env::temp_dir().join(format!("catalyst-worlds-cutover-{}", uuid::Uuid::new_v4())),
+    );
+    let storage = Arc::new(Storage::from_config(&folder.0).await.unwrap());
     let local = "published.dcl.eth";
     let selected = "selected.dcl.eth";
     let outside = "outside.dcl.eth";
@@ -873,20 +893,68 @@ async fn worlds_cutover_serves_local_data_and_never_asks_the_retired_source() {
             .await
             .unwrap();
     }
-    // Control: this origin can serve the excluded world, and the observer counts the request.
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    // Keep every non-fixture host off the network and record attempts, including
+    // an accidental fallback to the built-in Worlds host.
+    let unexpected_host = Arc::new(AtomicBool::new(false));
+    let probe = unexpected_host.clone();
+    let proxy_target = former_source.clone();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .proxy(reqwest::Proxy::custom(move |url| {
+            if url.host_str() == Some("127.0.0.1") {
+                return None;
+            }
+            probe.store(true, Ordering::Relaxed);
+            Some(proxy_target.clone())
+        }))
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let _ = client
+        .get("https://worlds-proxy-control.invalid")
+        .send()
+        .await;
+    assert!(unexpected_host.swap(false, Ordering::Relaxed));
+    let before_controls = retired.lock().requests;
+
+    let make_reads = |config: &Config, storage: &Arc<Storage>| {
+        ReadThrough::from_config(
+            config,
+            &[],
+            pool.clone(),
+            storage.clone(),
+            sync::test_sync_client(client.clone()),
+            Arc::new(validator::Sources::new(
+                storage.clone(),
+                catalyst::http::Outbound::for_tests(),
+                None,
+                validator::Settings::default(),
+            )),
+        )
+        .unwrap()
+        .unwrap()
+    };
+
+    // The excluded world exists at the former source. With its address still
+    // configured, a missing CID also reaches that source, even during an outage.
     let control_url = format!("{former_source}/world/{outside}/about");
-    let reply = client.get(&control_url).send().await.unwrap();
+    let reply = client.get(control_url).send().await.unwrap();
     assert_eq!(reply.status(), StatusCode::OK);
     retired.lock().unavailable = true;
-    let reply = client.get(control_url).send().await.unwrap();
-    assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(retired.lock().requests, 2);
+    let control_cid = hash_bytes_v1(b"missing file for the pre-cutover control");
+    make_reads(&config_for(&former_source), &storage)
+        .fill_content(&control_cid)
+        .await;
+    assert_eq!(content_calls(&peer, &control_cid), 1);
+    assert_eq!(retired.lock().requests, before_controls + 2);
+    let retired_calls = retired.lock().requests;
+    let peer_calls = peer.lock().requests;
     drop(storage);
 
     // Rebuild the serving states and job registry over the same persisted inputs.
     for admitted in [true, false] {
-        let storage = Arc::new(Storage::from_config(&folder).await.unwrap());
+        let storage = Arc::new(Storage::from_config(&folder.0).await.unwrap());
         let http = catalyst::http::Outbound::for_tests();
         let mirror = MirrorSettings::from_config(&config, &[]).unwrap();
         assert!(mirror.is_none());
@@ -895,30 +963,14 @@ async fn worlds_cutover_serves_local_data_and_never_asks_the_retired_source() {
             storage.clone(),
             Settings::from_config(&config),
             mirror,
-            http.clone(),
+            http,
         ));
         let policy = Arc::new(
             Policy::new(pool.clone(), PersonalWorldsPolicy::disabled(), None)
                 .with_name_deny_list(worlds.names.clone()),
         );
         assert!(worlds.attach_policy(policy.clone()));
-        let reads = Arc::new(
-            ReadThrough::from_config(
-                &config,
-                &[],
-                pool.clone(),
-                storage.clone(),
-                sync::sync_http_client(&config).unwrap(),
-                Arc::new(validator::Sources::new(
-                    storage.clone(),
-                    http,
-                    None,
-                    validator::Settings::default(),
-                )),
-            )
-            .unwrap()
-            .unwrap(),
-        );
+        let reads = Arc::new(make_reads(&config, &storage));
         assert!(worlds.attach_read_through(WorldReadThrough {
             fills: Fills::with_negative_ttl(4, WAIT, NEGATIVE_TTL),
             downloads: reads.downloads().clone(),
@@ -1031,11 +1083,18 @@ async fn worlds_cutover_serves_local_data_and_never_asks_the_retired_source() {
             )
             .await
             .unwrap();
-        assert_eq!(matches!(access, Access::Allowed(_)), admitted);
+        assert_eq!(
+            access,
+            if admitted {
+                Access::Allowed(AccessGrant::AllowListed)
+            } else {
+                Access::NotAllowed
+            }
+        );
 
         assert_eq!(
             peer.lock().requests,
-            0,
+            peer_calls,
             "held files and excluded world lookups must not ask peers"
         );
         if admitted {
@@ -1048,8 +1107,7 @@ async fn worlds_cutover_serves_local_data_and_never_asks_the_retired_source() {
             .await
             .unwrap();
         } else {
-            // A denied file stays unavailable. A missing referenced file may ask the
-            // remaining Content peer, but it cannot use the retired Worlds source.
+            // An arbitrary missing CID can still ask the Content peer.
             assert_eq!(
                 get(format!("/contents/{outside_id}"))
                     .await
@@ -1059,15 +1117,15 @@ async fn worlds_cutover_serves_local_data_and_never_asks_the_retired_source() {
             );
             assert_eq!(content_calls(&peer, &outside_id), 1);
             let [main, model] = &selected_files;
-            let peer_calls = peer.lock().requests;
+            // The missing blob may reach the peer only after the denial is lifted.
+            storage.delete_strict(main).await.unwrap();
             blobs.denylist.add(main);
             assert_eq!(
                 get(format!("/contents/{main}")).await.unwrap().status(),
                 StatusCode::NOT_FOUND
             );
-            assert_eq!(peer.lock().requests, peer_calls);
+            assert_eq!(content_calls(&peer, main), 0);
             blobs.denylist.remove(main);
-            storage.delete_strict(main).await.unwrap();
             assert_eq!(
                 get(format!("/contents/{main}")).await.unwrap().status(),
                 StatusCode::NOT_FOUND
@@ -1102,12 +1160,12 @@ async fn worlds_cutover_serves_local_data_and_never_asks_the_retired_source() {
         assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
         assert_eq!(
             retired.lock().requests,
-            2,
+            retired_calls,
             "only the controls reached the retired origin"
         );
+        assert!(!unexpected_host.load(Ordering::Relaxed));
     }
     scratch.teardown().await;
-    std::fs::remove_dir_all(folder).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
