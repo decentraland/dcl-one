@@ -12,13 +12,6 @@ If a change belongs in bevy, make it a patch (see [Changing bevy](#changing-bevy
 adaptations of work that is already upstream in a later bevy and are dropped, not ported,
 on any migration.
 
-## Texture sharing
-
-- On web, embedded BC7 images of at least 64 KiB can use sampled-only storage.
-  The render world shares matching single-level uploads by dimensions, format
-  and BLAKE3 digest. The index holds weak references. Replacing these images
-  requires fresh storage so other owners continue to see the original contents.
-
 ## Web workers and threading (`web-worker` feature)
 
 Stock bevy on wasm is single-threaded on the page's main thread. The fork runs the engine
@@ -83,6 +76,12 @@ across workers:
   `MeshPipelineKey::IN_PREPASS`) that the focus target replaced. The key flag remains.
 
 ## GPU upload and render assets
+
+- On web, the glTF loader removes `COPY_DST` from embedded sampled BC7 images eligible
+  for sharing (single-level, single-layer, block-aligned 2D images of at least 64 KiB).
+  The renderer shares immutable storage by dimensions, format and BLAKE3 digest. Views and
+  samplers stay per image. The per-world index holds up to 2,048 weak references and
+  discards expired entries first.
 
 - Byte-budgeted, prioritised per-frame uploads: `RenderAssetTransferPriority`,
   `RenderAssetBytesPerFrame::new_with_priorities`, `request_bytes`. `RenderAssets` keeps the
@@ -194,7 +193,7 @@ across workers:
 - Every compressed decode (basis, dds, ktx2) gets the caller's asset usage, which upstream
   leaves at the default: a cached dds loads with `RENDER_WORLD` as its first load did.
 - The patched crates' tests (`bevy_image`, `bevy_gltf`, `bevy_animation`, `bevy_transform`,
-  `bevy_text`, `bevy_pbr`) run in the explorer's CI ("Test the patched Bevy crates"): they are git
+  `bevy_text`, `bevy_render`, `bevy_pbr`) run in the explorer's CI ("Test the patched Bevy crates"): they are git
   dependencies, so `cargo test --all` never runs them. Write the tree with `python3
   tooling/patched-sources.py materialise bevy`. Then, from `source`, seed its workspace with this
   lock file and run them there: `cp Cargo.lock ../bevy/Cargo.lock`, then `cargo test
@@ -202,6 +201,8 @@ across workers:
   bevy_transform -p bevy_text --lib --features
   bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd`, and `cargo test
   --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for the skinning tests.
+  Run `cargo test --manifest-path ../bevy/Cargo.toml -p bevy_render --lib sharing_tests`
+  for the immutable upload tests.
 - Accessors with no `bufferView` are accepted (zero-filled per spec; Blender morph targets). When a
   `KHR_draco_mesh_compression` primitive reads an accessor with neither a `bufferView` nor sparse
   data (its indices or an attribute), the load fails with an error naming the extension, so
