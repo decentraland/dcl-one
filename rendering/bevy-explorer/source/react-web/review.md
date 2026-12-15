@@ -143,12 +143,12 @@ Never blind-update. A baseline refresh in a PR must be reviewed image-by-image.
   - Enrich mock `getEmotes` with an OWNED collection (some with `slot`, varied `rarity`/`count`) so
     the new owned-grid + assign-to-slot are exercised, not just the 10 base emotes.
 - **Captures are viewport-sized, hover-free.** A scrolling panel is pinned only above the fold: the
-  `passport` baseline shows About Me + the Equipped Wearables grid; Equipped Emotes, Badges, the
+  `passport` baseline shows About + the first row of Equipped Items; the other rows, Badges, the
   About → Equipped → Badges order, the VIEW and BUY rule and the sale lookup are tier-1
-  (`profile.passport.test.tsx`); a lifted card's panel shows on hover or keyboard focus, neither of
-  which a capture holds, so it is looked at by hand. The equipped items' sale state is a request to
-  the catalogue (`/v3/catalog/items?urn=…`), which a capture stubs so that a ribbon cannot come and go
-  between runs.
+  (`profile.passport.test.tsx`); a card's actions take the place of its rarity and price on hover or
+  keyboard focus, neither of which a capture holds, so they are looked at by hand. The equipped items'
+  sale state is a request to the catalogue (`/v3/catalog/items?urn=…`), which a capture stubs so that
+  a price cannot come and go between runs.
 
 ---
 
@@ -761,11 +761,11 @@ The passport's VIEW (an equipped item's, a creation's) opens the in-world Shop o
 HUD); its BUY opens the purchase dialog over the passport (`session.shop.buyItem`), and the Shop on the item only
 where that dialog won't open. Expectations:
 
-- **BUY or VIEW by sale state.** An item on primary sale wears the ON SALE ribbon and its lifted card shows its
-  Credits price (when it has one), BUY and a square link to its web page; any other listed item shows VIEW. A
-  creation's state comes with the catalogue row; the equipped items' comes from one catalogue request for the listed
-  urns (`fetchCatalogItemsByUrn`), and while it loads or when it fails every card stays on VIEW. An item with no
-  listing has no action and does not lift.
+- **BUY or VIEW by sale state.** An item on primary sale shows its Credits price (when it has one) under its rarity,
+  and on hover or keyboard focus BUY and a square link to its web page take their place inside the card; any other
+  listed item shows VIEW there. A creation's state comes with the catalogue row; the equipped items' comes from one
+  catalogue request for the listed urns (`fetchCatalogItemsByUrn`), and while it loads or when it fails every card
+  stays on VIEW. An item with no listing has no action and does not answer the pointer.
 
 - **The item travels with the Shop's state** (`session.shop.item`, a new object per ask, so the same item asked again
   is a new ask) and is cleared when the Shop closes. `openItem` opens the Shop outright (`showShop`), never as a toggle.
