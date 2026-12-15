@@ -96,6 +96,11 @@ export function NameEditModal({ onClose }: { onClose: () => void }): React.JSX.E
     <Modal look="explorer" className={dialog.card} ariaLabel="Edit username">
       {title}
       <p role="alert">{saveError}</p>
+      <ModalActions className={dialog.actions}>
+        <Button variant="secondaryDark" size="lg" onClick={onClose}>
+          CANCEL
+        </Button>
+      </ModalActions>
     </Modal>
   )
   const typedRefused = typed.trim() !== '' && !isValidName(typed.trim())

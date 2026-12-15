@@ -164,7 +164,7 @@
   background: var(--dcl-transparencies-black-20);
 }
 /* The copied notice, the shared toast, beside its button on one line. The toast fades in by itself; this fades it
-   out over the 150ms the passport keeps it for after its time (COPIED_FADE_MS). */
+   out after its time, and the end of this transition is what takes the notice away. */
 .copied {
   position: absolute;
   left: calc(100% + 8px);
@@ -174,7 +174,7 @@
   white-space: nowrap;
   transform: translateY(-50%);
   pointer-events: none;
-  transition: opacity 150ms ease-in;
+  transition: opacity var(--dur-fast) ease-in;
 }
 .copied[data-leaving] {
   opacity: 0;

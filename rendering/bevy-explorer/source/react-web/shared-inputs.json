@@ -17105,11 +17105,11 @@
     },
     {
       "path": "library/ui/apps/hud/design/GetNameButton.module.css",
-      "sha256": "dd336711d1058f0beadfa818503f36afdacf79074793399f04430fbf97aa5ddf"
+      "sha256": "d26c5e0c976ebcbd69ce86b180239573ea7ebe4d93b14c528f85541e86ff8dfb"
     },
     {
       "path": "library/ui/apps/hud/design/GetNameButton.tsx",
-      "sha256": "64ac5bd5f5e279b1025a9d5f79def88264f706cfc2aa68cf1c2a710d154f7813"
+      "sha256": "7e8f1761f6383f2f1259c27a19d60c23e38d6b26c3e075014c1f259ee119063c"
     },
     {
       "path": "library/ui/apps/hud/design/Glyphs.tsx",
@@ -18293,7 +18293,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/profile/AddLinkModal.tsx",
-      "sha256": "ce56e10f706e4f45df87d500990a3d15253337dbc5024a44e6bc911d33abbaa5"
+      "sha256": "21b433c43d1aef0554113fa724fe6b7fd60448d44513f184966871a1388fafd4"
     },
     {
       "path": "library/ui/apps/hud/features/profile/BadgeModel.tsx",
@@ -18305,11 +18305,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/profile/NameEditModal.tsx",
-      "sha256": "dea6f8a88037984bfb1a00193b42df879bb027b17435a1f86c16a4e8c10bc153"
+      "sha256": "b17da3dae80215aedf77da345bf3fa75c865925c8f8e43fac376929d5f4affe7"
     },
     {
       "path": "library/ui/apps/hud/features/profile/Passport.tsx",
-      "sha256": "c2e1ea5b30e08b03f774882eef1d992de68b6664bf3a5d8742edf3f844e0f583"
+      "sha256": "a8629f2e38ff43892229d7d0cfae9ea20824d5bfee37604b4f05cc4913dd7a89"
     },
     {
       "path": "library/ui/apps/hud/features/profile/PassportAvatar.module.css",
@@ -18333,15 +18333,15 @@
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePanel.tsx",
-      "sha256": "fb9b27f8213c7790df22f9c6a86fd956f2e9df5b72cbff9f788998aada078332"
+      "sha256": "89650e1dcbc0fe4429f01166f496899f3c27417c18ffd1773a74762bf26d5b5e"
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePassport.module.css",
-      "sha256": "0dbe78f6f3e1bfd165c8700ad3b41b254a1283e19de5623ec81a32dd11ddd2e8"
+      "sha256": "444bcb6302fabba5b97c6c637ffaa32dd571e142418749818bf1128800bad922"
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
-      "sha256": "f4a7baa02de0e531858cc5bfb5cf7b5fe5e6b913073efca5f5af08d85975d075"
+      "sha256": "b074ffd3948b6f7d0b9df47c8b90c7ab5eeb25ab0ad0badb2201e9203f318edd"
     },
     {
       "path": "library/ui/apps/hud/features/profile/profileFieldIcons.ts",
@@ -18397,7 +18397,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "4aac9f034b0a7bd897f3c34943c595c26265959c39160199db2b566cd2e742bd"
+      "sha256": "bb0f701bea8abc6087e1a7422bae6d0cc9a79a0c6c58c1ac7406f139a455ad02"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -18869,7 +18869,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/harness.tsx",
-      "sha256": "43b5b56cf47402a2a572af0bb8c7a8bc207f70fe36821262ba5828acef029491"
+      "sha256": "bb3e9be2626454a69f964affbbd6e6be0b2415f72f9b5d34896bd0bccc35ba3e"
     },
     {
       "path": "library/ui/apps/hud/test/hintsButton.test.tsx",
@@ -19153,11 +19153,11 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/gallery.page.test.tsx",
-      "sha256": "a80c1a7fe84d3435eaa527ea3fed4d5a2b5fea19ee64a247e336a097a6c62062"
+      "sha256": "39f178d94915da047fb68faadb233eb47bcb5761ff99f5947c6113db416e6afb"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/gallery.test.tsx",
-      "sha256": "f430e679991a8cf3bf62f27e0d6f37ef99966252945aca75d92dc278eccfcdaa"
+      "sha256": "bb81b04b71f1c968c230fe61bb84b654b1e32b60965479efda542943ad8e0ba7"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/giftEntryPoints.test.tsx",
@@ -19285,7 +19285,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/nameEdit.test.tsx",
-      "sha256": "f75ff12781b6f28410266cf5ea24b7991ab38e96cb6699357e189320e53d75a7"
+      "sha256": "8a43303f5b7d37a7281b621c6a7bfaa7660fffdbb86568e3bcb277a3653e2b70"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/nametags.test.tsx",
@@ -19325,7 +19325,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/passport.container.test.tsx",
-      "sha256": "c6dd80d316a2a98f9122c46c0d2df3fb00ff5d7e3763985f819d8c25f4e784e0"
+      "sha256": "89a5fd5b10e445fe978a66b2006671dd106a15b83b7da8d78e6b4e7deb44dfec"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/passportAvatar.test.tsx",
@@ -19373,7 +19373,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/profile.clicks.test.tsx",
-      "sha256": "5204d2f7bb9e844faa9c5e6b5af88ddc772986a5f073d6b98913f3c305c10ac5"
+      "sha256": "24143071e08d5916988d98d229f970db98f123cfdc51901617091ffe1a9b0340"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/profile.test.tsx",
@@ -19413,7 +19413,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/shopRequest.test.tsx",
-      "sha256": "4ea1f7bfb57d2f596f89c3a5d0dcb1a658869e88228ec44ff5ae489c3434aef1"
+      "sha256": "296140e2f1d979cc9e170bdd8eec06499a0ebd05c6f0128ae6bd7dc8e3cacf3f"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/sidebar.test.tsx",
@@ -19557,15 +19557,15 @@
     },
     {
       "path": "library/ui/apps/hud/test/profile.edit.test.tsx",
-      "sha256": "4e842eba256f6e604f8df175ac98979418229e84ec62b1754dd9e53d2555e13a"
+      "sha256": "984ebba7e8017b9c317f45cbc81722cea605c1edaf00ec00c4c90e07edfa3c3b"
     },
     {
       "path": "library/ui/apps/hud/test/profile.passport.test.tsx",
-      "sha256": "7b589ee7f4237fb1c64172c3df2cdce0825ffccf199c15959549ba75760b8328"
+      "sha256": "cb69e990c05943b1cecd052c1f9b4accc81be401b531e8d07355b28ce6dc53f5"
     },
     {
       "path": "library/ui/apps/hud/test/profile.passportCreations.test.tsx",
-      "sha256": "90093eca075147609bddd5f69131dcfb8ee7014a16e8dc29dfece3846b02dcd9"
+      "sha256": "4005b0ef564ae5209c2170154ad5be411221291208e58ba3c7092a90d2f03854"
     },
     {
       "path": "library/ui/apps/hud/test/profileCard.test.tsx",
@@ -22905,7 +22905,7 @@
     },
     {
       "path": "library/ui/components/TextArrow/TextArrow.tsx",
-      "sha256": "1f33233c3fba9c6edeb41fd70f2d308d968bca83b046c4a3f8ab6a8e240626a2"
+      "sha256": "23eec928189cd763aff595582050a4fff5bf2a086e1a7dd945a4f53a2bbd48a9"
     },
     {
       "path": "library/ui/components/TitleBar/TitleBar.module.css",
@@ -49098,6 +49098,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/profile/ProfilePanel.tsx",
+      "to": "library/explorer-core/features/profile/profileFields.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfilePanel.tsx",
+      "to": "library/explorer-core/features/profile/profileFields.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfilePanel.tsx",
+      "to": "library/explorer-core/features/profile/profileFields.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfilePanel.tsx",
       "to": "library/explorer-core/lib/identity.ts",
       "kind": "native:runtime"
     },
@@ -49439,6 +49454,21 @@
     {
       "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
       "to": "library/ui/apps/hud/features/profileCard/userMenu.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
       "kind": "test:runtime"
     },
     {
@@ -51179,6 +51209,21 @@
     {
       "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
       "to": "library/ui/apps/hud/features/settings/settingsTab.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/ui/apps/hud/features/shop/whereShopOpens.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/ui/apps/hud/features/shop/whereShopOpens.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/ui/apps/hud/features/shop/whereShopOpens.ts",
       "kind": "test:runtime"
     },
     {
@@ -66869,6 +66914,21 @@
     {
       "from": "library/ui/apps/hud/test/profile.passport.test.tsx",
       "to": "library/ui/apps/hud/features/gallery/publicReels.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/profile.passport.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/ProfilePassport.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/profile.passport.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/ProfilePassport.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/profile.passport.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/ProfilePassport.module.css",
       "kind": "test:runtime"
     },
     {

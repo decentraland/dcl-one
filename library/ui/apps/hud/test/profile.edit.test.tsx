@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it, expect, vi } from 'vitest'
-import { act, cleanup, render, screen, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ProfilePassport, type PassportEditing } from '../features/profile/ProfilePassport'
 import { isValidLinkUrl, isValidName } from '@explorer-core/features/profile/profileFields'
@@ -549,6 +549,8 @@ describe('editing the links', () => {
     await userEvent.click(within(dialog).getByLabelText('Link title'))
     expect(url).toHaveAttribute('aria-invalid', 'true')
     expect(url).toHaveAccessibleDescription('Enter a full address that starts with http:// or https://')
+    // leaving the field is what shows the reason, so it is also said as it appears
+    expect(within(dialog).getByText(/Enter a full address/).closest('[aria-live="polite"]')).not.toBeNull()
     await userEvent.clear(url)
     await userEvent.type(url, 'https://decentraland.org')
     expect(url).not.toHaveAttribute('aria-describedby')
@@ -636,8 +638,9 @@ describe('editing the links', () => {
     await openLinks(editing(), many)
     await addLink('l4', 'https://e.com/4')
     expect(within(linksEditor()).getByText('l4')).toBeInTheDocument()
-    // ADD stays, disabled, so the limit is seen.
+    // ADD stays, disabled, so the limit is seen; the keyboard goes to the fifth link's remove mark.
     expect(screen.getByRole('button', { name: 'Add link' })).toBeDisabled()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove link l4' })).toHaveFocus())
     act(() => resetPopups())
   })
 

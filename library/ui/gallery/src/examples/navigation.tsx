@@ -1066,7 +1066,7 @@ export const navigationEntries: GalleryEntry[] = [
         note: 'With as="button" it is a button of the same look, for a "View all" that changes the page it is on.',
         render: () => (
           <div className={layout.row}>
-            <TextArrow as="button" type="button" label="View all" onClick={() => {}} />
+            <TextArrow as="button" label="View all" onClick={() => {}} />
           </div>
         )
       }

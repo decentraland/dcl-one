@@ -49,17 +49,20 @@ function AddLinkModal({ onAdd, onClose }: { onAdd: (link: ProfileLink) => void; 
           counter={`${title.length}/${LINK_TITLE_MAX}`}
           placeholder="Link title (e.g. Instagram)"
         />
-        {/* Why SAVE is held back, said under the address as it happens. */}
-        <InputExplorerNames
-          label="Link URL"
-          labelHidden
-          value={url}
-          onChange={(e) => setUrl(e.target.value)}
-          onKeyDown={addOnEnter}
-          onBlur={() => setUrlLeft(true)}
-          error={urlRefused ? 'Enter a full address that starts with http:// or https://' : undefined}
-          placeholder="Enter URL"
-        />
+        {/* Why SAVE is held back, under the address and said as it happens: leaving the field is what shows it, so
+            the field's own description would go unread. */}
+        <div aria-live="polite">
+          <InputExplorerNames
+            label="Link URL"
+            labelHidden
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            onKeyDown={addOnEnter}
+            onBlur={() => setUrlLeft(true)}
+            error={urlRefused ? 'Enter a full address that starts with http:// or https://' : undefined}
+            placeholder="Enter URL"
+          />
+        </div>
       </div>
       <ModalActions equal className={dialog.actions}>
         <Button variant="secondaryDark" size="lg" onClick={onClose}>

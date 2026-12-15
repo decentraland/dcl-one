@@ -221,6 +221,19 @@ describe('claiming, saving and failing', () => {
     expect(onClose).toHaveBeenCalled()
   })
 
+  it('should offer CANCEL when only a refused save is left to show, the dialog having no close button', async () => {
+    const session = fakeSession()
+    const onClose = vi.fn()
+    render(
+      <SessionProvider value={{ ...session, profile: fakeProfileState({ data: null, saveError: 'Your session changed before the save was confirmed.' }) }}>
+        <NameEditModal onClose={onClose} />
+      </SessionProvider>
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent('Your session changed')
+    await userEvent.click(screen.getByRole('button', { name: 'CANCEL' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
   it('opens over the passport through the popup layer', () => {
     const s = fakeSession()
     s.profile = fakeProfileState({ data: CLAIMED, ownedNames: ['Mojito'] })

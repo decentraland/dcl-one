@@ -11,10 +11,9 @@ import type { EngineSession } from '../../features/session/useEngineSession'
 import type { Profile } from '@explorer-core/engine/protocol'
 import { pending } from '@explorer-core/lib/analytics'
 import passportStyles from '../../features/profile/ProfilePassport.module.css'
-import { openWebShop, shopInWorld } from '../../features/shop/whereShopOpens'
+import { openWebShop } from '../../features/shop/whereShopOpens'
 
-// Where the Shop opens is the host's own answer (one host runs the Shop in-world, another has only the web one), so
-// each test says which it is.
+// The web Shop opens in a new tab: only that it was asked for is checked.
 vi.mock('../../features/shop/whereShopOpens', () => ({ shopInWorld: vi.fn(() => false), openWebShop: vi.fn() }))
 
 // COMPONENT: the smart <Passport userId> fetches the rich profile on open, renders identity-only from
@@ -25,7 +24,6 @@ const request = vi.fn()
 beforeEach(() => {
   request.mockClear()
   vi.mocked(openWebShop).mockClear()
-  vi.mocked(shopInWorld).mockReturnValue(false)
   setProfileRequester(request)
   // The equipped items' sale lookup: nothing is on sale, and no request leaves the test.
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [] })))
@@ -197,11 +195,13 @@ describe('Passport container', () => {
 
   describe('the empty Photos and Creations tabs', () => {
     const me: Profile = { ...RICH, address: '0xme', name: 'Me' }
-    const own = async (onClose: () => void): Promise<EngineSession> => {
+    // `showShop` is the session's Shop opener, absent where the Shop does not open in place.
+    const own = async (onClose: () => void, showShop?: () => void): Promise<EngineSession> => {
       receiveProfile(me.address, me)
       setPublicReelFetcher(async () => ({ ok: true, photos: [], total: 0, max: 500 }))
       return renderWithSession(<Passport userId={me.address} onClose={onClose} />, (session) => {
         session.profile = fakeProfileState({ data: me })
+        session.shop = { ...session.shop, show: showShop }
       })
     }
 
@@ -211,11 +211,12 @@ describe('Passport container', () => {
       await userEvent.click(screen.getByRole('tab', { name: 'PHOTOS' }))
       await userEvent.click(await screen.findByRole('button', { name: 'Go to Gallery' }))
       expect(onClose).toHaveBeenCalledTimes(1)
-      expect(s.gallery.toggle).toHaveBeenCalledTimes(1)
+      // opened outright, never as a toggle
+      expect(s.gallery.show).toHaveBeenCalledTimes(1)
+      expect(s.gallery.toggle).not.toHaveBeenCalled()
     })
 
-    it('should open the web Shop from an empty Creations tab, and keep the passport, where the HUD has no in-world Shop', async () => {
-      vi.mocked(shopInWorld).mockReturnValue(false)
+    it('should open the web Shop from an empty Creations tab, and keep the passport, where the session opens no Shop here', async () => {
       const onClose = vi.fn()
       const s = await own(onClose)
       await userEvent.click(screen.getByRole('tab', { name: 'CREATIONS' }))
@@ -225,15 +226,16 @@ describe('Passport container', () => {
       expect(s.shop.toggle).not.toHaveBeenCalled()
     })
 
-    it('should leave for the in-world Shop where the HUD runs it', async () => {
-      vi.mocked(shopInWorld).mockReturnValue(true)
+    it('should leave for the Shop where the session opens it here, outright and never as a toggle', async () => {
       const onClose = vi.fn()
-      const s = await own(onClose)
+      const showShop = vi.fn()
+      const s = await own(onClose, showShop)
       await userEvent.click(screen.getByRole('tab', { name: 'CREATIONS' }))
       await userEvent.click(await screen.findByRole('button', { name: 'Explore the Shop' }))
       expect(openWebShop).not.toHaveBeenCalled()
       expect(onClose).toHaveBeenCalledTimes(1)
-      expect(s.shop.toggle).toHaveBeenCalledTimes(1)
+      expect(showShop).toHaveBeenCalledTimes(1)
+      expect(s.shop.toggle).not.toHaveBeenCalled()
     })
   })
 

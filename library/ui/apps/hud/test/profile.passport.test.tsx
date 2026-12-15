@@ -6,6 +6,7 @@ import type { Badge, Emote, GalleryPhoto, Profile, Wearable } from '@explorer-co
 import { setPublicReelFetcher } from '../features/gallery/publicReels'
 import type { PassportPhotoActions } from '../features/gallery/PassportPhotos'
 import { PopupHost } from '../design'
+import passportStyles from '../features/profile/ProfilePassport.module.css'
 
 afterEach(() => setPublicReelFetcher(null))
 
@@ -122,6 +123,38 @@ describe('profile passport', () => {
     expect(writeText).toHaveBeenLastCalledWith(profile.address)
     expect(await screen.findAllByText('Address Copied!')).toHaveLength(2)
     vi.unstubAllGlobals()
+  })
+
+  it('keeps the copied notice drawn while it fades out, and takes it away when the fade ends', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } })
+      render(<ProfilePassport profile={profile} onClose={vi.fn()} />)
+      const copyName = screen.getByRole('button', { name: 'Copy name' })
+      const notice = (): HTMLElement | null => (copyName.parentElement as HTMLElement).querySelector(`.${passportStyles.copied}`)
+      expect(notice()).toBeNull()
+      fireEvent.click(copyName)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(notice()).not.toBeNull()
+      expect(notice()).not.toHaveAttribute('data-leaving')
+      // its time is up: the same element stays and fades, so there is something to fade
+      const shown = notice()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000)
+      })
+      expect(notice()).toBe(shown)
+      expect(notice()).toHaveAttribute('data-leaving')
+      // a transition that ends inside it is not its own
+      fireEvent.transitionEnd(shown?.firstElementChild as Element)
+      expect(notice()).toBe(shown)
+      fireEvent.transitionEnd(shown as Element)
+      expect(notice()).toBeNull()
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('shows the #tag of an unclaimed name only, and copies the name with it', async () => {
@@ -404,6 +437,19 @@ describe('profile passport', () => {
     const grid = screen.getByText('Gender').closest('div')!.parentElement!
     expect(grid.className).toMatch(/infoGrid/)
     expect(grid.className).not.toMatch(/_fields_/)
+  })
+
+  it('should draw only links a browser opens as a page, and say there are none when no other is left', () => {
+    // a profile deployed outside the HUD may carry any scheme
+    const unsafe = [{ title: 'Script', url: 'javascript:alert(1)' }, { title: 'Data', url: 'data:text/html,x' }]
+    const { unmount } = render(<ProfilePassport profile={{ ...profile, links: [...unsafe, { title: 'Site', url: 'https://example.com' }] }} onClose={vi.fn()} />)
+    expect(screen.getByRole('link', { name: 'Site' })).toHaveAttribute('href', 'https://example.com')
+    expect(screen.queryByText('Script')).toBeNull()
+    expect(screen.queryByText('Data')).toBeNull()
+    unmount()
+    render(<ProfilePassport profile={{ ...profile, links: unsafe }} onClose={vi.fn()} />)
+    expect(screen.queryByText('Script')).toBeNull()
+    expect(screen.getByText('No links yet')).toBeInTheDocument()
   })
 
   it('an About field shows its mark, and a link is the outlined button with its title as written between two marks', () => {

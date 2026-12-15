@@ -27,6 +27,7 @@ function gallery(reel: GalleryPhoto[], over: Partial<GalleryState> = {}): Galler
   return {
     open: true,
     toggle: vi.fn(),
+    show: vi.fn(),
     fetchPage: vi.fn(
       async (offset: number, limit: number): Promise<ReelPage> => ({ ok: true, photos: reel.slice(offset, offset + limit), total: reel.length, max: 500 })
     ),

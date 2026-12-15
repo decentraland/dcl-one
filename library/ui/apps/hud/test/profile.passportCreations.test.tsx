@@ -146,21 +146,43 @@ describe('passport creations', () => {
       expect(screen.getByRole('button', { name: 'Next Wearables' })).toBeInTheDocument()
     })
 
-    it('opens the category in full from View all, with the keyboard on Back, and returns to the rows and its View all', async () => {
+    it('opens the category in full from View all, and returns to the rows from Back', async () => {
       stubCatalog({ wearable: hats, emote: [DANCE] })
       await openCreations()
       await screen.findByText('Hat 0')
       await userEvent.click(screen.getByRole('button', { name: 'View all Wearables' }))
-      const back = screen.getByRole('button', { name: 'Back to creations' })
-      expect(back).toHaveFocus()
       expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Wearables'])
       expect(screen.getByText('Hat 7')).toBeInTheDocument()
       expect(screen.queryByText('Robot Dance')).toBeNull()
       expect(screen.queryByRole('button', { name: 'Next Wearables' })).toBeNull()
-      await userEvent.click(back)
+      await userEvent.click(screen.getByRole('button', { name: 'Back to creations' }))
       expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Wearables', 'Emotes'])
-      // the keyboard returns to the VIEW ALL it came from
+    })
+
+    it('moves the focus to Back, and back to its View all, when the keyboard presses them', async () => {
+      stubCatalog({ wearable: hats, emote: [DANCE] })
+      await openCreations()
+      await screen.findByText('Hat 0')
+      screen.getByRole('button', { name: 'View all Wearables' }).focus()
+      await userEvent.keyboard('{Enter}')
+      expect(screen.getByRole('button', { name: 'Back to creations' })).toHaveFocus()
+      await userEvent.keyboard('{Enter}')
       expect(screen.getByRole('button', { name: 'View all Wearables' })).toHaveFocus()
+    })
+
+    it('keeps no focus after a pointer press on View all or Back: the next key is the game\'s', async () => {
+      stubCatalog({ wearable: hats, emote: [DANCE] })
+      await openCreations()
+      await screen.findByText('Hat 0')
+      await userEvent.click(screen.getByRole('button', { name: 'View all Wearables' }))
+      expect(screen.getByRole('button', { name: 'Back to creations' })).not.toHaveFocus()
+      await userEvent.click(screen.getByRole('button', { name: 'Back to creations' }))
+      expect(screen.getByRole('button', { name: 'View all Wearables' })).not.toHaveFocus()
+      // nor after the keyboard opened it and the pointer closed it
+      screen.getByRole('button', { name: 'View all Wearables' }).focus()
+      await userEvent.keyboard('{Enter}')
+      await userEvent.click(screen.getByRole('button', { name: 'Back to creations' }))
+      expect(screen.getByRole('button', { name: 'View all Wearables' })).not.toHaveFocus()
     })
 
     it('shows the rows again after another tab was opened', async () => {

@@ -8,24 +8,14 @@ import styles from './GetNameButton.module.css'
 export interface GetNameButtonProps {
   /** `md` is 40px high, `lg` 48px. */
   size?: 'md' | 'lg'
-  /** What a press does. With `href` instead, the button is a link that opens in a new tab. */
+  /** What a press does. */
   onClick?: () => void
-  href?: string
   className?: string
 }
 
-export function GetNameButton({ size = 'md', onClick, href, className }: GetNameButtonProps): React.JSX.Element {
-  const classes = className ? `${styles.root} ${className}` : styles.root
-  const seal = <GeneralVerifiedOutline />
-  if (href != null) {
-    return (
-      <Button variant="primary" size={size} className={classes} startIcon={seal} href={href} target="_blank" rel="noopener noreferrer" onClick={onClick}>
-        Get a NAME
-      </Button>
-    )
-  }
+export function GetNameButton({ size = 'md', onClick, className }: GetNameButtonProps): React.JSX.Element {
   return (
-    <Button variant="primary" size={size} className={classes} startIcon={seal} onClick={onClick}>
+    <Button variant="primary" size={size} className={className ? `${styles.root} ${className}` : styles.root} startIcon={<GeneralVerifiedOutline />} onClick={onClick}>
       Get a NAME
     </Button>
   )

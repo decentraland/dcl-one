@@ -35,7 +35,7 @@ import {
   Tooltip,
   type FriendCTALabels
 } from '@dcl/one-ui'
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Avatar, Check, Chip, ColorPicker, ContextMenu, ControlButton, GetNameButton, Icon, Kebab, Pencil, Tabs, VerifiedBadge, showConfirm, type ContextMenuItem, type TabItem } from '../../design'
 import { USER_MENU_ICON } from '../profileCard/userMenu'
 import jumpInIcon from '../../assets/friends/jump-in.png'
@@ -50,7 +50,8 @@ import { useRetriedPicture } from '../../design/Avatar'
 import { CategoryIcon } from '../backpack/categoryIcons'
 import { catalystThumbUrl, shortWallet, splitName, userColor } from '@explorer-core/lib/identity'
 import type { Badge, BadgeTextures3d, Emote, PassportBackground, Profile, ProfileEdit, Wearable } from '@explorer-core/engine/protocol'
-import { PROFILE_FIELDS, fieldText } from '@explorer-core/features/profile/profileFields'
+import { PROFILE_FIELDS, fieldText, isValidLinkUrl } from '@explorer-core/features/profile/profileFields'
+import { pressedWith, type PressedWith } from '../../lib/pressedWith'
 import { BadgeModel } from './BadgeModel'
 import { ProfileInfoEditor, ProfileLinksEditor } from './ProfileEditForm'
 import { FIELD_ICONS } from './profileFieldIcons'
@@ -93,9 +94,6 @@ const confirmDiscard = (): Promise<boolean> =>
   })
 
 const COPIED_MS = 1600
-/** How long the copied notice takes to fade out, as its stylesheet has it. */
-const COPIED_FADE_MS = 150
-
 // The friendship button's words, in the capitals the passport reads them in.
 const FRIEND_LABELS: Partial<FriendCTALabels> = {
   add: 'ADD FRIEND',
@@ -108,23 +106,22 @@ const FRIEND_LABELS: Partial<FriendCTALabels> = {
 }
 const ACCEPT_LABELS: Partial<FriendCTALabels> = { ...FRIEND_LABELS, add: 'ACCEPT FRIEND' }
 
-// The notice beside a copy button: the shared toast, fading in as it is shown and out before it leaves. It is
-// hidden from assistive technology, which the copy control tells itself.
+// The notice beside a copy button: the shared toast, fading in as it is shown and out before it leaves. It stays
+// drawn after its time until the stylesheet's fade ends, which alone says how long that is. It is hidden from
+// assistive technology, which the copy control tells itself.
 function CopiedNotice({ shown, children }: { shown: boolean; children: string }): React.JSX.Element | null {
-  const [leaving, setLeaving] = useState(false)
-  const wasShown = useRef(shown)
-  useEffect(() => {
-    const left = wasShown.current && !shown
-    wasShown.current = shown
-    if (shown) return setLeaving(false)
-    if (!left) return
-    setLeaving(true)
-    const timer = setTimeout(() => setLeaving(false), COPIED_FADE_MS)
-    return () => clearTimeout(timer)
-  }, [shown])
-  if (!shown && !leaving) return null
+  const [drawn, setDrawn] = useState(shown)
+  if (shown && !drawn) setDrawn(true)
+  if (!shown && !drawn) return null
   return (
-    <span className={styles.copied} data-leaving={shown ? undefined : ''} aria-hidden="true">
+    <span
+      className={styles.copied}
+      data-leaving={shown ? undefined : ''}
+      aria-hidden="true"
+      onTransitionEnd={(e) => {
+        if (!shown && e.target === e.currentTarget) setDrawn(false)
+      }}
+    >
       <Toast placement="inline" variant="confirmation" duration={0}>
         {children}
       </Toast>
@@ -379,9 +376,6 @@ const shopAction = (urn: string, kind: ItemKind, url: string | undefined, action
   return { url, open: () => open(urn, kind), ...(buy != null ? { buy: (input: 'pointer' | 'keyboard') => buy(urn, kind, input) } : {}) }
 }
 
-/** How a button was pressed: a pointer click counts its clicks; Enter or Space on a focused button counts none. */
-const pressedWith = (e: { detail: number }): 'pointer' | 'keyboard' => (e.detail === 0 ? 'keyboard' : 'pointer')
-
 /** An item's primary sale as the catalogue lists it. */
 type ItemSale = { credits?: number }
 
@@ -531,9 +525,9 @@ const CREATION_HOVER_ROOM = 8
 type CreationCategory = 'Wearables' | 'Emotes'
 
 // One category of the Creations tab: its title, VIEW ALL when it holds more than a page, and its items a page of
-// six at a time, paged by the dots under them. `returned` is the row whose full grid Back just closed: the
-// keyboard goes back to its VIEW ALL.
-function CreationsRow({ title, tiles, returned, onViewAll }: { title: CreationCategory; tiles: EquippedTile[]; returned: boolean; onViewAll: () => void }): React.JSX.Element {
+// six at a time, paged by the dots under them. `returned` is the row whose full grid the keyboard's Back just
+// closed: the focus goes back to its VIEW ALL. A pointer press keeps no focus, here as on Back.
+function CreationsRow({ title, tiles, returned, onViewAll }: { title: CreationCategory; tiles: EquippedTile[]; returned: boolean; onViewAll: (by: PressedWith) => void }): React.JSX.Element {
   const headingId = useId()
   const head = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -545,7 +539,7 @@ function CreationsRow({ title, tiles, returned, onViewAll }: { title: CreationCa
         <h2 id={headingId} className={styles.cardTitle}>
           {title}
         </h2>
-        {tiles.length > CREATIONS_PER_ROW && <TextArrow as="button" type="button" label="View all" aria-label={`View all ${title}`} onClick={onViewAll} />}
+        {tiles.length > CREATIONS_PER_ROW && <TextArrow as="button" label="View all" aria-label={`View all ${title}`} onClick={(e) => onViewAll(pressedWith(e))} />}
       </div>
       <PagedRail
         pagination="reveal"
@@ -568,17 +562,17 @@ function CreationsRow({ title, tiles, returned, onViewAll }: { title: CreationCa
 }
 
 // A category in full, which VIEW ALL opens in the rows' place: Back and the title over every item, six to a line.
-function CreationsAll({ title, tiles, onBack }: { title: CreationCategory; tiles: EquippedTile[]; onBack: () => void }): React.JSX.Element {
+function CreationsAll({ title, tiles, openedWith, onBack }: { title: CreationCategory; tiles: EquippedTile[]; openedWith: PressedWith; onBack: (by: PressedWith) => void }): React.JSX.Element {
   const headingId = useId()
   const back = useRef<HTMLButtonElement>(null)
-  // The grid takes the place of the VIEW ALL that opened it, so the keyboard goes to the way back.
+  // The grid takes the place of the VIEW ALL that opened it, so a keyboard press finds the way back under it.
   useEffect(() => {
-    back.current?.focus({ preventScroll: true })
-  }, [])
+    if (openedWith === 'keyboard') back.current?.focus({ preventScroll: true })
+  }, [openedWith])
   return (
     <section className={`${styles.card} ${styles.cardGrow}`} aria-labelledby={headingId}>
       <div className={`${styles.creationsHead} ${styles.creationsBack}`}>
-        <Button ref={back} square="md" iconOnly variant="translucent" aria-label="Back to creations" onClick={onBack}>
+        <Button ref={back} square="md" iconOnly variant="translucent" aria-label="Back to creations" onClick={(e) => onBack(pressedWith(e))}>
           <GeneralLeftArrow />
         </Button>
         <h2 id={headingId} className={styles.cardTitle}>
@@ -594,8 +588,9 @@ function CreationsAll({ title, tiles, onBack }: { title: CreationCategory; tiles
 function CreationsSection({ address, actions, onExploreShop }: { address: string; actions: ShopActions; onExploreShop?: () => void }): React.JSX.Element {
   const [load, setLoad] = useState<CreationsLoad>({ status: 'loading' })
   const [attempt, setAttempt] = useState(0)
-  // The category VIEW ALL opened; none shows the rows. `returned` is the one Back just left.
-  const [all, setAll] = useState<CreationCategory | null>(null)
+  // The category VIEW ALL opened and how it was pressed; none shows the rows. `returned` is the one the keyboard's
+  // Back just left.
+  const [all, setAll] = useState<{ title: CreationCategory; by: PressedWith } | null>(null)
   const [returned, setReturned] = useState<CreationCategory | null>(null)
   useEffect(() => {
     const ctl = new AbortController()
@@ -657,18 +652,18 @@ function CreationsSection({ address, actions, onExploreShop }: { address: string
     { title: 'Wearables' as const, tiles: wearables.map((w) => creationTile(w, false, actions)) },
     { title: 'Emotes' as const, tiles: emotes.map((e) => creationTile(e, true, actions)) }
   ].filter((row) => row.tiles.length > 0)
-  const opened = rows.find((row) => row.title === all)
-  if (opened != null) {
-    const back = (): void => {
-      setReturned(opened.title)
+  const opened = all == null ? undefined : rows.find((row) => row.title === all.title)
+  if (all != null && opened != null) {
+    const back = (by: PressedWith): void => {
+      setReturned(by === 'keyboard' ? opened.title : null)
       setAll(null)
     }
-    return <CreationsAll title={opened.title} tiles={opened.tiles} onBack={back} />
+    return <CreationsAll title={opened.title} tiles={opened.tiles} openedWith={all.by} onBack={back} />
   }
   return (
     <>
       {rows.map((row) => (
-        <CreationsRow key={row.title} title={row.title} tiles={row.tiles} returned={returned === row.title} onViewAll={() => setAll(row.title)} />
+        <CreationsRow key={row.title} title={row.title} tiles={row.tiles} returned={returned === row.title} onViewAll={(by) => setAll({ title: row.title, by })} />
       ))}
     </>
   )
@@ -884,6 +879,9 @@ export function ProfilePassport({
       off()
     }
   }, [menuOpen])
+  // Only links a browser opens as a page: a profile deployed elsewhere may carry another scheme, which is never
+  // drawn as a link.
+  const links = useMemo(() => (profile.links ?? []).filter((l) => isValidLinkUrl(l.url)), [profile.links])
   const onInfoDirty = useCallback((dirty: boolean) => setEditDirty((d) => (d.info === dirty ? d : { ...d, info: dirty })), [])
   const onLinksDirty = useCallback((dirty: boolean) => setEditDirty((d) => (d.links === dirty ? d : { ...d, links: dirty })), [])
   const unsaved = editDirty.info || editDirty.links
@@ -1188,9 +1186,9 @@ export function ProfilePassport({
                           onDismissError={() => forgetFailure('links')}
                           onDirtyChange={onLinksDirty}
                         />
-                      ) : profile.links != null && profile.links.length > 0 ? (
+                      ) : links.length > 0 ? (
                         <div className={styles.links}>
-                          {profile.links.map((l) => (
+                          {links.map((l) => (
                             <Button key={l.url} variant="tertiary" size="md" labelStyle="plain" className={styles.link} href={l.url} target="_blank" rel="noreferrer" startIcon={<GeneralLink />} endIcon={<GeneralExternalLink />}>
                               {l.title}
                             </Button>
