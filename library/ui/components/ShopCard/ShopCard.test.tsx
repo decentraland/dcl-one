@@ -943,4 +943,47 @@ describe('ShopCard tile variant', () => {
     expect(blockOf(css, '.tile .actions > *')).toContain('flex: none')
     expect(blockOf(css, '.tile .actions > :first-child')).toContain('flex: 1')
   })
+
+  it('should draw the design\'s 56.6px category flap with its 20px glyph 5px from the corner', () => {
+    const flap = blockOf(css, '.tile .flap')
+    expect(flap).toContain('width: 56.6px')
+    expect(flap).toContain('height: 56.4px')
+    expect(flap).toContain('padding: 5px 0 0 5px')
+    const glyph = blockOf(css, '.tile .flapIcon')
+    expect(glyph).toContain('width: 20px')
+    expect(glyph).toContain('height: 20px')
+  })
+
+  describe.each([
+    ['common', '#5cc7c7', '#b8ffff'],
+    ['uncommon', '#f66e4a', '#ffc3a3'],
+    ['exotic', '#8bc510', '#dbf0ad'],
+    ['unique', '#f69809', '#fff280'],
+    ['epic', 'var(--dcl-rarities-epic)', 'var(--dcl-rarities-epic-light)']
+  ])('when a tile is %s', (rarity, fill, light) => {
+    it('should tint its corner, glow and rim with the colours its rarity tag draws', () => {
+      render(<ShopCard {...item} variant="tile" rarity={rarity} />)
+      const card = screen.getByRole('article')
+      const tag = screen.getByText(rarity).parentElement as HTMLElement
+      expect(card.style.getPropertyValue('--shop-card-rarity')).toBe(fill)
+      expect(card.style.getPropertyValue('--shop-card-rarity-light')).toBe(light)
+      expect(tag.style.getPropertyValue('--rarity-fill')).toBe(fill)
+      expect(tag.style.getPropertyValue('--rarity-light')).toBe(light)
+    })
+  })
+
+  it('should leave the other variants on the foundations\' rarity tokens', () => {
+    render(<ShopCard {...item} rarity="common" />)
+    expect(screen.getByRole('article').style.getPropertyValue('--shop-card-rarity')).toBe('')
+  })
+
+  it('should draw the base tile on its lilac ground, with the Silver flap and no colours set on the card', () => {
+    render(<ShopCard {...item} variant="tile" rarity={undefined} />)
+    expect(screen.getByRole('article').style.getPropertyValue('--shop-card-rarity')).toBe('')
+    expect(blockOf(css, ".tile[data-rarity='base']")).toContain('--shop-card-rarity: var(--dcl-neutrals-silver)')
+    const ground = blockOf(css, ".tile[data-rarity='base'] > .thumb")
+    expect(ground).toContain('radial-gradient(62% 62% at 29% 30%, color-mix(in srgb, var(--dcl-neutrals-snow) 90%, transparent) 0%, transparent 100%)')
+    expect(ground).toContain('radial-gradient(60% 60% at 76% 76%, color-mix(in srgb, var(--dcl-neutrals-gray) 90%, transparent) 0%, transparent 100%)')
+    expect(ground).toContain('#b48cd7')
+  })
 })

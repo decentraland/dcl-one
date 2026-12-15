@@ -772,12 +772,40 @@
 
   /* The tile variant (a profile's item grids): the design's explorer-shop-card at size=md, 150px wide in the
      passport's grid. The info is 104px high (space/12 around the body/sm-strong name, space/8, then the 26px
-     rarity-tag and the body/sm-strong price space/4 under it), so every tile is the design's 254px whether or
-     not it has a price. Hover or keyboard focus draws the card's ring and swaps the tag and the price for the
-     32px actions, at the info's bottom. The 104px and 32px have no tokens. */
+     rarity-tag and the body/sm-strong price space/4 under it), so every tile is 254px, the design's card with a
+     price: the design's card without one hugs its tag at 229px, and the tile keeps the one height so a row stays
+     even and nothing moves under the pointer. Hover or keyboard focus draws the card's ring and swaps the tag and
+     the price for the 32px actions, at the info's bottom. The 104px and 32px have no tokens. */
   .tile .info {
     min-height: 104px;
     padding: var(--dcl-space-12);
+  }
+
+  /* Its item-card is the design's size=regular drawn at 150px: the CategoryFlap about 56.6px, its 20px glyph 5px
+     from the corner (the 45px flap and its 16px glyph at 4px, a quarter larger). The sizes have no tokens. */
+  .tile .flap {
+    width: 56.6px;
+    height: 56.4px;
+    padding: 5px 0 0 5px;
+  }
+
+  .tile .flapIcon {
+    width: 20px;
+    height: 20px;
+  }
+
+  /* The base item-card: a lilac ground under Neutrals/Gray from the bottom right and Neutrals/Snow from the top
+     left, each at 90%, the rim in Neutrals/Gray, and the flap in Rarities/Base, which is Neutrals/Silver. The
+     lilac has no token. The other rarities take their tag's colours (set on the card, see ShopCard.tsx). */
+  .tile[data-rarity='base'] {
+    --shop-card-rarity: var(--dcl-neutrals-silver);
+  }
+
+  .tile[data-rarity='base'] > .thumb {
+    background:
+      radial-gradient(62% 62% at 29% 30%, color-mix(in srgb, var(--dcl-neutrals-snow) 90%, transparent) 0%, transparent 100%),
+      radial-gradient(60% 60% at 76% 76%, color-mix(in srgb, var(--dcl-neutrals-gray) 90%, transparent) 0%, transparent 100%),
+      #b48cd7;
   }
 
   .tile .meta {

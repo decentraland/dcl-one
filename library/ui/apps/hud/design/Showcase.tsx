@@ -583,7 +583,7 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
         variant="tile"
         name="On sale emote"
         rarity="epic"
-        categoryIcon={<Icon name="emotes" size={15} />}
+        categoryIcon={<Icon name="emotes" size={20} />}
         price={<ShopCardPrice kind="credits" coin amount="13" />}
         headingLevel={3}
         actions={
@@ -599,7 +599,7 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
         variant="tile"
         name="Listed item"
         rarity="legendary"
-        categoryIcon={<Icon name="emotes" size={15} />}
+        categoryIcon={<Icon name="emotes" size={20} />}
         headingLevel={3}
         actions={
           <Button variant="secondaryLight" size="sm" href="https://decentraland.org/shop/item/0xa42e166edac870aa5351b098ae6458d39ca0fca6/0" target="_blank" rel="noopener" endIcon={<GeneralExternalLink aria-hidden="true" />}>
@@ -607,7 +607,7 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
           </Button>
         }
       />
-      <ShopCard variant="tile" name="Base item" rarity="base" categoryIcon={<Icon name="emotes" size={15} />} headingLevel={3} />
+      <ShopCard variant="tile" name="Base item" rarity="base" categoryIcon={<Icon name="emotes" size={20} />} headingLevel={3} />
     </div>
   ),
 

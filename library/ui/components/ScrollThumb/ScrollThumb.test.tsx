@@ -272,6 +272,16 @@ describe('ScrollThumb stylesheet', () => {
     expect(block('.root')).not.toMatch(/\b(top|bottom)\s*:/)
   })
 
+  it('should draw the dark tone at md 12px across, down the side or along the bottom, with a White 60 rim', () => {
+    const rule = (selectors: string): string => {
+      const start = css.indexOf(`\n${selectors} {`)
+      return start < 0 ? '' : css.slice(start, css.indexOf('}', start))
+    }
+    expect(rule(".dark[data-size='md']:not(.x),\n.dark[data-size='md']:not(.x) .thumb")).toMatch(/\bwidth: var\(--dcl-space-12\);/)
+    expect(rule(".dark[data-size='md'].x,\n.dark[data-size='md'].x .thumb")).toMatch(/\bheight: var\(--dcl-space-12\);/)
+    expect(rule(".dark[data-size='md'] .thumb")).toMatch(/border-color: var\(--dcl-transparencies-white-60\);/)
+  })
+
   it('should give the default inset no specificity', () => {
     expect(block(':where(.root)')).toMatch(/top: 0;[\s\S]*bottom: 0;/)
   })

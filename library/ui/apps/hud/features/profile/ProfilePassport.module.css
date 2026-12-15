@@ -326,7 +326,7 @@
   border-radius: var(--r-xl);
   padding: 30px 40px;
 }
-/* Shared by the Overview's badges card and the one card of the Badges, Photos and Creations tabs. */
+/* The one card of the Badges, Photos and Creations tabs. The Overview's three cards share the plain fill above. */
 .cardLight {
   background: var(--passport-card-light);
 }

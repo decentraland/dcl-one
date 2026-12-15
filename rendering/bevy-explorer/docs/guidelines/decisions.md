@@ -1638,18 +1638,21 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   grid's locked cards. The colour is written straight out, with no tonemapping or other
   post-processing. Where no WebGL2 context can be made (the desktop app's HUD browser runs with
   the GPU off), a texture fails, or the context is lost, the hero shows the flat picture.
-- **The passport's item cards lift into a panel, and BUY opens the Shop.** As in unity-explorer
-  an equipped item or a creation is a 150x214 card that grows by a tenth under the pointer, over
-  its neighbours, into a framed panel: while the item is on primary sale it wears the ON SALE
-  ribbon and the panel holds its Credits price, BUY and a square link to its page, else VIEW. The
-  equipped items ask the catalogue once which of them are on sale, and stay on VIEW when it does
-  not answer; a card with no listing does not lift. These differ. BUY opens the item in the
+- **The passport's item cards keep their actions inside the card, and BUY opens the Shop.**
+  unity-explorer's equipped item or creation is a 150x214 card that grows by a tenth under the
+  pointer, over its neighbours, into a framed panel: while the item is on primary sale it wears an
+  ON SALE ribbon and the panel holds its Credits price, BUY and a square link to its page, else
+  VIEW. Here the card is the design system's shop card at its medium size (150x254): the rarity
+  tag and, for an item on primary sale, its Credits price stand in the card, and under the pointer
+  or keyboard focus BUY and the square link, or VIEW, take their place inside it. Nothing grows or
+  covers a neighbour, and no ribbon is drawn. The equipped items ask the catalogue once which of
+  them are on sale, and stay on VIEW when it does not answer; a card with no listing offers no
+  action. These differ too. BUY opens the item in the
   in-world Shop, where the purchase is made, on a host that has it, and VIEW does too;
   unity-explorer opens a purchase dialog from BUY and the web page from VIEW. On a host without
   the in-world Shop both are the web link, and BUY and the square then lead to the same page: the
-  pair stays, so a card on sale reads the same on every host. Keyboard focus lifts a card as the
-  pointer does. The rarity colours are the design tokens, and the ribbon is the darker Primary
-  Dark 2, on which its white words read at 5.3:1 (3.6:1 on the ruby). The price is the
+  pair stays, so a card on sale reads the same on every host. The rarity is drawn by the design
+  system's rarity tag. The price is the
   catalogue's own (`priceCredits` of `/v3/catalog/items`), and the catalogue is all the passport
   reads: a sale the creator is running on the listing comes from the listings feed, which the
   in-world Shop reads, so the Shop can show a lower price than the card it was opened from.

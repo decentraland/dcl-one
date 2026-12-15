@@ -555,8 +555,8 @@
   --passport-scrim: rgba(0, 0, 0, 0.98); /* the passport's backdrop */
   /* These passport overlays are designed for linear-space blending, which reads lighter than the same
      alpha here: black at 40% comes to about 22%, and white at 3%, 10% and 20% to about 15%, 26% and 40%.
-     The Overview's About and Equipped Items cards are plain black at 40% (--black-40). */
-  --passport-card-light: rgba(20, 2, 34, 0.22); /* the lighter cards (badges, photos, creations), a badge's card, a tier button: black at 40% */
+     The Overview's cards (About, Equipped Items, Badges) are plain black at 40% (--black-40). */
+  --passport-card-light: rgba(20, 2, 34, 0.22); /* the one card of the Badges, Photos and Creations tabs, a badge's card, a tier button: black at 40% */
   --passport-film: rgba(255, 255, 255, 0.15); /* a badge card or tier under the pointer: white at 3% */
   --passport-rule: rgba(255, 255, 255, 0.4); /* the line under a badge category: white at 20% */
   --passport-divider: rgba(255, 255, 255, 0.26); /* the line over an editor's CANCEL and SAVE: white at 10%, worked out over the card */

@@ -968,7 +968,7 @@ export const cardEntries: GalleryEntry[] = [
               name="Swing this way"
               image={covers.emote}
               rarity="epic"
-              categoryIcon={<BackpackUpperBody size={16} aria-hidden="true" />}
+              categoryIcon={<BackpackUpperBody size={20} aria-hidden="true" />}
               price={<ShopCardPrice kind="credits" coin amount="13" />}
               headingLevel={3}
               actions={
@@ -990,7 +990,7 @@ export const cardEntries: GalleryEntry[] = [
               name="Golden gloves"
               image={covers.wearable}
               rarity="legendary"
-              categoryIcon={<BackpackUpperBody size={16} aria-hidden="true" />}
+              categoryIcon={<BackpackUpperBody size={20} aria-hidden="true" />}
               headingLevel={3}
               actions={
                 <Button
@@ -1008,7 +1008,7 @@ export const cardEntries: GalleryEntry[] = [
               name="Plain gloves"
               image={covers.wearable}
               rarity="base"
-              categoryIcon={<BackpackUpperBody size={16} aria-hidden="true" />}
+              categoryIcon={<BackpackUpperBody size={20} aria-hidden="true" />}
               headingLevel={3}
             />
           </div>

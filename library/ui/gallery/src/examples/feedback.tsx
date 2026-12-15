@@ -1672,6 +1672,16 @@ export const feedbackEntries: GalleryEntry[] = [
             <ConnectionStatus status="away" />
           </div>
         )
+      },
+      {
+        id: 'name',
+        title: 'Before a name: 12px with a Snow rim',
+        render: () => (
+          <div className={layout.row}>
+            <ConnectionStatus status="online" variant="name" />
+            <ConnectionStatus status="away" variant="name" />
+          </div>
+        )
       }
     ]
   },

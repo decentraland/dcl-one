@@ -411,7 +411,7 @@ const wearableTile = (w: Wearable, actions: ShopActions, sale?: ItemSale): Equip
   shop: shopAction(w.urn, 'wearable', w.shopUrl, actions),
   onSale: sale != null,
   credits: sale?.credits,
-  categoryIcon: <CategoryIcon category={w.category} size={15} />
+  categoryIcon: <CategoryIcon category={w.category} size={20} />
 })
 
 const emoteTile = (e: Emote, onPlay: ((urn: string) => void) | undefined, actions: ShopActions, sale?: ItemSale): EquippedTile => {
@@ -425,7 +425,7 @@ const emoteTile = (e: Emote, onPlay: ((urn: string) => void) | undefined, action
     shop: shopAction(e.urn, 'emote', e.shopUrl, actions),
     onSale: sale != null,
     credits: sale?.credits,
-    categoryIcon: <Icon name="emotes" size={15} />
+    categoryIcon: <Icon name="emotes" size={20} />
   }
   return onPlay != null ? { ...tile, pick: { run: () => onPlay(e.urn), label: `Play ${e.name}` } } : tile
 }
@@ -496,7 +496,7 @@ const creationTile = (item: CreationItem, emote: boolean, actions: ShopActions):
     shop: shopAction(item.urn, emote ? 'emote' : 'wearable', item.url ? marketplaceUrl(item) : undefined, actions),
     onSale: sale != null,
     credits: sale?.credits,
-    categoryIcon: emote ? <Icon name="emotes" size={15} /> : <CategoryIcon category={item.data?.wearable?.category ?? item.category} size={15} />
+    categoryIcon: emote ? <Icon name="emotes" size={20} /> : <CategoryIcon category={item.data?.wearable?.category ?? item.category} size={20} />
   }
 }
 
@@ -1002,7 +1002,7 @@ export function ProfilePassport({
                 )}
               </div>
             )}
-            <CloseButton variant="filled" appearance="desktop-cover" className={styles.close} onClick={onClose} />
+            <CloseButton variant="filled" appearance="cover" className={styles.close} onClick={onClose} />
           </div>
         </header>
 
@@ -1109,7 +1109,7 @@ export function ProfilePassport({
                   </section>
                 )}
                 {hasBadges && (
-                  <section className={`${styles.card} ${styles.cardLight}`}>
+                  <section className={styles.card}>
                     <h2 className={styles.cardTitle}>Badges</h2>
                     <div className={styles.badgeRow}>
                       {latestBadges.map((b) => <BadgeTile key={b.id} badge={b} />)}

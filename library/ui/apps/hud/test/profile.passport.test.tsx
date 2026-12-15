@@ -128,6 +128,13 @@ describe('profile passport', () => {
     ])
   })
 
+  it('closes with the cover button that keeps its look at every window width', () => {
+    render(<ProfilePassport profile={profile} onClose={vi.fn()} />)
+    const close = screen.getByRole('button', { name: 'Close' })
+    expect(close).toHaveAttribute('data-variant', 'filled')
+    expect(close).toHaveAttribute('data-appearance', 'cover')
+  })
+
   it('starts the options menu with the user, when it has anything to offer', async () => {
     const { rerender } = render(<ProfilePassport profile={profile} onReport={vi.fn()} onClose={vi.fn()} />)
     await userEvent.click(screen.getByRole('button', { name: 'More options' }))
@@ -885,6 +892,16 @@ describe('passport equipped items', () => {
     render(<ProfilePassport profile={equippedProfile} onClose={vi.fn()} />)
     const titles = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)
     expect(titles).toEqual(['About', 'Equipped Items', 'Badges'])
+  })
+
+  it('gives the Overview\'s three cards the one fill', () => {
+    render(<ProfilePassport profile={equippedProfile} onClose={vi.fn()} />)
+    const cards = screen.getAllByRole('heading', { level: 2 }).map((h) => h.closest('section') as HTMLElement)
+    expect(cards).toHaveLength(3)
+    for (const card of cards) {
+      expect(card.className).toMatch(/_card_/)
+      expect(card.className).not.toMatch(/_cardLight_/)
+    }
   })
 
   it('keeps the section while either kind is equipped', () => {

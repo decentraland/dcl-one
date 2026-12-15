@@ -989,6 +989,16 @@ export const actionEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'cover',
+        title: 'The cover control: at every width, and from 768px only',
+        render: () => (
+          <div className={layout.row}>
+            <CloseButton variant="filled" appearance="cover" />
+            <CloseButton variant="filled" appearance="desktop-cover" />
+          </div>
+        )
+      },
+      {
         id: 'light',
         title: 'On a light surface',
         surface: 'light',
