@@ -38,6 +38,24 @@ FROM stage s
 JOIN shop.trades t ON t.id = s.id AND t.hashed_signature = s.hashed_signature
 CROSS JOIN LATERAL jsonb_array_elements(s.assets) x;
 
+-- Match market::listings::is_canonical_uint. Shop compares item ids as text.
+-- Reject the batch before replacing any assets so the operator can retry it.
+DO $check$
+DECLARE bad_asset uuid;
+BEGIN
+    SELECT id INTO bad_asset FROM stage_asset
+    WHERE asset_type = 4 AND (
+        item_id IS NULL
+        OR item_id COLLATE "C" !~ '^(0|[1-9][0-9]{0,77})$'
+        OR (length(item_id) = 78 AND item_id COLLATE "C" >
+            '115792089237316195423570985008687907853269984665640564039457584007913129639935')
+    )
+    LIMIT 1;
+    IF FOUND THEN
+        RAISE EXCEPTION 'marketplace-server/trades asset % requires a canonical decimal uint256 item_id', bad_asset;
+    END IF;
+END $check$;
+
 -- A mirrored copy carries the same assets under random ids: replace them
 -- with upstream's (the sub-rows cascade).
 DELETE FROM shop.trade_assets a
@@ -69,7 +87,7 @@ ON CONFLICT (asset_id) DO UPDATE SET token_id = EXCLUDED.token_id;
 INSERT INTO shop.trade_assets_item (asset_id, item_id)
 SELECT x.id, x.item_id FROM stage_asset x
 JOIN shop.trade_assets a ON a.id = x.id AND a.trade_id = x.trade_id
-WHERE x.asset_type = 4 AND x.item_id IS NOT NULL
+WHERE x.asset_type = 4
 ON CONFLICT (asset_id) DO UPDATE SET item_id = EXCLUDED.item_id;
 
 DROP TABLE stage_asset;

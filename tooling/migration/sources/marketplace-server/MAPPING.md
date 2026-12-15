@@ -26,6 +26,13 @@ only creates a builder FDW table and a view over it (no owned rows).
 - **Conflicts.** If the node already holds a signature (or a coupon state key)
   under another id, the node's row is kept and the upstream row is skipped. If
   an id is already held with another signature, that row is left alone.
+- **Item ids.** Each item asset (type 4) of a trade being loaded must carry
+  an `item_id` in canonical decimal uint256 form, as required by the mirror and
+  `POST /v1/trades`. Only ASCII digits are allowed, with no leading zero except
+  for `0` itself. A missing, malformed or out-of-range id aborts the batch,
+  including promotions and its checkpoint. Use the asset id in the error to
+  reconcile the signed data at the source before retrying. The import never
+  rewrites the item id.
 - **Asset normalization** follows the mirror: `extra` NULL/''/'0x' becomes '',
   an empty beneficiary becomes NULL. A trade with no assets is skipped (the
   mirror refuses those too).

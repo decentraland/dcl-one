@@ -1014,6 +1014,44 @@ class FinancialMigrationCases:
             checked_at timestamp);
     '''
 
+    def test_when_marketplace_item_ids_are_invalid_it_should_roll_back_the_batch(self):
+        src, tgt = self.fresh_db('item_src'), self.catalyst_db('item_tgt')
+        self.sql(src, self.MARKETPLACE_SCHEMA)
+        trade = '11111111-1111-4111-8111-111111111111'
+        asset = '22222222-2222-4222-8222-222222222222'
+        signer, contract = '0x' + 'a' * 40, '0x' + 'b' * 40
+        self.sql(src, f"""
+            INSERT INTO marketplace.trades VALUES ('{trade}', 'polygon', 137, '0xabc', '0xdef', '{{}}',
+              '{signer}', 'bid', '2025-01-01', '2024-01-01', 'c', '2024-01-02', NULL);
+            INSERT INTO marketplace.trade_assets VALUES
+              ('{asset}', '{trade}', 'received', 4, '{contract}', NULL, '', '2024-01-02');
+            INSERT INTO marketplace.trade_assets_item VALUES ('{asset}', NULL);""")
+        self.sql(tgt, f"""
+            INSERT INTO shop.trades (id, network, chain_id, signature, hashed_signature, checks, signer, type,
+              expires_at, effective_since, created_at, mirrored_from, mirrored_at)
+            VALUES ('{trade}', 'polygon', 137, '0xabc', '0xdef', '{{}}', '{signer}', 'bid',
+              '2025-01-01', '2024-01-01', '2024-01-02', 'upstream', '2024-01-03');
+            INSERT INTO shop.trade_assets (trade_id, direction, asset_type, contract_address)
+              VALUES ('{trade}', 'received', 4, '{contract}');
+            INSERT INTO shop.trade_assets_item (asset_id, item_id) SELECT id, '7' FROM shop.trade_assets;""")
+        env = {'MARKETPLACE_SERVER_DATABASE_URL': self.url(src), 'TARGET_DATABASE_URL': self.url(tgt)}
+        with unittest.mock.patch.dict(os.environ, env):
+            for value in (None, '', '007', '-1', '0x2a', '１２', str(2**256), '1' * 79):
+                with self.subTest(value=value), contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.sql(src, f"UPDATE marketplace.trade_assets_item SET item_id = {migrate.literal(value)};")
+                    code, out = self.migrate('run', 'marketplace-server', '--step', 'trades',
+                                             sources_dir=migrate.SOURCES)
+                    self.assertEqual(code, 1, out)
+                    self.assertIn(f'asset {asset} requires a canonical decimal uint256 item_id', err.getvalue())
+                    self.assertEqual(self.sql(tgt, 'SELECT mirrored_from FROM shop.trades;').strip(), 'upstream')
+                    self.assertEqual(self.sql(tgt, 'SELECT item_id FROM shop.trade_assets_item;').strip(), '7')
+                    self.assertEqual(self.count(tgt, 'dcl_migration.checkpoint'), 0)
+            for value in ('0', str(2**256 - 1)):
+                self.sql(src, f"UPDATE marketplace.trade_assets_item SET item_id = '{value}';")
+                code, out = self.migrate('run', 'marketplace-server', '--step', 'trades', sources_dir=migrate.SOURCES)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(self.sql(tgt, 'SELECT item_id FROM shop.trade_assets_item;').strip(), value)
+
     def test_when_importing_marketplace_rows_it_should_promote_mirrored_trades_and_keep_newer_coupon_state(self):
         src, tgt = self.fresh_db('marketplace_src'), self.catalyst_db('marketplace_tgt')
         self.sql(src, self.MARKETPLACE_SCHEMA)
