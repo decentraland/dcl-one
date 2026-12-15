@@ -1039,26 +1039,38 @@ export const navigationEntries: GalleryEntry[] = [
     group: 'Navigation',
     summary: 'A text link with a chevron: a section\'s "See all" or a page\'s "Back".',
     components: ['TextArrow'],
-    examples: (['desktop', 'mobile', 'responsive'] as const).map((viewport) => ({
-      id: viewport,
-      title: viewport === 'desktop' ? 'Desktop' : viewport === 'mobile' ? 'Mobile' : 'Responsive',
-      note:
-        viewport === 'desktop'
-          ? 'Hover a link to see its hover state.'
-          : viewport === 'mobile'
-            ? 'The mobile link is taller and has no hover state.'
-            : 'The mobile height below 768px and the desktop one from 768px up: change the canvas width to see it.',
-      render: () => (
-        <div className={layout.stack}>
-          {(['sm', 'lg'] as const).map((size) => (
-            <div key={size} className={layout.row}>
-              <TextArrow href="#" label="See all" size={size} viewport={viewport} />
-              <TextArrow href="#" label="Back" arrow="start" size={size} viewport={viewport} />
-            </div>
-          ))}
-        </div>
-      )
-    }))
+    examples: [
+      ...(['desktop', 'mobile', 'responsive'] as const).map((viewport) => ({
+        id: viewport,
+        title: viewport === 'desktop' ? 'Desktop' : viewport === 'mobile' ? 'Mobile' : 'Responsive',
+        note:
+          viewport === 'desktop'
+            ? 'Hover a link to see its hover state.'
+            : viewport === 'mobile'
+              ? 'The mobile link is taller and has no hover state.'
+              : 'The mobile height below 768px and the desktop one from 768px up: change the canvas width to see it.',
+        render: () => (
+          <div className={layout.stack}>
+            {(['sm', 'lg'] as const).map((size) => (
+              <div key={size} className={layout.row}>
+                <TextArrow href="#" label="See all" size={size} viewport={viewport} />
+                <TextArrow href="#" label="Back" arrow="start" size={size} viewport={viewport} />
+              </div>
+            ))}
+          </div>
+        )
+      })),
+      {
+        id: 'button',
+        title: 'As a button',
+        note: 'With as="button" it is a button of the same look, for a "View all" that changes the page it is on.',
+        render: () => (
+          <div className={layout.row}>
+            <TextArrow as="button" type="button" label="View all" onClick={() => {}} />
+          </div>
+        )
+      }
+    ]
   },
   {
     name: 'Pager',

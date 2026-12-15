@@ -30,8 +30,8 @@ export interface ReelGridLayout {
   /** The scroller fades out over this many px at its top and bottom. */
   edgeFade?: number
   /** Draw the scroll handle down the right edge, in place of the browser's scrollbar: the white pill, or
-   *  with `outline` the rimmed one, which `thumbClassName` places. */
-  scrollThumb?: boolean | 'outline'
+   *  with `dark` the dark 12px one, which `thumbClassName` places. */
+  scrollThumb?: boolean | 'dark'
   thumbClassName?: string
 }
 
@@ -229,8 +229,8 @@ export function ReelGrid({
           <ReelMenu key={openPhoto.id} photo={openPhoto} anchor={menuFor.anchor} trigger={menuFor.trigger} openedWith={photoMenu.openedWith ?? 'pointer'} menu={menu} onClose={closeMenu} />
         )}
       </div>
-      {layout.scrollThumb === 'outline' ? (
-        <ScrollThumb target={scrollRef} className={layout.thumbClassName} />
+      {layout.scrollThumb === 'dark' ? (
+        <ScrollThumb target={scrollRef} tone="dark" size="md" className={layout.thumbClassName} />
       ) : (
         layout.scrollThumb && <ScrollThumb target={scrollRef} tone="solid" className={styles.thumb} />
       )}
@@ -315,7 +315,7 @@ function ReelMenu({
   const items: ContextMenuItem[] = [
     {
       kind: 'toggle',
-      label: 'Set as Public',
+      label: 'Make public',
       checked: choice?.isPublic ?? photo.isPublic === true,
       onChange: (next) => {
         const turn = ++choiceTurn.current
@@ -332,7 +332,7 @@ function ReelMenu({
         track('share_photo')
       }
     },
-    { label: 'Copy Link', icon: icon(linkIcon), onClick: () => copyReelLink(photo.id) },
+    { label: 'Copy link', icon: icon(linkIcon), onClick: () => copyReelLink(photo.id) },
     {
       label: 'Download',
       icon: icon(downloadIcon),

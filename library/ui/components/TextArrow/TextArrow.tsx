@@ -18,7 +18,10 @@ export type TextArrowProps<C extends ElementType = 'a'> = PolymorphicLinkProps<
   }
 >
 
-/** A text link with a chevron, for a section's "See all" or a page's "Back". */
+/**
+ * A text link with a chevron, for a section's "See all" or a page's "Back". With `as="button"` it is a button of
+ * the same look, for a "View all" that changes the page it is on.
+ */
 export function TextArrow<C extends ElementType = 'a'>({
   as,
   label,

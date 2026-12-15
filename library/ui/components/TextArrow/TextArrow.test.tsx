@@ -51,6 +51,18 @@ describe('TextArrow', () => {
     })
   })
 
+  describe('when it is a button', () => {
+    it('should render a button named by its label that takes clicks, with no box of its own', async () => {
+      const onClick = vi.fn()
+      render(<TextArrow as="button" type="button" label="View all" onClick={onClick} />)
+      const button = screen.getByRole('button', { name: 'View all' })
+      await userEvent.click(button)
+      expect(onClick).toHaveBeenCalledTimes(1)
+      const css = readFileSync(join(process.cwd(), 'components/TextArrow/TextArrow.module.css'), 'utf8')
+      expect(css).toMatch(/button\.root\s*\{[^}]*background:\s*none/)
+    })
+  })
+
   describe('when the caller passes its router link as `as`', () => {
     it('should render that component with its own props and forward clicks', async () => {
       const onClick = vi.fn()

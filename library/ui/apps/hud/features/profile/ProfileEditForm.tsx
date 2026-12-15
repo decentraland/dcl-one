@@ -3,7 +3,7 @@
 // A section drafts locally and saves once — the engine deploys a new profile version per save, so a
 // field-by-field save would deploy eleven times for one visit.
 
-import { Button, CharCounter, DateField, Dropdown, FieldLabel, GeneralLink } from '@dcl/one-ui'
+import { Button, CharCounter, DateField, Dropdown, FieldLabel, GeneralAdd, GeneralLink } from '@dcl/one-ui'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Close, ControlButton, TextArea, TextInput } from '../../design'
 import type { Profile, ProfileEdit, ProfileInfo } from '@explorer-core/engine/protocol'
@@ -84,22 +84,20 @@ function SaveError({ error, onDismiss }: { error: string | null; onDismiss: () =
 function EditActions({
   saving,
   canSave,
-  links = false,
   onCancel,
   onSave
 }: {
   saving: boolean
   canSave: boolean
-  links?: boolean
   onCancel: () => void
   onSave: () => void
 }): React.JSX.Element {
   return (
-    <div className={links ? `${styles.actions} ${styles.actionsLinks}` : styles.actions}>
-      <Button size="md" variant="text" className={styles.action} disabled={saving} onClick={onCancel}>
+    <div className={styles.actions}>
+      <Button size="md" variant="secondaryDark" disabled={saving} onClick={onCancel}>
         CANCEL
       </Button>
-      <Button size="md" variant="primary" className={styles.action} loading={saving} disabled={!canSave} onClick={onSave}>
+      <Button size="md" variant="primary" loading={saving} disabled={!canSave} onClick={onSave}>
         SAVE
       </Button>
     </div>
@@ -178,7 +176,7 @@ function InfoCell({
           controlId={id}
           label={label}
           labelHidden
-          placeholder="Select"
+          placeholder="Select an option"
           value={value === '' ? null : value}
           options={options.map((o) => ({ value: o, label: o }))}
           onChange={(picked) => {
@@ -265,7 +263,7 @@ export function ProfileInfoEditor({
           onChange={(description) => setDraft((d) => ({ ...d, description }))}
           maxLength={DESCRIPTION_MAX}
           disabled={saving}
-          placeholder="Write about you"
+          placeholder="Write about yourself"
         />
         <CharCounter className={styles.aboutCount} current={draft.description.length} max={DESCRIPTION_MAX} />
       </div>
@@ -310,8 +308,8 @@ export function ProfileLinksEditor({
     onDirtyChange(dirty)
   }, [dirty, onDirtyChange])
 
-  // A remove mark leaves with its link, and ADD leaves with the last link allowed: the keyboard goes to the
-  // link now in that place, else the last one, else ADD.
+  // A remove mark leaves with its link: the keyboard goes to the link now in that place, else the last one, else
+  // ADD. ADD stays with the last link allowed, disabled, so the keyboard goes to that link's remove mark.
   const list = useRef<HTMLDivElement>(null)
   const focusAt = useRef<number | null>(null)
   useEffect(() => {
@@ -340,9 +338,7 @@ export function ProfileLinksEditor({
   return (
     <section ref={root} tabIndex={-1} className={styles.editor} aria-label="Edit links">
       <SaveError error={error} onDismiss={dismissInto(root, onDismissError)} />
-      <p className={styles.help}>
-        Add a maximum of {MAX_LINKS} links to promote your personal website or social networks.
-      </p>
+      <p className={styles.help}>Add up to {MAX_LINKS} links to share your social profiles or personal websites.</p>
       <div ref={list} className={passportStyles.links}>
         {drafts.map((link, i) => (
           <span key={link.id} className={styles.chip}>
@@ -361,13 +357,12 @@ export function ProfileLinksEditor({
             </ControlButton>
           </span>
         ))}
-        {drafts.length < MAX_LINKS && (
-          <Button size="md" variant="text" className={styles.add} aria-label="Add link" disabled={saving} onClick={() => void add()}>
-            + ADD
-          </Button>
-        )}
+        {/* Kept at the last link allowed, disabled, so the limit is seen. */}
+        <Button size="md" variant="secondaryLight" startIcon={<GeneralAdd />} aria-label="Add link" disabled={saving || drafts.length >= MAX_LINKS} onClick={() => void add()}>
+          ADD
+        </Button>
       </div>
-      <EditActions links saving={saving} canSave onCancel={onCancel} onSave={() => (dirty ? onSave({ links }) : onDone())} />
+      <EditActions saving={saving} canSave onCancel={onCancel} onSave={() => (dirty ? onSave({ links }) : onDone())} />
     </section>
   )
 }

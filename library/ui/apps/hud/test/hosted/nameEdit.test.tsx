@@ -10,8 +10,7 @@ import type { Profile } from '@explorer-core/engine/protocol'
 
 // COMPONENT: the name editor. A NAME is a different kind of choice from the rest of the profile —
 // a claimed one is picked from what the wallet owns, anything else is free text that the protocol
-// makes unique with four hex digits of the address — so it lives in its own popup, like
-// unity-explorer's Edit Username.
+// makes unique with four hex digits of the address — so it lives in its own popup.
 afterEach(resetPopups)
 
 const CLAIMED: Profile = { address: '0x6f395cb5ff248b7b5e877b959ab1078dd0f821cf', name: 'Mojito', hasClaimedName: true, isGuest: false }
@@ -33,7 +32,7 @@ describe('with claimed NAMEs', () => {
   it('offers both kinds of name, starting on the claimed one', async () => {
     renderModal(CLAIMED, ['Mojito', 'MojitoDCL'])
     expect(screen.getByRole('tab', { name: 'UNIQUE NAME' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByRole('tab', { name: 'NON-UNIQUE USERNAME' })).toHaveAttribute('aria-selected', 'false')
+    expect(screen.getByRole('tab', { name: 'NON-UNIQUE NAME' })).toHaveAttribute('aria-selected', 'false')
   })
 
   it('saves a NAME picked from the wallet', async () => {
@@ -46,13 +45,13 @@ describe('with claimed NAMEs', () => {
 
   it('still shows the address suffix on the free-text tab — a claimed name carries none', async () => {
     renderModal(CLAIMED, ['Mojito', 'MojitoDCL'])
-    await userEvent.click(screen.getByRole('tab', { name: 'NON-UNIQUE USERNAME' }))
+    await userEvent.click(screen.getByRole('tab', { name: 'NON-UNIQUE NAME' }))
     expect(screen.getByText('#21cf')).toBeTruthy()
   })
 
   it('lets you switch to a free-text name instead', async () => {
     const s = renderModal(CLAIMED, ['Mojito', 'MojitoDCL'])
-    await userEvent.click(screen.getByRole('tab', { name: 'NON-UNIQUE USERNAME' }))
+    await userEvent.click(screen.getByRole('tab', { name: 'NON-UNIQUE NAME' }))
     const field = screen.getByLabelText('Username')
     await userEvent.clear(field)
     await userEvent.type(field, 'mojito2')
@@ -81,14 +80,14 @@ describe('when the NAME list lands after the popup opened', () => {
     expect(screen.getByRole('tab', { name: 'UNIQUE NAME' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('button', { name: 'Claimed name' })).toHaveTextContent('Mojito')
 
-    await userEvent.click(screen.getByRole('tab', { name: 'NON-UNIQUE USERNAME' }))
+    await userEvent.click(screen.getByRole('tab', { name: 'NON-UNIQUE NAME' }))
     s.profile = { ...s.profile, ownedNames: ['Mojito', 'MojitoDCL', 'MojitoTwo'] }
     rerender(
       <SessionProvider value={{ ...s }}>
         <NameEditModal onClose={vi.fn()} />
       </SessionProvider>
     )
-    expect(screen.getByRole('tab', { name: 'NON-UNIQUE USERNAME' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: 'NON-UNIQUE NAME' })).toHaveAttribute('aria-selected', 'true')
   })
 })
 
@@ -122,7 +121,7 @@ describe('claiming, saving and failing', () => {
   it('always offers a way to buy a NAME', async () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null)
     renderModal(UNCLAIMED, [])
-    await userEvent.click(screen.getByRole('button', { name: 'CLAIM NAME' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Get a NAME' }))
     expect(open).toHaveBeenCalledWith('https://decentraland.org/marketplace/names/claim', '_blank', 'noopener')
     open.mockRestore()
   })
@@ -130,7 +129,7 @@ describe('claiming, saving and failing', () => {
   it('puts the claim panel below the actions, at the foot of the dialog', () => {
     renderModal(UNCLAIMED, [])
     const save = screen.getByRole('button', { name: 'SAVE' })
-    const claim = screen.getByRole('button', { name: 'CLAIM NAME' })
+    const claim = screen.getByRole('button', { name: 'Get a NAME' })
     // DOCUMENT_POSITION_FOLLOWING: claim comes after save in document order.
     expect(save.compareDocumentPosition(claim) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
@@ -233,6 +232,6 @@ describe('claiming, saving and failing', () => {
     act(() => {
       openNameEdit()
     })
-    expect(screen.getByText('Edit Username')).toBeTruthy()
+    expect(screen.getByText('Edit username')).toBeTruthy()
   })
 })

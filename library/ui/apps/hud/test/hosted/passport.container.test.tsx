@@ -175,17 +175,63 @@ describe('Passport container', () => {
     const from = pending().length
     const nameClaims = () => pending().slice(from).filter((event) => event.event === 'name_claim_requested')
     try {
-      await userEvent.click(screen.getByRole('button', { name: 'CLAIM NAME' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Get a NAME' }))
       expect(nameClaims()).toEqual([])
       const editor = await screen.findByRole('dialog')
-      expect(within(editor).getByText('Edit Username')).toBeInTheDocument()
-      await userEvent.click(within(editor).getByRole('button', { name: 'CLAIM NAME' }))
+      expect(within(editor).getByText('Edit username')).toBeInTheDocument()
+      await userEvent.click(within(editor).getByRole('button', { name: 'Get a NAME' }))
 
       expect(nameClaims()).toHaveLength(1)
       expect(open).toHaveBeenCalledWith('https://decentraland.org/marketplace/names/claim', '_blank', 'noopener')
     } finally {
       open.mockRestore()
     }
+  })
+
+  describe('the empty Photos and Creations tabs', () => {
+    const me: Profile = { ...RICH, address: '0xme', name: 'Me' }
+    const own = async (onClose: () => void): Promise<EngineSession> => {
+      receiveProfile(me.address, me)
+      setPublicReelFetcher(async () => ({ ok: true, photos: [], total: 0, max: 500 }))
+      return renderWithSession(<Passport userId={me.address} onClose={onClose} />, (session) => {
+        session.profile = fakeProfileState({ data: me })
+      })
+    }
+
+    it('should leave your own empty Photos tab for the Gallery page', async () => {
+      const onClose = vi.fn()
+      const s = await own(onClose)
+      await userEvent.click(screen.getByRole('tab', { name: 'PHOTOS' }))
+      await userEvent.click(await screen.findByRole('button', { name: 'Go to Gallery' }))
+      expect(onClose).toHaveBeenCalledTimes(1)
+      expect(s.gallery.toggle).toHaveBeenCalledTimes(1)
+    })
+
+    it('should open the web Shop from an empty Creations tab, and keep the passport, where the HUD has no in-world Shop', async () => {
+      const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+      const onClose = vi.fn()
+      const s = await own(onClose)
+      await userEvent.click(screen.getByRole('tab', { name: 'CREATIONS' }))
+      await userEvent.click(await screen.findByRole('button', { name: 'Explore the Shop' }))
+      expect(open).toHaveBeenCalledWith(expect.stringContaining('/shop'), '_blank', 'noopener')
+      expect(onClose).not.toHaveBeenCalled()
+      expect(s.shop.toggle).not.toHaveBeenCalled()
+      open.mockRestore()
+    })
+
+    it('should leave for the in-world Shop where the HUD runs it', async () => {
+      window.history.pushState({}, '', '?mock=1')
+      try {
+        const onClose = vi.fn()
+        const s = await own(onClose)
+        await userEvent.click(screen.getByRole('tab', { name: 'CREATIONS' }))
+        await userEvent.click(await screen.findByRole('button', { name: 'Explore the Shop' }))
+        expect(onClose).toHaveBeenCalledTimes(1)
+        expect(s.shop.toggle).toHaveBeenCalledTimes(1)
+      } finally {
+        window.history.pushState({}, '', location.pathname)
+      }
+    })
   })
 
   it('renders identity-only from a roster seed while the fetch is in flight', async () => {

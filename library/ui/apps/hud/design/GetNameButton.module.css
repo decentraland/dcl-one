@@ -1,0 +1,17 @@
+/* The shared primary Button on the flare gradient. Its fills are the button's own properties, so its sizes, its
+   disabled look and its focus ring stay the shared ones. The 14% white and 15% black films over the gradient have
+   no token. */
+.root {
+  --button-background: var(--cta-flare);
+  --button-hover: linear-gradient(
+      color-mix(in srgb, var(--dcl-neutrals-white) 14%, transparent),
+      color-mix(in srgb, var(--dcl-neutrals-white) 14%, transparent)
+    ),
+    var(--cta-flare);
+  --button-pressed: linear-gradient(
+      color-mix(in srgb, var(--dcl-neutrals-black) 15%, transparent),
+      color-mix(in srgb, var(--dcl-neutrals-black) 15%, transparent)
+    ),
+    var(--cta-flare);
+  flex: none;
+}

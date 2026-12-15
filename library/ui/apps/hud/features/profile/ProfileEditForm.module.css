@@ -79,16 +79,10 @@
   display: flex;
   align-items: flex-end;
   justify-content: flex-end;
-  gap: 10px;
+  gap: var(--dcl-space-12);
   height: 56px;
   margin-top: 16px;
   border-top: 1px solid var(--passport-divider);
-}
-.actionsLinks {
-  gap: 16px;
-}
-.action {
-  min-width: 80px;
 }
 
 /* A link being edited keeps the read-only link button's outline (40px, a 1.5px White 40 rim, the title as
@@ -117,9 +111,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.add {
-  min-height: 36px;
 }
 
 .error {

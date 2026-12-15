@@ -24,6 +24,7 @@ import { openGiftPicker } from '../gifting/GiftPicker'
 import { useGiftingAvailable } from '../gifting/useGifting'
 import { canJumpToFriend, jumpToFriend } from '../friends/jumpToFriend'
 import { travelToPhoto } from '../gallery/reelActions'
+import { openWebShop, shopInWorld } from '../shop/whereShopOpens'
 
 const AVATAR_WAIT_MS = 5000
 
@@ -113,6 +114,28 @@ export function Passport({
       if (opening === 'unavailable' && topPopupOrder() === top) shopItem(urn, kind)
     })
   }
+  // EXPLORE THE SHOP, on a Creations tab with nothing to show, goes where the HUD's other Shop buttons go: the
+  // in-world Shop in the passport's place where this HUD runs it, else the web Shop in a new tab, the passport staying.
+  const toggleShop = useRef(session.shop.toggle)
+  toggleShop.current = session.shop.toggle
+  const shopOpen = useRef(session.shop.open)
+  shopOpen.current = session.shop.open
+  const [shopHere] = useState(shopInWorld)
+  const exploreShop = (): void => {
+    if (!shopHere) return openWebShop()
+    leaveFor(toggleShop, (toggle) => {
+      if (!shopOpen.current) toggle()
+    })
+  }
+  // GO TO GALLERY, on your own Photos tab with nothing to show: the Gallery page in the passport's place.
+  const toggleGallery = useRef(session.gallery.toggle)
+  toggleGallery.current = session.gallery.toggle
+  const galleryOpen = useRef(session.gallery.open)
+  galleryOpen.current = session.gallery.open
+  const openGallery = (): void =>
+    leaveFor(toggleGallery, (toggle) => {
+      if (!galleryOpen.current) toggle()
+    })
   // Fetch the rich profile (badges/about) on open; render identity-only until it lands.
   useEffect(() => {
     requestPassport(userId)
@@ -202,6 +225,8 @@ export function Passport({
       onPlayEmote={look != null ? playPassportEmote : undefined}
       onShopItem={openShopItem != null ? shopItem : undefined}
       onBuyItem={openShopItem != null && buyShopItem != null ? buyItem : undefined}
+      onExploreShop={exploreShop}
+      onOpenGallery={isSelf ? openGallery : undefined}
       initialTab={initialTab}
       onDirtyChange={reportDirty}
       editing={
