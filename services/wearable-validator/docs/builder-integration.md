@@ -89,7 +89,7 @@ pictures left are skipped and the verdict names fewer.
   "claimId": "<as claimed>",
   "collectionId": "<as claimed>",
   "verdict": "rejected",
-  "rulesVersion": "0.8.9",
+  "rulesVersion": "0.9.0",
   "items": [
     {
       "itemId": "<uuid>",
