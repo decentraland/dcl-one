@@ -3,7 +3,7 @@ import "@/features/shop/test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, RouterProvider } from "react-router";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
@@ -16,6 +16,7 @@ import { CreatorSaleForm, salePrice } from "@/features/shop/seller/components/Cr
 import { IssueForm } from "@/features/shop/seller/components/IssueModal";
 import { ImportListingsView } from "@/features/shop/seller/components/ImportListings";
 import { MyStoreView } from "@/features/shop/seller/pages/MyStore";
+import { MarketSignIn, ShopSignInPanel } from "@/features/shop/seller/pages/SellerSignIn";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import type { PublishableItem } from "@shop/market/collections";
 import type { ImportItem } from "@/features/shop/seller/lib/import";
@@ -101,6 +102,57 @@ describe("Store settings: the owner's own store", () => {
     expect(entity.pointers).toEqual([`urn:decentraland:off-chain:marketplace-stores:${wallet.address}`]);
     expect(entity.metadata).toMatchObject({ owner: wallet.address, description: "Neon things, since 2021" });
     expect(entity.metadata.links.map((l) => l.name)).toEqual(["website", "twitter"]);
+  });
+
+  it("refuses a cover over 1MB, then saves a picked template and a handle under its address", async () => {
+    const wallet = fakeWallet();
+    const answer = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) =>
+      String(url).includes("template-cover-2") ? new Response(new Uint8Array([1, 2, 3])) : answer(url, init)) as typeof fetch;
+    mountShop({ path: "/shop/store-settings", who: "web2", wallet });
+    await screen.findByLabelText("Description");
+    const upload = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    fireEvent.change(upload, { target: { files: [new File([new Uint8Array(1_500_000)], "big.png", { type: "image/png" })] } });
+    expect(await screen.findByText("Maximum cover size is 1MB; the image you chose is 1.5MB.")).toBeInTheDocument();
+    // Read and chosen, so the store has changed: still not savable.
+    expect(await screen.findByRole("radio", { name: "Your cover" })).toBeChecked();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("radio", { name: "Template cover 2" }));
+    expect(screen.getByRole("radio", { name: "Template cover 2" })).toBeChecked();
+    expect(screen.queryByText(/Maximum cover size/)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Twitter handle"), { target: { value: "neon 2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(deployed).toHaveLength(1));
+    const form = deployed[0]!;
+    const entityFile = [...form.entries()].find(([key]) => key === form.get("entityId"))?.[1] as Blob;
+    const entity = JSON.parse(await entityFile.text()) as { metadata: { images: { name: string; file: string }[]; links: { name: string; url: string }[] } };
+    expect(entity.metadata.images).toEqual([{ name: "cover", file: "cover/template-cover-2.jpeg" }]);
+    expect(entity.metadata.links).toContainEqual({ name: "twitter", url: "https://www.twitter.com/neon2" });
+  });
+});
+
+describe("Seller sign-in panels", () => {
+  const panels = (onSignIn?: () => void) =>
+    render(
+      <ShopWalletProvider host={{ identity: null, walletKind: null, onSignIn }}>
+        <ShopSignInPanel page="My Store" title="Sign in to view your store" body="See how your collections are selling." />
+        <MarketSignIn />
+      </ShopWalletProvider>,
+    );
+
+  it("both sign the visitor in through the host", () => {
+    const onSignIn = vi.fn();
+    panels(onSignIn);
+    expect(screen.getByRole("heading", { name: "Sign in to view your store", level: 2 })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    expect(onSignIn).toHaveBeenCalledTimes(2);
+  });
+
+  it("offer no button a host without a sign-in could not answer", () => {
+    panels();
+    expect(screen.queryByRole("button", { name: "Sign in" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Connect" })).not.toBeInTheDocument();
   });
 });
 
