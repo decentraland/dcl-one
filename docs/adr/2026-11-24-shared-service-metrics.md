@@ -30,7 +30,9 @@ A scrape reports observations made by one running process. For example, a Builde
 | `catalyst profile-images` | `PROFILE_IMAGES_METRICS_BIND` | `127.0.0.1:5009/metrics` |
 | `catalyst-scene-insights` | `SCENE_INSIGHTS_HEALTH_BIND` | `0.0.0.0:5001/metrics` |
 
-Scene Insights listens on all interfaces by default. Restrict its probe listener to monitoring
+Scene Insights reuses `SCENE_INSIGHTS_HEALTH_BIND` because Kubernetes probes and Prometheus
+both connect to the pod IP. The default bind covers all interfaces. The loopback example below
+assumes a collector in the same network namespace. Restrict its probe listener to monitoring
 and health checks. It serves `/health/live`, `/health/ready` and `/metrics`. The signed creator
 routes stay on the API listener.
 

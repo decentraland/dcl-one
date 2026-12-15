@@ -73,7 +73,21 @@ tokio::task_local! {
     static CALL_OBSERVER: fn(&'static str, &'static str, Duration);
 }
 
-/// Observe completed JSON-RPC calls in this future. Only method, outcome and duration
+// Capture the observer before awaiting. A cancelled future may be dropped outside its task scope.
+struct CallObservation {
+    observe: fn(&'static str, &'static str, Duration),
+    method: &'static str,
+    started: std::time::Instant,
+    outcome: &'static str,
+}
+
+impl Drop for CallObservation {
+    fn drop(&mut self) {
+        (self.observe)(self.method, self.outcome, self.started.elapsed());
+    }
+}
+
+/// Observe completed or cancelled JSON-RPC calls in this future. Only method, outcome and duration
 /// leave the validator. Cached verdicts and calls rejected before sending are excluded.
 pub async fn with_call_observer<F: std::future::Future>(
     observer: fn(&'static str, &'static str, Duration),
@@ -242,7 +256,14 @@ impl RpcEip1654Validator {
             }
             timeout = timeout.min(budget.per_call);
         }
-        let started = std::time::Instant::now();
+        let mut observation = CALL_OBSERVER
+            .try_with(|&observe| CallObservation {
+                observe,
+                method,
+                started: std::time::Instant::now(),
+                outcome: "cancelled",
+            })
+            .ok();
         let mut failure = "rpc_error";
         let result = self.send(method, params, timeout, &mut failure).await;
         if result.is_ok() {
@@ -263,14 +284,13 @@ impl RpcEip1654Validator {
             }
             other => other,
         };
-        let _ = CALL_OBSERVER.try_with(|observe| {
-            let outcome = match &result {
+        if let Some(call) = &mut observation {
+            call.outcome = match &result {
                 Ok(_) => "ok",
                 Err(EthCallError::Reverted) => "contract_revert",
                 Err(EthCallError::Failed(_)) => failure,
             };
-            observe(method, outcome, started.elapsed());
-        });
+        }
         if let (Some(budget), Err(EthCallError::Failed(_))) = (&budget, &result) {
             budget.failed.store(true, Ordering::SeqCst);
         }
@@ -896,6 +916,20 @@ mod tests {
     }
     fn rpc_error() -> Value {
         serde_json::json!({"error":{"code":-32000,"message":"controlled failure"}})
+    }
+
+    #[tokio::test]
+    async fn cancelled_rpc_keeps_its_observer_outside_the_scope() {
+        static OUTCOMES: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+        let (rpc, _, task) = scripted_rpc(vec![magic()]).await;
+        let mut call = Box::pin(with_call_observer(
+            |_, outcome, _| OUTCOMES.lock().unwrap().push(outcome),
+            rpc.rpc("eth_call", serde_json::json!([])),
+        ));
+        assert!(futures::poll!(&mut call).is_pending());
+        drop(call);
+        assert_eq!(*OUTCOMES.lock().unwrap(), ["cancelled"]);
+        task.abort();
     }
 
     #[tokio::test]

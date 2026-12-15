@@ -161,7 +161,7 @@ impl Store {
                 StoreError::Busy
             })?
             .map_err(|_| StoreError::Unavailable("closed".into()))?;
-        let start = std::time::Instant::now();
+        let timer = metrics::Timer::start(metrics::QUERY, query.name);
         let result = self.run::<T>(query, self.query_timeout).await;
         let outcome = match &result {
             Ok(rows) => {
@@ -175,9 +175,7 @@ impl Store {
             Err(StoreError::TooLarge) => "too_large",
             Err(StoreError::Unavailable(_)) => "error",
         };
-        metrics::QUERY
-            .handle([query.name, outcome])
-            .record(start.elapsed().as_secs_f64());
+        timer.finish(outcome);
         result
     }
 

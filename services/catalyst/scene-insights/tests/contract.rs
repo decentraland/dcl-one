@@ -1306,9 +1306,9 @@ async fn monitoring_exposes_operations_and_outcomes_only_on_the_probe_listener()
     let body = response.text().await.unwrap();
     for sample in [
         "dcl_http_requests_total{",
-        "handler=\"/v1/realms/{realm}/scenes/{parcel}/logs\"",
-        "http_request_size_bytes_count{",
-        "code=\"200\"",
+        "route=\"/v1/realms/{realm}/scenes/{parcel}/logs\"",
+        "level=\"WARNING\"",
+        "status_code=\"200\"",
         "dcl_http_request_duration_seconds_bucket{",
         "component=\"scene-insights\"",
         "status_code=\"404\"",
@@ -1318,8 +1318,7 @@ async fn monitoring_exposes_operations_and_outcomes_only_on_the_probe_listener()
         "insights_clickhouse_read_bytes_total{",
         "insights_clickhouse_result_rows_total{",
         "insights_clickhouse_queries_rejected_total{",
-        "insights_content_server_request_duration_seconds_count{",
-        "insights_content_server_errors_total{",
+        "insights_upstream_request_duration_seconds_count{",
         "insights_requests_rejected_total{",
         "insights_tail_streams_rejected_total{",
         "insights_tail_backpressure_pauses_total{",
@@ -1455,12 +1454,101 @@ async fn malformed_land_flags_count_as_invalid_body() {
     let (status, _, _) = call(&h.app, signed(&h.member, &format!("{GENESIS}/logs"), ALL)).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     let text = recorder.handle().render();
-    for name in [
-        "insights_content_server_request_duration_seconds_count",
-        "insights_content_server_errors_total",
-    ] {
-        let sample = format!("{name}{{endpoint=\"land_flags\",outcome=\"invalid_body\"}} 1");
-        assert!(text.lines().any(|line| line == sample), "missing {sample}");
-    }
+    assert!(text.contains(r#"insights_upstream_request_duration_seconds_count{endpoint="land_flags",outcome="invalid_body"} 1"#));
     assert!(!text.contains("endpoint=\"land_flags\",outcome=\"ok\""));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn concurrent_authorization_shares_one_decision_and_seeds_http_errors() {
+    use catalyst_scene_insights::{metrics, scene::SceneTarget};
+    let recorder = metrics::registry()
+        .unwrap()
+        .build_recorder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap();
+    let _local = dcl_metrics::set_default_local_recorder(&recorder);
+    let h = harness().await;
+    let target = SceneTarget::from_path("main", "-12,81").unwrap();
+    let address = h.member.address().to_lowercase();
+    let authorize = || h.state.access.authorize(&target, &address);
+    let (first, second) = tokio::join!(authorize(), authorize());
+    assert!(first.is_ok() && second.is_ok());
+    let text = recorder.handle().render();
+    for result in ["miss", "hit"] {
+        assert!(
+            text.contains(&format!(
+                r#"insights_scene_access_cache_total{{cache="decision",result="{result}"}} 1"#
+            )),
+            "{text}"
+        );
+    }
+    for status in ["503", "504"] {
+        assert!(
+            text.lines()
+                .any(|line| line.starts_with("dcl_http_requests_total{")
+                    && line.ends_with(&format!("status_code=\"{status}\"}} 0")))
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn signed_contract_login_records_the_verifiers_rpc() {
+    use catalyst_scene_insights::{auth, metrics};
+    use dcl_auth::rpc_validator::RpcEip1654Validator;
+    let recorder = metrics::registry()
+        .unwrap()
+        .build_recorder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap();
+    let _local = dcl_metrics::set_default_local_recorder(&recorder);
+    let url = serve(Router::new().route(
+        "/",
+        post(|| async { axum::Json(json!({"error":{"code":-32000,"message":"fixture"}})) }),
+    ))
+    .await;
+    let validators = Verifiers::new(Some(Arc::new(RpcEip1654Validator::new(
+        url,
+        reqwest::Client::new(),
+    ))))
+    .unwrap();
+    let mut request = signed(&Wallet::random().unwrap(), &format!("{GENESIS}/logs"), ALL);
+    let key = "x-identity-auth-chain-1";
+    let mut link: Value = serde_json::from_slice(request.headers()[key].as_bytes()).unwrap();
+    link["type"] = json!("ECDSA_EIP_1654_SCOPED_EPHEMERAL");
+    request
+        .headers_mut()
+        .insert(key, link.to_string().parse().unwrap());
+    assert!(
+        auth::verify(
+            &validators,
+            auth::Operation::LogsRead,
+            request.uri(),
+            request.headers()
+        )
+        .await
+        .is_err()
+    );
+    let text = recorder.handle().render();
+    assert!(
+        text.contains("insights_signature_rpc_duration_seconds_count{"),
+        "{text}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn oversized_successful_response_counts_as_response_too_large() {
+    use catalyst_scene_insights::metrics;
+    let recorder = metrics::registry()
+        .unwrap()
+        .build_recorder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap();
+    let _local = dcl_metrics::set_default_local_recorder(&recorder);
+    let h = harness().await;
+    h.node.lock().genesis.as_mut().unwrap()["padding"] = json!("x".repeat(8 * 1024 * 1024));
+    let (status, _, _) = call(&h.app, signed(&h.member, &format!("{GENESIS}/logs"), ALL)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        recorder
+            .handle()
+            .render()
+            .contains(r#"outcome="response_too_large"} 1"#)
+    );
 }

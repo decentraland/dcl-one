@@ -204,20 +204,32 @@ impl AppState {
 pub type Shared = Arc<AppState>;
 
 pub fn router(state: Shared) -> Router {
-    let api = Router::new()
-        .route(&format!("{SCENE_ROUTE}/logs"), get(logs))
-        .route(&format!("{SCENE_ROUTE}/executions"), get(executions))
-        .route(&format!("{SCENE_ROUTE}/metrics"), get(metric_names))
-        .route(
-            &format!("{SCENE_ROUTE}/metrics/{{metric}}/series"),
-            get(metric_series),
-        )
+    let mut api = Router::new();
+    for (suffix, handler) in [
+        ("logs", get(logs)),
+        ("executions", get(executions)),
+        ("metrics", get(metric_names)),
+        ("metrics/{metric}/series", get(metric_series)),
+    ] {
+        let route = format!("{SCENE_ROUTE}/{suffix}");
+        for status in [StatusCode::SERVICE_UNAVAILABLE, StatusCode::GATEWAY_TIMEOUT] {
+            for method in [axum::http::Method::GET, axum::http::Method::HEAD] {
+                dcl_metrics::http::initialize_request_counter(
+                    "scene-insights",
+                    &route,
+                    &method,
+                    status,
+                );
+            }
+        }
+        api = api.route(&route, handler);
+    }
+    let api = api
         .fallback(|| async { ApiError::not_found("No such route") })
         .method_not_allowed_fallback(|| async {
             ApiError::new(StatusCode::METHOD_NOT_ALLOWED, "Only GET is served")
         })
         .layer(axum::middleware::map_response(no_store))
-        .layer(axum::middleware::from_fn(crate::metrics::http))
         .with_state(state);
     dcl_metrics::http::instrument(api, "scene-insights")
 }

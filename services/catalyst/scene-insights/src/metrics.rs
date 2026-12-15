@@ -3,14 +3,7 @@
 
 use std::time::Duration;
 
-use axum::{
-    Router,
-    extract::{MatchedPath, Request},
-    middleware::Next,
-    response::Response,
-    routing::get,
-};
-use dcl_metrics::legacy_http;
+use axum::{Router, routing::get};
 use dcl_metrics::{
     CounterFamily, GaugeFamily, HistogramFamily, PrometheusBuilder, PrometheusHandle, Registry,
     Unit,
@@ -61,18 +54,12 @@ pub(crate) const REJECTED: CounterFamily<1> = CounterFamily::new(
     None,
     &["reason"],
 );
-pub(crate) const CONTENT: HistogramFamily<2> = HistogramFamily::new(
-    "insights_content_server_request_duration_seconds",
+pub(crate) const UPSTREAM: HistogramFamily<2> = HistogramFamily::new(
+    "insights_upstream_request_duration_seconds",
     "Time spent reading scene and access data.",
     Some(Unit::Seconds),
     &["endpoint", "outcome"],
     &[0.025, 0.05, 0.1, 0.25, 0.5, 1., 2.5, 5., 10.],
-);
-pub(crate) const CONTENT_ERRORS: CounterFamily<2> = CounterFamily::new(
-    "insights_content_server_errors_total",
-    "Failed requests for scene and access data.",
-    None,
-    &["endpoint", "outcome"],
 );
 pub(crate) const ACCESS: CounterFamily<1> = CounterFamily::new(
     "insights_scene_access_total",
@@ -136,45 +123,45 @@ const LOGS: CounterFamily<2> = CounterFamily::new(
     &["logger", "level"],
 );
 
-/// The familiar HTTP series alongside the host's dcl_http_* measurements.
-/// Unknown verbs and unmatched paths each share one label.
-pub(crate) async fn http(request: Request, next: Next) -> Response {
-    let handler = request
-        .extensions()
-        .get::<MatchedPath>()
-        .map_or("", MatchedPath::as_str)
-        .to_owned();
-    let method = match request.method().as_str() {
-        m @ ("GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "CONNECT" | "OPTIONS"
-        | "TRACE") => m,
-        _ => "other",
+/// Record a cancelled operation even if its caller drops the future mid-request.
+pub(crate) struct Timer {
+    family: HistogramFamily<2>,
+    operation: &'static str,
+    started: std::time::Instant,
+    outcome: &'static str,
+}
+
+impl Timer {
+    pub(crate) fn start(family: HistogramFamily<2>, operation: &'static str) -> Self {
+        Self {
+            family,
+            operation,
+            started: std::time::Instant::now(),
+            outcome: "cancelled",
+        }
     }
-    .to_owned();
-    let bytes = request
-        .headers()
-        .get(axum::http::header::CONTENT_LENGTH)
-        .and_then(|size| size.to_str().ok()?.parse::<f64>().ok())
-        .filter(|v| v.is_finite() && *v >= 0.)
-        .unwrap_or_default();
-    let start = std::time::Instant::now();
-    let response = next.run(request).await;
-    let labels = [
-        ("method", method),
-        ("handler", handler),
-        ("code", response.status().as_u16().to_string()),
-    ];
-    dcl_metrics::histogram!(legacy_http::HTTP_REQUEST_DURATION_SECONDS.name, &labels)
-        .record(start.elapsed().as_secs_f64());
-    dcl_metrics::histogram!(legacy_http::HTTP_REQUEST_SIZE_BYTES.name, &labels).record(bytes);
-    dcl_metrics::counter!(legacy_http::HTTP_REQUESTS_TOTAL.name, &labels).increment(1);
-    response
+
+    pub(crate) fn finish(mut self, outcome: &'static str) {
+        self.outcome = outcome;
+    }
+}
+
+impl Drop for Timer {
+    fn drop(&mut self) {
+        self.family
+            .handle([self.operation, self.outcome])
+            .record(self.started.elapsed().as_secs_f64());
+    }
 }
 
 pub struct LogMetrics;
 impl<S: tracing::Subscriber> Layer<S> for LogMetrics {
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        LOGS.handle(["scene-insights", event.metadata().level().as_str()])
-            .increment(1);
+        let level = match *event.metadata().level() {
+            tracing::Level::WARN => "WARNING",
+            other => other.as_str(),
+        };
+        LOGS.handle(["scene-insights", level]).increment(1);
     }
 }
 
@@ -183,30 +170,26 @@ pub(crate) fn rpc(method: &'static str, outcome: &'static str, elapsed: Duration
 }
 
 pub fn registry() -> anyhow::Result<Registry> {
-    Registry::new(&[
-        legacy_http::FAMILIES,
-        &[
-            QUERY.descriptor,
-            READ_ROWS.descriptor,
-            READ_BYTES.descriptor,
-            RESULT_ROWS.descriptor,
-            QUERY_REJECTED.descriptor,
-            RPC.descriptor,
-            REJECTED.descriptor,
-            CONTENT.descriptor,
-            CONTENT_ERRORS.descriptor,
-            ACCESS.descriptor,
-            CACHE.descriptor,
-            ACTIVE.descriptor,
-            STREAM_REJECTED.descriptor,
-            EVENTS.descriptor,
-            BYTES.descriptor,
-            FRESHNESS.descriptor,
-            PAUSES.descriptor,
-            CLOSED.descriptor,
-            LOGS.descriptor,
-        ],
-    ])
+    Registry::new(&[&[
+        QUERY.descriptor,
+        READ_ROWS.descriptor,
+        READ_BYTES.descriptor,
+        RESULT_ROWS.descriptor,
+        QUERY_REJECTED.descriptor,
+        RPC.descriptor,
+        REJECTED.descriptor,
+        UPSTREAM.descriptor,
+        ACCESS.descriptor,
+        CACHE.descriptor,
+        ACTIVE.descriptor,
+        STREAM_REJECTED.descriptor,
+        EVENTS.descriptor,
+        BYTES.descriptor,
+        FRESHNESS.descriptor,
+        PAUSES.descriptor,
+        CLOSED.descriptor,
+        LOGS.descriptor,
+    ]])
 }
 
 pub fn install() -> anyhow::Result<PrometheusHandle> {
@@ -228,6 +211,27 @@ pub fn router(handle: PrometheusHandle) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn abandoned_store_and_upstream_timers_report_cancellation_once() {
+        let recorder = registry()
+            .expect("registry")
+            .build_recorder(PrometheusBuilder::new())
+            .expect("recorder");
+        dcl_metrics::with_local_recorder(&recorder, || {
+            drop(Timer::start(QUERY, "logs"));
+            drop(Timer::start(UPSTREAM, "land_flags"));
+        });
+        let text = recorder.handle().render();
+        assert_eq!(
+            text.lines()
+                .filter(
+                    |line| line.contains("_count{") && line.ends_with(r#"outcome="cancelled"} 1"#)
+                )
+                .count(),
+            2
+        );
+    }
 
     #[test]
     fn signature_rpc_records_histogram_with_method_and_outcome() {

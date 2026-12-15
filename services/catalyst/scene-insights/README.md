@@ -76,18 +76,19 @@ replica count must stay under.
 Scrape `GET /metrics` on the internal probe listener. Keep this port reachable only by probes and
 monitoring. The gateway serves the signed scene metric routes on the API listener. Process labels
 use fixed operation names, outcomes and route templates. They exclude scene keys, addresses,
-URLs, SQL and message contents.
+URLs, SQL and message contents. The router initializes 503 and 504 counters for GET and HEAD on
+each route so Prometheus can observe the first error after a baseline scrape. Store, upstream and
+signature RPC timers record `cancelled` when their futures are dropped.
 
 | Families | Interpretation |
 | --- | --- |
 | `dcl_http_requests_total`, `dcl_http_request_duration_seconds`, `dcl_http_requests_in_flight`, `dcl_http_request_declared_size_bytes` | API traffic through response headers, including errors by `status_code` and cancellations. The component is `scene-insights`. |
-| `http_requests_total`, `http_request_duration_seconds`, `http_request_size_bytes` | The same completed requests by `method`, matched route `handler` and status `code`. Missing content length counts as zero bytes. |
 | `wkc_logger_logs_total` | Events emitted after log filtering by `level`, with logger `scene-insights`. |
-| `insights_clickhouse_query_duration_seconds`, `insights_clickhouse_result_rows_total` | Admitted queries by operation, excluding probes. Time includes response decoding. Outcomes are `ok`, `error`, `capacity`, `timeout` and `too_large`. |
+| `insights_clickhouse_query_duration_seconds`, `insights_clickhouse_result_rows_total` | Admitted queries by operation, excluding probes. Time includes response decoding. Outcomes are `ok`, `error`, `capacity`, `timeout` `too_large` and `cancelled`. |
 | `insights_clickhouse_read_rows_total`, `insights_clickhouse_read_bytes_total` | Rows and uncompressed bytes read when ClickHouse supplies them in `X-ClickHouse-Summary`. Missing statistics contribute no sample. |
 | `insights_clickhouse_queries_rejected_total`, `insights_requests_rejected_total` | Local query slot timeouts by pool (`global` or `tail`) and request refusals by limit (`signer`, `source_rate`, `signer_rate` or `signature_validation`). |
-| `insights_signature_rpc_duration_seconds` | Individual completed contract verification calls by RPC method and outcome. Cache hits make no call. |
-| `insights_content_server_request_duration_seconds`, `insights_content_server_errors_total` | Scene and permission reads by endpoint and outcome. A valid negative answer counts as `not_found` and does not increment errors. |
+| `insights_signature_rpc_duration_seconds` | Individual contract verification calls by RPC method and outcome. Cache hits make no call. |
+| `insights_upstream_request_duration_seconds` | Content, Worlds and lambdas reads by endpoint and outcome. Use the histogram’s `_count` by outcome for failures. Valid negative answers count as `not_found` and oversized bodies as `response_too_large`. |
 | `insights_scene_access_total`, `insights_scene_access_cache_total` | Authorization decisions including rechecks, and lookups in the `scene`, `owners` and `decision` caches. Concurrent readers reusing a fill count as hits. |
 | `insights_tail_active_streams`, `insights_tail_streams_rejected_total`, `insights_tail_closed_total` | Active followers, refusals by `global`, `address` or `source` cap and closure reasons including `store_failed` and `reauth_failed`. |
 | `insights_tail_events_total`, `insights_tail_bytes_total`, `insights_tail_freshness_seconds` | Log frames and bytes handed to the HTTP stream, including replay. Freshness measures delay since insertion for live rows only. |

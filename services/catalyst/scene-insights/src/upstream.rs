@@ -122,7 +122,7 @@ impl Upstream {
         request: reqwest::RequestBuilder,
         decode: impl FnOnce(Value) -> Result<T, Unavailable>,
     ) -> Result<Option<T>, Unavailable> {
-        let start = std::time::Instant::now();
+        let timer = crate::metrics::Timer::start(crate::metrics::UPSTREAM, endpoint);
         let mut failure = "network_error";
         let result = Self::fetch(request, &mut failure)
             .await
@@ -130,16 +130,9 @@ impl Upstream {
         let outcome = match &result {
             Ok(Some(_)) => "ok",
             Ok(None) => "not_found",
-            Err(_) => {
-                crate::metrics::CONTENT_ERRORS
-                    .handle([endpoint, failure])
-                    .increment(1);
-                failure
-            }
+            Err(_) => failure,
         };
-        crate::metrics::CONTENT
-            .handle([endpoint, outcome])
-            .record(start.elapsed().as_secs_f64());
+        timer.finish(outcome);
         result
     }
 
@@ -154,7 +147,14 @@ impl Upstream {
         let status = response.status();
         let body = dcl_http::read_body_capped(response, MAX_BODY)
             .await
-            .map_err(|e| Unavailable(e.to_string()))?;
+            .map_err(|e| {
+                *failure = match e.downcast_ref::<reqwest::Error>() {
+                    Some(error) if error.is_timeout() => "timeout",
+                    Some(_) => "network_error",
+                    None => "response_too_large",
+                };
+                Unavailable(e.to_string())
+            })?;
         *failure = if status.is_client_error() {
             "http_4xx"
         } else if status.is_server_error() {
