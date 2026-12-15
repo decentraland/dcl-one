@@ -1398,11 +1398,12 @@ export const feedbackEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'tones',
-        title: 'Outline, dark, solid and web, beside a list that scrolls',
+        title: 'Outline, dark (16px and 12px), solid and web, beside a list that scrolls',
         render: () => (
           <div className={layout.row}>
             <ScrollThumbExample tone="outline" />
             <ScrollThumbExample tone="dark" />
+            <ScrollThumbExample tone="dark" size="md" />
             <ScrollThumbExample tone="solid" />
             <ScrollThumbExample tone="web" />
           </div>
@@ -1716,6 +1717,16 @@ export const feedbackEntries: GalleryEntry[] = [
             <ConnectionStatus status="away" />
           </div>
         )
+      },
+      {
+        id: 'name',
+        title: 'Before a name: 12px with a Snow rim',
+        render: () => (
+          <div className={layout.row}>
+            <ConnectionStatus status="online" variant="name" />
+            <ConnectionStatus status="away" variant="name" />
+          </div>
+        )
       }
     ]
   },
@@ -1823,7 +1834,13 @@ export const feedbackEntries: GalleryEntry[] = [
 const MASK_EXAMPLE =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23fff' d='M12 2l3 7 7 .6-5.3 4.6 1.6 7L12 17.5 5.7 21.2l1.6-7L2 9.6l7-.6z'/%3E%3C/svg%3E"
 
-function ScrollThumbExample({ tone }: { tone: NonNullable<ScrollThumbProps['tone']> }) {
+function ScrollThumbExample({
+  tone,
+  size
+}: {
+  tone: NonNullable<ScrollThumbProps['tone']>
+  size?: ScrollThumbProps['size']
+}) {
   const scroller = useRef<HTMLDivElement>(null)
   return (
     <div style={{ position: 'relative', width: 140, height: 120 }}>
@@ -1831,7 +1848,7 @@ function ScrollThumbExample({ tone }: { tone: NonNullable<ScrollThumbProps['tone
         ref={scroller}
         tabIndex={0}
         role="group"
-        aria-label={`A list that scrolls, ${tone} handle`}
+        aria-label={`A list that scrolls, ${size ? `${tone} ${size}` : tone} handle`}
         style={{ height: '100%', overflowY: 'auto', scrollbarWidth: 'none', paddingRight: 24 }}
       >
         {Array.from({ length: 12 }, (_, index) => (
@@ -1840,7 +1857,13 @@ function ScrollThumbExample({ tone }: { tone: NonNullable<ScrollThumbProps['tone
           </p>
         ))}
       </div>
-      <ScrollThumb target={scroller} tone={tone} length={40} className={layout.thumbRight} />
+      <ScrollThumb
+        target={scroller}
+        tone={tone}
+        size={size}
+        length={40}
+        className={layout.thumbRight}
+      />
     </div>
   )
 }
