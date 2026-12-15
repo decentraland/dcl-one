@@ -42,6 +42,11 @@ describe('ContextMenu', () => {
     expect(screen.getByRole('menuitem', { name: 'Block' })).toHaveFocus()
   })
 
+  it('uses the menu surface for focusFirst when every row is disabled', () => {
+    render(<ContextMenu focusFirst items={[{ label: 'Disabled', disabled: true }]} />)
+    expect(screen.getByRole('menu')).toHaveFocus()
+  })
+
   it('keeps focus after a device-less switch press and releases it after a pointer press', async () => {
     render(<ContextMenu items={[{ kind: 'toggle', label: 'Mute' }]} />)
     const row = screen.getByRole('menuitemcheckbox')
@@ -49,7 +54,19 @@ describe('ContextMenu', () => {
     fireEvent.click(row, { detail: 1 })
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(row).toHaveFocus()
-    fireEvent.pointerDown(row, { pointerType: 'touch' })
+    fireEvent.pointerDown(row, { pointerType: 'mouse', button: 2 })
+    fireEvent.click(row, { detail: 1 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(row).toHaveFocus()
+    fireEvent.pointerDown(row, { pointerType: 'mouse', button: 0 })
+    fireEvent.pointerLeave(row, { buttons: 1 })
+    fireEvent.pointerEnter(row, { buttons: 1 })
+    fireEvent.pointerUp(row)
+    fireEvent.click(row, { detail: 1 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(row).not.toHaveFocus()
+    act(() => row.focus())
+    fireEvent.pointerDown(row, { pointerType: 'touch', button: 0 })
     fireEvent.pointerUp(row, { pointerType: 'touch' })
     fireEvent.pointerLeave(row, { pointerType: 'touch', buttons: 0 })
     fireEvent.click(row, { detail: 1 })

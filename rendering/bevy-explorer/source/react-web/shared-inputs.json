@@ -13724,7 +13724,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
-      "sha256": "e859cb7cc514195fae65d586bc4d83c52d3879611c0fa92db9deec817b3d21f0"
+      "sha256": "32aab632d4d13e40a986f59952e70e7391bd0a3fdf5b19366499095797fe6bf3"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/content_cache.js",
@@ -22294,7 +22294,7 @@
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.tsx",
-      "sha256": "7c311fb02fee2e594f75b786d2ef051f6837554f7fdfb117c79d4ebca7c30476"
+      "sha256": "3a752af24905187e82fa31dd49a032811b06eb86bc55e9ad58375e3a49e1391b"
     },
     {
       "path": "library/ui/components/ContextMenu/KebabMenu.tsx",

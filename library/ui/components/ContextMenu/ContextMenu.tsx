@@ -55,6 +55,8 @@ export type ContextMenuItem =
     }
 
 export interface ContextMenuProps {
+  /** Focus the first enabled row on mount or when this becomes true. */
+  focusFirst?: boolean
   items: ContextMenuItem[]
   'aria-label'?: string
   /** Scroll past a long list's maximum height (a submenu's list of names). */
@@ -107,15 +109,15 @@ export const FIRST_ROW = '[role^="menuitem"]:not([aria-disabled="true"]):not(:di
 
 // A disabled-only menu must receive Escape. Make its surface focusable only for that
 // keyboard interaction, so clicking empty space cannot take the game's movement keys.
-export function focusMenu(layer: HTMLElement | null): void {
-  const menu = layer?.querySelector<HTMLElement>('[role="menu"]')
+export function focusMenu(layer: HTMLElement | null, options?: FocusOptions): void {
+  const menu = layer?.matches('[role="menu"]') ? layer : layer?.querySelector<HTMLElement>('[role="menu"]')
   if (!menu) return
   const first = rowsOf(menu)[0]
-  if (first) first.focus()
+  if (first) first.focus(options)
   else {
     menu.tabIndex = -1
     menu.addEventListener('blur', () => menu.removeAttribute('tabindex'), { once: true })
-    menu.focus()
+    menu.focus(options)
   }
 }
 
@@ -127,6 +129,7 @@ export function focusMenu(layer: HTMLElement | null): void {
  */
 export function ContextMenu({
   items,
+  focusFirst = false,
   scroll = false,
   width,
   whileSubmenuOpen,
@@ -136,6 +139,10 @@ export function ContextMenu({
   'aria-label': ariaLabel
 }: ContextMenuProps) {
   const closeList = useContext(CloseList)
+  const root = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (focusFirst) focusMenu(root.current, { preventScroll: true })
+  }, [focusFirst])
   const reasonsId = useId()
   // The row that is the menu's Tab stop: the last one focused, else the first enabled one.
   const [current, setCurrent] = useState<number | null>(null)
@@ -146,6 +153,7 @@ export function ContextMenu({
   const menu = (
       <div
         {...(footer == null ? { className: surfaceClass, style: surfaceStyle } : {})}
+        ref={root}
         role="menu"
         aria-label={ariaLabel}
         onFocus={(event) => {
@@ -347,10 +355,8 @@ function ToggleItem({
           })
         }
       }}
-      onPointerDown={() => { pointerDown.current = true }}
+      onPointerDown={(event) => { pointerDown.current = event.button === 0 }}
       onPointerCancel={() => { pointerDown.current = false }}
-      // Touch leaves after pointerup but before click. Keep the press through that transition.
-      onPointerLeave={(event) => { if (event.buttons > 0) pointerDown.current = false }}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return
         // A held key toggles once, as a native switch does; its repeats are taken all the same.

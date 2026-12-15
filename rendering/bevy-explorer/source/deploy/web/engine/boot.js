@@ -368,15 +368,19 @@ const pressedControl = new Set()
 const keptByField = new Set()
 const forwardKeyToEngine = (e) => {
   const canvas = document.getElementById('mygame-canvas')
-  if (!canvas || e.target === canvas) return
+  if (!canvas) return
+  if (e.target === canvas) {
+    // A keyup can land on the canvas after a text field kept the keydown. Clear that stale
+    // press here too, so a later press on a HUD control starts a new sequence.
+    keptByField.delete(e.code)
+    return
+  }
   // the composed path: a field inside a shadow root (the scene editor's UI) is retargeted to its host
   const t = e.composedPath()[0] ?? e.target
-  // A control may move focus into a text field between its activation keydown and keyup.
-  // Its matching release still belongs to the control and must not stay in pressedControl.
-  if (e.type === 'keyup' && pressedControl.delete(e.code)) return
-  if (isTextField(t)) {
-    if (e.type === 'keydown') keptByField.add(e.code)
-    else keptByField.delete(e.code)
+  if (e.type === 'keydown' && isTextField(t)) {
+    // A repeat may move into a field after its original press already reached the engine.
+    // Only the initial keydown decides who owns the press and its eventual keyup.
+    if (!e.repeat) keptByField.add(e.code)
     return
   }
   if (keptByField.has(e.code)) {
@@ -398,6 +402,7 @@ const forwardKeyToEngine = (e) => {
     pressedControl.add(e.code)
     return
   }
+  if (e.type === 'keyup' && pressedControl.delete(e.code)) return
   canvas.dispatchEvent(new KeyboardEvent(e.type, e))
 }
 window.addEventListener('keydown', forwardKeyToEngine)
