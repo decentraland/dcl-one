@@ -15,6 +15,7 @@ use bevy::{
 use collectibles::{
     urn::CollectibleUrn, wearables::Wearable, CollectibleType, Collectibles, Emote,
 };
+use common::runtime_analytics::AvatarLoadStage;
 use common::sets::SceneSets;
 use common::structs::{EmoteCommand, EmoteLifecycle, EmoteLifecycleEvent, EmoteMask};
 use dcl_component::proto_components::{
@@ -84,6 +85,8 @@ pub enum Command {
     /// The avatar: body shape and wearables by urn, colours as `#rrggbb`.
     #[serde(rename_all = "camelCase")]
     Outfit {
+        #[serde(default)]
+        marketplace: bool,
         body_shape: Option<String>,
         #[serde(default)]
         wearables: Vec<String>,
@@ -292,6 +295,10 @@ pub enum Command {
 #[derive(Serialize, Debug, Clone)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Event {
+    /// A local User Timing mark consumed by the preview page.
+    Timing {
+        name: &'static str,
+    },
     /// The engine is up: its render device exists and its frames run. Sent once, from the first
     /// frame, before any other event.
     Started,
@@ -777,6 +784,7 @@ pub struct PreviewItem {
 #[derive(Resource, Default)]
 pub struct LoadGate {
     armed: bool,
+    marketplace: bool,
     avatar_framed: bool,
     avatar_failed: bool,
     item_wanted: bool,
@@ -948,6 +956,7 @@ fn apply_commands(
         }
         match command {
             Command::Outfit {
+                marketplace,
                 body_shape,
                 wearables,
                 skin,
@@ -957,10 +966,14 @@ fn apply_commands(
                 hide_face,
                 requested,
             } => {
+                if flags.timings {
+                    emit(&Event::Timing { name: "outfit" });
+                }
                 face.0 = hide_face;
                 gate.requested = requested;
                 // `load` follows once this outfit (and the item, if one comes) is framed
                 gate.armed = true;
+                gate.marketplace = marketplace;
                 gate.avatar_framed = false;
                 gate.avatar_failed = false;
                 gate.watched_emote = None;
@@ -1683,6 +1696,7 @@ fn zoom_scale_of(v: f32) -> f32 {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn fit_to_bounds(
     time: Res<Time>,
+    flags: Res<crate::StageFlags>,
     mut orbit: ResMut<OrbitCamera>,
     mut avatars: Query<
         (
@@ -1694,6 +1708,7 @@ fn fit_to_bounds(
         With<PreviewAvatar>,
     >,
     playback: Query<(&AnimationPlayer, &AnimationTransitions)>,
+    processed: Query<&InheritedVisibility, With<avatar::AvatarProcessed>>,
     surfaces: Surfaces,
     windows: Query<&Window, With<PrimaryWindow>>,
     (mut reports, mut emote_events): (
@@ -1723,12 +1738,29 @@ fn fit_to_bounds(
         // now (a registration of a worn item with other files does bring one)
         if outfit_already_built(&built, &gate, &selection.shape.0) {
             state.loaded = Some(now - 1.0);
+            if flags.timings {
+                emit(&Event::Timing {
+                    name: "avatar-reused",
+                });
+            }
             // a requested item whose model failed before is still left out
             note_item_failure(&mut gate, failures.get(root).ok());
         }
     }
     for report in reports.read() {
         if report.owner == root {
+            if flags.timings {
+                let name = match report.stage {
+                    AvatarLoadStage::Resolving => "avatar-resolving",
+                    AvatarLoadStage::Loading { .. } => "avatar-building",
+                    AvatarLoadStage::Finished { .. } => "avatar-built",
+                    AvatarLoadStage::Failed { .. } => "avatar-failed",
+                    AvatarLoadStage::Unchanged => "avatar-unchanged",
+                    AvatarLoadStage::Retry { .. } => "avatar-retry",
+                    AvatarLoadStage::Cancelled => "avatar-cancelled",
+                };
+                emit(&Event::Timing { name });
+            }
             // `loaded` and `failed`; the timing-only stages change nothing
             state.observe_load(report, now);
             match report.scene_state() {
@@ -1743,7 +1775,6 @@ fn fit_to_bounds(
                 Some((LoadingState::Loading, _)) => {
                     // a build is under way after all: wait for its report
                     built.building = true;
-                    state.loaded = None;
                 }
                 _ => {}
             }
@@ -1779,9 +1810,13 @@ fn fit_to_bounds(
     };
 
     if state.samples.is_none() {
-        // measure the finished outfit once it plays what the host asked for; the page shows the
-        // canvas only on `load`, so the wait is behind the loading spinner (a lost report or an
-        // emote that never starts gives up after 10 s)
+        // The build is hidden while its meshes are attached. Its inherited visibility
+        // changes in PostUpdate, after the new hierarchy has been installed.
+        let visible = state.finished_build.is_some_and(|build| {
+            processed
+                .get(build)
+                .is_ok_and(|visibility| visibility.get())
+        });
         let settled = fit_settled(
             &state,
             &built,
@@ -1789,6 +1824,7 @@ fn fit_to_bounds(
             &selection.shape.0,
             control.duration,
             now,
+            visible && control.seek.is_none(),
         );
         // An emote can arrive after the body settles. Its first poses would then
         // include the idle clip until the animation player finishes blending.
@@ -1799,6 +1835,9 @@ fn fit_to_bounds(
                 .is_ok_and(|(player, transitions)| clip_is_blending(player, transitions));
         if (!settled || blending) && now - state.changed_at < 10.0 {
             return;
+        }
+        if flags.timings {
+            emit(&Event::Timing { name: "sampling" });
         }
         // hold the clip and its sound while the pose is stepped through it
         state.restore = Some((control.paused, sound.held));
@@ -1846,6 +1885,9 @@ fn fit_to_bounds(
     control.seek = Some(0.0);
     sound.held = held;
     gate.avatar_framed = true;
+    if flags.timings {
+        emit(&Event::Timing { name: "sampled" });
+    }
     gate.avatar_failed = state.failed;
     let Some((min, max)) = state.seen else {
         return;
@@ -2062,6 +2104,7 @@ impl Surfaces<'_, '_> {
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn fit_item(
     time: Res<Time>,
+    flags: Res<crate::StageFlags>,
     mut orbit: ResMut<OrbitCamera>,
     items: Query<(Entity, Ref<AvatarSelection>), With<PreviewItem>>,
     surfaces: Surfaces,
@@ -2108,6 +2151,9 @@ fn fit_item(
     }
     state.done = true;
     gate.item_framed = true;
+    if flags.timings {
+        emit(&Event::Timing { name: "item-fit" });
+    }
     let mut seen: Option<(Vec3, Vec3)> = None;
     surfaces.measure(item, false, &mut |point: Vec3| {
         let (min, max) = seen.get_or_insert((point, point));
@@ -2422,6 +2468,7 @@ fn blend(matrices: &[Mat4], index: &[u16; 4], weight: &[f32; 4]) -> Mat4 {
 struct FitState {
     changed_at: f32,
     loaded: Option<f32>,
+    finished_build: Option<Entity>,
     failed: bool,
     emote_wanted: bool,
     emote_started: bool,
@@ -2488,10 +2535,18 @@ impl FitState {
     }
 
     fn observe_load(&mut self, report: &AvatarLoadReport, now: f32) {
-        match report.scene_state() {
-            Some((LoadingState::Finished, _)) => self.loaded = Some(now),
+        match report.stage {
+            AvatarLoadStage::Loading { .. } => {
+                self.loaded = None;
+                self.finished_build = None;
+            }
+            AvatarLoadStage::Finished { build, .. } => {
+                self.loaded = Some(now);
+                self.finished_build = Some(build);
+            }
             // the error is the host's answer; the fit still frames what did load
-            Some((LoadingState::FinishedWithError, _)) => {
+            AvatarLoadStage::Failed { .. } => {
+                self.finished_build = None;
                 self.loaded = Some(now);
                 self.failed = true;
             }
@@ -2511,8 +2566,9 @@ struct AvatarBuilt {
     retry_seen: bool,
 }
 
-/// Whether the avatar can be measured for its framing: its outfit loaded a moment ago and plays
-/// the emote the host asked for. An update that leaves the outfit as it was brings no new build,
+/// The marketplace can sample a visible build as soon as its clip plays. Keep the settling
+/// interval for other hosts and as a fallback when a build has no visibility signal.
+/// An update that leaves the outfit as it was brings no new build,
 /// so no report: once the emote has failed (it never starts, and the avatar waits on its clip
 /// with none playing) the avatar is measured as soon as it shows this outfit.
 fn fit_settled(
@@ -2522,9 +2578,12 @@ fn fit_settled(
     shape: &PbAvatarShape,
     duration: f32,
     now: f32,
+    pose_ready: bool,
 ) -> bool {
     let emote_failed = gate.emote_failed.is_some();
-    (state.loaded.is_some_and(|at| now - at > 0.3)
+    (state
+        .loaded
+        .is_some_and(|at| (gate.marketplace && pose_ready) || now - at > 0.3)
         || (emote_failed && outfit_already_built(built, gate, shape)))
         && (!state.emote_wanted || state.emote_started || emote_failed)
         && (duration > 0.0 || emote_failed)
@@ -3286,6 +3345,45 @@ mod tests {
     }
 
     #[test]
+    fn marketplace_fit_waits_for_the_finished_build_and_requested_clip() {
+        let shape = PbAvatarShape::default();
+        let built = AvatarBuilt::default();
+        let mut gate = LoadGate {
+            marketplace: true,
+            ..default()
+        };
+        let mut state = FitState::default();
+        let build = Entity::from_raw(2);
+        assert!(!fit_settled(&state, &built, &gate, &shape, 1.0, 1.0, true));
+        state.observe_load(
+            &AvatarLoadReport::now(
+                Entity::from_raw(1),
+                AvatarLoadStage::Finished {
+                    build,
+                    body_shape: String::new(),
+                },
+            ),
+            1.0,
+        );
+        assert_eq!(state.finished_build, Some(build));
+        assert!(!fit_settled(
+            &state, &built, &gate, &shape, 1.0, 1.01, false
+        ));
+        assert!(!fit_settled(&state, &built, &gate, &shape, 0.0, 1.01, true));
+        assert!(fit_settled(&state, &built, &gate, &shape, 1.0, 1.01, true));
+        state.emote_changed(1.01);
+        assert!(!fit_settled(&state, &built, &gate, &shape, 1.0, 1.02, true));
+        state.emote_started = true;
+        assert!(fit_settled(&state, &built, &gate, &shape, 1.0, 1.02, true));
+        assert!(fit_settled(&state, &built, &gate, &shape, 1.0, 1.31, false));
+        gate.marketplace = false;
+        assert!(!fit_settled(&state, &built, &gate, &shape, 1.0, 1.02, true));
+        assert!(fit_settled(&state, &built, &gate, &shape, 1.0, 1.31, true));
+        state.outfit_changed(2.0, None, &mut false);
+        assert_eq!(state.finished_build, None);
+    }
+
+    #[test]
     fn a_failed_emote_frames_the_avatar_only_once_it_shows_the_new_outfit() {
         let old = PbAvatarShape {
             id: "preview".to_owned(),
@@ -3308,7 +3406,7 @@ mod tests {
             ..default()
         };
         // the new outfit's wearables are still being fetched: no report, no build yet
-        assert!(!fit_settled(&state, &built, &gate, &new, 0.0, 5.0));
+        assert!(!fit_settled(&state, &built, &gate, &new, 0.0, 5.0, false));
         // nothing built at all yet (the first outfit)
         assert!(!fit_settled(
             &state,
@@ -3316,14 +3414,15 @@ mod tests {
             &gate,
             &new,
             0.0,
-            5.0
+            5.0,
+            false
         ));
         // the outfit as the avatar already shows it
-        assert!(fit_settled(&state, &built, &gate, &old, 0.0, 5.0));
+        assert!(fit_settled(&state, &built, &gate, &old, 0.0, 5.0, false));
         // the new outfit's build reported
         built.shape = Some(new.clone());
         state.loaded = Some(4.0);
-        assert!(fit_settled(&state, &built, &gate, &new, 0.0, 5.0));
+        assert!(fit_settled(&state, &built, &gate, &new, 0.0, 5.0, false));
     }
 
     #[test]
