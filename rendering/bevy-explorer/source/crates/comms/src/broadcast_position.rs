@@ -150,8 +150,8 @@ impl PositionSender {
             ground_carry,
             over_pulse,
         } = frame;
-        // A withheld clip still sets the motion the wire animation says; nothing of the clip itself
-        // goes out.
+        // A withheld clip still decides the motion sent (glide state, jump count); its hashes,
+        // sounds, seek and playback do not go out.
         let played_anim = scene_anim;
         let scene_anim = scene_anim.filter(|anim| !anim.withheld);
         // What is sent as the velocity: the player's own with the ground's.
@@ -166,12 +166,15 @@ impl PositionSender {
 
         // Latch new sound triggers from the scene. Scene owns the lifecycle: a new list
         // (including a one-frame write that clears next frame) gets accumulated once per
-        // transition. Holding the same list across frames doesn't re-latch.
-        let current_sounds: &[String] = scene_anim.map(|a| a.sounds.as_slice()).unwrap_or(&[]);
+        // transition. Holding the same list across frames doesn't re-latch. A withheld clip's list
+        // is seen but not latched, so one still held when the clip goes out is not sent as new.
+        let current_sounds: &[String] = played_anim.map(|a| a.sounds.as_slice()).unwrap_or(&[]);
         if current_sounds != last_anim.last_seen_sounds.as_slice() {
-            last_anim
-                .pending_sounds
-                .extend(current_sounds.iter().cloned());
+            if scene_anim.is_some() {
+                last_anim
+                    .pending_sounds
+                    .extend(current_sounds.iter().cloned());
+            }
             last_anim.last_seen_sounds = current_sounds.to_vec();
         }
 
@@ -629,6 +632,56 @@ pub(crate) mod tests {
                 .any(|message| matches!(message, rfc4::packet::Message::SceneDrivenAnimation(_))),
             "{sent:?}"
         );
+    }
+
+    /// a sound the scene still holds when its withheld clip is allowed is not sent as a new one;
+    /// a sound it starts after is
+    #[test]
+    fn a_sound_held_across_a_withheld_clip_being_allowed_is_not_replayed() {
+        let whoosh = SceneDrivenAnimationRequest {
+            scene_hash: "b64-scene".to_owned(),
+            content_hash: "b64-glide".to_owned(),
+            sounds: vec!["b64-whoosh".to_owned()],
+            withheld: true,
+            ..Default::default()
+        };
+        let allowed = SceneDrivenAnimationRequest {
+            withheld: false,
+            ..whoosh.clone()
+        };
+        let thud = SceneDrivenAnimationRequest {
+            sounds: vec!["b64-thud".to_owned()],
+            ..allowed.clone()
+        };
+        let dynamics = AvatarDynamicState::default();
+        let mut sender = PositionSender::default();
+        let mut sounds_sent = |time: f64, request: &SceneDrivenAnimationRequest| {
+            sender
+                .frame(
+                    PlayerFrame {
+                        time,
+                        translation: Vec3::ZERO,
+                        rotation: Quat::IDENTITY,
+                        dynamics: &dynamics,
+                        scene_anim: Some(request),
+                        head_sync: HeadSync::default(),
+                        point_at: PointAtSync::default(),
+                        speeds: LocomotionSpeeds::default(),
+                        ground_carry: Vec3::ZERO,
+                        over_pulse: true,
+                    },
+                    || None,
+                )
+                .and_then(|sent| sent.movement.scene_driven_animation)
+                .map(|anim| anim.sound_content_hashes)
+        };
+        sounds_sent(0.0, &whoosh);
+        assert_eq!(
+            sounds_sent(0.2, &allowed),
+            Some(vec![]),
+            "the clip goes out"
+        );
+        assert_eq!(sounds_sent(0.4, &thud), Some(vec!["b64-thud".to_owned()]));
     }
 
     /// A player that moves 1 m every frame, as the player's movement moves it: in `PostUpdate`,

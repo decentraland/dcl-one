@@ -76,7 +76,6 @@ impl Plugin for AvatarMovementPlugin {
         app.init_resource::<CentralCollisions>();
         app.init_resource::<PenetrationBounds>();
         app.init_resource::<SceneDrivenAnimationFeedback>();
-        app.init_resource::<LocalFilePathsSent>();
 
         app.add_systems(Update, broadcast_movement_info.in_set(SceneSets::Init));
 
@@ -91,14 +90,10 @@ impl Plugin for AvatarMovementPlugin {
                 update_priority_scene.after(
                     ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
                 ),
-                decide_local_file_paths_sent.after(
-                    ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
-                ),
                 update_scene_driven_animation
                     .after(
                         ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
                     )
-                    .after(decide_local_file_paths_sent)
                     .before(avatar::animate::animate)
                     .before(avatar::animate::play_scene_driven_sounds),
                 start_movement_periods,
@@ -174,46 +169,16 @@ fn update_priority_scene(
     }
 }
 
-/// For each scene served by a local dev server that animated the player, whether its clip and
-/// sounds go out to other players ([`PermissionType::SendLocalFilePaths`]). Asked once for each
-/// scene, so a stored rule changed later applies when the scene loads again.
-#[derive(Resource, Default)]
-struct LocalFilePathsSent(HashMap<Entity, bool>);
+/// On a scene served by a local dev server that animated the player: the player's answer to
+/// [`PermissionType::SendLocalFilePaths`], whether its clip and sounds go out to other players.
+/// Asked once for each scene, so a stored rule changed later applies when the scene loads again.
+#[derive(Component)]
+struct LocalFilePathsAnswer(bool);
 
 /// Whether a scene's files are named by their path on this machine: a local dev server's
 /// `b64-<base64(absolute path and machine id)>` hashes.
 fn names_local_file_paths(scene_hash: &str) -> bool {
     scene_hash.starts_with("b64-")
-}
-
-/// Asks [`PermissionType::SendLocalFilePaths`] for the scene animating the player, when that
-/// scene is served by a local dev server and has not been asked yet.
-fn decide_local_file_paths_sent(
-    player: Query<&ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
-    scenes: Query<&RendererSceneContext>,
-    mut permission: Permission<Entity>,
-    mut sent: ResMut<LocalFilePathsSent>,
-) {
-    const TY: PermissionType = PermissionType::SendLocalFilePaths;
-    sent.0
-        .extend(permission.drain_success(TY).map(|scene| (scene, true)));
-    sent.0
-        .extend(permission.drain_fail(TY).map(|scene| (scene, false)));
-    sent.0.retain(|scene, _| scenes.contains(*scene));
-
-    let Ok(active) = player.single() else {
-        return;
-    };
-    let scene = active.scene();
-    if active.component.animation.is_none() || sent.0.contains_key(&scene) {
-        return;
-    }
-    if scenes
-        .get(scene)
-        .is_ok_and(|ctx| names_local_file_paths(&ctx.hash))
-    {
-        permission.check_unique(TY, scene, scene, None, true);
-    }
 }
 
 // Resolves the active scene's `MovementAnimation.src` against the scene content map
@@ -225,22 +190,43 @@ fn decide_local_file_paths_sent(
 fn update_scene_driven_animation(
     mut commands: Commands,
     player: Query<(Entity, &ActivePlayerComponent<AvatarMovement>), With<PrimaryUser>>,
-    scenes: Query<&RendererSceneContext>,
+    scenes: Query<(&RendererSceneContext, Option<&LocalFilePathsAnswer>)>,
     portables: Res<PortableScenes>,
     ipfas: IpfsAssetServer,
-    sent: Res<LocalFilePathsSent>,
+    mut permission: Permission<Entity>,
     mut logged_failures: Local<HashSet<String>>,
 ) {
+    const TY: PermissionType = PermissionType::SendLocalFilePaths;
     let Ok((primary, active)) = player.single() else {
         return;
     };
+    let scene_ent = active.scene();
+    let unasked = active.component.animation.is_some()
+        && scenes
+            .get(scene_ent)
+            .is_ok_and(|(ctx, answer)| answer.is_none() && names_local_file_paths(&ctx.hash));
+    // asked before draining, so that an answer the stored rules give at once applies this frame
+    if unasked {
+        permission.check_unique(TY, scene_ent, scene_ent, None, true);
+    }
+    let allowed: Vec<_> = permission.drain_success(TY).collect();
+    let refused: Vec<_> = permission.drain_fail(TY).collect();
+    for (scene, answer) in allowed
+        .iter()
+        .map(|scene| (*scene, true))
+        .chain(refused.into_iter().map(|scene| (scene, false)))
+    {
+        commands
+            .entity(scene)
+            .try_insert(LocalFilePathsAnswer(answer));
+    }
+
     let request = (|| {
         let anim = active.component.animation.as_ref()?;
-        let scene_ent = active.scene();
         if scene_ent == Entity::PLACEHOLDER {
             return None;
         }
-        let ctx = scenes.get(scene_ent).ok()?;
+        let (ctx, answer) = scenes.get(scene_ent).ok()?;
         let ipfs_path = IpfsPath::new(IpfsType::new_content_file(
             ctx.hash.to_string(),
             anim.src.to_lowercase(),
@@ -298,7 +284,9 @@ fn update_scene_driven_animation(
             seek: anim.playback_time,
             sounds,
             movement_scene: is_startup_portable(ctx, &portables),
-            withheld: names_local_file_paths(&ctx.hash) && sent.0.get(&scene_ent) != Some(&true),
+            withheld: names_local_file_paths(&ctx.hash)
+                && !answer.is_some_and(|answer| answer.0)
+                && !allowed.contains(&scene_ent),
         })
     })();
 
@@ -1825,17 +1813,13 @@ mod tests {
             })
             .init_resource::<PortableScenes>()
             .init_resource::<EngineMovementControl>()
-            .init_resource::<LocalFilePathsSent>()
             .insert_resource(config)
             .init_resource::<CurrentRealm>()
             .init_resource::<ScenePointers>()
             .init_resource::<LiveScenes>()
             .init_resource::<PermissionManager>()
             .add_event::<PermissionUsed>()
-            .add_systems(
-                Update,
-                (decide_local_file_paths_sent, update_scene_driven_animation).chain(),
-            );
+            .add_systems(Update, update_scene_driven_animation);
 
         let scene = app.world_mut().spawn_empty().id();
         let context = RendererSceneContext::new(
@@ -1954,8 +1938,8 @@ mod tests {
         let (mut app, player) = scene_animation_app(LOCAL_SCENE, allowed);
         assert_eq!(
             withheld_after(&mut app, player, 1),
-            Some(true),
-            "not yet decided"
+            Some(false),
+            "a stored allow applies on the clip's first frame"
         );
         assert_eq!(withheld_after(&mut app, player, 1), Some(false));
     }
