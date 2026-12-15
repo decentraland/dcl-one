@@ -6,8 +6,8 @@ use common::{
     movement_clip::ClipMotion,
     sets::PostUpdateSets,
     structs::{
-        AvatarDynamicState, GroundCarry, HeadSync, LocomotionSpeeds, MoveKind, PointAtSync,
-        PrimaryUser, SceneDrivenAnim, SceneDrivenAnimationRequest,
+        AvatarDynamicState, GroundCarry, HeadSync, LocalFilePathsClip, LocomotionSpeeds, MoveKind,
+        PointAtSync, PrimaryUser, SceneDrivenAnim, SceneDrivenAnimationRequest,
     },
 };
 use dcl_component::{
@@ -96,6 +96,9 @@ pub struct PlayerFrame<'a> {
     pub dynamics: &'a AvatarDynamicState,
     /// The animation a scene plays on the player, if any.
     pub scene_anim: Option<&'a SceneDrivenAnimationRequest>,
+    /// The answer to sending that animation's local file paths, when a local dev server serves it
+    /// ([`SceneDrivenAnimationRequest::goes_out`]).
+    pub local_clip: Option<&'a LocalFilePathsClip>,
     pub head_sync: HeadSync,
     pub point_at: PointAtSync,
     pub speeds: LocomotionSpeeds,
@@ -144,6 +147,7 @@ impl PositionSender {
             rotation,
             dynamics,
             scene_anim,
+            local_clip,
             head_sync,
             point_at,
             speeds,
@@ -153,7 +157,7 @@ impl PositionSender {
         // A withheld clip still decides the motion sent (glide state, jump count); its hashes,
         // sounds, seek and playback do not go out.
         let played_anim = scene_anim;
-        let scene_anim = scene_anim.filter(|anim| !anim.withheld);
+        let scene_anim = scene_anim.filter(|anim| anim.goes_out(local_clip));
         // What is sent as the velocity: the player's own with the ground's.
         let sent_velocity = dynamics.velocity + ground_carry;
         let last_anim = &mut self.last_anim;
@@ -407,6 +411,7 @@ fn broadcast_position(
             &GlobalTransform,
             &AvatarDynamicState,
             Option<&SceneDrivenAnim>,
+            Option<&LocalFilePathsClip>,
             Option<&HeadSync>,
             Option<&PointAtSync>,
             Option<&LocomotionSpeeds>,
@@ -426,7 +431,8 @@ fn broadcast_position(
     if common::structs::server_mode() {
         return;
     }
-    let Ok((player, dynamics, scene_anim, head_sync, point_at, speeds, carry)) = player.single()
+    let Ok((player, dynamics, scene_anim, local_clip, head_sync, point_at, speeds, carry)) =
+        player.single()
     else {
         return;
     };
@@ -437,6 +443,7 @@ fn broadcast_position(
         rotation,
         dynamics,
         scene_anim: scene_anim.and_then(|s| s.active.as_ref()),
+        local_clip,
         head_sync: head_sync.copied().unwrap_or_default(),
         point_at: point_at.copied().unwrap_or_default(),
         speeds: speeds.copied().unwrap_or_default(),
@@ -506,7 +513,7 @@ pub(crate) mod tests {
     use std::time::Duration;
 
     use bevy::time::{TimePlugin, TimeUpdateStrategy};
-    use common::structs::SceneDrivenAnimationRequest;
+    use common::structs::{PermissionState, SceneDrivenAnimationRequest};
     use prost::Message as _;
     use tokio::sync::mpsc;
 
@@ -532,6 +539,22 @@ pub(crate) mod tests {
         request: SceneDrivenAnimationRequest,
         over_pulse: bool,
     ) -> Vec<rfc4::packet::Message> {
+        sent_for(
+            SceneDrivenAnim {
+                active: Some(SceneDrivenAnimationRequest {
+                    scene_hash: "bafyscene".to_owned(),
+                    content_hash: "bafywalk".to_owned(),
+                    r#loop: true,
+                    ..request
+                }),
+            },
+            over_pulse,
+        )
+    }
+
+    /// What the client of a player that also has `player` sends on its first frame, as
+    /// [`sent_packets`].
+    fn sent_for(player: impl Bundle, over_pulse: bool) -> Vec<rfc4::packet::Message> {
         let mut app = App::new();
         app.add_plugins(TimePlugin)
             .init_resource::<Wallet>()
@@ -553,14 +576,7 @@ pub(crate) mod tests {
             PrimaryUser::default(),
             GlobalTransform::default(),
             AvatarDynamicState::default(),
-            SceneDrivenAnim {
-                active: Some(SceneDrivenAnimationRequest {
-                    scene_hash: "bafyscene".to_owned(),
-                    content_hash: "bafywalk".to_owned(),
-                    r#loop: true,
-                    ..request
-                }),
-            },
+            player,
         ));
         app.update();
 
@@ -585,23 +601,35 @@ pub(crate) mod tests {
         assert_eq!(animation.r#loop, Some(true));
     }
 
-    /// a clip withheld from other players goes out on neither carrier, sounds and seek included,
-    /// while the motion it plays still sets the movement's animation
+    /// a local dev server's clip goes out on neither carrier, sounds and seek included, until the
+    /// player allows it, while the motion it plays still sets the movement's animation
     #[test]
     fn a_withheld_clip_goes_out_as_its_motion_alone() {
         let glide = SceneDrivenAnimationRequest {
             src: "Gliding_AvatarForwardRig.glb".to_owned(),
+            scene_hash: "b64-scene".to_owned(),
+            content_hash: "b64-glide".to_owned(),
             movement_scene: true,
             seek: Some(0.5),
-            sounds: vec!["bafywhoosh".to_owned()],
+            sounds: vec!["b64-whoosh".to_owned()],
             ..Default::default()
         };
-        let withheld = SceneDrivenAnimationRequest {
-            withheld: true,
-            ..glide.clone()
+        let answered = |answer| LocalFilePathsClip {
+            scene: Entity::PLACEHOLDER,
+            content_hash: glide.content_hash.clone(),
+            answer,
         };
-        let movement = |request| {
-            sent_packets(request, true)
+        let sent = |answer: Option<PermissionState>, over_pulse| {
+            let anim = SceneDrivenAnim {
+                active: Some(glide.clone()),
+            };
+            match answer {
+                Some(answer) => sent_for((anim, answered(answer)), over_pulse),
+                None => sent_for(anim, over_pulse),
+            }
+        };
+        let movement = |answer| {
+            sent(answer, true)
                 .into_iter()
                 .find_map(|message| match message {
                     rfc4::packet::Message::Movement(movement) => Some(movement),
@@ -610,27 +638,40 @@ pub(crate) mod tests {
                 .expect("the movement goes out")
         };
 
-        let shared = movement(glide);
+        let shared = movement(Some(PermissionState::Resolved(true)));
         assert!(shared.scene_driven_animation.is_some());
         assert_eq!(
             shared.glide_state,
             rfc4::movement::GlideState::Gliding as i32,
             "the clip says the glide"
         );
-        assert_eq!(
-            movement(withheld.clone()),
-            rfc4::Movement {
-                scene_driven_animation: None,
-                ..shared
-            }
-        );
-
-        let sent = sent_packets(withheld, false);
+        for answer in [
+            None,
+            Some(PermissionState::Pending),
+            Some(PermissionState::Resolved(false)),
+        ] {
+            assert_eq!(
+                movement(answer),
+                rfc4::Movement {
+                    scene_driven_animation: None,
+                    ..shared.clone()
+                },
+                "{answer:?}"
+            );
+            let sent = sent(answer, false);
+            assert!(
+                !sent.iter().any(|message| matches!(
+                    message,
+                    rfc4::packet::Message::SceneDrivenAnimation(_)
+                )),
+                "{answer:?}: {sent:?}"
+            );
+        }
+        let sent = sent(Some(PermissionState::Resolved(true)), false);
         assert!(
-            !sent
-                .iter()
+            sent.iter()
                 .any(|message| matches!(message, rfc4::packet::Message::SceneDrivenAnimation(_))),
-            "{sent:?}"
+            "an allowed clip goes out in its own packet: {sent:?}"
         );
     }
 
@@ -642,46 +683,53 @@ pub(crate) mod tests {
             scene_hash: "b64-scene".to_owned(),
             content_hash: "b64-glide".to_owned(),
             sounds: vec!["b64-whoosh".to_owned()],
-            withheld: true,
             ..Default::default()
-        };
-        let allowed = SceneDrivenAnimationRequest {
-            withheld: false,
-            ..whoosh.clone()
         };
         let thud = SceneDrivenAnimationRequest {
             sounds: vec!["b64-thud".to_owned()],
-            ..allowed.clone()
+            ..whoosh.clone()
         };
+        let answered = |answer| LocalFilePathsClip {
+            scene: Entity::PLACEHOLDER,
+            content_hash: whoosh.content_hash.clone(),
+            answer,
+        };
+        let pending = answered(PermissionState::Pending);
+        let allowed = answered(PermissionState::Resolved(true));
         let dynamics = AvatarDynamicState::default();
         let mut sender = PositionSender::default();
-        let mut sounds_sent = |time: f64, request: &SceneDrivenAnimationRequest| {
-            sender
-                .frame(
-                    PlayerFrame {
-                        time,
-                        translation: Vec3::ZERO,
-                        rotation: Quat::IDENTITY,
-                        dynamics: &dynamics,
-                        scene_anim: Some(request),
-                        head_sync: HeadSync::default(),
-                        point_at: PointAtSync::default(),
-                        speeds: LocomotionSpeeds::default(),
-                        ground_carry: Vec3::ZERO,
-                        over_pulse: true,
-                    },
-                    || None,
-                )
-                .and_then(|sent| sent.movement.scene_driven_animation)
-                .map(|anim| anim.sound_content_hashes)
-        };
-        sounds_sent(0.0, &whoosh);
+        let mut sounds_sent =
+            |time: f64, request: &SceneDrivenAnimationRequest, local_clip: &LocalFilePathsClip| {
+                sender
+                    .frame(
+                        PlayerFrame {
+                            time,
+                            translation: Vec3::ZERO,
+                            rotation: Quat::IDENTITY,
+                            dynamics: &dynamics,
+                            scene_anim: Some(request),
+                            local_clip: Some(local_clip),
+                            head_sync: HeadSync::default(),
+                            point_at: PointAtSync::default(),
+                            speeds: LocomotionSpeeds::default(),
+                            ground_carry: Vec3::ZERO,
+                            over_pulse: true,
+                        },
+                        || None,
+                    )
+                    .and_then(|sent| sent.movement.scene_driven_animation)
+                    .map(|anim| anim.sound_content_hashes)
+            };
+        sounds_sent(0.0, &whoosh, &pending);
         assert_eq!(
-            sounds_sent(0.2, &allowed),
+            sounds_sent(0.2, &whoosh, &allowed),
             Some(vec![]),
             "the clip goes out"
         );
-        assert_eq!(sounds_sent(0.4, &thud), Some(vec!["b64-thud".to_owned()]));
+        assert_eq!(
+            sounds_sent(0.4, &thud, &allowed),
+            Some(vec!["b64-thud".to_owned()])
+        );
     }
 
     /// A player that moves 1 m every frame, as the player's movement moves it: in `PostUpdate`,
@@ -769,6 +817,7 @@ pub(crate) mod tests {
                     rotation: Quat::IDENTITY,
                     dynamics: &dynamics,
                     scene_anim: None,
+                    local_clip: None,
                     head_sync: HeadSync::default(),
                     point_at: PointAtSync::default(),
                     speeds: LocomotionSpeeds::default(),
@@ -812,6 +861,7 @@ pub(crate) mod tests {
                         rotation: Quat::IDENTITY,
                         dynamics: &dynamics,
                         scene_anim: Some(&clip),
+                        local_clip: None,
                         head_sync: HeadSync::default(),
                         point_at: PointAtSync::default(),
                         speeds: LocomotionSpeeds::default(),

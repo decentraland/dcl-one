@@ -40,7 +40,7 @@ use dcl_component::{
 use dcl_types::interface::CrdtType;
 use scene_runner::{renderer_context::RendererSceneContext, ContainerEntity, ContainingScene};
 
-use crate::animate::{local_scene_of, LocalSceneEmoteSent};
+use crate::animate::{local_scene_of, LocalSceneEmote};
 
 /// Transitions one avatar may hold behind a start whose loop flag is still loading. Past this the
 /// start goes out with the flag it was triggered with rather than delaying the rest any longer.
@@ -129,7 +129,7 @@ fn flush_emote_reports(
         Option<&ForeignPlayer>,
         Option<&PrimaryUser>,
         Option<&ContainerEntity>,
-        Option<&LocalSceneEmoteSent>,
+        Option<&LocalSceneEmote>,
     )>,
     mut emotes: CollectibleManager<Emote>,
     mut scenes: Query<&mut RendererSceneContext>,
@@ -139,7 +139,7 @@ fn flush_emote_reports(
 ) {
     let now = time.elapsed_secs_f64();
 
-    for (avatar, mut queue, foreign, primary, container, sent) in queues.iter_mut() {
+    for (avatar, mut queue, foreign, primary, container, local_emote) in queues.iter_mut() {
         if queue.pending.is_empty() && queue.reported.is_none() {
             continue;
         }
@@ -162,7 +162,7 @@ fn flush_emote_reports(
             // A local dev server's scene emote names its files by their paths: while its start
             // has not gone out to other players, only the scene it came from hears it.
             (None, Some(_), _) => {
-                let held = unsent_local_scenes(&queue, sent);
+                let held = unsent_local_scenes(&queue, local_emote);
                 (
                     containing_scene
                         .get_area(avatar, PLAYER_COLLIDER_RADIUS)
@@ -202,10 +202,10 @@ fn flush_emote_reports(
 }
 
 /// The scenes of the local dev server scene emotes the local player plays or is about to report
-/// whose start has not gone out to other players ([`LocalSceneEmoteSent`]).
+/// whose start has not gone out to other players ([`LocalSceneEmote`]).
 fn unsent_local_scenes(
     queue: &EmoteReportQueue,
-    sent: Option<&LocalSceneEmoteSent>,
+    local_emote: Option<&LocalSceneEmote>,
 ) -> Vec<String> {
     let started = queue
         .pending
@@ -216,7 +216,9 @@ fn unsent_local_scenes(
         });
     started
         .chain(queue.reported.as_ref().map(|(urn, ..)| urn))
-        .filter(|urn| sent.is_none_or(|sent| sent.0 != **urn))
+        .filter(|urn| {
+            local_emote.is_none_or(|local_emote| !local_emote.sent || local_emote.urn != **urn)
+        })
         .filter_map(|urn| {
             let urn = EmoteUrn::new_quiet(urn).ok()?;
             local_scene_of(&urn).map(str::to_owned)
@@ -622,7 +624,19 @@ mod tests {
             ..default()
         };
         assert_eq!(unsent_local_scenes(&pending, None), vec![LOCAL_SCENE]);
-        let sent = LocalSceneEmoteSent(local.clone());
+        let asked = LocalSceneEmote {
+            urn: local.clone(),
+            id: 1,
+            sent: false,
+        };
+        assert_eq!(
+            unsent_local_scenes(&pending, Some(&asked)),
+            vec![LOCAL_SCENE]
+        );
+        let sent = LocalSceneEmote {
+            sent: true,
+            ..asked
+        };
         assert!(unsent_local_scenes(&pending, Some(&sent)).is_empty());
 
         let reported = EmoteReportQueue {

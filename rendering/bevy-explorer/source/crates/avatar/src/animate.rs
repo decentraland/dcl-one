@@ -575,15 +575,7 @@ fn handle_trigger_emotes(
 #[cfg(feature = "explorer")]
 fn broadcast_emote(
     mut commands: Commands,
-    q: Query<
-        (
-            Entity,
-            &ActiveEmote,
-            &MaskedEmote,
-            Option<&LocalSceneEmoteSent>,
-        ),
-        With<PrimaryUser>,
-    >,
+    q: Query<(Entity, &ActiveEmote, &MaskedEmote, Option<&LocalSceneEmote>), With<PrimaryUser>>,
     emotes: CollectibleManager<Emote>,
     transports: Query<&Transport>,
     live_scenes: Res<scene_runner::initialize_scene::LiveScenes>,
@@ -591,8 +583,6 @@ fn broadcast_emote(
     mut perms: Permission<(comms::Emote, f64)>,
     // the emote we last announced a start for
     mut last: Local<Option<EmotePlayback>>,
-    // the id of that start while it waits for `SendLocalFilePaths`, or was refused it
-    mut unsent: Local<Option<u32>>,
     mut count: Local<u32>,
     time: Res<Time>,
     mut senders: Local<Vec<RpcEventSender>>,
@@ -620,13 +610,20 @@ fn broadcast_emote(
             .cloned()
     });
 
+    let player = q.single().ok();
+    let asked = player.and_then(|(_, _, _, local_emote)| local_emote);
+    let mut local_emote = asked.cloned();
     let prev = last.take();
     // whether the start of `prev` went out
-    let prev_sent = unsent.is_none();
+    let prev_sent = local_emote
+        .as_ref()
+        .is_none_or(|local_emote| local_emote.sent);
     // the start of an emote that has ended does not go out when it is allowed
     if current.is_none() {
-        *unsent = None;
+        local_emote = None;
     }
+    // a question whose scene has gone is withdrawn: its emote has ended with it
+    perms.withdraw_gone_scenes(TY);
     match (&prev, &current) {
         // New emote, or a switch to a different urn or mask: announce the start.
         (p, Some(emote))
@@ -669,14 +666,18 @@ fn broadcast_emote(
                 // asked before draining, so that an answer the stored rules give at once sends it
                 // this frame; one whose scene is not live is not asked, and does not go out
                 Some(scene) => {
-                    *unsent = Some(*count);
+                    local_emote = Some(LocalSceneEmote {
+                        urn: emote.urn.as_str().to_owned(),
+                        id: *count,
+                        sent: false,
+                    });
                     if let Some(scene) = scene {
                         let asked_at = time.elapsed_secs_f64();
                         perms.check(TY, scene, (start, asked_at), None, true);
                     }
                 }
                 None => {
-                    *unsent = None;
+                    local_emote = None;
                     announce_start(&transports, &mut senders, start);
                 }
             }
@@ -696,8 +697,11 @@ fn broadcast_emote(
     // a start allowed while its emote still plays goes out, at the time it is sent and with what
     // is left of a one-shot; one for an emote since replaced or ended does not
     for (mut start, asked_at) in perms.drain_success(TY) {
-        if *unsent == Some(start.incremental_id) {
-            *unsent = None;
+        if let Some(local_emote) = local_emote
+            .as_mut()
+            .filter(|local_emote| !local_emote.sent && local_emote.id == start.incremental_id)
+        {
+            local_emote.sent = true;
             let now = time.elapsed_secs_f64();
             let waited_ms = ((now - asked_at) * 1000.0) as u32;
             start.duration_ms = start
@@ -709,38 +713,34 @@ fn broadcast_emote(
     }
     for _ in perms.drain_fail(TY) {}
 
-    // Track the current emote so the next frame can detect a change; `None` when nothing is
-    // playing. Set in one place so the unchanged `_` case can't drop the state and re-fire the
-    // start.
-    // what `emote_report` reads: the local scene emote playing whose start went out
-    if let Ok((player, _, _, sent)) = q.single() {
-        let went_out = current
-            .as_ref()
-            .filter(|emote| local_scene_of(&emote.urn).is_some() && unsent.is_none())
-            .map(|emote| emote.urn.as_str());
-        match (went_out, sent) {
-            (Some(urn), Some(sent)) if sent.0 == urn => (),
-            (Some(urn), _) => {
-                commands
-                    .entity(player)
-                    .try_insert(LocalSceneEmoteSent(urn.to_owned()));
+    if let Some((player, ..)) = player {
+        match local_emote {
+            Some(local_emote) if asked != Some(&local_emote) => {
+                commands.entity(player).try_insert(local_emote);
             }
-            (None, Some(_)) => {
-                commands.entity(player).try_remove::<LocalSceneEmoteSent>();
+            None if asked.is_some() => {
+                commands.entity(player).try_remove::<LocalSceneEmote>();
             }
-            (None, None) => (),
+            _ => (),
         }
     }
 
+    // Track the current emote so the next frame can detect a change; `None` when nothing is
+    // playing. Set in one place so the unchanged `_` case can't drop the state and re-fire the
+    // start.
     *last = current;
 }
 
-/// On the local player while a scene emote of a scene served by a local dev server plays whose
-/// start went out to other players (`SendLocalFilePaths` allowed it): its urn. Until then
-/// `emote_report` tells only the scene it came from.
+/// On the local player while it plays a scene emote of a scene served by a local dev server
+/// ([`local_scene_of`]): its urn, the id of its start, and whether `SendLocalFilePaths` let that
+/// start go out to other players. Until it has, `emote_report` tells only the scene it came from.
 #[cfg(feature = "explorer")]
-#[derive(Component)]
-pub(crate) struct LocalSceneEmoteSent(pub(crate) String);
+#[derive(Component, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LocalSceneEmote {
+    pub(crate) urn: String,
+    pub(crate) id: u32,
+    pub(crate) sent: bool,
+}
 
 /// The scene a scene emote came from, when a local dev server serves it: its urn names the scene's
 /// files by their paths on this machine.
@@ -3045,6 +3045,11 @@ mod local_file_paths_tests {
         format!("urn:decentraland:off-chain:scene-emote:{LOCAL_SCENE}-b64-d2F2ZQ==-true")
     }
 
+    /// Another looping emote of the local scene.
+    fn other_local_emote() -> String {
+        format!("urn:decentraland:off-chain:scene-emote:{LOCAL_SCENE}-b64-anVtcA==-true")
+    }
+
     /// The emote broadcast for a player, with the local scene live, `rule` stored for it, a Pulse
     /// transport and a scene subscribed to the player's expressions.
     struct Harness {
@@ -3170,20 +3175,26 @@ mod local_file_paths_tests {
             self.app.update();
         }
 
-        /// How many emote messages went out since the last call, and the starts the subscribed
-        /// scene was told of.
+        /// How many emote messages went out since the last call, and the emotes the subscribed
+        /// scene was told of: every start goes out through `announce_start`, which tells it.
         fn sent(&mut self) -> (usize, Vec<String>) {
             let messages = std::iter::from_fn(|| self.wire.try_recv().ok()).count();
-            let starts = std::iter::from_fn(|| self.expressions.try_recv().ok()).collect();
-            (messages, starts)
+            let told = std::iter::from_fn(|| self.expressions.try_recv().ok())
+                .map(|event| {
+                    let event: serde_json::Value = serde_json::from_str(&event).unwrap();
+                    event["expressionId"].as_str().unwrap().to_owned()
+                })
+                .collect();
+            (messages, told)
         }
 
-        /// The local scene emote `emote_report` may tell every scene of.
-        fn marked_sent(&self) -> Option<String> {
+        /// The local scene emote the player is marked as playing, for `emote_report`: its urn,
+        /// and whether its start went out.
+        fn marked(&self) -> Option<(String, bool)> {
             self.app
                 .world()
-                .get::<LocalSceneEmoteSent>(self.player)
-                .map(|sent| sent.0.clone())
+                .get::<LocalSceneEmote>(self.player)
+                .map(|local_emote| (local_emote.urn.clone(), local_emote.sent))
         }
 
         /// Answers the open `SendLocalFilePaths` prompt.
@@ -3195,18 +3206,14 @@ mod local_file_paths_tests {
         }
     }
 
-    fn told(urn: &str) -> Vec<String> {
-        vec![format!("{{ \"expressionId\": \"{urn}\" }}")]
-    }
-
     /// a stored allow sends the local scene's emote at once, and its stop
     #[test]
     fn a_local_dev_servers_emote_goes_out_when_a_rule_allows_it() {
         let mut harness = harness(Some(PermissionValue::Allow));
         harness.play(Some(&local_emote()));
-        assert_eq!(harness.sent(), (1, told(&local_emote())));
+        assert_eq!(harness.sent(), (1, vec![local_emote()]));
         harness.play(None);
-        assert_eq!(harness.sent(), (1, vec![]), "the stop");
+        assert_eq!(harness.sent(), (1, vec![]));
     }
 
     /// a refused start does not go out, and nor does its stop; the loop it replaced is stopped
@@ -3214,28 +3221,30 @@ mod local_file_paths_tests {
     fn a_refused_start_stops_the_emote_it_replaced_and_sends_nothing_of_its_own() {
         let mut harness = harness(Some(PermissionValue::Deny));
         harness.play(Some(WAVE));
-        assert_eq!(harness.sent(), (1, told(WAVE)));
+        assert_eq!(harness.sent(), (1, vec![WAVE.to_owned()]));
         harness.play(Some(&local_emote()));
-        assert_eq!(harness.sent(), (1, vec![]), "the wave's stop");
+        assert_eq!(harness.sent(), (1, vec![]));
+        assert_eq!(harness.marked(), Some((local_emote(), false)));
         harness.play(None);
         assert_eq!(harness.sent(), (0, vec![]));
+        assert_eq!(harness.marked(), None);
     }
 
     /// a start waits for the player's answer, and goes out on a yes while its emote plays; the
-    /// player is marked for `emote_report` while it plays after that
+    /// player is marked for `emote_report` with whether it went out while it plays
     #[test]
     fn a_start_goes_out_when_the_player_allows_it_while_it_plays() {
         let mut harness = harness(None);
         harness.play(Some(&local_emote()));
         assert_eq!(harness.sent(), (0, vec![]));
-        assert_eq!(harness.marked_sent(), None);
+        assert_eq!(harness.marked(), Some((local_emote(), false)));
         harness.answer(true);
         harness.play(Some(&local_emote()));
-        assert_eq!(harness.sent(), (1, told(&local_emote())));
-        assert_eq!(harness.marked_sent(), Some(local_emote()));
+        assert_eq!(harness.sent(), (1, vec![local_emote()]));
+        assert_eq!(harness.marked(), Some((local_emote(), true)));
         harness.play(None);
-        assert_eq!(harness.sent(), (1, vec![]), "the stop");
-        assert_eq!(harness.marked_sent(), None);
+        assert_eq!(harness.sent(), (1, vec![]));
+        assert_eq!(harness.marked(), None);
     }
 
     /// a yes that lands as the emote ends sends nothing: no start with no stop after it
@@ -3246,6 +3255,44 @@ mod local_file_paths_tests {
         harness.answer(true);
         harness.play(None);
         harness.play(None);
+        assert_eq!(harness.sent(), (0, vec![]));
+    }
+
+    /// a yes for a start the player has since replaced with another local emote sends nothing;
+    /// the start that replaced it goes out on its own yes
+    #[test]
+    fn a_yes_for_a_replaced_local_emote_sends_nothing() {
+        let mut harness = harness(None);
+        harness.play(Some(&local_emote()));
+        harness.play(Some(&other_local_emote()));
+        harness.answer(true);
+        harness.play(Some(&other_local_emote()));
+        assert_eq!(harness.sent(), (0, vec![]));
+        assert_eq!(harness.marked(), Some((other_local_emote(), false)));
+
+        harness.answer(true);
+        harness.play(Some(&other_local_emote()));
+        assert_eq!(harness.sent(), (1, vec![other_local_emote()]));
+    }
+
+    /// the question for a start is withdrawn when its scene goes, closing its prompt
+    #[test]
+    fn a_question_is_withdrawn_when_its_scene_goes() {
+        let mut harness = harness(None);
+        harness.play(Some(&local_emote()));
+        let withdrawn = |harness: &Harness| {
+            let manager = harness.app.world().resource::<PermissionManager>();
+            let [request] = manager.pending.iter().collect::<Vec<_>>()[..] else {
+                panic!("one question");
+            };
+            request.sender.is_cancelled()
+        };
+        assert!(!withdrawn(&harness), "open while the scene is there");
+
+        let scene = harness.app.world().resource::<LiveScenes>().scenes[LOCAL_SCENE];
+        harness.app.world_mut().despawn(scene);
+        harness.play(Some(&local_emote()));
+        assert!(withdrawn(&harness));
         assert_eq!(harness.sent(), (0, vec![]));
     }
 }

@@ -453,10 +453,6 @@ pub struct SceneDrivenAnimationRequest {
     // The scene is a startup portable, as the movement scene is, so the clip's file name says the
     // avatar's motion (`ClipMotion::of_clip`). False for remote requests.
     pub movement_scene: bool,
-    // The clip and sounds play here but go out to no other player: their scene is served by a local
-    // dev server, whose `b64-` hashes hold each file's path on this machine, and the player has
-    // not allowed `PermissionType::SendLocalFilePaths` for it. False for remote requests.
-    pub withheld: bool,
 }
 
 /// The request as this client plays it, wherever it came from (a scene, another player), and as
@@ -487,6 +483,15 @@ impl SceneDrivenAnimationRequest {
     /// The seek, in seconds: a NaN or negative one is the top.
     pub fn usable_seek(&self) -> Option<f32> {
         self.seek.map(|seek| if seek >= 0.0 { seek } else { 0.0 })
+    }
+    /// Whether the clip, its sounds and its seek go out to other players: a clip of a scene served
+    /// by a local dev server only once the player allowed it ([`LocalFilePathsClip`]).
+    pub fn goes_out(&self, local_clip: Option<&LocalFilePathsClip>) -> bool {
+        !names_local_file_paths(&self.scene_hash)
+            || local_clip.is_some_and(|clip| {
+                clip.content_hash == self.content_hash
+                    && clip.answer == PermissionState::Resolved(true)
+            })
     }
 }
 
@@ -2521,6 +2526,17 @@ pub struct VoiceOffAnswer(pub Option<bool>);
 /// `b64-<base64(absolute path and machine id)>` hashes.
 pub fn names_local_file_paths(scene_hash: &str) -> bool {
     scene_hash.starts_with("b64-")
+}
+
+/// On the primary player while a scene plays a clip on it from a scene served by a local dev
+/// server ([`names_local_file_paths`]): the clip, by its scene and content hash, and the answer
+/// of the `SendLocalFilePaths` permission for it. Until that is a yes, the clip, its sounds and
+/// its seek go out to no other player.
+#[derive(Component, Clone, Debug, PartialEq, Eq)]
+pub struct LocalFilePathsClip {
+    pub scene: Entity,
+    pub content_hash: String,
+    pub answer: PermissionState,
 }
 
 /// On the root of a scene loaded as a portable experience whose scene.json also declares
