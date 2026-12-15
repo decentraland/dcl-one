@@ -12,18 +12,19 @@
 // option would read as a bug next to the balances shown. Buy stays disabled until the ticks are a rail that settles.
 // Ticking the second row when the two cannot pay together (the Credits cover it alone, so there is no split) moves the
 // pick to that row instead of leaving both ticked over a disabled Buy.
-import { ShopManaMark } from './ShopManaMark'
 import { Button } from '../../components/Button/Button'
+import { CartItem, type CartItemCreator } from '../../components/CartItem/CartItem'
+import { ItemThumb } from '../../components/ItemThumb/ItemThumb'
+import type { RarityTagRarity } from '../../components/RarityTag/RarityTag'
 import { CurrencyTip } from '../../components/CurrencyTip/CurrencyTip'
-import { GeneralCheck, GeneralClose } from '../../foundations/icons/general'
-import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { PaymentOption } from '../../components/PaymentOption/PaymentOption'
+import { GeneralClose } from '../../foundations/icons/general'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { formatCredits, formatCreditsFull } from '../../../shop/checkout/lib/currency'
 import { t } from '../../../shop/discovery/intl'
-import { rarityCardPalette } from '../../../shop/discovery/lib/rarity'
 import { formatMana, formatManaPrice, type ManaWei } from '../../../shop/model/money'
 import type { MixedPayment } from '../../../shop/payment/presentation'
-import creditsCoin from './assets/modal/payment-credits-coin.webp'
 // The Credits coin in full colour, as the navbar and the item page draw it (Figma shop/credits-coin).
 import creditsMark from '../../assets/credits-coin.svg'
 import styles from './ShopPaymentMethodStep.module.css'
@@ -34,7 +35,8 @@ const TEXT = {
   credits: 'Credits',
   creditsBalance: 'Credits Balance:',
   mana: 'Polygon MANA',
-  manaBalance: 'Mana Balance:',
+  manaBalance: 'MANA Balance:',
+  method: 'Payment method',
   notEnoughMana: 'Not enough MANA',
   notEnoughCredits: 'Not enough Credits',
   creditsAlone:
@@ -86,10 +88,29 @@ function seed(
   return new Set<Ticked>()
 }
 
+/** The rarities the item-card draws a glow for; any other is the base gray. */
+const CARD_RARITIES = new Set<string>([
+  'base',
+  'common',
+  'uncommon',
+  'rare',
+  'epic',
+  'legendary',
+  'exotic',
+  'mythic',
+  'unique'
+])
+const cardRarity = (rarity: string | undefined): RarityTagRarity | undefined => {
+  const key = rarity?.toLowerCase()
+  return key && CARD_RARITIES.has(key) ? (key as RarityTagRarity) : undefined
+}
+
 export type ShopPaymentMethodStepProps = {
   display: { name: string; thumbnail?: string; rarity?: string }
-  categoryFlap?: ReactNode
-  creator?: ReactNode
+  /** The category flap's decorative 16px glyph: a wearable's or an emote's, none for a LAND or a NAME. */
+  categoryIcon?: ReactNode
+  /** Who made it: the name, and a 20px picture before it. */
+  creator?: CartItemCreator
   /** The item's price in whole Credits. */
   priceCredits: number
   rails: StepRails
@@ -119,7 +140,6 @@ export type ShopPaymentMethodStepProps = {
 
 export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
   const { display, rails } = props
-  const creditsShortId = useId()
   const hasCredits = !!rails.credits
   const hasMana = !!rails.mana
   const hasCombined = !!rails.combined
@@ -189,7 +209,6 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
         : TEXT.manaAlone
       : null
 
-  const tile = { '--pms-tile': rarityCardPalette(display.rarity).background } as CSSProperties
   const hasC = picked.has('credits')
   const hasM = picked.has('mana')
   return (
@@ -213,144 +232,90 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
         </div>
       )}
 
-      <div className={styles.asset} data-testid="payment-method-asset">
-        <div className={styles.thumb} style={tile}>
-          {props.categoryFlap}
-          {display.thumbnail ? <img src={display.thumbnail} alt="" /> : null}
-        </div>
-        <div className={styles.info}>
-          <div>
-            <p className={styles.name} title={display.name}>
-              {display.name || TEXT.itemFallback}
-            </p>
-            {props.creator ? <div className={styles.creator}>{props.creator}</div> : null}
-          </div>
-          <div className={styles.assetPrice} data-testid="asset-price">
+      {/* Figma `cart-item`: the item-card on its rarity's glow, the name, the creator and the price. */}
+      <CartItem
+        data-testid="payment-method-asset"
+        art={
+          <ItemThumb
+            image={display.thumbnail}
+            rarity={cardRarity(display.rarity)}
+            categoryIcon={props.categoryIcon}
+            className={styles.thumb}
+          />
+        }
+        title={<span title={display.name}>{display.name || TEXT.itemFallback}</span>}
+        creator={props.creator}
+        price={
+          <span className={styles.assetPrice} data-testid="asset-price">
             <CurrencyTip currency="credits">
-              {(ref) => <img ref={ref} src={creditsMark} alt="" aria-hidden="true" className={styles.assetPriceIco} />}
+              {(ref) => (
+                <img
+                  ref={ref}
+                  src={creditsMark}
+                  alt=""
+                  aria-hidden="true"
+                  className={styles.assetPriceIco}
+                />
+              )}
             </CurrencyTip>
             <span title={formatCreditsFull(props.priceCredits)} aria-hidden="true">
               {formatCredits(props.priceCredits)}
             </span>
             {/* The exact price with its unit, for assistive technology: the coin beside it is decorative. */}
-            <span className={styles.srOnly}>{t('assetCard.credits', { count: props.priceCredits })}</span>
-          </div>
-        </div>
-      </div>
+            <span className={styles.srOnly}>
+              {t('assetCard.credits', { count: props.priceCredits })}
+            </span>
+          </span>
+        }
+      />
 
-      <div className={styles.options}>
-        <button
-          type="button"
-          className={styles.row}
-          role="checkbox"
-          data-testid="pay-with-credits"
-          data-selected={hasC}
-          data-disabled={!creditsUsable}
-          aria-disabled={!creditsUsable}
-          aria-checked={hasC}
-          aria-describedby={creditsShort ? creditsShortId : undefined}
-          onClick={() => toggle('credits')}
-        >
-          <span className={styles.left}>
-            <span className={styles.box} data-checked={hasC}>
-              <GeneralCheck aria-hidden="true" className={styles.boxIco} />
-            </span>
-          </span>
-          <span className={styles.content}>
-            <span className={styles.infoGroup}>
-              <span className={styles.logo}>
-                <CurrencyTip currency="credits">
-                  {(ref) => <img ref={ref} className={styles.creditsArt} src={creditsCoin} alt="" aria-hidden="true" />}
-                </CurrencyTip>
+      {/* Figma `payment-option` rows, which the buyer can tick together: the Credits and MANA paying one price. */}
+      <div className={styles.options} role="group" aria-label={TEXT.method}>
+        <PaymentOption
+          multiple
+          testId="pay-with-credits"
+          currency="credits"
+          checked={hasC}
+          disabled={!creditsUsable}
+          onCheckedChange={() => toggle('credits')}
+          label={TEXT.credits}
+          balanceLabel={TEXT.creditsBalance}
+          // Compact on screen ("10K"), whole on hover and for a reader ("10,001"), so a balance next to a price as
+          // close stays exact; one that could not be read is a dash, with no figure at all.
+          balance={
+            props.balanceCredits === null ? (
+              '—'
+            ) : (
+              <span title={formatCreditsFull(props.balanceCredits)}>
+                <span aria-hidden="true">{formatCredits(props.balanceCredits)}</span>
+                <span className={styles.srOnly}>{formatCreditsFull(props.balanceCredits)}</span>
               </span>
-              <span className={styles.text}>
-                <span className={styles.label}>{TEXT.credits}</span>
-                <span className={styles.balance}>
-                  {TEXT.creditsBalance}
-                  <CurrencyTip currency="credits">
-                    {(ref) => <img ref={ref} src={creditsMark} alt="" aria-hidden="true" className={styles.balanceIco} />}
-                  </CurrencyTip>
-                  <span
-                    className={styles.balanceValue}
-                    title={
-                      props.balanceCredits === null
-                        ? undefined
-                        : formatCreditsFull(props.balanceCredits)
-                    }
-                  >
-                    {props.balanceCredits === null ? '—' : formatCredits(props.balanceCredits)}
-                  </span>
-                </span>
-              </span>
+            )
+          }
+          price={
+            <span data-testid="pay-with-credits-amount" title={formatCreditsFull(creditsLeg)}>
+              {formatCredits(creditsLeg)}
             </span>
-            <span className={styles.priceCol}>
-              <span className={styles.price}>
-                <CurrencyTip currency="credits">
-                  {(ref) => <img ref={ref} src={creditsMark} alt="" aria-hidden="true" className={styles.priceIco} />}
-                </CurrencyTip>
-                <span data-testid="pay-with-credits-amount" title={formatCreditsFull(creditsLeg)}>
-                  {formatCredits(creditsLeg)}
-                </span>
-              </span>
-            </span>
-          </span>
-        </button>
-        {creditsShort ? (
-          // Upstream draws no reason on this row; a reader still gets one. Outside the row, so it is its description and
-          // not read again as part of its name.
-          <span className={styles.srOnly} id={creditsShortId}>
-            {TEXT.notEnoughCredits}
-          </span>
-        ) : null}
-
-        <button
-          type="button"
-          className={styles.row}
-          role="checkbox"
-          data-testid="pay-with-mana"
-          data-selected={hasM}
-          data-disabled={!manaUsable}
-          // Not natively disabled: a row that cannot pay stays reachable, and its name carries its reason ("Not enough MANA").
-          aria-disabled={!manaUsable}
-          aria-checked={hasM}
-          onClick={() => toggle('mana')}
-        >
-          <span className={styles.left}>
-            <span className={styles.box} data-checked={hasM}>
-              <GeneralCheck aria-hidden="true" className={styles.boxIco} />
-            </span>
-          </span>
-          <span className={styles.content}>
-            <span className={styles.infoGroup}>
-              <span className={styles.logo}>
-                <ShopManaMark network="polygon" size={35.328} className={styles.manaArt} />
-              </span>
-              <span className={styles.text}>
-                <span className={styles.label}>{TEXT.mana}</span>
-                <span className={styles.balance}>
-                  {TEXT.manaBalance}
-                  <ShopManaMark network="polygon" size={13} className={styles.manaMini} />
-                  <span className={styles.balanceValue}>
-                    {formatMana(props.manaBalanceWei, { group: true, decimals: 2 })}
-                  </span>
-                </span>
-              </span>
-            </span>
-            <span className={styles.priceCol}>
-              {manaUsable ? (
-                <span className={styles.price}>
-                  <ShopManaMark network="polygon" size={24} className={styles.manaPriceIco} />
-                  <span data-testid="pay-with-mana-amount">{formatManaPrice(manaLeg)}</span>
-                </span>
-              ) : (
-                // The balance is short, said as the fact it is: the Shop quotes no MANA-to-Credits rate anywhere.
-                <span className={styles.detail} data-testid="mana-shortfall-note">
-                  {TEXT.notEnoughMana}
-                </span>
-              )}
-            </span>
-          </span>
-        </button>
+          }
+          unavailableText={creditsShort ? TEXT.notEnoughCredits : undefined}
+        />
+        <PaymentOption
+          multiple
+          testId="pay-with-mana"
+          currency="mana"
+          network="polygon"
+          checked={hasM}
+          disabled={!manaUsable}
+          onCheckedChange={() => toggle('mana')}
+          label={TEXT.mana}
+          balanceLabel={TEXT.manaBalance}
+          balance={formatMana(props.manaBalanceWei, { group: true, decimals: 2 })}
+          price={<span data-testid="pay-with-mana-amount">{formatManaPrice(manaLeg)}</span>}
+          // The balance is short, said as the fact it is: the Shop quotes no MANA-to-Credits rate anywhere.
+          unavailableText={
+            manaUsable ? undefined : <span data-testid="mana-shortfall-note">{TEXT.notEnoughMana}</span>
+          }
+        />
       </div>
 
       {props.notice ? (

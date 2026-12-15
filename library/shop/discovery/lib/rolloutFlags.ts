@@ -70,6 +70,11 @@ export const REMOTE_FLAG = {
    * reads it.
    */
   bevyAvatarPreview: "shop-bevy-avatar-preview",
+  /**
+   * The web Shop's switch for the holiday campaign's decorations (the snowflake in the bar, beside Favorites). Off, the
+   * bar has no switch and every visitor gets the decorations, a visitor who turned them off before included.
+   */
+  holidayDecorationsSwitch: "shop-holiday-decorations-switch",
 } as const;
 
 export type RemoteFlag = (typeof REMOTE_FLAG)[keyof typeof REMOTE_FLAG];

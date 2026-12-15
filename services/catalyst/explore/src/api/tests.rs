@@ -1964,7 +1964,17 @@ async fn registry_upstream_failure_is_a_502_not_a_short_answer() {
 }
 
 #[tokio::test]
-async fn lists_mirror_prunes_upstream_deletions_and_keeps_the_local_overlay() {
+async fn pois_database_read_error_returns_500() {
+    let mock = mock();
+    let addr = serve_mock(mock.clone()).await;
+    let node = node_without_db(Settings::for_tests(sources_at(addr))).await;
+    let (status, _, _) = call(&router(node.state.clone()), "POST", "/dcl-lists/pois", None).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(mock.hits("pois"), 0);
+}
+
+#[tokio::test]
+async fn lists_mirror_only_fetches_policy_and_pois_use_local_rows() {
     let Some(db) = scratch_database().await else {
         return;
     };
@@ -1977,12 +1987,26 @@ async fn lists_mirror_prunes_upstream_deletions_and_keeps_the_local_overlay() {
     let (status, empty) = call_json(&app, "POST", "/dcl-lists/pois", None).await;
     assert_eq!((status, empty), (StatusCode::OK, json!({"data": []})));
 
+    // One control request verifies the origin spy before checking for no POI fetches.
+    let control = node
+        .state
+        .http
+        .post(format!("http://{addr}/pois"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(control.status(), StatusCode::OK);
+    assert_eq!(mock.hits("pois"), 1);
+
     lists::run_pass(&node.state, &ctx).await.unwrap();
     let (_, pois) = call_json(&app, "POST", "/dcl-lists/pois", None).await;
-    assert_eq!(pois, json!({"data": ["-148,131", "0,0", "16,83"]}));
+    assert_eq!(pois, json!({"data": []}));
     let (_, banned) = call_json(&app, "POST", "/dcl-lists/banned-names", None).await;
     assert_eq!(banned, json!({"data": ["badname"]}));
 
+    lists::replace(&db.pool, "pois", &["0,0".into(), "16,83".into()])
+        .await
+        .unwrap();
     lists::set_local(&db.pool, "pois", "9,9", true)
         .await
         .unwrap();
@@ -1992,26 +2016,22 @@ async fn lists_mirror_prunes_upstream_deletions_and_keeps_the_local_overlay() {
     let (_, pois) = call_json(&app, "POST", "/dcl-lists/pois", None).await;
     assert_eq!(
         pois,
-        json!({"data": ["-148,131", "16,83", "9,9"]}),
-        "local add and local hide apply over the mirror"
+        json!({"data": ["16,83", "9,9"]}),
+        "a local add and hide apply over the stored list"
     );
 
     *mock.pois.lock() = vec!["0,0".into(), "1,1".into(), "-148,131".into()];
+    *mock.banned.lock() = vec!["anotherbadname".into()];
     lists::run_pass(&node.state, &ctx).await.unwrap();
+    let (_, banned) = call_json(&app, "POST", "/dcl-lists/banned-names", None).await;
+    assert_eq!(banned, json!({"data": ["anotherbadname"]}));
     let (_, pois) = call_json(&app, "POST", "/dcl-lists/pois", None).await;
-    assert_eq!(
-        pois,
-        json!({"data": ["-148,131", "1,1", "9,9"]}),
-        "16,83 pruned, 1,1 added, the overlay untouched"
-    );
-    let (local_rows,): (i64,) = sqlx::query_as("SELECT count(*) FROM explore_api.lists_local")
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
-    assert_eq!(local_rows, 2);
+    assert_eq!(pois, json!({"data": ["16,83", "9,9"]}));
+    assert_eq!(mock.hits("pois"), 1, "only the control fetched POIs");
+    assert_eq!(mock.hits("banned-names"), 2);
     lists::clear_local(&db.pool, "pois", "0,0").await.unwrap();
     let (_, pois) = call_json(&app, "POST", "/dcl-lists/pois", None).await;
-    assert_eq!(pois["data"].as_array().unwrap().len(), 4);
+    assert_eq!(pois, json!({"data": ["0,0", "16,83", "9,9"]}));
 
     let (_, report) = call_json(&app, "GET", "/mirrors", None).await;
     let lists_row = report["mirrors"]
@@ -2022,22 +2042,19 @@ async fn lists_mirror_prunes_upstream_deletions_and_keeps_the_local_overlay() {
         .unwrap()
         .clone();
     assert_eq!(lists_row["passes"], 2);
-    assert_eq!(lists_row["items"], 4);
+    assert_eq!(lists_row["items"], 1);
     assert_eq!(lists_row["complete"], true);
     assert!(lists_row["lastError"].is_null());
 
-    mock.pois.lock().clear();
+    mock.banned.lock().clear();
     let err = lists::run_pass(&node.state, &ctx)
         .await
         .unwrap_err()
         .to_string();
     assert!(err.contains("empty list"), "{err}");
-    let (_, pois) = call_json(&app, "POST", "/dcl-lists/pois", None).await;
-    assert_eq!(
-        pois["data"].as_array().unwrap().len(),
-        4,
-        "a refused pass leaves the mirror as it was"
-    );
+    let (_, banned) = call_json(&app, "POST", "/dcl-lists/banned-names", None).await;
+    assert_eq!(banned, json!({"data": ["anotherbadname"]}));
+    assert_eq!(mock.hits("pois"), 1);
     let (_, report) = call_json(&app, "GET", "/mirrors", None).await;
     let lists_row = report["mirrors"]
         .as_array()
@@ -2057,6 +2074,19 @@ async fn lists_mirror_prunes_upstream_deletions_and_keeps_the_local_overlay() {
             .unwrap()
             .contains("empty list")
     );
+
+    let mut offline = Settings::for_tests(sources_at("127.0.0.1:1".parse().unwrap()));
+    offline.sources.lists.clear();
+    let restarted = node_with_db(offline, db.pool.clone()).await;
+    let (status, pois) = call_json(
+        &router(restarted.state.clone()),
+        "POST",
+        "/dcl-lists/pois",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(pois, json!({"data": ["0,0", "16,83", "9,9"]}));
 
     jobs.shutdown(Duration::from_secs(1)).await;
     db.teardown().await;
@@ -5696,10 +5726,9 @@ async fn live_upstream_passes_complete_and_the_boot_routes_answer() {
 
     let (status, pois) = call_json(&app, "POST", "/dcl-lists/pois", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(
-        pois["data"].as_array().unwrap().iter().any(|p| p == "0,0"),
-        "Genesis Plaza is a POI"
-    );
+    assert_eq!(pois, json!({"data": []}));
+    let (_, banned) = call_json(&app, "POST", "/dcl-lists/banned-names", None).await;
+    assert!(!banned["data"].as_array().unwrap().is_empty());
     let (_, deny) = call_json(&app, "GET", "/config/denylist.json", None).await;
     assert!(deny["users"].as_array().unwrap().len() > 100);
     let (_, flags) = call_json(&app, "GET", "/feature-flags/explorer.json", None).await;
@@ -5710,8 +5739,8 @@ async fn live_upstream_passes_complete_and_the_boot_routes_answer() {
     let (_, report) = call_json(&app, "GET", "/mirrors", None).await;
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
     println!(
-        "pois={} denylist={} flags={} variants={}",
-        pois["data"].as_array().unwrap().len(),
+        "banned_names={} denylist={} flags={} variants={}",
+        banned["data"].as_array().unwrap().len(),
         deny["users"].as_array().unwrap().len(),
         flags["flags"].as_object().unwrap().len(),
         flags["variants"].as_object().unwrap().len(),

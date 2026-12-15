@@ -382,7 +382,7 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
       first={moveMonth(props.min, 0)}
       last={firstMonth(props.max, compact, props.min, props.max)}
       locale={locale}
-      labels={{ month: labels.month ?? defaults.month, year: labels.year ?? defaults.year }}
+      labels={{ month: labels.month, year: labels.year }}
       onMove={setMonth}
     />
   )

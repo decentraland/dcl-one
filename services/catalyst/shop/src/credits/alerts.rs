@@ -73,6 +73,9 @@ pub const PACK_REVERSED: &str = "pack_reversed";
 pub const REVERSAL_UNMATCHED: &str = "reversal_unmatched";
 /// Feed: an item purchase settled on chain.
 pub const PURCHASE_SETTLED: &str = "purchase_settled";
+/// A credit spent through a NAME route that was not issued for it
+/// (`settlement::NAME_ROUTE_OTHER_CREDIT`).
+pub const NAME_ROUTE_OTHER_CREDIT: &str = "name_route_other_credit";
 
 /// Stripe's published card rate (2.9% plus 30 cents), the estimate of what a
 /// pack payment cost: the real fee is on Stripe's balance transaction, which
@@ -326,21 +329,28 @@ pub(crate) async fn record_reversal(
 /// only after its TTL and the index's lag, so the window is anchored on the
 /// attempts, not on the sweep), and is keyed by that newest attempt: each
 /// sweep that adds one past the threshold alerts once.
+///
+/// A credit whose signature was never handed out (`signature_withheld`, a
+/// NAME credit before its route) could never be spent, so it is released at
+/// its expiry by the clock, with no wait for the index, and it raises
+/// neither alert: it was never submitted, and no attempt to spend it existed.
 pub(crate) fn expiry_ctes(now: &str, chain: &str) -> String {
     let bound = super::usage::expiry_bound_sql(now, chain);
     let window = format!("interval '{REPEATED_EXPIRY_WINDOW_SECS} seconds'");
     format!(
         "expired AS ( \
-             UPDATE credits.authorizations SET status = CASE status WHEN 'retired' THEN 'released' ELSE 'expired' END \
-             WHERE status IN ('authorized', 'retired') AND expires_at <= {bound} \
-             RETURNING id, status, address, usd_cents, amount_wei, submitted_tx_hash, contract_address, item_id, created_at \
+             UPDATE credits.authorizations \
+             SET status = CASE WHEN status = 'retired' OR signature_withheld THEN 'released' ELSE 'expired' END \
+             WHERE status IN ('authorized', 'retired') \
+               AND expires_at <= CASE WHEN signature_withheld THEN {now} ELSE {bound} END \
+             RETURNING id, status, address, usd_cents, amount_wei, submitted_tx_hash, contract_address, item_id, created_at, signature_withheld \
          ), submitted_unconsumed AS ( \
              INSERT INTO credits.alerts (kind, dedupe_key, payload, created_at, next_attempt_at) \
              SELECT '{SUBMITTED_UNCONSUMED}', e.id, \
                     jsonb_build_object('salt', e.id, 'address', e.address, 'usdCents', e.usd_cents, \
                                        'capWei', e.amount_wei::text, 'txHash', e.submitted_tx_hash), {now}, {now} \
              FROM expired e \
-             WHERE {chain}::bigint IS NOT NULL AND e.submitted_tx_hash IS NOT NULL \
+             WHERE {chain}::bigint IS NOT NULL AND e.submitted_tx_hash IS NOT NULL AND NOT e.signature_withheld \
                AND NOT EXISTS (SELECT 1 FROM credits.usages u WHERE u.salt = e.id) \
                AND NOT EXISTS (SELECT 1 FROM credits.authorizations s \
                                WHERE s.submitted_tx_hash = e.submitted_tx_hash AND s.address = e.address AND s.id <> e.id \
@@ -349,10 +359,10 @@ pub(crate) fn expiry_ctes(now: &str, chain: &str) -> String {
          ), expired_attempts AS ( \
              SELECT a.id, a.address, a.contract_address, a.item_id, a.created_at, false AS fresh \
              FROM credits.authorizations a \
-             WHERE a.status IN ('expired', 'released') AND a.address IN (SELECT address FROM expired) \
+             WHERE a.status IN ('expired', 'released') AND NOT a.signature_withheld AND a.address IN (SELECT address FROM expired) \
                AND a.created_at > (SELECT min(e.created_at) FROM expired e WHERE e.address = a.address) - {window} \
              UNION ALL \
-             SELECT e.id, e.address, e.contract_address, e.item_id, e.created_at, true FROM expired e \
+             SELECT e.id, e.address, e.contract_address, e.item_id, e.created_at, true FROM expired e WHERE NOT e.signature_withheld \
          ), expired_items AS ( \
              SELECT DISTINCT t.id, t.address, t.created_at, t.fresh, \
                     COALESCE(l.asset_contract || ':' || COALESCE(l.asset_item_id::text, l.asset_token_id::text, lower(l.registered_name)), \
@@ -1062,6 +1072,16 @@ pub(crate) fn render(kind: &str, payload: &Value, shop: &str) -> String {
             ":warning: *Unmatched {}* — PaymentIntent `{}` matched no paid purchase; recorded, and applied if that purchase is credited later",
             text("reason"),
             text("paymentIntent").replace('`', "'"),
+        ),
+        NAME_ROUTE_OTHER_CREDIT => format!(
+            ":warning: Credits: credit {salt} paid a NAME route {} that was not issued for it. Wallet {address} was debited {} credits, and no item is reported bought; tx {tx}, call data hash {}.",
+            payload["name"]
+                .as_str()
+                .map_or("this node did not issue".to_string(), |name| format!(
+                    "for {name}"
+                )),
+            text("debitedCredits"),
+            text("dataHash"),
         ),
         PURCHASE_SETTLED => settled_message(&[payload], shop),
         super::daily_summary::DAILY_SUMMARY => super::daily_summary::message(payload),
