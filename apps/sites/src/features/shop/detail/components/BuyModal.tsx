@@ -414,6 +414,11 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   }
 
   const title = phase === "complete" ? TEXT.titleComplete : phase === "error" ? TEXT.titleError : phase === "nofunds" ? TEXT.titleNoFunds : TEXT.titleBuy;
+  const processingText = resume ? TEXT.completingResume : TEXT.completing;
+  const pendingText = (splitSent && combined.unsent) || TEXT.stillConfirming;
+  // What is read out as the purchase moves, through the shell's status region (kept from the first render): the
+  // purchase on its way, still confirming, then done. Failures, notices and a moved price announce where they are drawn.
+  const status = phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? TEXT.success : "";
   const balance = { credits: co.balanceError ? null : (co.balance?.credits ?? 0) };
   return (
     <DialogShell
@@ -428,6 +433,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
       wide={phase === "nofunds"}
       phase={phase}
       method={methodMode}
+      status={status}
     >
         {methodMode ? (
           <PaymentMethodStep
@@ -554,11 +560,11 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
         ) : null}
 
         {phase === "processing" ? (
-          <ProcessingBody text={resume ? TEXT.completingResume : TEXT.completing} />
+          <ProcessingBody text={processingText} />
         ) : null}
 
         {phase === "pending" ? (
-          <PendingBody text={(splitSent && combined.unsent) || TEXT.stillConfirming} testId="buy-modal-pending">
+          <PendingBody text={pendingText} testId="buy-modal-pending">
             {splitSent && combined.notice ? (
               <p role="status" data-testid="buy-modal-check-notice">
                 {combined.notice}

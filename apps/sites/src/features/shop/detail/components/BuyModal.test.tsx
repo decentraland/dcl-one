@@ -638,8 +638,18 @@ describe("Buy now's dialog", () => {
     expect(within(dialog).getByRole("heading", { name: /^Buy Item — / })).toBeTruthy();
     expect(within(dialog).getByTestId("buy-modal-asset")).toHaveTextContent("Rainbow Hat");
     expect(within(dialog).queryByTestId("payment-method-step")).toBeNull();
+    // One status region from the first render, empty while the buyer reviews, read as the purchase moves.
+    const status = within(dialog).getByTestId("buy-modal-status");
+    expect(status.textContent).toBe("");
+    const said: string[] = [];
+    const watch = new MutationObserver(() => said.push(status.textContent ?? ""));
+    watch.observe(status, { childList: true, characterData: true, subtree: true });
     await pressBuy(dialog);
     expect(await within(dialog).findByTestId("buy-modal-complete", undefined, { timeout: 5000 })).toHaveTextContent("Your purchase was successful! You can find it in My Items.");
+    watch.disconnect();
+    expect(within(dialog).getByTestId("buy-modal-status")).toBe(status);
+    expect(said.filter((t) => t !== "")).toEqual(["Completing transaction...", "Your purchase was successful! You can find it in My Items."]);
+    expect(within(dialog).getAllByRole("status").filter((n) => /successful/.test(n.textContent ?? ""))).toEqual([status]);
     expect(within(dialog).getByRole("heading", { name: /^Purchase complete! — / })).toBeTruthy();
     // The confirmed line, as Figma's purchased item: its card is decorative, read as the item's name.
     expect(within(within(dialog).getByTestId("buy-modal-complete-lines")).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["NewRainbow Hat"]);
@@ -900,6 +910,10 @@ describe("Buy now's dialog", () => {
     await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 })));
     const pending = await within(screen.getByTestId("buy-modal")).findByTestId("buy-modal-pending", undefined, { timeout: 8000 });
     expect(pending).toHaveTextContent("Your purchase is still being confirmed.");
+    // Read out as still confirming, never as done.
+    const modal = screen.getByTestId("buy-modal");
+    expect(within(modal).getByTestId("buy-modal-status")).toHaveTextContent("Your purchase is still being confirmed.");
+    expect(modal).not.toHaveTextContent(/successful|Purchase complete/);
     expect(within(pending).getByRole("button", { name: "Check again" })).toBeEnabled();
     fireEvent.click(within(pending).getByRole("button", { name: "Close" }));
     expect(closed()).toBe(1);
