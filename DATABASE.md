@@ -6447,7 +6447,8 @@ failures stay uncertain. At 24 hours the worker warns and
 records `data.terminalReason`. Pending rows expire. A reservation with
 no recorded reply becomes uncertain and cannot be sent again.
 
-A reservation sets `due` to the reservation second. The activity worker
+A reservation records its start in `data.reservedAt` and preserves the
+queue time in `due` across a rate limit. The activity worker
 checks the partial reserved index even during a cooldown. After 120 seconds
 without a recorded result, a sale, collection or public recap moves to
 `uncertain`. The ten-second POST limit includes address resolution and

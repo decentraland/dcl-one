@@ -204,12 +204,13 @@ async fn sweep_activity(
     sqlx::query("SET LOCAL lock_timeout='100ms'")
         .execute(&mut *conn)
         .await?;
-    // While reserved, due is the time of reservation. Reconcile
-    // abandoned activity even during a cooldown and with no new work.
+    // Do not change queue order to time a reservation. Older reservations
+    // stored the attempt clock in due. Reconcile even during cooldown.
     let abandoned = sqlx::query_as::<_, (Uuid, String)>(
         "UPDATE credits.shop_activity SET state='uncertain',
              data=data||jsonb_build_object('terminalReason',$4::text)
-             WHERE live=$1 AND state='reserved' AND due<=$2 AND kind<>ALL($3)
+             WHERE live=$1 AND state='reserved' AND kind<>ALL($3)
+               AND coalesce((data->>'reservedAt')::bigint,due)<=$2
              RETURNING batch,kind",
     )
     .bind(s.live)
@@ -251,7 +252,8 @@ async fn reserve_snapshot(
         "SELECT EXISTS(SELECT FROM credits.shop_activity
         WHERE live=$1 AND state='pending' AND (due<=$2 OR occurred<=$3))
         OR EXISTS(SELECT FROM credits.shop_activity WHERE live=$1 AND state='reserved'
-            AND ((occurred<=$4 AND kind=ANY($5)) OR (due<=$6 AND kind<>ALL($5))))",
+            AND ((occurred<=$4 AND kind=ANY($5)) OR
+                 (kind<>ALL($5) AND coalesce((data->>'reservedAt')::bigint,due)<=$6)))",
     )
     .bind(s.live)
     .bind(now)
@@ -362,6 +364,7 @@ async fn reserve_snapshot(
     let attempt = Uuid::new_v4().to_string();
     for row in &mut rows {
         row.data["dispatchAttempt"] = serde_json::json!(attempt);
+        row.data["reservedAt"] = serde_json::json!(now);
         if row.sale() {
             freeze_payment(&mut tx, row, s.live).await?;
         }
@@ -369,7 +372,7 @@ async fn reserve_snapshot(
     let keys = rows.iter().map(|r| r.identity.as_str()).collect::<Vec<_>>();
     let frozen: Vec<_> = rows.iter().map(|r| r.data.clone()).collect();
     let n = sqlx::query(
-        "UPDATE credits.shop_activity a SET state='reserved',batch=$1,due=$5,
+        "UPDATE credits.shop_activity a SET state='reserved',batch=$1,
         data=f.data-'validation',canonical=canonical-'pendingHeader'
         FROM unnest($3::text[],$4::jsonb[]) AS f(identity,data)
         WHERE live=$2 AND a.identity=f.identity AND state='pending'",
@@ -378,7 +381,6 @@ async fn reserve_snapshot(
     .bind(s.live)
     .bind(keys)
     .bind(frozen)
-    .bind(now)
     .execute(&mut *tx)
     .await?;
     ensure!(

@@ -2434,7 +2434,8 @@ async fn record_a_known_reply_after_epoch_contention_without_reposting() {
         Arc::get_mut(&mut s).unwrap().test_endpoint =
             Some(format!("http://{}/", socket.local_addr().unwrap()));
         handoff(pool, &s, now).await.unwrap();
-        let mut first = event("a", now);
+        // Force queue time to differ from reservation time, even on a fast runner.
+        let mut first = event("a", now - 3);
         first.kind = "pack_credited".into();
         admit(pool, &s, &first).await.unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
@@ -2694,9 +2695,15 @@ async fn handback(pool: &PgPool, expected: i64) -> Result<()> {
         .bind(expected.to_string())
         .execute(&mut *tx)
         .await?;
-    sqlx::query(include_str!("handback.sql"))
+    if let Err(error) = sqlx::query(include_str!("handback.sql"))
         .execute(&mut *tx)
-        .await?;
+        .await
+    {
+        // The next simulated sender tries the epoch lock with NOWAIT.
+        // Finish the failed operator transaction before starting that pass.
+        tx.rollback().await?;
+        return Err(error.into());
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -3304,6 +3311,16 @@ async fn abandoned_activity_keeps_salts_closed_through_handback_and_accepts_late
         1
     );
     assert!(reserve(pool, &live, at + 119).await.unwrap().is_empty());
+    let before: (String, i64, String, bool) = sqlx::query_as(
+        "SELECT state,due,data->>'reservedAt',data->'settlementSalts' ? $2
+        FROM credits.shop_activity WHERE batch=$1",
+    )
+    .bind(batch)
+    .bind(salt(1))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(before, ("reserved".into(), at - 10, at.to_string(), true));
     assert!(
         handback(pool, epoch)
             .await
