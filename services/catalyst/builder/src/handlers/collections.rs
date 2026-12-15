@@ -14,7 +14,7 @@ use crate::access;
 use crate::auth::{Signed, signed_path, try_extract_signer};
 use crate::collections::listing::{CommitteeListing, ListQuery, OwnListing, PublicSearch};
 use crate::committee::Member;
-use crate::http::{ApiData, ApiError};
+use crate::http::{ApiData, ApiError, OwnRows};
 use crate::items::listing::ItemsOut;
 use crate::kept::Since;
 use crate::shared::signed_fetch::AUTH_CHAIN_HEADER_PREFIX;
@@ -179,14 +179,15 @@ pub async fn get_items(
 /// `GET /v1/{address}/collections` (`getAddressCollections`): the wallet
 /// itself, signed; anyone else is refused with the path's address. Its
 /// collections from the builder's rows and the chain copy
-/// (`collections::listing`).
+/// (`collections::listing`); while the registry can't tell, the standard ones
+/// with `third_parties_unavailable` ([`OwnRows`]).
 pub async fn get_address_collections(
     State(state): State<SharedState>,
     Signed(signer): Signed,
     Path(address): Path<String>,
     RawQuery(raw): RawQuery,
     headers: HeaderMap,
-) -> Result<Json<ApiData<Value>>, ApiError> {
+) -> Result<Json<OwnRows<Value>>, ApiError> {
     let wallet = access::own_address(&state, &signer, &address).await?;
     let listing = OwnListing::new(&wallet, &ListQuery::parse(raw.as_deref()))?;
     let collections = state.items.address_collections(&listing).await?;
@@ -196,12 +197,17 @@ pub async fn get_address_collections(
         .as_array()
         .map_or(0, Vec::len);
     crate::limits::charge_rows(&state, &headers, Some(signer.as_str()), rows);
-    Ok(Json(ApiData::ok(collections)))
+    Ok(Json(OwnRows {
+        ok: true,
+        data: collections,
+        third_parties_unavailable: wallet.third_parties_unavailable(),
+    }))
 }
 
 /// `GET /v1/{address}/items` (`getAddressItems`): the wallet itself,
 /// signed; anyone else is refused with the path's address. Its items from
-/// the builder's rows, merged with the chain copy (`items::listing`).
+/// the builder's rows, merged with the chain copy (`items::listing`); while
+/// the registry can't tell, only the standard ones.
 pub async fn get_address_items(
     State(state): State<SharedState>,
     Signed(signer): Signed,

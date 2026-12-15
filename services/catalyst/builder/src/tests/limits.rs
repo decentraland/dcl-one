@@ -1395,6 +1395,10 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
         ),
         ("kept::READ_WINDOW", span(crate::kept::READ_WINDOW)),
         (
+            "third_parties::LISTING_WAIT",
+            span(crate::third_parties::LISTING_WAIT),
+        ),
+        (
             "committee::MAX_MEMBERS",
             count(crate::committee::MAX_MEMBERS as u64),
         ),

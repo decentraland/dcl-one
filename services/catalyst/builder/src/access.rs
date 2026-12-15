@@ -84,12 +84,13 @@ use crate::third_parties::{self, Registry, has_manager};
 use crate::{SharedState, State};
 
 /// A signer's own wallet: what the per-wallet listings filter by, with the
-/// providers it manages (each with whether it is programmatic) when the
-/// listing reads them.
+/// providers it manages (each with whether it is programmatic); none while
+/// the registry can't tell, and `third_parties_unavailable` then says so.
 #[derive(Debug)]
 pub struct Wallet {
     address: String,
     providers: Vec<(String, bool)>,
+    third_parties_unavailable: bool,
 }
 
 /// The signer is a current committee member.
@@ -231,6 +232,11 @@ impl Wallet {
 
     pub fn address(&self) -> &str {
         &self.address
+    }
+
+    /// The registry couldn't tell which providers the wallet manages.
+    pub fn third_parties_unavailable(&self) -> bool {
+        self.third_parties_unavailable
     }
 }
 
@@ -772,9 +778,16 @@ async fn on_committee(state: &State, since: Since, signer: &str) -> Result<bool,
 
 /// The signer's own wallet with the providers it manages: the ones
 /// builder-server's `getThirdParties(manager)` lists that
-/// [`provider_managers`] admits it to. Reads the registry.
+/// [`provider_managers`] admits it to. A registry that can't tell leaves the
+/// wallet without providers, never without its standard rows.
 pub async fn managing(state: &SharedState, signer: &Signer) -> Result<Wallet, ApiError> {
-    let registry = registry(state, Since::read()).await?;
+    let Some(registry) = state.third_parties.registry_for_listing(state).await else {
+        return Ok(Wallet {
+            address: signer.as_str().to_string(),
+            providers: Vec::new(),
+            third_parties_unavailable: true,
+        });
+    };
     let mut conn = state.items.pool().acquire().await?;
     let listed = third_parties::managed_by(&mut conn, &registry, signer.as_str()).await?;
     let providers = listed
@@ -790,6 +803,7 @@ pub async fn managing(state: &SharedState, signer: &Signer) -> Result<Wallet, Ap
     Ok(Wallet {
         address: signer.as_str().to_string(),
         providers,
+        third_parties_unavailable: false,
     })
 }
 
@@ -2803,6 +2817,7 @@ pub(crate) mod granted {
         Wallet {
             address: address.to_string(),
             providers: Vec::new(),
+            third_parties_unavailable: false,
         }
     }
 
@@ -2810,6 +2825,7 @@ pub(crate) mod granted {
         Wallet {
             address: address.to_string(),
             providers: providers.iter().map(|p| (p.to_string(), false)).collect(),
+            third_parties_unavailable: false,
         }
     }
 

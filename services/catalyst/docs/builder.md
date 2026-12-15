@@ -337,6 +337,7 @@ step, or a bound of the review, validator or outside-service areas).
 | Rows the committee's collection listing or the public search answers | 1,000 | `collections::listing::COMMITTEE_CAP` |
 | Rows an address's collection listing answers | 5,000 | `collections::listing::ADDRESS_CAP` |
 | How long before a read-only decision a third-party registry or committee read may have started and still answer it (a write's decision takes only a read that started after it began) | 5 seconds | `kept::READ_WINDOW` |
+| How long a listing waits for the third-party registry before it answers without what the registry decides | 2 seconds | `third_parties::LISTING_WAIT` |
 | Committee members a read of the committee index accepts; past it, committee decisions answer 503 | 1,000 | `committee::MAX_MEMBERS` |
 | Characters of a collection search's `q` | 256 | `collections::listing::Q_MAX` |
 | Assignees a collection listing filters by | 20 | `collections::listing::MAX_ASSIGNEES` |
