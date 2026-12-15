@@ -31,12 +31,14 @@ describe('when a seed is turned into a blockie', () => {
     }
   })
 
-  it('should draw a unit square for each foreground cell and none for the background', () => {
-    const seed = '0xabcdef0123456789abcdef0123456789abcdef01'
-    const path = blockiePath(seed)
-    const squares = path.match(/M\d \dh1v1h-1z/g) ?? []
-    expect(squares.join('')).toBe(path)
-    expect(squares).toHaveLength(ORIGINAL[seed]!.filter(Boolean).length)
-    expect(path.startsWith('M2 0h1v1h-1z')).toBe(true)
+  it('should draw a unit square at each foreground cell and none elsewhere', () => {
+    for (const [seed, cells] of Object.entries(ORIGINAL)) {
+      const path = blockiePath(seed)
+      const squares = [...path.matchAll(/M(\d) (\d)h1v1h-1z/g)]
+      expect(squares.map((square) => square[0]).join('')).toBe(path)
+      const drawn = squares.map(([, x, y]) => `${x},${y}`)
+      const foreground = cells.flatMap((cell, i) => (cell ? [`${i % BLOCKIE_CELLS},${Math.floor(i / BLOCKIE_CELLS)}`] : []))
+      expect(drawn).toEqual(foreground)
+    }
   })
 })

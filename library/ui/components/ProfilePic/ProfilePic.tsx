@@ -33,26 +33,20 @@ type DefaultLook = {
   ring?: boolean
   /** `lazy` defers the picture until it nears the viewport and decodes it off the main thread. Eager by default. */
   loading?: 'lazy' | 'eager'
-} & (
-  | {
-      /**
-       * Not in Figma: `gradient` puts the brand gradient behind the picture in place of the name colour (`nameColor`
-       * is not drawn), and the name's initials (up to two) on it from 48px up; below 48px the disc stays blank, for a
-       * picture shown beside the name. `initial` (default) is the name's first letter on the name colour.
-       */
-      fallback?: 'initial' | 'gradient'
-      seed?: never
-    }
-  | {
-      /**
-       * Not in Figma: the member's blockie, the identicon decentraland-ui drew for an address without a face, fills
-       * the circle: the same pattern and colours for the same `seed`, whatever its letter case.
-       */
-      fallback: 'blockie'
-      /** The blockie's seed: the member's wallet address. A blank seed shows the initial instead. */
-      seed: string
-    }
-)
+  /**
+   * Not in Figma: `gradient` puts the brand gradient behind the picture in place of the name colour (`nameColor` is
+   * not drawn), and the name's initials (up to two) on it from 48px up; below 48px the disc stays blank, for a picture
+   * shown beside the name. `blockie` fills the circle with the member's blockie, the identicon decentraland-ui drew for
+   * an address without a face: the same pattern and colours for the same `seed`, whatever its letter case. `initial`
+   * (default) is the name's first letter on the name colour.
+   */
+  fallback?: 'initial' | 'gradient' | 'blockie'
+  /**
+   * The blockie's seed: the member's wallet address. Only the `blockie` fallback reads it; without one, or a blank one,
+   * that fallback shows the initial, so a caller may pass an address it doesn't always have.
+   */
+  seed?: string
+}
 
 /**
  * Not in Figma: the Explorer HUD's picture, at any diameter. The caller decides when a failed picture is tried
@@ -68,6 +62,9 @@ type HudLook = {
   framed?: boolean
   /** The status dot's corner: bottom right (default), or a smaller dot at the top right. */
   dotPosition?: 'bottom' | 'top'
+  /** The HUD draws only the initial: no other fallback, and no seed reaches its element. */
+  fallback?: never
+  seed?: never
 }
 
 export type ProfilePicProps = Common & (DefaultLook | HudLook)
@@ -188,7 +185,9 @@ function DefaultProfilePic({
   const shown = src !== undefined && src !== '' && failed !== src
   // The blockie shows when it is the fallback, its seed is not blank and no picture is shown. A seed can have no
   // foreground cell: its blockie is the background alone.
-  const showsBlockie = fallback === 'blockie' && !!seed?.trim() && !shown
+  const blockieSeed = fallback === 'blockie' && seed?.trim() ? seed : undefined
+  const blockie = blockieSeed !== undefined && !shown ? blockiePath(blockieSeed) : null
+  const showsBlockie = blockie !== null
   return (
     <span
       {...rest}
@@ -220,7 +219,7 @@ function DefaultProfilePic({
             className={showsBlockie ? styles.blockie : styles.initial}
             {...(alt.trim() ? { role: 'img', 'aria-label': alt } : { 'aria-hidden': true })}
           >
-            {showsBlockie ? (
+            {blockie !== null ? (
               <svg
                 viewBox={`0 0 ${BLOCKIE_CELLS} ${BLOCKIE_CELLS}`}
                 shapeRendering="crispEdges"
@@ -228,7 +227,7 @@ function DefaultProfilePic({
                 focusable="false"
               >
                 <rect className={styles.blockieBack} width={BLOCKIE_CELLS} height={BLOCKIE_CELLS} />
-                <path className={styles.blockieCells} d={blockiePath(seed!)} />
+                <path className={styles.blockieCells} d={blockie} />
               </svg>
             ) : fallback === 'gradient' ? (
               size >= 48 ? (

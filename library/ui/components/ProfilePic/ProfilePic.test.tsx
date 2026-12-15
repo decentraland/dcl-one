@@ -349,6 +349,28 @@ describe('when a default ProfilePic uses the blockie fallback', () => {
     expect(container.firstElementChild).toHaveAttribute('data-fallback', 'blockie')
   })
 
+  it('should show the initial without a seed, so a caller may pass an address it does not always have', () => {
+    const address: string | undefined = undefined
+    const { container } = render(
+      <ProfilePic name="mojito" size={48} fallback={address ? 'blockie' : 'initial'} seed={address} />
+    )
+    expect(screen.getByRole('img', { name: 'mojito' })).toHaveTextContent(/^M$/)
+    render(<ProfilePic name="nobody" size={48} fallback="blockie" />)
+    expect(screen.getByRole('img', { name: 'nobody' })).toHaveTextContent(/^N$/)
+    expect(container.querySelector('svg')).toBeNull()
+  })
+
+  it('should keep the blockie props off the HUD picture', () => {
+    const opts = { fallback: 'blockie', seed: ADDRESS } as const
+    const refused = [
+      // @ts-expect-error the HUD picture draws only the initial
+      <ProfilePic key="spread" appearance="hud" name="Ada" {...opts} />,
+      // @ts-expect-error the HUD picture takes no seed
+      <ProfilePic key="seed" appearance="hud" name="Ada" seed={ADDRESS} />
+    ]
+    expect(refused).toHaveLength(2)
+  })
+
   it('should show the initial for a blank seed', () => {
     const { container } = render(<ProfilePic name="mojito" size={48} fallback="blockie" seed="  " />)
     expect(screen.getByRole('img', { name: 'mojito' })).toHaveTextContent(/^M$/)
