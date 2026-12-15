@@ -975,15 +975,22 @@ export class ClaimReward {
   private addButtonSystem() {
     if (this.buttonSystemAdded) return;
     this.buttonSystemAdded = true;
+    // The press that opened this pop-up still counts as triggered in this tick: don't close on it.
+    let openingPressOver = false;
     engine.addSystem(
       () => {
+        const pressed = inputSystem.isTriggered(InputAction.IA_PRIMARY, PointerEventType.PET_DOWN);
+        if (!openingPressOver) {
+          openingPressOver = !pressed;
+          return;
+        }
         if (
           this.activeUi !== UiType.SUCCESS &&
           this.activeUi !== UiType.CAMPAIGN_NOT_STARTED &&
           this.activeUi !== UiType.CAMPAIGN_ENDED
         )
           return;
-        if (inputSystem.isTriggered(InputAction.IA_PRIMARY, PointerEventType.PET_DOWN)) {
+        if (pressed) {
           this.hideDispenserUi();
           this.removeButtonSystem();
         }
