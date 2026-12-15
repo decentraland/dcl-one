@@ -176,6 +176,10 @@ extern "C" {
     #[wasm_bindgen(js_name = "__setEngineTextFocus")]
     fn set_engine_text_focus(focused: bool);
 
+    /// Called by gpu_cache.js through the render worker's page relay.
+    #[wasm_bindgen(js_name = "__setShaderCompiling")]
+    fn set_shader_compiling(on: bool);
+
     /// The render worker's gpu cache is warm (`engine_render_setup` done): boot.js completes
     /// the loading bar's gpu step.
     #[wasm_bindgen(js_name = "__gpuCacheReady")]
@@ -1007,10 +1011,6 @@ fn decentraland_app_arguments(options: &EngineRunOptions) -> DecentralandArgumen
 pub struct PipelineHandler;
 
 impl PipelineCompilationHandler for PipelineHandler {
-    fn set_deferred_count(&self, count: usize) {
-        set_deferred_pipelines(count);
-    }
-
     fn pending_count(&self) -> usize {
         pipeline_backlog()
     }

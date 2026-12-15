@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { before, test } from 'node:test';
-import { setImmediate } from 'node:timers/promises';
+import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { initGpuCache } from '../engine/gpu_cache.js';
 
 // Capture snapshots at the IndexedDB boundary, including the structured clone of the index.
 const writes = [];
 const changes = [];
-globalThis.postMessage = message => changes.push(message.__bevy_shader_compiling);
+globalThis.__setShaderCompiling = busy => changes.push(busy);
 let onPut;
 function request(result) {
   const req = { result };
@@ -36,10 +36,11 @@ const db = {
 };
 
 globalThis.indexedDB = { open: () => request(db) };
+let loseDevice;
 globalThis.GPUAdapter = class {
   async requestDevice() {
     return {
-      lost: new Promise(() => {}),
+      lost: new Promise(resolve => { loseDevice = resolve; }),
       createShaderModule: () => ({}),
       createPipelineLayout: () => ({}),
       createRenderPipeline: () => ({}),
@@ -131,11 +132,13 @@ test('each pipeline can render when its own compilation finishes', async t => {
     return globalThis.waitForPipelines();
   };
 
+  await delay(0);
   changes.length = 0;
   globalThis.setDeferredPipelines(4);
   globalThis.setDeferredPipelines(2);
   assert.deepEqual(changes, [true]);
   globalThis.setDeferredPipelines(0);
+  await delay(0);
   assert.deepEqual(changes, [true, false]);
   changes.length = 0;
   let slowReady = false;
@@ -167,13 +170,27 @@ test('each pipeline can render when its own compilation finishes', async t => {
 
   assert.deepEqual(changes, [true]);
   globalThis.setDeferredPipelines(0);
-  assert.deepEqual(changes, [true, false]);
+  await Promise.resolve();
 
   // A rejected descriptor must not turn into a cache hit.
   const retry = start('failed');
   assert.equal(globalThis.lastPipelineWasValid(), false);
   assert.equal(globalThis.pipelineBacklog(), 1);
+  await delay(0);
+  assert.deepEqual(changes, [true]);
   pending.get('failed').resolve(pipeline);
   await retry;
+  await delay(0);
+  assert.deepEqual(changes, [true, false]);
   assert.equal(device.createRenderPipeline({ label: 'failed' }), pipeline);
+});
+
+test('device loss clears the loading indicator', async () => {
+  await new GPUAdapter().requestDevice({});
+  changes.length = 0;
+  globalThis.setDeferredPipelines(1);
+  loseDevice({ reason: 'destroyed' });
+  await Promise.resolve();
+  await delay(0);
+  assert.deepEqual(changes, [true, false]);
 });

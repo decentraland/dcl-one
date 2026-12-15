@@ -80,8 +80,8 @@ across workers:
 - `PipelineCache::pace_pipeline_starts` spreads pipeline starts over a share of the target
   frame. Cached shaders cost less. Older work progresses under device pressure, and required
   blits bypass the budget without flushing unrelated work. The asynchronous
-  `PipelineCompilationHandler` reports pending and deferred counts and returns a
-  result for each pipeline. When an asynchronous creation
+  `PipelineCompilationHandler` reports pending requests and returns a result per pipeline.
+  The render app reads deferred starts through `pipeline_wait`. When creation
   fails, the pipeline stays in an error state instead of retrying synchronously.
 - Byte-budgeted, prioritised per-frame uploads: `RenderAssetTransferPriority`,
   `RenderAssetBytesPerFrame::new_with_priorities`, `request_bytes`. `RenderAssets` keeps the
@@ -191,16 +191,17 @@ across workers:
 - Every compressed decode (basis, dds, ktx2) gets the caller's asset usage, which upstream
   leaves at the default: a cached dds loads with `RENDER_WORLD` as its first load did.
 - The patched crates' tests (`bevy_image`, `bevy_gltf`, `bevy_animation`, `bevy_transform`,
-  `bevy_text`, `bevy_pbr`, and the `bevy_render` pacing tests) run in the explorer's CI.
-  They are git
-  dependencies, so `cargo test --all` never runs them. Write the tree with `python3
+  `bevy_text`, `bevy_pbr`, and the `bevy_render` pacing tests) run in the CI step
+  “Test the patched Bevy crates”. They are git dependencies, so `cargo test --all` never runs them.
+  Write the tree with `python3
   tooling/patched-sources.py materialise bevy`. Then, from `source`, seed its workspace with this
   lock file and run them there: `cp Cargo.lock ../bevy/Cargo.lock`, then `cargo test
   --manifest-path ../bevy/Cargo.toml -p bevy_image -p bevy_gltf -p bevy_animation -p
   bevy_transform -p bevy_text --lib --features
   bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd`, and `cargo test
   --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for the skinning tests. Run
-  `cargo test --manifest-path ../bevy/Cargo.toml -p bevy_render --lib -- pipeline_pacing` for web entry pacing.
+  `cargo test --manifest-path ../bevy/Cargo.toml -p bevy_render --lib -- pipeline_pacing`
+  for web entry pacing.
 - Accessors with no `bufferView` are accepted (zero-filled per spec; Blender morph targets). When a
   `KHR_draco_mesh_compression` primitive reads an accessor with neither a `bufferView` nor sparse
   data (its indices or an attribute), the load fails with an error naming the extension, so

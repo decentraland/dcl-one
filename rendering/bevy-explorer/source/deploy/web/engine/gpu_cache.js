@@ -3,12 +3,21 @@ let lastPipeline;
 let deferredPipelines = 0;
 let compiling = false;
 
+let idleTimer;
+
 function updateCompiling() {
   const busy = deferredPipelines > 0 || globalThis.pendingAsyncPipelineCount > 0;
-  if (busy !== compiling) {
-    compiling = busy;
-    // The render worker owns the queues. Only the page can update the HUD.
-    globalThis.postMessage({ __bevy_shader_compiling: busy });
+  if (busy && !compiling) {
+    compiling = true;
+    globalThis.__setShaderCompiling?.(true);
+  } else if (!busy && compiling && idleTimer === undefined) {
+    // A just-started pipeline reaches the device in a later microtask.
+    idleTimer = setTimeout(() => {
+      idleTimer = undefined;
+      if (deferredPipelines || globalThis.pendingAsyncPipelineCount) return;
+      compiling = false;
+      globalThis.__setShaderCompiling?.(false);
+    }, 0);
   }
 }
 
@@ -247,6 +256,11 @@ function armDeviceLost(device) {
   device.__gpu_lost_armed = true;
   device.lost.then((info) => {
     device.__gpu_lost = true;
+    if (gpuSessionState.device === device) {
+      deferredPipelines = 0;
+      globalThis.pendingAsyncPipelineCount = 0;
+      updateCompiling();
+    }
     if (info.reason === "destroyed") return; // deliberate teardown, not a fault
     console.error(`${GPU_FATAL_PREFIX} WebGPU device lost (${info.reason}): ${info.message}`);
   });
@@ -331,7 +345,6 @@ function patchWebgpuAdapter(fakeAsync) {
       const createPipeline = device.createRenderPipeline;
 
       globalThis.pendingAsyncPipelineCount = 0;
-      globalThis.setDeferredPipelines(0);
       globalThis.lastPipelineWasValidFlag = false;
       lastPipeline = undefined;
       const itemType = "pipeline";
@@ -357,14 +370,14 @@ function patchWebgpuAdapter(fakeAsync) {
         globalThis.pendingAsyncPipelineCount++;
         updateCompiling();
 
-        // The handler reads this promise synchronously before yielding. Only the
-        // loading indicator needs to wait for every outstanding compilation.
+        // The handler reads its own promise synchronously before yielding.
         lastPipeline = device.createRenderPipelineAsync(args[0]).then((item) => {
           item.__gpu_item_type = itemType;
           item.__gpu_hash = hash;
           gpuSessionState[itemType].set(hash, item);
           persistItem(itemType, hash, jsonArgs);
         }).finally(() => {
+          if (device.__gpu_lost || gpuSessionState.device !== device) return;
           globalThis.pendingAsyncPipelineCount--;
           updateCompiling();
         });

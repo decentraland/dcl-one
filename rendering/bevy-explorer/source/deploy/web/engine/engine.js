@@ -38,10 +38,6 @@ function workerMessageHandler(name) {
   return (e) => {
     const data = e.data;
     if (!data) return;
-    if (name === "render" && typeof data.__bevy_shader_compiling === "boolean") {
-      window.__setShaderCompiling?.(data.__bevy_shader_compiling);
-      return;
-    }
     if (data.__bevy_ready !== undefined) console.log(`[Main JS] ${name} worker ready`);
     else if (data.type) console.log(`[Main JS] ${name} worker: ${data.type}`);
   };
@@ -106,6 +102,7 @@ function workerReady(worker) {
  */
 function workerCrashHandler(name) {
   return (e) => {
+    if (name === "render") window.__setShaderCompiling?.(false);
     if (window.reportEngineError) {
       window.reportEngineError(e.message || `${name} worker crashed`, `${name} worker`);
     } else {
