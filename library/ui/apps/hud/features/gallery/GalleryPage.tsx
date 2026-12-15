@@ -68,6 +68,7 @@ export function GalleryPage({
   const [wasOpen, setWasOpen] = useState(active)
   // null: not selecting. Ids, so the selection survives scrolling (rows unmount) and new pages.
   const [picked, setPicked] = useState<ReadonlySet<string> | null>(null)
+  const selection = useRef(0)
   const [selectingAll, setSelectingAll] = useState(false)
   const busy = useReelBatchBusy()
   // A batch outlives a visit: it only touches the selection while it is still the visit that began it.
@@ -113,15 +114,16 @@ export function GalleryPage({
 
   const selectAll = async (): Promise<void> => {
     const at = openedRef.current
+    const request = ++selection.current
     setSelectingAll(true)
     try {
       const result = await list.loadAll()
       // A reset is the Gallery being left or read again, not a failure: nothing to say.
-      if (result === 'reset' || openedRef.current !== at || !onScreen.current) return
+      if (selection.current !== request || result === 'reset' || openedRef.current !== at || !onScreen.current) return
       if (result === 'failed') reelToast(REEL_MESSAGES.loadAllFailed, 'error')
       else setPicked((cur) => (cur == null ? null : new Set(result.ids)))
     } finally {
-      setSelectingAll(false)
+      if (selection.current === request) setSelectingAll(false)
     }
   }
 
@@ -272,7 +274,11 @@ export function GalleryPage({
                 <Button appearance="hud" variant="primary" size="sm" disabled={picked.size === 0 || busy} onClick={() => void deleteChosen()}>
                   DELETE
                 </Button>
-                <Button appearance="hud" variant="ghost" size="sm" onClick={() => setPicked(null)}>
+                <Button appearance="hud" variant="ghost" size="sm" onClick={() => {
+                  selection.current++
+                  setSelectingAll(false)
+                  setPicked(null)
+                }}>
                   CANCEL
                 </Button>
               </>

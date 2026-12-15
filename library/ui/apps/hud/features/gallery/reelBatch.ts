@@ -206,7 +206,7 @@ function uniqueName(name: string, used: Set<string>): string {
 export async function downloadOneReel(photo: GalleryPhoto): Promise<void> {
   setRunning(1)
   try {
-    if (await downloadReel(photo.url)) track('download_photo')
+    if (await downloadReel(photo.url, AbortSignal.timeout(PHOTO_FETCH_TIMEOUT_MS))) track('download_photo')
   } finally {
     setRunning(-1)
   }

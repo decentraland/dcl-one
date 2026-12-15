@@ -101,6 +101,7 @@ export function useReelList(key: string | null, fetchPage: (offset: number, limi
     setError(false)
     // A retried first page shows the spinner again, not the empty reel.
     if (s.count === 0) setLoaded(false)
+    const batchOpen = s.open > 0
     const generation = s.generation
     const settle = (page: ReelPage): void => {
       if (generation !== s.generation) return
@@ -115,7 +116,8 @@ export function useReelList(key: string | null, fetchPage: (offset: number, limi
         // While a batch is open, a full page of photos already held or being deleted would come back the
         // same on every ask: wait for the batch to settle instead.
         s.stalled = !s.done && s.open > 0 && fresh.length === 0
-        s.stale = !s.done && !s.stalled && fresh.length === 0
+        // A batch that settled during this read can change the next page at this offset.
+        s.stale = !batchOpen && !s.done && !s.stalled && fresh.length === 0
         setPhotos((list) => [...list, ...fresh])
         setDone(s.done)
         // The service still counts the photos whose delete it has yet to answer.
@@ -173,7 +175,7 @@ export function useReelList(key: string | null, fetchPage: (offset: number, limi
   const loadMore = useCallback(
     (lastVisibleIndex: number) => {
       const s = state.current
-      if (s.failed || s.count - lastVisibleIndex >= REEL_LOAD_MORE_THRESHOLD) return
+      if (s.failed || s.stale || s.count - lastVisibleIndex >= REEL_LOAD_MORE_THRESHOLD) return
       load()
     },
     [load]

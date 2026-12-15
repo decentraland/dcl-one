@@ -516,6 +516,7 @@ describe('downloadReels', () => {
     })
     await act(async () => {})
     expect(result.current).toBe(true)
+    expect(fetch).toHaveBeenCalledWith(expect.any(String), { signal: expect.any(AbortSignal) })
     gate.resolve(okBody())
     await act(async () => {
       await done

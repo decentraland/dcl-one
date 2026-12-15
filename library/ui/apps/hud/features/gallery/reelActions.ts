@@ -160,9 +160,9 @@ export async function saveBlob(
 }
 
 /** Resolves whether it was saved. */
-export async function downloadReel(url: string): Promise<boolean> {
+export async function downloadReel(url: string, signal?: AbortSignal): Promise<boolean> {
   try {
-    const { dir } = await saveBlob(await fetchReelBlob(url), reelFileName(url))
+    const { dir } = await saveBlob(await fetchReelBlob(url, signal), reelFileName(url))
     reelToast(dir == null ? REEL_MESSAGES.downloaded : createElement(DownloadedToast, { message: REEL_MESSAGES.downloaded, dir }))
     return true
   } catch (e) {
