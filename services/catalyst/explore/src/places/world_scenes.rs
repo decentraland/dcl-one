@@ -19,7 +19,8 @@ use crate::shared::errors::{ApiDataTotal, ApiError};
 // sanitizers. $3 is the configured public content URL, not scene input.
 // Parent visibility always wins over a scene-specific moderation override.
 const PARENT_VISIBILITY: &str = "NOT EXISTS (SELECT 1 FROM explore.place_indexed parent LEFT JOIN explore.place_moderation pm ON pm.place_id = parent.id WHERE parent.world AND lower(parent.world_name) = w.name AND (parent.disabled OR COALESCE(pm.disabled, false) OR NOT COALESCE(NULLIF(parent.raw->'show_in_places', 'null'::jsonb) = 'true'::jsonb, true)))";
-const PARENT_PRESENT_OR_INCOMPLETE: &str = "(NOT EXISTS (SELECT 1 FROM explore.mirror_state WHERE mirror = 'worlds' AND last_complete_pass_at IS NOT NULL) OR EXISTS (SELECT 1 FROM explore.place_indexed parent WHERE parent.world AND lower(parent.world_name) = w.name))";
+const PARENT_LISTED: &str = "EXISTS (SELECT 1 FROM explore.place_indexed parent WHERE parent.world AND lower(parent.world_name) = w.name)";
+const NO_COMPLETED_WORLDS_PASS: &str = "NOT EXISTS (SELECT 1 FROM explore.mirror_state WHERE mirror = 'worlds' AND last_complete_pass_at IS NOT NULL)";
 
 pub(super) fn scene_row(row: sqlx::postgres::PgRow, places: &PlacesComponent) -> Option<PlaceRow> {
     let thumbnail_hash: Option<String> = row.get("world_thumbnail_hash");
@@ -69,6 +70,16 @@ fn typed_scene_rows(rows: &str) -> String {
 }
 
 impl PlacesComponent {
+    /// Copied content is discoverable only with a parent catalogue row.
+    /// An explicitly configured follower keeps its pre-first-pass behavior.
+    fn copied_world_parent_sql(&self) -> String {
+        if self.worlds_mirror_configured {
+            format!("({PARENT_LISTED} OR {NO_COMPLETED_WORLDS_PASS})")
+        } else {
+            PARENT_LISTED.to_owned()
+        }
+    }
+
     /// A scene takes its world's highlight and its world's operator
     /// `highlighted_image` unless its own overlays decide them: its own image,
     /// or its own clear (`null`), wins over the world's.
@@ -77,8 +88,9 @@ impl PlacesComponent {
         let local = super::scene_identity::LOCAL_WORLD_SCENE;
         let valid_parcels = VALID_PARCELS;
         let parent_visibility = PARENT_VISIBILITY;
+        let copied_world_parent = self.copied_world_parent_sql();
         let content_parameter = format!("${content_index}");
-        let mut sql = format!(
+        format!(
             r#"
     SELECT p.identity::text AS id, p.identity AS place_identity,
            COALESCE(s.entity #>> '{{metadata,scene,base}}', '') AS base_position,
@@ -116,12 +128,9 @@ impl PlacesComponent {
       AND w.blocked_since IS NULL AND w.show_in_places
       AND NOT COALESCE(m.disabled, false) AND NOT COALESCE(wm.disabled, false)
       AND {parent_visibility}
+      AND ({local} OR {copied_world_parent})
 "#
-        );
-        if self.worlds_mirror_configured {
-            sql.push_str(&format!(" AND ({local} OR {PARENT_PRESENT_OR_INCOMPLETE})"));
-        }
-        sql
+        )
     }
 
     /// Candidate keys are selected before joining deployments and validating
@@ -284,13 +293,9 @@ impl PlacesComponent {
 
     pub(crate) async fn require_discoverable_world(&self, world: &str) -> Result<(), ApiError> {
         let world = world.trim().to_lowercase();
-        let parent = if self.worlds_mirror_configured {
-            format!("AND (w.mirror_source IS NULL OR {PARENT_PRESENT_OR_INCOMPLETE})")
-        } else {
-            String::new()
-        };
+        let copied_world_parent = self.copied_world_parent_sql();
         let exists: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM worlds.worlds w LEFT JOIN explore.place_moderation m ON m.place_id = w.name WHERE w.name = $1 AND w.blocked_since IS NULL AND w.show_in_places AND NOT COALESCE(m.disabled, false) AND {PARENT_VISIBILITY} {parent})"
+            "SELECT EXISTS (SELECT 1 FROM worlds.worlds w LEFT JOIN explore.place_moderation m ON m.place_id = w.name WHERE w.name = $1 AND w.blocked_since IS NULL AND w.show_in_places AND NOT COALESCE(m.disabled, false) AND {PARENT_VISIBILITY} AND (w.mirror_source IS NULL OR {copied_world_parent}))"
         ))).bind(&world).fetch_one(&self.pool).await?;
         if exists {
             Ok(())
@@ -743,6 +748,22 @@ mod tests {
                 .base_position,
             "0,1"
         );
+        let isolated = Arc::new(crate::ExploreState::new(
+            pool.clone(),
+            crate::Settings {
+                worlds_upstream: None,
+                ..state.settings.clone()
+            },
+            None,
+        ));
+        let isolated_app = crate::router(isolated.clone());
+        let mirrored_scenes_path = format!("/api/worlds/{mirrored}/scenes");
+        let mirrored_place_path = format!("/api/places/{mirrored_id}");
+        // Fresh nodes without the catalogue follower deny copied worlds that
+        // have no eligible parent listing, even before any pass has run.
+        for path in [&mirrored_scenes_path, &mirrored_place_path] {
+            assert_eq!(get(&isolated_app, path).await.0, StatusCode::NOT_FOUND);
+        }
         sqlx::query("INSERT INTO explore.place (id,base_position,raw) VALUES ('upstream-only','0,0','{\"positions\":[\"0,0\"]}')").execute(&pool).await.unwrap();
         for (ids, expected) in [
             (json!(["upstream-only"]), 0),
@@ -850,8 +871,8 @@ mod tests {
                 .0,
             StatusCode::SERVICE_UNAVAILABLE
         );
-        // Parent absence only becomes authoritative after a configured Worlds
-        // catalogue completes. Standalone discovery and local scenes remain.
+        // Parent absence becomes authoritative after a Worlds catalogue
+        // completes. Local deployments remain discoverable.
         sqlx::query("INSERT INTO explore.mirror_state (mirror, source_url, last_complete_pass_at) VALUES ('worlds', 'https://places.example', now())")
             .execute(&pool).await.unwrap();
         let complete_app = crate::router(Arc::new(crate::ExploreState::new(
@@ -902,14 +923,23 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let standalone =
-            super::super::PlacesComponent::new(pool.clone(), "https://content.example", None);
         assert!(
-            standalone
+            isolated
+                .places
                 .find_by_id_for(&mirrored_id, None)
                 .await
                 .unwrap()
-                .is_some()
+                .is_none()
+        );
+        assert_eq!(
+            get(&isolated_app, &mirrored_scenes_path).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get(&isolated_app, &format!("/api/worlds/{world}/scenes"))
+                .await
+                .0,
+            StatusCode::OK
         );
         assert!(
             state
@@ -919,10 +949,6 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
-        sqlx::query("DELETE FROM explore.mirror_state")
-            .execute(&pool)
-            .await
-            .unwrap();
         sqlx::query("UPDATE worlds.world_scenes SET mirror_source = NULL WHERE world_name = $1")
             .bind(&world)
             .execute(&pool)
@@ -936,6 +962,13 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        let (status, restored) = get(&isolated_app, &mirrored_scenes_path).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(restored["data"][0]["id"], mirrored_id);
+        assert_eq!(
+            get(&isolated_app, &mirrored_place_path).await.0,
+            StatusCode::OK
+        );
         super::super::moderation::apply(
             &pool,
             super::super::moderation::Target::World(&mirrored),
@@ -966,6 +999,10 @@ mod tests {
         )
         .await
         .unwrap();
+        assert_eq!(
+            get(&isolated_app, &mirrored_scenes_path).await.0,
+            StatusCode::OK
+        );
         sqlx::query("UPDATE explore.place SET raw = raw || '{\"show_in_places\": false}'::jsonb WHERE id = $1")
             .bind(&upstream_world_id).execute(&pool).await.unwrap();
         assert!(
@@ -976,6 +1013,14 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        assert_eq!(
+            get(&isolated_app, &mirrored_scenes_path).await.0,
+            StatusCode::NOT_FOUND
+        );
+        sqlx::query("DELETE FROM explore.mirror_state")
+            .execute(&pool)
+            .await
+            .unwrap();
         // Even an upstream row with the UUID cannot shadow or revive a place.
         sqlx::query("INSERT INTO explore.place (id, base_position, title, raw) VALUES ($1, '99,99', 'Unrelated upstream', '{}')")
             .bind(&first).execute(&pool).await.unwrap();
