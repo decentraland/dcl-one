@@ -364,7 +364,8 @@ fn rewriter() -> Option<&'static SceneRewrite> {
     REWRITER.as_ref()
 }
 
-/// A bundle rewritten: its text, and the SDK builds it was found to be of.
+/// A bundle rewritten: its text, and the SDK builds it was found to be of. None for a bundle
+/// that keeps its engine: only its first line is added to.
 struct Rewritten {
     text: String,
     versions: String,
@@ -478,7 +479,7 @@ fn rewritten_by(
 
 /// A scene's javascript as the interpreter guest is to run it: rewritten onto the native core
 /// where that is configured and the bundle is of an SDK the rewrite knows, and as it is
-/// otherwise. And whether it was rewritten.
+/// otherwise. And whether its lines are no longer those it was built as.
 pub(crate) fn for_the_interpreter(
     scene_js: SceneJsFile,
     scene: &CrdtContext,
@@ -494,6 +495,13 @@ pub(crate) fn for_the_interpreter(
         MAX_REWRITE_MEMORY_BYTES,
         MAX_REWRITE_TIME,
     ) {
+        Ok(rewritten) if rewritten.versions.is_empty() => {
+            info!(
+                "[{hash}] {title}: keeps its engine, with its components' shapes for the native core ({:?})",
+                start.elapsed()
+            );
+            (SceneJsFile(std::sync::Arc::new(rewritten.text)), false)
+        }
         Ok(rewritten) => {
             info!(
                 "[{hash}] {title}: rewritten onto the native core in {:?}, as sdk {} ({} -> {} bytes)",
@@ -1288,7 +1296,7 @@ pub(crate) struct SceneStart {
     pub scene_context: CrdtContext,
     pub storage_root: String,
     pub scene_js: SceneJsFile,
-    /// `scene_js` is not the scene's javascript as it was built (`for_the_interpreter`)
+    /// the lines of `scene_js` are not those the scene was built as (`for_the_interpreter`)
     pub rewritten: bool,
     pub crdt_component_interfaces: CrdtComponentInterfaces,
     pub thread_sx: SceneResponseSender,

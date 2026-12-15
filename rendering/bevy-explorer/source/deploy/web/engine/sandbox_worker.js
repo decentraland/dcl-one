@@ -647,7 +647,7 @@ self.onmessage = async (event) => {
       const interpreter = event.data.payload.interpreterModule;
       const isSystem = sceneApi.is_super(wasmContext);
       let module;
-      // the scene's javascript runs as it was built, and not rewritten
+      // the scene's javascript runs on the lines it was built as
       let runsAsBuilt = true;
       if (guestModule) {
         setPhase("scene code load");
@@ -662,7 +662,7 @@ self.onmessage = async (event) => {
             const done = rewriteScene(rewriter, source);
             console.log(`[Sandbox Worker] scene ${sceneId}: ${done.said}`);
             source = done.source;
-            runsAsBuilt = false;
+            runsAsBuilt = !done.relined;
           } catch (e) {
             console.error(`[Sandbox Worker] scene ${sceneId}: the rewrite failed, so it runs as it is`, e);
           }

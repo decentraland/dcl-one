@@ -17,8 +17,8 @@ pub const INTERVAL_MS: f64 = 1.0;
 /// Put by a host whose guest notes where its script's time goes. A request to any other is
 /// answered at once.
 pub struct KeepsProfile {
-    /// The guest runs the scene's javascript as it was built, and not rewritten: a line of what
-    /// it runs is that line of the scene's bundle.
+    /// The guest runs the scene's javascript as it was built, but for its first line at the most:
+    /// a line of what it runs is that line of the scene's bundle.
     pub runs_as_built: bool,
 }
 

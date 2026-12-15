@@ -603,7 +603,8 @@ fn one(version: String, file: impl Fn(&str) -> Result<String, String>) -> Result
 /// A bundle rewritten, and what was done to it.
 pub struct Rewritten {
     pub text: String,
-    /// the SDKs the bundle is found to be of
+    /// the SDKs the bundle is found to be of: none for one that keeps its engine, whose lines
+    /// after the first are as they were
     pub versions: Vec<String>,
     /// where its `Engine` was, and what is there now
     pub said: String,
@@ -1161,4 +1162,30 @@ pub fn rewritten(
         carried: carried.into_iter().map(|(.., said)| said).collect(),
         native: written,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // the hosts name the places of a profile by the source map of such a bundle
+    #[test]
+    fn a_bundle_that_keeps_its_engine_keeps_its_lines() {
+        let built = "\"use strict\";\nvar api = require(\"~system/EngineApi\");\nvar schema = { protocolBuffer: \"PBThing\" };\nvar transport = { core: api.ecs };\n//# sourceMappingURL=x";
+        let tables = Tables(Vec::new(), Vec::new(), codecs::Natives::default());
+        let library = format!("{STRICT}var {LIBRARY}={{}};");
+        let rewrite = |text: &str| {
+            let bundle = Script::of(text.to_owned(), "the bundle").unwrap();
+            rewritten(&bundle, &tables, &library, Odd::default())
+        };
+        let done = rewrite(built).unwrap();
+        assert!(done.versions.is_empty());
+        let (first, rest) = done.text.split_once('\n').unwrap();
+        assert!(first.starts_with(STRICT) && first.contains(r#""PBThing":null"#));
+        assert_eq!(rest, built.split_once('\n').unwrap().1);
+
+        // one of an SDK the tables do not know, which does not offer its engine the core
+        let stock = built.replace("core: api.ecs", "send: api.send");
+        assert!(rewrite(&stock).err().unwrap().starts_with("not rewritten"));
+    }
 }

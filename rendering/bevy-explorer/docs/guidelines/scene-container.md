@@ -214,11 +214,11 @@ hosts, deployed or in preview, and costs nothing while no one asks.
   (`../scene-runtime/js-guest/src/profile.rs`), so the times are the guest's, not V8's: they
   are what the scene costs where it runs.
 - The build to profile is one that keeps its names, made with the SDK in this repository:
-  `sdk-commands build` without `--production`, or a preview. It runs as it was built and
-  carries its source map, so a place in it is named by the file it was built from
+  `sdk-commands build` without `--production`, or a preview. It keeps the lines it was built as
+  and carries its source map, so a place in it is named by the file it was built from
   (`src/systems/doors.ts:12:5`; `crates/dcl_js/src/source_places.rs` reads the map).
 - Any other bundle's places are places in the bundle as it runs (`scene.js:13:73614`). A
-  production build has the minified names and no map. A bundle that was rewritten begins with
+  production build has the minified names and no map. A bundle whose engine was replaced begins with
   the rewrite's library and is not the lines it was built as, so its map is not used.
 - A function is its name and file. One with no name counts as one function for each place
   it made a call from.

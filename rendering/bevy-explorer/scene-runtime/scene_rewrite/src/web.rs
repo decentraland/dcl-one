@@ -10,7 +10,7 @@ thread_local! {
     static REWRITER: RefCell<Option<Rewriter>> = const { RefCell::new(None) };
     // what the last call has to say: the rewritten bundle, or why there is none
     static SAID: RefCell<String> = const { RefCell::new(String::new()) };
-    // the SDKs the last bundle rewritten was found to be of
+    // the SDKs the last bundle rewritten was found to be of: none for one that keeps its engine
     static VERSIONS: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
