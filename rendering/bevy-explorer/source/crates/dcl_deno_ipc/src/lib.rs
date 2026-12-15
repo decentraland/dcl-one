@@ -771,6 +771,11 @@ pub fn spawn_scene(
 )> {
     let is_super = super_user.is_some();
     let id = scene_context.scene_id;
+    let source = if common::structs::multi_tenant() && !inspect && !is_super {
+        dcl_js::without_inline_source_map(&scene_js.0)
+    } else {
+        scene_js.0.as_str()
+    };
 
     let (main_sx, thread_rx) = tokio::sync::mpsc::unbounded_channel::<RendererResponse>();
 
@@ -786,7 +791,7 @@ pub fn spawn_scene(
                 initial_crdt_store,
                 scene_context,
                 presence_context,
-                scene_js: scene_js.0.to_string(),
+                scene_js: source.to_owned(),
                 crdt_component_interfaces,
                 storage_root,
                 inspect,
