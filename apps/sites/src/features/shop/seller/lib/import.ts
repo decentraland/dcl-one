@@ -128,10 +128,13 @@ export async function postListingWithRetry(
 }
 
 /** The old listing was taken down but the new one did not post: the item is now unlisted. */
+/** What a creator is told when the old listing is gone but the Shop listing failed. */
+export const RELIST_FAILED_MESSAGE = "Your old listing was removed, but listing it in the Shop failed. List it again from My Store.";
+
 export class RelistFailedError extends Error {
   override name = "RelistFailedError";
   constructor(readonly original: unknown) {
-    super("Your old listing was removed, but listing it in the Shop failed. List it again from My Store.");
+    super(RELIST_FAILED_MESSAGE);
   }
 }
 

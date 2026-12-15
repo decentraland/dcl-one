@@ -26,9 +26,8 @@
 //!
 //! What the pass copies: name, description, owner, privacy and active; the
 //! upstream `membersCount` and the source land in the provenance row
-//! (`social.community_mirror`); the thumbnail is the upstream CDN's
-//! `/social/communities/{id}/raw-thumbnail.png` once a HEAD finds it. A
-//! community the upstream stopped listing (deleted, made private) is
+//! (`social.community_mirror`). A community the upstream stopped listing
+//! (deleted, made private) is
 //! deactivated (`active = false`, reversible: a later listing reactivates
 //! it) after it was missed for the grace window, never deleted. Its local
 //! members stay, inert while it is inactive (every member read requires an
@@ -63,8 +62,6 @@ const MAX_CONSECUTIVE_PAGE_FAILURES: u32 = 3;
 /// upstream, not growth.
 const MAX_OFFSET: i64 = 50_000;
 const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
-/// Thumbnails probed per pass (only rows without a found one).
-const THUMBNAIL_PROBES: i64 = 500;
 /// The sweep refuses when its candidates exceed max(this, 20% of the active
 /// mirrored rows): a truncated but well-formed listing must not deactivate
 /// the catalogue.
@@ -74,9 +71,6 @@ const SWEEP_FUSE_MIN_CANDIDATES: i64 = 10;
 #[derive(Debug, Clone)]
 pub struct MirrorConfig {
     pub source: MirrorSource,
-    /// The base the upstream serves thumbnails under
-    /// (`{base}/social/communities/{id}/raw-thumbnail.png`).
-    pub thumbnail_base: MirrorSource,
     pub interval: Duration,
 }
 
@@ -100,6 +94,7 @@ pub struct PassOutcome {
     /// Rows whose id names a local (non-mirrored) community; left alone.
     pub local_conflicts: usize,
     pub failed_pages: usize,
+    /// Retained in the operator command JSON. The mirror no longer probes thumbnails.
     pub thumbnails_found: usize,
     pub deactivated: u64,
     /// The communities the sweep deactivated, for the worlds that list them.
@@ -156,11 +151,6 @@ pub fn extract(row: &Value) -> Option<UpstreamCommunity> {
             .unwrap_or(0)
             .max(0),
     })
-}
-
-/// The upstream thumbnail URL of a community.
-pub fn upstream_thumbnail(base: &MirrorSource, id: Uuid) -> String {
-    super::thumbnail_url(base.base(), &id.to_string())
 }
 
 /// Communities copied in: inserted new, or updated only where the row is
@@ -519,81 +509,12 @@ async fn run_pass_fenced(
         }
     }
 
-    out.thumbnails_found =
-        probe_thumbnails(client, pool, &cfg.thumbnail_base, cancel, fence).await?;
     let cutoff = (out.complete && out.upserted > 0).then(|| {
         let grace = chrono::Duration::from_std(grace).unwrap_or(chrono::Duration::hours(2));
         start.started_at - grace
     });
     finish_pass(pool, base, &mut out, cutoff, fence).await?;
     Ok(out)
-}
-
-/// HEADs the upstream thumbnail of the mirrored rows that have none yet;
-/// a 2xx image answer stores its URL. Anything else leaves the row for the
-/// next pass (the read path answers no thumbnail meanwhile).
-async fn probe_thumbnails(
-    client: &Outbound,
-    pool: &PgPool,
-    base: &MirrorSource,
-    cancel: &CancellationToken,
-    fence: Option<&Fence>,
-) -> Result<usize> {
-    let ids: Vec<Uuid> = match sqlx::query_scalar(
-        "SELECT community_id FROM social.community_mirror WHERE thumbnail_url IS NULL \
-         ORDER BY community_id LIMIT $1",
-    )
-    .bind(THUMBNAIL_PROBES)
-    .fetch_all(pool)
-    .await
-    {
-        Ok(ids) => ids,
-        Err(e) => {
-            tracing::warn!(error = %e, "community mirror: thumbnail candidates query failed");
-            return Ok(0);
-        }
-    };
-    let mut found = 0;
-    for id in ids {
-        if cancel.is_cancelled() {
-            break;
-        }
-        let url = upstream_thumbnail(base, id);
-        let is_image = match client.request(Method::HEAD, &url).send().await {
-            Ok(resp) => {
-                resp.status().is_success()
-                    && resp
-                        .headers()
-                        .get(axum::http::header::CONTENT_TYPE)
-                        .and_then(|v| v.to_str().ok())
-                        .is_some_and(|ct| ct.starts_with("image/"))
-            }
-            Err(e) => {
-                tracing::debug!(error = %e, url = %url, "community mirror: thumbnail probe failed");
-                false
-            }
-        };
-        if is_image {
-            let stored = async {
-                let mut tx = pool.begin().await?;
-                sqlx::query(
-                    "UPDATE social.community_mirror SET thumbnail_url = $2 WHERE community_id = $1",
-                )
-                .bind(id)
-                .bind(&url)
-                .execute(&mut *tx)
-                .await?;
-                commit(tx, fence).await
-            }
-            .await;
-            match stored {
-                Ok(()) => found += 1,
-                Err(e) if lease_was_replaced(&e) => return Err(e),
-                Err(e) => tracing::warn!(error = %e, "community mirror: thumbnail write failed"),
-            }
-        }
-    }
-    Ok(found)
 }
 
 #[derive(Debug, PartialEq, Eq)]
