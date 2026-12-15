@@ -44,7 +44,12 @@ impl LoopPacing {
     pub fn end(&mut self, paced: PacedLoop, _loop_end: Instant) {
         if paced.capped {
             if let Some(sleep_time) = paced.deadline.checked_duration_since(Instant::now()) {
-                self.sleeper.sleep(sleep_time);
+                if common::structs::multi_tenant() {
+                    // The grid absorbs a late wake without spending pod CPU spinning.
+                    spin_sleep::native_sleep(sleep_time);
+                } else {
+                    self.sleeper.sleep(sleep_time);
+                }
             }
         }
     }
@@ -63,9 +68,24 @@ impl PacedLoop {
     /// Before a pass: nothing to note natively.
     pub fn pass_start(&mut self) {}
 
-    /// Waits `wait`, until `next_pass`: the sleep the sleeper's accuracy is for.
-    pub fn wait(&mut self, _world: &mut World, _next_pass: Instant, wait: Duration) {
+    pub fn wait(&mut self, world: &mut World, _next_pass: Instant, wait: Duration) {
+        if self.capped && common::structs::multi_tenant() {
+            let mut updates = world.resource_mut::<crate::SceneUpdates>();
+            wait_for_reply(updates.receiver(), wait, self.last_wait_end);
+        } else {
+            spin_sleep::native_sleep(wait);
+        }
+    }
+}
+
+// While no scene can start, poll only the queue. The receive pass still owns every reply.
+fn wait_for_reply(receiver: &dcl_types::SceneResponseReceiver, mut wait: Duration, until: Instant) {
+    while receiver.is_empty() {
         spin_sleep::native_sleep(wait);
+        let Some(remaining) = until.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        wait = remaining.min(crate::SCENE_REPLY_POLL);
     }
 }
 
@@ -73,6 +93,28 @@ impl PacedLoop {
 mod tests {
     use super::*;
     use crate::loop_pacing::tests::{ms, T};
+
+    #[test]
+    fn a_queued_reply_ends_the_wait_and_stays_for_the_receive_pass() {
+        let (sender, mut receiver) = dcl_types::scene_response_channel();
+        let scene = dcl_types::SceneId::DUMMY;
+        sender
+            .try_send((scene, dcl_types::SceneResponse::WaitingForInspector))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        wait_for_reply(&receiver, Duration::from_secs(1), deadline);
+        assert!(Instant::now() < deadline);
+        assert_eq!(receiver.try_recv().unwrap().0, scene);
+    }
+
+    #[test]
+    fn an_empty_queue_waits_across_polls_only_until_the_frame_margin() {
+        let (_sender, receiver) = dcl_types::scene_response_channel();
+        let now = Instant::now();
+        let until = now + ms(3.0);
+        wait_for_reply(&receiver, crate::SCENE_REPLY_POLL, until);
+        assert!(Instant::now() >= until);
+    }
 
     #[test]
     fn the_loop_keeps_the_grid_and_its_waits_clear_of_it_by_the_sleepers_accuracy() {
