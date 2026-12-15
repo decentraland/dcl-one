@@ -4,6 +4,11 @@ import { describe, expect, it, vi } from 'vitest'
 import { ContextMenu, Submenu } from './ContextMenu'
 
 describe('ContextMenu', () => {
+  it('uses the menu surface for focusFirst when every row is disabled', () => {
+    render(<ContextMenu focusFirst items={[{ label: 'Disabled', disabled: true }]} />)
+    expect(screen.getByRole('menu')).toHaveFocus()
+  })
+
   it('focuses the first enabled option and names the group from its visible title', () => {
     render(<ContextMenu focusFirst items={[
       { kind: 'title', label: <span>Direction</span>, groupOptions: true },

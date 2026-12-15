@@ -104,6 +104,21 @@ function rowsOf(menu: HTMLElement): HTMLElement[] {
   )
 }
 
+// A disabled-only menu must receive Escape. Make its surface focusable only for that
+// keyboard interaction, so clicking empty space cannot take the game's movement keys.
+export function focusMenu(layer: HTMLElement | null, options?: FocusOptions): void {
+  const menu = layer?.matches('[role="menu"]') ? layer : layer?.querySelector<HTMLElement>('[role="menu"]')
+  if (!menu) return
+  const first = rowsOf(menu)[0]
+  if (first) first.focus(options)
+  else {
+    if (menu === document.activeElement) return
+    menu.tabIndex = -1
+    menu.addEventListener('blur', () => menu.removeAttribute('tabindex'), { once: true })
+    menu.focus(options)
+  }
+}
+
 /** The first enabled row of a list, where the focus goes as the keyboard opens it. */
 export const FIRST_ROW = '[role^="menuitem"]:not([aria-disabled="true"]):not(:disabled)'
 
@@ -147,7 +162,7 @@ export function ContextMenu({
   const closeList = useContext(CloseList)
   const root = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
-    if (focusFirst) root.current?.querySelector<HTMLElement>(FIRST_ROW)?.focus({ preventScroll: true })
+    if (focusFirst) focusMenu(root.current, { preventScroll: true })
   }, [focusFirst])
   const reasonsId = useId()
   // The row that is the menu's Tab stop: the last one focused, else the first enabled one.
@@ -466,7 +481,7 @@ export function Submenu({
   // Once the list is placed, so the focus does not scroll a clipping ancestor towards where it would have been.
   useLayoutEffect(() => {
     if (flip == null || !focusFirst) return
-    flyout.current?.querySelector<HTMLElement>(FIRST_ROW)?.focus()
+    focusMenu(flyout.current)
     setFocusFirst(false)
   }, [flip, focusFirst])
   const close = (): void => {
