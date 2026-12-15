@@ -71,7 +71,7 @@ The opt-in `PULSE_AVATAR_ADMISSION_URL` uses the existing moderator bearer. It m
 | Comms offers | Consumers |
 |---|---|
 | `CommsState::revoke(RoomRevocation)`, the one revocation entry point | worlds permission edits |
-| `CommsState::live_participants`, as Explore's `places::live::Participants` through root `serve_adapters::CommsParticipants`: reads only rooms one shared `ListRooms` (kept 3 s, a failure too) lists, whatever count it reports, and is unknown when that listing or a listed room's read fails. A room created after a listing reads empty for up to about 33 s (the 3 s listing plus Explore's 30 s cache) | explore live counts |
+| `CommsState::live_participants`: no caller since places and events count from the population view (see `places.md`); it stays until its removal | none |
 | `admission::handlers::participants`, the room read of `GET /scene-participants` | the presence archive (`src/presence/sources.rs`) |
 | ban status, presence, voice rooms | worlds policy and publish; social, `/worlds/status`; social call signalling |
 | signed `POST /get-server-scene-adapter`, `GET /scene-participants` | scene hosts |

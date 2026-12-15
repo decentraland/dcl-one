@@ -246,6 +246,13 @@ impl Population {
     pub fn total(&self) -> usize {
         self.index.by_wallet.len()
     }
+    /// Whether both states hold the same members under the same classification:
+    /// an island, discovery or gap change leaves this true, a member change or a
+    /// new Genesis realm makes it false. A reader that derives something from the
+    /// members can keep it while this holds.
+    pub fn same_members(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.index, &other.index)
+    }
     pub fn members(&self) -> impl Iterator<Item = &Member> {
         self.index.by_wallet.values()
     }
