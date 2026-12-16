@@ -517,10 +517,11 @@ function LandActivity({
   );
 }
 
-/** Why a LAND the Rentals contract holds takes no offers, in the sale box and the activity alike. */
 /** An Estate with no parcels. The registry doesn't transfer one: a purchase or an offer on it can only fail. */
 const hasNoLand = (land: LandNftData): boolean => land.kind === "estate" && land.size === 0;
 const NO_LAND_LINE = "This Estate has no parcels, so it can't be bought or receive offers.";
+
+/** Why a LAND the Rentals contract holds takes no offers, in the sale box and the activity alike. */
 const HELD_OFFERS_LINE = "Offers open again once this LAND is back from its rental.";
 
 /** A parcel inside an estate takes no offers or rentals on its own. */

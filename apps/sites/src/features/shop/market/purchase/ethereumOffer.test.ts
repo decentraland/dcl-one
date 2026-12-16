@@ -136,6 +136,7 @@ describe("sendAgain", () => {
 
   it.each([
     ["this one, which arrived first", "this", { kind: "sent" }],
+    ["none open, as this one may have arrived and ended since", "none", { kind: "unsure", trade: TRADE }],
     ["another one", "another", null],
   ] as const)("should tell which offer a node that refuses a second one has: %s", async (_which, after, end) => {
     const tried = again(["none", after], vi.fn(async () => Promise.reject(refused(409))));

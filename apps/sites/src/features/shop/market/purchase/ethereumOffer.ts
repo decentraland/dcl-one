@@ -84,6 +84,7 @@ export type HeldOffer = "this" | "another" | "none";
 /**
  * Posts again an offer nobody answered for, unless `held` finds that the first post arrived. Never signs. The node takes one
  * offer of an account on each token, so a 409 says that it has one, and `held` which: another, made elsewhere, stops this one.
+ * With none open by then, this one may have arrived and been accepted or cancelled since: nothing says that it wasn't sent.
  */
 export function sendAgain({ account, chainId, turn, closed, trade, held, post }: Pick<EthereumOfferSteps, "account" | "chainId" | "turn" | "closed" | "post"> & { trade: TradeCreation; held(): Promise<HeldOffer> }): Promise<EthereumOfferEnd> {
   const another = () => new OfferStoppedError("You have another offer on this, so this one wasn't sent.");
@@ -98,8 +99,9 @@ export function sendAgain({ account, chainId, turn, closed, trade, held, post }:
       closed.throwIfAborted();
       return postOnce(trade, post).catch(async (error: unknown) => {
         if (!(error instanceof OfferRefusedError) || error.status !== 409) throw error;
-        if ((await held()) === "this") return { kind: "sent" };
-        throw another();
+        const after = await held();
+        if (after === "another") throw another();
+        return after === "this" ? { kind: "sent" } : { kind: "unsure", trade };
       });
     },
     closed,
