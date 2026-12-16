@@ -1,0 +1,5 @@
+{
+  "name": "tiny-sdk7-simple-sdk",
+  "private": true,
+  "description": "scenes/simple built with the @dcl/sdk of library/js-sdk-toolchain, linked by the package above"
+}

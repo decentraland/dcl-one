@@ -1,0 +1,10 @@
+node_modules
+# written by codegen/generate.mjs, on demand
+src/generated
+# what the builds write
+scenes/*/*/bin
+scenes/*/*/main.crdt
+test/fixtures/*/*/bin
+test/fixtures/*/*/main.crdt
+# the road's models, copied from genesis-roads by tools/road-scene.mjs
+scenes/road/*/assets/roads

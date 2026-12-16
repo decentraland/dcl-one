@@ -1,0 +1,5 @@
+{
+  "name": "tiny-sdk7-road-sdk",
+  "private": true,
+  "description": "scenes/road built with the @dcl/sdk of library/js-sdk-toolchain, linked by the package above"
+}

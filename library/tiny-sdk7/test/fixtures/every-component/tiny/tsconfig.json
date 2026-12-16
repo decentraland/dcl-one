@@ -1,0 +1,5 @@
+{
+  "extends": "../../../../scenes/tsconfig.scene.json",
+  "compilerOptions": { "paths": { "@dcl/tiny-sdk7": ["../../../../src/index.ts"] } },
+  "include": ["src/**/*.ts", "../../../../src/system.d.ts"]
+}

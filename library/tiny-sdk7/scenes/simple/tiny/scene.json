@@ -1,0 +1,22 @@
+{
+  "ecs7": true,
+  "runtimeVersion": "7",
+  "display": {
+    "title": "tiny-sdk7 simple (tiny)",
+    "description": "Transform, GLTF and collider, built with @dcl/tiny-sdk7"
+  },
+  "main": "bin/index.js",
+  "scene": {
+    "parcels": ["0,0"],
+    "base": "0,0"
+  },
+  "spawnPoints": [
+    {
+      "name": "spawn",
+      "default": true,
+      "position": { "x": 8, "y": 0, "z": 2 },
+      "cameraTarget": { "x": 8, "y": 1, "z": 8 }
+    }
+  ],
+  "requiredPermissions": []
+}

@@ -1,0 +1,47 @@
+{
+  "ecs7": true,
+  "runtimeVersion": "7",
+  "display": {
+    "title": "tiny-sdk7 road (sdk)",
+    "description": "Genesis City road road_20_-64 (16 parcels), its static entities built with @dcl/sdk"
+  },
+  "main": "bin/index.js",
+  "scene": {
+    "parcels": [
+      "20,-64",
+      "21,-64",
+      "22,-64",
+      "23,-64",
+      "23,-63",
+      "23,-62",
+      "23,-61",
+      "23,-60",
+      "23,-59",
+      "23,-58",
+      "23,-57",
+      "23,-56",
+      "23,-55",
+      "21,-54",
+      "22,-54",
+      "23,-54"
+    ],
+    "base": "20,-64"
+  },
+  "spawnPoints": [
+    {
+      "name": "road",
+      "default": true,
+      "position": {
+        "x": 8,
+        "y": 0,
+        "z": 8
+      },
+      "cameraTarget": {
+        "x": 8,
+        "y": 1,
+        "z": 12
+      }
+    }
+  ],
+  "requiredPermissions": []
+}

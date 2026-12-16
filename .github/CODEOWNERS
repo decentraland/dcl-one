@@ -64,6 +64,7 @@
 
 # sdk
 # UNASSIGNED /library/js-sdk-toolchain/
+# UNASSIGNED /library/tiny-sdk7/
 # UNASSIGNED /library/hashing/
 # UNASSIGNED /.github/workflows/sdk.yml
 # UNASSIGNED /.github/workflows/sdk-release.yml

@@ -1,0 +1,4 @@
+# esbuild takes its binary from its optional platform package; protobufjs's script is not needed.
+allowBuilds:
+  esbuild: false
+  protobufjs: false

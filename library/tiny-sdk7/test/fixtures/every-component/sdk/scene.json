@@ -1,0 +1,15 @@
+{
+  "ecs7": true,
+  "runtimeVersion": "7",
+  "display": {
+    "title": "tiny-sdk7 test every-component (sdk)"
+  },
+  "main": "bin/index.js",
+  "scene": {
+    "parcels": [
+      "0,0"
+    ],
+    "base": "0,0"
+  },
+  "requiredPermissions": []
+}
