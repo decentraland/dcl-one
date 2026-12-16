@@ -11,7 +11,7 @@ export class EditorPage {
 
   /**
    * Waits until the editor and inspector iframe are interactive: the dependencies are installed
-   * and the covers over the editor are gone.
+   * and the editor says it is ready under Bevy, which a new scene opens in.
    */
   async waitReady() {
     await expect(this.page.locator('[data-testid="editor-page"]')).toBeVisible({
@@ -23,10 +23,12 @@ export class EditorPage {
     await expect(this.page.locator('[data-testid="install-backdrop"]:visible')).toHaveCount(0, {
       timeout: SCENE_READY_TIMEOUT,
     });
-    // Opening a scene can switch the renderer; this covers the iframe until it is ready again.
-    await expect(this.page.locator('.reload-overlay')).toHaveCount(0, {
-      timeout: SCENE_READY_TIMEOUT,
-    });
+    // Not the absence of `.reload-overlay`, which is also absent before the switch to Bevy begins.
+    await expect(this.page.locator('[data-testid="editor-page"]')).toHaveAttribute(
+      'data-ready-renderer',
+      'bevy',
+      { timeout: SCENE_READY_TIMEOUT },
+    );
   }
 
   /** Imports a `.glb` from the filesystem through the inspector's file input. */
