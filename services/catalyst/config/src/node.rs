@@ -332,19 +332,16 @@ impl NodeConfig {
         Ok(())
     }
 
-    // A single lease covers every enabled phase. In a multi-process deployment
-    // require an explicit choice before a partial provider can own that lease.
-    fn shared_fleet(&self) -> bool {
-        self.runs_fleet_jobs()
-            && self.job_leases_enabled
-            && (self.fleet_jobs_standby || self.fleet_api_processes > 1)
+    // Even a single API process can overlap its replacement during rollout.
+    fn contends_for_fleet_leases(&self) -> bool {
+        self.runs_fleet_jobs() && self.job_leases_enabled
     }
 
     pub fn check_world_owner_sources(&self, names: bool, ens: bool) -> anyhow::Result<()> {
         use FleetRequirement::{WorldEns, WorldNames};
         self.check_fleet_requirement(WorldNames, names)?;
         self.check_fleet_requirement(WorldEns, ens)?;
-        if self.shared_fleet()
+        if self.contends_for_fleet_leases()
             && names != ens
             && !self.fleet_jobs_require.contains(&WorldNames)
             && !self.fleet_jobs_require.contains(&WorldEns)
@@ -360,7 +357,7 @@ impl NodeConfig {
         use FleetRequirement::{CreditsUsageCollect, CreditsUsageFold};
         self.check_fleet_requirement(CreditsUsageFold, configured && writer)?;
         self.check_fleet_requirement(CreditsUsageCollect, configured && !writer)?;
-        if self.shared_fleet()
+        if self.contends_for_fleet_leases()
             && configured
             && !writer
             && !self.fleet_jobs_require.contains(&CreditsUsageCollect)
@@ -577,15 +574,16 @@ mod tests {
             .unwrap()
             .node;
         cfg.fleet_jobs_require.clear();
-        cfg.job_leases_enabled = true;
+        cfg.job_leases_enabled = false;
         cfg.fleet_jobs_enabled = true;
-        cfg.fleet_api_processes = 1;
+        cfg.fleet_jobs_standby = false;
         cfg.check_usage_mode(true, false).unwrap();
         cfg.check_world_owner_sources(true, false).unwrap();
-        for (primary, standby) in [(true, false), (false, true)] {
-            cfg.fleet_jobs_enabled = primary;
+        cfg.job_leases_enabled = true;
+        for (standby, processes) in [(false, 1), (false, 2), (true, 1)] {
+            cfg.fleet_jobs_enabled = !standby;
             cfg.fleet_jobs_standby = standby;
-            cfg.fleet_api_processes = if standby { 1 } else { 2 };
+            cfg.fleet_api_processes = processes;
             cfg.fleet_jobs_require.clear();
             assert!(cfg.check_world_owner_sources(false, true).is_err());
             assert!(cfg.check_world_owner_sources(true, false).is_err());
@@ -604,6 +602,8 @@ mod tests {
             assert!(cfg.check_usage_mode(true, false).is_err());
         }
         cfg.fleet_jobs_standby = false;
+        cfg.check_world_owner_sources(true, false).unwrap();
+        cfg.check_usage_mode(true, false).unwrap();
         cfg.check_world_owner_sources(false, false).unwrap();
         cfg.check_usage_mode(false, false).unwrap();
     }

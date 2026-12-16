@@ -714,6 +714,8 @@ def runtime_env(config, refuse_exposed_relayer=True):
             'ETH_COLLECTIONS_SUBGRAPH_URL': 'https://subgraph.decentraland.org/collections-ethereum-mainnet',
             'MATIC_COLLECTIONS_SUBGRAPH_URL': 'https://subgraph.decentraland.org/collections-matic-mainnet',
             'MARKETPLACE_SUBGRAPH_URL': 'https://subgraph.decentraland.org/marketplace',
+            # Both online profiles reconcile world owners through NAMEs only.
+            'FLEET_JOBS_REQUIRE': 'world-names',
             'MARKETPLACE_NFT_INDEX_ENABLED': 'true', 'LAND_AUTHZ_INDEX_ENABLED': 'true',
             'SHOP_RENTALS_INDEX_ENABLED': 'true',
             # The Shop's listings wait for the trade-events index to be current on both networks (its
