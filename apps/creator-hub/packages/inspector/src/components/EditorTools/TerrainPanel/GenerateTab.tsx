@@ -9,7 +9,7 @@ import { Segmented, numberOf } from './controls';
 import type { Props } from './controls';
 
 import styles from './TerrainPanel.module.css';
-import { Hint } from './Hint';
+import { Hint, Info } from './Hint';
 
 /** How long the form rests before the viewport previews it again. */
 const PREVIEW_DELAY_MS = 150;
@@ -208,6 +208,9 @@ const HeightmapForm: React.FC<Props & { busy: boolean; close(): void }> = ({
           {image ? 'Choose another…' : 'Choose an image…'}
         </Button>
         {image && <span className={styles.hint}>{image.name}</span>}
+        <Info
+          text={`Black is the lowest ground and white the highest; the image's top is the scene's north. A 16-bit greyscale PNG gives the smoothest slopes; JPEG and WebP are read at 8 bits. Up to ${MAX_HEIGHTMAP_SIDE} pixels a side. Heights stop at this scene's limit of ${state.maxHeight.toFixed(1)} m.`}
+        />
       </div>
       <input
         ref={fileInput}
@@ -264,12 +267,6 @@ const HeightmapForm: React.FC<Props & { busy: boolean; close(): void }> = ({
         value={settings.smooth}
         onChange={e => set({ smooth: numberOf(e) })}
       />
-      <p className={styles.hint}>
-        Black is the lowest ground and white the highest; the image's top is the scene's north. A
-        16-bit greyscale PNG gives the smoothest slopes; JPEG and WebP are read at 8 bits. Up to{' '}
-        {MAX_HEIGHTMAP_SIDE} pixels a side. Heights stop at this scene's limit of{' '}
-        {state.maxHeight.toFixed(1)} m.
-      </p>
       <ApplyBar
         busy={busy}
         canApply={!!image}

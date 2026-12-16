@@ -10,7 +10,7 @@ import { CommitRange, Segmented } from './controls';
 import type { Props } from './controls';
 
 import styles from './TerrainPanel.module.css';
-import { Hint } from './Hint';
+import { Hint, WithInfo } from './Hint';
 
 type Busy = Props & { busy: boolean };
 
@@ -41,7 +41,10 @@ export const MasksBlock: React.FC<Props & { tab: MaskTab }> = ({ state, perform,
   const mask = state.masks[tab];
   const set = (patch: Partial<typeof mask>) => void perform({ type: 'setMask', tab, mask: patch });
   return (
-    <Accordion label="Limit the brush">
+    <Accordion
+      label="Limit the brush"
+      initialOpen={false}
+    >
       <div className={styles.layerEditor}>
         <p className={styles.hint}>
           Keep the brush off some ground: only on slopes in a range
@@ -94,15 +97,15 @@ export const MasksBlock: React.FC<Props & { tab: MaskTab }> = ({ state, perform,
             })}
           </div>
         )}
-        <CheckboxField
-          label="Draw a locked area (L)"
-          checked={state.brush.lockPaint}
-          onChange={e => void perform({ type: 'setBrush', brush: { lockPaint: e.target.checked } })}
-        />
-        <p className={styles.hint}>
-          While on, the brush marks ground as locked (outlined in red) and Shift unlocks it. No
-          brush changes locked ground.
-        </p>
+        <WithInfo text="While on, the brush marks ground as locked (outlined in red) and Shift unlocks it. No brush changes locked ground.">
+          <CheckboxField
+            label="Draw a locked area (L)"
+            checked={state.brush.lockPaint}
+            onChange={e =>
+              void perform({ type: 'setBrush', brush: { lockPaint: e.target.checked } })
+            }
+          />
+        </WithInfo>
       </div>
     </Accordion>
   );
@@ -193,20 +196,25 @@ export const LayerSettings: React.FC<Busy & { index: number }> = ({
     : (COVER_PRESETS.find(preset => preset.texture === layer.texture)?.id ?? 'custom');
   return (
     <>
-      <Accordion label="Automatic">
+      <Accordion
+        label="Automatic"
+        initialOpen={false}
+      >
         <div className={styles.layerEditor}>
-          <CheckboxField
-            label="Cover ground by slope"
-            checked={!!rule}
-            disabled={busy}
-            onChange={e =>
-              setLayer({
-                rule: e.target.checked
-                  ? { slopeMin: 30, slopeMax: 90, heightMin: 0, heightMax: MAX_RULE_HEIGHT }
-                  : null,
-              })
-            }
-          />
+          <WithInfo text="Ground nobody painted takes this layer where it matches; later layers win. Hand paint always wins: the Auto swatch (0) hands ground back to the rules.">
+            <CheckboxField
+              label="Cover ground by slope"
+              checked={!!rule}
+              disabled={busy}
+              onChange={e =>
+                setLayer({
+                  rule: e.target.checked
+                    ? { slopeMin: 30, slopeMax: 90, heightMin: 0, heightMax: MAX_RULE_HEIGHT }
+                    : null,
+                })
+              }
+            />
+          </WithInfo>
           {rule && (
             <>
               <div className={styles.pair}>
@@ -251,13 +259,12 @@ export const LayerSettings: React.FC<Busy & { index: number }> = ({
               </div>
             </>
           )}
-          <p className={styles.hint}>
-            Ground nobody painted takes this layer where it matches; later layers win. Hand paint
-            always wins: the Auto swatch (0) hands ground back to the rules.
-          </p>
         </div>
       </Accordion>
-      <Accordion label="Material">
+      <Accordion
+        label="Material"
+        initialOpen={false}
+      >
         <div className={styles.layerEditor}>
           <ColorPicker
             label="Colour"
@@ -286,37 +293,44 @@ export const LayerSettings: React.FC<Busy & { index: number }> = ({
           </Hint>
         </div>
       </Accordion>
-      <Accordion label="Cover">
+      <Accordion
+        label="Cover"
+        initialOpen={false}
+      >
         <div className={styles.layerEditor}>
-          <Segmented
-            label="Cover"
-            value={coverKind}
-            disabled={busy}
-            options={[
-              { value: 'none', label: 'None', hint: 'The layer only colours the ground' },
-              ...COVER_PRESETS.map(preset => ({
-                value: preset.id,
-                label: preset.name,
-                hint: `Turns this layer into ${preset.name.toLowerCase()} lying on the ground`,
-              })),
-              ...(coverKind === 'custom'
-                ? [{ value: 'custom', label: 'Own texture', hint: 'A cover with its own texture' }]
-                : []),
-            ]}
-            onChange={kind => {
-              if (kind !== 'custom') {
-                void perform({
-                  type: 'setLayerCover',
-                  index,
-                  preset: kind === 'none' ? null : kind,
-                });
-              }
-            }}
-          />
-          <p className={styles.hint}>
-            A cover lies on the ground and raises it a little, like snow or sand. None takes it
-            away; the layer keeps its paint.
-          </p>
+          <WithInfo text="A cover lies on the ground and raises it a little, like snow or sand. None takes it away; the layer keeps its paint.">
+            <Segmented
+              label="Cover"
+              value={coverKind}
+              disabled={busy}
+              options={[
+                { value: 'none', label: 'None', hint: 'The layer only colours the ground' },
+                ...COVER_PRESETS.map(preset => ({
+                  value: preset.id,
+                  label: preset.name,
+                  hint: `Turns this layer into ${preset.name.toLowerCase()} lying on the ground`,
+                })),
+                ...(coverKind === 'custom'
+                  ? [
+                      {
+                        value: 'custom',
+                        label: 'Own texture',
+                        hint: 'A cover with its own texture',
+                      },
+                    ]
+                  : []),
+              ]}
+              onChange={kind => {
+                if (kind !== 'custom') {
+                  void perform({
+                    type: 'setLayerCover',
+                    index,
+                    preset: kind === 'none' ? null : kind,
+                  });
+                }
+              }}
+            />
+          </WithInfo>
           {cover && (
             <>
               <CommitRange

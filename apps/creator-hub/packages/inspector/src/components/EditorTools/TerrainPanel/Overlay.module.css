@@ -122,17 +122,119 @@
   gap: 12px;
   min-height: 0;
   padding: 14px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
   border-radius: var(--r-card);
   background: var(--glass);
   box-shadow: var(--float-shadow);
 }
 
-.card > *,
+.card > :not(.cardBody),
+.cardBody > *,
 .popoverBody > *,
 .inset > * {
   flex-shrink: 0;
+}
+
+/* Under a card's pictures: the part that scrolls when the panel meets the viewport's foot. */
+.cardBody {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  margin: 0 -14px -14px;
+  padding: 0 14px 14px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.cardBody:empty {
+  display: none;
+}
+
+.moreSection {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.moreRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 0 0;
+  border: 0;
+  background: none;
+  color: var(--ui-designer-text);
+  font-weight: 600;
+  text-align: left;
+}
+
+.moreRow:hover {
+  color: var(--accent);
+}
+
+.moreRow .changedDot {
+  position: static;
+  box-shadow: none;
+}
+
+.moreChevron {
+  width: 16px;
+  height: 16px;
+  margin-left: auto;
+  color: var(--ui-muted);
+  transition: transform 0.15s ease;
+}
+
+.moreRow[aria-expanded="true"] .moreChevron {
+  transform: rotate(180deg);
+}
+
+.moreBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.moreBody > * {
+  flex-shrink: 0;
+}
+
+/* An ⓘ beside a control: its longer explanation, on hover or focus. */
+.info {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: flex-start;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--ui-muted);
+}
+
+.info:hover {
+  color: var(--ui-designer-text);
+}
+
+.info svg {
+  width: 16px;
+  height: 16px;
+}
+
+.labelled {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.labelled > :first-child {
+  flex: 1;
+  min-width: 0;
 }
 
 .cardHeader {
@@ -901,10 +1003,6 @@
   .side {
     left: 80px;
   }
-}
-
-.moreButton {
-  position: relative;
 }
 
 .changedDot {

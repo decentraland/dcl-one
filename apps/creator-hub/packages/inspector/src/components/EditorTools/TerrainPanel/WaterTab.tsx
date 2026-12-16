@@ -37,7 +37,10 @@ const DepthColour: React.FC<Props & { busy: boolean; body: TerrainWaterView }> =
     });
   const colour = (rgba: Rgba, hex: string): Rgba => [...linearOfHex(hex), rgba[3]];
   return (
-    <Accordion label="Depth colour">
+    <Accordion
+      label="Depth colour"
+      initialOpen={false}
+    >
       <div className={styles.layerEditor}>
         <CheckboxField
           label="Colour by depth"

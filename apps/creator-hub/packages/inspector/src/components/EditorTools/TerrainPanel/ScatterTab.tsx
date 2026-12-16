@@ -11,7 +11,7 @@ import type { Props } from './controls';
 import type { TerrainAction } from '../../../lib/tools/terrain/session';
 
 import styles from './TerrainPanel.module.css';
-import { Hint } from './Hint';
+import { Hint, WithInfo } from './Hint';
 
 /** Where a model's copies may stand around water, as the scatter tab offers it. */
 const WATER_PLACES: { value: ScatterWater; label: string; hint: string }[] = [
@@ -249,17 +249,19 @@ const GrassMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }
               }
             />
           </Hint>
-          <ColorPicker
-            label="Colour"
-            value={hexOfLinear(grass.color)}
-            disabled={busy}
-            onChange={e =>
-              void perform({
-                type: 'setGrass',
-                patch: { color: linearOfHex(String(e.target.value)) },
-              })
-            }
-          />
+          <WithInfo text="Colour is for all grass; give a layer its own colour to keep, say, dry grass on Dirt and green grass on Grass.">
+            <ColorPicker
+              label="Colour"
+              value={hexOfLinear(grass.color)}
+              disabled={busy}
+              onChange={e =>
+                void perform({
+                  type: 'setGrass',
+                  patch: { color: linearOfHex(String(e.target.value)) },
+                })
+              }
+            />
+          </WithInfo>
           {state.layers
             .filter(layer => grass.layers.includes(layer.id))
             .map(layer => {
@@ -294,23 +296,17 @@ const GrassMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }
                 </div>
               );
             })}
-          <p className={styles.hint}>
-            Colour is for all grass; give a layer its own colour to keep, say, dry grass on Dirt and
-            green grass on Grass.
-          </p>
-          <CommitRange
-            label="Triangles per parcel"
-            min={0}
-            max={MAX_GRASS_BUDGET}
-            step={100}
-            value={grass.budget}
-            disabled={busy}
-            onCommit={budget => void perform({ type: 'setGrass', patch: { budget } })}
-          />
-          <p className={styles.hint}>
-            Each tuft is 4 triangles. Past the budget a parcel's grass thins evenly, so the scene
-            stays inside its triangle limit.
-          </p>
+          <WithInfo text="Each tuft is 4 triangles. Past the budget a parcel's grass thins evenly, so the scene stays inside its triangle limit.">
+            <CommitRange
+              label="Triangles per parcel"
+              min={0}
+              max={MAX_GRASS_BUDGET}
+              step={100}
+              value={grass.budget}
+              disabled={busy}
+              onCommit={budget => void perform({ type: 'setGrass', patch: { budget } })}
+            />
+          </WithInfo>
         </div>
       </Accordion>
     </>

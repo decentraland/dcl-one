@@ -5,13 +5,12 @@ import type { Biome } from '../../../lib/tools/terrain/biomes';
 import { BUILTIN_TEXTURES } from '../../../lib/tools/terrain/layers';
 import type { TerrainState } from '../../../lib/tools/terrain/session';
 import type { Props } from './controls';
-import { BrushSliders } from './cards';
+import { BrushSliders, CardBody } from './cards';
+import type { CardProps } from './cards';
 import { usePreview } from './preview';
 import { BIOME_ART } from './pictures';
 
 import styles from './Overlay.module.css';
-
-type CardProps = Props & { busy: boolean; openMore(): void };
 
 /** A patch of ground the biome brush painted. */
 const BiomeArt: React.FC<{ biome: Biome; big?: boolean }> = ({ biome, big }) => (
@@ -33,7 +32,7 @@ const ready = (state: TerrainState, biome: Biome) => {
   );
 };
 
-export const BiomeCard: React.FC<CardProps> = ({ state, perform, busy }) => {
+export const BiomeCard: React.FC<CardProps> = ({ state, perform, busy, more }) => {
   const hover = usePreview();
   const current = biomeById(state.brush.biome);
   return (
@@ -69,18 +68,20 @@ export const BiomeCard: React.FC<CardProps> = ({ state, perform, busy }) => {
           </button>
         ))}
       </div>
-      <p
-        className={styles.status}
-        aria-live="polite"
-      >
-        {ready(state, current)
-          ? `${current.line}. Shift clears its plants`
-          : `The first stroke adds ${current.label.toLowerCase()}'s texture and models to the scene`}
-      </p>
-      <BrushSliders
-        state={state}
-        perform={perform}
-      />
+      <CardBody more={more}>
+        <p
+          className={styles.status}
+          aria-live="polite"
+        >
+          {ready(state, current)
+            ? `${current.line}. Shift clears its plants`
+            : `The first stroke adds ${current.label.toLowerCase()}'s texture and models to the scene`}
+        </p>
+        <BrushSliders
+          state={state}
+          perform={perform}
+        />
+      </CardBody>
     </>
   );
 };

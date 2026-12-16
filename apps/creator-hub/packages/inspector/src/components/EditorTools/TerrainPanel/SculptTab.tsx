@@ -12,7 +12,7 @@ import { BrushBlock, CommitRange, Segmented, numberOf } from './controls';
 import type { Props } from './controls';
 
 import styles from './TerrainPanel.module.css';
-import { Hint } from './Hint';
+import { Hint, WithInfo } from './Hint';
 
 /** The hole brush's floor and the walls around holes. */
 const HolesBlock: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => (
@@ -21,16 +21,17 @@ const HolesBlock: React.FC<Props & { busy: boolean }> = ({ state, perform, busy 
       Drag to cut holes through the ground and its collider · Shift fills them. Use holes for cave
       mouths and tunnels you build with models.
     </p>
-    <CheckboxField
-      label="Dark floor under new holes"
-      checked={state.brush.holeFloor}
-      onChange={e => void perform({ type: 'setBrush', brush: { holeFloor: e.target.checked } })}
-    />
-    <p className={styles.hint}>
-      Turn it off to see into a cave you place below the hole. Cutting over a hole again changes its
-      floor.
-    </p>
-    <Accordion label="Hole walls">
+    <WithInfo text="Turn it off to see into a cave you place below the hole. Cutting over a hole again changes its floor.">
+      <CheckboxField
+        label="Dark floor under new holes"
+        checked={state.brush.holeFloor}
+        onChange={e => void perform({ type: 'setBrush', brush: { holeFloor: e.target.checked } })}
+      />
+    </WithInfo>
+    <Accordion
+      label="Hole walls"
+      initialOpen={false}
+    >
       <div className={styles.layerEditor}>
         <CommitRange
           label="Wall depth (m)"
@@ -106,7 +107,10 @@ const StampBlock: React.FC<Props & { busy: boolean }> = ({ state, perform, busy 
         value={b.stampRotation}
         onChange={e => void perform({ type: 'setBrush', brush: { stampRotation: numberOf(e) } })}
       />
-      <Accordion label="Jitter">
+      <Accordion
+        label="Jitter"
+        initialOpen={false}
+      >
         <div className={styles.layerEditor}>
           <RangeField
             label="Random turn (°)"

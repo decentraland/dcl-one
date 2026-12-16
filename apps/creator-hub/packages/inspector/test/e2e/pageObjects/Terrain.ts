@@ -39,11 +39,11 @@ class TerrainPageObject {
       .waitFor({ state: 'visible' });
   }
 
-  /** Open the current tool's "⋯" settings. */
+  /** Open the current tool's "More settings" section, under its card. */
   async more() {
-    const button = page.getByRole('button', { name: 'More settings' });
+    const button = page.getByRole('button', { name: /^More settings/ });
     if ((await button.getAttribute('aria-expanded')) !== 'true') await button.click();
-    return page.getByRole('dialog', { name: / settings$/ });
+    return page.getByRole('group', { name: 'More settings' });
   }
 
   /** The names of the water bodies the Water tool's settings list. */

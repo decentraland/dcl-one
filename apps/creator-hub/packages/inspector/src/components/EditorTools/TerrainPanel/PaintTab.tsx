@@ -11,7 +11,7 @@ import { BrushBlock, CommitRange, Segmented } from './controls';
 import type { Props } from './controls';
 
 import styles from './TerrainPanel.module.css';
-import { Hint } from './Hint';
+import { Hint, Info, WithInfo } from './Hint';
 
 /** Name, texture, border and removal of the layer the brush lays down. */
 const LayerEditor: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => {
@@ -65,15 +65,17 @@ const LayerEditor: React.FC<Props & { busy: boolean }> = ({ state, perform, busy
           void perform({ type: 'setLayerTexture', index, image: { path: String(e.target.value) } })
         }
       />
-      <CommitRange
-        label="Soft edge (m)"
-        min={0}
-        max={2}
-        step={0.25}
-        value={layer.edge}
-        disabled={busy}
-        onCommit={edge => void perform({ type: 'setLayerEdge', index, edge })}
-      />
+      <WithInfo text="How far the layer wanders into its neighbours; 0 follows the grid.">
+        <CommitRange
+          label="Soft edge (m)"
+          min={0}
+          max={2}
+          step={0.25}
+          value={layer.edge}
+          disabled={busy}
+          onCommit={edge => void perform({ type: 'setLayerEdge', index, edge })}
+        />
+      </WithInfo>
       <div className={styles.buttons}>
         <Button
           variant="secondary"
@@ -83,6 +85,7 @@ const LayerEditor: React.FC<Props & { busy: boolean }> = ({ state, perform, busy
         >
           Import image…
         </Button>
+        <Info text="Any PNG, JPEG or WebP image: one that isn't a power of two on each side, or is over 1024 pixels, is resized to fit. Textures repeat every 4 m." />
         <Hint label="Ground painted with this layer shows the first layer">
           <Button
             variant="outline"
@@ -105,11 +108,6 @@ const LayerEditor: React.FC<Props & { busy: boolean }> = ({ state, perform, busy
           e.target.value = '';
         }}
       />
-      <p className={styles.hint}>
-        Any PNG, JPEG or WebP image: one that isn't a power of two on each side, or is over 1024
-        pixels, is resized to fit. Textures repeat every 4 m. A soft edge wanders into the
-        neighbouring layers; 0 follows the grid.
-      </p>
       <PaintFromImage
         state={state}
         perform={perform}
@@ -155,7 +153,10 @@ const PaintFromImage: React.FC<Props & { busy: boolean; index: number }> = ({
   };
   if (!layer) return null;
   return (
-    <Accordion label="Paint from image…">
+    <Accordion
+      label="Paint from image…"
+      initialOpen={false}
+    >
       <div className={styles.layerEditor}>
         <div className={styles.row}>
           <Button
@@ -197,27 +198,27 @@ const PaintFromImage: React.FC<Props & { busy: boolean; index: number }> = ({
           value={Math.round(threshold * 100)}
           onChange={e => setThreshold(Number((e.target as HTMLInputElement).value) / 100)}
         />
-        <Button
-          variant="primary"
-          size="sm"
-          disabled={busy || !image}
-          onClick={() =>
-            image &&
-            void perform({
-              type: 'paintLayerFromImage',
-              index,
-              image: image.grey,
-              fit,
-              threshold,
-            })
-          }
+        <WithInfo
+          text={`A greyscale image, top edge north, laid over the scene like a heightmap: white ground takes ${layer.name}, black keeps what it has. Locked ground stays as it is. One undo step.`}
         >
-          Paint {layer.name}
-        </Button>
-        <p className={styles.hint}>
-          A greyscale image, top edge north, laid over the scene like a heightmap: white ground
-          takes {layer.name}, black keeps what it has. Locked ground stays as it is. One undo step.
-        </p>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={busy || !image}
+            onClick={() =>
+              image &&
+              void perform({
+                type: 'paintLayerFromImage',
+                index,
+                image: image.grey,
+                fit,
+                threshold,
+              })
+            }
+          >
+            Paint {layer.name}
+          </Button>
+        </WithInfo>
       </div>
     </Accordion>
   );
@@ -231,22 +232,27 @@ const TintMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy })
       perform={perform}
       basics={false}
     />
-    <Accordion label="Colour variation">
+    <Accordion
+      label="Colour variation"
+      initialOpen={false}
+    >
       <div className={styles.layerEditor}>
-        <CommitRange
-          label="Strength"
-          min={0}
-          max={1}
-          step={0.05}
-          value={state.variation.strength}
-          disabled={busy}
-          onCommit={strength =>
-            void perform({
-              type: 'setLook',
-              patch: { variation: { ...state.variation, strength } },
-            })
-          }
-        />
+        <WithInfo text="Large, soft patches of lighter and darker ground over the whole terrain, so a texture doesn't look repeated.">
+          <CommitRange
+            label="Strength"
+            min={0}
+            max={1}
+            step={0.05}
+            value={state.variation.strength}
+            disabled={busy}
+            onCommit={strength =>
+              void perform({
+                type: 'setLook',
+                patch: { variation: { ...state.variation, strength } },
+              })
+            }
+          />
+        </WithInfo>
         <CommitRange
           label="Patch size (m)"
           min={4}
@@ -258,10 +264,6 @@ const TintMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy })
             void perform({ type: 'setLook', patch: { variation: { ...state.variation, size } } })
           }
         />
-        <p className={styles.hint}>
-          Large, soft patches of lighter and darker ground over the whole terrain, so a texture
-          doesn't look repeated.
-        </p>
       </div>
     </Accordion>
   </>
@@ -349,6 +351,7 @@ export const NewLayer: React.FC<Props & { busy: boolean; onDone: () => void }> =
         >
           Your own image…
         </Button>
+        <Info text="Any PNG, JPEG or WebP image; it is resized to a power of two on each side, at most 1024 pixels, if it needs to be." />
         <Button
           variant="outline"
           size="sm"
@@ -368,10 +371,6 @@ export const NewLayer: React.FC<Props & { busy: boolean; onDone: () => void }> =
           e.target.value = '';
         }}
       />
-      <p className={styles.hint}>
-        Any PNG, JPEG or WebP image; it is resized to a power of two on each side, at most 1024
-        pixels, if it needs to be.
-      </p>
     </div>
   );
 };

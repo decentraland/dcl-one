@@ -30,7 +30,27 @@ import { SCATTER_ART, WATER_ART } from './pictures';
 import styles from './Overlay.module.css';
 import { Hint } from './Hint';
 
-type CardProps = Props & { busy: boolean; openMore(): void };
+export type CardProps = Props & {
+  busy: boolean;
+  /** Opens the tool's further settings under the card and brings them into view. */
+  openMore(): void;
+  /** The tool's further settings, shown at the end of the part of the card that scrolls. */
+  more: React.ReactNode;
+};
+
+/**
+ * Everything of a card under its pictures, followed by the tool's further settings. This part
+ * scrolls when the panel is taller than the viewport; the pictures above it stay put.
+ */
+export const CardBody: React.FC<{ more: React.ReactNode; children?: React.ReactNode }> = ({
+  more,
+  children,
+}) => (
+  <div className={styles.cardBody}>
+    {children}
+    {more}
+  </div>
+);
 
 // Pictures of each preset as the tool makes it on a 3×3 scene, taken in the Bevy viewport from
 // one camera in a low morning sun so the slopes shade, cropped inside the scene.
@@ -140,7 +160,7 @@ const KIND_TILES: { kind: SculptKind; label: string; icon: React.ReactNode; titl
   },
 ];
 
-export const SculptCard: React.FC<CardProps> = ({ state, perform }) => {
+export const SculptCard: React.FC<CardProps> = ({ state, perform, more }) => {
   const hover = usePreview();
   const kind = state.brush.kind;
   const plain = kind !== 'ramp' && kind !== 'stamp' && kind !== 'holes';
@@ -171,47 +191,49 @@ export const SculptCard: React.FC<CardProps> = ({ state, perform }) => {
           </button>
         ))}
       </div>
-      {kind === 'stamp' && (
-        <div
-          className={styles.chips}
-          role="radiogroup"
-          aria-label="Stamp"
-        >
-          {state.stamps.map(st => (
-            <button
-              key={st.id}
-              type="button"
-              role="radio"
-              aria-checked={state.brush.stamp === st.id}
-              className={styles.chip}
-              onClick={() => void perform({ type: 'setBrush', brush: { stamp: st.id } })}
-            >
-              {st.name}
-            </button>
-          ))}
-        </div>
-      )}
-      {kind === 'ramp' && (
-        <p
-          className={styles.status}
-          aria-live="polite"
-        >
-          {state.rampStart
-            ? `From ${state.rampStart.y.toFixed(2)} m · click the end`
-            : 'Click the start'}
-        </p>
-      )}
-      <BrushSliders
-        state={state}
-        perform={perform}
-        strength={plain}
-        sizeLabel={kind === 'ramp' ? 'Width' : 'Size'}
-      />
+      <CardBody more={more}>
+        {kind === 'stamp' && (
+          <div
+            className={styles.chips}
+            role="radiogroup"
+            aria-label="Stamp"
+          >
+            {state.stamps.map(st => (
+              <button
+                key={st.id}
+                type="button"
+                role="radio"
+                aria-checked={state.brush.stamp === st.id}
+                className={styles.chip}
+                onClick={() => void perform({ type: 'setBrush', brush: { stamp: st.id } })}
+              >
+                {st.name}
+              </button>
+            ))}
+          </div>
+        )}
+        {kind === 'ramp' && (
+          <p
+            className={styles.status}
+            aria-live="polite"
+          >
+            {state.rampStart
+              ? `From ${state.rampStart.y.toFixed(2)} m · click the end`
+              : 'Click the start'}
+          </p>
+        )}
+        <BrushSliders
+          state={state}
+          perform={perform}
+          strength={plain}
+          sizeLabel={kind === 'ramp' ? 'Width' : 'Size'}
+        />
+      </CardBody>
     </>
   );
 };
 
-export const PaintCard: React.FC<CardProps> = ({ state, perform, busy, openMore }) => {
+export const PaintCard: React.FC<CardProps> = ({ state, perform, busy, openMore, more }) => {
   const hover = usePreview();
   const [adding, setAdding] = useState(false);
   const tint = state.brush.paintMode === 'tint';
@@ -292,55 +314,57 @@ export const PaintCard: React.FC<CardProps> = ({ state, perform, busy, openMore 
           </Hint>
         )}
       </div>
-      {adding && state.layers.length < state.maxLayers && (
-        <div className={styles.inset}>
-          <NewLayer
+      <CardBody more={more}>
+        {adding && state.layers.length < state.maxLayers && (
+          <div className={styles.inset}>
+            <NewLayer
+              state={state}
+              perform={perform}
+              busy={busy}
+              onDone={() => setAdding(false)}
+            />
+          </div>
+        )}
+        <div className={styles.actions}>
+          <Hint label="Colour the ground; Shift removes the tint">
+            <button
+              type="button"
+              className={styles.action}
+              aria-pressed={tint}
+              onClick={() =>
+                void perform({ type: 'setBrush', brush: { paintMode: tint ? 'texture' : 'tint' } })
+              }
+            >
+              <TbPalette /> Tint
+            </button>
+          </Hint>
+          <Hint label="Paint a layer from a greyscale image, and the layer's own settings">
+            <button
+              type="button"
+              className={styles.action}
+              onClick={openMore}
+            >
+              <TbPhoto /> From image
+            </button>
+          </Hint>
+        </div>
+        {tint && (
+          <TintField
             state={state}
             perform={perform}
-            busy={busy}
-            onDone={() => setAdding(false)}
           />
-        </div>
-      )}
-      <div className={styles.actions}>
-        <Hint label="Colour the ground; Shift removes the tint">
-          <button
-            type="button"
-            className={styles.action}
-            aria-pressed={tint}
-            onClick={() =>
-              void perform({ type: 'setBrush', brush: { paintMode: tint ? 'texture' : 'tint' } })
-            }
-          >
-            <TbPalette /> Tint
-          </button>
-        </Hint>
-        <Hint label="Paint a layer from a greyscale image, and the layer's own settings">
-          <button
-            type="button"
-            className={styles.action}
-            onClick={openMore}
-          >
-            <TbPhoto /> From image
-          </button>
-        </Hint>
-      </div>
-      {tint && (
-        <TintField
+        )}
+        <BrushSliders
           state={state}
           perform={perform}
+          strength={tint}
         />
-      )}
-      <BrushSliders
-        state={state}
-        perform={perform}
-        strength={tint}
-      />
+      </CardBody>
     </>
   );
 };
 
-export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy }) => {
+export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy, more }) => {
   const hover = usePreview();
   const [adding, setAdding] = useState(false);
   const grass = state.brush.scatterMode === 'grass';
@@ -492,36 +516,42 @@ export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy }) => {
               </button>
             </Hint>
           </div>
-          {(adding || state.scatter.length === 0) && (
-            <div className={styles.inset}>
-              <AddModel
-                key={state.scatter.length}
-                state={state}
-                perform={perform}
-                busy={busy}
-              />
-            </div>
-          )}
-          <div className={styles.actions}>
-            <Hint label="Remove copies instead of placing them (as Shift does)">
-              <button
-                type="button"
-                className={styles.action}
-                aria-pressed={state.brush.erase}
-                onClick={() =>
-                  void perform({ type: 'setBrush', brush: { erase: !state.brush.erase } })
-                }
-              >
-                <TbEraser /> Erase
-              </button>
-            </Hint>
-          </div>
         </>
       )}
-      <BrushSliders
-        state={state}
-        perform={perform}
-      />
+      <CardBody more={more}>
+        {!grass && (
+          <>
+            {(adding || state.scatter.length === 0) && (
+              <div className={styles.inset}>
+                <AddModel
+                  key={state.scatter.length}
+                  state={state}
+                  perform={perform}
+                  busy={busy}
+                />
+              </div>
+            )}
+            <div className={styles.actions}>
+              <Hint label="Remove copies instead of placing them (as Shift does)">
+                <button
+                  type="button"
+                  className={styles.action}
+                  aria-pressed={state.brush.erase}
+                  onClick={() =>
+                    void perform({ type: 'setBrush', brush: { erase: !state.brush.erase } })
+                  }
+                >
+                  <TbEraser /> Erase
+                </button>
+              </Hint>
+            </div>
+          </>
+        )}
+        <BrushSliders
+          state={state}
+          perform={perform}
+        />
+      </CardBody>
     </>
   );
 };
@@ -532,7 +562,7 @@ const WATER_LINES: Record<WaterStyle, string> = {
   swamp: 'Murky green, for bogs and marshes',
 };
 
-export const WaterCard: React.FC<CardProps> = ({ state, perform }) => {
+export const WaterCard: React.FC<CardProps> = ({ state, perform, more }) => {
   const hover = usePreview();
   return (
     <>
@@ -570,23 +600,25 @@ export const WaterCard: React.FC<CardProps> = ({ state, perform }) => {
           </button>
         ))}
       </div>
-      <p
-        className={styles.status}
-        aria-live="polite"
-      >
-        {state.waterHover === null
-          ? 'Click inside a hollow to fill it'
-          : state.waterHover === 'runs-off'
-            ? 'Runs off the scene from here'
-            : `Fills to ${state.waterHover.toFixed(2)} m · click`}
-      </p>
+      <CardBody more={more}>
+        <p
+          className={styles.status}
+          aria-live="polite"
+        >
+          {state.waterHover === null
+            ? 'Click inside a hollow to fill it'
+            : state.waterHover === 'runs-off'
+              ? 'Runs off the scene from here'
+              : `Fills to ${state.waterHover.toFixed(2)} m · click`}
+        </p>
+      </CardBody>
     </>
   );
 };
 
 const newSeed = () => 1 + Math.floor(Math.random() * 9999);
 
-export const GenerateCard: React.FC<CardProps> = ({ state, perform, busy, openMore }) => {
+export const GenerateCard: React.FC<CardProps> = ({ state, perform, busy, openMore, more }) => {
   const hover = usePreview();
   const [picked, setPicked] = useState<Preset | 'hills' | null>(null);
   // Leaving Generate with a preview open puts the ground back.
@@ -640,61 +672,63 @@ export const GenerateCard: React.FC<CardProps> = ({ state, perform, busy, openMo
           </button>
         ))}
       </div>
-      <div className={styles.actions}>
-        <Hint label="Previews new random hills; press again for others">
-          <button
-            type="button"
-            className={styles.action}
-            aria-pressed={picked === 'hills'}
-            disabled={busy}
-            onClick={() => {
-              setPicked('hills');
-              void perform({
-                type: 'previewGenerate',
-                recipe: {
-                  kind: 'hills',
-                  height: Math.min(4, top),
-                  size: 24,
-                  roughness: 0.45,
-                  seed: newSeed(),
-                  base: 0,
-                },
-              });
-            }}
-          >
-            <TbArrowsShuffle /> Roll new hills
-          </button>
-        </Hint>
-        <Hint label="Import or export a heightmap, shape hills by hand, raise the base level">
-          <button
-            type="button"
-            className={styles.action}
-            onClick={openMore}
-          >
-            <TbPhoto /> Import map
-          </button>
-        </Hint>
-      </div>
-      {state.generating && picked !== null && (
-        <div className={styles.applyBar}>
-          <Button
-            variant="primary"
-            size="sm"
-            disabled={busy}
-            onClick={() => void perform({ type: 'applyGenerate' })}
-          >
-            Keep it
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={busy}
-            onClick={() => void perform({ type: 'cancelGenerate' })}
-          >
-            Cancel
-          </Button>
+      <CardBody more={more}>
+        <div className={styles.actions}>
+          <Hint label="Previews new random hills; press again for others">
+            <button
+              type="button"
+              className={styles.action}
+              aria-pressed={picked === 'hills'}
+              disabled={busy}
+              onClick={() => {
+                setPicked('hills');
+                void perform({
+                  type: 'previewGenerate',
+                  recipe: {
+                    kind: 'hills',
+                    height: Math.min(4, top),
+                    size: 24,
+                    roughness: 0.45,
+                    seed: newSeed(),
+                    base: 0,
+                  },
+                });
+              }}
+            >
+              <TbArrowsShuffle /> Roll new hills
+            </button>
+          </Hint>
+          <Hint label="Import or export a heightmap, shape hills by hand, raise the base level">
+            <button
+              type="button"
+              className={styles.action}
+              onClick={openMore}
+            >
+              <TbPhoto /> Import map
+            </button>
+          </Hint>
         </div>
-      )}
+        {state.generating && picked !== null && (
+          <div className={styles.applyBar}>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={busy}
+              onClick={() => void perform({ type: 'applyGenerate' })}
+            >
+              Keep it
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={busy}
+              onClick={() => void perform({ type: 'cancelGenerate' })}
+            >
+              Cancel
+            </Button>
+          </div>
+        )}
+      </CardBody>
     </>
   );
 };

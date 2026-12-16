@@ -1,7 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   TbBrush,
-  TbDots,
   TbDroplet,
   TbEye,
   TbLeaf,
@@ -21,6 +20,7 @@ import { TriangleMeter } from './controls';
 import type { Props } from './controls';
 import { Readout, ViewMenu } from './advanced';
 import { GenerateCard, PaintCard, PRESETS, ScatterCard, SculptCard, WaterCard } from './cards';
+import type { CardProps } from './cards';
 import { GenerateMore } from './GenerateTab';
 import { PaintMore } from './PaintTab';
 import { ScatterMore } from './ScatterTab';
@@ -29,6 +29,7 @@ import { CursorLabel, Shortcuts, ShortcutsChip, useHeldQuestionMark } from './on
 import { PreviewSlot, usePreviewSlot } from './preview';
 import { BiomeCard, BiomeMore } from './biome';
 import { budgetLevel, hiddenSettingsChanged } from './labels';
+import { MoreSection, openSections } from './more';
 import { Settings } from './settings';
 import { WaterMore } from './WaterTab';
 
@@ -40,7 +41,7 @@ type ToolDef = {
   label: string;
   title: string;
   icon: React.ReactNode;
-  Card: React.FC<Props & { busy: boolean; openMore(): void }>;
+  Card: React.FC<CardProps>;
   More: React.FC<Props & { busy: boolean }>;
 };
 
@@ -231,7 +232,7 @@ const Toast: React.FC<{ text: string; error?: boolean }> = ({ text, error }) => 
   );
 };
 
-type Popover = 'more' | 'view' | 'settings' | 'budget' | null;
+type Popover = 'view' | 'settings' | 'budget' | null;
 
 const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
   const [popover, setPopover] = useState<Popover>(null);
@@ -243,9 +244,14 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
   const previews = usePreviewSlot();
   const busy = state.saving || state.status === 'loading';
   const toggle = (which: Popover) => setPopover(popover === which ? null : which);
-  // A new tool starts with its card alone.
+  const [, setOpened] = useState(0);
+  const moreRef = useRef<HTMLDivElement>(null);
+  const setMoreOpen = (mode: TerrainMode, open: boolean) => {
+    if (open) openSections.add(mode);
+    else openSections.delete(mode);
+    setOpened(n => n + 1);
+  };
   useEffect(() => {
-    setPopover(current => (current === 'more' ? null : current));
     previews.show(null);
   }, [state.mode]);
   useEffect(() => setPopover(null), [state.status]);
@@ -299,6 +305,7 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
 
   const tool = TOOLS.find(t => t.mode === state.mode) ?? TOOLS[0];
   const changed = hiddenSettingsChanged(state, tool.mode);
+  const moreOpen = openSections.has(tool.mode);
 
   return (
     <div
@@ -399,32 +406,36 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
                   Saving…
                 </span>
               )}
-              <Hint
-                label={changed ? 'More settings: some are changed from the start' : 'More settings'}
-              >
-                <button
-                  type="button"
-                  className={`${styles.iconButton} ${styles.moreButton}`}
-                  aria-label={changed ? 'More settings, some changed' : 'More settings'}
-                  aria-expanded={popover === 'more'}
-                  onClick={() => toggle('more')}
-                >
-                  <TbDots />
-                  {changed && (
-                    <span
-                      className={styles.changedDot}
-                      aria-hidden="true"
-                    />
-                  )}
-                </button>
-              </Hint>
             </header>
             <previews.Provider value={previews.show}>
               <tool.Card
                 state={state}
                 perform={perform}
                 busy={busy}
-                openMore={() => setPopover('more')}
+                openMore={() => {
+                  setMoreOpen(tool.mode, true);
+                  // Scrolls only the card's body, never the viewport behind it.
+                  requestAnimationFrame(() => {
+                    const section = moreRef.current;
+                    const body = section?.parentElement;
+                    if (section && body) body.scrollTo({ top: section.offsetTop });
+                  });
+                }}
+                more={
+                  <div ref={moreRef}>
+                    <MoreSection
+                      open={moreOpen}
+                      changed={changed}
+                      onToggle={() => setMoreOpen(tool.mode, !moreOpen)}
+                    >
+                      <tool.More
+                        state={state}
+                        perform={perform}
+                        busy={busy}
+                      />
+                    </MoreSection>
+                  </div>
+                }
               />
             </previews.Provider>
           </section>
@@ -472,18 +483,10 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
         <div
           className={styles.popover}
           role="dialog"
-          aria-label={
-            popover === 'more'
-              ? `${tool.label} settings`
-              : popover === 'view'
-                ? 'View'
-                : 'Terrain settings'
-          }
+          aria-label={popover === 'view' ? 'View' : 'Terrain settings'}
         >
           <header className={styles.cardHeader}>
-            <h3 className={styles.popoverTitle}>
-              {popover === 'more' ? 'Fine tuning' : popover === 'view' ? 'View' : 'Terrain'}
-            </h3>
+            <h3 className={styles.popoverTitle}>{popover === 'view' ? 'View' : 'Terrain'}</h3>
             <button
               type="button"
               className={styles.iconButton}
@@ -494,13 +497,6 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
             </button>
           </header>
           <div className={styles.popoverBody}>
-            {popover === 'more' && (
-              <tool.More
-                state={state}
-                perform={perform}
-                busy={busy}
-              />
-            )}
             {popover === 'view' && (
               <ViewMenu
                 state={state}

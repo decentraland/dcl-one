@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { TbInfoCircle } from 'react-icons/tb';
 
 import { Tooltip } from '../../ui/Tooltip';
 
@@ -38,3 +39,33 @@ export const Hint: React.FC<Props> = ({ label, side = 'top', children }) => {
     </Tooltip>
   );
 };
+
+/**
+ * An ⓘ beside a control, holding the longer explanation of it that would crowd the panel as a
+ * paragraph. The explanation shows on hover and focus, and is the icon's accessible name.
+ */
+export const Info: React.FC<{ text: string; side?: Props['side'] }> = ({ text, side }) => (
+  <Hint
+    label={text}
+    side={side}
+  >
+    <button
+      type="button"
+      className={styles.info}
+      aria-label={text}
+    >
+      <TbInfoCircle aria-hidden="true" />
+    </button>
+  </Hint>
+);
+
+/** A control with its ⓘ beside it, the icon level with the control's foot. */
+export const WithInfo: React.FC<{ text: string; children: React.ReactNode }> = ({
+  text,
+  children,
+}) => (
+  <div className={styles.labelled}>
+    {children}
+    <Info text={text} />
+  </div>
+);
