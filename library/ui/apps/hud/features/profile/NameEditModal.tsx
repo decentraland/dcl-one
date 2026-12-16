@@ -16,11 +16,8 @@ import { addressSuffix } from '@explorer-core/engine/profileEdit'
 import dialog from '../../design/ExplorerDialog.module.css'
 import styles from './NameEditModal.module.css'
 import nameArt from '../../assets/backpack/outfits-name-banner.webp'
-import { siteUrl } from '@hud-host'
+import { useShopLinks } from '../shop/whereShopOpens'
 import { Button, Dropdown, InputExplorerNames } from '@dcl/one-ui'
-
-/** Where a NAME is bought. Same destination as the communities modal's "Get a NAME". */
-const NAMES_URL = siteUrl('/marketplace/names/claim')
 
 type Tab = 'unique' | 'custom'
 const NAME_TABS: TabItem<Tab>[] = [
@@ -30,6 +27,9 @@ const NAME_TABS: TabItem<Tab>[] = [
 
 export function NameEditModal({ onClose }: { onClose: () => void }): React.JSX.Element | null {
   const session = useSession()
+  // GET A NAME: the in-world Shop's Names where this HUD runs it; otherwise the claim page on the web, as the
+  // communities modal's GET A NAME.
+  const shop = useShopLinks()
   const { ownedNames, saving, saveError, save, dismissSaveError } = session.profile
   const profile = session.profile.data
   const editorAddress = useRef(profile?.address.toLowerCase())
@@ -177,7 +177,7 @@ export function NameEditModal({ onClose }: { onClose: () => void }): React.JSX.E
             size="lg"
             onClick={() => {
               track('name_claim_requested')
-              window.open(NAMES_URL, '_blank', 'noopener')
+              shop.names()
             }}
           />
         </div>

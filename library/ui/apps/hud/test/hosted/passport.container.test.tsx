@@ -13,8 +13,12 @@ import { pending } from '@explorer-core/lib/analytics'
 import passportStyles from '../../features/profile/ProfilePassport.module.css'
 import { openWebShop } from '../../features/shop/whereShopOpens'
 
-// The web Shop opens in a new tab: only that it was asked for is checked.
-vi.mock('../../features/shop/whereShopOpens', () => ({ shopInWorld: vi.fn(() => false), openWebShop: vi.fn() }))
+// The web Shop opens in a new tab: only that it was asked for is checked. The claim-a-NAME link stays the module's.
+vi.mock('../../features/shop/whereShopOpens', async (original) => ({
+  ...(await original<typeof import('../../features/shop/whereShopOpens')>()),
+  shopInWorld: vi.fn(() => false),
+  openWebShop: vi.fn()
+}))
 
 // COMPONENT: the smart <Passport userId> fetches the rich profile on open, renders identity-only from
 // the profile store until it lands, and shows the presentational ProfilePassport; openPassport mounts it.
