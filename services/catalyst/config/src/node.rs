@@ -214,9 +214,9 @@ pub struct NodeConfig {
     #[arg(long, env = "FLEET_JOBS_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub fleet_jobs_enabled: bool,
 
-    /// Let this API replica (FLEET_JOBS_ENABLED=false) contend for every
-    /// fleet-wide job lease, so the jobs resume here when the primary's
-    /// process ends. It serves no /ws and runs no island subscriber: those
+    /// Let this API replica (FLEET_JOBS_ENABLED=false) contend for eligible
+    /// fleet-wide job leases, so those jobs can resume here when the primary
+    /// stops. It serves no /ws and runs no island subscriber. Those
     /// stay with the primary. Needs job leases and NATS, and the settings,
     /// keys and storage mounts of the primary: a job that takes its lease
     /// here runs with this process's configuration.
