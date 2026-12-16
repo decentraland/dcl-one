@@ -350,7 +350,9 @@ describe("an email account on a LAND for sale", () => {
     expect(await screen.findByTestId("land-price")).toBeTruthy();
     expect(screen.queryByTestId("land-buy")).toBeNull();
     expect(screen.getByTestId("make-offer")).toHaveAttribute("aria-disabled", "true");
-    expect(screen.getByTestId("make-offer")).toHaveAccessibleDescription("This Estate has no parcels, so it can't be bought or receive offers.");
+    const why = "This Estate has no parcels, so it can't be bought or receive offers.";
+    expect(screen.getByTestId("make-offer")).toHaveAccessibleDescription(why);
+    expect(screen.getByText(why, { selector: ".shop-landpdp__note" })).toBeInTheDocument();
   });
 
   it.each([

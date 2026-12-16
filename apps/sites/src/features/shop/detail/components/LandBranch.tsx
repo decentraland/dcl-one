@@ -306,7 +306,7 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
           </div>
           <p className="shop-landpdp__note">
             <GeneralInfoButton size={16} aria-hidden="true" />
-            LAND can only be purchased with MANA on Ethereum.
+            {hasNoLand(land) ? NO_LAND_LINE : "LAND can only be purchased with MANA on Ethereum."}
           </p>
         </div>
       </div>
@@ -518,6 +518,8 @@ function LandActivity({
 }
 
 /** Why a LAND the Rentals contract holds takes no offers, in the sale box and the activity alike. */
+/** An Estate with no parcels. The registry doesn't transfer one: a purchase or an offer on it can only fail. */
+const hasNoLand = (land: LandNftData): boolean => land.kind === "estate" && land.size === 0;
 const NO_LAND_LINE = "This Estate has no parcels, so it can't be bought or receive offers.";
 const HELD_OFFERS_LINE = "Offers open again once this LAND is back from its rental.";
 
@@ -694,8 +696,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
   const isOwner = isOwnedBy(asset, account, rental);
   // Offers are locked while the Rentals contract holds the LAND (rented, or waiting to be claimed back): the activity's
   // empty state says the same.
-  // The registry doesn't transfer an Estate with no parcels: a purchase or an offer on one can only fail.
-  const noLand = land.kind === "estate" && land.size === 0;
+  const noLand = hasNoLand(land);
   const offersLocked = noLand || partOfEstateOf(land) || isHeldByRentals(asset);
   const lockedReason = noLand ? NO_LAND_LINE : partOfEstateOf(land) ? "This parcel is part of an Estate and can't receive offers on its own." : HELD_OFFERS_LINE;
   const lockedReasonId = useId();
