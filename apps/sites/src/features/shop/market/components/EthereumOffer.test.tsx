@@ -238,6 +238,18 @@ describe("EthereumOffer", () => {
     expect(api.post).toHaveBeenCalledOnce();
   });
 
+  it("should let the same offer go out again only while the dialog is open", async () => {
+    api.post.mockRejectedValueOnce(new Error("network")).mockImplementationOnce(() => new Promise(() => {}));
+    const { unmount } = await mount();
+    await type();
+    await send();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Check again" })));
+    const { review } = api.post.mock.calls[1]![1] as { review: { live(): boolean } };
+    expect(review.live()).toBe(true);
+    unmount();
+    expect(review.live()).toBe(false);
+  });
+
   it("should take the node's having one already as this one's arrival", async () => {
     api.post.mockRejectedValueOnce(new Error("network")).mockRejectedValueOnce(new ShopApiError("You have one.", 409, "/v1/trades"));
     await mount();

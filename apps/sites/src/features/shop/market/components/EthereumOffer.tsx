@@ -201,15 +201,17 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
 
   const postAgain = (trade: TradeCreation) => {
     if (!account) return;
+    const { signal } = closed.current!;
     setStage({ kind: "busy", text: "Checking whether your offer is out…" });
     void sendAgain({
       account,
       chainId,
       turn: oneAtATime,
-      closed: closed.current!.signal,
+      closed: signal,
       trade,
       isOut: async () => (await qc.fetchQuery({ ...mineRead, staleTime: 0 })).total > 0,
-      post: (signed) => postTrade(signed),
+      // The request is signed before it goes: closed by then, it doesn't.
+      post: (signed) => postTrade(signed, { review: { live: () => !signal.aborted } }),
     }).then(finish, (error: unknown) => {
       if (closed.current!.signal.aborted) return;
       // Only the node's refusal of this very offer says that it isn't out.
