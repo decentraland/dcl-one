@@ -14,7 +14,7 @@ import type { ManaWei } from '../../../shop/model/money'
 import { formatEth, formatEthFee, formatUsdAbout, type ShopEthereumUsd } from './shopEthereumFunds'
 import type { ShopEthereumItem, ShopEthereumStep } from './ShopEthereumReview'
 import { ShopCatalogueManaAmount } from './ShopCataloguePrice'
-import illustrationError from './assets/modal/illustration-error.png'
+import illustrationError from './assets/modal/illustration-error-cross.png'
 import dialog from './ShopBuyManaDialog.module.css'
 import styles from './ShopEthereumPay.module.css'
 
@@ -63,8 +63,11 @@ export type ShopEthereumSendState =
   | { kind: 'failed'; reason: 'rejected'; cause?: ShopEthereumRefusal; steps: readonly ShopEthereumSentStep[] }
   /** Ethereum hasn't confirmed it yet, and it can still go through. */
   | { kind: 'unconfirmed' }
-  /** Every step went through: the item, bought at `price` (MANA wei), is the account's now. The steps say what each cost. */
-  | { kind: 'complete'; item: ShopEthereumItem; price: bigint; steps: ShopEthereumCompleteSteps }
+  /**
+   * Every step went through: the item, bought at `price` (MANA wei), is the account's now. The steps say what each cost.
+   * Without `price` (this browser didn't keep it) the item shows none.
+   */
+  | { kind: 'complete'; item: ShopEthereumItem; price?: bigint; steps: ShopEthereumCompleteSteps }
 
 export type ShopEthereumSendProps = {
   state: ShopEthereumSendState
@@ -79,6 +82,17 @@ export type ShopEthereumSendProps = {
   busy?: boolean
   /** `fee-moved` only, when the ETH doesn't cover the new fee: get more (Buy ETH). Without it the warning offers nothing. */
   onBuyEth?: () => void
+  /** ETH bought by card is on its way: that button says View status. */
+  ethOnItsWay?: boolean
+  /** `fee-moved` only: the listing isn't the one that was confirmed, so the new fee can't be. The screen says so. */
+  changed?: boolean
+  /**
+   * `unconfirmed` only, once Ethereum no longer knows the transaction: review the purchase again. The new one takes the
+   * place of the lost one, so at most one of the two goes through.
+   */
+  onTryAgain?: () => void
+  /** `unconfirmed` only, while there is no `onTryAgain`: look for the transaction again. */
+  onCheckAgain?: () => void
   /** `complete` only: open My Items. Without it the purchase complete offers only Continue shopping. */
   onMyItems?: () => void
   /** ETH/USD: the new fee shows about what it is in USD. */
@@ -181,7 +195,20 @@ function Illustration({ src }: { src: string }) {
   return <img className={dialog.illustration} src={src} alt="" width={60} height={60} />
 }
 
-function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, onMyItems, usd, onClose }: Omit<ShopEthereumSendProps, 'returnFocusRef'>): ReactNode {
+function Body({
+  state,
+  txUrl,
+  onConfirmFee,
+  busy,
+  onBuyEth,
+  ethOnItsWay,
+  changed,
+  onTryAgain,
+  onCheckAgain,
+  onMyItems,
+  usd,
+  onClose
+}: Omit<ShopEthereumSendProps, 'returnFocusRef'>): ReactNode {
   // "Done", not "Close": the title bar's close already has that name, and two controls named alike can't be told apart.
   const done = (
     <Button size="lg" variant="secondary" className={dialog.wide} onClick={onClose}>
@@ -229,7 +256,7 @@ function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, onMyItems, usd, onCl
           <div className={dialog.row}>
             <dt className={dialog.rowLabel}>Network fee now</dt>
             <dd className={styles.value}>
-              <span className={dialog.figure}>
+              <span className={`${dialog.figure} ${styles.wraps}`}>
                 about {shown.likely} ETH
                 {feeUsd ? <span className={styles.usd}>{feeUsd}</span> : null}
               </span>
@@ -239,13 +266,17 @@ function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, onMyItems, usd, onCl
             </dd>
           </div>
         </dl>
-        {short ? (
+        {changed ? (
+          <Alert tone="warning" role="alert" title="This listing changed">
+            Close this and review it again.
+          </Alert>
+        ) : short ? (
           <Alert
             tone="warning"
             control={
               onBuyEth ? (
                 <Button size="sm" variant="secondary" onClick={onBuyEth}>
-                  Buy ETH
+                  {ethOnItsWay ? 'View status' : 'Buy ETH'}
                 </Button>
               ) : undefined
             }
@@ -254,7 +285,8 @@ function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, onMyItems, usd, onCl
           </Alert>
         ) : null}
         <div className={dialog.action}>
-          <Button size="lg" className={dialog.wide} onClick={onConfirmFee} loading={busy} disabled={!onConfirmFee || short}>
+          {/* Guarded, not disabled: it can turn so while it has the keyboard focus, which would fall out of the dialog. */}
+          <Button size="lg" className={dialog.wide} onClick={onConfirmFee} loading={busy} aria-disabled={!onConfirmFee || short || changed || undefined}>
             Confirm the new fee
           </Button>
           <Button size="lg" variant="secondary" className={dialog.wide} onClick={onClose}>
@@ -295,7 +327,7 @@ function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, onMyItems, usd, onCl
               art={<ItemThumb image={state.item.image} rarity={state.item.rarity} size={137} />}
               title={state.item.name}
               creator={{ name: state.item.kind }}
-              price={<ShopCatalogueManaAmount wei={state.price as ManaWei} network="ethereum" size="lg" />}
+              price={state.price !== undefined ? <ShopCatalogueManaAmount wei={state.price as ManaWei} network="ethereum" size="lg" /> : null}
             />
           }
         >
@@ -313,10 +345,21 @@ function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, onMyItems, usd, onCl
   return (
     <>
       <Status art={<GeneralTime size={40} aria-hidden="true" focusable="false" />}>
-        Ethereum hasn&apos;t confirmed your purchase yet. It can still go through: check Etherscan before trying again.
+        {onTryAgain
+          ? "Ethereum doesn't have your purchase anymore, so it probably won't go through. If you try again, the new purchase takes its place: you can't be charged for both."
+          : "Ethereum hasn't confirmed your purchase yet. It can still go through: check Etherscan before trying again."}
       </Status>
       <div className={dialog.action}>
         <Explorer txUrl={txUrl} />
+        {onTryAgain ? (
+          <Button size="lg" className={dialog.wide} onClick={onTryAgain}>
+            Try again
+          </Button>
+        ) : onCheckAgain ? (
+          <Button size="lg" className={dialog.wide} onClick={onCheckAgain}>
+            Check again
+          </Button>
+        ) : null}
         {done}
       </div>
     </>
@@ -324,7 +367,8 @@ function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, onMyItems, usd, onCl
 }
 
 /** Where a purchase on Ethereum stands once it was confirmed. */
-export function ShopEthereumSend({ state, txUrl, onConfirmFee, busy, onBuyEth, onMyItems, usd, onClose, returnFocusRef }: ShopEthereumSendProps) {
+export function ShopEthereumSend({ state, onClose, returnFocusRef, ...body }: ShopEthereumSendProps) {
+  const { onMyItems } = body
   // The purchase complete ends as the others do, its two buttons side by side under the rest.
   const actions =
     state.kind === 'complete' ? (
@@ -342,7 +386,7 @@ export function ShopEthereumSend({ state, txUrl, onConfirmFee, busy, onBuyEth, o
   return (
     <Modal layout="titled" title={TITLE[state.kind]} onClose={onClose} returnFocusRef={returnFocusRef} actions={actions}>
       <div className={dialog.column} data-testid="ethereum-send" data-state={state.kind}>
-        <Body state={state} txUrl={txUrl} onConfirmFee={onConfirmFee} busy={busy} onBuyEth={onBuyEth} onMyItems={onMyItems} usd={usd} onClose={onClose} />
+        <Body state={state} onClose={onClose} {...body} />
       </div>
     </Modal>
   )

@@ -1,6 +1,6 @@
 /**
- * The Creator Fund FAQ: one copy for every page that shows it (the Creator Fund tab of /help today, the
- * /creator-fund page once it migrates). Copy from decentraland/sites `page.creator_fund.faq.*` (en.json), in the
+ * The Creator Fund FAQ: one copy for every page that shows it (the Creator Fund tab of /help and the
+ * /creator-fund page). Copy from decentraland/sites `page.creator_fund.faq.*` (en.json), in the
  * order of `faqEntries` (src/components/CreatorFund/data.ts). `trackingName` is the stable English name a click
  * on the question is tracked under.
  */

@@ -289,6 +289,11 @@ async fn a_rights_reset_between_fold_and_publication_waits_for_the_rebuild() {
     };
     assert_eq!(rights().await, 2);
 
+    let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+
     // The next pass: its first eth_blockNumber is answered, the one after
     // its fold is held while the rights are reset offline.
     *chain.block_number_hold.lock() = Some(1);
@@ -313,9 +318,31 @@ async fn a_rights_reset_between_fold_and_publication_waits_for_the_rebuild() {
     assert_eq!(folded, None, "the cursor stays unpublished");
     assert_eq!(rights().await, 0);
 
+    sqlx::query("SELECT pg_notify('catalyst_jobs', 'before_rebuild')")
+        .execute(&db.pool)
+        .await
+        .unwrap();
     let out = indexer::run_pass(&state, &ctx).await.unwrap();
     assert!(out.published, "{out:?}");
     assert_eq!(rights().await, 2, "the rebuild restored every right");
+    // Only the successful publication wakes Social. An ordered marker
+    // makes a stray wake from the refused publication visible.
+    sqlx::query("SELECT pg_notify('catalyst_jobs', 'done')")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    for expected in [
+        "before_rebuild",
+        crate::shared::notifications::wake::LAND,
+        "done",
+    ] {
+        let message = tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(message.payload(), expected);
+    }
+    drop(listener);
     db.drop().await;
 }
 

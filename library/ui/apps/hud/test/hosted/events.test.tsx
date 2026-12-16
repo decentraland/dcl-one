@@ -524,6 +524,12 @@ describe('events: the detail', () => {
     expect(sentEvents(['event_jumped_in'])).toHaveLength(0)
   })
 
+  it('offers Today and no CREATE EVENT in the lobby\'s modal', async () => {
+    await openWith([], {}, { compact: { onTravel: vi.fn() } })
+    expect(screen.getByRole('button', { name: 'Go to today' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'CREATE EVENT' })).toBeNull()
+  })
+
   it('leaves the full page open when the startup lobby refuses a card\'s jump', async () => {
     const hud = await openWith([], {}, { refused: true })
     await userEvent.click(screen.getByRole('button', { name: 'Today' }))

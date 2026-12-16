@@ -1,0 +1,223 @@
+/* The dropdown-secondary of the filter bar: "Sort by" and the value in one 40px pill. */
+.field {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* Two classes: over the toolbar select (ToolbarSelect styles.css). */
+.select.select {
+  box-sizing: border-box;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 9999px;
+}
+
+/* No fill at rest; the fill shows on hover and while the list is open. */
+.select.select:hover,
+.select.select:focus-within,
+.select.select[data-open] {
+  background-color: var(--palette-whiteTransparent-subtle);
+}
+
+.select.select:has([role="combobox"]:focus-visible) {
+  box-shadow: inset 0 0 0 1px var(--palette-neutral-softWhite);
+}
+
+/* Three classes: over the toolbar select's own trigger and caret rules. */
+.select.select.select [role="combobox"] {
+  /* The 4px gap and the 10px chevron that the Select draws over this padding. */
+  padding: 0 14px 0 0;
+  color: var(--palette-neutral-softWhite);
+  font-size: 1rem;
+  font-weight: 400;
+  line-height: 1.5;
+  letter-spacing: 0;
+}
+
+.select.select.select [role="combobox"]:focus {
+  background-color: transparent;
+}
+
+.select.select.select [role="combobox"] > span {
+  min-height: 0;
+}
+
+.select.select.select > span[aria-hidden="true"] {
+  right: 12px;
+  color: var(--palette-neutral-softWhite);
+}
+
+.selectText {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fieldLabel {
+  color: var(--dcl-silver);
+}
+
+/* The list of a filter-bar select: the surface and the rows of the kebab menus. */
+.menu.menu {
+  --overlay-surface: var(--palette-neutral-onyx);
+  --overlay-radius: 12px;
+  --overlay-shadow:
+    inset 0 0 0 1px var(--palette-whiteTransparent-subtle),
+    0 4px 8px var(--palette-blackTransparent-blurry);
+  padding: 10px 0;
+}
+
+.menu.menu [role="option"] {
+  justify-content: flex-start;
+  min-height: 38px;
+  margin: 0 10px;
+  padding: 0 10px;
+  gap: 10px;
+  border-radius: 8px;
+  background-color: transparent;
+  color: var(--palette-neutral-softWhite);
+}
+
+.menu.menu [role="option"] svg {
+  flex-shrink: 0;
+  color: var(--palette-neutral-softWhite);
+  font-size: 1rem;
+}
+
+.menu.menu [role="option"]:hover,
+.menu.menu [role="option"][aria-selected="true"] {
+  background-color: var(--dark-gray);
+}
+
+.menu.menu [role="option"]:active {
+  background-color: var(--dark-gray);
+  background-image: linear-gradient(
+    var(--palette-whiteTransparent-subtle),
+    var(--palette-whiteTransparent-subtle)
+  );
+}
+
+/* The row ring shows only after an arrow key moved the highlight. */
+.menu.menu:global(.ArrowKeyed) [role="option"][data-active] {
+  background-color: var(--dark-gray);
+  outline: 2px solid var(--palette-info-light);
+  outline-offset: -2px;
+}
+
+/* searchbar-semi-transparent, lg: 42px, a translucent fill and a 1.5px line. */
+.searchBox.searchBox {
+  box-sizing: border-box;
+  width: 364px;
+  flex-shrink: 1;
+  min-width: 160px;
+  height: 42px;
+  padding: 0 12px;
+  border-radius: 9999px;
+  border: 1.5px solid var(--palette-whiteTransparent-blurry);
+  background-color: var(--palette-whiteTransparent-faint);
+  color: var(--palette-neutral-softWhite);
+}
+
+.searchBox.searchBox:hover,
+.searchBox.searchBox:focus-within,
+.searchBox.searchBox:has(input:not(:placeholder-shown)) {
+  border-color: var(--palette-neutral-softWhite);
+}
+
+/* The pill draws the outline, so the inner field's own square one would show inside it on hover
+   and focus. */
+.searchBox.searchBox > div,
+.searchBox.searchBox > div:hover,
+.searchBox.searchBox > div:focus-within {
+  gap: 10px;
+  padding: 0;
+  box-shadow: none;
+}
+
+.searchBox.searchBox input {
+  padding: 0;
+  font-size: 1rem;
+  font-weight: 400;
+  color: var(--palette-neutral-softWhite);
+}
+
+.searchBox.searchBox input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.searchBox.searchBox input::placeholder {
+  color: var(--dcl-silver);
+  opacity: 1;
+}
+
+.searchBox.searchBox svg {
+  flex-shrink: 0;
+  font-size: 1.5rem;
+  color: var(--palette-neutral-softWhite);
+}
+
+/* "Filter by" and its pill-text filters (web, outlined, sm). */
+.filter {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.filterLabel {
+  color: var(--dcl-silver);
+  font-size: 1rem;
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+.pills {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Three classes: over the Chip atom's variant and hover rules, which have two to four. The line is
+   an inset shadow, as the atom's outline is. */
+.pill.pill.pill {
+  height: 32px;
+  padding: 0 12px;
+  gap: 4px;
+  border-radius: 9999px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--palette-whiteTransparent-subtle);
+  color: var(--palette-whiteTransparent-backdrop);
+  font-family: var(--font-family);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+
+.pill.pill.pill:hover:not(:disabled) {
+  background: var(--palette-whiteTransparent-faint);
+  box-shadow: inset 0 0 0 1.5px var(--palette-whiteTransparent-blurry);
+  color: var(--palette-neutral-softWhite);
+}
+
+/* Web pills turn white when selected. */
+.pill.pill.pill[aria-pressed="true"] {
+  background: var(--palette-neutral-softWhite);
+  box-shadow: none;
+  color: var(--black);
+}
+
+.pill.pill.pill[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--gray);
+  box-shadow: none;
+  color: var(--black);
+}
+
+.pill.pill.pill:focus-visible {
+  outline: 2px solid var(--palette-info-light);
+  outline-offset: 2px;
+}

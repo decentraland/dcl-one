@@ -114,6 +114,8 @@ type NavBarCommonProps = {
   balances?: NavBarBalances
   /** Responsive tinted backdrop or minimal desktop overlay. The host positions and stacks the header above page content. */
   surface?: 'solid' | 'overlay'
+  /** Tighter desktop spacing for a wordmark, many section links and a wide account action. */
+  density?: 'default' | 'compact'
   /** App-owned balance action beside numeric balances, rendered in the header or open drawer, never both. */
   balanceAction?: ReactNode
   /** Replaces the standard account/sign-in UI. null/undefined retain defaults; false hides them. Rendered once in the desktop header or open drawer. */
@@ -914,6 +916,7 @@ export function NavBar({
   signIn: signInAction,
   balances,
   surface = 'solid',
+  density = 'default',
   balanceAction,
   accountControl,
   mobileSecondaryNavigation,
@@ -1046,6 +1049,7 @@ export function NavBar({
         className={styles.root}
         aria-label={labels.navigation}
         data-surface={surface}
+        data-density={density === 'compact' ? density : undefined}
         data-menu-open={drawerOpen || undefined}
       >
         <div className={styles.start}>

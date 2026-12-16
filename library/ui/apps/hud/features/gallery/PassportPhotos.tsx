@@ -13,18 +13,19 @@ import { useReelList } from './useReelList'
 import { useOwnReelActions, type ReelWrites } from './useOwnReelActions'
 import styles from './PassportPhotos.module.css'
 
-// The passport panel is narrow, so four tiles share its width and keep a 272:201 shape.
+// The passport panel is narrow, so four tiles share its width and keep a 272:155 shape.
 const PASSPORT_LAYOUT: ReelGridLayout = {
   columns: 4,
   tileWidth: 272,
-  tileHeight: 201,
+  tileHeight: 155,
   fitWidth: true,
   groupByMonth: false,
   paddingTop: 2,
-  paddingBottom: 12,
+  // The grid runs to the panel's bottom edge; its last row scrolls as far clear of it as the other tabs' cards.
+  paddingBottom: 37,
   paddingLeft: 0,
   monthSpacing: 20,
-  scrollThumb: 'outline',
+  scrollThumb: 'dark',
   thumbClassName: styles.thumb
 }
 

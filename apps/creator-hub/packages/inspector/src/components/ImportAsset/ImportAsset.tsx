@@ -3,14 +3,16 @@ import { createPortal } from 'react-dom';
 import { useDrop } from 'react-dnd';
 import { NativeTypes } from 'react-dnd-html5-backend';
 import { HiOutlineUpload } from 'react-icons/hi';
-import { VscFolderOpened as FolderIcon } from 'react-icons/vsc';
-import { MdLink as LinkIcon } from 'react-icons/md';
+import { GeneralLink, GeneralLocalAssets } from '@dcl/one-ui';
 import { cx } from '../../lib/utils/cx';
 
 import { getNode, DropTypesEnum, type LocalAssetDrop } from '../../lib/sdk/drag-drop';
-import { EXTENSIONS, withAssetDir } from '../../lib/data-layer/host/fs-utils';
+import { EXTENSIONS } from '../../lib/data-layer/host/fs-utils';
 import { isValidHttpsUrl } from '../../lib/utils/url';
 import { useAssetImport } from '../../hooks/useAssetImport';
+import { useUnpublishedAssetNotice } from '../../hooks/useUnpublishedAssetNotice';
+import { selectIsUnpublished } from '../../redux/app';
+import { useAppSelector } from '../../redux/hooks';
 
 import { isModel } from '../EntityInspector/GltfInspector/utils';
 import { isAudio } from '../EntityInspector/AudioSourceInspector/utils';
@@ -73,6 +75,8 @@ const FieldMode: React.FC<
   const [invalidDrop, setInvalidDrop] = useState<string | null>(null);
   const [isUrlModalOpen, setIsUrlModalOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const isUnpublished = useAppSelector(selectIsUnpublished);
+  const noticeIfUnpublished = useUnpublishedAssetNotice();
 
   useEffect(() => {
     setInvalidDrop(null);
@@ -88,8 +92,9 @@ const FieldMode: React.FC<
     (newValue: string) => {
       onDrop?.(newValue);
       onChange?.({ target: { value: newValue } } as React.ChangeEvent<HTMLInputElement>);
+      if (!isValidHttpsUrl(newValue)) noticeIfUnpublished(newValue);
     },
-    [onDrop, onChange],
+    [onDrop, onChange, noticeIfUnpublished],
   );
 
   const isValidNode = useCallback(
@@ -128,7 +133,7 @@ const FieldMode: React.FC<
         const element = getNode(node, context.tree, isValidNode);
 
         if (element) {
-          notifyChange(withAssetDir(element.asset.src));
+          notifyChange(element.asset.src);
           setInvalidDrop(null);
         } else {
           setInvalidDrop("This asset can't be used in this field.");
@@ -194,26 +199,28 @@ const FieldMode: React.FC<
     [notifyChange],
   );
 
-  // build dropdown options (include current URL value if applicable)
+  // build dropdown options, including the current value when the list can't have it: a URL, or a
+  // file outside the catalog that a publish leaves out (`.dclignore`)
   const dropdownOptions = useMemo(() => {
     let opts = options;
 
     const currentValue = value?.toString();
-    if (acceptURLs && currentValue && isValidHttpsUrl(currentValue)) {
-      const hasUrlOption = options.some(opt => opt.value === currentValue);
-      if (!hasUrlOption) {
-        opts = [{ label: currentValue, value: currentValue }, ...options];
-      }
+    const isUrl = !!currentValue && isValidHttpsUrl(currentValue);
+    const showValue = isUrl ? acceptURLs : !!currentValue && isUnpublished(currentValue);
+    if (currentValue && showValue && !options.some(opt => opt.value === currentValue)) {
+      opts = [{ label: currentValue, value: currentValue }, ...options];
     }
 
     return opts.map(formatPathOption);
-  }, [acceptURLs, value, options]);
+  }, [acceptURLs, value, options, isUnpublished]);
 
   const currentValueStr = value?.toString();
   const initialUrlValue =
     currentValueStr && isValidHttpsUrl(currentValueStr) ? currentValueStr : '';
   // A refused drop is the latest thing that happened to the field, so its error shows first.
   const errorText = invalidDrop ?? error;
+  const unpublished =
+    !!currentValueStr && !isValidHttpsUrl(currentValueStr) && isUnpublished(currentValueStr);
 
   return (
     <>
@@ -252,7 +259,10 @@ const FieldMode: React.FC<
               onClick={() => setIsUrlModalOpen(true)}
               disabled={disabled}
             >
-              <LinkIcon size={16} />
+              <GeneralLink
+                size={16}
+                aria-hidden
+              />
             </button>
           )}
 
@@ -262,7 +272,10 @@ const FieldMode: React.FC<
               onClick={() => inputRef.current?.click()}
               disabled={disabled}
             >
-              <FolderIcon size={16} />
+              <GeneralLocalAssets
+                size={16}
+                aria-hidden
+              />
             </button>
           )}
         </div>
@@ -271,6 +284,12 @@ const FieldMode: React.FC<
           <Message
             text={errorText}
             type={MessageType.ERROR}
+          />
+        )}
+        {!errorText && unpublished && (
+          <Message
+            text="Left out of the published scene: players won't see this file."
+            type={MessageType.WARNING}
           />
         )}
       </div>
