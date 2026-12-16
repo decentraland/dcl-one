@@ -284,6 +284,7 @@ function LeftUnlisted({ account, creations }: { account: string; creations: read
   return (
     <Alert
       tone="warning"
+      className={styles.unlisted}
       data-testid="shop-import-unlisted"
       control={
         <Button size="sm" variant="secondary" onClick={() => forgetMoving(account, (m) => left.some((l) => l.id === m.id))}>

@@ -148,6 +148,10 @@ label.importItem {
 }
 
 /* The panel's way into the import dialog: what there is to move, then the button. */
+.unlisted {
+  margin-bottom: var(--dcl-space-16);
+}
+
 .launcher {
   display: flex;
   flex-wrap: wrap;
