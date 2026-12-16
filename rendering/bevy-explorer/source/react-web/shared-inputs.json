@@ -20105,11 +20105,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.module.css",
-      "sha256": "c7d7d02a11af151bc8721ee953c4e2f9b7684becaa1b21d4583f77f0658ae752"
+      "sha256": "34309278601edacc62f7e080d2269251fa8d635bcdcd921fa65ac98a28e4b8e9"
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.tsx",
-      "sha256": "9339a768344f60a33452af754aa1d7d6866f9302b719c45e49651de0a29bca41"
+      "sha256": "01a027cd29a290cc036cc88d064e8a87a3736a9df2f06719476fc5252554b09d"
     },
     {
       "path": "library/ui/apps/shop/ShopStoreSettings.module.css",
@@ -20337,7 +20337,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "33377e54dd58f9eaf1898c00db50ed5a407be7575a64da90c4ac1f6619cc54f6"
+      "sha256": "d1cea019ccbc2c76b4010413d0a199e1e81f2357274ad7b154f30bf00c936d72"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -73062,6 +73062,21 @@
     {
       "from": "library/ui/apps/shop/ShopSendOffer.tsx",
       "to": "library/ui/apps/shop/assets/modal/illustration-success.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSendOffer.tsx",
+      "to": "library/ui/components/Alert/Alert.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSendOffer.tsx",
+      "to": "library/ui/components/Alert/Alert.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSendOffer.tsx",
+      "to": "library/ui/components/Alert/Alert.tsx",
       "kind": "test:runtime"
     },
     {
