@@ -71,10 +71,9 @@ export function staticPageMeta(
 ): MetaDescriptor[] {
   const card: StaticCard = STATIC_PAGE_CARDS[path];
   return socialMeta({
-    image: opts.image,
     title: `${card.title} | Decentraland`,
     description: card.description,
-    image: card.image ? absoluteUrl(base, card.image) : undefined,
+    image: opts.image ?? (card.image ? absoluteUrl(base, card.image) : undefined),
     url: absoluteUrl(base, path),
     noindex: opts.noindex,
     extra: opts.extra,
