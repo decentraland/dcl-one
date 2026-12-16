@@ -549,8 +549,10 @@ class CheckedGraphTests(unittest.TestCase):
         self.assertEqual(font_attributes.splitlines(), [font + ': filter: lfs', font + ': diff: lfs',
                                                        font + ': merge: lfs', font + ': text: unset'])
         expected = reader.input_hashes(self.root)
-        baseline = attributes.replace('library/ui/package.json text eol=lf\n', '').replace(
-            'library/ui/tsconfig.json text eol=lf\n', '')
+        # The shared UI default also covers both explicit JSON rules.
+        baseline = attributes
+        for rule in ('library/ui/** text=auto', 'library/ui/package.json text', 'library/ui/tsconfig.json text'):
+            baseline = baseline.replace(rule + ' eol=lf\n', '')
         for content, valid in ((baseline, False), (attributes, True)):
             with self.subTest(protected=valid), tempfile.TemporaryDirectory() as temporary:
                 self.write('.gitattributes', content)

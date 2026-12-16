@@ -223,9 +223,7 @@ async fn elapse(duration: Duration) {
 async fn real_worker_source_down_keeps_http_healthy_expires_then_recovers_and_clears_on_replica() {
     let (state, source, server) = fixture().await;
     let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
-    let app = router(state.presence.clone());
-    let unknown = get(&app, "/live-data").await;
-    assert_eq!(unknown.0, axum::http::StatusCode::SERVICE_UNAVAILABLE);
+    assert!(state.presence.world_counts().is_empty());
     assert!(
         state
             .presence
@@ -234,8 +232,9 @@ async fn real_worker_source_down_keeps_http_healthy_expires_then_recovers_and_cl
     );
     state.spawn_presence_recovery(&jobs);
     wait_pass(&jobs, 1).await;
-    let initial = get(&app, "/live-data").await.1;
-    assert_eq!(initial["data"]["totalUsers"], 1);
+    let foo_once = vec![("foo.dcl.eth".to_string(), 1)];
+    assert_eq!(state.presence.world_counts(), foo_once);
+    let initial_updated = state.presence.last_updated();
     assert_eq!(
         state
             .presence
@@ -244,8 +243,7 @@ async fn real_worker_source_down_keeps_http_healthy_expires_then_recovers_and_cl
             .unwrap(),
         1
     );
-    let same = get(&app, "/live-data").await.1;
-    assert_eq!(initial["lastUpdated"], same["lastUpdated"]);
+    assert_eq!(initial_updated, state.presence.last_updated());
 
     source.fail.store(true, Ordering::SeqCst);
     elapse(Duration::from_secs(31)).await;
@@ -257,18 +255,11 @@ async fn real_worker_source_down_keeps_http_healthy_expires_then_recovers_and_cl
             .await
             .is_err()
     );
-    let stale = get(&app, "/live-data").await.1;
-    assert_eq!(stale, initial);
+    assert_eq!(state.presence.world_counts(), foo_once);
     elapse(Duration::from_secs(60)).await;
     wait_pass(&jobs, 3).await;
-    let (status, expired) = get(&app, "/live-data").await;
-    assert_eq!(status, axum::http::StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(expired["error"], "Service Unavailable");
-    assert_eq!(state.presence.last_updated(), initial["lastUpdated"]);
-    assert_eq!(
-        get(&app, "/wallet/watch:foo/connected-world").await.0,
-        axum::http::StatusCode::SERVICE_UNAVAILABLE
-    );
+    assert!(state.presence.world_counts().is_empty());
+    assert_eq!(state.presence.last_updated(), initial_updated);
 
     // The error retry doubles to its 5 s cap (plus up to 1 s of jitter).
     for pass in 4..8 {
@@ -278,15 +269,14 @@ async fn real_worker_source_down_keeps_http_healthy_expires_then_recovers_and_cl
     source.fail.store(false, Ordering::SeqCst);
     elapse(Duration::from_secs(6)).await;
     wait_pass(&jobs, 8).await;
-    let restored = get(&app, "/live-data").await.1;
-    assert_eq!(restored["data"]["totalUsers"], 1);
-    assert_ne!(restored["lastUpdated"], initial["lastUpdated"]);
+    assert_eq!(state.presence.world_counts(), foo_once);
+    let restored_updated = state.presence.last_updated();
+    assert_ne!(restored_updated, initial_updated);
     source.empty.store(true, Ordering::SeqCst);
     elapse(Duration::from_secs(31)).await;
     wait_pass(&jobs, 9).await;
-    let empty = get(&app, "/live-data").await.1;
-    assert_eq!(empty["data"], json!({"totalUsers":0,"perWorld":[]}));
-    assert_ne!(empty["lastUpdated"], restored["lastUpdated"]);
+    assert!(state.presence.world_counts().is_empty());
+    assert_ne!(state.presence.last_updated(), restored_updated);
     assert_eq!(
         state
             .presence
@@ -356,7 +346,6 @@ async fn replacement_dirty_generation_partial_and_recreated_room_preserve_previo
     ];
     state.presence.recover_complete(&state).await.unwrap();
     assert_eq!(state.presence.comms_stats().users, 1);
-    assert_eq!(state.presence.get_peer_world("watch:foo").unwrap(), None);
     source.rooms.lock().push((
         "world-bar.dcl.eth".into(),
         "RM_2".into(),
@@ -810,17 +799,25 @@ async fn baseline_world_lobby_and_scene_counts_remain_scoped() {
             .unwrap(),
         2
     );
+    // The public answers read the population view, not these rosters: one wallet is one
+    // player however its identity is spelled in LiveKit, and `authoritative-server`
+    // is never a player.
+    let population = Arc::new(crate::population::View::new("main"));
+    assert!(state.presence.attach_population(population.clone()));
+    population.replace_members_for_test(vec![world_member("wallet", "foo.dcl.eth")], 1);
     assert_eq!(
-        state
-            .presence
-            .get_peer_world("authoritative-server")
-            .unwrap(),
-        None
+        state.presence.world_realm_counts().unwrap(),
+        vec![("foo.dcl.eth".to_string(), 1)]
     );
-    assert_eq!(
-        state.presence.get_peer_world("WALLET").unwrap(),
-        Some("foo.dcl.eth".into())
-    );
+    for spelling in ["wallet", "WALLET"] {
+        assert_eq!(
+            state.presence.get_peer_world(spelling).unwrap().as_deref(),
+            Some("foo.dcl.eth")
+        );
+    }
+    for identity in ["authoritative-server", "AUTHORITATIVE-SERVER"] {
+        assert_eq!(state.presence.get_peer_world(identity).unwrap(), None);
+    }
     let view = state.presence.complete();
     let oldest = view
         .rooms
@@ -848,27 +845,27 @@ async fn baseline_world_lobby_and_scene_counts_remain_scoped() {
     );
     // Public lobby/discovery projections consume the same complete observation;
     // exact shared-scene admission remains separate from both world scene scopes.
+    // The public routes read the population view, not this roster.
     let app = router(state.presence.clone());
-    let (_, live) = get(&app, "/live-data").await;
+    let (status, live) = get(&app, "/live-data").await;
+    assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(
         live["data"],
-        json!({"totalUsers":3,"perWorld":[{"worldName":"foo.dcl.eth","users":3}]})
+        json!({"totalUsers":1,"perWorld":[{"worldName":"foo.dcl.eth","users":1}]}),
+        "the roster's wallet, WALLET, AUTHORITATIVE-SERVER and shared-wallet add nothing"
     );
-    assert_eq!(live["lastUpdated"], state.presence.last_updated());
     assert_eq!(
         get(&app, "/wallet/WALLET/connected-world").await.0,
         axum::http::StatusCode::OK
     );
-    assert_eq!(
-        get(&app, "/wallet/Authoritative-Server/connected-world")
-            .await
-            .0,
-        axum::http::StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        get(&app, "/wallet/shared-wallet/connected-world").await.0,
-        axum::http::StatusCode::NOT_FOUND
-    );
+    for identity in ["Authoritative-Server", "shared-wallet"] {
+        assert_eq!(
+            get(&app, &format!("/wallet/{identity}/connected-world"))
+                .await
+                .0,
+            axum::http::StatusCode::NOT_FOUND
+        );
+    }
     assert_eq!(
         state
             .presence
@@ -953,18 +950,6 @@ async fn a_refused_room_is_left_out_and_keeps_only_its_own_world_undetermined() 
             "{room}"
         );
         assert_eq!(
-            state.presence.get_peer_world("refused-watch").unwrap(),
-            None
-        );
-        assert_eq!(
-            state
-                .presence
-                .get_peer_world("replacement-watch")
-                .unwrap()
-                .as_deref(),
-            Some("foo.dcl.eth")
-        );
-        assert_eq!(
             state
                 .presence
                 .admission_occupancy(&state, "bar.dcl.eth", false)
@@ -1013,6 +998,15 @@ async fn a_legacy_scene_room_locates_its_wallet_without_granting_room_authority(
     let topology = Arc::new(crate::topology::Topology::default());
     state.presence.attach_topology(topology.clone());
     state.presence.recover_complete(&state).await.unwrap();
+    let population = Arc::new(crate::population::View::new("main"));
+    state.presence.attach_population(population.clone());
+    population.replace_members_for_test(
+        vec![world_member(
+            "0x00000000000000000000000000000000000000aa",
+            "foo.dcl.eth",
+        )],
+        1_800_000_000_000,
+    );
     let app = router(state.presence.clone());
     let (status, connected) = get(
         &app,
@@ -1035,56 +1029,6 @@ async fn a_legacy_scene_room_locates_its_wallet_without_granting_room_authority(
             .is_online("0x00000000000000000000000000000000000000aa")
     );
     server.abort();
-}
-
-#[test]
-fn a_wallet_in_two_worlds_is_in_the_one_it_joined_last() {
-    let presence = Presence::new();
-    let room = |world: &str, joined_at_ms: i64| RecoveredRoom {
-        name: format!("world-{world}"),
-        sid: format!("RM_{world}"),
-        realm: world.into(),
-        is_world: true,
-        legacy: false,
-        scene: None,
-        participants: vec![crate::shared::livekit::OccupancyParticipant {
-            identity: "0xAaAa".into(),
-            sid: format!("PA_{world}"),
-            joined_at_ms,
-            world_admission_grant: None,
-        }],
-        observed: Observation::now(),
-        generation: 0,
-    };
-    let publish = |rooms: Vec<RecoveredRoom>| {
-        presence.state.lock().complete = Arc::new(Complete {
-            started: Some(Instant::now()),
-            rooms,
-            refused: vec![],
-            observed: Some(Observation::now()),
-            unknown_generation: 0,
-        });
-    };
-    publish(vec![room("foo.dcl.eth", 2_000), room("bar.dcl.eth", 1_000)]);
-    assert_eq!(
-        presence.get_peer_world("0xaaaa").unwrap().as_deref(),
-        Some("foo.dcl.eth")
-    );
-    publish(vec![room("foo.dcl.eth", 2_000), room("bar.dcl.eth", 3_000)]);
-    assert_eq!(
-        presence.get_peer_world("0xAAAA").unwrap().as_deref(),
-        Some("bar.dcl.eth")
-    );
-    for order in [
-        vec![room("foo.dcl.eth", 2_000), room("bar.dcl.eth", 2_000)],
-        vec![room("bar.dcl.eth", 2_000), room("foo.dcl.eth", 2_000)],
-    ] {
-        publish(order);
-        assert_eq!(
-            presence.get_peer_world("0xaaaa").unwrap().as_deref(),
-            Some("bar.dcl.eth")
-        );
-    }
 }
 
 #[tokio::test]
@@ -1174,6 +1118,9 @@ async fn unrelated_inventory_is_ignored_and_unrelated_only_or_empty_scan_replace
     let empty = state.presence.complete();
     assert!(empty.rooms.is_empty());
     assert!(empty.observed.as_ref().unwrap().mono > unrelated.observed.as_ref().unwrap().mono);
+    let population = Arc::new(crate::population::View::new("main"));
+    state.presence.attach_population(population.clone());
+    population.replace_members_for_test(vec![], 1_800_000_000_000);
     let app = router(state.presence.clone());
     let (status, body) = get(&app, "/live-data").await;
     assert_eq!(status, axum::http::StatusCode::OK);
@@ -1454,7 +1401,7 @@ async fn repeated_not_found_stops_after_one_retry_and_preserves_snapshot_and_tim
 }
 
 #[tokio::test]
-async fn equal_join_timestamps_select_the_first_world_then_follow_the_remaining_room() {
+async fn one_wallet_in_two_world_rooms_counts_in_each_roster_and_follows_the_remaining_room() {
     let (state, source, server) = fixture().await;
     *source.rooms.lock() = vec![
         (
@@ -1470,10 +1417,6 @@ async fn equal_join_timestamps_select_the_first_world_then_follow_the_remaining_
     ];
     state.presence.recover_complete(&state).await.unwrap();
     let before = state.presence.complete();
-    let app = router(state.presence.clone());
-    let (status, body) = get(&app, "/wallet/0xAAAA/connected-world").await;
-    assert_eq!(status, axum::http::StatusCode::OK);
-    assert_eq!(body, json!({"wallet":"0xAAAA","world":"bar.dcl.eth"}));
     assert!(Arc::ptr_eq(&state.presence.complete(), &before));
     assert_eq!(
         state.presence.world_counts(),
@@ -1484,9 +1427,10 @@ async fn equal_join_timestamps_select_the_first_world_then_follow_the_remaining_
         .lock()
         .retain(|(room, _, _)| room == "world-foo.dcl.eth");
     state.presence.recover_complete(&state).await.unwrap();
-    let (status, body) = get(&app, "/wallet/0xAAAA/connected-world").await;
-    assert_eq!(status, axum::http::StatusCode::OK);
-    assert_eq!(body, json!({"wallet":"0xAAAA","world":"foo.dcl.eth"}));
+    assert_eq!(
+        state.presence.world_counts(),
+        vec![("foo.dcl.eth".into(), 1)]
+    );
     server.abort();
 }
 
@@ -1784,11 +1728,6 @@ async fn shared_exact_scene_preserves_membership_without_widening_world_or_publi
         (1, 1)
     );
     assert_eq!(
-        state.presence.get_peer_world("0xaaa").unwrap(),
-        Some("foo.dcl.eth".into())
-    );
-    assert_eq!(state.presence.get_peer_world("watch:shared").unwrap(), None);
-    assert_eq!(
         state
             .presence
             .admission_occupancy(&state, "foo.dcl.eth", false)
@@ -1803,6 +1742,12 @@ async fn shared_exact_scene_preserves_membership_without_widening_world_or_publi
             .await
             .unwrap(),
         0
+    );
+    let population = Arc::new(crate::population::View::new("main"));
+    state.presence.attach_population(population.clone());
+    population.replace_members_for_test(
+        vec![world_member("0xaaa", "foo.dcl.eth")],
+        1_800_000_000_000,
     );
     let app = router(state.presence.clone());
     assert_eq!(
@@ -2115,4 +2060,14 @@ async fn a_source_failure_discards_rosters_already_read() {
     assert_eq!(source.roster_reads.load(Ordering::SeqCst), 1);
     assert!(!topology.snapshot().is_online(WORLD_WALLET));
     server.abort();
+}
+
+fn world_member(wallet: &str, realm: &str) -> crate::protocol::bus::statistics::Member {
+    crate::protocol::bus::statistics::Member {
+        wallet: wallet.into(),
+        realm: Some(realm.into()),
+        position: [0.0; 3],
+        parcel: Some((0, 0)),
+        updated_ms: 1,
+    }
 }
