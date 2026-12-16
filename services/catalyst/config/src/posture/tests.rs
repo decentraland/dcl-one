@@ -96,6 +96,29 @@ fn worlds_mirror_filters_are_opt_in() {
     assert!(configured.worlds_content_mirror_public_only);
 }
 
+#[test]
+fn a_mirror_can_remove_only_its_worlds_content_source() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    let defaults = parsed(&[db, (ENV, "mirror")]);
+    let default_source = &defaults.worlds_content.worlds_content_mirror_source;
+    assert!(!default_source.is_empty());
+
+    let pairs = [
+        db,
+        (ENV, "mirror"),
+        ("WORLDS_CONTENT_MIRROR_ENABLED", "false"),
+        ("WORLDS_CONTENT_MIRROR_SOURCE", ""),
+        ("WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS", "false"),
+    ];
+    let config = parsed(&pairs);
+    let worlds = &config.worlds_content;
+    assert!(worlds.worlds_content_mirror_source.is_empty());
+    assert!(!worlds.worlds_content_mirror_enabled);
+    assert!(!worlds.worlds_read_through_trust_upstream_grants);
+    assert!(config.content.read_through_enabled);
+    assert_eq!(config.content.sync_source, defaults.content.sync_source);
+}
+
 /// The posture expands from the environment before the arguments are
 /// parsed. A command-line override that hands a network back to the mirror
 /// after the posture took it as owned (its mirror left off; on mainnet its
