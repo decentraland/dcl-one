@@ -15,7 +15,7 @@ export async function loadLivePlayers(place: Place, opts: { signal?: AbortSignal
       const name = place.world_name?.toLowerCase();
       return live.data.perWorld.find((w) => w.worldName.toLowerCase() === name)?.users ?? 0;
     }
-    const { data } = await fetchDestinations({ ids: place.id, limit: 1 }, { signal: opts.signal });
+    const { data } = await fetchDestinations({ ids: place.id, limit: 1 }, { signal: opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(3000)]) : AbortSignal.timeout(3000) });
     // `fetchDestinations` already reads an unavailable population as a null count.
     return data.find((row) => row.id === place.id)?.user_count ?? null;
   } catch {

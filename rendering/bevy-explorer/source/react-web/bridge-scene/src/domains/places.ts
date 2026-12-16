@@ -34,7 +34,7 @@ function mapPlace(p: PlaceRaw): DiscoverPlace {
   }
 }
 
-const places = (rows: PlaceRaw[] | undefined, population: PopulationState | null = null): DiscoverPlace[] =>
+const places = (rows: PlaceRaw[] | undefined, population: PopulationState | null): DiscoverPlace[] =>
   Array.isArray(rows) ? withKnownCounts(rows.map(mapPlace), population) : []
 
 /** The places of a signed read; an unavailable population leaves their counts unknown. */

@@ -13827,7 +13827,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/places.ts",
-      "sha256": "974d048d2fe70a14a2dbfeafb95921cba711a80910a43310e39ef91212c18a70"
+      "sha256": "5d3d9601e09a18572b9184e1129811ea740c22088fc8ac54905dc0648d34dc6a"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/pointer.ts",
@@ -15370,7 +15370,7 @@
     },
     {
       "path": "library/shop/checkout/lib/transak.ts",
-      "sha256": "ebd85bda61fbe6681f47204497b1a0c0b58cc5b76b3859b73f058b758bc6dda5"
+      "sha256": "f4f52c18730329474cabb9d9a4e553225edfe0587cdf075685fcec9666d39858"
     },
     {
       "path": "library/shop/detail/lib/copy.ts",
@@ -19778,7 +19778,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
-      "sha256": "0941aecf18703aeb9733d88951e1e813ee826535c44089d199a99b34a50f3503"
+      "sha256": "0b09fcc9df7dd591abe94c430f9cba64811ac65f341f6dc41469d5c97c5f098a"
     },
     {
       "path": "library/ui/apps/shop/ShopBuyStatus.module.css",
@@ -19790,7 +19790,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCartDrawer.module.css",
-      "sha256": "fa4b8d5f3624dfc4db54b32bed9cbe1946731cf084d2f49cd8d979185feb8e1c"
+      "sha256": "a9e2a56a46a3d28100a542a9783c3f0a7013c75d26693585ed6db8a46b657f84"
     },
     {
       "path": "library/ui/apps/shop/ShopCartDrawer.tsx",
@@ -19798,11 +19798,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCartSummary.module.css",
-      "sha256": "0e5d725705dc4b536eaad7143e087450536e46a118693439c203006a66075455"
+      "sha256": "d53de8af801c92ebca86f7c05d51fd69e23cdbe83e5ded7c91f354fe1abbb65e"
     },
     {
       "path": "library/ui/apps/shop/ShopCartSummary.tsx",
-      "sha256": "244ce6aac56d76c59bd1462f1f8dfb13d01d824276b09c78b6ee561744ea3288"
+      "sha256": "b60f901544632a87c9d6a1cd3b26d6af6ba1232ea7a9a5935446d90c7077801a"
     },
     {
       "path": "library/ui/apps/shop/ShopCatalogueFilters.module.css",
@@ -19862,11 +19862,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumChecks.tsx",
-      "sha256": "4d00ea726c35ecc7a30d3f5b9a7d414cfff52962bcb63ec3a822c7f172f9df97"
+      "sha256": "394318d097138be3e638309ea731001c03a3ff6736d0d0f299adb537152d210b"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumNotice.tsx",
-      "sha256": "dd9d4bbc555a9073158fb8e62efae36548f0ef77e67362c5c74bdabdb0e54401"
+      "sha256": "17d3e5818e2eb7a20c06209edd6bf30028979604a00e91881ca545f414e49989"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumPay.module.css",
@@ -19874,11 +19874,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumReview.tsx",
-      "sha256": "2109c62404d2fa73714f7114ccdffa832622e968bb46532f6316eaeaec1ca5e7"
+      "sha256": "b923267c8875cfe5dadb2a9537615d39242800bb6892e1c1a42d0095b4372539"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "sha256": "f894f1a52e542ad5ef2cddad57efb5b67630df2bbf9f13e4fe1b499dc6268b11"
+      "sha256": "daa8a7d3a737112282671400668123fe0606f9534619dc11ab83183e2e0e1d43"
     },
     {
       "path": "library/ui/apps/shop/ShopFavoriteDialogs.module.css",
@@ -20074,11 +20074,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopPaymentCtas.module.css",
-      "sha256": "7fb418f3a96dacc76ff1539f6a89e860c1b28ab0b4df0765acba815c3c4b1dac"
+      "sha256": "60707460f5f4c77f2383ccb0001bfc0800cf346b803aab2717b564383b665c73"
     },
     {
       "path": "library/ui/apps/shop/ShopPaymentCtas.tsx",
-      "sha256": "3f06ac2d280e6b6c8a53e68ff71baed13a061dba989a72d7d58b20d73335059c"
+      "sha256": "2fa5ca85c12bff63ad1392749da2c403b23d8456d412d0807974a7f4d61ee999"
     },
     {
       "path": "library/ui/apps/shop/ShopPaymentMethodStep.module.css",
@@ -20138,11 +20138,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.module.css",
-      "sha256": "fc9f09dfa7eb8c9bc75cb5f8b620107424584ce21989292c9e58bda35ef50c3b"
+      "sha256": "34309278601edacc62f7e080d2269251fa8d635bcdcd921fa65ac98a28e4b8e9"
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.tsx",
-      "sha256": "058640ef00dc65ad2275d3ebb9e13f8f8319b2c444466cbfa3e9ad490fc2d180"
+      "sha256": "01a027cd29a290cc036cc88d064e8a87a3736a9df2f06719476fc5252554b09d"
     },
     {
       "path": "library/ui/apps/shop/ShopStoreSettings.module.css",
@@ -20370,7 +20370,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "fc52cf7e186942912ca416872391f5a3b9ab60438716ba09d8f41b18e7aa74ad"
+      "sha256": "d1cea019ccbc2c76b4010413d0a199e1e81f2357274ad7b154f30bf00c936d72"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -20390,7 +20390,7 @@
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesHero.module.css",
-      "sha256": "3afe935809d2f852f5c656023a86cf97b1b482d0f64ba6a358ea6ca41bdda6a3"
+      "sha256": "5542666dc12f87dfb68ac303cdde9f44355f5907e654fe048d0f6adc6cd81837"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesHero.tsx",
@@ -21294,7 +21294,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/DetailModal.module.css",
-      "sha256": "70447eacd05a1d7826dcfb1230310587a71b5dddc42c064e72366819b809d51b"
+      "sha256": "b2bc7cd39d419a3545a91e77f0e20fa0cb555d2781afdc30131a94d8701c740d"
     },
     {
       "path": "library/ui/apps/sites/events/DetailModal.tsx",
@@ -21906,11 +21906,11 @@
     },
     {
       "path": "library/ui/components/Alert/Alert.module.css",
-      "sha256": "51d697ee7718242fc698579a3680c6916f23b428cf4f42070bfebc93a3ace4aa"
+      "sha256": "a28d605890fe16cadcd41539f654a0667a90dd61db325e6e8672dd0039eb6751"
     },
     {
       "path": "library/ui/components/Alert/Alert.tsx",
-      "sha256": "2b66918f68428dcd54ca478cb69a03ccbf8eb6e6e3546ccae38706627192de58"
+      "sha256": "70653602fc58aac4b182cc3967d2a653f0fd465f0251544afe8b41bb62b9507b"
     },
     {
       "path": "library/ui/components/AnimatedBackground/AnimatedBackground.module.css",
@@ -22210,7 +22210,7 @@
     },
     {
       "path": "library/ui/components/CreditsCard/CreditsCard.module.css",
-      "sha256": "a50b7fa1a25dae41967a7c7fb3f44871355e41f89762fec5166be4b9d0b77789"
+      "sha256": "b0c542fe2fddf6398ccf01385ecd064330309eb049b49079387b92e5705cd682"
     },
     {
       "path": "library/ui/components/CreditsCard/CreditsCard.tsx",

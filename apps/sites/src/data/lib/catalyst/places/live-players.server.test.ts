@@ -29,7 +29,7 @@ describe("when counting the players in a Genesis City place", () => {
   it("should read the place's own destinations row and count its user_count", async () => {
     vi.mocked(fetchDestinations).mockResolvedValueOnce(page(destination({ id: "scene", user_count: 7 })));
     await expect(loadLivePlayers(place)).resolves.toBe(7);
-    expect(fetchDestinations).toHaveBeenCalledWith({ ids: "scene", limit: 1 }, { signal: undefined });
+    expect(fetchDestinations).toHaveBeenCalledWith({ ids: "scene", limit: 1 }, { signal: expect.any(AbortSignal) });
     expect(getJSON).not.toHaveBeenCalled();
   });
   it("should count a multi-parcel scene's whole crowd, wherever its people stand", async () => {
