@@ -86,7 +86,6 @@ const check = (intent: BidIntent, data: unknown = typed(intent), chainId: number
 describe("a bid an email account signs on Ethereum", () => {
   it.each([
     ["LAND", land],
-    ["a NAME", nameRegistrar],
     ["an L1 wearable", `0x${"e5".repeat(20)}`],
   ])("should take one for %s", (_, contract) => {
     expect(check(bid({ asset: { kind: "token", contract, tokenId: 7n } }))).toBe("passed");
@@ -123,6 +122,7 @@ describe("a bid an email account signs on Ethereum", () => {
     ["the newest marketplace", latestOffChainMarketplace(CHAIN_ID).address],
     ["the legacy marketplace", LEGACY_MARKETPLACE[CHAIN_ID]!.address],
     ["the NAMEs' controller", nameController],
+    ["a used NAME, until the Shop can reclaim it,", nameRegistrar],
     ["the account", ACCOUNT],
   ])("should refuse %s as the token", (_, contract) => {
     expect(check(bid({ asset: { kind: "token", contract, tokenId: 7n } }))).toBe("contract");

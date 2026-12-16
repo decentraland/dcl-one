@@ -200,6 +200,12 @@ describe("checkEthereumPurchaseIntent", () => {
       expect(reason(() => checkEthereumPurchaseIntent(withTrade({ ...base, signer: ACCOUNT as Hex }), CHAIN_ID, NOW))).toBe("from");
     });
 
+    it("should refuse a used NAME until the Shop can reclaim it", () => {
+      const contract = landNetwork(CHAIN_ID).nameRegistrar;
+      const used = { ...base, sent: [{ ...base.sent[0]!, contractAddress: contract as Hex }] };
+      expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.trade, nft: { contract, tokenId: 7n }, trade: used } as EthereumVenue), CHAIN_ID, NOW))).toBe("contract");
+    });
+
     it("should refuse an expired trade", () => {
       expect(reason(() => checkEthereumPurchaseIntent(withTrade({ ...base, checks: { ...base.checks, expiration: BigInt(NOW / 1000) } }), CHAIN_ID, NOW))).toBe("expiration");
     });
@@ -223,9 +229,9 @@ describe("checkEthereumPurchaseIntent", () => {
       expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.legacy, nft } as EthereumVenue), CHAIN_ID, NOW))).toBe("contract");
     });
 
-    it("should take a NAME, which its owner sells like any other token", () => {
+    it("should refuse a used NAME until the Shop can reclaim it", () => {
       const nft = landNetwork(CHAIN_ID).nameRegistrar.toLowerCase();
-      expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.legacy, nft } as EthereumVenue), CHAIN_ID, NOW))).toBe("passed");
+      expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.legacy, nft } as EthereumVenue), CHAIN_ID, NOW))).toBe("contract");
     });
 
     it("should refuse an Estate without the fingerprint read on open", () => {
@@ -462,6 +468,11 @@ describe("an offer's cancel", () => {
   ])("should refuse a call that %s", (_, data) => {
     const i = cancel();
     expect(reason(() => checkSendIntent(i, request(i, "buy", { data: data as Hex }), new Set(), CHAIN_ID, NOW))).toBe("call");
+  });
+
+  it("should cancel one on a used NAME, though none is made from here now", () => {
+    const onName = signed({ received: [{ ...signed().received[0]!, contractAddress: landNetwork(CHAIN_ID).nameRegistrar as Hex }] });
+    expect(check(cancel({ trade: onName }))).toBe("passed");
   });
 
   it("should take one that ran out: cancelling it does no harm", () => {

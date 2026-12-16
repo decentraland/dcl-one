@@ -1,6 +1,6 @@
 // The whole way of an email account's offers on Ethereum, on a fork of mainnet (ETH_FORK_RPC_URL, an anvil started with
 // --fork-url on mainnet): the real store, sender and signer with a key made for the run, against the deployed MANA,
-// registrar and newest marketplace. Two offers take one approval for both, over an allowance that was set; their owners
+// LAND and newest marketplace. Two offers take one approval for both, over an allowance that was set; their owners
 // accept them one after the other; a third is cancelled, and accepting it fails; and a purchase by a trade spends what a
 // fourth counted on, until it is approved again. It logs the gas of each step. Skipped unless ETH_FORK_RPC_URL is set: it
 // needs a fork and the network, so a person runs it.
@@ -24,9 +24,9 @@ import type { EthereumPurchase } from "./venue";
 const FORK = process.env.ETH_FORK_RPC_URL;
 const MANA_HOLDER = "0xF977814e90dA44bFA03b6295A0616a897441aceC" as Hex;
 const M = 10n ** 18n;
-const { nameRegistrar } = landNetwork(1);
-const NAMES = parseAbi(["function tokenByIndex(uint256) view returns (uint256)", "function ownerOf(uint256) view returns (address)", "function setApprovalForAll(address,bool)", "function transferFrom(address,address,uint256)"]);
-const ITEM = { name: "a NAME", kind: "NAME" };
+const { land } = landNetwork(1);
+const LAND = parseAbi(["function encodeTokenId(int256,int256) view returns (uint256)", "function ownerOf(uint256) view returns (address)", "function setApprovalForAll(address,bool)", "function transferFrom(address,address,uint256)"]);
+const ITEM = { name: "a parcel", kind: "LAND" };
 const REVIEW = { live: () => true };
 
 describe.skipIf(!FORK)("an email account's offers on the deployed marketplace, on a fork", () => {
@@ -39,7 +39,7 @@ describe.skipIf(!FORK)("an email account's offers on the deployed marketplace, o
   const account = buyer.address.toLowerCase();
   const records = memoryRecords();
   const lock = queueLock();
-  let names: bigint[] = [];
+  let parcels: bigint[] = [];
   let expiresAtMs = 0;
 
   if (FORK) setShopRpc(1, FORK);
@@ -72,12 +72,12 @@ describe.skipIf(!FORK)("an email account's offers on the deployed marketplace, o
       (e: Error) => /0x[0-9a-f]{8}\b/.exec(e.message.split("data:").pop() ?? "")?.[0] ?? e.message.split("\n")[0]!,
     );
   const allowance = () => chain.readContract({ address: mana, abi: ERC20_ABI, functionName: "allowance", args: [account as Hex, market] }) as Promise<bigint>;
-  const ownerOf = async (id: bigint) => ((await chain.readContract({ address: nameRegistrar, abi: NAMES, functionName: "ownerOf", args: [id] })) as string).toLowerCase();
+  const ownerOf = async (id: bigint) => ((await chain.readContract({ address: land, abi: LAND, functionName: "ownerOf", args: [id] })) as string).toLowerCase();
 
   /** The offer as the dialog signs it. */
   async function offerFor(id: bigint, priceWei: bigint): Promise<Trade> {
-    const intent = confirmIntent({ kind: "bid" as const, account, chainId: 1 as const, asset: { kind: "token" as const, contract: nameRegistrar, tokenId: id }, priceWei, expiresAtMs });
-    const made = await createBidTrade({ provider: intentProvider(wallet, intent, () => true), review: REVIEW, asset: { contractAddress: nameRegistrar, chainId: 1, tokenId: id.toString() }, priceWei, expiresAtMs });
+    const intent = confirmIntent({ kind: "bid" as const, account, chainId: 1 as const, asset: { kind: "token" as const, contract: land, tokenId: id }, priceWei, expiresAtMs });
+    const made = await createBidTrade({ provider: intentProvider(wallet, intent, () => true), review: REVIEW, asset: { contractAddress: land, chainId: 1, tokenId: id.toString() }, priceWei, expiresAtMs });
     return { ...made, id: `offer-${id}`, contract: market };
   }
   /** Covers the offers as the dialog does: only when the allowance doesn't. */
@@ -94,14 +94,14 @@ describe.skipIf(!FORK)("an email account's offers on the deployed marketplace, o
     await test.setAutomine(true);
     for (const address of [buyer.address, seller.address, MANA_HOLDER]) await test.setBalance({ address, value: 10n ** 20n });
     expect((await send(MANA_HOLDER, mana, encodeFunctionData({ abi: parseAbi(["function transfer(address,uint256)"]), functionName: "transfer", args: [buyer.address, 200n * M] }))).ok).toBe(true);
-    // Five NAMEs of mainnet, handed to the seller on the fork.
-    for (let i = 0n; names.length < 5; i++) {
-      const id = (await chain.readContract({ address: nameRegistrar, abi: NAMES, functionName: "tokenByIndex", args: [1_000n + i] })) as bigint;
+    // Five parcels of mainnet, handed to the seller on the fork.
+    for (let x = 60n; parcels.length < 5; x++) {
+      const id = (await chain.readContract({ address: land, abi: LAND, functionName: "encodeTokenId", args: [x, 60n] })) as bigint;
       const owner = (await ownerOf(id)) as Hex;
       await test.setBalance({ address: owner, value: 10n ** 19n });
-      if ((await send(owner, nameRegistrar, encodeFunctionData({ abi: NAMES, functionName: "transferFrom", args: [owner, seller.address, id] }))).ok) names = [...names, id];
+      if ((await send(owner, land, encodeFunctionData({ abi: LAND, functionName: "transferFrom", args: [owner, seller.address, id] }))).ok) parcels = [...parcels, id];
     }
-    expect((await send(seller.address, nameRegistrar, encodeFunctionData({ abi: NAMES, functionName: "setApprovalForAll", args: [market, true] }))).ok).toBe(true);
+    expect((await send(seller.address, land, encodeFunctionData({ abi: LAND, functionName: "setApprovalForAll", args: [market, true] }))).ok).toBe(true);
     // An allowance left from before, short of both offers.
     expect((await send(account as Hex, mana, encodeFunctionData({ abi: ERC20_ABI, functionName: "approve", args: [market, 1n * M] }))).ok).toBe(true);
     // A trade is good from the moment it is signed by this machine's clock, which the fork's blocks are behind.
@@ -112,22 +112,22 @@ describe.skipIf(!FORK)("an email account's offers on the deployed marketplace, o
   }, 600_000);
 
   it("should cover two offers at once, and have both accepted", { timeout: 300_000 }, async () => {
-    const first = await offerFor(names[0]!, 10n * M);
+    const first = await offerFor(parcels[0]!, 10n * M);
     expect(await cover(20n * M, 10n * M)).toBe(false);
     expect(await allowance()).toBe(30n * M);
-    const second = await offerFor(names[1]!, 20n * M);
+    const second = await offerFor(parcels[1]!, 20n * M);
     const one = await accept(first, seller.address);
     expect(one.ok).toBe(true);
     expect(await allowance()).toBe(20n * M);
     const two = await accept(second, seller.address);
     expect(two.ok).toBe(true);
     expect(await allowance()).toBe(0n);
-    expect([await ownerOf(names[0]!), await ownerOf(names[1]!)]).toEqual([account, account]);
+    expect([await ownerOf(parcels[0]!), await ownerOf(parcels[1]!)]).toEqual([account, account]);
   });
 
   it("should cancel an offer, so that accepting it fails", { timeout: 300_000 }, async () => {
     await cover(15n * M, 0n);
-    const offer = await offerFor(names[2]!, 15n * M);
+    const offer = await offerFor(parcels[2]!, 15n * M);
     expect(await couldAccept(offer, seller.address)).toBe("yes");
     const s = store({ kind: "cancel", trade: offer, item: ITEM });
     await s.refresh();
@@ -138,19 +138,19 @@ describe.skipIf(!FORK)("an email account's offers on the deployed marketplace, o
     console.info(`cancel: ${gasUsed} gas`);
     expect(await couldAccept(offer, seller.address)).toBe(toFunctionSelector("UsingCancelledSignature()"));
     expect((await accept(offer, seller.address)).ok).toBe(false);
-    expect(await ownerOf(names[2]!)).toBe(seller.address.toLowerCase());
+    expect(await ownerOf(parcels[2]!)).toBe(seller.address.toLowerCase());
     // Nothing is left to cancel.
     expect(await store({ kind: "cancel", trade: offer, item: ITEM }).refresh()).toBe(true);
   });
 
   it("should say what a purchase by a trade leaves, and cover the offer again", { timeout: 300_000 }, async () => {
-    const offer = await offerFor(names[3]!, 15n * M);
+    const offer = await offerFor(parcels[3]!, 15n * M);
     expect(await cover(0n, 15n * M)).toBe(true);
     // The seller's listing at the same price, signed as a browser wallet would.
     const listing = await createManaListing({
       provider: { request: async ({ method, params }: { method: string; params?: unknown }) => (method === "eth_accounts" || method === "eth_requestAccounts" ? [seller.address] : seller.signTypedData(typeof (params as unknown[])[1] === "string" ? JSON.parse((params as string[])[1]!) : (params as never[])[1])) } as never,
       review: REVIEW,
-      nft: { contractAddress: nameRegistrar, chainId: 1, tokenId: names[4]!.toString() },
+      nft: { contractAddress: land, chainId: 1, tokenId: parcels[4]!.toString() },
       priceWei: 10n * M,
       expiresAtMs,
     });
@@ -163,6 +163,6 @@ describe.skipIf(!FORK)("an email account's offers on the deployed marketplace, o
     expect(await couldAccept(offer, seller.address)).not.toBe("yes");
     expect(await cover(0n, 15n * M)).toBe(false);
     expect((await accept(offer, seller.address)).ok).toBe(true);
-    expect(await ownerOf(names[3]!)).toBe(account);
+    expect(await ownerOf(parcels[3]!)).toBe(account);
   });
 });

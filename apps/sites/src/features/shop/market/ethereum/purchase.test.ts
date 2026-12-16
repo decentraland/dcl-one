@@ -463,20 +463,6 @@ describe("an email account's Ethereum purchase", () => {
     });
   });
 
-  describe("when a NAME is sold by its owner, with an on-chain order", () => {
-    it("should review it and buy it, as any other token", async () => {
-      const seller = `0x${"b2".repeat(20)}` as const;
-      scriptCall(chain, LEGACY_MARKETPLACE[TEST_CHAIN]!.address, LEGACY_ORDER, "orderByAssetId", [`0x${"0a".repeat(32)}`, seller, net.nameRegistrar as Hex, 5n, 4_000_000_000n]);
-      scriptCall(chain, net.nameRegistrar, ERC721_ABI, "ownerOf", seller);
-      const s = store({ kind: "legacy", order: { contractAddress: net.nameRegistrar, tokenId: "7", price: "5", chainId: TEST_CHAIN }, item: { name: "juanito", kind: "NAME" } });
-      await s.refresh();
-      expect(s.snapshot().review).toMatchObject({ price: 5n, steps: ["approve", "buy"] });
-      await s.confirm();
-      await settle(s);
-      expect(s.snapshot().send).toMatchObject({ kind: "complete" });
-    });
-  });
-
   describe("when the page passes a newer listing while the review is being read", () => {
     const listed = (price: string): EthereumPurchase => ({ kind: "legacy", order: { contractAddress: net.land, tokenId: "7", price, chainId: TEST_CHAIN }, item: { name: "Parcel", kind: "LAND" } });
     const SELLER = `0x${"b2".repeat(20)}` as const;
