@@ -1519,15 +1519,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     ));
     presence.spawn_jobs(&jobs);
     social.notifications.spawn_jobs(&jobs);
-    let catalog = social.badges.clone();
-    jobs.spawn("badges-catalog-check", move |ctx| async move {
-        tokio::select! {
-            _ = ctx.cancel.cancelled() => Ok(()),
-            checked = catalog.badges.warn_ahead_of_code() => {
-                checked.map(drop).context("badge catalog check failed")
-            }
-        }
-    });
     comms_stage.gatekeeper.spawn_jobs(&jobs);
     authority::spawn(
         &jobs,
@@ -1783,7 +1774,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     );
     jobs.verify_lease_names().await?;
     jobs.start_notification_dispatcher();
-    run_http(addr, app, connector_lifecycle, &jobs).await
+    run_http(addr, app, connector_lifecycle, &jobs, social.badges.clone()).await
 }
 
 /// Shared rate limit buckets that are full again, deleted by one process.

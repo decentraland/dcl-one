@@ -13,7 +13,7 @@ import { Alert, Button, cardRarity, ShopCreditsAmount, ShopManaAmount, ShopSendO
 import { useProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { EvmAddress } from "@shop/model/address";
-import { chainLabel, isPolygon, nativeGasRequired, type ChainId } from "@shop/model/chain";
+import { chainLabel, isPolygon, nativeGasRequired } from "@shop/model/chain";
 import { formatMana, formatManaPrice, formatUsd, manaUsdCentsCeil, type ManaUsdRate, type ManaWei } from "@shop/model/money";
 import type { CreditCatalogItem } from "@catalyst-api/market/CreditCatalogItem";
 import { ReviewEndedError } from "@shop/model/review";
@@ -29,14 +29,14 @@ import ManaGuidance from "../../wallet/ManaGuidance";
 import { parseManaInput, readManaBalance } from "../lib/mana";
 import { declined } from "../lib/tx";
 import { DEFAULT_BID_DAYS, placeBid, type BidPhase, type BidTarget } from "../purchase/bids";
-import { offerTotal, OfferTermsChangedError, readOfferTerms } from "../purchase/offerAllowance";
+import { offerTotal, OfferTermsChangedError, OfferUnderWayError, readOfferTerms } from "../purchase/offerAllowance";
 import { dateInputMs, dateInputValue, manaNetwork } from "../pages/tokenActionUi";
 import { LoadFailure, NetworkNotice, shortAddr, useShopProvider, useWalletBlock, useWrite, WriteStatus } from "./kit";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 
 const DAY = 86_400_000;
 /** The account's wallets, where it buys or moves MANA. */
-const WALLETS_HREF = "/account/wallets";
+export const WALLETS_HREF = "/account/wallets";
 
 const PHASE_TEXT: Record<BidPhase, string> = {
   approving: "Allowing the marketplace to take the MANA if your bid is accepted…",
@@ -59,7 +59,7 @@ export type BidSubject = {
 };
 
 /** The next local day: an offer lasts until its date starts, so today's has already begun. */
-function tomorrow(ms: number): number {
+export function tomorrow(ms: number): number {
   const day = new Date(ms);
   return new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime();
 }
@@ -76,12 +76,12 @@ export function itemPrice(item: Pick<CreditCatalogItem, "isOnSale"> & Partial<Pi
 }
 
 /** What is typed, as exact MANA. "2." and ".5" are amounts too, on the way to "2.5" or whole; anything else is not. */
-function typedMana(text: string): ManaWei | null {
+export function typedMana(text: string): ManaWei | null {
   return parseManaInput(text.trim().replace(/^(\d+)\.$/, "$1").replace(/^\.(?=\d)/, "0."));
 }
 
 /** What is wrong with a price that isn't an amount; nothing while it is still zero, as "0." on the way to "0.5". */
-function priceProblem(text: string): string | undefined {
+export function priceProblem(text: string): string | undefined {
   const typed = text.trim();
   if (/^0*\.?0*$/.test(typed)) return undefined;
   if (/^\d*\.\d{19,}$/.test(typed)) return "MANA has up to 18 decimals.";
@@ -92,14 +92,14 @@ function priceProblem(text: string): string | undefined {
  * MANA to two decimals, "about" it when it has more. The total rounds up and the balance down, so a total over the balance
  * never reads as the smaller of the two.
  */
-function roughly(wei: ManaWei, to: "up" | "down"): string {
+export function roughly(wei: ManaWei, to: "up" | "down"): string {
   const exact = formatMana(wei, { group: true });
   const short = to === "up" ? formatManaPrice(wei) : formatMana(wei, { group: true, decimals: 2 });
   return exact === short ? exact : `about ${short}`;
 }
 
 /** MANA in dollars at the marketplace's own rate, or none while it isn't known. */
-function manaInUsd(wei: ManaWei | null, rate: ManaUsdRate | undefined): string | undefined {
+export function manaInUsd(wei: ManaWei | null, rate: ManaUsdRate | undefined): string | undefined {
   const cents = wei !== null && rate ? manaUsdCentsCeil(wei, rate) : null;
   return cents === null ? undefined : `≈ ${formatUsd(cents)}`;
 }
@@ -153,13 +153,13 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   const mine = existing.data?.total ?? 0;
   const balanceRead = {
     queryKey: ["mana-balance", chainId, account],
-    queryFn: () => readManaBalance(chainId as ChainId, account!),
+    queryFn: () => readManaBalance(chainId, account!),
   };
   const balance = useQuery({ ...balanceRead, enabled: signs && !!account, staleTime: 30_000 });
   // On Polygon an offer's approval covers the account's other open offers too, so they are read before it can go out.
   const termsRead = {
     queryKey: ["offer-terms", chainId, account],
-    queryFn: () => readOfferTerms(account!, chainId as ChainId),
+    queryFn: () => readOfferTerms(account!, chainId),
   };
   const terms = useQuery({ ...termsRead, enabled: relayed && signs && !isOwner && !!account, staleTime: 30_000 });
   const creator = useProfile(subject.creator ?? null);
@@ -220,7 +220,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
       const trade = await placeBid({ provider: bound, review, target, priceWei: amount, expiresAtMs, terms: shown, onPhase }).catch(async (e: unknown) => {
         // The amounts on screen are read again before the buyer is told they changed.
         if (e instanceof OfferTermsChangedError) await qc.fetchQuery({ ...termsRead, staleTime: 0 }).catch(() => {});
-        else if (relayed) void qc.invalidateQueries({ queryKey: termsRead.queryKey });
+        // One refused for another under way sent nothing, and the other isn't published yet: there is nothing new to read.
+        else if (relayed && !(e instanceof OfferUnderWayError)) void qc.invalidateQueries({ queryKey: termsRead.queryKey });
         if (declined(e) && approves !== null && phases.includes("approving") && phases.at(-1) === "signing") {
           throw new Error(`You declined the offer in your wallet, so it wasn't sent. The approval for ${formatMana(approves, { group: true })} MANA stays.`);
         }
