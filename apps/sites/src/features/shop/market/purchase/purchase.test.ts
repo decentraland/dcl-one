@@ -621,6 +621,21 @@ describe("bids are MANA only", () => {
     });
   });
 
+  it("sends the token of a legacy bid to the Bid contract it knows, and to no other the bid names", async () => {
+    const wallet = fakeWallet();
+    const row = { ...LEGACY_BID_ROW, seller: wallet.address };
+    const other = acceptBid({ review: reviewAttempt(), provider: wallet, bid: { ...row, bidAddress: BOOK.creator }, token: TOKEN, wait: noWait });
+    await expect(other).rejects.toThrow(OfferMismatchError);
+    expect([wallet.sent, wallet.signed]).toEqual([[], []]);
+    restore = fakeChain({ contracts: {} });
+    for (const bidAddress of [undefined, getAddress(LEGACY_BID_ROW.bidAddress!)]) {
+      await acceptBid({ review: reviewAttempt(), provider: wallet, bid: { ...row, bidAddress }, token: TOKEN, wait: noWait });
+      const call = decodeFunctionData({ abi: LEGACY_ACCEPT_BID_ABI, data: wallet.sent.at(-1)!.data });
+      expect(String(call.args[1]).toLowerCase()).toBe(LEGACY_BID_ROW.bidAddress);
+    }
+    expect(wallet.sent).toHaveLength(2);
+  });
+
   it("accepting a legacy bid sends the token to the Bid contract with the bid id; a trade bid accepts on the marketplace", async () => {
     const wallet = fakeWallet();
     restore = fakeChain({});

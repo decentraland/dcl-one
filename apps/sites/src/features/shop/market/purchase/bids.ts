@@ -165,7 +165,9 @@ export async function acceptBid(opts: {
     return acceptTrade({ provider: opts.provider, review: opts.review, trade, onSubmitted: opts.onSubmitted, wait: opts.wait });
   }
   const owner = await walletAccount(opts.provider);
-  const bidContract = bid.bidAddress ?? LEGACY_BID[bid.chainId]?.address;
+  // The token is sent to this contract, so it is the one the Shop knows and never another the bid names.
+  const bidContract = LEGACY_BID[bid.chainId]?.address;
+  if (bid.bidAddress && !sameAddress(bid.bidAddress, bidContract)) throw new OfferMismatchError();
   if (!bidContract || !bid.tokenId || !bid.blockchainId) throw new Error("This bid cannot be accepted from the Shop: it names no Bid contract or bid id.");
   const hash = await sendCall(opts.provider, { review: opts.review,
     chainId: bid.chainId,
