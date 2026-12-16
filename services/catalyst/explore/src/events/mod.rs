@@ -145,11 +145,13 @@ pub struct EventRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub previous_place_id: Option<String>,
-    /// Always an array when `with_connected_users` was asked
-    /// (`getEventList.ts:317-323`).
+    /// Present when `with_connected_users` was asked
+    /// (`getEventList.ts:317-323`): the wallets standing at the event, `[]`
+    /// for a place known to be empty, `null` while the population is
+    /// unavailable and nobody can be told from nobody.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
-    pub connected_addresses: Option<Vec<String>>,
+    #[cfg_attr(feature = "ts", ts(optional, type = "Array<string> | null"))]
+    pub connected_addresses: Option<Option<Vec<String>>>,
 }
 
 impl EventRecord {
@@ -1598,91 +1600,131 @@ mod tests {
             .unwrap();
     }
 
-    #[tokio::test]
-    async fn event_connected_users_uses_shared_rooms_and_deduplicates_locations() {
-        struct Participants(std::sync::Mutex<Vec<(bool, String)>>);
-        impl crate::places::live::Participants for Participants {
-            fn participants<'a>(
-                &'a self,
-                world: bool,
-                key: &'a str,
-            ) -> futures::future::BoxFuture<'a, Option<Vec<String>>> {
-                Box::pin(async move {
-                    self.0.lock().unwrap().push((world, key.into()));
-                    Some(vec![if world { "0xworld" } else { "0xparcel" }.into()])
-                })
-            }
-        }
+    fn lazy_live() -> std::sync::Arc<crate::places::live::Live> {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://localhost/unused")
             .unwrap();
-        let live = std::sync::Arc::new(crate::places::live::Live::new(pool));
-        let participants = std::sync::Arc::new(Participants(Default::default()));
-        live.set_participants(participants.clone());
-        let mut events = vec![
-            event_row_to_record(
-                row_with(json!({"x":10,"y":20}), None, None),
-                None,
-                &test_view(None),
-            ),
-            event_row_to_record(
-                row_with(json!({"x":10,"y":20}), None, None),
-                None,
-                &test_view(None),
-            ),
-            event_row_to_record(
-                row_with(json!({"world":true,"server":"MyWorld.DCL.eth"}), None, None),
-                None,
-                &test_view(None),
-            ),
-        ];
-        super::handlers::fill_connected(&mut events, &live).await;
-        assert_eq!(events[0].connected_addresses, Some(vec!["0xparcel".into()]));
-        assert_eq!(events[1].connected_addresses, events[0].connected_addresses);
-        assert_eq!(events[2].connected_addresses, Some(vec!["0xworld".into()]));
-        let calls = participants.0.lock().unwrap();
-        assert_eq!(calls.len(), 2);
-        assert!(calls.contains(&(true, "myworld.dcl.eth".into())));
+        std::sync::Arc::new(crate::places::live::Live::new(pool))
+    }
+
+    fn with_population(
+        live: &crate::places::live::Live,
+        headcount: crate::places::live::Headcount,
+    ) {
+        live.set_population(std::sync::Arc::new(crate::places::live::tests::Fixed(
+            headcount,
+        )));
     }
 
     #[tokio::test]
-    async fn event_connected_users_preserves_unknown_and_successfully_empty_rooms() {
-        struct Fixed(Option<Vec<String>>);
-        impl crate::places::live::Participants for Fixed {
-            fn participants<'a>(
-                &'a self,
-                _world: bool,
-                _key: &'a str,
-            ) -> futures::future::BoxFuture<'a, Option<Vec<String>>> {
-                Box::pin(async move { self.0.clone() })
-            }
-        }
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://localhost/unused")
-            .unwrap();
+    async fn event_connected_users_come_from_the_population_by_parcel_or_world() {
+        let live = lazy_live();
+        with_population(
+            &live,
+            crate::places::live::tests::known(|crowd| {
+                crowd.place(None, Some((10, 20)), "0xparcel");
+                crowd.place(Some("myworld.dcl.eth"), Some((0, 0)), "0xworld");
+                crowd.place(Some("myworld.dcl.eth"), None, "0xlobby");
+                // A World member on parcel (10,20) is not on Genesis parcel (10,20).
+                crowd.place(Some("other.dcl.eth"), Some((10, 20)), "0xelsewhere");
+            }),
+        );
+        let at = |x: i32, y: i32, raw: Value| {
+            let mut event = event_row_to_record(row_with(raw, None, None), None, &test_view(None));
+            (event.x, event.y) = (x, y);
+            event
+        };
+        let mut events = vec![
+            at(10, 20, json!({})),
+            at(10, 20, json!({})),
+            at(0, 0, json!({"world":true,"server":"MyWorld.DCL.eth"})),
+            at(11, 20, json!({})),
+        ];
+        events[2].world = true;
+        events[2].server = Some("MyWorld.DCL.eth".into());
+        super::handlers::fill_connected(&mut events, &live).await;
+        assert_eq!(
+            events[0].connected_addresses,
+            Some(Some(vec!["0xparcel".into()]))
+        );
+        assert_eq!(events[1].connected_addresses, events[0].connected_addresses);
+        assert_eq!(
+            events[2].connected_addresses,
+            Some(Some(vec!["0xlobby".into(), "0xworld".into()]))
+        );
+        assert_eq!(events[3].connected_addresses, Some(Some(vec![])));
+    }
+
+    /// `null` is "unknown" (the population is unavailable or not attached),
+    /// `[]` a place known to be empty.
+    #[tokio::test]
+    async fn event_connected_users_preserve_unknown_and_known_empty() {
         let mut events = vec![event_row_to_record(
             row_with(json!({"x":10,"y":20}), None, None),
             None,
             &test_view(None),
         )];
-        let unknown = std::sync::Arc::new(crate::places::live::Live::new(pool.clone()));
-        unknown.set_participants(std::sync::Arc::new(Fixed(None)));
-        super::handlers::fill_connected(&mut events, &unknown).await;
+        let unattached = lazy_live();
+        super::handlers::fill_connected(&mut events, &unattached).await;
+        assert_eq!(events[0].connected_addresses, Some(None));
         assert_eq!(
-            events[0].connected_addresses,
-            Some(vec![]),
-            "getEventList.ts:317-323: an unknown room is still an array"
+            serde_json::to_value(&events[0])
+                .unwrap()
+                .get("connected_addresses"),
+            Some(&json!(null))
         );
+        let unavailable = lazy_live();
+        with_population(&unavailable, crate::places::live::Headcount::unknown());
+        super::handlers::fill_connected(&mut events, &unavailable).await;
+        assert_eq!(events[0].connected_addresses, Some(None));
+
+        let empty = lazy_live();
+        with_population(&empty, crate::places::live::tests::known(|_| {}));
+        super::handlers::fill_connected(&mut events, &empty).await;
+        assert_eq!(events[0].connected_addresses, Some(Some(vec![])));
         assert_eq!(
             serde_json::to_value(&events[0])
                 .unwrap()
                 .get("connected_addresses"),
             Some(&json!([]))
         );
-        let empty = std::sync::Arc::new(crate::places::live::Live::new(pool));
-        empty.set_participants(std::sync::Arc::new(Fixed(Some(vec![]))));
-        super::handlers::fill_connected(&mut events, &empty).await;
-        assert_eq!(events[0].connected_addresses, Some(vec![]));
+    }
+
+    /// An event names its place by id: everyone on the place's parcels is at
+    /// the event, not only whoever stands on the event's own parcel.
+    #[tokio::test]
+    async fn an_event_counts_every_parcel_of_the_place_it_names() {
+        use crate::db::scratch::{OwnedDatabase, Schema};
+        let Some(db) = OwnedDatabase::new("events_place_parcels", Schema::Full, 1).await else {
+            return;
+        };
+        sqlx::raw_sql(
+            "INSERT INTO explore.place (id, base_position, raw) VALUES \
+               ('big', '10,20', '{\"positions\":[\"10,20\",\"10,21\"]}');",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let live = std::sync::Arc::new(crate::places::live::Live::new(db.pool.clone()));
+        with_population(
+            &live,
+            crate::places::live::tests::known(|crowd| {
+                crowd.place(None, Some((10, 20)), "0xa");
+                crowd.place(None, Some((10, 21)), "0xb");
+            }),
+        );
+        let mut events = vec![event_row_to_record(
+            row_with(json!({"x":10,"y":20,"place_id":"big"}), None, None),
+            None,
+            &test_view(None),
+        )];
+        events[0].place_id = Some("big".into());
+        super::handlers::fill_connected(&mut events, &live).await;
+        assert_eq!(
+            events[0].connected_addresses,
+            Some(Some(vec!["0xa".into(), "0xb".into()]))
+        );
+        db.drop().await;
     }
 
     const SCHEMA: &str = include_str!(concat!(env!("DCL_ONE_ROOT"), "/schemas/10_explore.sql"));
