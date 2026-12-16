@@ -1036,6 +1036,87 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn without_sync_prune_reacquires_after_lease_loss_during_pool_acquire() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let jobs = Arc::new(Jobs::with_leases(
+            pool.clone(),
+            crate::jobs::LeaseSettings {
+                poll: Duration::from_millis(100),
+                ..Default::default()
+            },
+        ));
+        let leases = jobs.leases().unwrap();
+        // Stall the first prune inside acquire, independently of the lease session.
+        // Only cancelling that acquire can free the sole slot for the next owner.
+        let (entered, mut waiting) = tokio::sync::mpsc::unbounded_channel();
+        let first = AtomicBool::new(true);
+        let work = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(60))
+            .after_connect(move |_, _| {
+                let stall = first.swap(false, Ordering::Relaxed);
+                let entered = entered.clone();
+                Box::pin(async move {
+                    if stall {
+                        entered.send(()).unwrap();
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(())
+                })
+            })
+            .connect_lazy_with((*pool.connect_options()).clone());
+        let (storage, _tmp) = crate::sync_test_support::temp_storage("prune-lease").await;
+        start_failed_deployments(
+            &FailedDeploymentSettings {
+                retry_failed_enabled: false,
+                ..FailedDeploymentSettings::from_config(&config(&[]))
+            },
+            vec!["https://peer.example/content".to_string()],
+            work,
+            storage,
+            crate::sync::test_sync_client(reqwest::Client::new()),
+            SyncValidation::AuthChainOnly,
+            &jobs,
+        );
+        let owner = || {
+            leases
+                .observations()
+                .into_iter()
+                .find(|lease| lease.name == "failed-deployments")
+        };
+        tokio::time::timeout(Duration::from_secs(15), waiting.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let original = owner().unwrap();
+        sqlx::query("SELECT pg_terminate_backend($1)")
+            .bind(original.backend_pid)
+            .execute(&pool)
+            .await
+            .unwrap();
+        leases.keepalive_once().await;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if owner().is_some_and(|lease| lease.generation > original.generation)
+                    && jobs.report().iter().any(|job| {
+                        job.name == "failed-deployments"
+                            && job.progress.as_deref() == Some("pruned 0")
+                    })
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("prune did not resume on a new lease");
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    #[tokio::test]
     async fn without_sync_the_retry_and_prune_loops_run_for_the_read_through() {
         assert_eq!(
             failed_deployment_jobs(true, true).await,
