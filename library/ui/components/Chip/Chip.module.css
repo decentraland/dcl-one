@@ -64,6 +64,31 @@
     padding-left: 12px;
   }
 
+  /* Figma's pill-text (product=web, style=filled, size=md): 40px, 48px on a phone, label/sm-caps 12px from its ends.
+     The padding is the button's, so the whole pill is pressed. */
+  .pill {
+    height: 40px;
+    padding: 0;
+    border-radius: var(--dcl-radius-full);
+    background: var(--dcl-bg-hover);
+    color: var(--dcl-text-primary);
+  }
+
+  .pill:not(.selected):hover {
+    background: var(--dcl-bg-pressed);
+  }
+
+  .pill.selected {
+    background: var(--dcl-neutrals-snow);
+    color: var(--dcl-neutrals-shadow);
+  }
+
+  @media (max-width: 767.98px) {
+    .pill {
+      height: 48px;
+    }
+  }
+
   /* A campaign's chip, as TabsBar's campaign tab: the label in the campaign's gradient, drifting, on the dark pill, with
      a ring of the same gradient where a selected chip is orange. `holidays` rings it in a candy cane's stripes instead,
      marching round it, with the label in snow and a soft red glow. */
@@ -166,11 +191,27 @@
     gap: 6px;
   }
 
+  .pill .main {
+    padding: 0 var(--dcl-space-12);
+    border-radius: inherit;
+  }
+
+  /* The selected pill's own ink would not show on a dark page. */
+  .pill .main:focus-visible {
+    outline-color: var(--dcl-neutrals-snow);
+  }
+
   .label {
     font-size: var(--dcl-font-size-label-md-caps);
     font-weight: 600;
     text-transform: uppercase;
     white-space: nowrap;
+  }
+
+  .pill .label {
+    font-size: var(--dcl-font-size-label-sm-caps);
+    line-height: 1.25;
+    letter-spacing: 0.5px;
   }
 
   /* A category named in its own case, on a pill with no icon: body/lg, and 14px a side selected or not. */

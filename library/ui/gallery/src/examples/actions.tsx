@@ -8,6 +8,7 @@ import {
   Chip,
   CloseButton,
   CopyFeedback,
+  CountBadge,
   FriendCTA,
   GeneralAdd,
   GeneralAddToCalendar,
@@ -698,7 +699,7 @@ export const actionEntries: GalleryEntry[] = [
       {
         id: 'variants',
         title:
-          'Light and dark, at rest, selected, and selected with a clear button; then dark pills with the plain label',
+          'Light and dark, at rest, selected, and selected with a clear button; then dark pills with the plain label, and filter pills',
         render: () => (
           <div className={layout.rows}>
             <div className={layout.strip}>
@@ -726,6 +727,11 @@ export const actionEntries: GalleryEntry[] = [
               <Chip variant="dark" labelStyle="plain" label="All" selected />
               <Chip variant="dark" labelStyle="plain" label="Explorer" />
               <Chip variant="dark" labelStyle="plain" label="Collector" />
+            </div>
+            <div className={layout.strip}>
+              <Chip variant="pill" label="All" selected />
+              <Chip variant="pill" label="Published" />
+              <Chip variant="pill" label="Rejected" badge={<CountBadge count={2} announce />} />
             </div>
           </div>
         )

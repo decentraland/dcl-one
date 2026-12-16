@@ -1,3 +1,5 @@
+import { textClasses } from '@dcl/one-ui'
+import { cx } from '@/data/lib/creators/cx'
 import { useIntl } from '@/data/lib/creators/intl'
 import { Link, useLocation } from 'react-router'
 import { useTranslation } from '@/data/lib/creators/intl'
@@ -31,24 +33,28 @@ export function CollectionListRow({ collection }: Props) {
         </div>
         {/* Stretched over the whole row (see RowLink) so the row is one real link. */}
         <Link className={styles.rowLink} to={`/create/collections/${collection.id}`} state={{ listSearch: search }}>
-          <h3 className={styles.name} title={collection.name}>
+          <h3 className={cx(textClasses.bodySmStrong, styles.name)} title={collection.name}>
             {collection.name}
           </h3>
         </Link>
         {address && <CollectionRolePill collection={collection} address={address} />}
       </div>
-      <div className={styles.cell} data-testid="collection-row-items">
+      <div className={cx(textClasses.bodySmStrong, styles.cell)} data-testid="collection-row-items">
         {t('collections_page.item_count', { count: collection.itemCount })}
       </div>
-      <div className={styles.cell}>
+      <div className={styles.statusCell}>
         <CollectionStatusPill collection={collection} />
         <ReviewReplyBadge collection={collection} address={address} />
       </div>
       <div className={styles.dateCell} data-testid="collection-row-updated">
-        <strong>{formatTimeAgo(collection.lastActivityAt ?? collection.updatedAt, intl.locale)}</strong>
-        <span>{intl.formatDate(collection.lastActivityAt ?? collection.updatedAt, DATE_FORMAT)}</span>
+        <span className={textClasses.bodySmStrong}>
+          {formatTimeAgo(collection.lastActivityAt ?? collection.updatedAt, intl.locale)}
+        </span>
+        <span className={cx(textClasses.bodyXs, styles.date)}>
+          {intl.formatDate(collection.lastActivityAt ?? collection.updatedAt, DATE_FORMAT)}
+        </span>
       </div>
-      <div className={styles.cell} data-testid="collection-row-created">
+      <div className={cx(textClasses.bodySmStrong, styles.cell)} data-testid="collection-row-created">
         {intl.formatDate(collection.createdAt, DATE_FORMAT)}
       </div>
       <div className={styles.actionsCell}>

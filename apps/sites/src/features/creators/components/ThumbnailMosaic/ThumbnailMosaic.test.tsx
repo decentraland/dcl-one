@@ -22,11 +22,11 @@ describe('ThumbnailMosaic', () => {
     expect(screen.getByTestId('thumbnail-mosaic')).toHaveAttribute('data-count', '4')
   })
 
-  it('tints each cell with its item rarity', () => {
+  it('marks each cell with its item rarity', () => {
     render(<ThumbnailMosaic thumbnails={[published('a', 'mythic'), published('b')]} />)
-    const [mythic, plain] = screen.getAllByTestId('thumbnail-mosaic-thumbnail')
-    expect(mythic.style.backgroundImage).toContain('radial-gradient')
-    expect(plain.style.backgroundImage).toBe('')
+    const [mythic, plain] = screen.getAllByTestId('thumbnail-mosaic-cell')
+    expect(mythic.firstElementChild).toHaveAttribute('data-rarity', 'mythic')
+    expect(plain.firstElementChild).not.toHaveAttribute('data-rarity')
   })
 
   it('labels an empty collection, but not one that is still loading or just has no thumbnails', () => {

@@ -1,59 +1,55 @@
-/* Figma "Status Tab": pill, 2px/8px padding, hairline border, tinted fill at low alpha. */
 .pill {
   display: inline-flex;
   align-items: center;
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
-  border: 0.8px solid;
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 18px;
-  text-transform: uppercase;
-  gap: 4px;
+  flex: none;
+  box-sizing: border-box;
+  gap: var(--dcl-space-4);
+  min-height: 22px;
+  padding: 2px var(--dcl-space-8);
+  border: 1px solid var(--tag-line);
+  border-radius: var(--dcl-radius-full);
+  background: var(--tag-fill);
+  color: var(--tag-ink);
   white-space: nowrap;
 
   &[data-status="published"] {
-    color: var(--color-green);
-    border-color: var(--color-green);
-    background: var(--color-green-tint);
-  }
-  &[data-status="under_review"],
-  &[data-status="ready_to_push"] {
-    color: var(--color-amber);
-    border-color: var(--color-amber);
-    background: var(--color-orange-tint);
+    --tag-ink: var(--dcl-feedback-success-subtle);
+    --tag-line: var(--dcl-feedback-success);
+    --tag-fill: color-mix(in srgb, var(--dcl-feedback-success) 10%, transparent);
   }
   &[data-status="draft"],
   &[data-status="publishing"],
   &[data-status="not_published"],
   &[data-status="ready_to_publish"] {
-    color: var(--dcl-system-blue-light-2);
-    border-color: var(--dcl-system-blue-light-1);
-    background: var(--color-info-tint);
+    --tag-ink: var(--dcl-feedback-info-subtle);
+    --tag-line: var(--dcl-feedback-info);
+    --tag-fill: color-mix(in srgb, var(--dcl-feedback-info) 10%, transparent);
   }
-  &[data-status="rejected"] {
-    color: var(--color-red-bright);
-    border-color: var(--color-red-bright);
-    background: var(--color-red-tint);
+  &[data-status="under_review"],
+  &[data-status="ready_to_push"] {
+    --tag-ink: var(--dcl-brand-yellow);
+    --tag-line: var(--dcl-brand-yellow);
+    --tag-fill: color-mix(in srgb, var(--dcl-brand-yellow) 10%, transparent);
   }
+  &[data-status="rejected"],
   &[data-status="pending_mapping"],
   &[data-status="pending_migration"] {
-    color: var(--color-warning-text);
-    border-color: var(--color-amber);
-    background: var(--color-warning-overlay);
+    --tag-ink: var(--dcl-feedback-warning);
+    --tag-line: var(--dcl-feedback-warning);
+    --tag-fill: color-mix(in srgb, var(--dcl-feedback-warning) 10%, transparent);
   }
   &[data-status="disabled"] {
-    color: var(--dcl-neutrals-gray);
-    border-color: var(--dcl-neutrals-silver);
-    background: var(--color-muted-tint);
+    --tag-ink: var(--dcl-neutrals-silver);
+    --tag-line: var(--dcl-neutrals-silver);
+    --tag-fill: var(--dcl-transparencies-white-10);
   }
   &[data-status="linked"] {
-    color: var(--dcl-rarities-legendary-light);
-    border-color: var(--dcl-rarities-legendary-light);
-    background: var(--color-violet-tint);
+    --tag-ink: var(--dcl-brand-lavender);
+    --tag-line: var(--dcl-brand-violet);
+    --tag-fill: color-mix(in srgb, var(--dcl-brand-lavender) 10%, transparent);
+  }
 
-    & svg {
-      font-size: 16px;
-    }
+  &[data-status="linked"] svg {
+    font-size: 16px;
   }
 }

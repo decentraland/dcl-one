@@ -88,7 +88,7 @@ export function ActionsMenu({ label, variant = 'header', tone = 'default', testI
     <div className={styles.wrap} ref={wrapRef}>
       <Button
         className={styles.trigger}
-        variant={variant === 'row' ? 'secondary' : 'glass'}
+        variant="glass"
         size="icon"
         type="button"
         aria-label={label}
