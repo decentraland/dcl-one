@@ -81,7 +81,9 @@ across workers:
   frame. Cached shaders cost less. Older work progresses under device pressure, and required
   blits bypass the budget without flushing unrelated work. The asynchronous
   `PipelineCompilationHandler` reports pending requests and returns a result per pipeline.
-  The render app reads deferred starts through `pipeline_wait`. When creation
+  Shader downloads do not count as deferred starts. After 30 seconds the queue drains
+  under the same eight-start cap. The web debug panel reads `render/pipeline_deferred`
+  and `render/pipeline_oldest_ms` from Bevy diagnostics. When creation
   fails, the pipeline stays in an error state instead of retrying synchronously.
 - Byte-budgeted, prioritised per-frame uploads: `RenderAssetTransferPriority`,
   `RenderAssetBytesPerFrame::new_with_priorities`, `request_bytes`. `RenderAssets` keeps the
@@ -158,6 +160,11 @@ across workers:
 
 ## glTF and images
 
+- `GltfLoaderSettings::source` selects `GltfSourceMode::None` (default), `Document` or
+  `Full`. Scenes and wearables keep the document for names and emissive strengths.
+  The first load sets the policy for that path. Only `Full` keeps the GLB binary
+  chunk and copies it when a buffer references it. Other modes move the chunk
+  into the temporary buffers.
 - `GltfLoader::uri_resolver` (`GltfPlugin::with_uri_resolver`): the host resolves every URI a
   glTF references. This is how content paths are contained; see the security page.
 - `GltfLoader::image_path` (`GltfPlugin::with_image_path`): after the resolver, the host names
@@ -194,8 +201,8 @@ across workers:
   `bevy_text`, `bevy_pbr`, and the `bevy_render` pacing tests) run in the CI step
   “Test the patched Bevy crates”. They are git dependencies, so `cargo test --all` never runs them.
   Write the tree with `python3 tooling/patched-sources.py materialise bevy`.
-  Then, from `source`, seed its workspace with this
-  lock file and run them there: `cp Cargo.lock ../bevy/Cargo.lock`, then `cargo test
+  From `source`, seed the workspace with the explorer lock file and run the tests there.
+  `cp Cargo.lock ../bevy/Cargo.lock`, then `cargo test
   --manifest-path ../bevy/Cargo.toml -p bevy_image -p bevy_gltf -p bevy_animation -p
   bevy_transform -p bevy_text --lib --features
   bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd`, and `cargo test

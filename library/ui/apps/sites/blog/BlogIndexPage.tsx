@@ -20,6 +20,7 @@ export type BlogIndexPageProps = {
   query: string
   searched?: boolean
   desktopSearch?: ReactNode
+  mobileSearch?: ReactNode
   /** The posts loaded so far, newest first (search: best match first). */
   posts: readonly BlogCard[]
   /** Every post the list has, loaded or not. */
@@ -39,6 +40,7 @@ export function BlogIndexPage({
   query,
   searched,
   desktopSearch,
+  mobileSearch,
   posts,
   total,
   nextHref,
@@ -65,7 +67,7 @@ export function BlogIndexPage({
           {subtitle ? <p className={styles.subtitle}>{subtitle}</p> : null}
         </header>
         <div className={styles.mobileSearch}>
-          <BlogSearchForm variant="outline" query={query} />
+          {mobileSearch ?? <BlogSearchForm variant="outline" query={query} />}
         </div>
         {searched && posts.length ? (
           <p className={styles.summary}>

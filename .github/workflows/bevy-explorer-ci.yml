@@ -10,7 +10,9 @@
       - tooling/dev-regressions*
       - tooling/bevy-ci.py
       - tooling/bevy-dead-code-check.py
+      - tooling/bevy-added-lines.py
       - tooling/bevy-lock-unwrap-check.py
+      - tooling/bevy-repeat-checks.py
       - tooling/ci_paths.py
       - tooling/bevy-mtimes.py
       - tooling/bevy-workspace-lints.py
@@ -110,6 +112,10 @@ jobs:
           # A pull request compares its merge commit with the first parent; a push with the commit before it.
           BASE_SHA: ${{ github.event.before }}
         run: python3 tooling/bevy-lock-unwrap-check.py
+      - name: Reject repeated review findings on added lines
+        env:
+          BASE_SHA: ${{ github.event.before }}
+        run: python3 tooling/bevy-repeat-checks.py
       - name: Check the avatar preview boot contract
         run: node --experimental-vm-modules --test rendering/avatar-preview/tools/preview-*.test.mjs
       - name: Check the CI status comment scripts
@@ -508,12 +514,13 @@ jobs:
         run: |
           set -o pipefail
           python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/native-tests.jsonl particle_system \
-            plugin::tests:: -- --ignored --test-threads=1 \
+            plugin:: -- --ignored --test-threads=1 \
             | tee "$RUNNER_TEMP/explorer-particle-shader-tests.log"
           grep -Fx 'test plugin::tests::orientation_variants_compile ... ok' "$RUNNER_TEMP/explorer-particle-shader-tests.log"
           grep -Fx 'test plugin::tests::orientation_variants_compile_on_web_limits ... ok' "$RUNNER_TEMP/explorer-particle-shader-tests.log"
           grep -Fx 'test plugin::tests::every_simulate_pipeline_variant_compiles ... ok' "$RUNNER_TEMP/explorer-particle-shader-tests.log"
           grep -Fx 'test plugin::tests::a_moving_emitter_leaves_an_even_trail_on_the_gpu ... ok' "$RUNNER_TEMP/explorer-particle-shader-tests.log"
+          grep -Fx 'test plugin::simulate::tests::active_emitter_rebinds_after_a_burst_and_can_grow_again ... ok' "$RUNNER_TEMP/explorer-particle-shader-tests.log"
       - name: Test the avatar renderer binary
         # The node's profile-image renderer. The bin needs its feature, which `cargo test --all` does not enable;
         # this is the feature set apps/bevy-explorer/build-avatar-render.py ships. Linux only, as the node is.

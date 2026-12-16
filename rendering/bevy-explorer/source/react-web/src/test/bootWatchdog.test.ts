@@ -146,6 +146,9 @@ describe('a crash the watchdog confirms', () => {
       console.error('[gpu fatal] the WebGPU device was lost')
       page.__setShaderCompiling?.(true)
       expect(indicator.style.display).toBe('none')
+      page.__rearmCrashWatchdog?.()
+      page.__setShaderCompiling?.(true)
+      expect(indicator.style.display).toBe('flex')
     } finally {
       indicator.remove()
     }

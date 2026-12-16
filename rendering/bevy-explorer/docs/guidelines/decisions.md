@@ -2789,3 +2789,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   the rest of the write and sends the scene the result before its next tick, so the scene
   always reads the end. To play the clip again, the scene writes `playing` after it has read
   the end. A model is watched for an end only while its Animator plays a clip once.
+
+- WebGPU pipeline creation treats a browser rejection, including an `internal` error,
+  as final for that pipeline in the current cache. An internal fault may be transient,
+  but retrying every frame can stall rendering and hide the original error. Release the
+  pending slot and report the rejection. A fresh session can retry the descriptor because
+  the persistent cache only saves successful creations.

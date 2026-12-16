@@ -114,10 +114,12 @@ export function EventsPage({
           <Button appearance="hud" size="bare" radius="pill" variant="glass" className={styles.today} aria-label="Go to today" onClick={() => showCalendar(startOfDay(new Date()))}>
             Today
           </Button>
-          <Button appearance="hud" size="bare" radius="md" variant="scrim" className={styles.create} onClick={() => actions.createEvent(true)}>
-            <MaskIcon src={addIcon} size={12} />
-            CREATE EVENT
-          </Button>
+          {!inModal && (
+            <Button appearance="hud" size="bare" radius="md" variant="scrim" className={styles.create} onClick={() => actions.createEvent(true)}>
+              <MaskIcon src={addIcon} size={12} />
+              CREATE EVENT
+            </Button>
+          )}
         </div>
       </header>
       <div className={styles.content}>

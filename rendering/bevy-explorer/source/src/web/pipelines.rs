@@ -4,6 +4,7 @@ use std::sync::{
 };
 
 use bevy::{
+    diagnostic::{Diagnostic, DiagnosticPath, Diagnostics, DiagnosticsStore, RegisterDiagnostic},
     prelude::*,
     render::{
         render_resource::PipelineCache, Extract, ExtractSchedule, Render, RenderApp, RenderSet,
@@ -20,12 +21,16 @@ impl Plugin for PipelinePacingPlugin {
     fn build(&self, app: &mut App) {
         let stats = PacingStats::default();
         app.insert_resource(stats.clone())
+            .register_diagnostic(Diagnostic::new(DEFERRED))
+            .register_diagnostic(Diagnostic::new(OLDEST).with_suffix("ms"))
+            .add_systems(Update, record)
             .add_console_command::<PipelineState, _>(pipeline_state)
             .add_debug_section(DebugSection {
                 title: "World entry pipelines",
                 query: "/pipeline_state",
                 fields: &[
                     ("Pacing active", "active"),
+                    ("Frame target (ms)", "targetMs"),
                     ("Deferred starts", "deferred"),
                     ("Oldest wait (ms)", "oldestMs"),
                 ],
@@ -82,7 +87,7 @@ fn report(cache: Res<PipelineCache>, stats: Res<PacingStats>) {
     if wait.is_none() && !stats.0.active.load(Ordering::Relaxed) {
         return;
     }
-    stats.0.active.store(wait.is_some(), Ordering::Relaxed);
+    let active = wait.is_some();
     let deferred = wait.as_ref().map_or(0, |w| w.deferred);
     if stats.0.deferred.swap(deferred, Ordering::Relaxed) != deferred {
         super::set_deferred_pipelines(deferred);
@@ -91,19 +96,47 @@ fn report(cache: Res<PipelineCache>, stats: Res<PacingStats>) {
         wait.map_or(0, |w| w.oldest.as_millis() as usize),
         Ordering::Relaxed,
     );
+    stats.0.active.store(active, Ordering::Release);
 }
 
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/pipeline_state")]
 struct PipelineState;
 
-fn pipeline_state(mut input: ConsoleCommand<PipelineState>, stats: Res<PacingStats>) {
+const DEFERRED: DiagnosticPath = DiagnosticPath::const_new("render/pipeline_deferred");
+const OLDEST: DiagnosticPath = DiagnosticPath::const_new("render/pipeline_oldest_ms");
+
+// Copy the render snapshot into diagnostics, including a final zero on exit.
+fn record(stats: Res<PacingStats>, mut diagnostics: Diagnostics, mut was_active: Local<bool>) {
+    let active = stats.0.active.load(Ordering::Acquire);
+    if active || *was_active {
+        diagnostics.add_measurement(&DEFERRED, || {
+            stats.0.deferred.load(Ordering::Relaxed) as f64
+        });
+        diagnostics.add_measurement(&OLDEST, || stats.0.oldest_ms.load(Ordering::Relaxed) as f64);
+    }
+    *was_active = active;
+}
+
+fn pipeline_state(
+    mut input: ConsoleCommand<PipelineState>,
+    stats: Res<PacingStats>,
+    diagnostics: Res<DiagnosticsStore>,
+    updates: Res<SceneUpdates>,
+) {
     if input.take().is_some() {
+        let value = |path: &DiagnosticPath| {
+            diagnostics
+                .get(path)
+                .and_then(Diagnostic::value)
+                .unwrap_or_default() as usize
+        };
         input.reply_ok(
             serde_json::json!({
-                "active": stats.0.active.load(Ordering::Relaxed),
-                "deferred": stats.0.deferred.load(Ordering::Relaxed),
-                "oldestMs": stats.0.oldest_ms.load(Ordering::Relaxed)
+                "active": stats.0.active.load(Ordering::Acquire),
+                "targetMs": updates.frame_target.unwrap_or(UNCAPPED_FRAME).as_secs_f64() * 1000.0,
+                "deferred": value(&DEFERRED),
+                "oldestMs": value(&OLDEST)
             })
             .to_string(),
         );

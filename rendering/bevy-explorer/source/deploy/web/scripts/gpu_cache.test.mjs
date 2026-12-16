@@ -177,7 +177,7 @@ test('each pipeline can render when its own compilation finishes', async t => {
   assert.equal(globalThis.lastPipelineWasValid(), false);
   assert.equal(globalThis.pipelineBacklog(), 1);
   await delay(0);
-  assert.deepEqual(changes, [true]);
+  assert.deepEqual(changes, [true, false]);
   pending.get('failed').resolve(pipeline);
   await retry;
   await delay(0);
@@ -197,6 +197,8 @@ test('device loss clears the loading indicator', async () => {
 
 test('pipeline requests spanning or following device loss leave no backlog', async t => {
   const device = await new GPUAdapter().requestDevice({});
+  assert.equal(changes.at(-1), true); // replacement restores the deferred count
+  globalThis.setDeferredPipelines(0);
   let finish;
   t.mock.method(device, 'createRenderPipelineAsync', () => new Promise(resolve => { finish = resolve; }));
   function start(label) {
@@ -218,5 +220,5 @@ test('pipeline requests spanning or following device loss leave no backlog', asy
   await late;
   await delay(0);
   assert.equal(globalThis.pipelineBacklog(), 0);
-  assert.deepEqual(changes, [true, false]);
+  assert.deepEqual(changes, []);
 });
