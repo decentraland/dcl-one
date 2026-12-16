@@ -173,7 +173,9 @@ mod tests {
         },
     };
     use boimp::{GridMode, ImposterData, ImposterRenderPlugin};
-    use pipeline_test::{compile_pipelines, headless_app, render_target};
+    use pipeline_test::{
+        assert_web_binding_budget, compile_pipelines, headless_app, render_target,
+    };
 
     use super::*;
     use crate::{
@@ -304,6 +306,7 @@ mod tests {
         ));
 
         compile_pipelines(&mut app);
+        assert_web_binding_budget::<Imposter>(&app);
         assert_eq!(
             app.world()
                 .resource::<Assets<Shader>>()

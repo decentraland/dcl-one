@@ -766,7 +766,7 @@ mod tests {
             },
         };
         use bevy_atmosphere::prelude::*;
-        use pipeline_test::{compile_pipelines, render_target};
+        use pipeline_test::{assert_web_binding_budget, compile_pipelines, render_target};
         #[derive(Resource, Default)]
         struct Captured(Option<Image>);
         fn capture(app: &mut App, target: &Handle<Image>, label: &str) -> [u8; 4] {
@@ -889,6 +889,8 @@ mod tests {
             }
         }
         assert!(compile_pipelines(&mut app) > 0);
+        assert_web_binding_budget::<crate::stylized_sky::StylizedSkyMaterial>(&app);
+        assert_web_binding_budget::<bevy_atmosphere::skybox::SkyBoxMaterial>(&app);
         let front = capture(&mut app, &target, "texture-forward");
         assert!(
             front[0] > 200 && front[1] < 30 && front[2] < 30,

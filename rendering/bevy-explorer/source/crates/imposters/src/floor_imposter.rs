@@ -100,7 +100,10 @@ mod test {
             },
         };
         use boimp::{GridMode, ImposterData, ImposterRenderPlugin};
-        use pipeline_test::{compile_pipelines, fragment_pipelines, headless_app, render_target};
+        use pipeline_test::{
+            assert_web_binding_budget, compile_pipelines, fragment_pipelines, headless_app,
+            render_target,
+        };
 
         let mut app = headless_app();
         app.add_plugins((
@@ -180,6 +183,7 @@ mod test {
         ));
 
         compile_pipelines(&mut app);
+        assert_web_binding_budget::<FloorImposter>(&app);
 
         // the main pass and the prepass, both with floor_fragment.wgsl as the fragment stage
         let compiled = fragment_pipelines(&app, "embedded://shaders/floor_fragment.wgsl");

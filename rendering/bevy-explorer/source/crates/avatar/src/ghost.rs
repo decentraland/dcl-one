@@ -780,7 +780,9 @@ mod tests {
                 RenderApp,
             },
         };
-        use pipeline_test::{compile_pipelines, headless_app, render_target};
+        use pipeline_test::{
+            assert_web_binding_budget, compile_pipelines, headless_app, render_target,
+        };
         use scene_material::{
             SceneBound, SceneBounds, EMPTY_SCENE_CELLS, SCENE_MATERIAL_OUTLINE_MESH_TAG,
             SCENE_MATERIAL_TOON_MESH_TAG,
@@ -938,6 +940,8 @@ mod tests {
         }
         // a few frames queue every pipeline; then they compile in the background
         let ok = compile_pipelines(&mut app);
+        assert_web_binding_budget::<GhostMaterial>(&app);
+        assert_web_binding_budget::<MaskMaterial>(&app);
         // the skinned ghost, the scene material's main, prepass and shadow passes, the mask
         // material
         assert!(ok >= 5, "only {ok} pipelines compiled");

@@ -16,11 +16,12 @@ impl Plugin for EmbedAssetsPlugin {
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 /// Salt for the GPU pipeline-cache key. `precomputed_shader_hash` only sees the
-/// shader *files*, so a change that alters generated shaders without touching
-/// them (e.g. the naga_oil override-emit-order fix) is invisible to it. Bump
-/// this to force every client to drop its stale cached pipelines on next load.
+/// shader *files* under `crates/assets/src/assets/shaders/`, so a change that
+/// alters generated shaders or shaders/bind-group layouts outside that directory
+/// (e.g. `visuals` shaders) is invisible to it. Bump this to force every client
+/// to drop its stale cached pipelines on next load.
 #[cfg(target_arch = "wasm32")]
-const GPU_CACHE_SALT: u32 = 1;
+const GPU_CACHE_SALT: u32 = 2;
 
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
