@@ -134,7 +134,7 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
   it("My items after the purchase opens the LAND shelf, where the parcel bought is", async () => {
     await openBuy();
     await screen.findByTestId("order-complete");
-    fireEvent.click(screen.getByRole("button", { name: "My items" }));
+    fireEvent.click(screen.getByRole("button", { name: "Go to my items" }));
     expect(here).toBe("/shop/my-items?section=land");
   });
 

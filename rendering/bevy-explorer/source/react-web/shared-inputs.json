@@ -7186,6 +7186,10 @@
           "kind": "regular"
         },
         {
+          "name": "ShopCollection.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopCollection.tsx",
           "kind": "regular"
         },
@@ -7230,7 +7234,19 @@
           "kind": "regular"
         },
         {
+          "name": "ShopFavoriteDialogs.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopFavoriteDialogs.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopFavorites.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopFavorites.test.tsx",
           "kind": "regular"
         },
         {
@@ -7874,6 +7890,10 @@
         },
         {
           "name": "illustration-credits.png",
+          "kind": "regular"
+        },
+        {
+          "name": "illustration-error-cross.png",
           "kind": "regular"
         },
         {
@@ -12373,6 +12393,14 @@
         {
           "name": "ProfilePic.tsx",
           "kind": "regular"
+        },
+        {
+          "name": "blockie.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "blockie.ts",
+          "kind": "regular"
         }
       ]
     },
@@ -15281,7 +15309,7 @@
     },
     {
       "path": "library/shop/detail/lib/copy.ts",
-      "sha256": "3b5ada81c4dc712b01593e54ca9f8450455af01451951e72682fb627d6e7cb61"
+      "sha256": "3213874f8fd6d8b712466d1b5ecf4e3dce738206a67a646c92de4a97a28452bc"
     },
     {
       "path": "library/shop/discovery/freshnessState.ts",
@@ -19709,23 +19737,23 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCatalogueFilters.module.css",
-      "sha256": "8c655d8accc2acbb6bbd0d4a1e57328eb4fce57c170a3c1e4e67c8e52faa62b2"
+      "sha256": "3e3111f7eeb0504fc45fa76b8fcd09338727bdbe72707a6d5fc35d1cafbc4e52"
     },
     {
       "path": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
-      "sha256": "8bc158f6e7cff5aaa3562fd9809ebf1ec959d512175e89962256d9480ca8f6af"
+      "sha256": "6c22e0becbef3ae091af70903ae3cdf69d44e7ddd270b8488d5496abff23d57f"
     },
     {
       "path": "library/ui/apps/shop/ShopCataloguePrice.module.css",
-      "sha256": "16ff6204a3b9ffc820b2ee8aff14e63be1b861cab736824f028b76b4ee4bbae4"
+      "sha256": "e1a2adc9c2c2fadfdc1f7b946e39561ee0e385e1dc9d8870b423fea9dfa35e26"
     },
     {
       "path": "library/ui/apps/shop/ShopCataloguePrice.tsx",
-      "sha256": "70d99f82b9536f184f27d0b5a52c1d0619d1c1a81f10e2eb0b8c0493bd0f3cd9"
+      "sha256": "d8b8ca2ed17e06e747cd88c2e1f180e67c77c88f0d36ffeb6ef7aa391ab92fb4"
     },
     {
       "path": "library/ui/apps/shop/ShopCategoryFilter.tsx",
-      "sha256": "8b353ae2dc7e7d4a4b778158fb51b954e60d94f54d7fca914bf90fdff42c890b"
+      "sha256": "084ef148754ccf11fe1af8cfe5a2119ac5312642e71dd5768dd71dbab19d10a2"
     },
     {
       "path": "library/ui/apps/shop/ShopCategoryGlyph.tsx",
@@ -19745,7 +19773,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCollection.tsx",
-      "sha256": "ff904f1d26b20b9fa0fc12b09d590de6e34e575f341dbd00a4e5d5db484a5ecc"
+      "sha256": "5030da8863ee04329c4f90bd275361e296e4d6437fcf946c9cef7e012af23ea1"
     },
     {
       "path": "library/ui/apps/shop/ShopCreditMark.tsx",
@@ -19780,12 +19808,20 @@
       "sha256": "fdc0afb0bcbafc7154653970edf5faeae249d2c4bee37a8081d7cfcfdfb704f4"
     },
     {
+      "path": "library/ui/apps/shop/ShopFavoriteDialogs.module.css",
+      "sha256": "ef62898a9d0a9288ed7ef10d1cfa07e6e90d3fb436d281f5eb33e12995034c03"
+    },
+    {
+      "path": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "sha256": "9d8e6ce3971ff2869a356ef86f2f8a0d91ba95240a199ce1f03808146d410180"
+    },
+    {
       "path": "library/ui/apps/shop/ShopFavorites.module.css",
-      "sha256": "8ade544014d3cd4b6df473ddbcb8465a0d40882c056460944b3ff27a6da054ec"
+      "sha256": "fcb7123b64f3f2b96dffdb145cc78181cd628204111d14aee382cc6ca90988fd"
     },
     {
       "path": "library/ui/apps/shop/ShopFavorites.tsx",
-      "sha256": "7abad4e8e1474861b86ed26ed10045e6a331df2985f88437cb79358e343c504d"
+      "sha256": "ae6824f6c6cbbf8df8b8b1d5130e7537c5ffa7fbf8ce166fc37b00d3981cd7c5"
     },
     {
       "path": "library/ui/apps/shop/ShopFilterBar.module.css",
@@ -19845,15 +19881,15 @@
     },
     {
       "path": "library/ui/apps/shop/ShopInventory.tsx",
-      "sha256": "bd369dcd3deb9ebbd259d7280c7c85554319882826ab4469c6f11b2461dee308"
+      "sha256": "bdb2ccf0e02fd2d34d4e9b5f8ba892618d119299bad630b89d9d37c9e8731d85"
     },
     {
       "path": "library/ui/apps/shop/ShopItemActivity.module.css",
-      "sha256": "2d350fc3ee3b2da470319cd692762fcbb0123efb021d073e37a93bd14907fd10"
+      "sha256": "bb20b1f0f71a3bda72301f8c813568e358c9d54ce8d2a77f7ffae7bf3a937806"
     },
     {
       "path": "library/ui/apps/shop/ShopItemActivity.tsx",
-      "sha256": "9ebb9e48dcc9dace93d779c34a221692552b69811e0b8fa1da1b6e7f21e50d7f"
+      "sha256": "26da89196ce8a16fe16c94d4438927a2fdc76ed89772e9f98d8750ddafc4a9dc"
     },
     {
       "path": "library/ui/apps/shop/ShopLandAerial.module.css",
@@ -19973,11 +20009,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopPaymentMethodStep.module.css",
-      "sha256": "254c65cc0e874f8e9ad018193dca7b3deada8fd06eae44f29fa39b3df5d1c680"
+      "sha256": "56f14a31ccf9827f31e73f66fa8808fa81afd5b9e9836c106162434023c56974"
     },
     {
       "path": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
-      "sha256": "fd86b178fcc8dd3ab6342be8e65ad8264c1165b87391d6208087d70c08d36073"
+      "sha256": "03b5fa3d89b974579e3c8f3ac4e6f86c954846d02591e696013b5d90ea8e5080"
     },
     {
       "path": "library/ui/apps/shop/ShopPropertyCards.module.css",
@@ -20064,16 +20100,16 @@
       "sha256": "f8a832a91396df2ece624bc8c4e0529cc5062000a49dfe070452bf59a6bf6f70"
     },
     {
+      "path": "library/ui/apps/shop/assets/modal/illustration-error-cross.png",
+      "sha256": "4e9367a056c0dcb7694513f4b25db675fb73bc7a2ba550de626acca9d3235f93"
+    },
+    {
       "path": "library/ui/apps/shop/assets/modal/illustration-error.png",
       "sha256": "16aa4635a1ecdb081d53d31ffa26acf59bcacb767140a27b7ef4671de56d42e6"
     },
     {
       "path": "library/ui/apps/shop/assets/modal/illustration-success.png",
       "sha256": "5403c2b15738a02dca50c385e4b72c6b3a6e9abdb65113c2d608b7d4825d3e40"
-    },
-    {
-      "path": "library/ui/apps/shop/assets/modal/payment-credits-coin.webp",
-      "sha256": "5fa3f47955dd9f710f97f91b6fd767d47ee8ad2b47c3c5b9e289707d5e97ffdf"
     },
     {
       "path": "library/ui/apps/shop/assets/names/card/flap-shadow.svg",
@@ -20241,7 +20277,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "ac1d3f19e63c202fc3423a90931446d24b4a1503b85b0694693ae1a6c4170c40"
+      "sha256": "a2d03a79d3bf75b88cffbb21c19dc8d8f8d2fde19eb29d4ac415f22a33949565"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -20893,7 +20929,7 @@
     },
     {
       "path": "library/ui/apps/sites/blog/BlogIndexPage.tsx",
-      "sha256": "fdaab7534654f964c44f3189a926b734c5ebafa5dafeb2a2f5e90ec05db74581"
+      "sha256": "51160d6a6cc124c9d8e8f5525fe709e61b3d2e7b283ae507d3db66dbb6c1482e"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogNotFound.module.css",
@@ -20921,7 +20957,7 @@
     },
     {
       "path": "library/ui/apps/sites/blog/BlogSearchForm.module.css",
-      "sha256": "87cc339f225e4ba11c3cb1f5e5dcbd3116c7b5a05a35585ce24ab639b327ef14"
+      "sha256": "f1f3980ed73af6039614d597ed208da31fba89ca1678bb88bd16c36c2dfaebfd"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
@@ -21873,7 +21909,7 @@
     },
     {
       "path": "library/ui/components/Button/Button.module.css",
-      "sha256": "778a5ef51277760d996ae1e25e062a395c1042b1d79b4eed452dccfa3d5be0ef"
+      "sha256": "59f0c89ba4c37fe6403e9df0061b1707e2959b20d6770e1178f1881fb0c80a19"
     },
     {
       "path": "library/ui/components/Button/Button.module.css.d.ts",
@@ -21881,7 +21917,7 @@
     },
     {
       "path": "library/ui/components/Button/Button.tsx",
-      "sha256": "f6fdc2d5703bb481e3b791e13a66fcd59e01f6870c4e1dd92524650b9f86cbfd"
+      "sha256": "f1cf52b986afb63ebbb6f23c93f24d26ad46152cb395b1e75bc6aa2b1a534f01"
     },
     {
       "path": "library/ui/components/Button/buttonSize.module.css",
@@ -22081,7 +22117,7 @@
     },
     {
       "path": "library/ui/components/CreditsPack/CreditsPack.module.css",
-      "sha256": "85faaf333b1f08c6688771c2bd8400eb7a642cfe08b5e1820c6605dd462594eb"
+      "sha256": "95845e1c696e571a50900e7ca15e7918eed02e14108640d928c7475418a863e1"
     },
     {
       "path": "library/ui/components/CreditsPack/CreditsPack.tsx",
@@ -22145,7 +22181,7 @@
     },
     {
       "path": "library/ui/components/EventCard/EventCard.module.css",
-      "sha256": "f9c178fb1b5655558ab77d7cc0ca7866084b51e98f61933ffccc38a2fcaaa6dd"
+      "sha256": "29b25719ad38a5e3e2573b8138f0b211fe8cbb8fda553148cfa7590f4b3a67d0"
     },
     {
       "path": "library/ui/components/EventCard/EventCard.tsx",
@@ -22161,11 +22197,11 @@
     },
     {
       "path": "library/ui/components/FavoriteCounter/FavoriteCounter.module.css",
-      "sha256": "7a8cbeb679666f162262599acc49717cfb3fcccf9e95293089441b0ca0540c18"
+      "sha256": "ca572b3318e0486aa158cc4caeddc59a2adda87c223d1f06407534ac3bc4240d"
     },
     {
       "path": "library/ui/components/FavoriteCounter/FavoriteCounter.tsx",
-      "sha256": "b9636f27b8ae590560b74cf3ac60d939eaee7ac81728d70c4e14db263bce6a3d"
+      "sha256": "1e0c850dad54be7af06318eb25691866c90dfef9ed82259180a666d93d444248"
     },
     {
       "path": "library/ui/components/FieldLabel/FieldLabel.module.css",
@@ -22221,7 +22257,7 @@
     },
     {
       "path": "library/ui/components/InputField/InputField.module.css",
-      "sha256": "36410b8e0c84de6e532957416b223aea05e8bf5372835dfcac18ebda1ebcdf53"
+      "sha256": "daaeefffe7da58f0f64c38df8b11b3850757b7480c7016450183904bf2c651ff"
     },
     {
       "path": "library/ui/components/InputField/InputField.module.css.d.ts",
@@ -22301,11 +22337,11 @@
     },
     {
       "path": "library/ui/components/Modal/Modal.module.css",
-      "sha256": "7e07531321476776a4d48bcef9c0a28ec3ff1d7a5a7f7d608bf36d8829223adf"
+      "sha256": "f1abfe5e257018599139088853e202b8be667114337e126a0369f00c237501b2"
     },
     {
       "path": "library/ui/components/Modal/Modal.tsx",
-      "sha256": "5a28e078a3048341f45fba404fcc264a670a54cc5b8f6ba6361544be17f66863"
+      "sha256": "48b8fc8a7189b8f4677a9c0089f7aaf3d6a2a22845a137e012c686bd8cac00f1"
     },
     {
       "path": "library/ui/components/Modal/useMobileDialogMotion.ts",
@@ -22461,11 +22497,11 @@
     },
     {
       "path": "library/ui/components/PaymentOption/PaymentOption.module.css",
-      "sha256": "2ca661a8ad25860471fdbaed3dcdb97f2b2c6e3daed6ed561377bed15a9781ce"
+      "sha256": "0ffdb652e669da3ba2760d7217f8ae204f6e6e00f591f56687a068352e9d727b"
     },
     {
       "path": "library/ui/components/PaymentOption/PaymentOption.tsx",
-      "sha256": "fac8ce58b02eb36d232e60a2acc8f65783504955afce238d9e0dbe69f47f2695"
+      "sha256": "b0b24faef16eb876348de32d085cf19d89ae6a46c7fc1ca4244b04fc78ccffc7"
     },
     {
       "path": "library/ui/components/Photo/Photo.module.css",
@@ -22509,19 +22545,23 @@
     },
     {
       "path": "library/ui/components/ProfilePic/ProfilePic.module.css",
-      "sha256": "ff68fe2d5c8cfa970e389ddea5f7197e11e57a4150009a15f07d7cbb557ee5dc"
+      "sha256": "9a13a1d16161d7946931bde0e53c59ae1c335cd980b29d84fe45f2b40afe8f9b"
     },
     {
       "path": "library/ui/components/ProfilePic/ProfilePic.tsx",
-      "sha256": "a877d08a759bd1bc14fd3a758748818e2c27b0e562208e4ee2c238c0f101ff3a"
+      "sha256": "9e3cd065f842cd52a3a592a30d88a28bbe52cd82644d06f04dddaeee55db8750"
+    },
+    {
+      "path": "library/ui/components/ProfilePic/blockie.ts",
+      "sha256": "b5bca3a06f1a30d6150ae48f5954fce10733c28aa239307f37499a9c40194300"
     },
     {
       "path": "library/ui/components/ProgressBar/ProgressBar.module.css",
-      "sha256": "252a11d92f3ad89748192b4a50a63b1e1dab8741617f6faa2fbce1e980e35265"
+      "sha256": "e83c4979aa520b989e36a489b9f8d68718af03babdf4b6554fc4d70aa25775b1"
     },
     {
       "path": "library/ui/components/ProgressBar/ProgressBar.tsx",
-      "sha256": "cb6ec10665aa38e6c0c9232d591960c9a40291ee331b29054900caa86ea7b0a6"
+      "sha256": "699bb2040cd480cf1368c6f27dc1b284e0269ffb9dc9a04f4efe3a838b9bc404"
     },
     {
       "path": "library/ui/components/QuantityButton/QuantityButton.module.css",
@@ -22641,11 +22681,11 @@
     },
     {
       "path": "library/ui/components/ShopFilters/ShopFilters.module.css",
-      "sha256": "869184f795d09ff07626955547a447ad8f4fc13c1060042f4b20a3f20f97aec6"
+      "sha256": "340e671f6c18e35a78830e7aff8095c3ad1a8f8e0ed575bfa0f5fd324c79ec8c"
     },
     {
       "path": "library/ui/components/ShopFilters/ShopFilters.tsx",
-      "sha256": "95c99662ca4f2f82311e01bc6db15ebe223226c17676d2c0bc872605a26d9385"
+      "sha256": "69c3666d022afee5ebdd70802dac5624d8ee1b3c482c22216ae1c88d886496bc"
     },
     {
       "path": "library/ui/components/Skeleton/Skeleton.module.css",
@@ -22753,11 +22793,11 @@
     },
     {
       "path": "library/ui/components/Tag/Tag.module.css",
-      "sha256": "323395280c13c7b7d621a0fe388fffd4890f77b8022c7fddcfe1304a535370ea"
+      "sha256": "bca7be192cb837a3ad851905625a1727b25891e6763ca2dc5c656ca3a33653d9"
     },
     {
       "path": "library/ui/components/Tag/Tag.tsx",
-      "sha256": "28ce26ed6b092ddc24e4814d0cd64cc25251220e7908bea904eb4eed7f7ded6a"
+      "sha256": "f69418678bf57a198671f6df20b3b245b4c6e17ed6a788ccd6dbb74975a5b9de"
     },
     {
       "path": "library/ui/components/TextArrow/TextArrow.module.css",
@@ -22853,7 +22893,7 @@
     },
     {
       "path": "library/ui/foundations/icon-additions.tsx",
-      "sha256": "97de865e4ec3c5a30323a1bcac53f3daeffbddf45e76f5e6c3d3e68fc42d5e88"
+      "sha256": "89b0f78f3b8d8ec10df15bb808d45b51b4c32d8d1969e6274f522349190e3c0a"
     },
     {
       "path": "library/ui/foundations/icons/backpack.tsx",
@@ -22921,7 +22961,7 @@
     },
     {
       "path": "library/ui/foundations/index.ts",
-      "sha256": "8bce94d8c7aa8c924b77a68738ce3e1aa81b47ba3f50cd22181fd98b8e079bb5"
+      "sha256": "5288efc21802af7136b7a816709c9c03a215d8f3f361e6ee4303b7209474eb72"
     },
     {
       "path": "library/ui/foundations/layout/layout.css",
@@ -22965,7 +23005,7 @@
     },
     {
       "path": "library/ui/hooks/useMediaQuery.ts",
-      "sha256": "dab6984a4d0c4c20a7608af25b1162cc7a7eb1b2eae8cf4a58592e7cc4c8df2a"
+      "sha256": "07e0b8cab038e97070981bbd6c1ab946c5e654b14aea92909185875a3a124a71"
     },
     {
       "path": "library/ui/hooks/useScrolledMark.ts",
@@ -68248,21 +68288,6 @@
     },
     {
       "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
-      "to": "library/shop/discovery/lib/rarity.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
-      "to": "library/shop/discovery/lib/rarity.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
-      "to": "library/shop/discovery/lib/rarity.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
       "to": "library/ui/apps/shop/ShopCatalogueFilters.module.css",
       "kind": "native:runtime"
     },
@@ -69477,6 +69502,186 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/apps/shop/ShopFavoriteDialogs.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/apps/shop/ShopFavoriteDialogs.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/apps/shop/ShopFavoriteDialogs.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/Alert/Alert.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/Alert/Alert.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/Alert/Alert.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/CheckboxLabel/CheckboxLabel.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/CheckboxLabel/CheckboxLabel.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/CheckboxLabel/CheckboxLabel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/InputField/InputFieldWebControls.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/InputField/InputFieldWebControls.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/InputField/InputFieldWebControls.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/Modal/Modal.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/Modal/Modal.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/Modal/Modal.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/RadioLabel/RadioLabel.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/RadioLabel/RadioLabel.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/RadioLabel/RadioLabel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavorites.tsx",
+      "to": "library/ui/apps/shop/ShopCollection.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavorites.tsx",
+      "to": "library/ui/apps/shop/ShopCollection.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavorites.tsx",
+      "to": "library/ui/apps/shop/ShopCollection.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/ShopFavorites.tsx",
       "to": "library/ui/apps/shop/ShopFavorites.module.css",
       "kind": "native:runtime"
@@ -69568,6 +69773,21 @@
     },
     {
       "from": "library/ui/apps/shop/ShopFavorites.tsx",
+      "to": "library/ui/components/ShopCard/ShopCard.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavorites.tsx",
+      "to": "library/ui/components/ShopCard/ShopCard.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavorites.tsx",
+      "to": "library/ui/components/ShopCard/ShopCard.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavorites.tsx",
       "to": "library/ui/components/Tabs/Tabs.tsx",
       "kind": "native:runtime"
     },
@@ -69594,6 +69814,51 @@
     {
       "from": "library/ui/apps/shop/ShopFavorites.tsx",
       "to": "library/ui/components/TabsBar/TabsBar.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavorites.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavorites.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavorites.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavorites.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavorites.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavorites.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavorites.tsx",
+      "to": "library/ui/foundations/icons/shop.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavorites.tsx",
+      "to": "library/ui/foundations/icons/shop.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopFavorites.tsx",
+      "to": "library/ui/foundations/icons/shop.tsx",
       "kind": "test:runtime"
     },
     {
@@ -70033,21 +70298,6 @@
     },
     {
       "from": "library/ui/apps/shop/ShopInventory.tsx",
-      "to": "library/shop/discovery/lib/rarity.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopInventory.tsx",
-      "to": "library/shop/discovery/lib/rarity.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopInventory.tsx",
-      "to": "library/shop/discovery/lib/rarity.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopInventory.tsx",
       "to": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
       "kind": "native:runtime"
     },
@@ -70434,6 +70684,21 @@
     {
       "from": "library/ui/apps/shop/ShopItemActivity.tsx",
       "to": "library/ui/components/TabsBar/TabsBar.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopItemActivity.tsx",
+      "to": "library/ui/foundations/icon-additions.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopItemActivity.tsx",
+      "to": "library/ui/foundations/icon-additions.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopItemActivity.tsx",
+      "to": "library/ui/foundations/icon-additions.tsx",
       "kind": "test:runtime"
     },
     {
@@ -71533,21 +71798,6 @@
     },
     {
       "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
-      "to": "library/shop/discovery/lib/rarity.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
-      "to": "library/shop/discovery/lib/rarity.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
-      "to": "library/shop/discovery/lib/rarity.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
       "to": "library/shop/model/money.ts",
       "kind": "native:runtime"
     },
@@ -71563,21 +71813,6 @@
     },
     {
       "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
-      "to": "library/ui/apps/shop/ShopManaMark.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
-      "to": "library/ui/apps/shop/ShopManaMark.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
-      "to": "library/ui/apps/shop/ShopManaMark.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
       "to": "library/ui/apps/shop/ShopPaymentMethodStep.module.css",
       "kind": "native:runtime"
     },
@@ -71589,21 +71824,6 @@
     {
       "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
       "to": "library/ui/apps/shop/ShopPaymentMethodStep.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
-      "to": "library/ui/apps/shop/assets/modal/payment-credits-coin.webp",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
-      "to": "library/ui/apps/shop/assets/modal/payment-credits-coin.webp",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
-      "to": "library/ui/apps/shop/assets/modal/payment-credits-coin.webp",
       "kind": "test:runtime"
     },
     {
@@ -71638,6 +71858,21 @@
     },
     {
       "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
+      "to": "library/ui/components/CartItem/CartItem.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
+      "to": "library/ui/components/CartItem/CartItem.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
+      "to": "library/ui/components/CartItem/CartItem.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
       "to": "library/ui/components/CurrencyTip/CurrencyTip.tsx",
       "kind": "native:runtime"
     },
@@ -71649,6 +71884,36 @@
     {
       "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
       "to": "library/ui/components/CurrencyTip/CurrencyTip.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
+      "to": "library/ui/components/ItemThumb/ItemThumb.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
+      "to": "library/ui/components/ItemThumb/ItemThumb.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
+      "to": "library/ui/components/ItemThumb/ItemThumb.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
+      "to": "library/ui/components/PaymentOption/PaymentOption.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
+      "to": "library/ui/components/PaymentOption/PaymentOption.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
+      "to": "library/ui/components/PaymentOption/PaymentOption.tsx",
       "kind": "test:runtime"
     },
     {
@@ -72583,6 +72848,21 @@
     },
     {
       "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopFavorites.tsx",
       "kind": "native:runtime"
     },
@@ -73074,6 +73354,21 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopThumbnailImage.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/assets/modal/illustration-error-cross.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/assets/modal/illustration-error-cross.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/assets/modal/illustration-error-cross.png",
       "kind": "test:runtime"
     },
     {
@@ -86472,6 +86767,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/Modal/Modal.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Modal/Modal.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Modal/Modal.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/ModalCard/ModalCard.tsx",
       "to": "library/ui/components/CloseButton/CloseButton.tsx",
       "kind": "native:runtime"
@@ -87238,6 +87548,21 @@
     },
     {
       "from": "library/ui/components/PaymentOption/PaymentOption.tsx",
+      "to": "library/ui/components/Checkbox/Checkbox.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PaymentOption/PaymentOption.tsx",
+      "to": "library/ui/components/Checkbox/Checkbox.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PaymentOption/PaymentOption.tsx",
+      "to": "library/ui/components/Checkbox/Checkbox.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PaymentOption/PaymentOption.tsx",
       "to": "library/ui/components/CurrencyTip/CurrencyTip.tsx",
       "kind": "native:runtime"
     },
@@ -87894,6 +88219,21 @@
     {
       "from": "library/ui/components/ProfilePic/ProfilePic.tsx",
       "to": "library/ui/components/ProfilePic/ProfilePic.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "to": "library/ui/components/ProfilePic/blockie.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "to": "library/ui/components/ProfilePic/blockie.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "to": "library/ui/components/ProfilePic/blockie.ts",
       "kind": "test:runtime"
     },
     {
@@ -96678,6 +97018,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/ShopFavoriteDialogs.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopFavorites.tsx",
       "kind": "type"
     },
@@ -98069,6 +98414,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/ProfilePic/blockie.ts",
       "kind": "type"
     },
     {
@@ -104878,6 +105228,21 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/shop/assets/modal/illustration-error-cross.png",
+      "kind": "native:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/shop/assets/modal/illustration-error-cross.png",
+      "kind": "production:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/shop/assets/modal/illustration-error-cross.png",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/shop/assets/modal/illustration-error.png",
       "kind": "native:asset"
     },
@@ -104904,21 +105269,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/shop/assets/modal/illustration-success.png",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/shop/assets/modal/payment-credits-coin.webp",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/shop/assets/modal/payment-credits-coin.webp",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/shop/assets/modal/payment-credits-coin.webp",
       "kind": "test:asset"
     },
     {

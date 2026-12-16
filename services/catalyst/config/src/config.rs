@@ -18,6 +18,39 @@ pub use crate::{
     worlds::{WorldsConfig, WorldsContentConfig, WorldsFedConfig},
 };
 
+// Groups containing secret slots can be formatted independently of Config.
+// Keep their values out of both compact and pretty diagnostics.
+macro_rules! opaque_debug {
+    ($($group:ty),+ $(,)?) => {
+        $(
+            impl std::fmt::Debug for $group {
+                fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.debug_struct(stringify!($group)).finish_non_exhaustive()
+                }
+            }
+        )+
+    };
+}
+
+opaque_debug!(
+    AdminConfig,
+    ContentConfig,
+    CreateConfig,
+    EconomyConfig,
+    ExploreConfig,
+    MarketplaceConfig,
+    MarketUpstreamsConfig,
+    NodeConfig,
+    PriceConfig,
+    RoomAuthorityConfig,
+    RpcConfig,
+    ShopConfig,
+    SocialConfig,
+    ValidatorConfig,
+    WorldsConfig,
+    WritesConfig,
+);
+
 /// One 300 s poll, CoinGecko's ~90 s `source_updated_at` lag and one missed
 /// poll (`Config::price_staleness_warning`).
 pub const DEFAULT_MANA_PRICE_MAX_STALENESS_SECS: i64 = 900;
@@ -990,6 +1023,32 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Config, clap::Error> {
         Config::parse_for_tests(args)
+    }
+
+    #[test]
+    fn debug_omits_secret_values_from_config_and_its_groups() {
+        let secret = "diagnostic-canary";
+        let mut config = Config::parse_env_for_tests([
+            ("DATABASE_URL", "postgres:///catalyst"),
+            (
+                "ETH_COLLECTIONS_SUBGRAPH_URL",
+                "https://example.org/api/diagnostic-canary/graph",
+            ),
+        ])
+        .unwrap();
+        for (_, slot) in config.secret_slots() {
+            *slot = Some(secret.to_owned());
+        }
+        for group in [
+            &config as &dyn std::fmt::Debug,
+            &config.market_upstreams,
+            &config.node,
+            &config.writes,
+            &config.worlds,
+        ] {
+            assert!(!format!("{group:?}").contains(secret));
+            assert!(!format!("{group:#?}").contains(secret));
+        }
     }
 
     #[test]
