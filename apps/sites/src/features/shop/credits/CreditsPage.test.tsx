@@ -69,12 +69,53 @@ describe("the credits page", () => {
     const packs = await screen.findAllByTestId("pack");
     expect(screen.queryByTestId("credits-balance")).toBeNull();
     expect(screen.queryByTestId("held-credits")).toBeNull();
-    expect(packs.map((p) => p.getAttribute("aria-label"))).toEqual([
-      "40 Credits for $5.99",
-      expect.stringMatching(/^100 Credits for \$11\.99/),
-      expect.stringMatching(/^260 Credits for \$29\.99/),
-      expect.stringMatching(/^540 Credits for \$59\.99/),
+    expect(packs.map((p) => within(p).getByRole("button").getAttribute("aria-label"))).toEqual([
+      "Buy 40 Credits, $5.99",
+      expect.stringMatching(/^Buy 100 Credits, .* more than .* at the entry rate, \$11\.99$/),
+      expect.stringMatching(/^Buy 260 Credits, .*\$29\.99$/),
+      expect.stringMatching(/^Buy 540 Credits, .*\$59\.99$/),
     ]);
+  });
+
+  it("goes from pack to pack with the keyboard without buying any, and buys one with its button", async () => {
+    const { openExternal, demo } = renderCredits();
+    const group = await screen.findByRole("group", { name: "Credits packs" });
+    const radios = within(group).getAllByRole("radio");
+    await act(async () => fireEvent.click(radios[2]!));
+    expect(radios[2]).toBeChecked();
+    expect(demo.shop.log.some((r) => r.name === "createPackOrder")).toBe(false);
+    await act(async () => fireEvent.click(within(group).getByRole("button", { name: /^Buy 260 Credits/ })));
+    await waitFor(() => expect(openExternal).toHaveBeenCalledOnce());
+    expect(demo.shop.log.filter((r) => r.name === "createPackOrder").map((r) => (r.body as { packId: string }).packId)).toEqual(["pack_25"]);
+  });
+
+  it("orders once for a press on the card's face", async () => {
+    const { openExternal, demo } = renderCredits();
+    const pack = (await screen.findAllByTestId("pack"))[0]!;
+    await act(async () => fireEvent.click(within(pack).getByText("40")));
+    await waitFor(() => expect(openExternal).toHaveBeenCalledOnce());
+    expect(demo.shop.log.filter((r) => r.name === "createPackOrder")).toHaveLength(1);
+  });
+
+  it("shows the bundled picture when the node's fails to load", async () => {
+    renderCredits({ handlers: { packs: () => ({ packs: [{ id: "pack_5", usd: 5.99, credits: 40, order: 1, imageUrl: "https://node.test/gone.png" }] }) } });
+    const picture = (await screen.findByTestId("pack")).querySelector("img")!;
+    expect(picture.getAttribute("src")).toBe("https://node.test/gone.png");
+    fireEvent.error(picture);
+    expect(picture.getAttribute("src")).not.toBe("https://node.test/gone.png");
+    expect(picture.getAttribute("src")).toBeTruthy();
+  });
+
+  it("lists the questions, closed", async () => {
+    renderCredits();
+    const faq = await screen.findByRole("region", { name: "Learn More About Credits" });
+    const items = within(faq).getAllByTestId("faq-item");
+    expect(items).toHaveLength(6);
+    for (const item of items) {
+      expect(item.tagName).toBe("DETAILS");
+      expect(item).not.toHaveAttribute("open");
+    }
+    expect(within(items[4]!).getByText("Do Credits expire?").tagName).toBe("SUMMARY");
   });
 
   it("marks the pack the catalogue recommends with the featured tag", async () => {

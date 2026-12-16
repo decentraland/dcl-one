@@ -6,9 +6,9 @@
 //       (the wallet's transactions, FETCH_USER_ACTIVITY_REQUEST). Marketplace UI: Apache-2.0, Copyright 2020
 //       Metaverse Holdings Ltd. Supersedes v2 ui3/src/marketplace/pages/MkActivityPage.tsx and sites
 //       marketplace.activity.tsx.
-import { ShopCreditsAmount, ShopManaAmount } from "@dcl/one-ui";
+import { Button, EmptyState, ShopCreditsAmount, ShopManaAmount, Tabs, TabsBar } from "@dcl/one-ui";
 import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link, useSearchParams, useHref, useLinkClickHandler } from "react-router";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { shortAddress } from "@shop/model/address";
@@ -58,19 +58,6 @@ function assetHref(contractAddress: string | null, ids: { tokenId?: string | nul
   if (ids.tokenId) return `/shop/token/${contractAddress}/${ids.tokenId}`;
   if (ids.itemId) return `/shop/item/${contractAddress}/${ids.itemId}`;
   return null;
-}
-
-function ShopEmpty({ icon, title, body, cta, solid, fill, testId }: { icon: string; title: string; body?: string; cta?: ReactNode; solid?: boolean; fill?: boolean; testId?: string }) {
-  return (
-    <div className="shop-activity-empty" data-fill={fill ? "true" : undefined} data-cta={solid ? "solid" : undefined} data-testid={testId}>
-      <img className="shop-activity-empty__art" src={icon} alt="" aria-hidden="true" />
-      <div className="shop-activity-empty__text">
-        <p className="shop-activity-empty__title">{title}</p>
-        {body ? <p className="shop-activity-empty__body">{body}</p> : null}
-      </div>
-      {cta}
-    </div>
-  );
 }
 
 function Line({ name, thumbnail, thumb, href, meta, children, loading, testId }: { name: string; thumbnail?: string; thumb?: ReactNode; href?: string | null; meta?: string; children?: ReactNode; loading?: boolean; testId?: string }) {
@@ -227,9 +214,9 @@ function CreditOrderCard({ order }: { order: CreditOrder }) {
       }
       action={
         order.status === "initiated" ? (
-          <button type="button" className="shop-activity__resume" onClick={() => void resume()} disabled={state === "busy"} data-testid="resume-order">
+          <Button variant="secondary" size="sm" onClick={() => void resume()} disabled={state === "busy"} data-testid="resume-order">
             {state === "busy" ? "Opening…" : "Continue"}
-          </button>
+          </Button>
         ) : null
       }
       total={
@@ -320,6 +307,8 @@ function ActivityScreen() {
   const [params, setParams] = useSearchParams();
   const [filter, setFilter] = useState<ActivityFilter>("all");
   const listings = params.get("section") === "listings" || params.get("view") === "migrate";
+  const itemsHref = useHref("/shop/items");
+  const openItems = useLinkClickHandler<HTMLAnchorElement>("/shop/items");
 
   const purchases = useInfiniteQuery({
     queryKey: [SHOP_QUERY_KEYS.purchases, account],
@@ -365,19 +354,20 @@ function ActivityScreen() {
     const onSignIn = wallet.host?.onSignIn;
     return (
       <main className="shop-activity shop-activity--signedout" aria-label="Activity">
-        <ShopEmpty
-          icon={signInIllustration}
+        <EmptyState
+          appearance="shop"
+          variant="screen"
+          titleAs="h1"
+          data-testid="activity-signed-out"
+          icon={<img src={signInIllustration} alt="" width={138} height={138} />}
           title="Sign in to see your activity"
-          body="Your purchases and sales show up here once you sign in."
-          solid
-          fill
-          testId="activity-signed-out"
-          cta={
+          subtitle="Your purchases and sales show up here once you sign in."
+          actions={
             onSignIn ? (
-              <button type="button" className="shop-activity-empty__cta" onClick={onSignIn}>
+              <Button size="md" onClick={onSignIn}>
                 Sign in
-              </button>
-            ) : undefined
+              </Button>
+            ) : null
           }
         />
       </main>
@@ -401,34 +391,34 @@ function ActivityScreen() {
         <h1 id="shop-activity-title" className="shop-activity__title">
           {listings ? "Import listings" : "Activity"}
         </h1>
-        <div className="shop-activity__filters" role="tablist" aria-label="Activity">
-          {FILTERS.map((f) => (
-            <button
+        <TabsBar className="shop-activity__filters" variant="pill" label="Activity">
+          {FILTERS.map((f, i) => (
+            <Tabs
               key={f.id}
-              type="button"
-              role="tab"
-              aria-selected={!listings && filter === f.id}
-              data-active={!listings && filter === f.id}
+              variant="pill"
+              label={f.label}
+              selected={!listings && filter === f.id}
+              // With the listings open no filter is chosen: the first one keeps the tabs within the keyboard's reach.
+              tabIndex={listings && i === 0 ? 0 : undefined}
               data-testid={`activity-filter-${f.id}`}
-              className="shop-activity__filter"
               onClick={() => selectFilter(f.id)}
-            >
-              {f.label}
-            </button>
+            />
           ))}
-        </div>
+        </TabsBar>
         {listings ? (
           <ImportSection />
         ) : failed ? (
-          <ShopEmpty
-            icon={salesEmptyIllustration}
+          <EmptyState
+            appearance="shop"
+            titleAs="h2"
+            data-testid="activity-error"
+            icon={<img src={salesEmptyIllustration} alt="" width={138} height={138} />}
             title="We couldn't load your activity"
-            body="Try again in a moment."
-            testId="activity-error"
-            cta={
-              <button type="button" className="shop-activity-empty__cta" onClick={() => void purchases.refetch()}>
+            subtitle="Try again in a moment."
+            actions={
+              <Button variant="secondary" size="md" onClick={() => void Promise.all([purchases.refetch(), sales.refetch()])}>
                 Try again
-              </button>
+              </Button>
             }
           />
         ) : loading && feed.length === 0 ? (
@@ -438,15 +428,17 @@ function ActivityScreen() {
             ))}
           </div>
         ) : feed.length === 0 ? (
-          <ShopEmpty
-            icon={salesEmptyIllustration}
+          <EmptyState
+            appearance="shop"
+            titleAs="h2"
+            data-testid={`activity-empty-${filter}`}
+            icon={<img src={salesEmptyIllustration} alt="" width={138} height={138} />}
             title="Nothing here... yet!"
-            body={EMPTY_BODY[filter]}
-            testId={`activity-empty-${filter}`}
-            cta={
-              <Link className="shop-activity-empty__cta" to="/shop/items">
+            subtitle={EMPTY_BODY[filter]}
+            actions={
+              <Button variant="secondary" size="md" href={itemsHref} onClick={openItems}>
                 Explore Shop
-              </Link>
+              </Button>
             }
           />
         ) : (
@@ -459,9 +451,9 @@ function ActivityScreen() {
             </div>
             {purchases.hasNextPage ? (
               <div className="shop-activity__more">
-                <button type="button" className="shop-activity__morebtn" onClick={() => void purchases.fetchNextPage()} disabled={purchases.isFetchingNextPage}>
+                <Button variant="secondary" size="md" onClick={() => void purchases.fetchNextPage()} disabled={purchases.isFetchingNextPage}>
                   {purchases.isFetchingNextPage ? "Loading…" : "Load more"}
-                </button>
+                </Button>
               </div>
             ) : null}
           </>
