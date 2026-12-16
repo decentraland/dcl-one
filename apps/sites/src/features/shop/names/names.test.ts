@@ -2,6 +2,7 @@
 import "../test-setup";
 import { describe, expect, it, vi } from "vitest";
 
+import { isIapMode, resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
 import { reviewAttempt } from "@shop/model/review";
 import { erc20Abi, rpcReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { fakeWallet, pollCountedWait, stubClient } from "../land/testkit";
@@ -180,6 +181,27 @@ describe("the NAME's credit, signed only with its route", () => {
 
 describe("CLAIM_NAME_WITH_CREDITS: register with credits", () => {
   const fill = (body: unknown) => ({ fetchImpl: async () => new Response(JSON.stringify(body)), maxAttempts: 1, intervalMs: 0 });
+
+  it("preserves the mobile Shop origin across navigation when registering a NAME", async () => {
+    const before = window.location.href;
+    const client = creditsServer();
+    try {
+      resetIapModeCache();
+      window.history.replaceState(null, "", "/shop?view=mobile-iap");
+      expect(isIapMode()).toBe(true);
+      window.history.replaceState(null, "", "/shop/names");
+      await registerNameWithUsdCredits({
+        review: reviewAttempt(), name: "Nacho", buyer: BUYER, creditsCents: usdCents(5000), quotedCents: usdCents(5000),
+        provider: fakeWallet({ account: BUYER, chainId: CHAIN.POLYGON, writes: [useCreditsAbi] }),
+        client, acrossPoll: fill({ status: "filled", fillTx: "0xfill", actionsSucceeded: true }), wait: pollCountedWait(20),
+      });
+      const authorize = client.requests.find((r) => r.url.endsWith("/credit-authorizations"))!;
+      expect(JSON.parse(authorize.body!)).toEqual({ usdPriceCents: 5000, name: "Nacho", source: "website", shopSurface: "mobile" });
+    } finally {
+      window.history.replaceState(null, "", before);
+      resetIapModeCache();
+    }
+  });
 
   it("authorizes the quote for the NAME, submits useCredits to the credit's manager, reports it and follows the fill", async () => {
     const wallet = fakeWallet({ account: BUYER, chainId: CHAIN.POLYGON, writes: [useCreditsAbi] });

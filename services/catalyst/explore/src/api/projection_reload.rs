@@ -10,9 +10,9 @@ use sqlx::PgPool;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
+use super::Shared;
 #[cfg(test)]
 use super::denylist;
-use super::{Shared, feature_flags};
 use crate::jobs::Jobs;
 
 pub(super) const RELOAD_INTERVAL: Duration = Duration::from_secs(5);
@@ -20,7 +20,6 @@ pub(super) const RELOAD_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy)]
 enum Projection {
-    Flags,
     Satellite,
     Manifest,
     Denylist,
@@ -30,7 +29,6 @@ type ManifestHead = (String, i32, i32, i32, NaiveDateTime);
 
 #[derive(sqlx::FromRow)]
 struct Heads {
-    flags: i64,
     satellite: i64,
     denylist: i64,
     manifest: Option<ManifestHead>,
@@ -39,12 +37,11 @@ struct Heads {
 impl Heads {
     async fn read(pool: &PgPool) -> sqlx::Result<Self> {
         sqlx::query_as(
-            "SELECT COALESCE(max(revision) FILTER (WHERE name = 'flags'), 0) AS flags,
-                    COALESCE(max(revision) FILTER (WHERE name = 'satellite'), 0) AS satellite,
+            "SELECT COALESCE(max(revision) FILTER (WHERE name = 'satellite'), 0) AS satellite,
                     COALESCE(max(revision) FILTER (WHERE name = 'explorer-denylist'), 0) AS denylist,
                     (SELECT ROW(blob_cid, occupied_count, roads_count, empty_count, fetched_at)
                      FROM explore.world_manifest WHERE id = 1) AS manifest
-             FROM meta.projection_revisions WHERE name IN ('flags','satellite','explorer-denylist')",
+             FROM meta.projection_revisions WHERE name IN ('satellite','explorer-denylist')",
         )
         .fetch_one(pool)
         .await
@@ -52,16 +49,6 @@ impl Heads {
 
     async fn installed(&self, state: &Shared, projection: Projection) -> bool {
         match projection {
-            Projection::Flags => {
-                state
-                    .flags
-                    .lock_reload()
-                    .await
-                    .as_ref()
-                    .is_some_and(|(app, revision)| {
-                        app == &state.settings.feature_flags_app && *revision == self.flags
-                    })
-            }
             Projection::Satellite => state.satellite.has_revision(self.satellite).await,
             Projection::Denylist => state.denylist.has_revision(self.denylist).await,
             Projection::Manifest => match (state.world_manifest.snapshot(), &self.manifest) {
@@ -132,12 +119,6 @@ impl Batch {
         // Hints can predate an admin or mirror publication. Load the current authority
         // under the domain's own lock rather than installing data or a stamp from the hint.
         match projection {
-            Projection::Flags => Ok(feature_flags::reload(
-                &state.flags,
-                &state.pool,
-                &state.settings.feature_flags_app,
-            )
-            .await?),
             Projection::Satellite => state.satellite.load(&state.pool).await,
             Projection::Manifest => {
                 state
@@ -164,7 +145,6 @@ pub(super) fn spawn(state: &Shared, jobs: &Jobs, every: Duration, timeout: Durat
     // Share closely scheduled probes, without reusing a result for another full polling cycle.
     let window = Duration::from_millis(250).min(every / 2);
     for (projection, name) in [
-        (Projection::Flags, "explorer-flags-reload"),
         (Projection::Satellite, "explorer-satellite-reload"),
         (Projection::Manifest, "explorer-manifest-reload"),
         (Projection::Denylist, "explorer-denylist-reload"),
@@ -192,7 +172,7 @@ mod tests {
     };
 
     #[tokio::test]
-    async fn four_unchanged_projections_share_one_database_observation() {
+    async fn three_unchanged_projections_share_one_database_observation() {
         let Some(db) = scratch_database().await else {
             return;
         };
@@ -214,7 +194,6 @@ mod tests {
         let window = Duration::from_secs(1);
         let before = checkouts.load(Ordering::Relaxed);
         tokio::try_join!(
-            batch.follow(&state, Projection::Flags, window),
             batch.follow(&state, Projection::Satellite, window),
             batch.follow(&state, Projection::Manifest, window),
             batch.follow(&state, Projection::Denylist, window),

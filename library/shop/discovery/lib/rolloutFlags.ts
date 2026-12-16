@@ -75,6 +75,13 @@ export const REMOTE_FLAG = {
    * bar has no switch and every visitor gets the decorations, a visitor who turned them off before included.
    */
   holidayDecorationsSwitch: "shop-holiday-decorations-switch",
+  /**
+   * An email account paying on Ethereum from its own address: its ETH for the network fee and its Ethereum MANA for the
+   * price (Sites' features/shop/market/ethereum). It is not the final word: the web Shop offers it only with this on AND
+   * a thirdweb in-app session for the signed-in account here (`useEthereumByEmail`), and the in-app wallet's sender reads
+   * both again before each step. No host declares it, and neither the in-world Shop nor a Magic account uses it.
+   */
+  ethereumByEmail: "shop-ethereum-by-email",
 } as const;
 
 export type RemoteFlag = (typeof REMOTE_FLAG)[keyof typeof REMOTE_FLAG];

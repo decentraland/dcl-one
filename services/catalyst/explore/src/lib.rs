@@ -189,7 +189,7 @@ pub struct Settings {
     /// `PLACES_INGESTION_WEBHOOK`: the place ingestion notices' webhook
     /// (`places::ingestion_notices`); unset, the derive job queues none and
     /// the outbox posts none on that channel. Set, it runs the
-    /// `moderation-hook` job on its own, without operator writes.
+    /// `moderation-hook` handler on its own, without operator writes.
     pub places_ingestion_webhook: Option<String>,
     /// `SNAPSHOT_SCORE_URL`: the Snapshot score API the favorite and like
     /// writes ask for the signer's voting power (`places::voting_power`);
@@ -757,7 +757,7 @@ impl ExploreState {
                     };
                     if out.adopted {
                         ctx.progress(
-                            "adopted: the mirror writes nothing; unset EVENTS_MIRROR_UPSTREAM",
+                            "adopted: the mirror writes nothing; set EVENTS_MIRROR_UPSTREAM=false",
                         );
                         return Ok(interval);
                     }

@@ -16,6 +16,8 @@
 // MANA (CLAIM_NAME_REQUEST, upstream `registerNameWithEthereumMana`): the buyer's own wallet approves
 // 100 MANA to DCLControllerV2 and calls `register(name, buyer)` on Ethereum, paying the gas itself.
 
+import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
+import { creditOrigin } from "@shop/credits/credits";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import type { Hex } from "viem";
 
@@ -386,7 +388,7 @@ export async function registerNameWithUsdCredits(input: RegisterWithCreditsInput
   progress("preparing");
   try {
     assertReviewLive(input.review);
-    const authorized: CreditAuthorization = await client.authorizations.authorize({ usdPriceCents: input.creditsCents, name: input.name, source: "website" }, { review: input.review });
+    const authorized: CreditAuthorization = await client.authorizations.authorize({ usdPriceCents: input.creditsCents, name: input.name, ...creditOrigin(isIapMode() ? "mobile" : "website") }, { review: input.review });
     salt = authorized.credit.id;
     // The node signs a route only for a live NAME credit, and binds it to the one named here.
     const route = await fetchNameCreditRoute(input.name, { chainId, provider: input.route ?? "across", creditId: salt, client });
