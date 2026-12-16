@@ -4,8 +4,8 @@ import { getContentHash } from '../../utils/hash';
 import { EditorComponentNames } from '../components';
 import type { PlacedItem } from './find';
 
-/** A file in the folder of an item that isn't as any version of the item had it. */
-export type EditedFile = { item: string; file: string };
+/** A file of the scene, in the folder of an item, that isn't as any version of the item had it. */
+export type EditedFile = { item: string; path: string };
 
 const THUMBNAIL_PATH = 'thumbnail.png';
 
@@ -54,14 +54,15 @@ export async function findEditedFiles(
   );
   const edited = await Promise.all(
     files.map(async ({ item: { asset, folder }, file }): Promise<EditedFile[]> => {
-      const current = await dataLayer.getFile({ path: `${folder}/${file}` }).catch(() => null);
+      const path = `${folder}/${file}`;
+      const current = await dataLayer.getFile({ path }).catch(() => null);
       if (!current) return [];
       try {
         const hash = await getContentHash(current.content);
         const isSame = asset.contents[file] === hash || (await wasPublished(hash));
-        return isSame ? [] : [{ item: asset.name, file }];
+        return isSame ? [] : [{ item: asset.name, path }];
       } catch (error) {
-        console.error(`Failed to tell whether "${folder}/${file}" was edited:`, error);
+        console.error(`Failed to tell whether "${path}" was edited:`, error);
         return [];
       }
     }),

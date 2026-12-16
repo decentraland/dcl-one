@@ -19,11 +19,19 @@ type Props = {
   items: { name: string; copies: number }[];
   warnings: Warnings;
   onClose: () => void;
+  /** Closes it too, with the offer still there to come back to. */
+  onPostpone: () => void;
   onConfirm: () => void;
 };
 
 /** What an update is of, and what the creator may lose or have to set up again with it. */
-export const SmartItemUpdateModal: React.FC<Props> = ({ items, warnings, onClose, onConfirm }) => {
+export const SmartItemUpdateModal: React.FC<Props> = ({
+  items,
+  warnings,
+  onClose,
+  onPostpone,
+  onConfirm,
+}) => {
   const { adminTools, editedFiles, lostSettings, lostActions } = warnings;
   const hasWarnings =
     adminTools || [editedFiles, lostSettings, lostActions].some(list => list.length > 0);
@@ -58,17 +66,19 @@ export const SmartItemUpdateModal: React.FC<Props> = ({ items, warnings, onClose
         {!hasWarnings && <p>Your settings and placement stay the same.</p>}
         {editedFiles.length > 0 && (
           <>
-            <p>
-              You changed these files. Your changes won&apos;t be in the new versions, so copy
-              anything you want to keep before you update:
-            </p>
+            <p>You changed these files. The update replaces them, and your changes will be lost:</p>
             <ul>
-              {editedFiles.map(({ item, file }) => (
-                <li key={`${item}:${file}`}>
-                  <strong>{item}</strong>: {file}
+              {editedFiles.map(({ item, path }) => (
+                <li key={`${item}:${path}`}>
+                  <strong>{item}</strong>: {path}
                 </li>
               ))}
             </ul>
+            <p>
+              To keep your changes, click <strong>Update later</strong> and copy these files to
+              another folder. Then click Update in the notification, which stays open. After the
+              update, you can add your changes to the new files.
+            </p>
           </>
         )}
         {adminTools && (
@@ -110,6 +120,14 @@ export const SmartItemUpdateModal: React.FC<Props> = ({ items, warnings, onClose
           onClick={onClose}
         >
           Cancel
+        </Button>
+        <Button
+          variant="secondary"
+          className={styles.action}
+          size="sm"
+          onClick={onPostpone}
+        >
+          Update later
         </Button>
         <Button
           variant="primary"

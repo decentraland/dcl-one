@@ -156,14 +156,29 @@ describe('SmartItemUpdates', () => {
 
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(mocks.updateItems).not.toHaveBeenCalled();
+    expect(notices()).toHaveLength(1);
+  });
+
+  it('should bring the notice back on Update later, to update from it', async () => {
+    await askForUpdate();
+    fireEvent.click(screen.getByRole('button', { name: 'Update later' }));
+
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(mocks.updateItems).not.toHaveBeenCalled();
+    expect(notices().slice(1)).toEqual([{ status: 'outdated', count: 2 }]);
+
+    requestSmartItemUpdate();
+    expect(await screen.findByRole('dialog')).toBeTruthy();
   });
 
   it('should warn that the new versions lack the changes to a file', async () => {
-    mocks.findEditedFiles.mockResolvedValue([{ item: 'Red Button', file: 'Button.ts' }]);
+    mocks.findEditedFiles.mockResolvedValue([
+      { item: 'Red Button', path: 'assets/asset-packs/red_button/Button.ts' },
+    ]);
     const dialog = await askForUpdate();
 
     expect(dialog.textContent).toMatch(
-      /Your changes won't be in the new versions.*Red Button: Button\.ts/,
+      /your changes will be lost.*Red Button: assets\/asset-packs\/red_button\/Button\.ts/,
     );
     expect(dialog.textContent).not.toContain('Your settings and placement stay the same.');
   });

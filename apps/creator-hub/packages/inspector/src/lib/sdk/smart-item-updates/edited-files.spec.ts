@@ -55,7 +55,7 @@ describe('findEditedFiles', () => {
     scene.set(BUTTON_SCRIPT, 'edited');
 
     expect(await findEditedFiles(dataLayer, [button, button])).toEqual([
-      { item: 'Big Button', file: 'Button.ts' },
+      { item: 'Big Button', path: BUTTON_SCRIPT },
     ]);
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
       `https://content.example/contents/${await getContentHash(encode('edited'))}`,
@@ -79,7 +79,7 @@ describe('findEditedFiles', () => {
     scene.set('assets/asset-packs/arrow/Showable.ts', 'edited');
 
     expect(await findEditedFiles(dataLayer, [placed(NEW_ARROW, OLD_ARROW)])).toEqual([
-      { item: 'Arrow', file: 'Showable.ts' },
+      { item: 'Arrow', path: 'assets/asset-packs/arrow/Showable.ts' },
     ]);
   });
 
@@ -94,7 +94,7 @@ describe('findEditedFiles', () => {
     scene.set('assets/asset-packs/big_button/click.mp3', 'click');
 
     expect(await findEditedFiles(dataLayer, [item])).toEqual([
-      { item: 'Big Button', file: 'model.glb' },
+      { item: 'Big Button', path: 'assets/asset-packs/big_button/model.glb' },
     ]);
   });
 

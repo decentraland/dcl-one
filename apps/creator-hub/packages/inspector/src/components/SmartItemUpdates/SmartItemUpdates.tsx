@@ -132,6 +132,13 @@ const SmartItemUpdates = withSdk(({ sdk }) => {
 
   const handleClose = useCallback(() => setPending(null), []);
 
+  const handlePostpone = useCallback(() => {
+    if (!pending) return;
+    setPending(null);
+    // The host closed its notice when the creator clicked Update on it.
+    notify({ status: 'outdated', count: countItems(pending.items) });
+  }, [pending]);
+
   const handleConfirm = useCallback(() => {
     if (!pending) return;
     setPending(null);
@@ -144,6 +151,7 @@ const SmartItemUpdates = withSdk(({ sdk }) => {
       items={groupItems(pending.items)}
       warnings={pending.warnings}
       onClose={handleClose}
+      onPostpone={handlePostpone}
       onConfirm={handleConfirm}
     />
   );

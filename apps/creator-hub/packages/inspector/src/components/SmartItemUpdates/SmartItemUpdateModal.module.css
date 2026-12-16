@@ -39,6 +39,10 @@
   margin: 0 0 16px;
 }
 
+.body li {
+  overflow-wrap: anywhere;
+}
+
 .body strong {
   color: var(--text);
 }
