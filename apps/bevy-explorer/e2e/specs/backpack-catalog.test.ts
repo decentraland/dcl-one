@@ -3,7 +3,8 @@
 // empty search with its Marketplace link, and the cases the HUD or one client cannot show. Names are
 // the HUD's (BackpackPage.tsx): a category tile is a button named by its category, pressed while it
 // filters the grid, which then shows a `Clear <category>` chip; an empty grid shows a text with a
-// `Marketplace` link (EmptyResults) instead of the breadcrumb. FILTER & SORT opens a menu of
+// `Marketplace` link (EmptyResults) instead of the breadcrumb (a `Shop` button where the HUD runs the
+// in-world Shop, which the HUD host this suite drives does not). FILTER & SORT opens a menu of
 // `menuitemradio` options, checked when chosen: Sort by (Newest, Oldest, Rarest, Less rare,
 // Name A-Z, Name Z-A) and View (All Items, Collectibles only, Smart Wearables only).
 //

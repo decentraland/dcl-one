@@ -665,6 +665,7 @@ enum Op {
     ReadCollection,
     SaveCollection,
     CollectionItems,
+    PreviewAccess,
     ReadItem,
     SaveItem,
     DeleteItem,
@@ -678,6 +679,10 @@ enum Op {
     StorageGet,
     StorageHead,
     StorageExists,
+    GrantedGet,
+    GrantedHead,
+    GrantedStrayGet,
+    GrantedStrayHead,
     Newsletter,
     DraftCollections,
     DraftItems,
@@ -798,6 +803,7 @@ impl Op {
             ("GET", "/v1/collections/{id}") => Op::ReadCollection,
             ("PUT", "/v1/collections/{id}") => Op::SaveCollection,
             ("GET", "/v1/collections/{id}/items") => Op::CollectionItems,
+            ("GET", "/v1/collections/{id}/preview-access") => Op::PreviewAccess,
             ("GET", "/v1/items/{id}") => Op::ReadItem,
             ("PUT", "/v1/items/{id}") => Op::SaveItem,
             ("DELETE", "/v1/items/{id}") => Op::DeleteItem,
@@ -811,6 +817,20 @@ impl Op {
             ("GET", "/v1/storage/contents/{hash}") => Op::StorageGet,
             ("HEAD", "/v1/storage/contents/{hash}") => Op::StorageHead,
             ("GET", "/v1/storage/contents/{hash}/exists") => Op::StorageExists,
+            ("GET", "/v1/storage/preview/{grant}/contents/{hash}") => Op::GrantedGet,
+            ("HEAD", "/v1/storage/preview/{grant}/contents/{hash}") => Op::GrantedHead,
+            (
+                "GET",
+                "/v1/storage/preview/{grant}"
+                | "/v1/storage/preview/{grant}/"
+                | "/v1/storage/preview/{grant}/{*rest}",
+            ) => Op::GrantedStrayGet,
+            (
+                "HEAD",
+                "/v1/storage/preview/{grant}"
+                | "/v1/storage/preview/{grant}/"
+                | "/v1/storage/preview/{grant}/{*rest}",
+            ) => Op::GrantedStrayHead,
             ("POST", "/v1/newsletter") => Op::Newsletter,
             ("GET", "/v1/drafts/collections") => Op::DraftCollections,
             ("GET", "/v1/drafts/items") => Op::DraftItems,
@@ -936,6 +956,7 @@ impl Op {
                 | Op::ApprovalData
                 | Op::SaveCollection
                 | Op::CollectionItems
+                | Op::PreviewAccess
                 | Op::ReadItem
                 | Op::SaveItem
                 | Op::DeleteItem
@@ -1056,6 +1077,11 @@ impl Op {
             Op::CollectionItems => (
                 "GET",
                 format!("/v1/collections/{}/items", f.collection_id(kind)),
+                Payload::None,
+            ),
+            Op::PreviewAccess => (
+                "GET",
+                format!("/v1/collections/{}/preview-access", f.collection_id(kind)),
                 Payload::None,
             ),
             Op::Lock | Op::OwnerSync | Op::Terms | Op::Publish => {
@@ -1197,6 +1223,26 @@ impl Op {
                 format!("/v1/storage/contents/{cid}/exists"),
                 Payload::None,
             ),
+            Op::GrantedGet => (
+                "GET",
+                format!("/v1/storage/preview/v1.e30.AAAA/contents/{cid}"),
+                Payload::None,
+            ),
+            Op::GrantedHead => (
+                "HEAD",
+                format!("/v1/storage/preview/v1.e30.AAAA/contents/{cid}"),
+                Payload::None,
+            ),
+            Op::GrantedStrayGet => (
+                "GET",
+                format!("/v1/storage/preview/v1.e30.AAAA/contents/{cid}/"),
+                Payload::None,
+            ),
+            Op::GrantedStrayHead => (
+                "HEAD",
+                format!("/v1/storage/preview/v1.e30.AAAA/contents/{cid}/"),
+                Payload::None,
+            ),
             Op::Newsletter => ("POST", "/v1/newsletter".into(), Payload::Json(json!({}))),
             Op::DraftCollections => ("GET", "/v1/drafts/collections".into(), Payload::None),
             Op::DraftItems => ("GET", "/v1/drafts/items".into(), Payload::None),
@@ -1315,6 +1361,12 @@ impl Op {
         if self == Op::Ping {
             return ok();
         }
+        if self == Op::GrantedStrayGet {
+            return refused(404, "Not Found");
+        }
+        if self == Op::GrantedStrayHead {
+            return refused(404, "");
+        }
         if self.small_read() {
             let minted = matches!(kind, Published | Approved | Transferred);
             return match self {
@@ -1333,6 +1385,8 @@ impl Op {
                     | Op::StorageGet
                     | Op::StorageHead
                     | Op::StorageExists
+                    | Op::GrantedGet
+                    | Op::GrantedHead
                     | Op::Newsletter
             )
         {
@@ -1399,6 +1453,8 @@ impl Op {
                 Op::Committee => ok(),
                 Op::StorageGet => refused(404, "Not Found"),
                 Op::StorageHead | Op::StorageExists => refused(404, ""),
+                Op::GrantedGet => refused(401, "Unauthenticated"),
+                Op::GrantedHead => refused(401, ""),
                 _ => refused(400, "email is required"),
             };
         }
@@ -1418,6 +1474,7 @@ impl Op {
                 _ if !committee => unauthorized(),
                 Missing => refused(404, "Collection not found"),
                 Malformed => invalid_uuid(&collection),
+                _ if !kind.published() => refused(404, "Collection not found"),
                 _ => refused(409, "The collection does not have a forum post yet"),
             };
         }
@@ -1425,7 +1482,7 @@ impl Op {
             Op::ReadCollection => match kind {
                 Missing => not_found(&collection, "collections"),
                 Malformed => invalid_uuid(&collection),
-                _ if kind.published() || owner || committee => ok(),
+                _ if kind.published() || owner => ok(),
                 _ => unauthorized(),
             },
             Op::SaveCollection => match kind {
@@ -1467,6 +1524,9 @@ impl Op {
             Op::OwnerSync | Op::Publish if !owner && !manager && !committee => {
                 unauthorized_user(&caller.address(), "collections", &collection)
             }
+            Op::OwnerSync if !owner && !manager && !kind.published() => {
+                unauthorized_user(&caller.address(), "collections", &collection)
+            }
             Op::DeleteCollection => match kind {
                 ThirdPartySubmitted => refused(
                     409,
@@ -1483,20 +1543,21 @@ impl Op {
             Op::OwnerSync => ok(),
             Op::Publish if kind.third_party() => ok(),
             Op::Publish => refused(409, NOT_PUBLISHED),
-            Op::CollectionItems => match kind {
+            Op::CollectionItems | Op::PreviewAccess => match kind {
                 Missing => not_found(&collection, "collections"),
                 Malformed => refused(
                     400,
                     format!("Invalid collection ID or contract address format: {collection}"),
                 ),
-                _ if kind.published() || owner || manager || committee => ok(),
+                _ if kind.published() || owner || manager => ok(),
                 _ => unauthorized(),
             },
             Op::ReadItem => match kind {
                 Missing => not_found(&item, "items"),
                 Malformed => invalid_uuid(&item),
                 Published | Approved | Transferred | ThirdPartySubmitted => ok(),
-                _ if kind.item_owner(caller) || manager || committee => ok(),
+                _ if kind.item_owner(caller) || manager => ok(),
+                Unminted if committee => ok(),
                 _ => unauthorized(),
             },
             Op::SaveItem => match kind {
@@ -1535,7 +1596,7 @@ impl Op {
     }
 
     /// The review routes' decisions: the collection, then a role on it (for
-    /// the timeline and comments, or the committee); the timeline answers
+    /// the timeline and comments, or the committee once it is published); the timeline answers
     /// anyone else as an absent collection; then the review the kind
     /// carries.
     fn expect_review(self, kind: Kind, caller: Caller, f: &Fixture) -> Option<Expect> {
@@ -1552,7 +1613,7 @@ impl Op {
             _ => {}
         }
         let role = kind.owner(caller) || kind.manager(caller);
-        let committee = caller == Committee;
+        let committee = caller == Committee && kind.published();
         let not_published = "The collection is not published, so it has no review yet";
         match self {
             Op::ReviewEvents if role || committee => ok(),
@@ -1863,7 +1924,6 @@ async fn cell(m: &Matrix, condition: &str, c: Cell, committee_up: bool) -> Optio
     let sees_all = (op == Op::ReadItem && kind.item_owner(caller))
         || kind.owner(caller)
         || kind.manager(caller)
-        || (caller == Minter && kind.on_chain())
         || (committee_up && caller == Committee);
     let items: Vec<&Value> = match op {
         Op::ReadItem if status.is_success() => vec![&body["data"]],
@@ -1931,10 +1991,8 @@ async fn cell(m: &Matrix, condition: &str, c: Cell, committee_up: bool) -> Optio
                     .collect()
             })
             .unwrap_or_default();
-        let full = kind.owner(caller)
-            || kind.manager(caller)
-            || (caller == Minter && kind.on_chain())
-            || (committee_up && caller == Committee);
+        let full =
+            kind.owner(caller) || kind.manager(caller) || (committee_up && caller == Committee);
         let expected: Vec<String> = match (full, f.minted) {
             (false, Some(minted)) => vec![minted.to_string()],
             (false, None) if kind == ThirdPartySubmitted => {
@@ -2148,8 +2206,8 @@ async fn cannot_tell_cell(
 }
 
 /// With the copy stale (`stale`) or without a complete pass, every by-id
-/// decision answers 503, but a stored owner's read of their own draft and
-/// its items (standard, not on chain, or third-party) while the copy is only stale:
+/// decision answers 503, but a stored owner's read of their own draft, its
+/// items and a preview grant for it (standard, not on chain, or third-party) while the copy is only stale:
 /// no chain fact can change that answer. `approvalData` reads no chain fact.
 async fn assert_cannot_tell(stale: bool) {
     let mut cells = Vec::new();
@@ -2171,7 +2229,10 @@ async fn assert_cannot_tell(stale: bool) {
                         continue;
                     };
                     if stale
-                        && matches!(op, Op::ReadCollection | Op::CollectionItems)
+                        && matches!(
+                            op,
+                            Op::ReadCollection | Op::CollectionItems | Op::PreviewAccess
+                        )
                         && caller == Owner
                         && kind.base() != Published
                     {
@@ -2232,28 +2293,11 @@ async fn a_committee_source_that_is_down_refuses_only_what_the_committee_decides
         for &kind in op.kinds() {
             for caller in CALLERS {
                 let decides = match op {
-                    Op::ReadCollection => {
-                        !matches!(kind, Missing | Malformed)
-                            && !kind.published()
-                            && !kind.owner(caller)
-                    }
-                    Op::CollectionItems => {
-                        !matches!(kind, Missing | Malformed)
-                            && !kind.published()
-                            && !kind.owner(caller)
-                            && !kind.manager(caller)
-                    }
+                    // Refused without a committee read before review; after it, the
+                    // committee only widens what any signer reads.
+                    Op::ReadCollection | Op::CollectionItems | Op::PreviewAccess => false,
                     Op::ReadItem => {
-                        !matches!(
-                            kind.base(),
-                            Missing
-                                | Malformed
-                                | Published
-                                | Approved
-                                | Transferred
-                                | ThirdPartySubmitted
-                        ) && !kind.item_owner(caller)
-                            && !kind.manager(caller)
+                        kind == Unminted && !kind.item_owner(caller) && !kind.manager(caller)
                     }
                     Op::OwnerSync | Op::Publish => {
                         !matches!(kind, Missing | Malformed)
@@ -2278,12 +2322,14 @@ async fn a_committee_source_that_is_down_refuses_only_what_the_committee_decides
                         kind.published() && !kind.item_owner(caller) && !kind.manager(caller)
                     }
                     Op::ReviewEvents => {
-                        !matches!(kind, Malformed | Orphan | Unminted)
+                        kind.published()
+                            && kind != Unminted
                             && !kind.owner(caller)
                             && !kind.manager(caller)
                     }
                     Op::ReviewComment => {
-                        !matches!(kind, Missing | Malformed | Orphan | Unminted)
+                        kind.published()
+                            && kind != Unminted
                             && !kind.owner(caller)
                             && !kind.manager(caller)
                     }
@@ -2427,13 +2473,17 @@ async fn a_committee_read_holds_no_database_connection() {
     let Some(m) = matrix_with(&committee, 1, true).await else {
         return;
     };
-    for op in [Op::ReadCollection, Op::CollectionItems, Op::ReadItem] {
-        let f = fixture(&m.pool, Draft).await;
-        let (method, path, _) = op.request(Draft, &f);
+    for (op, stranger) in [
+        (Op::ReadCollection, StatusCode::OK),
+        (Op::CollectionItems, StatusCode::OK),
+        (Op::ReadItem, StatusCode::FORBIDDEN),
+    ] {
+        let f = fixture(&m.pool, Unminted).await;
+        let (method, path, _) = op.request(Unminted, &f);
         for (caller, expected) in [
             (Owner, StatusCode::OK),
             (Committee, StatusCode::OK),
-            (Stranger, StatusCode::FORBIDDEN),
+            (Stranger, stranger),
         ] {
             let answer = tokio::time::timeout(
                 std::time::Duration::from_secs(10),
@@ -2876,4 +2926,44 @@ async fn independent_forum_cells_can_post_each_third_party_collection() {
             assert!(failure.is_none(), "{failure:?}");
         }
     }
+}
+
+/// The preview access check answers each caller as the collection's item
+/// listing does, by id and by contract address.
+#[tokio::test]
+async fn preview_access_is_decided_as_the_listing_decides() {
+    let committee = FakeCommittee::with(&[&Committee.address()]);
+    let Some(m) = matrix(&committee).await else {
+        return;
+    };
+    let mut wrong = Vec::new();
+    for kind in KINDS {
+        let f = fixture(&m.pool, kind).await;
+        let mut ids = vec![f.collection_id(kind)];
+        ids.extend(f.contract.clone());
+        for id in &ids {
+            for caller in CALLERS {
+                for mount in MOUNTS {
+                    let listing = format!("{mount}/v1/collections/{id}/items");
+                    let grant = format!("{mount}/v1/collections/{id}/preview-access");
+                    let (listed, listed_body) =
+                        call(&m.app, caller, "GET", &listing, Payload::None).await;
+                    let (granted, body) = call(&m.app, caller, "GET", &grant, Payload::None).await;
+                    let expected = (listed, listed_body["error"].clone());
+                    if (granted, body["error"].clone()) != expected {
+                        wrong.push(format!(
+                            "{kind:?} {grant} as {caller:?}: {granted} {body}, expected {expected:?}"
+                        ));
+                    }
+                    if granted.is_success()
+                        && body["data"]
+                            != json!({ "collectionId": f.collection.unwrap().to_string() })
+                    {
+                        wrong.push(format!("{kind:?} {grant} as {caller:?}: body {body}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

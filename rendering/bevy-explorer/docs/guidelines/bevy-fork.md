@@ -154,6 +154,11 @@ across workers:
 
 ## glTF and images
 
+- `GltfLoaderSettings::source` selects `GltfSourceMode::None` (default), `Document` or
+  `Full`. Scenes and wearables keep the document for names and emissive strengths.
+  The first load sets the policy for that path. Only `Full` keeps the GLB binary
+  chunk and copies it when a buffer references it. Other modes move the chunk
+  into the temporary buffers.
 - `GltfLoader::uri_resolver` (`GltfPlugin::with_uri_resolver`): the host resolves every URI a
   glTF references. This is how content paths are contained; see the security page.
 - `GltfLoader::image_path` (`GltfPlugin::with_image_path`): after the resolver, the host names
@@ -338,6 +343,11 @@ across workers:
 
 ## Visibility and small changes
 
+- **Throwaway** (upstream [#21599](https://github.com/bevyengine/bevy/pull/21599), `8e05017d59`).
+  Drop this backport when upgrading to Bevy 0.17.3 or later.
+  Removing `NotShadowCaster` invalidates specialization only for entities that still hold
+  `MeshMaterial3d<M>`. Otherwise a despawn can reinsert a specialization tick after
+  cleanup, leaving it in the map indefinitely.
 - `ComputedCameraValues` fields, `RenderMaterialInstance` fields public; `Projection` is
   `PartialEq`.
 - Web screenshots blit through the sRGB swapchain view (upstream #22090).

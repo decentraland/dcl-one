@@ -246,6 +246,13 @@ impl Population {
     pub fn total(&self) -> usize {
         self.index.by_wallet.len()
     }
+    /// Whether both states place the same wallets in the same realms and parcels, under the same
+    /// classification: an island, discovery or gap change, a repeated checkpoint and a change that
+    /// moves nobody leave this true; a placement change or a new Genesis realm makes it false. A
+    /// reader that derives something from the placements can keep it while this holds.
+    pub fn same_members(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.index.realms, &other.index.realms)
+    }
     pub fn members(&self) -> impl Iterator<Item = &Member> {
         self.index.by_wallet.values()
     }
