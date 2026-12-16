@@ -874,6 +874,9 @@ async fn an_overlapping_successor_fences_the_second_sweep_batch_but_keeps_the_fi
     assert_eq!(b.sweep(Some(next.fence())).await.unwrap().deleted, 1);
     assert!(stored(&pool, 0).await.is_none());
     next.release().await;
+    for replica in [&old, &new] {
+        assert!(replica.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
 }
 
 /// The sweep deletes rested rows without failures, failed rows a week past
