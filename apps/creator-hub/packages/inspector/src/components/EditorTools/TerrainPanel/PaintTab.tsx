@@ -8,7 +8,7 @@ import { readHeightmap } from '../../../lib/tools/terrain/heightmap';
 import type { LayerTexture } from '../../../lib/tools/terrain/session';
 import { BUILTIN_TEXTURES, COVER_PRESETS } from '../../../lib/tools/terrain/layers';
 import { LayerSettings, MasksBlock } from './advanced';
-import { BrushBlock, CommitRange, Segmented } from './controls';
+import { BrushBlock, CommitRange, Segmented, useImagePicker } from './controls';
 import type { Props } from './controls';
 
 import styles from './TerrainPanel.module.css';
@@ -18,7 +18,7 @@ import { Hint, Info, WithInfo } from './Hint';
 const LayerEditor: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => {
   const index = state.brush.layer;
   const layer = state.layers[index];
-  const fileInput = useRef<HTMLInputElement>(null);
+  const picker = useImagePicker('Import a layer texture', file => void importFile(file));
   const [name, setName] = useState(layer?.name ?? '');
 
   useEffect(() => setName(layer?.name ?? ''), [layer?.id, layer?.name]);
@@ -82,7 +82,7 @@ const LayerEditor: React.FC<Props & { busy: boolean }> = ({ state, perform, busy
           variant="secondary"
           size="sm"
           disabled={busy}
-          onClick={() => fileInput.current?.click()}
+          onClick={picker.open}
         >
           Import image…
         </Button>
@@ -98,17 +98,7 @@ const LayerEditor: React.FC<Props & { busy: boolean }> = ({ state, perform, busy
           </Button>
         </Hint>
       </div>
-      <input
-        ref={fileInput}
-        className={styles.fileInput}
-        type="file"
-        accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
-        aria-label="Import a layer texture"
-        onChange={e => {
-          void importFile(e.target.files?.[0]);
-          e.target.value = '';
-        }}
-      />
+      {picker.input}
       <PaintFromImage
         state={state}
         perform={perform}
@@ -135,7 +125,7 @@ const PaintFromImage: React.FC<Props & { busy: boolean; index: number }> = ({
   busy,
   index,
 }) => {
-  const fileInput = useRef<HTMLInputElement>(null);
+  const picker = useImagePicker('Image to paint the layer from', file => void open(file));
   const [image, setImage] = useState<{ grey: GreyImage; name: string } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [fit, setFit] = useState<'stretch' | 'crop'>('stretch');
@@ -161,23 +151,13 @@ const PaintFromImage: React.FC<Props & { busy: boolean; index: number }> = ({
             variant="secondary"
             size="sm"
             disabled={busy}
-            onClick={() => fileInput.current?.click()}
+            onClick={picker.open}
           >
             {image ? 'Choose another…' : 'Choose an image…'}
           </Button>
           {image && <span className={styles.hint}>{image.name}</span>}
         </div>
-        <input
-          ref={fileInput}
-          className={styles.fileInput}
-          type="file"
-          accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
-          aria-label="Image to paint the layer from"
-          onChange={e => {
-            void open(e.target.files?.[0]);
-            e.target.value = '';
-          }}
-        />
+        {picker.input}
         {problem && <p className={styles.error}>{problem}</p>}
         <Segmented
           label="Fit"
@@ -271,7 +251,10 @@ export const NewLayer: React.FC<Props & { busy: boolean; onDone: () => void }> =
   busy,
   onDone,
 }) => {
-  const fileInput = useRef<HTMLInputElement>(null);
+  const picker = useImagePicker(
+    'Import a texture for the new layer',
+    file => void importFile(file),
+  );
   const add = (texture: LayerTexture) => {
     onDone();
     void perform({ type: 'addLayer', texture });
@@ -342,7 +325,7 @@ export const NewLayer: React.FC<Props & { busy: boolean; onDone: () => void }> =
           variant="secondary"
           size="sm"
           disabled={busy}
-          onClick={() => fileInput.current?.click()}
+          onClick={picker.open}
         >
           Your own image…
         </Button>
@@ -355,17 +338,7 @@ export const NewLayer: React.FC<Props & { busy: boolean; onDone: () => void }> =
           Cancel
         </Button>
       </div>
-      <input
-        ref={fileInput}
-        className={styles.fileInput}
-        type="file"
-        accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
-        aria-label="Import a texture for the new layer"
-        onChange={e => {
-          void importFile(e.target.files?.[0]);
-          e.target.value = '';
-        }}
-      />
+      {picker.input}
     </div>
   );
 };

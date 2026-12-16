@@ -43,6 +43,7 @@ async function main() {
     bundle: true,
     platform: 'browser',
     outfile: 'public/bundle.js',
+    assetNames: 'editor-tools/[name]-[hash]',
     alias: SHARED_ALIAS,
     // @gltf-transform/core's NodeIO imports these lazily; the editor uses WebIO only.
     external: ['node:fs', 'node:path'],
@@ -51,7 +52,9 @@ async function main() {
     minify: PRODUCTION,
     loader: {
       '.png': 'dataurl',
-      '.jpg': 'dataurl',
+      // The editor tools' pictures (terrain presets, textures): files beside the bundle,
+      // fetched when shown, instead of ~800 KB of base64 in it.
+      '.jpg': 'file',
       '.svg': 'dataurl',
       '.eot': 'dataurl',
       '.woff': 'dataurl',
@@ -79,10 +82,11 @@ async function main() {
     platform: 'browser',
     format: 'iife',
     outfile: 'public/terrain-worker.js',
+    assetNames: 'editor-tools/[name]-[hash]',
     alias: SHARED_ALIAS,
     sourcemap: 'linked',
     minify: PRODUCTION,
-    loader: { '.png': 'dataurl', '.jpg': 'dataurl' },
+    loader: { '.png': 'dataurl', '.jpg': 'file' },
     define: getEnvVars(),
   });
 

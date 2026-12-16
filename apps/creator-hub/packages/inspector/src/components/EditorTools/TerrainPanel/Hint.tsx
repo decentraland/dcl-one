@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { TbInfoCircle } from 'react-icons/tb';
-
 import { Tooltip } from '../../ui/Tooltip';
+import { InfoTooltip } from '../../ui/InfoTooltip';
+import type { Position } from '../../ui/InfoTooltip/types';
 
 import styles from './Overlay.module.css';
 
@@ -42,21 +42,16 @@ export const Hint: React.FC<Props> = ({ label, side = 'top', children }) => {
 
 /**
  * An ⓘ beside a control, holding the longer explanation of it that would crowd the panel as a
- * paragraph. The explanation shows on hover and focus, and is the icon's accessible name.
+ * paragraph: the inspector's InfoTooltip, in a box the panel's rows place.
  */
-export const Info: React.FC<{ text: string; side?: Props['side'] }> = ({ text, side }) => (
-  <Hint
-    label={text}
-    side={side}
-  >
-    <button
-      type="button"
-      className={styles.info}
-      aria-label={text}
-    >
-      <TbInfoCircle aria-hidden="true" />
-    </button>
-  </Hint>
+export const Info: React.FC<{ text: string; side?: Props['side'] }> = ({ text, side = 'top' }) => (
+  <span className={styles.info}>
+    <InfoTooltip
+      text={text}
+      label={text}
+      position={`${side} center` as Position}
+    />
+  </span>
 );
 
 /** A control with its ⓘ beside it, the icon level with the control's foot. */

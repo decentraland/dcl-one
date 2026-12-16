@@ -109,16 +109,45 @@ describe('createBevyToolSurface', () => {
         return Promise.resolve(cmd === 'model_ready' ? 'shown a.glb' : 'editor_mesh 1');
       });
       await expect(surface.whenModelShown!(512, 'assets/a.glb')).resolves.toBe('shown');
-      expect(asked).toContainEqual(['model_ready', '512', 'assets/a.glb', '10000']);
+      expect(asked).toContainEqual(['model_ready', '512', 'assets/a.glb', '5000']);
     });
 
-    it('should report a model that could not load or took too long', async () => {
+    it('should load a model again that is late, and report it when it is late again', async () => {
+      const reloadModel = vi.fn();
+      forward.reloadModel = reloadModel;
+      const waits: string[] = [];
+      surfaceAnswering((cmd, args) => {
+        if (cmd !== 'model_ready') return Promise.resolve('editor_mesh 1');
+        waits.push(args[2]);
+        return Promise.reject(new Error('assets/a.glb not shown in time'));
+      });
+      await expect(surface.whenModelShown!(512, 'assets/a.glb')).resolves.toBe('failed');
+      expect(reloadModel).toHaveBeenCalledWith(512);
+      expect(waits).toEqual(['5000', '10000']);
+    });
+
+    it('should report the model shown once it loaded again', async () => {
+      forward.reloadModel = vi.fn();
+      let late = true;
+      surfaceAnswering(cmd => {
+        if (cmd !== 'model_ready') return Promise.resolve('editor_mesh 1');
+        if (!late) return Promise.resolve('shown a.glb');
+        late = false;
+        return Promise.reject(new Error('assets/a.glb not shown in time'));
+      });
+      await expect(surface.whenModelShown!(512, 'assets/a.glb')).resolves.toBe('shown');
+    });
+
+    it('should report a model that could not load at once', async () => {
+      const reloadModel = vi.fn();
+      forward.reloadModel = reloadModel;
       surfaceAnswering(cmd =>
         cmd === 'model_ready'
-          ? Promise.reject(new Error('assets/a.glb not shown in time'))
+          ? Promise.reject(new Error('assets/a.glb could not load'))
           : Promise.resolve('editor_mesh 1'),
       );
       await expect(surface.whenModelShown!(512, 'assets/a.glb')).resolves.toBe('failed');
+      expect(reloadModel).not.toHaveBeenCalled();
     });
 
     it('should leave an engine without the command to the usual swap time', async () => {

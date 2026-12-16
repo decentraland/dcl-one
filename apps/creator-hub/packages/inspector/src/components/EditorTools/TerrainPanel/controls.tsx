@@ -225,3 +225,30 @@ export const TriangleMeter: React.FC<{ state: TerrainState }> = ({ state }) => {
     </Hint>
   );
 };
+
+/**
+ * A hidden file input for one image, opened by a button of the panel. `input` goes in the
+ * panel; `open` shows the system's file picker, and the same file may be picked again.
+ */
+export const useImagePicker = (
+  label: string,
+  onFile: (file: File) => void,
+  accept = 'image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp',
+) => {
+  const ref = useRef<HTMLInputElement>(null);
+  const input = (
+    <input
+      ref={ref}
+      className={styles.fileInput}
+      type="file"
+      accept={accept}
+      aria-label={label}
+      onChange={e => {
+        const file = e.target.files?.[0];
+        if (file) onFile(file);
+        e.target.value = '';
+      }}
+    />
+  );
+  return { open: () => ref.current?.click(), input };
+};

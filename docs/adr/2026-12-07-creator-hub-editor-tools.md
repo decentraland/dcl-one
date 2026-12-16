@@ -110,6 +110,19 @@ A tool can be marked experimental. The editor then shows it only when the host l
 the `experimentalTools` config parameter. Creator Hub passes `dcl.terrain` when the creator
 turns on "Terrain tool" in the Experimental tab of its settings. Like the rest of that tab, the
 toggle is shown and honoured only in non-production builds. A change reloads the open editor.
+The inspector itself cannot tell a production host from another, so the host's list is the
+gate: a page that loads the published inspector with `experimentalTools` in its address gets
+the tool, as with any other config parameter. Nothing it saves needs the tool to open, play or
+deploy.
+
+The editor fixes this work needed apply with every tool off, since they are fixes of the editor
+itself: the Bevy editor's Stop puts the player back on the spawn point once the scene's models
+stand, a model whose file the dev server listed late loads once it is there, and the free
+gizmo keeps an item's height above the ground. The terrain tool's own look, the dimmed sky on
+its water, applies only to its water models (`assets/terrain/chunks/water-*.glb`).
+
+The tools' pictures (presets, textures) are files beside the bundle
+(`public/editor-tools/`), loaded when a panel shows them, not data in the bundle.
 
 ### Terrain
 

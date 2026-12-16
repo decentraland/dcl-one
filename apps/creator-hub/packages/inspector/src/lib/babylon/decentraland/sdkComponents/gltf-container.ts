@@ -249,7 +249,7 @@ async function tryLoadGltfAsync(sceneId: string, entity: EcsEntity, filePath: st
         return;
       }
 
-      processGLTFAssetContainer(assetContainer);
+      processGLTFAssetContainer(assetContainer, filePath);
 
       /*
         The purpose of this is to solve the following issue:
@@ -357,6 +357,8 @@ export function loadBundledGltf(
 
 /** Names of the terrain tool's water materials (`water_lake`, `water_swamp`, ...). */
 const TERRAIN_WATER_MATERIAL = /^water_(lake|tropical|swamp)$/;
+/** The terrain tool's water models: only these are dimmed, never a creator's own model. */
+const TERRAIN_WATER_FILE = /^assets\/terrain\/chunks\/water-[^/]+\.glb$/i;
 /** How much of the sky the terrain tool's water reflects here. */
 export const TERRAIN_WATER_ENVIRONMENT = 0.25;
 
@@ -370,7 +372,11 @@ export function dimTerrainWater(material: BABYLON.Material) {
     material.environmentIntensity = TERRAIN_WATER_ENVIRONMENT;
 }
 
-export function processGLTFAssetContainer(assetContainer: BABYLON.AssetContainer) {
+export function processGLTFAssetContainer(
+  assetContainer: BABYLON.AssetContainer,
+  filePath?: string,
+) {
+  const terrainWater = filePath !== undefined && TERRAIN_WATER_FILE.test(filePath);
   assetContainer.meshes.forEach(mesh => {
     if (mesh instanceof BABYLON.Mesh) {
       if (mesh.geometry && !assetContainer.geometries.includes(mesh.geometry)) {
@@ -421,7 +427,7 @@ export function processGLTFAssetContainer(assetContainer: BABYLON.AssetContainer
         }
       }
     }
-    dimTerrainWater(material);
+    if (terrainWater) dimTerrainWater(material);
   });
 
   for (const ag of assetContainer.animationGroups) {

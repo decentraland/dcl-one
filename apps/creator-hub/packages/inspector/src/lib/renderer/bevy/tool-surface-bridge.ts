@@ -63,6 +63,7 @@ export interface BevyToolSurfaceOptions {
   forward: () => {
     setGltfOverride(entity: Entity, src: string | null): void;
     setToolHidden(entities: Entity[], hidden: boolean): void;
+    reloadModel?(entity: Entity): void;
   } | null;
   /** Modifier keys (the agent cannot read them); for Shift and Ctrl, only until the engine's
    * own pointer or key events say. */
@@ -128,7 +129,13 @@ const INSTANCES_RETRY_MAX_MS = 4_000;
 /** How long a model may keep failing before the bridge stops trying it again. */
 const INSTANCES_GIVE_UP_MS = 60_000;
 
-/** How long the engine has to show a saved model before a live mesh gives way anyway. */
+/**
+ * How long the engine has to show a saved model, before the bridge loads it again from its file
+ * and waits once more. An engine without decentraland/dcl-one#4815 never shows a model whose
+ * `src` changed while the previous one was loaded but not yet spawned; loading it again does.
+ */
+const MODEL_SHOWN_FIRST_MS = 5_000;
+/** The second wait, after which a live mesh gives way anyway. */
 const MODEL_SHOWN_TIMEOUT_MS = 10_000;
 /** How `/model_ready` says the model did not come: it could not load or ran out of time. */
 const MODEL_NOT_SHOWN = /could not load|not shown in time/;
@@ -509,15 +516,26 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     // The engine loads a committed chunk's model file from the scene folder, then its
     // textures: slower than Babylon's in-memory swap.
     modelSwapMs: 1500,
-    whenModelShown(entity, src) {
-      if (!options.console) return Promise.resolve('unsupported');
-      return options
-        .console('model_ready', [String(entity), src, String(MODEL_SHOWN_TIMEOUT_MS)])
-        .then(
+    async whenModelShown(entity, src) {
+      const console = options.console;
+      if (!console) return 'unsupported';
+      const wait = (ms: number) =>
+        console('model_ready', [String(entity), src, String(ms)]).then(
           () => 'shown' as const,
           // An engine without the command refuses it in other words: wait the usual swap.
-          (error: unknown) => (MODEL_NOT_SHOWN.test(String(error)) ? 'failed' : 'unsupported'),
+          (error: unknown) => {
+            const text = String(error);
+            if (!MODEL_NOT_SHOWN.test(text)) return 'unsupported' as const;
+            return /not shown in time/.test(text) ? ('late' as const) : ('failed' as const);
+          },
         );
+      const first = await wait(MODEL_SHOWN_FIRST_MS);
+      if (first !== 'late') return first;
+      const forward = options.forward();
+      if (!forward?.reloadModel) return 'failed';
+      forward.reloadModel(entity);
+      const second = await wait(MODEL_SHOWN_TIMEOUT_MS);
+      return second === 'late' ? 'failed' : second;
     },
     capturePointer(on) {
       capture = on;

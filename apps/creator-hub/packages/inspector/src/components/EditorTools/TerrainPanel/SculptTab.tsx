@@ -8,8 +8,8 @@ import { Section } from './Section';
 import { MAX_STAMP_HEIGHT } from '../../../lib/tools/terrain/session';
 import { MAX_HOLE_WALL } from '../../../lib/tools/terrain/codec';
 import type { StampMode } from '../../../lib/tools/terrain/stamps';
-import { MasksBlock, useFilePicker } from './advanced';
-import { BrushBlock, CommitRange, Segmented, numberOf } from './controls';
+import { MasksBlock } from './advanced';
+import { BrushBlock, CommitRange, Segmented, numberOf, useImagePicker } from './controls';
 import type { Props } from './controls';
 
 import styles from './TerrainPanel.module.css';
@@ -55,10 +55,14 @@ const STAMP_MODES: { value: StampMode; label: string; hint: string }[] = [
 /** The stamp to press, how, and the creator's own stamps. */
 const StampBlock: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => {
   const b = state.brush;
-  const picker = useFilePicker(async file => {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    void perform({ type: 'addStamp', name: file.name, bytes });
-  });
+  const picker = useImagePicker(
+    'Stamp image',
+    async file => {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      void perform({ type: 'addStamp', name: file.name, bytes });
+    },
+    'image/png,image/jpeg,.png,.jpg,.jpeg',
+  );
   const current = state.stamps.find(st => st.id === b.stamp);
   return (
     <>

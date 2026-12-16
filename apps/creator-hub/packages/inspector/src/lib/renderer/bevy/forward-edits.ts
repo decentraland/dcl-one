@@ -262,6 +262,8 @@ export interface ForwardEditBridge {
   setGltfOverride(entity: Entity, src: string | null): void;
   /** Hide entities for an editor tool, on top of the editor's own visibility rules. */
   setToolHidden(entities: Entity[], hidden: boolean): void;
+  /** Load an entity's model again from its file: takes it off and sets it again. */
+  reloadModel(entity: Entity): void;
 }
 
 export function createForwardEditBridge(options: ForwardEditBridgeOptions): ForwardEditBridge {
@@ -1091,6 +1093,24 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
   const RELOAD_GAP_MS = 150;
 
   /**
+   * Take the model `setArgs` set off the entity, then set it again, which loads its file afresh;
+   * nothing when another model was set since. The gap lets the engine drop its handle first.
+   */
+  function resetGltf(entity: Entity, setArgs: string[]): void {
+    enqueue(entity, async () => {
+      if (sentGltf.get(entity) !== setArgs) return;
+      try {
+        await send('delete_component', [String(entity), 'GltfContainer']);
+        await new Promise(resolve => setTimeout(resolve, RELOAD_GAP_MS));
+        if (disposed || sentGltf.get(entity) !== setArgs) return;
+        await send('set_component', setArgs);
+      } catch (error) {
+        onError(`set_component ${entity} GltfContainer (reload)`, error);
+      }
+    });
+  }
+
+  /**
    * A model set before the dev server listed its file fails in the engine, which keeps that
    * failure for the path: setting the same src again changes nothing. So keep watching the
    * content map, and once the file is there, take the model off the entity and set it again,
@@ -1116,17 +1136,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
         if (Date.now() - started < LATE_FILE_GIVE_UP_MS) setTimeout(poll, LATE_FILE_POLL_MS);
         return;
       }
-      enqueue(entity, async () => {
-        if (sentGltf.get(entity) !== setArgs) return;
-        try {
-          await send('delete_component', [String(entity), 'GltfContainer']);
-          await new Promise(resolve => setTimeout(resolve, RELOAD_GAP_MS));
-          if (disposed || sentGltf.get(entity) !== setArgs) return;
-          await send('set_component', setArgs);
-        } catch (error) {
-          onError(`set_component ${entity} GltfContainer (late file)`, error);
-        }
-      });
+      resetGltf(entity, setArgs);
     };
     setTimeout(poll, LATE_FILE_POLL_MS);
   }
@@ -1384,6 +1394,10 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
         else toolHidden.delete(entity);
         forwardEditorVisibility(entity);
       }
+    },
+    reloadModel: entity => {
+      const setArgs = sentGltf.get(entity);
+      if (setArgs) resetGltf(entity, setArgs);
     },
   };
 }

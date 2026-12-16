@@ -235,20 +235,6 @@
   align-self: center;
   width: 20px;
   height: 20px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: none;
-  color: var(--ui-muted);
-}
-
-.info:hover {
-  color: var(--ui-designer-text);
-}
-
-.info svg {
-  width: 16px;
-  height: 16px;
 }
 
 .labelled {

@@ -5,7 +5,7 @@ import { CheckboxField, RangeField } from '../../ui';
 import type { GenerateRecipe, GreyImage, HeightPicture } from '../../../lib/tools/terrain/generate';
 import { MAX_HEIGHTMAP_SIDE, readHeightmap } from '../../../lib/tools/terrain/heightmap';
 import { heightRangeOf } from '../../../lib/tools/terrain/png-write';
-import { Segmented, numberOf } from './controls';
+import { Segmented, numberOf, useImagePicker } from './controls';
 import type { Props } from './controls';
 
 import styles from './TerrainPanel.module.css';
@@ -158,7 +158,7 @@ const HeightmapForm: React.FC<Props & { busy: boolean; close(): void }> = ({
   close,
 }) => {
   const top = Math.max(1, Math.floor(state.maxHeight));
-  const fileInput = useRef<HTMLInputElement>(null);
+  const picker = useImagePicker('Heightmap image', file => void open(file));
   const [image, setImage] = useState<{ grey: GreyImage; name: string } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [settings, setSettings] = useState({
@@ -203,7 +203,7 @@ const HeightmapForm: React.FC<Props & { busy: boolean; close(): void }> = ({
         <Button
           variant="secondary"
           size="sm"
-          onClick={() => fileInput.current?.click()}
+          onClick={picker.open}
         >
           {image ? 'Choose another…' : 'Choose an image…'}
         </Button>
@@ -212,17 +212,7 @@ const HeightmapForm: React.FC<Props & { busy: boolean; close(): void }> = ({
           text={`Black is the lowest ground and white the highest; the image's top is the scene's north. A 16-bit greyscale PNG gives the smoothest slopes; JPEG and WebP are read at 8 bits. Up to ${MAX_HEIGHTMAP_SIDE} pixels a side. Heights stop at this scene's limit of ${state.maxHeight.toFixed(1)} m.`}
         />
       </div>
-      <input
-        ref={fileInput}
-        className={styles.fileInput}
-        type="file"
-        accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
-        aria-label="Heightmap image"
-        onChange={e => {
-          void open(e.target.files?.[0]);
-          e.target.value = '';
-        }}
-      />
+      {picker.input}
       {problem && <p className={styles.error}>{problem}</p>}
       {image && state.generatePicture && (
         <figure className={styles.heightmapPreview}>

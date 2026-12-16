@@ -1,4 +1,5 @@
-import React, { useRef } from 'react';
+import React from 'react';
+import { Color3 } from '@dcl/ecs-math';
 
 import { Button } from '../../Button';
 import { CheckboxField, ColorPicker } from '../../ui';
@@ -16,7 +17,9 @@ import { Hint, WithInfo } from './Hint';
 type Busy = Props & { busy: boolean };
 
 // Colours: the panel shows sRGB hex; the terrain keeps tints as sRGB bytes and material
-// colours as linear values, as glTF does.
+// colours as linear values, as glTF does. Hex is read with `Color3.fromHexString`, as
+// ColorField does, but written here: `Color3.toHexString` truncates instead of rounding, so a
+// colour would darken by a step each time it went through the picker.
 const toHex = (rgb: readonly number[]) =>
   '#' +
   rgb
@@ -27,8 +30,8 @@ const toHex = (rgb: readonly number[]) =>
     )
     .join('');
 export const bytesOfHex = (hex: string): [number, number, number] => {
-  const clean = hex.replace('#', '');
-  return [0, 2, 4].map(i => parseInt(clean.slice(i, i + 2), 16) || 0) as [number, number, number];
+  const { r, g, b } = Color3.fromHexString(hex.startsWith('#') ? hex : `#${hex}`);
+  return [r, g, b].map(c => Math.round(c * 255)) as [number, number, number];
 };
 const linear = (byte: number) => Math.round(Math.pow(byte / 255, 2.2) * 1000) / 1000;
 const srgb = (value: number) =>
@@ -384,24 +387,4 @@ export const TintField: React.FC<Props> = ({ state, perform }) => {
       </div>
     </>
   );
-};
-
-/** A hidden file input opened by a button, for images the creator picks. */
-export const useFilePicker = (onFile: (file: File) => void) => {
-  const ref = useRef<HTMLInputElement>(null);
-  const input = (
-    <input
-      ref={ref}
-      className={styles.fileInput}
-      type="file"
-      accept="image/png,image/jpeg,.png,.jpg,.jpeg"
-      aria-label="Stamp image"
-      onChange={e => {
-        const file = e.target.files?.[0];
-        if (file) onFile(file);
-        e.target.value = '';
-      }}
-    />
-  );
-  return { open: () => ref.current?.click(), input };
 };
