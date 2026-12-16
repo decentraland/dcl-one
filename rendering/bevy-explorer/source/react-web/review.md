@@ -471,7 +471,8 @@ from HUD-side key matching. The rules:
   VIEW ALL pressed from the keyboard puts the focus on Back, and Back pressed from the keyboard
   returns it to that VIEW ALL. A focus that falls to the page
   this way inside a popup is still the popup's: Tab from there enters the top popup
-  (`lib/useFocusTrap.ts`).
+  (`lib/useFocusTrap.ts`). A popup opened from a control inside another popup gives the focus back
+  to that control when it closes; when that popup has gone by then, to what opened it.
 - **What counts as a text field is one rule in two places**: `isEditableTarget` (the HUD's
   `text` focus, stated in `library/ui/apps/hud/lib/bindingLabels.ts`) and the engine page's key
   forwarding (`isTextField` in `../deploy/web/engine/boot.js`). A slider (a range input) keeps

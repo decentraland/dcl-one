@@ -31,8 +31,8 @@ impl ScanRange {
     }
 }
 
-/// Remaining allowance for log reads. A fresh Shop pass may exceed it
-/// on the first paid window. A strict pass must always stay within it.
+/// Remaining allowance for log reads. A `fresh` budget may be exceeded
+/// on the first paid window. A `strict` budget is always a hard cap.
 /// A member of a shared walk carries its allowance into its fallback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budget {
@@ -50,8 +50,8 @@ impl Budget {
     }
 
     /// A hard cap includes earlier work and never grants a free first read.
-    #[cfg(test)]
-    pub(in super::super) fn strict(limit: usize, spent: usize) -> Self {
+    /// LAND passes the requests already spent before reading logs or headers.
+    pub fn strict(limit: usize, spent: usize) -> Self {
         Self {
             remaining: limit.saturating_sub(spent),
             first_window_used: true,
@@ -63,13 +63,13 @@ impl Budget {
     }
 
     /// Even empty filters need a remaining slot after the first paid read.
-    pub(in super::super) fn admits(self, estimate: usize) -> bool {
+    pub fn admits(self, estimate: usize) -> bool {
         !self.first_window_used || estimate.max(1) <= self.remaining
     }
 
     /// A solo walk pays the actual charge (possibly zero). A shared walk
     /// reserves each member's estimate before dispatch, even on fallback.
-    pub(in super::super) fn charge(&mut self, amount: usize) {
+    pub fn charge(&mut self, amount: usize) {
         self.remaining = self.remaining.saturating_sub(amount);
         self.first_window_used |= amount > 0;
     }

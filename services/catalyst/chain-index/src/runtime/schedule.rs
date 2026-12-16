@@ -1,10 +1,12 @@
-//! Scheduling within one supervisor. The caller supplies lease health,
-//! compatible sources and the checkpoint that proves two jobs can share work.
+//! Lease state shared by the runtime driver and Shop network supervisor. LAND
+//! uses the scan budget independently and does not require this slot model.
+//! The caller supplies lease health, compatible sources and the checkpoint
+//! that proves two jobs can share work.
 
 use tokio::time::Instant;
 
 #[derive(PartialEq)]
-pub(super) enum Phase {
+pub enum Phase {
     /// Waiting for a lease request or the next pass.
     Idle,
     /// A lease request is in flight.
@@ -22,7 +24,7 @@ enum Next<B> {
     SpendingRemainder,
 }
 
-pub(super) struct Slot<A, C, B> {
+pub struct Slot<A, C, B> {
     pub acquisition: Option<A>,
     pub phase: Phase,
     /// Next attempt or, without an acquisition, next lease request.

@@ -619,7 +619,11 @@ impl State {
     /// ([`terms::forward_due`]) and the validation requests' sweep every ten
     /// minutes ([`validator::sweep`]).
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
-        if self.settings.warehouse.is_some() && self.settings.writes_enabled {
+        // Do not hold either lease on a read-only replica.
+        if !self.settings.writes_enabled {
+            return;
+        }
+        if self.settings.warehouse.is_some() {
             let state = self.clone();
             jobs.spawn_periodic_leased(
                 "builder-terms-forward",

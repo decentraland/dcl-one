@@ -9223,6 +9223,36 @@ fn ens_world_name() -> WorldName {
     .unwrap()
 }
 
+#[tokio::test]
+async fn owner_reconciliation_registers_only_with_a_reader() {
+    let Some(f) = fixture().await else { return };
+    let without_reader = Arc::new(super::CoreState::new(
+        f.pool.clone(),
+        f.storage.clone(),
+        Arc::new(Policy::new(
+            f.pool.clone(),
+            PersonalWorldsPolicy::disabled(),
+            None,
+        )),
+        test_settings(),
+        None,
+    ));
+    for (state, enabled) in [(without_reader, false), (f.state.clone(), true)] {
+        for fleet in [false, true] {
+            let jobs = super::Jobs::new().with_fleet_jobs(fleet);
+            state.spawn_jobs(&jobs);
+            let registered = |name: &str| jobs.report().iter().any(|job| job.name == name);
+            assert_eq!(registered("worlds-owner-reconcile"), enabled);
+            assert!(registered("worlds-scene-eviction"));
+            assert!(
+                jobs.shutdown(std::time::Duration::from_secs(3))
+                    .await
+                    .is_empty()
+            );
+        }
+    }
+}
+
 /// The reconcile job rewrites a stale `worlds.owner` from the authority and
 /// re-decides the previous holder in the live rooms; a name the authority
 /// cannot answer for keeps its stored owner.

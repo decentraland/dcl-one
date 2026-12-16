@@ -34,12 +34,14 @@ pub async fn notify(pool: &PgPool, topic: &str) {
 
 type Observers = mpsc::UnboundedSender<BoxFuture<'static, ()>>;
 
+type ChannelObserver = (&'static str, fn());
 type Routes = &'static [(&'static str, &'static str, &'static str)];
 
 #[derive(Default)]
 pub(super) struct Wakes {
     pool: Option<PgPool>,
     routes: Routes,
+    channel_observer: Option<ChannelObserver>,
     observers: OnceLock<Observers>,
     subscribers: Arc<Subscribers>,
 }
@@ -90,9 +92,19 @@ impl Subscribers {
 }
 
 impl Jobs {
+    // The listener captures its configuration once. Reject late builder calls
+    // instead of accepting settings that the running listener cannot see.
+    fn assert_wake_setup_open(&self) {
+        assert!(
+            self.wakes.observers.get().is_none(),
+            "wake listener already started"
+        );
+    }
+
     /// Supply the database for wake-ups in a single-process registry.
     /// [`Jobs::with_leases`] already uses its lease database.
     pub fn with_wake_pool(mut self, pool: PgPool) -> Self {
+        self.assert_wake_setup_open();
         self.wakes.pool = Some(pool);
         self
     }
@@ -100,7 +112,22 @@ impl Jobs {
     /// Map existing PostgreSQL channels to job topics. Each entry is a
     /// (channel, payload prefix, topic) tuple. Payloads stay in the listener.
     pub fn with_wake_channels(mut self, routes: Routes) -> Self {
+        self.assert_wake_setup_open();
         self.wakes.routes = routes;
+        self
+    }
+
+    /// Observe real messages on one additional channel using the shared listener.
+    /// Configure after the pool and wake routes and before registering jobs.
+    /// The callback runs inline, receives no payload and must never block.
+    pub fn with_channel_observer(mut self, channel: &'static str, observe: fn()) -> Self {
+        self.assert_wake_setup_open();
+        assert!(
+            self.wakes.pool.is_some(),
+            "configure the wake pool before observing a channel"
+        );
+        self.wakes.channel_observer = Some((channel, observe));
+        self.start_listener();
         self
     }
 
@@ -134,7 +161,7 @@ impl Jobs {
                     Ok(Err(error)) => tracing::warn!(topic, %error, "cache refresh failed"),
                     Err(error) => tracing::error!(topic, %error, "cache refresh panicked"),
                 }
-                if !wait(&cancel, recovery, Some(&signal)).await {
+                if !wait(&cancel, recovery, Some(&signal), Duration::from_secs(1)).await {
                     return;
                 }
             }
@@ -154,6 +181,7 @@ impl Jobs {
         self.wakes.observers.get_or_init(|| {
             let subscribers = self.wakes.subscribers.clone();
             let routes = self.wakes.routes;
+            let observer = self.wakes.channel_observer;
             // LISTEN belongs to a session. A separate one-slot pool
             // bounds reconnects and leaves the serving pool available.
             let listener_pool = self.wakes.pool.as_ref().map(|pool| {
@@ -169,7 +197,7 @@ impl Jobs {
                     _ = readers.for_each_concurrent(None, std::convert::identity) => {}
                     _ = async {
                         if let Some(pool) = listener_pool {
-                            listen(&ctx, &pool, routes, &subscribers).await;
+                            listen(&ctx, &pool, routes, &subscribers, observer).await;
                         } else {
                             std::future::pending::<()>().await;
                         }
@@ -182,8 +210,19 @@ impl Jobs {
     }
 }
 
-async fn listen(ctx: &JobContext, pool: &PgPool, routes: Routes, subscribers: &Subscribers) {
+async fn listen(
+    ctx: &JobContext,
+    pool: &PgPool,
+    routes: Routes,
+    subscribers: &Subscribers,
+    observer: Option<ChannelObserver>,
+) {
     let mut channels = vec![CHANNEL];
+    if let Some((channel, _)) = observer
+        && channel != CHANNEL
+    {
+        channels.push(channel);
+    }
     for &(source, _, _) in routes {
         if !channels.contains(&source) {
             channels.push(source);
@@ -206,6 +245,11 @@ async fn listen(ctx: &JobContext, pool: &PgPool, routes: Routes, subscribers: &S
             loop {
                 match tokio::time::timeout(Duration::from_secs(30), listener.try_recv()).await {
                     Ok(Ok(Some(message))) => {
+                        if let Some((channel, observe)) = observer
+                            && message.channel() == channel
+                        {
+                            observe();
+                        }
                         subscribers.dispatch(routes, message.channel(), message.payload());
                     }
                     Ok(Ok(None)) => subscribers.catch_up(),
@@ -236,6 +280,7 @@ pub(super) async fn wait(
     cancel: &CancellationToken,
     delay: Duration,
     wake: Option<&Notify>,
+    min_gap: Duration,
 ) -> bool {
     let Some(wake) = wake else {
         return crate::sleep_or_cancel(cancel, delay).await;
@@ -246,7 +291,7 @@ pub(super) async fn wait(
         _ = tokio::time::sleep(delay) => true,
         _ = async {
             // Bound the rate of extra passes under a continuous event stream.
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::time::sleep(min_gap).await;
             wake.notified().await;
         } => true,
     }
@@ -279,6 +324,32 @@ mod tests {
         jobs.wakes.subscribers.signal("busy");
         assert_eq!(passes.recv().await, Some(Duration::from_secs(6)));
         assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "configure the wake pool")]
+    async fn channel_observer_requires_a_pool() {
+        Jobs::new().with_channel_observer("observed", || {});
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "wake listener already started")]
+    async fn wake_routes_cannot_change_after_listener_start() {
+        let jobs = Jobs::new();
+        jobs.start_listener();
+        jobs.with_wake_channels(&[("late", "", "late")]);
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "wake listener already started")]
+    async fn channel_observer_cannot_be_added_after_a_subscription() {
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/unused")
+            .unwrap();
+        let jobs = Jobs::new().with_wake_pool(pool);
+        let _subscription =
+            jobs.subscribe(&PeriodicCfg::every(Duration::from_secs(60)).with_wake("first"));
+        jobs.with_channel_observer("late", || {});
     }
 
     #[tokio::test(start_paused = true)]
@@ -395,9 +466,14 @@ mod tests {
         let Some(pool) = catalyst_db::scratch::pool(1).await else {
             return;
         };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static OBSERVED: AtomicUsize = AtomicUsize::new(0);
         let jobs = Jobs::new()
             .with_wake_pool(pool.clone())
-            .with_wake_channels(&[("test_native_job", "changed:", "native")]);
+            .with_wake_channels(&[("test_native_job", "changed:", "native")])
+            .with_channel_observer("test.observed", || {
+                OBSERVED.fetch_add(1, Ordering::Relaxed);
+            });
         let cfg = PeriodicCfg::every(Duration::from_secs(600));
         let a = jobs.subscribe(&cfg.clone().with_wake("test_hint")).unwrap();
         let b = jobs.subscribe(&cfg.with_wake("native")).unwrap();
@@ -432,11 +508,17 @@ mod tests {
             .await
             .unwrap();
         tx.rollback().await.unwrap();
+        assert_eq!(OBSERVED.load(Ordering::Relaxed), 0);
+        sqlx::query("SELECT pg_notify('test.observed', 'one'), pg_notify('test.observed', 'two')")
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query("SELECT pg_notify('test_native_job', 'changed:1')")
             .execute(&pool)
             .await
             .unwrap();
         receive(b).await;
+        assert_eq!(OBSERVED.load(Ordering::Relaxed), 2);
         assert!(a.notified().now_or_never().is_none());
         assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
     }
