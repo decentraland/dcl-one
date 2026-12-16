@@ -27,7 +27,7 @@ vi.mock("@dcl/one-ui/apps/shop/wallet-account", () => ({
   useShopWallet: () => ({ session: { kind: "web2", account: wallet.account }, host: wallet.host }),
 }));
 
-const { resetEthereumPurchasesForTests, useEthereumPurchase } = await import("./useEthereumPurchase");
+const { purchaseStore, resetEthereumPurchasesForTests, useEthereumPurchase } = await import("./useEthereumPurchase");
 
 const ORDER = parseAbi(["function orderByAssetId(address,uint256) view returns (bytes32,address,address,uint256,uint256)"]);
 const NAME: EthereumPurchase = { kind: "name", name: "juanito", item: { name: "juanito", kind: "NAME" } };
@@ -312,6 +312,36 @@ describe("useEthereumPurchase", () => {
       const result = reload(step({ sentAt: NOW - UNCONFIRMED_AFTER_MS }));
       await waitFor(() => expect(result.current.send?.kind).toBe("unconfirmed"));
       expect(result.current).toMatchObject({ tryAgain: null, lost: false });
+    });
+
+    it("should put away one the network lost, and no other record", async () => {
+      const at = { ...env, records: memoryRecords(), now: () => NOW };
+      const lost = step({ sentAt: NOW - UNCONFIRMED_AFTER_MS });
+      const ended = step({ hash: `0x${"03".repeat(32)}`, nonce: 2, outcome: "reverted", settledAt: NOW, block: "1", sentAt: NOW - 2 * UNCONFIRMED_AFTER_MS });
+      const another = step({ hash: `0x${"04".repeat(32)}`, nonce: 5, purchase: `${TEST_CHAIN}:name:another`, sentAt: NOW - UNCONFIRMED_AFTER_MS });
+      at.records.write(wallet.account, [ended, lost, another]);
+      capability.on = true;
+      const kept = keptPurchase(wallet.account, TOKEN, ITEM, at.records)!;
+      const { result } = renderHook(() => useEthereumPurchase(kept, at), { wrapper });
+      await waitFor(() => expect(result.current.dismiss).not.toBeNull());
+      await act(() => result.current.dismiss!());
+      expect(keptPurchase(wallet.account, TOKEN, ITEM, at.records)).toBeNull();
+      expect(at.records.read(wallet.account)).toEqual([ended, { ...lost, dismissed: true }, another]);
+    });
+
+    it("should not put away one the network still knows", async () => {
+      const at = { ...env, records: memoryRecords(), now: () => NOW };
+      const known = step({ sentAt: NOW - UNCONFIRMED_AFTER_MS });
+      at.records.write(wallet.account, [known]);
+      chain.known.add(known.hash);
+      capability.on = true;
+      const store = purchaseStore(keptPurchase(wallet.account, TOKEN, ITEM, at.records)!, wallet.account, { ...at, signedIn: () => true, provider: () => null });
+      store.start();
+      await waitFor(() => expect(store.snapshot().send?.kind).toBe("unconfirmed"));
+      await store.dismiss();
+      expect(at.records.read(wallet.account)).toEqual([known]);
+      const { result } = renderHook(() => useEthereumPurchase(keptPurchase(wallet.account, TOKEN, ITEM, at.records)!, at), { wrapper });
+      expect(result.current.dismiss).toBeNull();
     });
 
     it("should say it may still go through when its record is gone too", async () => {

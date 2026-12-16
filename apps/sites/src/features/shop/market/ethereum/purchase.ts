@@ -25,7 +25,7 @@ import {
 import { ERC20_ABI } from "@shop/market/lib/contracts";
 import { balanceAt, callAt, estimateGasAt, headAtLeast, onceBlockIsThere, pendingNonce, quoteFeeTerms, receiptOf, type FeeTerms, type Sleep } from "./chain";
 import type { SendLock } from "./lock";
-import { minedFloor, notePrice, onChain, recordsOf, settleRecords, unresolved, type RecordStore, type SendRecord } from "./records";
+import { dismissRecords, minedFloor, notePrice, onChain, recordsOf, settleRecords, unresolved, type RecordStore, type SendRecord } from "./records";
 import { droppedRecord, LOST_AFTER_MS, minedRecord, nonceFor, resolveRecords, standingOf } from "./resolve";
 import { SendRefusedError } from "./sender";
 import { ethereumMana, isUsdPegged, pairedCause, purchaseKey, screenStep, spenderLabel, venueOf, venueState, type EthereumPurchase } from "./venue";
@@ -235,6 +235,11 @@ export class EthereumPurchaseStore {
       if (stringify(purchase) === stringify(this.purchase)) return planned;
     }
   }
+
+  /** Puts away a purchase the network lost, as last looked at: no page brings it up by itself any more, after a reload either. */
+  dismiss = async (): Promise<void> => {
+    if (this.view.replaceable) await this.locked((records) => dismissRecords(records, this.deps.account, this.key));
+  };
 
   /** Whether the sender will be able to read the account's records. */
   private readable(): boolean {

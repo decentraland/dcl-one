@@ -40,6 +40,11 @@ export type EthereumPurchaseView = {
    */
   lost: boolean;
   /**
+   * While the purchase is `lost`: puts it away, so that no page brings it up by itself (`keptPurchase`), after a reload
+   * either. Null otherwise. Its record stays, so its nonce is still the next one used.
+   */
+  dismiss: (() => Promise<void>) | null;
+  /**
    * This browser can't read or keep the account's purchase history, so nothing can be sent from it. Set with the review,
    * or once a send was refused for it: the account has to allow site data, free up storage or use another browser.
    */
@@ -137,6 +142,7 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
     confirmFee: store ? () => void store.confirmFee() : noop,
     tryAgain: store && view.replaceable && purchase?.kind !== "kept" ? () => void store.refresh() : null,
     lost: view.replaceable,
+    dismiss: store && view.replaceable ? store.dismiss : null,
     historyBlocked: view.historyBlocked,
     waitsForAnother: view.waitsForAnother && chainId !== null ? { txUrl: explorerTxUrl(chainId, view.waitsForAnother) } : null,
     txUrl: view.txUrlHash && chainId !== null ? explorerTxUrl(chainId, view.txUrlHash) : null,
