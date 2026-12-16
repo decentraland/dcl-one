@@ -584,7 +584,7 @@ pub(super) async fn run(pass: &Pass, cancel: &super::CancellationToken) -> anyho
     }
     let mut passed = 0;
     for log in Log::ALL {
-        passed += super::drain(cancel, || batch(pass, log)).await?;
+        passed += super::drain(cancel, passed, || batch(pass, log)).await?;
     }
     Ok(passed)
 }

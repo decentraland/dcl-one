@@ -19,26 +19,27 @@ const BASE: &str = "https://cdn.example";
 async fn cancellation_keeps_the_current_batch_and_stops_before_the_next_source() {
     let cancel = super::CancellationToken::new();
     let mut calls = 0;
-    let result = super::drain(&cancel, || {
+    let result = super::drain(&cancel, 5, || {
         calls += 1;
         cancel.cancel();
         std::future::ready(Ok((3, true)))
     })
     .await;
     assert_eq!(calls, 1);
-    let skipped = super::drain(&cancel, || async { panic!("unexpected batch") }).await;
-    for partial in [result, skipped] {
+    let skipped = super::drain(&cancel, 0, || async { panic!("unexpected batch") }).await;
+    for (partial, expected) in [(result, 8), (skipped, 0)] {
+        let error = partial.unwrap_err();
         assert_eq!(
-            partial
-                .unwrap_err()
-                .downcast::<std::io::Error>()
-                .unwrap()
-                .kind(),
+            error.downcast_ref::<super::DrainProgress>().unwrap().0,
+            expected
+        );
+        assert_eq!(
+            error.downcast::<std::io::Error>().unwrap().kind(),
             std::io::ErrorKind::Interrupted
         );
     }
     let cancel = super::CancellationToken::new();
-    let completed = super::drain(&cancel, || {
+    let completed = super::drain(&cancel, 0, || {
         cancel.cancel();
         std::future::ready(Ok((3, false)))
     })

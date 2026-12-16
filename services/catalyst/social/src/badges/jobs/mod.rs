@@ -137,10 +137,18 @@ const POLYGON_CHAIN: i64 = 137;
 /// Batches one tick drains at most per source before yielding.
 const MAX_BATCHES_PER_TICK: usize = 50;
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0} rows passed before interruption")]
+struct DrainProgress(u64);
+
 /// Runs `batch` (one transaction: rows passed, a full batch was passed) until
 /// it reports no more rows or the tick's budget is spent; returns the rows
 /// passed. An error stops the drain; the batches before it stay committed.
-async fn drain<F, Fut>(cancel: &CancellationToken, mut batch: F) -> anyhow::Result<u64>
+async fn drain<F, Fut>(
+    cancel: &CancellationToken,
+    previous_sources: u64,
+    mut batch: F,
+) -> anyhow::Result<u64>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<(u64, bool), sqlx::Error>>,
@@ -149,7 +157,10 @@ where
     for _ in 0..MAX_BATCHES_PER_TICK {
         // Finish the current transaction, then yield the dispatcher on shutdown or lease loss.
         if cancel.is_cancelled() {
-            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+            return Err(
+                anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::Interrupted))
+                    .context(DrainProgress(previous_sources + passed)),
+            );
         }
         let (n, more) = batch().await?;
         passed += n;
@@ -699,7 +710,11 @@ fn spawn_one(
     let handler = move |ctx: crate::jobs::JobContext| {
         let pass = pass.clone();
         async move {
-            let written = run(pass, ctx.cancel.clone()).await?;
+            let written = run(pass, ctx.cancel.clone()).await.inspect_err(|error| {
+                if let Some(progress) = error.downcast_ref::<DrainProgress>() {
+                    ctx.progress(progress.to_string());
+                }
+            })?;
             if written > 0 {
                 ctx.progress(format!("{written} rows passed"));
             }
