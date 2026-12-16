@@ -337,6 +337,27 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
     expect(wallet.sent).toEqual([]);
   });
 
+  it.each([
+    ["another token", { tokenId: "43" }],
+    ["the Estate with that number", { contractAddress: MAINNET.estate }],
+    ["the same LAND on another network", { chainId: 11155111 }],
+  ])("asks the wallet for nothing when the listing is for %s", async (_which, over) => {
+    const request = vi.fn();
+    await expect(
+      acceptRentalListing({ review: reviewAttempt(),
+        provider: { request } as never,
+        account: TENANT,
+        asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42", openRentalId: "rental-1" },
+        rental: listing(over),
+        periodIndex: 0,
+        operator: TENANT,
+        agreedWei: 14n * 10n ** 18n,
+        client: stubClient({}),
+      }),
+    ).rejects.toThrow("This listing is for another LAND");
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it("does not send from another account than the one that started", async () => {
     const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 10n ** 30n }], writes: [rentalsAbi] });
     wallet.emit("accountsChanged", ["0x00000000000000000000000000000000000000bb"]);

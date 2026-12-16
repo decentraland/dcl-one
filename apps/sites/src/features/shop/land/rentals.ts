@@ -16,6 +16,7 @@ import {
   type RentalStatus,
 } from "@shop/land/rentalTerms";
 import { unwrapRentalResponse } from "@shop/land/rentalListings";
+import { sameAddress } from "@shop/model/address";
 import { mulMana, parseManaWei, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { parseAbi, parseUnits, type Hex } from "viem";
@@ -304,7 +305,7 @@ export function listingTuple(rental: RentalListing) {
  * ACCEPT_RENTAL_LISTING_REQUEST: rent a LAND or an estate for one of its periods, paying MANA on
  * Ethereum. Asks for a MANA allowance to the Rentals contract only when the current one is short,
  * binds an estate rental to the registry's fingerprint of the parcels the page shows, and waits for the
- * index to show the rental as executed. An Estate with other parcels, or none, is refused before the
+ * index to show the rental as executed. A listing for another LAND is refused first of all. An Estate with other parcels, or none, is refused before the
  * allowance is asked for, and again after it, as it can take minutes.
  */
 export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ txHash: string; rental: RentalListing }> {
@@ -318,6 +319,9 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
   const network = landNetwork(asset.chainId);
   const category = landCategoryOf(asset.contractAddress);
   if (!category) throw new RentalInputError("Only LAND and estates can be rented");
+  // The checks below read the asset and the contract rents what the listing says: both have to be the same LAND.
+  if (rental.chainId !== asset.chainId || !sameAddress(rental.contractAddress, asset.contractAddress) || BigInt(rental.tokenId) !== BigInt(asset.tokenId))
+    throw new RentalInputError("This listing is for another LAND. Reload the page to see it as it is now. Nothing was sent.");
   await requireChain(provider, asset.chainId);
   const asShown = async (unsent: string): Promise<Hex> => {
     if (category.category !== "estate") return ZERO_FINGERPRINT;

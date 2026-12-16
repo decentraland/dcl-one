@@ -144,6 +144,21 @@ describe("sendAgain", () => {
     else await expect(tried.end).rejects.toThrow(OfferStoppedError);
   });
 
+  it("should say it was sent when the node already has that signature, though no offer is open", async () => {
+    const held = vi.fn(async (): Promise<HeldOffer> => "none");
+    const { all } = steps({ post: async () => Promise.reject(new ShopApiError("a trade with this signature already exists", 409, "/v1/trades")) });
+    expect(await sendAgain({ ...all, trade: TRADE, held })).toEqual({ kind: "sent" });
+    expect(held).toHaveBeenCalledOnce();
+  });
+
+  it("should read nothing more when the dialog closed while it was posted", async () => {
+    const { all, close } = steps();
+    const held = vi.fn(async (): Promise<HeldOffer> => "none");
+    const post = vi.fn(async () => (close(), Promise.reject(refused(409))));
+    await expect(sendAgain({ ...all, trade: TRADE, held, post })).rejects.toThrow("closed");
+    expect(held).toHaveBeenCalledOnce();
+  });
+
   it("should stay unsure when no answer comes again", async () => {
     const { end } = again("none", vi.fn(async () => Promise.reject(new Error("network"))));
     expect(await end).toEqual({ kind: "unsure", trade: TRADE });
