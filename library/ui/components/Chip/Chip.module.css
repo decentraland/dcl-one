@@ -1,6 +1,7 @@
 @layer dcl.reset, dcl.foundations, dcl.components;
 
-/* Not from Figma's pill-icon-text (Pills): the Explorer HUD's filter chip. The clear box's 45 % white outline has no token. */
+/* The Explorer HUD's filter chip, with `pill`, Figma's pill-icon-text (Pills, product=explorer, md), and
+   the web's `filter` and `pill-text`. The clear box's 45 % white outline has no token. */
 @layer dcl.components {
   .root {
     display: inline-flex;
@@ -64,9 +65,61 @@
     padding-left: 12px;
   }
 
+  /* Figma's pill-icon-text, product=explorer, size=md: 8px before the icon, 12px after the label, 8px between,
+     Transparencies/White 10 (White 20 under the pointer) and action/secondary while selected, white on it
+     (a11y exception chip-pill-selected-contrast). */
+  .pill {
+    height: 40px;
+    padding: 0 var(--dcl-space-12) 0 var(--dcl-space-8);
+    border-radius: var(--dcl-radius-full);
+    background: var(--dcl-transparencies-white-10);
+    color: var(--dcl-neutrals-snow);
+    transition:
+      background-color 100ms ease-out,
+      color 100ms ease-out;
+  }
+
+  .pill .main {
+    gap: var(--dcl-space-8);
+  }
+
+  .pill .main > :not(.label) {
+    flex: none;
+    width: 24px;
+    height: 24px;
+  }
+
+  .pill .label {
+    font-size: var(--dcl-font-size-button-md);
+    font-weight: 700;
+    line-height: 1.25;
+    letter-spacing: 0.5px;
+  }
+
+  .pill.selected {
+    background: var(--dcl-action-secondary);
+    color: var(--dcl-text-on-action);
+  }
+
+  @media (hover: hover) {
+    .pill:not(.selected):hover {
+      background: var(--dcl-transparencies-white-20);
+    }
+
+    .pill.selected:hover {
+      background: var(--dcl-action-secondary-hover);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .pill {
+      transition: none;
+    }
+  }
+
   /* Figma's pill-text (product=web, style=filled, size=md): 40px, 48px on a phone, label/sm-caps 12px from its ends.
      The padding is the button's, so the whole pill is pressed. */
-  .pill {
+  .pillText {
     height: 40px;
     padding: 0;
     border-radius: var(--dcl-radius-full);
@@ -74,17 +127,17 @@
     color: var(--dcl-text-primary);
   }
 
-  .pill:not(.selected):hover {
+  .pillText:not(.selected):hover {
     background: var(--dcl-bg-pressed);
   }
 
-  .pill.selected {
+  .pillText.selected {
     background: var(--dcl-neutrals-snow);
     color: var(--dcl-neutrals-shadow);
   }
 
   @media (max-width: 767.98px) {
-    .pill {
+    .pillText {
       height: var(--dcl-space-48);
     }
   }
@@ -191,13 +244,13 @@
     gap: 6px;
   }
 
-  .pill .main {
+  .pillText .main {
     padding: 0 var(--dcl-space-12);
     border-radius: inherit;
   }
 
   /* The selected pill's own ink would not show on a dark page. */
-  .pill .main:focus-visible {
+  .pillText .main:focus-visible {
     outline-color: var(--dcl-neutrals-snow);
   }
 
@@ -208,7 +261,7 @@
     white-space: nowrap;
   }
 
-  .pill .label {
+  .pillText .label {
     font-size: var(--dcl-font-size-label-sm-caps);
     line-height: 1.25;
     letter-spacing: 0.5px;

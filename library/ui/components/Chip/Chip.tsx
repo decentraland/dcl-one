@@ -5,15 +5,17 @@ export type ChipProps = {
   label: string
   /** Drawn before the label. */
   icon?: ReactNode
-  /** The selected look (orange, or snow on a `pill`), reported as `aria-pressed`. */
+  /** The selected look (orange, or snow on a `pill-text`), reported as `aria-pressed`. */
   selected?: boolean
   /**
    * `light` is an off-white box, 42px high, for a breadcrumb of filters. `dark` is a translucent
    * 40px pill for a row of categories over a dark page. `filter` is Figma's filter-chip: an active
    * filter in a web results bar, a small translucent pill in sentence case, removed whole. `pill` is
-   * Figma's pill-text (product=web, filled): a row of filters, the selected one in Neutrals/Snow.
+   * Figma's pill-icon-text (product=explorer, md): a 40px pill with a 24px icon before a button/md
+   * label, orange while selected. `pill-text` is Figma's pill-text (product=web, filled): a row of
+   * filters on a web page, the selected one in Neutrals/Snow.
    */
-  variant?: 'light' | 'dark' | 'filter' | 'pill'
+  variant?: 'light' | 'dark' | 'filter' | 'pill' | 'pill-text'
   /** Drawn after the label, such as a CountBadge. With `announce`, its count joins the chip's accessible name. Not drawn with `clearOnly`. */
   badge?: ReactNode
   /** Set on the toggle button, which `clearOnly` does not have. */
@@ -76,7 +78,7 @@ export function Chip({
   badge,
   'data-testid': testId
 }: ChipProps) {
-  const classes = [styles.root, variant === 'dark' && styles.dark, variant === 'filter' && styles.filter, variant === 'pill' && styles.pill, variant === 'dark' && labelStyle === 'plain' && styles.plain, selected && styles.selected, accent === 'campaign' && styles.campaign, accent === 'holidays' && styles.holidays]
+  const classes = [styles.root, variant === 'dark' && styles.dark, variant === 'filter' && styles.filter, variant === 'pill' && styles.pill, variant === 'pill-text' && styles.pillText, variant === 'dark' && labelStyle === 'plain' && styles.plain, selected && styles.selected, accent === 'campaign' && styles.campaign, accent === 'holidays' && styles.holidays]
     .filter(Boolean)
     .join(' ')
   const style = campaignGradient(accent, accentColors)

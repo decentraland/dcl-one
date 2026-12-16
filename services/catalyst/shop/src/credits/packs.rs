@@ -12,6 +12,8 @@ use sqlx::Row;
 use super::errors::ApiError;
 use super::store::{Credits, SYSTEM_ACTOR};
 
+pub(super) const PACKS_RELOAD_TOPIC: &str = "credits-packs-reload";
+
 pub(crate) fn validate_sku(raw: &str) -> Result<String, ApiError> {
     let s = raw.trim();
     if s.is_empty() || s.len() > 100 {
@@ -266,17 +268,31 @@ const PACK_AUTHORITY_DEADLINE: Duration = Duration::from_secs(3);
 
 impl Credits {
     pub async fn list_active_packs(&self) -> Result<Vec<PackRow>, ApiError> {
-        if let Some(packs) = self.packs.get_fresh(&()) {
-            return Ok(packs);
-        }
         tokio::time::timeout(Duration::from_secs(5), async {
-            let _reload = self.packs_reload.lock().await;
-            if let Some(packs) = self.packs.get_fresh(&()) {
-                return Ok(packs);
+            if let Some(hit) = self
+                .packs_revision
+                .check_or_hit(|generation| {
+                    self.packs
+                        .get_fresh(&())
+                        .filter(|entry| entry.0 == generation)
+                })
+                .await
+            {
+                return Ok(hit.1);
             }
-            let packs = self.list_active_packs_uncached().await?;
-            self.packs.insert((), packs.clone());
-            Ok(packs)
+            self.packs
+                .get_or_fetch_if(
+                    (),
+                    |(generation, _)| *generation == self.packs_revision.generation(),
+                    || async {
+                        let generation = self.packs_revision.generation();
+                        self.list_active_packs_uncached()
+                            .await
+                            .map(|rows| (generation, rows))
+                    },
+                )
+                .await
+                .map(|(_, rows)| rows)
         })
         .await
         .unwrap_or_else(|_| {
@@ -289,57 +305,17 @@ impl Credits {
     pub(crate) async fn list_active_packs_display(&self) -> Result<Vec<PackRow>, ApiError> {
         match self.list_active_packs().await {
             Ok(packs) => Ok(packs),
-            Err(error) => self.packs.get_stale(&()).ok_or(error),
+            Err(error) => self.packs.get_stale(&()).map(|(_, rows)| rows).ok_or(error),
         }
     }
 
-    pub fn spawn_packs_reload(&self, jobs: &crate::jobs::Jobs) {
-        let state = self.clone();
-        jobs.watch_cache(
+    pub fn watch_packs(&self, jobs: &crate::jobs::Jobs) {
+        self.packs_revision.watch(
+            jobs,
             &self.pool,
-            "credits-packs-reload",
+            PACKS_RELOAD_TOPIC,
             "COALESCE((SELECT revision FROM credits.packs_revision WHERE singleton), 0)",
-            crate::jobs::shared_cache::RECOVERY,
-            move |observed: Option<i64>| {
-                let state = state.clone();
-                async move {
-                    crate::jobs::shared_cache::refresh_if_changed(
-                        observed,
-                        &state.packs_revision,
-                        state.reload_packs(),
-                    )
-                    .await
-                }
-            },
         );
-    }
-
-    async fn reload_packs(&self) -> anyhow::Result<()> {
-        let _reload = self.packs_reload.lock().await;
-        let revision: i64 = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            sqlx::query_scalar(
-                "SELECT COALESCE((SELECT revision FROM credits.packs_revision WHERE singleton), 0)",
-            )
-            .fetch_one(&self.pool),
-        )
-        .await??;
-        if revision
-            == self
-                .packs_revision
-                .load(std::sync::atomic::Ordering::Acquire)
-        {
-            return Ok(());
-        }
-        let packs = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            self.list_active_packs_uncached(),
-        )
-        .await??;
-        self.packs.insert((), packs);
-        self.packs_revision
-            .store(revision, std::sync::atomic::Ordering::Release);
-        Ok(())
     }
 
     async fn list_active_packs_uncached(&self) -> Result<Vec<PackRow>, ApiError> {
@@ -392,8 +368,8 @@ impl Credits {
         }
     }
 
-    pub(crate) async fn invalidate_packs(&self) {
-        let _reload = self.packs_reload.lock().await;
+    pub(crate) fn invalidate_packs(&self) {
+        // Clearing the slot also prevents a pre-write fill from installing.
         self.packs.clear();
     }
 
@@ -1221,7 +1197,26 @@ mod order_tests {
         let replica = Credits::new(reader.clone());
         sqlx::query("INSERT INTO credits.packs(sku,title,credits,price_cents,currency,active) VALUES ('fleet','First',10,100,'usd',true)")
             .execute(&db.pool).await.unwrap();
-        replica.reload_packs().await.unwrap();
+        let jobs = crate::jobs::Jobs::new()
+            .with_fleet_jobs(false)
+            .with_wake_pool(db.pool.clone());
+        replica.watch_packs(&jobs);
+        assert!(jobs.cache_reports().is_empty());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while jobs.report()[0].progress.as_deref() != Some("listening") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // Observe the writer independently so recovery cannot mask a missing hint.
+        let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
+            .await
+            .unwrap();
+        listener.listen("catalyst_jobs").await.unwrap();
+        // Bound the reader assertion by the first probe's earliest possible
+        // recovery deadline. Only a signal can refresh the display before it.
+        let recovery_at = tokio::time::Instant::now() + crate::jobs::shared_cache::RECOVERY;
         assert_eq!(
             replica.list_active_packs_display().await.unwrap()[0].title,
             "First"
@@ -1235,33 +1230,53 @@ mod order_tests {
         .expect("cached display must not acquire SQL")
         .unwrap();
         drop(held);
-        sqlx::query("UPDATE credits.packs SET title='Second' WHERE sku='fleet'")
-            .execute(&db.pool)
+        Credits::new(db.pool.clone())
+            .admin_update_pack(
+                crate::credits::admin_store::PackSpec {
+                    sku: "fleet",
+                    title: "Second",
+                    credits: "10",
+                    price_cents: 100,
+                    currency: "usd",
+                    active: true,
+                    sort_order: 0,
+                },
+                "operator",
+                &serde_json::json!({}),
+            )
             .await
             .unwrap();
-        replica.reload_packs().await.unwrap();
-        assert_eq!(
-            replica.list_active_packs_display().await.unwrap()[0].title,
-            "Second"
-        );
-        // A reload already in progress holds the same gate as manual invalidation.
-        let gate = replica.packs_reload.lock().await;
-        let refreshing = {
-            let replica = replica.clone();
-            tokio::spawn(async move { replica.reload_packs().await })
-        };
+        let hint = tokio::time::timeout(Duration::from_secs(5), listener.recv())
+            .await
+            .expect("pack edits should notify peer displays")
+            .unwrap();
+        assert_eq!(hint.payload(), PACKS_RELOAD_TOPIC);
+        drop(listener);
+        // Notifications alone leave the stored display untouched.
+        assert_eq!(replica.packs.get_stale(&()).unwrap().1[0].title, "First");
+        tokio::time::timeout_at(recovery_at, async {
+            while replica.list_active_packs_display().await.unwrap()[0].title != "Second" {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the pack listener must invalidate the display before recovery");
+        assert!(tokio::time::Instant::now() < recovery_at);
+        assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+        // A direct SQL edit has no hint. A later read must check the revision.
         sqlx::query("UPDATE credits.packs SET title='Third' WHERE sku='fleet'")
             .execute(&db.pool)
             .await
             .unwrap();
-        drop(gate);
-        refreshing.await.unwrap().unwrap();
+        tokio::time::pause();
+        tokio::time::advance(crate::jobs::shared_cache::RECOVERY).await;
+        tokio::time::resume();
+        assert_eq!(replica.packs.get_stale(&()).unwrap().1[0].title, "Second");
         assert_eq!(
             replica.list_active_packs_display().await.unwrap()[0].title,
             "Third"
         );
         reader.close().await;
-        assert!(replica.reload_packs().await.is_err());
         replica
             .packs
             .backdate(&(), std::time::Duration::from_secs(120));

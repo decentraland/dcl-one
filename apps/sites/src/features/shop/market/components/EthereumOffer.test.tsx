@@ -250,13 +250,21 @@ describe("EthereumOffer", () => {
     expect(review.live()).toBe(false);
   });
 
-  it("should take the node's having one already as this one's arrival", async () => {
-    api.post.mockRejectedValueOnce(new Error("network")).mockRejectedValueOnce(new ShopApiError("You have one.", 409, "/v1/trades"));
+  it.each([
+    ["this one, by its signature", "0xsigned", true],
+    ["another, made elsewhere", "0xother", false],
+  ])("should tell which offer the node has when it looks for one nobody answered for: %s", async (_which, signature, sent) => {
+    api.post.mockRejectedValueOnce(new Error("network"));
     await mount();
     await type();
     await send();
+    api.mine.mockResolvedValue({ results: [bid()], total: 1 });
+    api.trade.mockResolvedValue({ id: "trade-1", signature });
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Check again" })));
-    expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+    if (sent) expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+    else expect(await screen.findByText("You already have an offer on this")).toBeInTheDocument();
+    expect(api.trade).toHaveBeenCalledWith("trade-1");
+    expect(api.post).toHaveBeenCalledOnce();
   });
 
   it("should go back to the form when the node refuses the same offer the second time", async () => {

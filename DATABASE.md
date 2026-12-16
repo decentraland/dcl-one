@@ -302,9 +302,9 @@ enabled, `social.client_events`. The listener recognizes the `profile:`
 prefix and discards the payloads. It never logs client event data.
 
 Each `catalyst_jobs` payload names a topic. Every database role can send
-hints. A hint only shortens the wait for an eligible handler or local cache
-subscriber. Each pass checks the durable state and the same eligibility
-rules as its scheduled pass. A burst leaves at most one extra pass pending
+hints. A hint shortens the wait for an eligible handler or marks a
+lazy cache for its next request. Each job checks the durable state and the
+same eligibility rules as its scheduled pass. A burst leaves at most one extra pass pending
 per handler, with at least one second between a successful pass and an early
 restart. High-volume deployment, badge, catalogue and marketplace index
 handlers wait at least one quarter of their normal interval between a
@@ -315,8 +315,8 @@ The listener needs a session connection. It rechecks all subscribers after
 subscribing and reconnecting, pings after 30 idle seconds and bounds
 registration and ping waits at five seconds. Its private pool allows one
 connection, including while a stalled connection closes. During an outage
-the normal timers recover outstanding work. The `job-wakes` report shows
-the listener's status. Measure hint volume and additional database reads
+timers recover background work and request-time checks recover lazy caches.
+The `job-wakes` report shows the listener's status. Measure hint volume and additional database reads
 under sustained traffic before extending any recovery interval.
 
 ## Fleet job leases
@@ -16697,12 +16697,10 @@ denylist and Explorer wallet denylist
 each have a row in `meta.projection_revisions`. Statement triggers advance the
 generation when the selected columns change, including directly issued SQL and
 TRUNCATE. Empty mutations and updates to mirror timestamps leave it unchanged.
-The local `shared_cache` module replaces seven periodic refresh jobs with
-seven readers on the existing `job-wakes` listener. These cover satellite
-regions, the Explorer and Content denylists, the world manifest, Camera
-withholding, the world index and active credit packs. Each reader retains
-its timing metrics and handler report. Selected application writers publish
-best-effort hints on `catalyst_jobs` after commit. Camera verdicts, credit
+The local `shared_cache` module uses the existing `job-wakes` listener for
+seven topics. Five readers refresh in the background. World index pages
+and active credit packs refresh on demand. Selected application writers
+publish best-effort hints on `catalyst_jobs` after commit. Camera verdicts, credit
 pack edits, local denylist edits and world deployments, removals, settings
 and admin blocks send hints outside the request path. Each pool and topic
 has at most one sender. Writes before dispatch share a send. Writes during
@@ -16732,7 +16730,9 @@ DROP TRIGGER IF EXISTS packs_revision_cache_wake ON credits.packs_revision;
 DROP FUNCTION IF EXISTS meta.notify_shared_cache();
 ```
 
-Every five seconds, one SELECT per pool checks the enabled markers, including
+Satellite regions, the Explorer and Content denylists, the world manifest and
+Camera withholding keep their background readers, metrics and handler reports.
+Every five seconds, one SELECT per pool checks their enabled markers, including
 the manifest CID, counts and publication time. This fixed schedule also covers
 deployments without a listening session. A slow
 reader receives the latest observation when ready. A match skips a read.
@@ -16790,7 +16790,31 @@ no-argument triggers become inert. Steps and object installation commit in one
 transaction, so concurrent writers cannot observe partially installed triggers.
 Existing rows and revisions are preserved.
 
-Each replica probes the world index, active packs and Camera every 5 seconds.
+World index pages and active credit packs register one subscription
+each. No timer or background reader checks these two
+revisions. The first request per replica and domain checks its revision.
+The first request after a cold or scheduled check can act on a new signal
+immediately. A check prompted by a signal before the scheduled deadline
+leaves further signals pending for one second after it finishes. Requests
+in that interval can still use the cached display.
+The first request five seconds after the previous check always rechecks,
+even if the listener missed a signal. Concurrent cold requests share the
+check. A current unexpired display can be served during another check.
+A cancelled check leaves the next request responsible for retrying it.
+
+The revision query uses the same 500 ms client and 400 ms server limits as
+the background probe. The job metrics use `lazy-cache-probe-<topic>` for
+each display, with the same duration and outcome definitions. Ordinary hits
+and cancelled probes do not count as completed checks.
+An unchanged revision keeps current entries usable
+until their normal TTL expires. A changed revision makes the next read of
+each key refill it. An unavailable revision preserves the last marker and
+generation. The first request after one second retries the check even
+without a signal. A value carries the local generation from
+the start of its read, so a fill overtaken by invalidation cannot count as
+current. Local pack edits clear the list directly. Purchase admission still
+reads the active offer from PostgreSQL.
+
 Pick counts use no listener or background probe. Local pick edits and list
 deletion invalidate the catalogue cache directly.
 For Shop, the first nonempty anonymous catalogue read with caching enabled
@@ -16800,34 +16824,23 @@ cached counts, even after a long idle period. Idle replicas do no pick checks.
 Signed and uncached reads fetch counts directly. A failed check logs a warning,
 keeps the last revision and allows a retry in the next window. Cancelling the
 request during the check leaves it due. The gate releases before page refill.
+The pick probe has up to 2.5 seconds within the 5-second total budget.
+Catalogue publication and order-book keys still govern their own inputs.
 
-Unchanged revisions cause no catalogue/page scans. A changed world-index or pick revision
-makes existing pages eligible for request-driven refill; retained pages provide
-an outage fallback. In-flight fills retain the generation they started with and
-cannot become current after a later observed revision. Active packs reload their
-small complete row set only after a revision change; reload and local invalidation
-share a mutex. Camera reloads the complete retained overlay only at startup or
-changed revision; local moderation/deletion callbacks re-read their touched hashes
-under the same reload gate, and do not acknowledge the full-set revision. SQL
-errors do not acknowledge a revision or destroy an existing
-display value. Within the probe window a pick cache hit acquires no SQL
-connection for its counts. Catalogue publication
-and order-book keys continue to govern the other catalogue page inputs.
+Requests for the same key share a fill. Unrelated pages can fill concurrently
+after the revision check. The bounded page caches release excess entries after
+active fills settle or are cancelled. The pack cache holds one active list.
+World index pages, pack lists and anonymous picks each have a five-second
+overall budget including the revision check, queueing and refill. Data reads have a transaction-local statement timeout
+capped at 2.5 seconds, preserving a shorter configured budget. Public display
+requests may use retained data during an outage. A SQL outage has no finite
+freshness guarantee.
 
-The healthy convergence interval is the 5-second probe interval plus successful
-query and requested-page refill time under continuous demand. The pick probe
-has up to 2.5 seconds within the 5-second total wait and refill budget.
-The shared background probe has a 500 ms client deadline and a server
-statement cap of 400 ms. SQL outages or pool exhaustion can delay convergence.
-World-index and pick refills coalesce requests for the same key; unrelated keys
-can fill concurrently through the existing pool. Their memos retain a bounded
-number of inactive entries and release excess entries after active fills settle
-or are cancelled. Active packs retain their domain reload gate. All three have
-a 5-second total wait/refill budget and a transaction-local SQL statement budget
-capped at 2.5 seconds, preserving a shorter configured budget. Existing job
-state reports background follower errors. Public metadata projections can serve
-retained data during an outage. Content and Explore denylist projections reload
-at 5-second intervals; remote denylist sources keep their independent schedules.
+Camera reloads the retained overlay at startup and after a revision change.
+Local moderation and deletion callbacks re-read their touched hashes under the
+same reload gate without acknowledging the full-set revision. Content and
+Explore denylist projections keep their five-second recovery checks. Remote
+denylist sources keep their independent schedules.
 
 Blob reads have a separate authority boundary. Root `serve` attaches its existing
 pool to `storage::Denylist` before serving. Storage reads exactly

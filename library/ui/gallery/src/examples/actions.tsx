@@ -29,6 +29,9 @@ import {
   MenusSettings,
   MenusShare,
   GeneralStar,
+  MapAll,
+  MapMusic,
+  MapSocial,
   ButtonDownload,
   CreditsButton,
   JumpInCTA,
@@ -699,7 +702,7 @@ export const actionEntries: GalleryEntry[] = [
       {
         id: 'variants',
         title:
-          'Light and dark, at rest, selected, and selected with a clear button; then dark pills with the plain label, and filter pills',
+          'Light and dark, at rest, selected, and selected with a clear button; then icon pills, dark pills with the plain label, and text pills',
         render: () => (
           <div className={layout.rows}>
             <div className={layout.strip}>
@@ -724,14 +727,23 @@ export const actionEntries: GalleryEntry[] = [
               />
             </div>
             <div className={layout.strip}>
+              <Chip variant="pill" label="all" icon={<MapAll size={24} />} selected />
+              <Chip variant="pill" label="social" icon={<MapSocial size={24} />} />
+              <Chip variant="pill" label="music" icon={<MapMusic size={24} />} />
+            </div>
+            <div className={layout.strip}>
               <Chip variant="dark" labelStyle="plain" label="All" selected />
               <Chip variant="dark" labelStyle="plain" label="Explorer" />
               <Chip variant="dark" labelStyle="plain" label="Collector" />
             </div>
             <div className={layout.strip}>
-              <Chip variant="pill" label="All" selected />
-              <Chip variant="pill" label="Published" />
-              <Chip variant="pill" label="Rejected" badge={<CountBadge count={2} announce />} />
+              <Chip variant="pill-text" label="All" selected />
+              <Chip variant="pill-text" label="Published" />
+              <Chip
+                variant="pill-text"
+                label="Rejected"
+                badge={<CountBadge count={2} announce />}
+              />
             </div>
           </div>
         )

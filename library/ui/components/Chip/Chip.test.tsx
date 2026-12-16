@@ -5,16 +5,16 @@ import { CountBadge } from '../CountBadge/CountBadge'
 import { Chip } from './Chip'
 
 describe('Chip', () => {
-  describe('when it is a pill', () => {
-    it('takes the pill look and its test id on the toggle', () => {
-      render(<Chip variant="pill" label="Draft" selected data-testid="draft" />)
+  describe('when it is a text pill', () => {
+    it('takes its look and its test id on the toggle', () => {
+      render(<Chip variant="pill-text" label="Draft" selected data-testid="draft" />)
       const toggle = screen.getByTestId('draft')
       expect(toggle).toHaveAttribute('aria-pressed', 'true')
-      expect(toggle.parentElement!.className).toMatch(/pill/)
+      expect(toggle.parentElement!.className).toMatch(/pillText/)
     })
 
     it('reads an announced badge as part of its name', () => {
-      render(<Chip variant="pill" label="Rejected" badge={<CountBadge count={2} announce />} />)
+      render(<Chip variant="pill-text" label="Rejected" badge={<CountBadge count={2} announce />} />)
       expect(screen.getByRole('button', { name: 'Rejected 2' })).toBeInTheDocument()
     })
   })
@@ -61,6 +61,14 @@ describe('Chip', () => {
       )
       expect(screen.getByRole('button', { name: 'Rare' }).parentElement!.className).not.toMatch(/plain/)
       expect(screen.getByRole('button', { name: 'Hats' }).parentElement!.className).not.toMatch(/plain/)
+    })
+
+    it("takes the design system's pill, pressed when selected", () => {
+      render(<Chip label="Music" variant="pill" icon={<img alt="" />} selected />)
+      const toggle = screen.getByRole('button', { name: 'Music' })
+      expect(toggle).toHaveAttribute('aria-pressed', 'true')
+      expect(toggle.parentElement!.className).toMatch(/pill/)
+      expect(toggle.parentElement!.className).not.toMatch(/dark/)
     })
 
     it('draws its icon inside the toggle and calls onClick', () => {

@@ -304,7 +304,7 @@ const CollectionsPage = () => {
               return (
                 <Chip
                   key={filter}
-                  variant="pill"
+                  variant="pill-text"
                   selected={status === filter}
                   data-testid={`status-filter-${filter}`}
                   label={
@@ -321,7 +321,7 @@ const CollectionsPage = () => {
             })}
           {counts && (
             <Chip
-              variant="pill"
+              variant="pill-text"
               selected={status === LINKED_FILTER}
               data-testid={`status-filter-${LINKED_FILTER}`}
               icon={<GeneralLink size={16} aria-hidden />}

@@ -13,6 +13,7 @@ use super::SharedState;
 use super::queries::{self, WorldScene};
 use crate::content::errors::{AppError, AppResult};
 use crate::core::http::{QueryPairs, js_parse_int, query_param};
+use crate::jobs::shared_cache::LazyRevision;
 use crate::shared::cache::TtlMap;
 
 const MAX_INDEX_LIMIT: i64 = 10_000;
@@ -21,75 +22,45 @@ const INDEX_MEMO_TTL: Duration = Duration::from_secs(30);
 const INDEX_MEMO_PAGES: usize = 256;
 
 struct IndexPage {
-    revision: i64,
+    generation: u64,
     body: bytes::Bytes,
     etag: HeaderValue,
 }
 
 pub struct IndexState {
     pages: TtlMap<(i64, i64), Arc<IndexPage>>,
-    revision: std::sync::atomic::AtomicI64,
+    revision: LazyRevision,
 }
 
 impl Default for IndexState {
     fn default() -> Self {
         Self {
             pages: TtlMap::bounded(INDEX_MEMO_TTL, INDEX_MEMO_PAGES),
-            revision: std::sync::atomic::AtomicI64::new(0),
+            revision: LazyRevision::default(),
         }
     }
 }
 
 async fn load_page(state: &SharedState, limit: i64, offset: i64) -> AppResult<Arc<IndexPage>> {
-    let revision = state
-        .index
-        .revision
-        .load(std::sync::atomic::Ordering::Acquire);
+    let generation = state.index.revision.generation();
     let index = build_index(state, limit, offset).await?;
     let body = serde_json::to_vec(&index)
         .map_err(|e| AppError::Internal(format!("serialize index: {e}")))?;
     let page = Arc::new(IndexPage {
-        revision,
+        generation,
         etag: etag_for(&body),
         body: body.into(),
     });
     Ok(page)
 }
 
-pub(crate) fn spawn_reload(state: &SharedState, jobs: &crate::jobs::Jobs) {
-    let reader = state.clone();
-    jobs.watch_cache(
+pub(crate) fn watch_index(state: &SharedState, jobs: &crate::jobs::Jobs) {
+    state.index.revision.watch(
+        jobs,
         &state.pool,
         "world-index-reload",
         "COALESCE((SELECT revision FROM worlds.index_revision WHERE singleton), 0)",
-        crate::jobs::shared_cache::RECOVERY,
-        move |observed: Option<i64>| {
-            let state = reader.clone();
-            async move {
-                crate::jobs::shared_cache::refresh_if_changed(
-                    observed,
-                    &state.index.revision,
-                    reload_revision(&state.index, &state.pool),
-                )
-                .await
-            }
-        },
     );
-}
-
-async fn reload_revision(index: &IndexState, pool: &sqlx::PgPool) -> anyhow::Result<()> {
-    let revision: i64 = tokio::time::timeout(
-        Duration::from_secs(5),
-        sqlx::query_scalar(
-            "SELECT COALESCE((SELECT revision FROM worlds.index_revision WHERE singleton), 0)",
-        )
-        .fetch_one(pool),
-    )
-    .await??;
-    index
-        .revision
-        .store(revision, std::sync::atomic::Ordering::Release);
-    Ok(())
 }
 
 fn etag_for(body: &[u8]) -> HeaderValue {
@@ -149,40 +120,37 @@ pub async fn get_index(
         query_param(&q, "limit").and_then(js_parse_int),
         query_param(&q, "offset").and_then(js_parse_int),
     );
-    let page = match state
-        .index
-        .pages
-        .get_fresh(&(limit, offset))
-        .filter(|page| {
-            page.revision
-                == state
+    let key = (limit, offset);
+    let refreshed = tokio::time::timeout(Duration::from_secs(5), async {
+        if let Some(hit) = state
+            .index
+            .revision
+            .check_or_hit(|generation| {
+                state
                     .index
-                    .revision
-                    .load(std::sync::atomic::Ordering::Acquire)
-        }) {
-        Some(hit) => hit,
-        None => {
-            let refreshed = tokio::time::timeout(
-                Duration::from_secs(5),
-                state.index.pages.get_or_fetch_if(
-                    (limit, offset),
-                    |page| {
-                        page.revision
-                            == state
-                                .index
-                                .revision
-                                .load(std::sync::atomic::Ordering::Acquire)
-                    },
-                    || load_page(&state, limit, offset),
-                ),
+                    .pages
+                    .get_fresh(&key)
+                    .filter(|entry| entry.generation == generation)
+            })
+            .await
+        {
+            return Ok(hit);
+        }
+        state
+            .index
+            .pages
+            .get_or_fetch_if(
+                key,
+                |page| page.generation == state.index.revision.generation(),
+                || load_page(&state, limit, offset),
             )
             .await
-            .unwrap_or_else(|_| Err(AppError::Internal("world index refresh timed out".into())));
-            match refreshed {
-                Ok(page) => page,
-                Err(error) => state.index.pages.get_stale(&(limit, offset)).ok_or(error)?,
-            }
-        }
+    })
+    .await
+    .unwrap_or_else(|_| Err(AppError::Internal("world index refresh timed out".into())));
+    let page = match refreshed {
+        Ok(page) => page,
+        Err(error) => state.index.pages.get_stale(&key).ok_or(error)?,
     };
     if headers
         .get(header::IF_NONE_MATCH)
@@ -321,8 +289,12 @@ mod tests {
             None,
             crate::http::Outbound::for_tests(),
         ));
+        let jobs = crate::jobs::Jobs::new();
+        super::watch_index(&state, &jobs);
+        assert!(jobs.cache_reports().is_empty());
+        state.index.revision.check().await;
         let old = std::sync::Arc::new(super::IndexPage {
-            revision: 0,
+            generation: state.index.revision.generation(),
             body: bytes::Bytes::from_static(b"old-page"),
             etag: super::etag_for(b"old-page"),
         });
@@ -353,15 +325,21 @@ mod tests {
             .execute(&writer)
             .await
             .unwrap();
-        super::reload_revision(&state.index, &reader).await.unwrap();
-        assert_ne!(
-            state
-                .index
-                .revision
-                .load(std::sync::atomic::Ordering::Acquire),
-            old.revision
-        );
-        // The probe marks pages; it does not scan/rebuild unused catalogue pages.
+        // With no listener the next active request recovers a missed write.
+        tokio::time::pause();
+        tokio::time::advance(crate::jobs::shared_cache::RECOVERY).await;
+        tokio::time::resume();
+        assert_eq!(state.index.revision.generation(), old.generation);
+        let fresh = super::get_index(
+            axum::extract::State(state.clone()),
+            axum::extract::Query(vec![("limit".into(), "1".into())]),
+            axum::http::HeaderMap::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(fresh.status(), axum::http::StatusCode::OK);
+        assert_ne!(state.index.revision.generation(), old.generation);
+        // Other pages remain available for outage fallback.
         assert!(std::sync::Arc::ptr_eq(
             &state
                 .index
@@ -371,7 +349,6 @@ mod tests {
             &old
         ));
         reader.close().await;
-        assert!(super::reload_revision(&state.index, &reader).await.is_err());
         let response = super::get_index(
             axum::extract::State(state),
             axum::extract::Query(vec![]),

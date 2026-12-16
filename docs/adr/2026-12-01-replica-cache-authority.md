@@ -41,42 +41,58 @@ retained withholding overlay, use one
 revision row in the owning schema. Transition-table triggers cover all SQL writers,
 skip empty or unchanged display projections before taking a singleton lock, and
 conservatively invalidate on TRUNCATE in the source transaction. A transactional singleton increment orders
-concurrent commits and disappears on rollback. Polling these cheap revisions
-recovers missed signals and avoids periodic full catalogue scans. Changed page
-revisions permit request-driven refill; pack changes reload the active set.
+concurrent commits and disappears on rollback.
+
+World index pages and the active pack list use lazy
+invalidation. Each replica keeps one pending signal per domain. The first
+request, the next eligible request after a signal, or the first request after
+five seconds checks the domain revision. A signal that prompts an early
+check starts a one-second gap after the check completes. Further signals
+stay pending in that interval. Cold and scheduled checks impose no gap.
+Concurrent requests share the check. A changed revision invalidates the
+cached generation. Only requested keys
+refill. Existing TTLs still apply. Local pack edits clear the list and purchase
+admission continues to read the current offer from PostgreSQL.
+
 Camera re-reads only touched hashes after local writes and reloads its full
-retained overlay after an observed revision change. Tag page fills with their starting revision so an old in-flight read cannot
-install a current generation. World-index and pick fills coalesce by key in the existing bounded memo, so an
-unrelated key does not wait behind a local refill lock. Release excess retained
-entries when concurrent fills complete or are cancelled. Refills have a 5-second
+retained overlay after an observed revision change. Tag lazy fills with their
+starting generation so an old in-flight read cannot become current. Concurrent
+requests share a fill by key. Unrelated pages can refill concurrently.
+Release excess retained entries when concurrent fills complete or are cancelled.
+Refills have a 5-second
 total budget and a server statement budget capped at 2.5 seconds. Retain display
 fallback values after refresh failure. Existing catalogue publication and order-book keys remain authoritative
 for their own inputs.
 
 ## Shared refresh on serving replicas
 
-Each serving process replaces seven periodic refresh jobs with seven readers
-on the existing database listener. Anonymous pick counts remain independent
-of this listener. Selected writers signal the corresponding reader after
-commit in a separate statement so queue saturation cannot abort the source
-edit. That reader keeps
-ownership of its load and installation rules. Every five seconds the listener
-checks all enabled markers together for each pool. A missed signal, a rolling
-upgrade or a session outage therefore leaves a recovery path on each replica.
+Each serving process uses the existing database listener for seven topics.
+Anonymous pick counts remain independent of this listener. Selected writers
+signal the corresponding reader after commit in a separate statement so queue
+saturation cannot abort the source edit. Every five seconds the listener
+checks the five background markers together for each pool. The two
+on-demand readers check their markers when requested, even if the listener
+is unavailable. Each pending signal survives until a request consumes it or
+the process exits. A cancelled check requires the next request to retry.
 
-A shared probe has a 500 ms total budget and a 400 ms server statement cap. Failure sends readers back to their
-independent queries so a locked table cannot block all refreshes. A stale
-observation may prompt an extra query. Only a fresh domain read can replace a
-snapshot. Each cache keeps its own metrics and error report.
+Each shared-cache probe has a 500 ms total budget and a 400 ms server statement cap.
+On failure, an eager reader checks its source independently. A lazy
+reader keeps the last marker and retries on demand after one second.
+Concurrent requests can use an unexpired display of the current generation
+while a marker check runs. Cold readers wait for that check. Only a domain
+read can supply the new data. Eager readers keep individual metrics and job reports.
 
 ## Consequences
 
-Under continuous demand, healthy display propagation takes at most one
-probe interval plus successful query and refill time. After an idle interval,
-the next anonymous request checks the revision before serving retained counts. A SQL outage has no finite freshness promise; display
-fallback and strict authority have deliberately different availability contracts.
-No notification connection, transport dependency or generic cache framework is
-required. Owner revision rows serialize writes within their domain and add one
+Idle world index, pack and pick caches do no SQL work. A busy replica may perform two extra
+revision queries in a five-second interval, plus any checks prompted by
+signals. The first request pays for the check and any needed refill. Under
+healthy SQL, a missed signal is detected on the first request after the
+five-second check interval. SQL outages can extend that delay. Display requests
+can use retained data while purchases still require an authoritative read.
+The world index and pack readers reuse the existing listener. The independent
+pick check adds up to one query per five seconds under continuous demand.
+Owner revision rows serialize writes within their domain and add one
 small row update per statement that changes its display projection. Readers add scalar probes, while
 strict value/blob reads add SQL work on the request path. Production throughput
 and latency must be measured for the deployment workload.
