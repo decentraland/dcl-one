@@ -1167,7 +1167,7 @@ describe("Accept a bid", () => {
       wallet,
       routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }],
     });
-    const row = await screen.findByTestId("shop-token-bid");
+    const row = (await screen.findByTestId("shop-token-bid")).closest("tr")!;
     fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByTestId("shop-accept-confirm");
     expect(confirm).toHaveTextContent("receive");
@@ -1176,6 +1176,120 @@ describe("Accept a bid", () => {
     fireEvent.click(within(confirm).getByRole("button", { name: "Proceed" }));
     expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
     expect(wallet.sent[0]!.data.slice(0, 10)).toBe("0xb88d4fde");
+  });
+
+  it("sorts the bids, and says when there are none, with a way to offer for anyone but the owner", async () => {
+    const asked: (string | null)[] = [];
+    const none: FakeRoute = { method: "GET", path: /^\/v1\/bids$/, reply: ({ url }) => { asked.push(url.searchParams.get("sortBy")); return { body: { ok: true, data: { results: [], total: 0 } } }; } };
+    const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: BOOK.reseller });
+    const m = mountShop({ path: `/shop/token/${BOOK.collection}/105312/bids`, who: "web3", routes: [nfts([token]), none] });
+    expect(await screen.findByTestId("shop-empty")).toHaveTextContent("There are no offers yet");
+    expect(screen.getByRole("link", { name: "Make an offer" })).toHaveAttribute("href", `/shop/token/${BOOK.collection}/105312/bid`);
+    fireEvent.click(screen.getByRole("combobox", { name: /^Sort by/ }));
+    fireEvent.click(await screen.findByRole("option", { name: "Recently offered" }));
+    await waitFor(() => expect(asked).toEqual(["most_expensive", "recently_offered"]));
+    m.unmount();
+    const wallet = fakeWallet();
+    mountShop({ path: `/shop/token/${BOOK.collection}/105312/bids`, who: "web3", wallet, routes: [nfts([{ ...token, nft: { ...token.nft, owner: wallet.address } }]), none] });
+    await screen.findByTestId("shop-empty");
+    expect(screen.queryByRole("link", { name: "Make an offer" })).toBeNull();
+  });
+
+  it("reads the bids a page at a time, and opens the one a link names from a later page", async () => {
+    const wallet = fakeWallet();
+    chain();
+    const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
+    const all = Array.from({ length: 101 }, (_, i) => ({ ...RECEIVED_BIDS[0]!, id: `b${i}`, seller: wallet.address, price: String(BigInt(101 - i) * 10n ** 18n) }));
+    const asked: string[] = [];
+    let down = false;
+    // As the server: no more than 100 at once, whatever is asked.
+    const bids: FakeRoute = {
+      method: "GET",
+      path: /^\/v1\/bids$/,
+      reply: ({ url }) => {
+        const offset = Number(url.searchParams.get("offset"));
+        asked.push(`${url.searchParams.get("limit")}@${offset}`);
+        if (down && offset > 0) return { status: 503, body: { error: "down" } };
+        return { body: { ok: true, data: { results: all.slice(offset, offset + 100), total: 101 } } };
+      },
+    };
+    const visit = (path: string) => mountShop({ path: `/shop/token/${BOOK.collection}/105312/bids${path}`, who: "web3", wallet, routes: [nfts([token]), bids] });
+
+    const plain = visit("");
+    expect(await screen.findAllByTestId("shop-token-bid")).toHaveLength(100);
+    expect(asked).toEqual(["100@0"]);
+    fireEvent.click(screen.getByTestId("load-more"));
+    await waitFor(() => expect(screen.getAllByTestId("shop-token-bid")).toHaveLength(101));
+    expect(screen.queryByTestId("load-more")).toBeNull();
+    expect(screen.queryByTestId("shop-accept-confirm")).toBeNull();
+    plain.unmount();
+
+    asked.length = 0;
+    const linked = visit("?bid=b100");
+    expect(await screen.findByTestId("shop-accept-confirm")).toHaveTextContent("for 1");
+    expect(asked).toEqual(["100@0", "100@100"]);
+    linked.unmount();
+
+    // A page that fails keeps the bids read so far and is asked for once; the retry goes on to the linked bid.
+    down = true;
+    asked.length = 0;
+    visit("?bid=b100");
+    const retry = await screen.findByRole("button", { name: /try again|retry/i });
+    expect(screen.getAllByTestId("shop-token-bid")).toHaveLength(100);
+    expect(screen.queryByTestId("shop-accept-confirm")).toBeNull();
+    const before = asked.length;
+    down = false;
+    fireEvent.click(retry);
+    expect(await screen.findByTestId("shop-accept-confirm")).toHaveTextContent("for 1");
+    expect(asked.slice(before)).toEqual(["100@100"]);
+  });
+
+  it.each([
+    ["keeps the bid picked by hand when the linked one is found later, at the same price from someone else", false],
+    ["opens nothing when the linked bid is found after the review was closed", true],
+  ])("%s", async (_, back) => {
+    const wallet = fakeWallet();
+    chain();
+    const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
+    const all = Array.from({ length: 101 }, (_, i) => ({ ...RECEIVED_BIDS[0]!, id: `b${i}`, seller: wallet.address, bidder: i === 100 ? BOOK.creator : BOOK.reseller, price: String(5n * 10n ** 18n) }));
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    const bids: FakeRoute = {
+      method: "GET",
+      path: /^\/v1\/bids$/,
+      reply: async ({ url }) => {
+        const offset = Number(url.searchParams.get("offset"));
+        if (offset > 0) await held;
+        return { body: { ok: true, data: { results: all.slice(offset, offset + 100), total: 101 } } };
+      },
+    };
+    mountShop({ path: `/shop/token/${BOOK.collection}/105312/bids?bid=b100`, who: "web3", wallet, routes: [nfts([token]), bids] });
+    const first = (await screen.findAllByTestId("shop-token-bid"))[0]!.closest("tr")!;
+    fireEvent.click(within(first).getByRole("button", { name: "Accept" }));
+    const confirm = await screen.findByTestId("shop-accept-confirm");
+    const typed = within(confirm).getByLabelText("Confirm the price") as HTMLInputElement;
+    fireEvent.change(typed, { target: { value: "5" } });
+    if (back) fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+
+    await act(async () => answer());
+    await waitFor(() => expect(screen.getAllByTestId("shop-token-bid")).toHaveLength(101));
+    if (back) {
+      expect(screen.queryByTestId("shop-accept-confirm")).toBeNull();
+      return;
+    }
+    const still = screen.getByTestId("shop-accept-confirm");
+    expect(still).toHaveTextContent(`goes to ${BOOK.reseller.slice(0, 6)}…${BOOK.reseller.slice(-4)}`);
+    expect(within(still).getByLabelText("Confirm the price")).toHaveValue("5");
+    expect(within(still).getByRole("button", { name: "Proceed" })).toBeEnabled();
+  });
+
+  it("keeps who offers and how much on a phone", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: /max-width: 767px/.test(query), media: query, addEventListener: () => {}, removeEventListener: () => {} }));
+    onTestFinished(() => void vi.unstubAllGlobals());
+    const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: BOOK.reseller });
+    mountShop({ path: `/shop/token/${BOOK.collection}/105312/bids`, who: "web3", routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: RECEIVED_BIDS, total: 2 } } }) }] });
+    await screen.findAllByTestId("shop-token-bid");
+    expect(screen.getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["From", "Offer"]);
   });
 
   it("a visitor sees the bids but no Review", async () => {

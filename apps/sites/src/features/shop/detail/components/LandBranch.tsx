@@ -10,7 +10,7 @@
 // components/Table/{TableContainer,TableContent}/*.tsx; icons vendored from webapp/src/images into landbranch-assets/.
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
-import { Button, CopyFeedback, EmptyState, GeneralCalendar, GeneralEthereum, GeneralInfoButton, GeneralMapPin, MenusShare, ShopManaMark, ShopOffer, Tabs, TabsBar, Tag, useShopQuery } from "@dcl/one-ui";
+import { Button, CopyFeedback, Dropdown, EmptyState, GeneralCalendar, GeneralEthereum, GeneralInfoButton, GeneralMapPin, MenusShare, ShopActivityFooter, ShopManaMark, ShopOffer, Tabs, TabsBar, Tag, useShopQuery } from "@dcl/one-ui";
 import { useContext, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import { QueryClientContext } from "@tanstack/react-query";
@@ -194,9 +194,9 @@ export default function LandBranch({ contractAddress: rawContract, tokenId, view
             <div className="shop-landtoken__notice" role={nft.error ? "alert" : "status"}>
               <p>{nft.error ? (outage?.message ?? "This LAND could not be loaded.") : "This LAND was not found."}</p>
               {nft.error ? (
-                <button type="button" className="shop-landtoken__link" onClick={() => nft.refetch()}>
-                  TRY AGAIN
-                </button>
+                <Button variant="secondary" size="md" onClick={() => nft.refetch()}>
+                  Try again
+                </Button>
               ) : (
                 <Link className="shop-landtoken__link" to={backTo}>
                   BROWSE LAND
@@ -560,9 +560,9 @@ function Description({ text }: { text: string | null }) {
       <h2 className="shop-landtoken__subheader">Description</h2>
       <div className="shop-landtoken__description-text">{text ? (long && !more ? `${text.substring(0, DESCRIPTION_MAX)}...` : text) : "No description"}</div>
       {long ? (
-        <button type="button" className="shop-landtoken__link" onClick={() => setMore((m) => !m)} aria-expanded={more}>
-          {more ? "READ LESS" : "READ MORE"}
-        </button>
+        <Button className="shop-landtoken__more" variant="text" size="sm" onClick={() => setMore((m) => !m)} aria-expanded={more}>
+          {more ? "Read less" : "Read more"}
+        </Button>
       ) : null}
     </div>
   );
@@ -701,6 +701,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
     readIfBought();
   };
   const [period, setPeriod] = useState<number | null>(null);
+  const viewsId = useId();
   const partOfEstate = partOfEstateOf(land);
   const executed = isRentalExecuted(rental);
   const endDate = executed && rental ? rentalEndDate(rental) : null;
@@ -727,16 +728,12 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
     <div className="shop-landtoken__sale" data-testid="land-sale-box">
       {order ? <EstateUpgradeWarning result={result} listingCreatedAt={order.createdAt} isOwnListing={isOwner} /> : null}
       {rentalOpen && maxPrice ? (
-        <div className="shop-landtoken__views" role="tablist">
-          <button type="button" role="tab" aria-selected={view === "sale"} disabled={view === "sale"} className="shop-landtoken__view" onClick={() => setView("sale")}>
-            Sale
-          </button>
-          <button type="button" role="tab" aria-selected={view === "rent"} disabled={view === "rent"} className="shop-landtoken__view" onClick={() => setView("rent")}>
-            Rent
-          </button>
-        </div>
+        <TabsBar className="shop-landtoken__views" variant="pill" label="Sale or rent">
+          <Tabs variant="pill" id={`${viewsId}-sale`} aria-controls={viewsId} label="Sale" selected={view === "sale"} onClick={() => setView("sale")} />
+          <Tabs variant="pill" id={`${viewsId}-rent`} aria-controls={viewsId} label="Rent" selected={view === "rent"} onClick={() => setView("rent")} />
+        </TabsBar>
       ) : null}
-      <div className="shop-landtoken__actions">
+      <div className="shop-landtoken__actions" {...(rentalOpen && maxPrice ? { id: viewsId, role: "tabpanel", "aria-labelledby": `${viewsId}-${view}` } : {})}>
         {view === "rent" && rentalOpen && maxPrice ? (
           <>
             <div className="shop-landtoken__price">
@@ -804,24 +801,32 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
                 ) : null}
                 <div className="shop-landtoken__sale-buttons">
                   {(buyable && web3) || onEthereum.offered ? (
-                    <button
-                      type="button"
-                      className="shop-landtoken__primary"
+                    <Button
+                      className="shop-landtoken__wide"
+                      contentLayout="center"
+                      startIcon={<ShopManaMark size={24} network="ethereum" />}
                       onClick={!web3 ? onEthereum.open : () => (account ? setBuyingFor(orderReviewKey) : onSignIn?.())}
                       data-testid="land-buy"
                     >
-                      <ShopManaMark size={16} network="ethereum" />
-                      <span>{onEthereum.underWay ? "View purchase" : "Buy with MANA"}</span>
-                    </button>
+                      {onEthereum.underWay ? "View purchase" : "Buy with MANA"}
+                    </Button>
                   ) : null}
                   {!web3 ? null : offersLocked ? (
                     // A button that does nothing, so no menu or new tab reaches the bid page, yet it takes the focus and
                     // its reason is read with it.
                     <>
-                      <button type="button" className="shop-landtoken__bid" aria-disabled="true" aria-describedby={lockedReasonId} data-testid="make-offer" title={lockedReason}>
-                        <img src={offerIcon} alt="" aria-hidden />
+                      <Button
+                        className="shop-landtoken__wide"
+                        variant="secondary"
+                        contentLayout="center"
+                        startIcon={<img src={offerIcon} alt="" width={24} height={24} />}
+                        aria-disabled="true"
+                        aria-describedby={lockedReasonId}
+                        data-testid="make-offer"
+                        title={lockedReason}
+                      >
                         Make an offer
-                      </button>
+                      </Button>
                       {/* hidden: read once, as the button's description, not again in the reading order */}
                       <span id={lockedReasonId} hidden>
                         {lockedReason}
@@ -957,9 +962,9 @@ function ParcelCoordinates({ parcels: unsorted, total }: { parcels: { x: number;
       </div>
       {parcels.length > PARCELS_ONE_ROW ? (
         <div className="shop-landtoken__show-more">
-          <button type="button" className="shop-landtoken__link" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
-            {open ? "SHOW LESS" : "SHOW MORE"}
-          </button>
+          <Button variant="text" size="sm" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+            {open ? "Show less" : "Show more"}
+          </Button>
         </div>
       ) : null}
     </div>
@@ -971,29 +976,20 @@ const SHORT_DAY = new Intl.DateTimeFormat("en-US", { month: "short", day: "2-dig
 function PeriodPicker({ periods, value, onChange }: { periods: RentalListing["periods"]; value: number | null; onChange(i: number | null): void }) {
   const start = Date.now();
   return (
-    <>
-      <div className="shop-landtoken__period-title">Period</div>
-      <select
-        className="shop-landtoken__period"
-        value={value ?? ""}
-        onChange={(e) => onChange(e.target.value === "" ? null : Number(e.target.value))}
-        aria-label="Select period"
-        data-testid="land-rent-period"
-      >
-        <option value="" disabled>
-          Select period
-        </option>
-        {periods.map((p, i) => {
-          const total = (BigInt(p.pricePerDay) * BigInt(p.maxDays)).toString();
-          const until = `${SHORT_DAY.format(new Date(start))} - ${SHORT_DAY.format(new Date(start + p.maxDays * 86_400_000))}`;
-          return (
-            <option key={i} value={i}>
-              {`${p.maxDays} days (${until}) · ${manaText(total)} MANA`}
-            </option>
-          );
-        })}
-      </select>
-    </>
+    <Dropdown
+      className="shop-landtoken__period"
+      variant="dark"
+      label="Period"
+      placeholder="Select period"
+      options={periods.map((p, i) => {
+        const total = (BigInt(p.pricePerDay) * BigInt(p.maxDays)).toString();
+        const until = `${SHORT_DAY.format(new Date(start))} - ${SHORT_DAY.format(new Date(start + p.maxDays * 86_400_000))}`;
+        return { value: String(i), label: `${p.maxDays} days (${until}) · ${manaText(total)} MANA` };
+      })}
+      value={value === null ? null : String(value)}
+      onChange={(i) => onChange(Number(i))}
+      data-testid="land-rent-period"
+    />
   );
 }
 
@@ -1063,21 +1059,7 @@ function HistoryTable({ title, columns, rows, page, total, perPage, onPage, test
         </tbody>
       </table>
       {pages > 1 ? (
-        <div className="shop-landtoken__pagination">
-          <span>{`Showing ${(page - 1) * perPage + 1}-${Math.min(page * perPage, total)}  of ${total}`}</span>
-          <nav className="shop-landtoken__pages" aria-label={`${title} pages`}>
-            {Array.from({ length: pages }, (_, i) => i + 1)
-              .filter((p) => p === 1 || p === pages || Math.abs(p - page) <= 1)
-              .map((p, i, shown) => (
-                <span key={p}>
-                  {i > 0 && p - shown[i - 1]! > 1 ? <span className="shop-landtoken__page-gap">…</span> : null}
-                  <button type="button" className="shop-landtoken__page" aria-current={p === page ? "page" : undefined} onClick={() => onPage(p)}>
-                    {p}
-                  </button>
-                </span>
-              ))}
-          </nav>
-        </div>
+        <ShopActivityFooter page={page - 1} total={total} pageSize={perPage} label={`${title} pages`} onPage={(p) => onPage(p + 1)} />
       ) : null}
     </div>
   );
