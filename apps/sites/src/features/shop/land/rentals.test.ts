@@ -6,6 +6,8 @@ import { describe, expect, it } from "vitest";
 
 import type { RentalListing } from "@catalyst-api/market/RentalListing";
 import { CHAIN } from "@shop/model/chain";
+import { U256_MAX } from "@shop/model/decimal";
+import { formatMana, type ManaWei } from "@shop/model/money";
 import { WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { LAND_NETWORKS } from "@shop/land/contracts";
 import { erc20Abi } from "@dcl/one-ui/apps/shop/land/evm";
@@ -111,6 +113,13 @@ describe("rental periods and prices (MANA only)", () => {
     expect(() => listingPeriods("0.5", [PeriodOption.ONE_DAY])).toThrow("cannot be less than 1 MANA");
     expect(() => listingPeriods("0", [PeriodOption.ONE_DAY])).toThrow("cannot be less than 1 MANA");
     for (const bad of ["abc", "1,5", "-5", "9".repeat(80)]) expect(() => listingPeriods(bad, [PeriodOption.ONE_DAY]), bad).toThrow(RentalInputError);
+    // The longest period's total is what has to fit the contract, wherever it is in the list.
+    const most = U256_MAX / 30n;
+    for (const periods of [[PeriodOption.ONE_WEEK, PeriodOption.ONE_MONTH], [PeriodOption.ONE_MONTH, PeriodOption.ONE_WEEK]]) {
+      expect(listingPeriods(formatMana(most as ManaWei), periods).map((p) => p.pricePerDay)).toEqual([most.toString(), most.toString()]);
+      expect(() => listingPeriods(formatMana((most + 1n) as ManaWei), periods)).toThrow("This amount is too large.");
+    }
+    expect(listingPeriods(formatMana((most + 1n) as ManaWei), [PeriodOption.ONE_WEEK])).toHaveLength(1);
     // Never rounded to an amount it isn't.
     expect(() => listingPeriods("1.9999999999999999999", [PeriodOption.ONE_DAY])).toThrow("MANA has up to 18 decimals.");
     expect(() => listingPeriods("5", [])).toThrow("at least one rent period");

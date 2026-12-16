@@ -70,26 +70,20 @@
   text-transform: uppercase;
   white-space: pre-line;
 }
-/* The design system's primary button at md. A span, since the whole card is the link. */
+/* The library's primary button at md, from the face its call-to-action buttons share. A span, since the whole card is the
+   link: the card's hover and press are the button's. */
 .cta {
-  pointer-events: auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 40px;
-  padding: 0 var(--dcl-space-16);
-  border-radius: var(--dcl-radius-md);
+  composes: face from '../../../components/CtaButton/CtaButton.module.css';
+  composes: md from '../../../components/CtaButton/CtaButton.module.css';
   background: var(--dcl-primary-primary);
   color: var(--dcl-neutrals-white);
-  font-size: var(--dcl-font-size-button-md);
-  font-weight: 700;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-  white-space: nowrap;
   transition: background-color 0.15s ease;
 }
 .root:hover .cta {
   background: var(--dcl-primary-primary-light-1);
+}
+.root:active .cta {
+  background: var(--dcl-primary-primary-dark-2);
 }
 .root:focus-visible {
   outline: 2px solid var(--dcl-primary-primary);
@@ -101,9 +95,11 @@
     padding: 0 var(--dcl-space-24);
     gap: 14px;
   }
-  /* The design system's sm label, so the longest one stays clear of the figure. */
+  /* Its sm size, so the longest label stays clear of the figure. */
   .cta {
-    padding: 0 var(--dcl-space-12);
+    --cta-height: 32px;
+    --cta-padding: var(--dcl-space-16);
+    --cta-radius: var(--dcl-radius-sm);
     font-size: var(--dcl-font-size-button-sm);
   }
 }

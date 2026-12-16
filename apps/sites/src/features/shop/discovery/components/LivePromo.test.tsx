@@ -139,6 +139,9 @@ describe("LivePromo", () => {
     // The card writes its title and its button once, whatever it shows beside them.
     const words = screen.getByTestId("promo").textContent;
     expect(words).toMatch(/Express/);
+    // Drawn over the picture, not under it.
+    const title = screen.getByText(/Express/);
+    expect(fallback().compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     fromPreview({ type: "load", payload: { renderer: "babylon" } });
     expect(fallback().hasAttribute("data-hidden")).toBe(true);

@@ -1001,6 +1001,9 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     };
     await paste("1.000000000000000000,50");
     expect(within(dialog).getByRole("button", { name: "List for rent" })).toBeDisabled();
+    await paste(`1${"0".repeat(58)}`);
+    expect(within(dialog).getByText("This amount is too large.")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "List for rent" })).toBeDisabled();
     await paste("12.123456789123456789");
     expect(within(dialog).queryByText(/with a point for decimals/)).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "List for rent" }));
@@ -1094,8 +1097,20 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     }
     expect(screen.getByLabelText("Price (MANA)")).toHaveValue("0x0e");
     expect(screen.getByText(/with a point for decimals, such as 2\.5/)).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: "14" } });
-    expect(screen.getByRole("button", { name: "Confirm" })).toBeEnabled();
+    for (const same of ["14.", "14"]) {
+      fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: same } });
+      expect(screen.getByRole("button", { name: "Confirm" })).toBeEnabled();
+    }
+  });
+
+  it("shows a listing whose total no contract can take, and doesn't offer to rent it", async () => {
+    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA }] });
+    const result = renting();
+    const periods = [{ minDays: 30, maxDays: 30, pricePerDay: (10n ** 76n).toString() }];
+    renderRent("web3", { ...result, rental: { ...result.rental!, periods } }, { wallet });
+    fireEvent.click(await screen.findByRole("radio", { name: "30 days" }));
+    expect(screen.getByTestId("land-rent-page")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Rent" })?.hasAttribute("disabled") ?? true).toBe(true);
   });
 
   it("says a web3 wallet does not hold enough MANA", async () => {

@@ -480,6 +480,11 @@ describe("bids are MANA only", () => {
   it("accepting a legacy bid sends the token to the Bid contract with the bid id; a trade bid accepts on the marketplace", async () => {
     const wallet = fakeWallet();
     restore = fakeChain({});
+    // A price nobody could have confirmed never reaches the wallet.
+    for (const price of ["invalid", "0", undefined as never]) {
+      await expect(acceptBid({ review: reviewAttempt(), provider: wallet, bid: { ...LEGACY_BID_ROW, seller: wallet.address, price }, wait: noWait })).rejects.toThrow("can't be read");
+    }
+    expect(wallet.sent).toEqual([]);
     const hash = await acceptBid({ review: reviewAttempt(), provider: wallet, bid: { ...LEGACY_BID_ROW, seller: wallet.address }, wait: noWait });
     const call = decodeFunctionData({ abi: LEGACY_ACCEPT_BID_ABI, data: wallet.sent[0]!.data });
     expect(lower(call.args)).toEqual([wallet.address, LEGACY_BID_ROW.bidAddress, 105312n, LEGACY_BID_ROW.blockchainId]);
