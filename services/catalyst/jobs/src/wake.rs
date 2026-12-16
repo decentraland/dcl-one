@@ -123,7 +123,7 @@ impl Jobs {
         F: FnMut() -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
-        let signal = self.wakes.subscribers.subscribe(&[topic]);
+        let signal = self.cache_signal(topic);
         let cancel = self.root_token();
         let observer = async move {
             loop {
@@ -141,6 +141,18 @@ impl Jobs {
         };
         // Only startup registrations use this channel. Signals always coalesce
         // into the subscriber's single pending permit, even during a slow read.
+        self.observe(topic, observer);
+    }
+
+    pub(super) fn cache_signal(&self, topic: &'static str) -> Arc<Notify> {
+        self.wakes.subscribers.subscribe(&[topic])
+    }
+
+    pub(super) fn observe(
+        &self,
+        topic: &'static str,
+        observer: impl Future<Output = ()> + Send + 'static,
+    ) {
         if self
             .start_listener()
             .unbounded_send(observer.boxed())

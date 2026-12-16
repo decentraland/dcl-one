@@ -1321,6 +1321,10 @@ CREATE TABLE explore.world_manifest (
     CONSTRAINT world_manifest_counts CHECK (occupied_count > 0 AND roads_count >= 0 AND empty_count >= 0 AND byte_size > 0)
 );
 
+CREATE TRIGGER world_manifest_cache_wake
+    AFTER INSERT OR UPDATE OF blob_cid, occupied_count, roads_count, empty_count, fetched_at OR DELETE OR TRUNCATE ON explore.world_manifest
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.notify_shared_cache('explorer-manifest-reload');
+
 -- The event poster bucket, events-assets-099ac00.<domain>/poster[-vertical]/<file>
 -- (src/explore/api/posters.rs): 'upstream' rows are the read-through of
 -- EVENTS_POSTER_UPSTREAM_URL on a first request, 'local' rows the events

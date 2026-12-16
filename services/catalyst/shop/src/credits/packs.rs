@@ -295,13 +295,25 @@ impl Credits {
 
     pub fn spawn_packs_reload(&self, jobs: &crate::jobs::Jobs) {
         let state = self.clone();
-        jobs.spawn_periodic(
+        jobs.watch_cache(
+            &self.pool,
             "credits-packs-reload",
-            crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(5))
-                .after_first_interval(),
-            move |_ctx| {
+            "COALESCE((SELECT revision FROM credits.packs_revision WHERE singleton), 0)",
+            crate::jobs::shared_cache::RECOVERY,
+            move |observed: Option<i64>| {
                 let state = state.clone();
-                async move { state.reload_packs().await }
+                async move {
+                    if observed
+                        == Some(
+                            state
+                                .packs_revision
+                                .load(std::sync::atomic::Ordering::Acquire),
+                        )
+                    {
+                        return Ok(());
+                    }
+                    state.reload_packs().await
+                }
             },
         );
     }

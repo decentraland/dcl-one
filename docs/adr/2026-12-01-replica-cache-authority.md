@@ -48,6 +48,20 @@ total budget and a server statement budget capped at 2.5 seconds. Retain display
 fallback values after refresh failure. Existing catalogue publication and order-book keys remain authoritative
 for their own inputs.
 
+## Shared refresh on serving replicas
+
+Each serving process uses the existing database listener for changes to the
+eight display caches. A transaction that updates a revision or publishes the
+world manifest signals the corresponding reader at commit. That reader keeps
+ownership of its load and installation rules. Every five seconds the listener
+checks all enabled markers together for each pool. A missed signal, a rolling
+upgrade or a session outage therefore leaves a recovery path on each replica.
+
+A shared probe has a 500 ms budget. Failure sends readers back to their
+independent queries so a locked table cannot block all refreshes. A stale
+observation may prompt an extra query. Only a fresh domain read can replace a
+snapshot. Each cache keeps its own metrics and error report.
+
 ## Consequences
 
 Healthy display propagation takes at most one polling interval plus successful

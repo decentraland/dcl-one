@@ -237,6 +237,12 @@ impl State {
     }
 
     /// Load at startup, then probe a scalar revision on each replica follower.
+    pub fn has_withheld_revision(&self, revision: i64) -> bool {
+        self.withheld_revision
+            .load(std::sync::atomic::Ordering::Acquire)
+            == revision
+    }
+
     /// Retained deleted-photo hashes are scanned only after a committed change.
     pub async fn load_withheld(&self) -> Result<usize, sqlx::Error> {
         let _reload = self.denylist.camera_reload.lock().await;

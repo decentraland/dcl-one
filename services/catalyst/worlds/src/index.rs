@@ -57,13 +57,27 @@ async fn load_page(state: &SharedState, limit: i64, offset: i64) -> AppResult<Ar
 }
 
 pub(crate) fn spawn_reload(state: &SharedState, jobs: &crate::jobs::Jobs) {
-    let state = state.clone();
-    jobs.spawn_periodic(
+    let reader = state.clone();
+    jobs.watch_cache(
+        &state.pool,
         "world-index-reload",
-        crate::jobs::PeriodicCfg::every(Duration::from_secs(5)).after_first_interval(),
-        move |_ctx| {
-            let state = state.clone();
-            async move { reload_revision(&state.index, &state.pool).await }
+        "COALESCE((SELECT revision FROM worlds.index_revision WHERE singleton), 0)",
+        crate::jobs::shared_cache::RECOVERY,
+        move |observed: Option<i64>| {
+            let state = reader.clone();
+            async move {
+                if observed
+                    == Some(
+                        state
+                            .index
+                            .revision
+                            .load(std::sync::atomic::Ordering::Acquire),
+                    )
+                {
+                    return Ok(());
+                }
+                reload_revision(&state.index, &state.pool).await
+            }
         },
     );
 }

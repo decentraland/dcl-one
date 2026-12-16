@@ -443,7 +443,8 @@ async fn picks_reload_runs_only_with_a_catalogue_cache() {
             assert!(report.is_empty());
         } else {
             assert_eq!(report.len(), 1);
-            assert_eq!(report[0].name, "catalogue-picks-reload");
+            assert_eq!(report[0].name, "job-wakes");
+            assert_eq!(jobs.cache_reports()[0].name, "catalogue-picks-reload");
         }
         jobs.shutdown(Duration::from_secs(2)).await;
     }

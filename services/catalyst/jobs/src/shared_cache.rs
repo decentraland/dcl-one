@@ -1,0 +1,323 @@
+//! Local cache observers on the existing job-wakes listener. A change wakes
+//! only its own reader. Recovery checks share one SELECT per pool and period.
+//! Observations are hints: only a domain reader can install a new snapshot.
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::FutureExt;
+use parking_lot::Mutex;
+use sqlx::postgres::PgRow;
+use sqlx::{Decode, PgPool, Postgres, QueryBuilder, Row, Type};
+use tokio::sync::watch;
+use tokio::time::{Instant, MissedTickBehavior};
+
+use crate::{JobReport, JobState, Jobs, catch_panic, instrumentation::PeriodicJob};
+
+pub const RECOVERY: Duration = Duration::from_secs(5);
+const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+const SIGNAL_GAP: Duration = Duration::from_millis(100);
+
+#[derive(Default)]
+pub(super) struct Caches {
+    batches: Vec<Batch>,
+    reports: Vec<Arc<Mutex<JobReport>>>,
+}
+
+struct Batch {
+    pool: PgPool,
+    every: Duration,
+    expressions: Arc<Mutex<Vec<&'static str>>>,
+    latest: watch::Receiver<Option<Arc<PgRow>>>,
+}
+
+impl Batch {
+    fn start(jobs: &Jobs, pool: PgPool, every: Duration, first: &'static str) -> Self {
+        let expressions = Arc::new(Mutex::new(vec![first]));
+        let (updates, latest) = watch::channel(None);
+        let start = if jobs.first_pass_now() {
+            Instant::now()
+        } else {
+            Instant::now() + every
+        };
+        let mut ticks = tokio::time::interval_at(start, every);
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let batch = Self {
+            pool: pool.clone(),
+            every,
+            expressions: expressions.clone(),
+            latest,
+        };
+        jobs.observe("shared-cache", async move {
+            let mut failed = false;
+            loop {
+                ticks.tick().await;
+                let mut query = QueryBuilder::<Postgres>::new("SELECT ");
+                {
+                    let mut columns = query.separated(", ");
+                    for &expression in expressions.lock().iter() {
+                        columns.push(expression);
+                    }
+                }
+                let result = probe(&pool, &mut query).await;
+                if let Err(error) = &result
+                    && !failed
+                {
+                    tracing::warn!(%error, "shared cache probe failed, using independent reads");
+                }
+                failed = result.is_err();
+                // A slow reader sees the latest observation when it finishes.
+                if updates.send(result.ok().map(Arc::new)).is_err() {
+                    break;
+                }
+            }
+        });
+        batch
+    }
+}
+
+async fn probe(pool: &PgPool, query: &mut QueryBuilder<Postgres>) -> sqlx::Result<PgRow> {
+    let deadline = Instant::now() + PROBE_TIMEOUT;
+    let mut conn = tokio::time::timeout_at(deadline, pool.acquire())
+        .await
+        .map_err(|_| sqlx::Error::PoolTimedOut)??;
+    match tokio::time::timeout_at(deadline, query.build().fetch_one(&mut *conn)).await {
+        Ok(result) => result,
+        Err(_) => {
+            // A blocked combined statement must not retain the only connection
+            // while the independent readers are trying to recover.
+            conn.close_on_drop();
+            Err(sqlx::Error::PoolTimedOut)
+        }
+    }
+}
+
+impl Jobs {
+    /// Register a static scalar SQL expression and the topic emitted on commit.
+    /// None asks the reader to check its own source after a signal or failed probe.
+    /// A matching marker can skip that read. Never install the marker itself.
+    pub fn watch_cache<T, F, Fut>(
+        &self,
+        pool: &PgPool,
+        name: &'static str,
+        expression: &'static str,
+        every: Duration,
+        mut refresh: F,
+    ) where
+        T: for<'r> Decode<'r, Postgres> + Type<Postgres> + Send + 'static,
+        F: FnMut(Option<T>) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        let signal = self.cache_signal(name);
+        let report = Arc::new(Mutex::new(JobReport {
+            name: name.to_owned(),
+            state: JobState::Running,
+            started_at: std::time::Instant::now(),
+            progress: None,
+            last_error: None,
+            passes: 0,
+            fleet_wide: false,
+        }));
+        let mut caches = self.caches.lock();
+        caches.reports.push(report.clone());
+        // Clones of the same pool share their options by reference. Separate
+        // pools can have different databases, permissions or search paths.
+        let (index, mut latest) = if let Some(batch) = caches
+            .batches
+            .iter()
+            .find(|b| b.every == every && std::ptr::eq(b.pool.options(), pool.options()))
+        {
+            let mut columns = batch.expressions.lock();
+            columns.push(expression);
+            (columns.len() - 1, batch.latest.clone())
+        } else {
+            let batch = Batch::start(self, pool.clone(), every, expression);
+            let latest = batch.latest.clone();
+            caches.batches.push(batch);
+            (0, latest)
+        };
+        drop(caches);
+        self.observe(name, async move {
+            let metrics = PeriodicJob::new(name);
+            let mut next_signal = Instant::now();
+            loop {
+                // Bound bursts without pushing back the recovery deadline.
+                let hint = tokio::select! {
+                    biased;
+                    result = latest.changed() => {
+                        if result.is_err() { break; }
+                        latest.borrow_and_update().clone()
+                    }
+                    _ = async {
+                        tokio::time::sleep_until(next_signal).await;
+                        signal.notified().await;
+                    } => {
+                        let _ = signal.notified().now_or_never();
+                        next_signal = Instant::now() + SIGNAL_GAP;
+                        None
+                    }
+                };
+                let start = Instant::now();
+                let pass = metrics.begin();
+                let result = catch_panic(async {
+                    let marker = hint
+                        .as_ref()
+                        .and_then(|row| row.try_get::<T, _>(index).ok());
+                    refresh(marker).await
+                })
+                .await;
+                let (outcome, error) = match result {
+                    Ok(Ok(())) => ("success", None),
+                    Ok(Err(error)) => ("error", Some(format!("{error:#}"))),
+                    Err(error) => ("panic", Some(error)),
+                };
+                pass.finish(outcome, start.elapsed());
+                let mut state = report.lock();
+                if let Some(message) = &error
+                    && state.last_error.as_ref() != Some(message)
+                {
+                    tracing::warn!(name, %message, "cache refresh failed");
+                }
+                state.passes += 1;
+                state.last_error = error;
+                let status = if outcome == "success" { "ok" } else { outcome };
+                state.progress = Some(format!(
+                    "pass {} {status} in {} ms",
+                    state.passes,
+                    start.elapsed().as_millis()
+                ));
+            }
+        });
+    }
+
+    /// Keep each cache visible to operators separately from the listener task.
+    pub fn cache_reports(&self) -> Vec<JobReport> {
+        self.caches
+            .lock()
+            .reports
+            .iter()
+            .map(|r| r.lock().clone())
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::postgres::PgPoolOptions;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn eight_readers_share_one_query_and_an_independent_pool_gets_its_own() {
+        let Some(other) = catalyst_db::scratch::pool(1).await else {
+            return;
+        };
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counter = reads.clone();
+        let pool = PgPoolOptions::new()
+            .min_connections(1)
+            .max_connections(1)
+            .before_acquire(move |_, _| {
+                counter.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async { Ok(true) })
+            })
+            .connect_with((*other.connect_options()).clone())
+            .await
+            .unwrap();
+        let jobs = Jobs::new().with_fleet_jobs(false);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let before = reads.load(Ordering::Relaxed);
+        for (i, name) in ["a", "b", "c", "d", "e", "f", "g", "h", "other"]
+            .into_iter()
+            .enumerate()
+        {
+            let tx = tx.clone();
+            let (source, expression) = if i == 8 {
+                (&other, "9::bigint")
+            } else {
+                (&pool, "1::bigint")
+            };
+            jobs.watch_cache(
+                source,
+                name,
+                expression,
+                Duration::from_millis(500),
+                move |revision: Option<i64>| {
+                    let tx = tx.clone();
+                    async move {
+                        tx.send((name, revision))?;
+                        Ok(())
+                    }
+                },
+            );
+        }
+        assert_eq!(jobs.report().len(), 1);
+        assert_eq!(jobs.report()[0].name, "job-wakes");
+        let mut seen = std::collections::HashSet::new();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while seen.len() < 9 {
+                let (name, marker) = rx.recv().await.unwrap();
+                assert_eq!(marker, Some(if name == "other" { 9 } else { 1 }));
+                seen.insert(name);
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(reads.load(Ordering::Relaxed) - before, 1);
+        assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_batch_and_panicking_reader_do_not_block_other_caches() {
+        let Some(pool) = catalyst_db::scratch::pool(1).await else {
+            return;
+        };
+        let jobs = Jobs::new();
+        jobs.watch_cache(
+            &pool,
+            "broken",
+            "(SELECT 1 FROM missing_cache_table)",
+            Duration::from_millis(100),
+            |_: Option<i64>| async { anyhow::bail!("source unavailable") },
+        );
+        jobs.watch_cache(
+            &pool,
+            "panic",
+            "1",
+            Duration::from_millis(100),
+            |_: Option<i32>| async { panic!("observer failed") },
+        );
+        let fallback = pool.clone();
+        jobs.watch_cache(
+            &pool,
+            "ok",
+            "2",
+            Duration::from_millis(100),
+            move |hint: Option<i32>| {
+                let pool = fallback.clone();
+                async move {
+                    assert!(hint.is_none());
+                    sqlx::query("SELECT 2").execute(&pool).await?;
+                    Ok(())
+                }
+            },
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while jobs.cache_reports().iter().any(|r| r.passes < 2) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let reports = jobs.cache_reports();
+        assert_eq!(reports[0].last_error.as_deref(), Some("source unavailable"));
+        assert!(
+            reports[1]
+                .last_error
+                .as_deref()
+                .unwrap()
+                .contains("observer failed")
+        );
+        assert!(reports[2].last_error.is_none());
+        assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+    }
+}

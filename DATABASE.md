@@ -16194,15 +16194,22 @@ denylist and Explorer wallet denylist
 each have a row in `meta.projection_revisions`. Statement triggers advance the
 generation when the selected columns change, including directly issued SQL and
 TRUNCATE. Empty mutations and updates to mirror timestamps leave it unchanged.
-The satellite, denylist and manifest followers start on a shared monotonic
-schedule. Slow followers skip missed ticks and rejoin the schedule. Followers
-that wake together share one SQL statement for the satellite and denylist
-generations and the manifest CID, counts and publication time. Each replica reuses this observation for up to 250 ms. Independently
-scheduled probes outside that window read again. A change hint triggers the
-domain's usual locked reload. After a failed shared observation each follower
-reads its own tables within its own job budget, so a locked manifest table
-still permits denylist and flag updates. The shared observation does not
-acknowledge a revision or replace a held value.
+The local `shared_cache` module uses the existing `job-wakes` listener for
+satellite regions, the Explorer and Content denylists, the manifest and the four
+scalar revisions below. Each cache retains its own timing metrics and handler
+report. The schema object pass installs `meta.notify_shared_cache` and its
+triggers on the revision tables and the manifest. PostgreSQL delivers the
+cache name on `catalyst_jobs` at commit. A replica reads the affected domain,
+coalescing repeated hints while it is busy. On reconnect it checks all readers.
+
+Every five seconds, one SELECT per pool checks the enabled markers, including
+the manifest CID, counts and publication time. This fixed schedule also covers
+deployments without a listening session or without the new triggers. A slow
+reader receives the latest observation when ready. A match skips a read.
+A mismatch causes the reader to consult its own current state before installing
+anything. If the combined query fails or exceeds 500 ms, each reader checks its
+own source independently. The previously installed generation remains in
+effect until its owner successfully applies a refresh.
 Each follower reads its generation before loading the projection and remembers
 it only after installation. A concurrent change is eligible on the next probe.
 Explorer and Social each load their flags and local overrides in one SQL

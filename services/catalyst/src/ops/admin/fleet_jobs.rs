@@ -156,6 +156,7 @@ impl Publisher {
     ) -> sqlx::Result<()> {
         let mut reports = jobs.report();
         reports.extend(jobs.delivery_reports());
+        reports.extend(jobs.cache_reports());
         let mut held = jobs.leases().map(|l| l.observations()).unwrap_or_default();
         held.sort_unstable_by_key(|l| l.acquisition);
         let full =
@@ -211,7 +212,8 @@ fn samples(
     let leases = jobs.leases();
     let by_name: HashMap<_, _> = held.iter().map(|h| (h.name.as_str(), h)).collect();
     let mut matched = HashSet::new();
-    let handlers = jobs.delivery_names();
+    let mut handlers = jobs.delivery_names();
+    handlers.extend(jobs.cache_reports().into_iter().map(|r| r.name));
     let mut samples: Vec<_> = reports
         .iter()
         .map(|j| {

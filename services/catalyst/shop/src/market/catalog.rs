@@ -559,13 +559,27 @@ pub(crate) fn spawn_picks_reload(state: &Arc<MarketplaceState>, jobs: &crate::jo
     if !state.catalog_cache.enabled() {
         return;
     }
-    let state = state.clone();
-    jobs.spawn_periodic(
+    let reader = state.clone();
+    jobs.watch_cache(
+        &state.pool,
         "catalogue-picks-reload",
-        crate::jobs::PeriodicCfg::every(Duration::from_secs(5)).after_first_interval(),
-        move |_ctx| {
-            let state = state.clone();
-            async move { state.catalog_cache.reload_picks(&state.pool).await }
+        "COALESCE((SELECT revision FROM shop.picks_revision WHERE singleton), 0)",
+        crate::jobs::shared_cache::RECOVERY,
+        move |observed: Option<i64>| {
+            let state = reader.clone();
+            async move {
+                if observed
+                    == Some(
+                        state
+                            .catalog_cache
+                            .picks_revision
+                            .load(std::sync::atomic::Ordering::Acquire),
+                    )
+                {
+                    return Ok(());
+                }
+                state.catalog_cache.reload_picks(&state.pool).await
+            }
         },
     );
 }

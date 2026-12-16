@@ -39,6 +39,7 @@
 
 mod dispatch;
 mod instrumentation;
+pub mod shared_cache;
 mod wake;
 pub use instrumentation::FAMILIES;
 pub use wake::notify;
@@ -333,6 +334,7 @@ pub struct Jobs {
     standby_jobs: &'static [&'static str],
     first_pass_now: bool,
     wakes: wake::Wakes,
+    caches: Mutex<shared_cache::Caches>,
     deliveries: Mutex<dispatch::Deliveries>,
 }
 
@@ -354,6 +356,7 @@ impl Jobs {
             standby_jobs: &[],
             first_pass_now: false,
             wakes: wake::Wakes::default(),
+            caches: Mutex::default(),
             deliveries: Mutex::default(),
         }
     }
@@ -372,6 +375,7 @@ impl Jobs {
             standby_jobs: &[],
             first_pass_now: false,
             wakes: wake::Wakes::default(),
+            caches: Mutex::default(),
             deliveries: Mutex::default(),
         }
         .with_wake_pool(pool);
