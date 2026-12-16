@@ -395,7 +395,7 @@ describe('a dialog closed by its owner', () => {
       answer = showDialog({ title: 'Nothing to choose', actions: [] })
     })
     const dialog = screen.getByRole('dialog', { name: 'Nothing to choose' })
-    expect(dialog.querySelectorAll('button')).toHaveLength(1) // the × alone
+    expect(dialog.querySelectorAll('button')).toHaveLength(0) // no close button: Escape closes it
     cancel()
     expect(await answer).toBeNull()
   })
