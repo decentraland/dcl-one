@@ -122,7 +122,20 @@ pub async fn get_index(
     );
     let key = (limit, offset);
     let refreshed = tokio::time::timeout(Duration::from_secs(5), async {
-        state.index.revision.check().await;
+        if let Some(hit) = state
+            .index
+            .revision
+            .check_or_hit(|generation| {
+                state
+                    .index
+                    .pages
+                    .get_fresh(&key)
+                    .filter(|entry| entry.generation == generation)
+            })
+            .await
+        {
+            return Ok(hit);
+        }
         state
             .index
             .pages

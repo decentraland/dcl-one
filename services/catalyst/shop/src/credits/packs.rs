@@ -267,7 +267,17 @@ const PACK_AUTHORITY_DEADLINE: Duration = Duration::from_secs(3);
 impl Credits {
     pub async fn list_active_packs(&self) -> Result<Vec<PackRow>, ApiError> {
         tokio::time::timeout(Duration::from_secs(5), async {
-            self.packs_revision.check().await;
+            if let Some(hit) = self
+                .packs_revision
+                .check_or_hit(|generation| {
+                    self.packs
+                        .get_fresh(&())
+                        .filter(|entry| entry.0 == generation)
+                })
+                .await
+            {
+                return Ok(hit.1);
+            }
             self.packs
                 .get_or_fetch_if(
                     (),

@@ -502,7 +502,17 @@ impl Cache {
             return fetch().await;
         }
         let refreshed = tokio::time::timeout(Duration::from_secs(5), async {
-            self.picks_revision.check().await;
+            if let Some(hit) = self
+                .picks_revision
+                .check_or_hit(|generation| {
+                    self.picks
+                        .get_fresh(&ids)
+                        .filter(|entry| entry.0 == generation)
+                })
+                .await
+            {
+                return Ok(hit);
+            }
             // Avoid cloning the whole page of item IDs on a hot hit.
             if let Some(hit) = self.picks.get_fresh(&ids)
                 && hit.0 == self.picks_revision.generation()

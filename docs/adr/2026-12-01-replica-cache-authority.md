@@ -69,9 +69,11 @@ unavailable. Each pending signal survives until a request consumes it or the
 process exits. A cancelled check requires the next request to retry.
 
 Each probe has a 500 ms total budget and a 400 ms server statement cap.
-On failure, an eager reader checks its source independently and a lazy
-reader tries to refill the requested key. Only a domain read can supply
-the new data. Eager readers keep individual metrics and job reports.
+On failure, an eager reader checks its source independently. A lazy
+reader keeps the last marker and retries on demand after one second.
+Concurrent requests can use an unexpired display of the current generation
+while a marker check runs. Cold readers wait for that check. Only a domain
+read can supply the new data. Eager readers keep individual metrics and job reports.
 
 ## Consequences
 

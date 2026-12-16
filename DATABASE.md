@@ -16268,13 +16268,16 @@ After a signal the next eligible request checks again. To bound bursts, a
 signal-driven check leaves any further signal pending for one second after
 it finishes. Requests in that interval can still use the cached display.
 The first request five seconds after the previous check always rechecks,
-even if the listener missed a signal. Concurrent requests share the check.
+even if the listener missed a signal. Concurrent cold requests share the
+check. A current unexpired display can be served during another check.
 A cancelled check leaves the next request responsible for retrying it.
 
 The revision query uses the same 500 ms client and 400 ms server limits as
 the background probe. An unchanged revision keeps current entries usable
-until their normal TTL expires. A changed or unavailable revision makes the
-next read of each key refill it. A value carries the local generation from
+until their normal TTL expires. A changed revision makes the next read of
+each key refill it. An unavailable revision preserves the last marker and
+generation. The first request after one second retries the check even
+without a signal. A value carries the local generation from
 the start of its read, so a fill overtaken by invalidation cannot count as
 current. Local pack edits clear the list directly. Purchase admission still
 reads the active offer from PostgreSQL. Signed pick reads bypass the anonymous

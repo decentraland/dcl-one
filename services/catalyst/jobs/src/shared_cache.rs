@@ -76,13 +76,22 @@ impl LazyRevision {
         self.generation.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// Share a bounded marker read across all keys. Release the gate before
-    /// loading data so unrelated pages can still fill concurrently.
-    pub async fn check(&self) {
-        let Some(source) = self.source.get() else {
-            return;
+    /// A current, unexpired value can be served while another request checks
+    /// the marker. Cold readers wait for that check before starting a fill.
+    pub async fn check_or_hit<T>(&self, current: impl FnOnce(u64) -> Option<T>) -> Option<T> {
+        let source = self.source.get()?;
+        let mut checked = match source.checked.try_lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                let generation = self.generation();
+                if let Some(hit) = current(generation)
+                    && generation == self.generation()
+                {
+                    return Some(hit);
+                }
+                source.checked.lock().await
+            }
         };
-        let mut checked = source.checked.lock().await;
         let start = Instant::now();
         let early = checked.as_ref().is_some_and(|last| start < last.recover_at);
         // Keep the pending permit through bursts. Only consecutive early
@@ -92,15 +101,19 @@ impl LazyRevision {
                 .as_ref()
                 .is_some_and(|last| start < last.next_signal)
         {
-            return;
+            return None;
         }
         let signalled = source.signal.notified().now_or_never().is_some();
         if early && !signalled {
-            return;
+            return None;
         }
-        // A cancelled request may have consumed a signal. Leave the next
-        // caller obliged to check, even inside the recovery interval.
-        let previous = checked.take();
+        // Mark the check due before the await. If this request is cancelled
+        // after consuming a signal, the next caller retries against the same
+        // installed marker. A cold cache already has a check due.
+        let previous = checked.as_mut().and_then(|last| {
+            last.recover_at = start;
+            last.revision
+        });
         let mut query = probe_query();
         query.push(source.expression);
         let revision = match probe(&source.pool, query)
@@ -109,13 +122,19 @@ impl LazyRevision {
         {
             Ok(revision) => Some(revision),
             Err(error) => {
-                tracing::warn!(topic = source.topic, %error, "revision unavailable, refilling on demand");
-                None
+                // Don't invalidate every page against the same exhausted pool.
+                // Retry even without a new signal, bounded to once per second.
+                let retry_at = Instant::now() + SIGNAL_GAP;
+                *checked = Some(Check {
+                    revision: previous,
+                    recover_at: retry_at,
+                    next_signal: retry_at,
+                });
+                tracing::warn!(topic = source.topic, %error, "revision unavailable, retaining display cache");
+                return None;
             }
         };
-        // A failed probe must not authorize a hit. Try the domain read and
-        // let its usual outage policy decide whether stale data may be used.
-        if revision.is_none() || previous.and_then(|old| old.revision) != revision {
+        if previous != revision {
             self.invalidate();
         }
         *checked = Some(Check {
@@ -127,6 +146,12 @@ impl LazyRevision {
                 start
             },
         });
+        None
+    }
+
+    /// Wait for a pending check when no cached value is available.
+    pub async fn check(&self) {
+        self.check_or_hit(|_| None::<()>).await;
     }
 }
 

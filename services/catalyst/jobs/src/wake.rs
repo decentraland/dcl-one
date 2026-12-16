@@ -357,6 +357,45 @@ mod tests {
         drop(held);
         revision.check().await;
         assert_eq!(count.load(Ordering::Relaxed) - interrupted, 1);
+        assert_eq!(
+            revision.generation(),
+            installed,
+            "cancelled check kept the marker"
+        );
+
+        let held = pool.acquire().await.unwrap();
+        jobs.wakes.subscribers.signal("lazy");
+        tokio::time::pause();
+        {
+            let mut leader = std::pin::pin!(revision.check());
+            assert!(leader.as_mut().now_or_never().is_none());
+            assert_eq!(
+                revision.check_or_hit(Some).now_or_never(),
+                Some(Some(installed)),
+                "a hot hit must not queue behind the probe"
+            );
+            assert!(
+                revision.check().now_or_never().is_none(),
+                "cold readers wait"
+            );
+            leader.await;
+        }
+        assert_eq!(
+            revision.generation(),
+            installed,
+            "timeout kept current pages"
+        );
+        assert!(
+            revision.check().now_or_never().is_some(),
+            "failure backs off"
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::time::resume();
+        let before_retry = count.load(Ordering::Relaxed);
+        drop(held);
+        revision.check().await;
+        assert_eq!(count.load(Ordering::Relaxed) - before_retry, 1);
+        assert_eq!(revision.generation(), installed);
         pool.close().await;
     }
 
