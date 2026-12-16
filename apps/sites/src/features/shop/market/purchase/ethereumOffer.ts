@@ -1,0 +1,81 @@
+// The order in which an email account's offer on Ethereum goes out (market/components/EthereumOffer.tsx): alone among the
+// account's purchases and offers from the first step to the post, with what it rests on checked before the approval is
+// paid and again before anything is signed. The approval and the fee are the purchase store's; this only says what comes
+// after what, so it can be tested without a screen.
+import { isShopApiError } from "@shop/api/client";
+import type { TradeCreation } from "../lib/trades";
+import type { Turn } from "../ethereum/lock";
+
+/** The offer can't go out as it is shown, with what to say. Nothing was signed. */
+export class OfferStoppedError extends Error {
+  override name = "OfferStoppedError";
+}
+
+/** The node answered and refused the offer: it isn't out. `status` is its answer's. */
+export class OfferRefusedError extends Error {
+  override name = "OfferRefusedError";
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+export type EthereumOfferSteps = {
+  account: string;
+  chainId: number;
+  turn: Turn;
+  /** Aborts when the dialog closes: nothing is signed or posted after that. What was sent goes on. */
+  closed: AbortSignal;
+  /** Throws `OfferStoppedError` unless everything the offer rests on is still as it was shown. */
+  check(): Promise<void>;
+  /** Sends the approval and answers whether it is in place; null when the allowance already covered it. */
+  approve: (() => Promise<boolean>) | null;
+  /** Reads the allowance again: whether it covers the offer and the open ones now. */
+  covered(): Promise<boolean>;
+  sign(): Promise<TradeCreation>;
+  post(trade: TradeCreation): Promise<unknown>;
+};
+
+/**
+ * `sent`: the node has it. `stopped`: the approval didn't end in place, and its own screen says why. `unsure`: it was
+ * signed and posted, and no answer came: it may be out, and only that same signed offer may be posted again.
+ */
+export type EthereumOfferEnd = { kind: "sent" } | { kind: "stopped" } | { kind: "unsure"; trade: TradeCreation };
+
+export function sendEthereumOffer({ account, chainId, turn, closed, check, approve, covered, sign, post }: EthereumOfferSteps): Promise<EthereumOfferEnd> {
+  return turn(
+    account,
+    chainId,
+    async () => {
+      await check();
+      if (approve && !(await approve())) return { kind: "stopped" };
+      closed.throwIfAborted();
+      // The approval can take minutes: the offers and the allowance are read again, and nothing is signed unless they hold.
+      await check();
+      if (!(await covered())) throw new OfferStoppedError("Your MANA authorization changed, so the offer wasn't sent. Check the amounts and send it again.");
+      closed.throwIfAborted();
+      const trade = await sign();
+      closed.throwIfAborted();
+      return postOnce(trade, post);
+    },
+    closed,
+  );
+}
+
+/** Posts a signed offer. An answer that refuses it throws `OfferRefusedError`; no answer leaves it unsure. */
+async function postOnce(trade: TradeCreation, post: EthereumOfferSteps["post"]): Promise<EthereumOfferEnd> {
+  try {
+    await post(trade);
+    return { kind: "sent" };
+  } catch (error) {
+    if (isShopApiError(error) && error.status >= 400 && error.status < 500) throw new OfferRefusedError(error.message, error.status);
+    return { kind: "unsure", trade };
+  }
+}
+
+/** Posts again an offer nobody answered for, unless `isOut` finds it among the account's open ones. Never signs. */
+export function sendAgain({ account, chainId, turn, closed, trade, isOut, post }: Pick<EthereumOfferSteps, "account" | "chainId" | "turn" | "closed" | "post"> & { trade: TradeCreation; isOut(): Promise<boolean> }): Promise<EthereumOfferEnd> {
+  return turn(account, chainId, async () => ((await isOut()) ? { kind: "sent" } : postOnce(trade, post)), closed);
+}

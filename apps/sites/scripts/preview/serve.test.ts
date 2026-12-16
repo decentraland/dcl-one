@@ -50,6 +50,15 @@ describe("previewHandler", () => {
     expect(stored.map((request) => new URL(request.url).pathname)).toEqual(["/assets/app.js", "/assets/event-default.webp", "/favicon.ico"]);
   });
 
+  it("never caches a failed lookup for a known bundle as immutable", async () => {
+    const handle = previewHandler(TABLE, async () => new Response("site"));
+    const response = await handle(new Request("https://preview.example/assets/app.js"), {
+      fetch: async () => new Response("missing", { status: 404 }),
+    });
+    expect(response.status).toBe(404);
+    expect(response.headers.get("cache-control")).toBeNull();
+  });
+
   it("asks the host for a page file at its path without .html", async () => {
     const { get, stored } = preview();
     await get("/errors/404.html");
