@@ -443,6 +443,61 @@ async fn signed_list_read_subscription_and_opt_outs_round_trip() {
 }
 
 #[tokio::test]
+async fn a_stored_credits_row_with_the_retired_icon_lists_without_an_image() {
+    let Some(state) = state(Settings::default()).await else {
+        return;
+    };
+    let pool = state.store.pool().clone();
+    let wallet = alloy::signers::local::PrivateKeySigner::random();
+    let me = Address::parse(&format!("{:#x}", wallet.address())).unwrap();
+    let stored = json!({
+        "image": "/notifications/assets/credits/notification-icon.png",
+        "title": "Weekly Goal Completed!",
+    });
+    let now = chrono::Utc::now().timestamp_millis();
+    let id = super::store::test_support::seed_notification_with_metadata(
+        &pool,
+        &me,
+        now,
+        false,
+        stored.clone(),
+    )
+    .await;
+    sqlx::query("UPDATE social.notifications SET type = 'credits_goal_completed' WHERE id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let path = "/notifications/notifications";
+    let headers = signed_headers_by(
+        &wallet,
+        "get",
+        path,
+        r#"{"signer":"dcl:explorer"}"#,
+        true,
+        &now.to_string(),
+    )
+    .await;
+    let (status, body) = send(app(state), "GET", path, headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let items = body["notifications"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{body}");
+    assert_eq!(items[0]["id"], json!(id.to_string()));
+    assert_eq!(items[0]["type"], json!("credits_goal_completed"));
+    assert_eq!(
+        items[0]["metadata"],
+        json!({ "title": "Weekly Goal Completed!" })
+    );
+    let kept: Value = sqlx::query_scalar("SELECT metadata FROM social.notifications WHERE id = $1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, stored, "the stored row stays as it was");
+}
+
+#[tokio::test]
 async fn moderation_notices_reach_signed_recipient_reader_and_marking_stays_wallet_scoped() {
     use crate::comms::interfaces::{
         ModerationNotification, ModerationNotificationKind as Kind, SocialDirectory,

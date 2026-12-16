@@ -410,6 +410,30 @@ for (const [name, answer] of [['rejects', () => { throw new TypeError('network d
   });
 }
 
+test('only a single supported marketplace wearable shares its current lookup with the renderer', async () => {
+  const urn = 'urn:decentraland:matic:collections-v2:0x1111111111111111111111111111111111111111:3';
+  const peer = 'https://peer.decentraland.org';
+  const entity = {
+    type: 'wearable', id: 'bafkreientity', pointers: [urn],
+    content: [{ file: 'hat.glb', hash: 'bafkreimodel' }],
+    metadata: { id: urn, data: { category: 'hat', representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale'] }] } },
+  };
+  const page = await preview('webgpu', false, null, async () => {},
+    `&mode=marketplace&disableDefaultEmotes=true&urn=${urn}`,
+    async () => ({ ok: true, json: async () => [entity] }));
+  await page.boot();
+  const last = () => outfitOf(page.commands).at(-1);
+  assert.deepEqual(last().resolved, { peer, entity });
+  entity.id = 'bafkreinew';
+  await page.update({ urns: [urn] });
+  assert.equal(last().resolved.entity.id, 'bafkreinew');
+  for (const options of [{ peerUrl: 'https://peer.other.invalid' }, { bodyShape: 'urn:decentraland:off-chain:base-avatars:BaseFemale' },
+    { urns: [urn, 'other'] }, { mode: undefined }]) {
+    await page.update(options);
+    assert.equal(last().resolved, undefined);
+  }
+});
+
 // one wearable on the catalyst, for both body shapes: the page has an item view
 const HAT = 'urn:decentraland:off-chain:base-avatars:test_hat';
 const hatFetch = async (url) => (String(url).endsWith('/content/entities/active')
