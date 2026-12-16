@@ -135,6 +135,35 @@ describe('focus', () => {
     expect(opener).toHaveFocus()
   })
 
+  it('gives the focus back to the control inside the layer below that opened the top one, and to the first opener at the end', () => {
+    render(
+      <>
+        <button>opener</button>
+        <PopupHost />
+      </>
+    )
+    const opener = screen.getByRole('button', { name: 'opener' })
+    opener.focus()
+    act(() => {
+      openPopup(() => (
+        <div>
+          <button>Explore</button>
+          <button onClick={() => openPopup(() => <button>Share on X</button>)}>Share</button>
+        </div>
+      ), { backdropClickCloses: false })
+    })
+    const share = screen.getByRole('button', { name: 'Share' })
+    share.focus()
+    fireEvent.click(share)
+    expect(topBackdrop()).toHaveFocus()
+
+    cancel()
+    expect(share).toHaveFocus()
+
+    cancel()
+    expect(opener).toHaveFocus()
+  })
+
   it('returns to the opener when the dialog closes from its action', () => {
     render(
       <>
