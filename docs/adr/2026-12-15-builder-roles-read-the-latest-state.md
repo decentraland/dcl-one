@@ -1,6 +1,6 @@
 # ADR: Everyone with a role on a Builder collection reads its latest items and files
 
-- Status: Accepted; amended by [A published item's files stay private until its creator sends them to review](2026-12-16-builder-unsent-files-stay-private.md)
+- Status: Accepted; amended by [A published item's changes stay private until its creator sends them to review](2026-12-16-builder-unsent-files-stay-private.md)
 - Date: 2026-12-15
 - Amends: [Builder access decisions](2026-11-19-builder-access-decisions.md),
   [Builder item files and documents](2026-11-19-builder-item-files-and-documents.md),
@@ -31,7 +31,8 @@ failed the listings of wallets that hold standard collections only.
   their private files. Before
   that, the committee reads nothing of the collection, doesn't find it in its
   listings, and can't comment on it, sync its owner or reply in its forum
-  topic. Reading such a collection needs no committee read.
+  topic. Reading such a collection needs no committee read. An item with
+  changes not sent to review shows it the approved version.
 - **A minter reads what any signer reads.** It keeps the collection in its own
   list, which is how it reaches the mint flow.
 - **An upload takes over a name nobody backs.** When a role holder uploads a
@@ -50,8 +51,7 @@ failed the listings of wallets that hold standard collections only.
   would publish one whose hash somebody copied into an item of their own.
 - **A grant opens by role on its collection.** The granted route decides its
   signer's role on the granted collection and serves any file a counting name
-  of it holds; a signer without a role, a curator included, gets published
-  items' public files only. An
+  of it holds; a signer without a role, a curator included, gets public files only. An
   uploader without a role learns nothing about which collection names its
   file. While the role can't be told, published items' files still open and
   every other hash answers 503.

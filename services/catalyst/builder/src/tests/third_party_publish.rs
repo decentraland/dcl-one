@@ -2243,7 +2243,12 @@ async fn a_linked_items_unsent_files_are_sent_by_its_managers_requests_alone() {
     assert_eq!(sent_files(&w.pool, item).await, held);
     for key in [MANAGER_KEY, COMMITTEE_KEY] {
         let (_, body) = get(&w.app, Some(key), format!("/v1/items/{item}")).await;
-        assert_eq!(body["data"]["has_unsent_files"], json!(true), "{body}");
+        let shown = if key == MANAGER_KEY {
+            "visible"
+        } else {
+            "withheld"
+        };
+        assert_eq!(body["data"]["unsent_changes"], shown, "{body}");
     }
 
     let operated = format!("/v1/collections/{id}/items/{item}/status");
@@ -2333,5 +2338,98 @@ async fn a_linked_items_unsent_files_are_sent_by_its_managers_requests_alone() {
             assert_eq!(status, 200, "{answer}");
         }
         assert_eq!(sent_files(&w.pool, item).await, None, "{route}");
+    }
+}
+
+#[tokio::test]
+async fn who_cant_edit_a_linked_item_reads_its_approved_version_whole() {
+    let Some(w) = world().await else { return };
+    let (id, item, urn) = submitted(&w).await;
+    let first = edit(&w, id, item, &urn, "approved model").await;
+    let curation = format!("/v1/items/{item}/curation");
+    let approve = json!({ "curation": { "status": "approved", "contentHash": first } });
+    let (status, answer) = send(&w.app, COMMITTEE_KEY, "PATCH", &curation, approve).await;
+    assert_eq!(status, 200, "{answer}");
+    let path = format!("/v1/items/{item}");
+    let read = async |key| get(&w.app, Some(key), path.clone()).await.1["data"].clone();
+    let latest = read(MANAGER_KEY).await;
+    let mappings =
+        json!({ "mainnet": { "0x0000000000000000000000000000000000000001": [{ "type": "any" }] } });
+    let entity = super::support::deployed(
+        &w.state.items,
+        &urn,
+        json!({ "name": "Hat", "description": "A hat", "thumbnail": "thumbnail.png", "data": latest["data"],
+                "mappings": mappings, "merkleProof": { "entityHash": first } }),
+        &[("model.glb", b"approved model"), ("thumbnail.png", b"approved thumbnail")],
+    )
+    .await;
+    for (what, change) in [
+        ("mappings", "mappings"),
+        ("name", "name"),
+        ("model", "contents"),
+    ] {
+        sqlx::query("UPDATE builder.items SET sent_files = NULL WHERE id = $1")
+            .bind(item)
+            .execute(&w.pool)
+            .await
+            .unwrap();
+        let mut body = read(MANAGER_KEY).await;
+        body[change] = match change {
+            "name" => json!("Secret"),
+            "contents" => json!({ "model.glb": dcl_auth::hash_bytes_v1(b"secret model") }),
+            _ => {
+                json!({ "mainnet": { "0x0000000000000000000000000000000000000002": [{ "type": "any" }] } })
+            }
+        };
+        body.as_object_mut().unwrap().retain(|key, _| {
+            [
+                "id",
+                "name",
+                "description",
+                "eth_address",
+                "collection_id",
+                "urn",
+                "type",
+                "data",
+                "metrics",
+                "contents",
+                "mappings",
+            ]
+            .contains(&key.as_str())
+        });
+        let saved = body.clone();
+        let (status, answer) =
+            send(&w.app, MANAGER_KEY, "PUT", &path, json!({ "item": body })).await;
+        assert_eq!(status, 200, "{what}: {answer}");
+        assert_eq!(
+            read(MANAGER_KEY).await["unsent_changes"],
+            "visible",
+            "{what}"
+        );
+        assert_eq!(read(MANAGER_KEY).await[change], saved[change], "{what}");
+        for key in [COMMITTEE_KEY, STRANGER_KEY] {
+            let shown = read(key).await;
+            assert_eq!(shown["unsent_changes"], "approved", "{what}");
+            assert_eq!(shown["name"], "Hat", "{what}");
+            assert_eq!(shown["description"], "A hat", "{what}");
+            assert_eq!(shown["mappings"], mappings, "{what}");
+            assert_eq!(
+                shown["contents"],
+                super::support::contents_of(&[
+                    ("model.glb", b"approved model"),
+                    ("thumbnail.png", b"approved thumbnail")
+                ]),
+                "{what}"
+            );
+            if key == COMMITTEE_KEY {
+                assert_eq!(shown["local_content_hash"], json!(first), "{what}");
+            }
+        }
+    }
+    w.state.denylist.operator_insert(&entity);
+    for key in [COMMITTEE_KEY, STRANGER_KEY] {
+        let shown = read(key).await;
+        assert_eq!(shown["unsent_changes"], "withheld", "a denied entity");
+        assert_eq!(shown["contents"], json!({}));
     }
 }

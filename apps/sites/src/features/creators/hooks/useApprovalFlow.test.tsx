@@ -470,8 +470,8 @@ describe('useApprovalFlow', () => {
     expect(flow.findItemsToRescue).not.toHaveBeenCalled()
   })
 
-  describe('when an item has files its creator never sent to review', () => {
-    const unsent = { ...item, hasUnsentFiles: true } as Item
+  describe('when an item has changes its creator never sent to review', () => {
+    const unsent = { ...item, unsentChanges: 'approved' } as Item
     const renderUnsent = (subject: Collection, mode: ApprovalMode) =>
       renderHook(() => useApprovalFlow(session, subject, pending, mode, [unsent]), { wrapper })
 
@@ -487,7 +487,7 @@ describe('useApprovalFlow', () => {
       expect(api.updateCollectionCuration).not.toHaveBeenCalled()
     })
 
-    it('asks to review again when the files were sent while the approved version was on screen', async () => {
+    it('asks to review again when the changes were sent while the approved version was on screen', async () => {
       api.fetchAllCollectionItems.mockResolvedValue([item])
       const { result } = renderUnsent(collection, 'approve')
       await act(() => result.current.start())

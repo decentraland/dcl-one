@@ -54,7 +54,7 @@ export type StepPhase =
 
 /**
  * `changed`: the creator edited items after the curator opened them, so approving would ship unseen content.
- * `unsubmitted`: an item has files the creator never sent to review, which nobody else can read.
+ * `unsubmitted`: an item has changes the creator never sent to review, which nobody else can see.
  */
 export type ApprovalFailure = ApprovalStep | 'prepare' | 'changed' | 'unsubmitted'
 
@@ -82,10 +82,10 @@ class ItemsChangedError extends Error {
   }
 }
 
-class UnsentFilesError extends Error {
+class UnsentChangesError extends Error {
   constructor(item: Item) {
-    super(`Item ${item.id} has files that were not sent to review`)
-    this.name = 'UnsentFilesError'
+    super(`Item ${item.id} has changes that were not sent to review`)
+    this.name = 'UnsentChangesError'
   }
 }
 
@@ -98,14 +98,14 @@ class RunStoppedError extends Error {
 
 const rescueKey = ({ item, contentHash }: RescueTarget) => `${item.id}:${contentHash}`
 
-/** Whether the items still match what the curator reviewed: same set, none saved since nor its files sent since. */
+/** Whether the items still match what the curator reviewed: same set, none saved since nor its changes sent since. */
 function matchesReview(items: Item[], reviewed: Item[]): boolean {
   const seen = new Map(reviewed.map(item => [item.id, item]))
   return (
     items.length === seen.size &&
     items.every(item => {
       const before = seen.get(item.id)
-      return before?.updatedAt === item.updatedAt && before.hasUnsentFiles === item.hasUnsentFiles
+      return before?.updatedAt === item.updatedAt && before.unsentChanges === item.unsentChanges
     })
   )
 }
@@ -172,7 +172,7 @@ export function useApprovalFlow(
     (token: number, step: ApprovalStep | 'prepare', error: unknown, failed: DeployFailure[] = []) => {
       if (token !== run.current || error instanceof RunStoppedError) return
       if (error instanceof ItemsChangedError) return setView({ kind: 'error', step: 'changed', detail: null, failed })
-      if (error instanceof UnsentFilesError) return setView({ kind: 'error', step: 'unsubmitted', detail: null, failed })
+      if (error instanceof UnsentChangesError) return setView({ kind: 'error', step: 'unsubmitted', detail: null, failed })
       if (isWalletRejection(error) && step !== 'prepare') {
         return setView({ kind: 'step', step, phase: IDLE })
       }
@@ -339,8 +339,8 @@ export function useApprovalFlow(
       ])
       if (token !== run.current) return
       const deploy = findItemsToDeploy(items, entities, mode === 'deploy_missing')
-      const unsent = (mode === 'approve' ? items : deploy).find(item => item.hasUnsentFiles)
-      if (unsent) throw new UnsentFilesError(unsent)
+      const unsent = (mode === 'approve' ? items : deploy).find(item => item.unsentChanges)
+      if (unsent) throw new UnsentChangesError(unsent)
       const steps: ApprovalStep[] = [
         ...(rescue.length > 0 ? ['rescue' as const] : []),
         ...(deploy.length > 0 ? ['deploy' as const] : []),

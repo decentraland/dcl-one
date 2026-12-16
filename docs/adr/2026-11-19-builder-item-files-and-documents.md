@@ -4,7 +4,7 @@
 - Date: 2026-11-19
 - Amended by: [Preview read grants](2026-12-08-builder-preview-read-grants.md) (a grant reads a collection's files for its signer without a signature),
   [Everyone with a role on a Builder collection reads its latest items and files](2026-12-15-builder-roles-read-the-latest-state.md)
-  and [A published item's files stay private until its creator sends them to review](2026-12-16-builder-unsent-files-stay-private.md)
+  and [A published item's changes stay private until its creator sends them to review](2026-12-16-builder-unsent-files-stay-private.md)
 
 ## Context
 
@@ -180,7 +180,8 @@ The builder answers items as `github.com/decentraland/builder-server` at
   signature reads a file only while a published item names it in a name
   that counts. A standard item is published once its collection is; a
   third-party item once it has an item curation. A file its creator hasn't
-  sent to review stays private, except the item's thumbnail. A signed request
+  sent to review stays private, and a file of an active wearable or emote is
+  public, as on the content server. A signed request
   also reads a file its signer holds an upload record for, and a file that an
   item of a collection the signer has a role on, or a loose item it owns,
   names in a name that counts. The committee, minters and other

@@ -293,7 +293,7 @@ pub async fn publish(
             &state.items,
             &ids,
             crate::items::body::Reached::InList,
-            true,
+            crate::access::View::Team,
             None,
         )
         .await?,

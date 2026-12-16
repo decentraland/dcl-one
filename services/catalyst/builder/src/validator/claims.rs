@@ -3,9 +3,9 @@
 //! A claim takes the oldest open request with claims left whose lease is not
 //! held and whose collection's lock doesn't hold, skipping one another claim
 //! holds (`FOR UPDATE SKIP LOCKED`). It answers builder-server's validation
-//! manifest built from the items as saved now (a request whose items are all
-//! gone settles `superseded` and the next is taken) with a new claim id and
-//! a lease of [`LEASE`]. Only the current claim of an open request may
+//! manifest built from the items as saved now, leaving out one changed since
+//! and not sent to review (a request left with none settles `superseded` and
+//! the next is taken), with a new claim id and a lease of [`LEASE`]. Only the current claim of an open request may
 //! extend its lease, up to [`LEASE_LIMIT`] after the claim, or post the
 //! verdict that settles it; a verdict from any other claim settles nothing.
 
@@ -44,7 +44,8 @@ pub async fn claim(
     let now = state.now();
     loop {
         let claimable: Option<ClaimableRow> = sqlx::query_as(
-            "SELECT r.id, r.collection_id, r.item_ids, c.contract_address \
+            "SELECT r.id, r.collection_id, ARRAY(SELECT i.id FROM builder.items i \
+                 WHERE i.id = ANY(r.item_ids) AND i.sent_files IS NULL), c.contract_address \
              FROM builder.validation_requests r JOIN builder.collections c ON c.id = r.collection_id \
              WHERE r.settled_at IS NULL AND r.claims < $2 AND (r.lease_until IS NULL OR r.lease_until < $1) \
                AND (c.lock IS NULL OR c.lock <= $3) \
@@ -70,7 +71,7 @@ pub async fn claim(
             .bind(now.naive_utc())
             .execute(&mut **tx)
             .await?;
-            tracing::info!(validation = %validation_id, collection = %collection_id, "builder validation: its items are gone");
+            tracing::info!(validation = %validation_id, collection = %collection_id, "builder validation: its items are gone or changed and not sent");
             continue;
         };
         let mut hashes = Map::new();

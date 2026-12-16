@@ -7,15 +7,13 @@ import { ItemType, type Item } from './items'
 import {
   ItemRowStatus,
   ItemSyncStatus,
-  buildApprovedItem,
   buildResetItem,
   getItemRowStatus,
   hasUpdatesSinceRejection,
   showsItemStatusColumn,
   getItemSyncStatus,
   isItemSynced,
-  mapEntitiesByItemId,
-  withoutUnsentFiles
+  mapEntitiesByItemId
 } from './itemSync'
 
 const MALE = 'urn:decentraland:off-chain:base-avatars:BaseMale'
@@ -383,53 +381,5 @@ describe('hasUpdatesSinceRejection', () => {
   it('finds none on a request that was not sent back', () => {
     expect(hasUpdatesSinceRejection({ status: 'pending', updatedAt: 100 }, [{ updatedAt: 150 }])).toBe(false)
     expect(hasUpdatesSinceRejection(null, [{ updatedAt: 150 }])).toBe(false)
-  })
-})
-
-describe('an item with unsent files, for who cannot read them', () => {
-  const approved: Item = {
-    ...wearable,
-    video: 'Qmvideo',
-    contents: { ...wearable.contents, 'game.js': 'Qmjs' }
-  }
-  const unsent: Item = {
-    ...approved,
-    name: 'Corsair Hat',
-    thumbnail: 'new.png',
-    hasUnsentFiles: true,
-    metrics: { triangles: 9, materials: 9, meshes: 9, bodies: 9, entities: 9, textures: 9 },
-    data: {
-      ...wearable.data,
-      tags: ['corsair'],
-      representations: [{ bodyShapes: [MALE], mainFile: 'secret.glb', contents: ['secret.glb'] }]
-    },
-    contents: { 'secret.glb': 'Qmsecret', 'game.js': 'Qmsecretjs', 'video.mp4': 'Qmsecretvideo', 'new.png': 'Qmnewthumb' }
-  }
-  const metrics = { triangles: 1, materials: 1, meshes: 1, bodies: 1, entities: 1, textures: 1 }
-
-  it('takes the deployed files and what describes them, under the latest text and thumbnail', () => {
-    const visible = buildApprovedItem(unsent, entityFor(approved, { metrics }))
-    expect(visible).toMatchObject({ name: 'Corsair Hat', thumbnail: 'new.png', metrics, isApprovedVersion: true })
-    expect(visible.data.tags).toEqual(['corsair'])
-    expect(visible.data.representations[0].mainFile).toBe('hat.glb')
-    expect(visible.contents).toEqual({
-      'hat.glb': 'Qmglb',
-      'game.js': 'Qmjs',
-      'image.png': 'Qmimage',
-      'thumbnail.png': 'Qmthumb',
-      'new.png': 'Qmnewthumb',
-      'video.mp4': 'Qmvideo'
-    })
-    expect(JSON.stringify(visible)).not.toContain('Qmsecret')
-  })
-
-  it('names no unsent video when none was approved', () => {
-    const visible = buildApprovedItem({ ...unsent, video: undefined }, entityFor(approved))
-    expect(visible.contents).not.toHaveProperty('video.mp4')
-  })
-
-  it('keeps the thumbnail alone when nothing was ever approved', () => {
-    const visible = withoutUnsentFiles({ ...unsent, isApproved: false, video: 'Qmsecretvideo' })
-    expect(visible.contents).toEqual({ 'new.png': 'Qmnewthumb' })
   })
 })

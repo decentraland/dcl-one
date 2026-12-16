@@ -159,8 +159,8 @@ describe('prepareLinkedApproval', () => {
     ).rejects.toMatchObject({ reason: 'changed' })
   })
 
-  it('refuses files the creator never sent, whatever the curator saw of the item', async () => {
-    const unsent = item('1', { hasUnsentFiles: true })
+  it('refuses changes the creator never sent, whatever the curator saw of the item', async () => {
+    const unsent = item('1', { unsentChanges: 'approved' })
     const review = { pendingIds: new Set(['1', '2']), reviewedHashes: new Map([['1', undefined]]) }
     await expect(
       prepareLinkedApproval(collection, prepareDeps([unsent, item('2')], approvalData()), review)

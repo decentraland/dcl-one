@@ -1,5 +1,5 @@
 import type { Collection, CollectionsList, FetchCollectionsParams } from '../collections'
-import type { Item } from '../items'
+import type { Item, UnsentChanges } from '../items'
 import {
   fromRemoteCollection,
   fromRemoteItem,
@@ -23,6 +23,7 @@ export type CollectionItemPreview = {
   name: string
   thumbnailHash: string
   isPublished: boolean
+  unsentChanges?: UnsentChanges
   rarity?: string
 }
 

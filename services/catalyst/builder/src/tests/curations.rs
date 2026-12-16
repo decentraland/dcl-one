@@ -1237,7 +1237,7 @@ async fn every_read_of_an_items_newest_curation_takes_the_last_created_one() {
         .out(
             &crate::network::POLYGON,
             crate::items::body::Reached::InList,
-            true,
+            crate::access::View::Team,
         )
         .unwrap();
     drop(conn);

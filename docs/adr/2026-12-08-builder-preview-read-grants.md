@@ -1,7 +1,7 @@
 # ADR: A preview grant reads an unpublished collection's files for its signer
 
 - Status: Accepted; amended by [Everyone with a role on a Builder collection reads its latest items and files](2026-12-15-builder-roles-read-the-latest-state.md)
-  and [A published item's files stay private until its creator sends them to review](2026-12-16-builder-unsent-files-stay-private.md)
+  and [A published item's changes stay private until its creator sends them to review](2026-12-16-builder-unsent-files-stay-private.md)
 - Date: 2026-12-08
 - Amends: [Builder item files and documents](2026-11-19-builder-item-files-and-documents.md),
   "Files are private until published"

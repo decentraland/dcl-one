@@ -5,15 +5,7 @@
 import type { Entity } from '@dcl/schemas'
 import type { Collection } from './collections'
 import type { CollectionCuration } from './curation'
-import {
-  ItemType,
-  VIDEO_PATH,
-  tracksVideoOnSave,
-  type Item,
-  type ItemData,
-  type ItemMetrics,
-  type ItemRepresentation
-} from './items'
+import { ItemType, VIDEO_PATH, type Item, type ItemData, type ItemMetrics, type ItemRepresentation } from './items'
 
 /** Edited after approval (submitted for review or not): the Shop and the world still serve the approved version. */
 export function hasPendingChanges(status: ItemSyncStatus | undefined): boolean {
@@ -276,29 +268,4 @@ export function buildResetItem(item: Item, entity: Entity): Item {
   const data: ItemData = { ...deployed, tags: item.data.tags ?? deployed.tags }
   if (item.data.requiredPermissions) data.requiredPermissions = item.data.requiredPermissions
   return { ...item, name: metadata.name, description: metadata.description, data, contents }
-}
-
-/** The item with only the files everyone can read: its thumbnail and its approved video. */
-export function withoutUnsentFiles(item: Item): Item {
-  const contents: Record<string, string> = {}
-  if (item.contents[item.thumbnail]) contents[item.thumbnail] = item.contents[item.thumbnail]
-  if (item.video && !tracksVideoOnSave(item)) contents[VIDEO_PATH] = item.video
-  return { ...item, contents, hasUnsentFiles: undefined }
-}
-
-/**
- * The item for who can't read its unsent files: the deployed files with the data and metrics that describe them,
- * under its latest text and thumbnail and its approved video. For viewing only, never to save, hash or approve.
- */
-export function buildApprovedItem(item: Item, entity: Entity): Item {
-  const { data, contents } = buildResetItem(item, entity)
-  delete contents[VIDEO_PATH]
-  const visible = withoutUnsentFiles(item)
-  return {
-    ...visible,
-    data,
-    metrics: (entity.metadata as CatalystItemMetadata).metrics ?? item.metrics,
-    contents: { ...contents, ...visible.contents },
-    isApprovedVersion: true
-  }
 }

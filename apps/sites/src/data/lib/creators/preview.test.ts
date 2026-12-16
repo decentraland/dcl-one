@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import './test/setup'
 import { describe, expect, it, vi } from 'vitest'
-import { BodyShape, PreviewEmote, type EmoteWithBlobs, type WearableDefinition, type WearableWithBlobs } from '@dcl/schemas'
+import { BodyShape, PreviewEmote, type EmoteWithBlobs, type WearableWithBlobs } from '@dcl/schemas'
 import {
   buildPreviewOptions,
   definitionToBase64,
@@ -89,32 +89,21 @@ describe('itemToDefinition', () => {
   })
 })
 
-describe('an item with files never sent to review', () => {
-  it('loads an approved version from the content server, its thumbnail path from the Builder', () => {
-    const item: Item = {
-      ...wearable,
-      isApprovedVersion: true,
-      data: {
-        ...wearable.data,
-        representations: [
-          { ...wearable.data.representations[0], contents: ['male/hat.glb', 'thumbnail.png'] }
-        ]
-      }
-    }
-    const definition = itemToDefinition(item) as WearableDefinition
-    expect(definition.data.representations[0].contents.map(({ url }) => url)).toEqual([
-      expect.stringMatching(/\/content\/contents\/bafyglb$/),
-      expect.stringMatching(/\/builder-api\/v1\/storage\/contents\/bafythumb$/)
-    ])
+describe('an item with changes never sent to review', () => {
+  const source = (unsentChanges: Item['unsentChanges']) => ({
+    kind: 'items' as const,
+    items: [{ ...wearable, unsentChanges }]
   })
 
-  it('never goes by URL while its own files are what shows', () => {
-    const unsent = { ...wearable, hasUnsentFiles: true }
-    const source = { kind: 'items' as const, items: [unsent] }
-    expect(buildPreviewOptions(source, avatar, PreviewEmote.IDLE).base64s).toEqual([])
+  it('never goes by URL while the changes are what shows', () => {
+    expect(buildPreviewOptions(source('visible'), avatar, PreviewEmote.IDLE).base64s).toEqual([])
     const drafts = { w1: { 'male/hat.glb': new Blob(['glb']) } }
     const male = { ...avatar, bodyShape: BodyShape.MALE }
-    expect(buildPreviewOptions({ ...source, drafts }, male, PreviewEmote.IDLE).blobs).toHaveLength(1)
+    expect(buildPreviewOptions({ ...source('visible'), drafts }, male, PreviewEmote.IDLE).blobs).toHaveLength(1)
+  })
+
+  it('goes by URL as its approved version', () => {
+    expect(buildPreviewOptions(source('approved'), avatar, PreviewEmote.IDLE).base64s).toHaveLength(1)
   })
 })
 

@@ -3917,10 +3917,9 @@ Tables and what they hold:
   the URN the node recorded when it published a standard item.
   `is_published` is the node's record of its own publication; a
   third-party item is published once it has an item curation.
-  `sent_files` is NULL unless a public item names files nobody sent to
+  `sent_files` is NULL unless a public item has changes nobody sent to
   review; then it holds the hashes the item named before the first such
-  save, its `video` included. A file outside it is private ("Unsent file
-  changes").
+  save, its `video` included ("Unsent item changes").
 - `builder.item_contents`: one row per file an item names, with its
   `position` in the item's `contents` (array-index names first, then the
   order saved). An item may name any content hash; nothing references
@@ -3952,6 +3951,7 @@ Workload, at about 116,000 items, 51,700 collections and 420,000 content rows
 | one item by id with its chain merge | primary keys | under 0.3 ms |
 | a save's contents for 198 files, and the upload record cleanup | `item_contents_pkey`, `item_contents_hash_idx` | under 10 ms warm |
 | the catalyst's entity at each listed item's URN (12,665 items, 1,500,000 synthetic deployments, 6,000 at the items' URNs, cold cache) | `active_pointers_pointer_ops_idx` per item, `deployments_entity_id_key` per hit | about 1.6 s for the whole collection; one item 0.5 ms |
+| the approved files of each listed item with unsent changes: its active entity's `content.content_files` by `deployment` | `content_files_uniq_deployment_key` | about 2 ms for 1,000 items of five files, warm |
 | a stranger's entity probe for an uncurated third-party item | `active_pointers_pointer_ops_idx`, `deployments_entity_id_key` | 0.5 ms |
 
 Invariants:
@@ -4088,21 +4088,30 @@ The retype holds an exclusive lock on `builder.items` and
 `builder.uploaded_contents` while it rewrites them, about ten seconds at the
 reference data's size without secondary indexes and longer with them.
 
-### Unsent file changes
+### Unsent item changes
 
-`builder.items.sent_files` records which of a public item's files were there
-before a change its creator has not sent to review
+`builder.items.sent_files` says that a public item has a change its creator
+has not sent to review, and which files it named before
 (`services/catalyst/builder/src/items/sent.rs` is its only writer besides the
-import, which clears it on an item whose files it replaces). The file rule
-reads it ("Builder item files workload"): a hash outside the set is private,
-unless the item names it as its thumbnail. An item's body derives
-`has_unsent_files` from the set and the item's names, and an approval pins a
-video only when the set doesn't leave it out. Invariants:
+import, which clears it on an item whose files it replaces). Its readers:
 
-- A save whose item names other hashes than before, in its contents or as its
-  `video`, writes the previous hashes when the item is public, no review of it
-  is open and `sent_files` is NULL. A set already there stays, also when the
-  change is undone: the set then holds every hash the item names.
+- The file rule ("Builder item files workload"): a hash outside the set is
+  private, unless an active wearable or emote names it.
+- An item's body (`items/body.rs`): while it is not NULL, a reader who can't
+  edit the item gets the approved version, read from the active entity the
+  body already joins and its `content.content_files` rows by `deployment`.
+- A search by name in a collection's items, which matches the name each reader
+  is shown.
+- A validator's claim, which leaves the item out.
+- An approval, which pins a video only when the set doesn't leave it out.
+
+Invariants:
+
+- A save that changes the item's name, description, thumbnail, `video`,
+  mappings, files (a path or its hash) or data writes the previous hashes when
+  the item is public, no review of it is open and `sent_files` is NULL. Tags
+  and `requiredPermissions` in the data, the metrics and `utility` don't
+  count. A set already there stays, also when the change is undone.
 - A save of an item whose review is open writes NULL, as that review covers
   the new files. A standard item's review is its collection's and a
   third-party item's is its own; a standard collection with no curation is
@@ -4159,8 +4168,12 @@ It reads, never writes:
   then `builder.items` and `builder.collections` by primary key: whether a
   name that counts sits in a published item (a third-party item with an item
   curation, `item_curations_item_created_key`) whose `sent_files` doesn't
-  leave the hash out, or names that item's thumbnail; or sits in an item of a
+  leave the hash out; or sits in an item of a
   collection the signer has a role on, or in a loose item it owns.
+- `content.content_files` by `content_hash`
+  (`content_files_content_hash_index`), then `content.deployments` by primary
+  key, until a live wearable or emote names the hash: whether the content
+  serves it to anyone. Only a hash no public item name answered gets here.
 - The chain copy row of each standard collection (`shop.collections` by
   network and contract, any age) and the node's own publication records, for
   whether the collection is published, and its `creator` and `managers`, for
@@ -4213,6 +4226,20 @@ With unsent files, the same way over 416,182 items (`before` doesn't read
 | a private file its holder names in 100,000 items of one linked collection, by a stranger | 440 / 483 ms | 457 / 459 ms |
 | an unsent file its holder names in 100,000 items of one published collection, by a stranger | 1.54 / 0.07 ms | 395 / 383 ms |
 
+With the files of active wearables and emotes public too, the same way with
+230,000 deployments (30,000 wearables, 10,000 of them no longer active) and
+660,000 content files (`before` doesn't read them):
+
+| Request | Before | Now |
+| --- | --- | --- |
+| an unsigned read of a published item's file | 0.52 / 0.09 ms | 0.70 / 0.06 ms |
+| an absent hash, signed | 1.36 / 0.08 ms | 1.64 / 0.09 ms |
+| a file only the content names, of an active wearable, unsigned | 0.52 / 0.10 ms | 0.71 / 0.06 ms |
+| a hash 10,000 inactive wearables name, unsigned | 0.51 / 0.09 ms | 5.6 / 4.7 ms |
+| a hash 100,000 profiles name, unsigned | 0.51 / 0.08 ms | 31 / 48 ms |
+| a published item's unsent file, unsigned | 0.62 / 0.06 ms | 0.72 / 0.08 ms |
+| an unsent file its holder names in 100,000 items of one published collection, by a stranger | 344 / 333 ms | 342 / 352 ms |
+
 Every probe is index-served (`uploaded_contents_pkey`,
 `item_contents_hash_named_by_idx`, primary keys,
 `items_minted_collection_idx`). A request's cost grows only with the names
@@ -4231,7 +4258,8 @@ Preview grants (`GET` and `HEAD /v1/storage/preview/{grant}/contents/{hash}`,
 `FILE_READ`: the grant's signer is decided on the granted collection as its item
 listing is, then one read-only statement, `GRANTED_FILE` in `access.rs`, asks
 whether an item of that collection names the hash in a name that counts and,
-for a signer without a role, whether the file is public there: `EXISTS` on `builder.item_contents` by `hash` (an index led by
+for a signer without a role, whether the file is public there, or whether the
+content serves the hash (above): `EXISTS` on `builder.item_contents` by `hash` (an index led by
 `hash`) joined to `builder.items` by primary key and filtered on
 `collection_id`, or `EXISTS` on `builder.items` by `video`
 (`items_video_idx`) and `collection_id`. It is planned per call
@@ -4776,7 +4804,8 @@ a collection link. Fresh databases have only the collection's columns.
 ## Builder forum workload
 
 Each published collection has at most one forum topic, whose body
-describes at most 20 items in creation order. The publish opens it after
+describes at most 20 items in creation order, as anyone reads them
+(`items/body.rs`, "Unsent item changes"). The publish opens it after
 its transaction commits, in a background task; a manager's
 `POST /v1/collections/{id}/post` asks for it again, answers a stored link
 without calling the forum, and never changes a topic's post. Claims and
@@ -4817,8 +4846,10 @@ Writers and readers:
 - A claim takes the oldest open request with claims left whose lease isn't
   held and whose collection's lock doesn't hold
   (`validation_requests_open_created_idx` joined to the collection's primary
-  key, `FOR UPDATE OF r SKIP LOCKED`, `LIMIT 1`), reads its items, and writes
-  its claim, lease and `content_hashes` in the call's transaction.
+  key, `FOR UPDATE OF r SKIP LOCKED`, `LIMIT 1`), reads its items without
+  unsent changes (`builder.items.sent_files`), and writes its claim, lease and
+  `content_hashes` in the call's transaction. With no item left it settles the
+  request `superseded`.
 - A lease extension and a verdict update one request by primary key, with
   its `claim_id` in the predicate. The verdict reads that row `FOR UPDATE`
   first, `claims` and `content_hashes` among its columns: the hashes the

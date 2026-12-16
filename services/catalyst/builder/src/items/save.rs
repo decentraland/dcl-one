@@ -25,7 +25,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::SharedState;
-use crate::access::{self, ItemChange, ItemSave, SaveIntent, SavePlan, UrnField};
+use crate::access::{self, ItemChange, ItemSave, SaveIntent, SavePlan, UrnField, View};
 use crate::chain_state;
 use crate::content::JsJson;
 use crate::http::{ApiError, Subject};
@@ -427,8 +427,13 @@ impl ItemsComponent {
         let incoming = i64::try_from(incoming)
             .map_err(|_| ApiError::internal("an item's documents past i64 bytes"))?;
         self.within_documents(&mut tx, &owner, id, incoming).await?;
-        let (video_before, video_after): (Option<String>, Option<String>) = sqlx::query_as(
-            "WITH before AS (SELECT video FROM builder.items WHERE id = $1) \
+        let (video_before, video_after, data_before, text_changed): (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            bool,
+        ) = sqlx::query_as(
+            "WITH before AS (SELECT * FROM builder.items WHERE id = $1) \
              INSERT INTO builder.items AS i (id, collection_id, eth_address, name, description, thumbnail, video, type, \
                rarity, price, beneficiary, data, metrics, utility, mappings, urn_suffix, local_content_hash, video_named_by) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::text::json, $13::text::json, $14, \
@@ -455,7 +460,9 @@ impl ItemsComponent {
                urn_suffix = COALESCE(EXCLUDED.urn_suffix, i.urn_suffix), \
                local_content_hash = EXCLUDED.local_content_hash, \
                updated_at = timezone('UTC', now()) \
-             RETURNING (SELECT video FROM before), i.video",
+             RETURNING (SELECT video FROM before), i.video, (SELECT data::text FROM before), \
+               COALESCE((SELECT (b.name, COALESCE(b.description, ''), b.thumbnail, b.video, b.mappings) \
+                 IS DISTINCT FROM (i.name, COALESCE(i.description, ''), i.thumbnail, i.video, i.mappings) FROM before b), false)",
         )
         .bind(id)
         .bind(intent.collection)
@@ -518,19 +525,28 @@ impl ItemsComponent {
             .bind(save.signer())
             .execute(&mut *tx)
             .await?;
-        let named_before: BTreeSet<&str> = before_hashes
+        let entries = |files: &[&str], hashes: &[&str]| -> BTreeSet<(String, String)> {
+            files
+                .iter()
+                .zip(hashes)
+                .map(|(f, h)| (f.to_string(), h.to_string()))
+                .collect()
+        };
+        let data_changed = data_before
+            .map(|before| sent::data_changed(&before, &input.data))
+            .transpose()?
+            .unwrap_or(false);
+        let changed = text_changed
+            || data_changed
+            || entries(&before_files, &before_hashes) != entries(&files, &hashes);
+        let named_before: Vec<&str> = before_hashes
             .iter()
             .copied()
             .chain(video_before.as_deref())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .collect();
-        let named_after: BTreeSet<&str> = hashes
-            .iter()
-            .copied()
-            .chain(video_after.as_deref())
-            .collect();
-        let replaced: Option<Vec<&str>> =
-            (named_before != named_after).then(|| named_before.into_iter().collect());
-        sent::on_save(&mut tx, &view, id, replaced.as_deref()).await?;
+        sent::on_save(&mut tx, &view, id, changed.then_some(&named_before)).await?;
         let dropped: Vec<String> = previous
             .into_iter()
             .map(|(_, h, _)| h)
@@ -539,7 +555,7 @@ impl ItemsComponent {
             .collect();
         forget_unnamed(&mut tx, &dropped).await?;
         tx.commit().await?;
-        listing::item(self, id, Reached::ById, true).await
+        listing::item(self, id, Reached::ById, View::Team).await
     }
 }
 

@@ -1365,3 +1365,62 @@ impl FakeOracle {
         format!("http://{addr}/rpc")
     }
 }
+
+/// Deploys a wearable or emote at `urn` as a sync leaves it: its entity,
+/// `metadata` with `urn` as its id, active at the lowercased URN, its
+/// `files` named, and their bytes in the content tree alone.
+pub async fn deployed(
+    store: &ItemsComponent,
+    urn: &str,
+    mut metadata: serde_json::Value,
+    files: &[(&str, &[u8])],
+) -> String {
+    metadata["id"] = urn.into();
+    let kind = if metadata.get("emoteDataADR74").is_some() {
+        "emote"
+    } else {
+        "wearable"
+    };
+    let entity = format!("bafkentity{}", Uuid::new_v4().simple());
+    let deployment: i32 = sqlx::query_scalar(
+        "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, \
+           entity_timestamp, entity_pointers, local_timestamp, auth_chain) \
+         VALUES ('0x0', 'v3', $1, $2, $3::json, timezone('UTC', now()), ARRAY[lower($4)], timezone('UTC', now()), '[]'::json) \
+         RETURNING id",
+    )
+    .bind(kind)
+    .bind(&entity)
+    .bind(serde_json::json!({ "v": metadata }))
+    .bind(urn)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO content.active_pointers (pointer, entity_id, entity_type) VALUES (lower($1), $2, $3) \
+         ON CONFLICT (pointer) DO UPDATE SET entity_id = EXCLUDED.entity_id, entity_type = EXCLUDED.entity_type",
+    )
+    .bind(urn)
+    .bind(&entity)
+    .bind(kind)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    for (file, bytes) in files {
+        let hash = dcl_auth::hash_bytes_v1(bytes);
+        store
+            .content
+            .store(&hash, bytes::Bytes::copy_from_slice(bytes))
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO content.content_files (deployment, key, content_hash) VALUES ($1, $2, $3)",
+        )
+        .bind(deployment)
+        .bind(file)
+        .bind(&hash)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    }
+    entity
+}

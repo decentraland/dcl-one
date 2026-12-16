@@ -347,15 +347,13 @@ export function useReviewThirdParty(session: Session | null) {
  * Which pending items the curator has opened, towards the review threshold, with the content each had when opened:
  * the approval refuses to go on if the pending set or any of that content changed since.
  */
-export function useReviewedItems(pendingItems: Item[], selectedId: string | null, showsApprovedVersion = false) {
+export function useReviewedItems(pendingItems: Item[], selectedId: string | null) {
   const [reviewedHashes, setReviewedHashes] = useState<Map<string, string | undefined>>(() => new Map())
   const pendingById = useMemo(() => new Map(pendingItems.map(item => [item.id, item])), [pendingItems])
   const opened = selectedId ? pendingById.get(selectedId) : undefined
   // The content on screen is what was reviewed: an item opened again after the creator changed it records the new one.
-  // The approved version is not that content: recorded without a hash, it never matches what would be approved.
-  const seen = showsApprovedVersion ? undefined : opened?.currentContentHash
-  if (opened && (!reviewedHashes.has(opened.id) || reviewedHashes.get(opened.id) !== seen)) {
-    setReviewedHashes(current => new Map(current).set(opened.id, seen))
+  if (opened && (!reviewedHashes.has(opened.id) || reviewedHashes.get(opened.id) !== opened.currentContentHash)) {
+    setReviewedHashes(current => new Map(current).set(opened.id, opened.currentContentHash))
   }
   const nextToReview = useCallback(() => {
     const unreviewed = pendingItems.filter(item => !reviewedHashes.has(item.id))

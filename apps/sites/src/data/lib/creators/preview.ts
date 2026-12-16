@@ -16,9 +16,8 @@ import {
 } from '@dcl/schemas'
 import type { AvatarAttributes } from './avatar'
 import { getContentsStorageUrl } from './builder'
-import { getDeployedFileUrl } from './catalyst'
 import { isImageFile, isModelFile } from './itemFiles'
-import { ItemType, type Item } from './items'
+import { ItemType, type Item, type ItemFileAccess } from './items'
 
 function findMainFile(contents: Record<string, Blob>): string {
   const model = Object.keys(contents).find(isModelFile)
@@ -89,15 +88,11 @@ export function toEmoteWithBlobs(
 
 /**
  * A saved item as the definition the preview iframe renders (legacy toWearable / toEmote): every
- * content path resolved to its public URL, the content server's for an approved version. `id = item.id` so a changed
- * model needs no new id.
+ * content path resolved to its public storage URL. `id = item.id` so a changed model needs no new id.
  */
 export function itemToDefinition(item: Item): WearableDefinition | EmoteDefinition {
-  const fileUrl = (path: string) =>
-    item.isApprovedVersion && path !== item.thumbnail
-      ? getDeployedFileUrl(item.contents[path])
-      : getContentsStorageUrl(item.contents[path])
-  const toContents = (paths: string[]) => paths.map(path => ({ key: path, url: fileUrl(path) }))
+  const toContents = (paths: string[]) =>
+    paths.map(path => ({ key: path, url: getContentsStorageUrl(item.contents[path]) }))
   const base = {
     id: item.id,
     name: item.name,
@@ -252,11 +247,11 @@ export function getPreviewZoom(emote: PreviewEmote | undefined): number {
 }
 
 /**
- * Whether the preview iframe can't load an item's files from their storage URLs: it reads them unsigned, and the
- * node keeps a draft's files private until it is published, and an unsent change's until it is sent to review.
+ * Whether only a read signed by the session gets an item's files: the node keeps a draft's private until it is
+ * published, and an unsent change's until it is sent to review.
  */
-export function isPrivateDraft(item: Pick<Item, 'isPublished' | 'hasUnsentFiles'>): boolean {
-  return !item.isPublished || !!item.hasUnsentFiles
+export function isPrivateDraft(item: ItemFileAccess): boolean {
+  return !item.isPublished || item.unsentChanges === 'visible'
 }
 
 /**

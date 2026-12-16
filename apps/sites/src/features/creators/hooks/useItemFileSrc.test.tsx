@@ -47,10 +47,20 @@ afterEach(() => {
 })
 
 describe('when the item is published', () => {
-  it('should show the file from its plain storage URL without reading it', () => {
-    const { result } = renderHook(() => useItemFileSrc(published, 'bafthumb'), { wrapper })
+  it.each([undefined, 'approved'] as const)('should show the file from its plain storage URL (%s)', unsentChanges => {
+    const item = { ...published, unsentChanges }
+    const { result } = renderHook(() => useItemFileSrc(item, 'bafthumb'), { wrapper })
     expect(result.current).toBe('http://localhost:3000/builder-api/v1/storage/contents/bafthumb')
     expect(api.fetchContent).not.toHaveBeenCalled()
+  })
+})
+
+describe('when the item has changes its creator has not sent to review', () => {
+  it("should show the file read by the creator's session", async () => {
+    const item = { ...published, unsentChanges: 'visible' as const }
+    const { result } = renderHook(() => useItemFileSrc(item, 'bafthumb'), { wrapper })
+    expect(result.current).toBeNull()
+    await waitFor(() => expect(result.current).toBe('blob:test/0'))
   })
 })
 

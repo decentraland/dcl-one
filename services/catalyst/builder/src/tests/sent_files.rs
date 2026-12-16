@@ -37,7 +37,7 @@ async fn save(node: &Node, collection: Uuid, item: Uuid, files: &[(&str, &str)])
     .await;
 }
 
-/// The stored set, sorted; `None` while the item has no unsent file change.
+/// The stored set, sorted; `None` while the item has no unsent change.
 pub(super) async fn sent_files(pool: &PgPool, item: Uuid) -> Option<Vec<String>> {
     let files: Option<Vec<String>> =
         sqlx::query_scalar("SELECT sent_files FROM builder.items WHERE id = $1")
@@ -115,13 +115,7 @@ async fn the_first_unsent_change_keeps_the_files_it_replaced_until_the_next_send
 
     for settled in ["approved", "rejected"] {
         curated(&node, id, settled).await;
-        save(
-            &node,
-            id,
-            item,
-            &[("renamed.glb", "b"), ("texture.png", "t")],
-        )
-        .await;
+        save(&node, id, item, &[("texture.png", "t"), ("model.glb", "b")]).await;
         assert_eq!(sent_files(&node.pool, item).await, None, "the same files");
         save(&node, id, item, &[("model.glb", "c"), ("texture.png", "t")]).await;
         assert_eq!(
@@ -139,7 +133,7 @@ async fn the_first_unsent_change_keeps_the_files_it_replaced_until_the_next_send
         assert_eq!(
             sent_files(&node.pool, item).await,
             set(&["b", "t"]),
-            "undone: every file it names is in the set"
+            "undone: the set stays, with every file it names"
         );
         curated(&node, id, "pending").await;
         save(&node, id, item, &[("model.glb", "e"), ("texture.png", "t")]).await;
@@ -456,114 +450,368 @@ async fn an_approval_pins_a_video_only_once_it_was_sent() {
     assert_eq!(kept_video(&node, item).await, Some(hash("v2")), "sent");
 }
 
+/// An item's fields as a test saves them.
+fn hat(name: &str, description: &str, category: &str, tag: &str) -> Value {
+    json!({
+        "name": name, "description": description, "rarity": "common", "thumbnail": "thumbnail.png",
+        "data": { "category": category, "tags": [tag] },
+    })
+}
+
+/// The owner saves `item` as `fields` naming `files`, their bytes uploaded.
+async fn write(node: &Node, collection: Uuid, item: Uuid, fields: &Value, files: &[(&str, &str)]) {
+    let bytes: Vec<(&str, &[u8])> = files.iter().map(|(f, c)| (*f, c.as_bytes())).collect();
+    let owner = address(OWNER_KEY);
+    let mut body = fields.clone();
+    body["id"] = json!(item);
+    body["collection_id"] = json!(collection);
+    body["contents"] = contents_of(&bytes);
+    saved_item(&node.state.items, &owner, &body).await;
+    let bodies: Vec<&[u8]> = bytes.iter().map(|(_, b)| *b).collect();
+    upload(&node.state.items, &owner, item, &bodies)
+        .await
+        .unwrap();
+}
+
+async fn data(node: &Node, key: Option<&str>, path: &str) -> Value {
+    let (status, body) = call(&node.app, key, "GET", path, None).await;
+    assert_eq!(status, 200, "{path}: {body}");
+    body["data"].clone()
+}
+
+/// The item as `key` reads it by itself and in its collection's items, and
+/// the committee in every item.
+async fn seen(node: &Node, key: &str, collection: Uuid, item: Uuid) -> Vec<Value> {
+    let mut paths = vec![format!("/v1/collections/{collection}/items")];
+    if key == CURATOR_KEY {
+        paths.push("/v1/items".into());
+    }
+    let mut seen = vec![data(node, Some(key), &format!("/v1/items/{item}")).await];
+    for path in paths {
+        let items = data(node, Some(key), &path).await;
+        let items = items.as_array().unwrap();
+        seen.push(
+            items
+                .iter()
+                .find(|i| i["id"] == json!(item))
+                .unwrap()
+                .clone(),
+        );
+    }
+    seen
+}
+
+type Wears = [(&'static str, &'static str); 3];
+
+fn wears(model: &'static str, texture: &'static str, thumbnail: &'static str) -> Wears {
+    [
+        ("model.glb", model),
+        ("texture.png", texture),
+        ("thumbnail.png", thumbnail),
+    ]
+}
+
+const APPROVED_METRICS: &str =
+    r#"{"triangles":7,"materials":1,"textures":1,"meshes":1,"bodies":1,"entities":1}"#;
+
+/// A published collection whose one item the chain copy holds, saved as
+/// `fields` naming `files`.
+async fn on_chain(
+    node: &Node,
+    name: &str,
+    fields: &Value,
+    files: &[(&str, &str)],
+) -> (Uuid, Uuid, String) {
+    let (id, items) = draft(node, name, 1).await;
+    write(node, id, items[0], fields, files).await;
+    assert_eq!(publish(node, id, 1).await.0, 200);
+    let contract = contract_of(&node.pool, id).await;
+    copy_holds(&node.pool, &contract, &[(0, "approvedhash")]).await;
+    let urn = format!("urn:decentraland:matic:collections-v2:{contract}:0");
+    (id, items[0], urn)
+}
+
 #[tokio::test]
-async fn an_unsent_change_hides_its_files_and_nothing_else() {
+async fn who_cant_edit_an_item_reads_its_approved_version_whole_while_it_has_unsent_changes() {
     let Some(node) = flow_node().await else {
         return;
     };
-    let files = |model, texture, thumbnail| {
-        [
-            ("model.glb", model),
-            ("texture.png", texture),
-            ("thumbnail.png", thumbnail),
-        ]
-    };
-    let (id, items) = draft(&node, "Hidden", 1).await;
-    let item = items[0];
-    filled(&node, id, item, "Hat", &files("m1", "x1", "t1")).await;
-    assert_eq!(publish(&node, id, 1).await.0, 200);
+    const MANAGER_KEY: &str = "0x9393939393939393939393939393939393939393939393939393939393939393";
+    let approved = hat("Hat", "A hat", "hat", "old");
+    let files = wears("m1", "x1", "t1");
+    let (id, item, urn) = on_chain(&node, "Approved", &approved, &files).await;
+    // The other reader holds the minter role, which edits nothing.
+    sqlx::query("UPDATE shop.collections SET managers = ARRAY[$1], minters = ARRAY[$2]")
+        .bind(address(MANAGER_KEY))
+        .bind(address(STRANGER_KEY))
+        .execute(&node.pool)
+        .await
+        .unwrap();
     curated(&node, id, "approved").await;
-    let chain_item: String =
-        sqlx::query_scalar("SELECT blockchain_item_id FROM builder.items WHERE id = $1")
+    let latest = data(&node, Some(OWNER_KEY), &format!("/v1/items/{item}")).await;
+    let metrics: Value = serde_json::from_str(APPROVED_METRICS).unwrap();
+    super::support::deployed(
+        &node.state.items,
+        &urn,
+        json!({ "name": "Hat", "description": "A hat", "thumbnail": "thumbnail.png",
+                "metrics": metrics, "data": latest["data"] }),
+        &[
+            ("model.glb", b"m1"),
+            ("texture.png", b"x1"),
+            ("thumbnail.png", b"t1"),
+        ],
+    )
+    .await;
+    let contents_path = format!("/v1/items/{}/0/contents", contract_of(&node.pool, id).await);
+
+    for (what, saved, saved_files) in [
+        ("the tags alone", hat("Hat", "A hat", "hat", "new"), files),
+        (
+            "the metrics, permissions and utility alone",
+            {
+                let mut fields = approved.clone();
+                fields["metrics"] = json!({ "triangles": 9, "materials": 9, "textures": 9, "meshes": 9, "bodies": 9, "entities": 9 });
+                fields["data"]["requiredPermissions"] = json!(["OPEN_EXTERNAL_LINK"]);
+                fields["utility"] = json!("shines");
+                fields
+            },
+            files,
+        ),
+    ] {
+        write(&node, id, item, &saved, &saved_files).await;
+        assert_eq!(sent_files(&node.pool, item).await, None, "{what}");
+        for key in [OWNER_KEY, MANAGER_KEY, CURATOR_KEY, STRANGER_KEY] {
+            for body in seen(&node, key, id, item).await {
+                assert_eq!(body.get("unsent_changes"), None, "{what}");
+                assert_eq!(body["data"]["tags"], saved["data"]["tags"], "{what}");
+            }
+        }
+    }
+
+    for (what, saved, saved_files) in [
+        ("the name", hat("Secret", "A hat", "hat", "new"), files),
+        ("the description", hat("Hat", "Secret", "hat", "new"), files),
+        ("the data", hat("Hat", "A hat", "helmet", "new"), files),
+        (
+            "the thumbnail",
+            hat("Hat", "A hat", "hat", "new"),
+            wears("m1", "x1", "t2"),
+        ),
+        (
+            "the model",
+            hat("Hat", "A hat", "hat", "new"),
+            wears("m2", "x1", "t1"),
+        ),
+        (
+            "everything",
+            hat("Secret", "Secret", "helmet", "new"),
+            wears("m3", "x3", "t3"),
+        ),
+    ] {
+        write(&node, id, item, &approved, &files).await;
+        sqlx::query("UPDATE builder.items SET sent_files = NULL WHERE id = $1")
             .bind(item)
-            .fetch_one(&node.pool)
+            .execute(&node.pool)
             .await
             .unwrap();
-    let contents_path = format!(
-        "/v1/items/{}/{chain_item}/contents",
-        contract_of(&node.pool, id).await
-    );
-    let owner = address(OWNER_KEY);
-    let held = |pool| {
-        let owner = owner.clone();
-        async move {
-            crate::access::unpublished(pool, &owner)
-                .await
-                .unwrap()
-                .files
-        }
-    };
-    let before = held(&node.pool).await;
-
-    // What each step leaves flagged, and which files it keeps private.
-    for (what, saved, flagged, private) in [
-        (
-            "the thumbnail alone",
-            files("m1", "x1", "t2"),
-            false,
-            vec![],
-        ),
-        ("the model", files("m2", "x1", "t2"), true, vec!["m2"]),
-        ("undone", files("m1", "x1", "t2"), false, vec![]),
-        ("again", files("m2", "x2", "t2"), true, vec!["m2", "x2"]),
-    ] {
-        filled(&node, id, item, "Cap", &saved).await;
-        for key in [OWNER_KEY, CURATOR_KEY, STRANGER_KEY] {
-            let (status, body) = call(
-                &node.app,
-                Some(key),
-                "GET",
-                &format!("/v1/items/{item}"),
-                None,
-            )
-            .await;
-            assert_eq!(status, 200, "{what}: {body}");
-            assert_eq!(body["data"]["name"], "Cap", "{what}");
-            assert_eq!(
-                body["data"].get("has_unsent_files"),
-                flagged.then_some(&json!(true)),
-                "{what}"
-            );
-        }
-        let (_, contents) = call(&node.app, None, "GET", &contents_path, None).await;
-        for (file, content) in saved {
-            let hidden = private.contains(&content);
-            let expected = if hidden { 404 } else { 200 };
-            for key in [None, Some(CURATOR_KEY), Some(STRANGER_KEY)] {
-                assert_eq!(
-                    file_status(&node, key, content).await,
-                    expected,
-                    "{what}: {content}"
-                );
+        write(&node, id, item, &saved, &saved_files).await;
+        let bytes: Vec<(&str, &[u8])> = saved_files
+            .iter()
+            .map(|(f, c)| (*f, c.as_bytes()))
+            .collect();
+        for key in [OWNER_KEY, MANAGER_KEY] {
+            for body in seen(&node, key, id, item).await {
+                assert_eq!(body["unsent_changes"], "visible", "{what}");
+                assert_eq!(body["approved_thumbnail"], json!(hash("t1")), "{what}");
+                assert_eq!(body["name"], saved["name"], "{what}");
+                assert_eq!(body["contents"], contents_of(&bytes), "{what}");
             }
-            assert_eq!(file_status(&node, Some(OWNER_KEY), content).await, 200);
+        }
+        for key in [CURATOR_KEY, STRANGER_KEY] {
+            for body in seen(&node, key, id, item).await {
+                assert_eq!(body["unsent_changes"], "approved", "{what}");
+                assert_eq!(body.get("approved_thumbnail"), None, "{what}");
+                assert_eq!(
+                    [&body["name"], &body["description"], &body["thumbnail"]],
+                    ["Hat", "A hat", "thumbnail.png"],
+                    "{what}"
+                );
+                assert_eq!(
+                    (
+                        &body["data"]["category"],
+                        &body["data"]["tags"],
+                        &body["metrics"]
+                    ),
+                    (&json!("hat"), &json!(["new"]), &metrics),
+                    "{what}: the tags are live"
+                );
+                assert_eq!(
+                    body["data"]["representations"], latest["data"]["representations"],
+                    "{what}"
+                );
+                assert_eq!(
+                    body["contents"],
+                    contents_of(&[
+                        ("model.glb", b"m1"),
+                        ("texture.png", b"x1"),
+                        ("thumbnail.png", b"t1")
+                    ]),
+                    "{what}"
+                );
+                assert!(
+                    [Value::Null, json!("approvedhash")].contains(&body["local_content_hash"]),
+                    "{what}: {body}"
+                );
+                for hash in body["contents"].as_object().unwrap().values() {
+                    let path = format!("/v1/storage/contents/{}", hash.as_str().unwrap());
+                    assert_eq!(
+                        call(&node.app, None, "GET", &path, None).await.0,
+                        200,
+                        "{what}"
+                    );
+                }
+            }
+        }
+        let contents = data(&node, None, &contents_path).await;
+        assert_eq!(contents["model.glb"], json!(hash("m1")), "{what}");
+        assert_eq!(contents["thumbnail.png"], json!(hash("t1")), "{what}");
+    }
+    for (content, anyone) in [("m1", 200), ("m3", 404), ("x3", 404), ("t3", 404)] {
+        for key in [None, Some(CURATOR_KEY), Some(STRANGER_KEY)] {
+            assert_eq!(file_status(&node, key, content).await, anyone, "{content}");
+        }
+        for key in [OWNER_KEY, MANAGER_KEY] {
             assert_eq!(
-                contents["data"].get(file),
-                (!hidden).then_some(&json!(hash(content))),
-                "{what}: {contents}"
+                file_status(&node, Some(key), content).await,
+                200,
+                "{content}"
             );
         }
     }
+    let found = async |key, name: &str| {
+        let path = format!("/v1/collections/{id}/items?name={name}");
+        data(&node, Some(key), &path)
+            .await
+            .as_array()
+            .unwrap()
+            .len()
+    };
     assert_eq!(
-        held(&node.pool).await - before,
-        2,
-        "the unsent files count as drafts do"
+        (
+            found(OWNER_KEY, "secret").await,
+            found(OWNER_KEY, "hat").await
+        ),
+        (1, 0)
     );
+    for key in [CURATOR_KEY, STRANGER_KEY] {
+        assert_eq!(
+            (found(key, "secret").await, found(key, "hat").await),
+            (0, 1),
+            "a search finds what it shows"
+        );
+    }
 
     settle_validations(&node.pool).await;
+    advance(chrono::Duration::seconds(1));
+    assert_eq!(
+        post(&node, CURATOR_KEY, id, "curation", json!({})).await.0,
+        200
+    );
+    for body in seen(&node, CURATOR_KEY, id, item).await {
+        assert_eq!(
+            body["unsent_changes"], "approved",
+            "a review the curator opened"
+        );
+    }
+    reject_as_curator(&node, id).await;
     advance(chrono::Duration::seconds(1));
     assert_eq!(
         post(&node, OWNER_KEY, id, "curation", json!({})).await.0,
         200
     );
-    assert_eq!(file_status(&node, None, "m2").await, 200, "sent");
-    let (_, body) = call(
-        &node.app,
-        Some(CURATOR_KEY),
-        "GET",
-        &format!("/v1/items/{item}"),
-        None,
+    for key in [OWNER_KEY, CURATOR_KEY, STRANGER_KEY] {
+        for body in seen(&node, key, id, item).await {
+            assert_eq!(body.get("unsent_changes"), None, "sent");
+            assert_eq!(body["name"], "Secret");
+        }
+    }
+    assert_eq!(file_status(&node, None, "m3").await, 200, "sent");
+}
+
+#[tokio::test]
+async fn an_item_never_approved_shows_its_name_alone_while_it_has_unsent_changes() {
+    let Some(node) = flow_node().await else {
+        return;
+    };
+    let files = wears("m1", "x1", "t1");
+    let (id, item, _) = on_chain(&node, "Never", &hat("Hat", "A hat", "hat", "old"), &files).await;
+    sqlx::query("UPDATE shop.collections SET is_approved = false")
+        .execute(&node.pool)
+        .await
+        .unwrap();
+    curated(&node, id, "rejected").await;
+    for key in [CURATOR_KEY, STRANGER_KEY] {
+        for body in seen(&node, key, id, item).await {
+            assert_eq!(
+                (&body["description"], body.get("unsent_changes")),
+                (&json!("A hat"), None),
+                "rejected as sent"
+            );
+        }
+    }
+    write(
+        &node,
+        id,
+        item,
+        &hat("Cap", "Secret", "helmet", "new"),
+        &files,
     )
     .await;
-    assert_eq!(body["data"].get("has_unsent_files"), None);
+    assert_eq!(
+        seen(&node, OWNER_KEY, id, item).await[0]["description"],
+        "Secret"
+    );
+    for key in [CURATOR_KEY, STRANGER_KEY] {
+        for body in seen(&node, key, id, item).await {
+            assert_eq!(body["unsent_changes"], "withheld");
+            assert_eq!(body["name"], "Cap");
+            assert_eq!(
+                body["data"],
+                json!({ "tags": ["new"], "representations": [] })
+            );
+            assert_eq!(body["contents"], json!({}));
+            assert_eq!(body["rarity"], "common", "the chain's");
+            for hidden in [
+                "description",
+                "thumbnail",
+                "metrics",
+                "video",
+                "utility",
+                "mappings",
+            ] {
+                assert_eq!(body[hidden], Value::Null, "{hidden}");
+            }
+            assert!(body.get("local_content_hash").is_none_or(Value::is_null));
+        }
+    }
+    let path = format!("/v1/items/{}/0/contents", contract_of(&node.pool, id).await);
+    assert_eq!(data(&node, None, &path).await, json!({}));
+}
+
+#[tokio::test]
+async fn a_claim_leaves_out_an_item_changed_again_since_its_review() {
+    let Some(node) = flow_node().await else {
+        return;
+    };
+    let (id, items) = published(&node, "Claimed", 2).await;
+    curated(&node, id, "rejected").await;
+    resave(&node, id, items[0], 0, &unique("unsent")).await;
+    let (_, claimed) = claim(&node).await;
+    let claimed: Vec<&Value> = claimed["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| &item["itemId"])
+        .collect();
+    assert_eq!(claimed, [&json!(items[1])]);
 }

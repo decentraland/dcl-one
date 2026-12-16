@@ -49,6 +49,7 @@ worlds = "worlds"
 [edges]
 builder = [
   "content.active_pointers",
+  "content.content_files",
   "content.deployments",
   "shop.collections",
   "shop.items",

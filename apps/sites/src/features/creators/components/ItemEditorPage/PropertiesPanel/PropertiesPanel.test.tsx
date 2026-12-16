@@ -343,7 +343,7 @@ describe('PropertiesPanel', () => {
 
   describe.each([
     ['a draft', {}],
-    ['a published item with unsent files', { isPublished: true, hasUnsentFiles: true }]
+    ['a published item with unsent changes', { isPublished: true, unsentChanges: 'visible' as const }]
   ])('when the panel of %s, a smart wearable, shows its stored video', (_kind, published) => {
     let smartWithVideo: Item
     const videoReads = () => builder.fetchContent.mock.calls.filter(([hash]) => hash === 'bafyvideo')

@@ -1443,6 +1443,9 @@ async fn a_changes_submission_with_the_flow_on_waits_for_the_running_review_and_
         before,
         "refused before anything is written"
     );
+    assert_eq!(claim(&node).await.0, 204, "the edit was never sent");
+    let (status, body) = post(&node, OWNER_KEY, id, "curation", json!({})).await;
+    assert_eq!(status, 200, "{body}");
     let (_, claimed) = claim(&node).await;
     assert_eq!(
         verdict(&node, id, &result_of(&claimed, "passed")).await.0,

@@ -30,9 +30,10 @@ use uuid::Uuid;
 use super::forum::{Created, Failure, Forum, Topic};
 use super::forum_text::{self, PostCollection, PostItem};
 use super::slack::shorten;
-use crate::access::{self, CollectionManage, ForumReply};
+use crate::access::{self, CollectionManage, ForumReply, View};
 use crate::chain_state;
 use crate::http::ApiError;
+use crate::items::{ItemsComponent, body::Reached, listing};
 use crate::{SharedState, State};
 
 /// How long a claim keeps other requests from asking the forum.
@@ -90,23 +91,46 @@ enum Claimed {
 }
 
 /// The first [`forum_text::MAX_ITEMS`] items of the collection `id` a post
-/// lists, of `only` when given, in creation order.
+/// lists, of `only` when given, in creation order, as anyone reads them.
 async fn post_items(
     conn: &mut sqlx::PgConnection,
+    store: &ItemsComponent,
     id: Uuid,
     only: Option<&[Uuid]>,
 ) -> Result<Vec<PostItem>, ApiError> {
-    Ok(sqlx::query_as(
+    let mut items: Vec<PostItem> = sqlx::query_as(
         "SELECT i.id, i.name, i.description, i.rarity, i.data->>'category' AS category, \
-           (SELECT ic.hash FROM builder.item_contents ic WHERE ic.item_id = i.id AND ic.file = i.thumbnail) AS thumbnail_hash \
+           COALESCE((SELECT ic.hash FROM builder.item_contents ic WHERE ic.item_id = i.id AND ic.file = i.thumbnail), '') \
+             AS thumbnail_hash, i.sent_files IS NOT NULL AS unsent \
          FROM builder.items i WHERE i.collection_id = $1 AND ($3::uuid[] IS NULL OR i.id = ANY($3)) \
          ORDER BY i.created_at, i.id LIMIT $2",
     )
     .bind(id)
     .bind(crate::shared::casts::len_i64(forum_text::MAX_ITEMS))
     .bind(only)
-    .fetch_all(conn)
-    .await?)
+    .fetch_all(&mut *conn)
+    .await?;
+    let parsed = |text: &str| {
+        serde_json::from_str::<Value>(text)
+            .map_err(|e| ApiError::internal(format!("item JSON: {e}")))
+    };
+    for item in items.iter_mut().filter(|item| item.unsent) {
+        let shown =
+            listing::bodies_in(conn, store, &[item.id], Reached::InList, View::Public, None)
+                .await?
+                .pop()
+                .ok_or_else(ApiError::item_does_not_exist)?;
+        let files = parsed(shown.contents.get())?;
+        item.category = parsed(shown.data.get())?["category"]
+            .as_str()
+            .map(str::to_string);
+        item.thumbnail_hash = shown
+            .thumbnail
+            .and_then(|file| files[file.as_str()].as_str().map(str::to_string));
+        item.name = shown.name;
+        item.description = shown.description;
+    }
+    Ok(items)
 }
 
 async fn claim(state: &State, asker: Asker<'_>) -> Result<Claimed, ApiError> {
@@ -162,7 +186,7 @@ async fn claim(state: &State, asker: Asker<'_>) -> Result<Claimed, ApiError> {
         )
         .with_data(json!({ "id": id })));
     }
-    let items = post_items(&mut tx, id, only).await?;
+    let items = post_items(&mut tx, &state.items, id, only).await?;
     sqlx::query(
         "UPDATE builder.collections SET forum_claimed_at = timezone('UTC', clock_timestamp()) WHERE id = $1",
     )
@@ -352,7 +376,7 @@ async fn publish_topic(state: &State, id: Uuid, items: Option<&[Uuid]>) {
                     id,
                     name,
                     contract: None,
-                    items: post_items(&mut conn, id, Some(items)).await?,
+                    items: post_items(&mut conn, &state.items, id, Some(items)).await?,
                 };
                 drop(conn);
                 let old = forum

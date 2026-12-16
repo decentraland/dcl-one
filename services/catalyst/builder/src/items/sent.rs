@@ -1,16 +1,34 @@
-//! `builder.items.sent_files`: while a public item holds a file change nobody
-//! sent to review, the hashes it named before the change; NULL otherwise.
+//! `builder.items.sent_files`: while a public item holds a change nobody sent
+//! to review, the hashes it named before the change; NULL otherwise.
 
 use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::chain_state::DecisionView;
+use crate::content::JsJson;
 use crate::curation::{ITEM_CURATED, newest_item_curation};
 use crate::http::ApiError;
 
+/// Whether a save changes what a review reads of an item's `data`: anything
+/// but its tags, live without a review, and its permissions, which no entity
+/// holds, so nothing could send them.
+pub(crate) fn data_changed(before: &str, after: &JsJson) -> Result<bool, ApiError> {
+    let before: JsJson = serde_json::from_str(before)
+        .map_err(|e| ApiError::internal(format!("stored item data: {e}")))?;
+    let reviewed = |data: &JsJson| -> std::collections::BTreeMap<String, JsJson> {
+        data.as_object()
+            .unwrap_or_default()
+            .iter()
+            .filter(|(key, _)| !["tags", "requiredPermissions"].contains(&key.as_str()))
+            .cloned()
+            .collect()
+    };
+    Ok(reviewed(&before) != reviewed(after))
+}
+
 /// Records a save of `item` on the save's transaction, once its new names are
 /// written. A public item with no review open keeps the first `replaced`, the
-/// hashes it named before a save that changed them (`None`: unchanged); any
+/// hashes it named before a save that changed it (`None`: unchanged); any
 /// other item has nothing unsent, since an open review takes the saved files.
 pub(crate) async fn on_save(
     conn: &mut PgConnection,

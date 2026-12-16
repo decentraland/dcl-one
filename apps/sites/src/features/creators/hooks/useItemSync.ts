@@ -3,14 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { fetchEntitiesByPointers } from '@/data/lib/creators/catalyst'
 import { useCollectionCuration } from './useCuration'
 import type { Collection } from '@/data/lib/creators/collections'
-import {
-  ItemSyncStatus,
-  buildApprovedItem,
-  getItemSyncStatus,
-  mapEntitiesByItemId,
-  withoutUnsentFiles,
-  type ItemSync
-} from '@/data/lib/creators/itemSync'
+import { ItemSyncStatus, getItemSyncStatus, mapEntitiesByItemId, type ItemSync } from '@/data/lib/creators/itemSync'
 import type { Item } from '@/data/lib/creators/items'
 
 /** The deployed entities of a collection's items, shared with the approval flow so it plans from what the editor shows. */
@@ -76,32 +69,4 @@ export function useItemSyncs(
     }
     return syncs
   }, [items, entities, curationPending, curationLoaded, entitiesLoaded, lookupFailed])
-}
-
-/** Why an item has no files to show: its approved version is loading, was never approved, or couldn't be read. */
-export type MissingFiles = 'loading' | 'none' | 'failed'
-
-/**
- * The items as this viewer may open them: where it can't read an item's unsent files, the approved version stands in,
- * and `missing` says why an item has none, left with its text and thumbnail alone. `replaced` holds the ids of both.
- */
-export function useVisibleItems(collection: Collection | undefined, items: Item[], readsUnsentFiles: boolean) {
-  const replaces = !readsUnsentFiles && items.some(item => item.hasUnsentFiles)
-  const { query } = useItemEntities(collection, items, replaces)
-  const { data: entities, isError } = query
-  return useMemo(() => {
-    const missing = new Map<string, MissingFiles>()
-    const replaced = new Set<string>()
-    if (!replaces) return { items, missing, replaced }
-    const byItemId = mapEntitiesByItemId(items, entities ?? [])
-    const visible = items.map(item => {
-      if (!item.hasUnsentFiles) return item
-      replaced.add(item.id)
-      const entity = byItemId.get(item.id)
-      if (entity) return buildApprovedItem(item, entity)
-      missing.set(item.id, entities ? 'none' : isError ? 'failed' : 'loading')
-      return withoutUnsentFiles(item)
-    })
-    return { items: visible, missing, replaced }
-  }, [items, replaces, entities, isError])
 }

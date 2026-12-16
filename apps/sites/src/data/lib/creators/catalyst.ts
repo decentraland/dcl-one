@@ -36,11 +36,9 @@ export async function fetchEntitiesByPointers(pointers: string[]): Promise<Entit
   return (await response.json()) as Entity[]
 }
 
-export const getDeployedFileUrl = (hash: string) => `${contentUrl()}/contents/${hash}`
-
 /** One deployed file by hash. */
 export async function fetchCatalystContent(hash: string): Promise<Blob> {
-  const response = await fetch(getDeployedFileUrl(hash))
+  const response = await fetch(`${contentUrl()}/contents/${hash}`)
   if (!response.ok) {
     await response.body?.cancel()
     throw new Error(`catalyst request failed: contents/${hash} (${response.status})`)

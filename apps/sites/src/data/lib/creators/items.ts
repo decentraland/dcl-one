@@ -93,6 +93,12 @@ export const IMAGE_WEARABLE_METRICS: ItemMetrics = {
   entities: 1
 }
 
+/**
+ * What the node answers of changes not sent to review: the changes themselves, to who edits the item; to everyone
+ * else the approved version, or, for an item never approved, its name with no files (`withheld`).
+ */
+export type UnsentChanges = 'visible' | 'approved' | 'withheld'
+
 export type Item = {
   id: string
   name: string
@@ -123,10 +129,10 @@ export type Item = {
   isMappingComplete?: boolean
   /** Linked items only: the content hash of the entity the Catalyst holds, once approved. */
   catalystContentHash?: string
-  /** Some file was changed after publishing and never sent to review: only who can edit the item reads those. */
-  hasUnsentFiles?: boolean
-  /** Set by `buildApprovedItem`: its files, thumbnail and video aside, are the deployed entity's. */
-  isApprovedVersion?: boolean
+  /** Set on a published item with changes its creator hasn't sent to review: which version this is. */
+  unsentChanges?: UnsentChanges
+  /** The content hash of the approved version's thumbnail, while `unsentChanges` is `visible`. */
+  approvedThumbnail?: string
   type: ItemType
   data: ItemData
   metrics?: ItemMetrics
@@ -134,6 +140,9 @@ export type Item = {
   createdAt: number
   updatedAt: number
 }
+
+/** What decides who reads an item's stored files. */
+export type ItemFileAccess = Pick<Item, 'isPublished' | 'unsentChanges'>
 
 /** All distinct body shapes across an item's representations. */
 function getBodyShapes(item: Item): string[] {

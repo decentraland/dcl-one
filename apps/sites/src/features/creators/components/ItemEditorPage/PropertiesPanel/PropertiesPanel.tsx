@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch } from 'react'
 import { publicItemFileSrc, useItemFile } from '../../../hooks/useItemFileSrc'
-import { isPrivateDraft } from '@/data/lib/creators/preview'
 import { ActionsMenu, ActionsMenuDivider, ActionsMenuItem } from '../../ActionsMenu'
 import { Button } from '../../Button'
 import { CategorySelect } from '../../CategorySelect'
@@ -168,10 +167,11 @@ export function PropertiesPanel({
   )
   const nameInvalid = draft.name.length > 0 && !isValidItemName(draft.name)
   const descriptionInvalid = !isValidItemDescription(draft.description)
+  const hasData = item.unsentChanges !== 'withheld'
   const thumbnailHash = item.contents[item.thumbnail]
   const videoHash = item.contents[VIDEO_PATH]
   const draftVideoUrl = useObjectURL(draft.video)
-  const publicVideoUrl = isPrivateDraft(item) ? null : publicItemFileSrc(item, videoHash)
+  const publicVideoUrl = publicItemFileSrc(item, videoHash)
   const storedVideo = useItemFile(videoHash, isVideoOpen && !draft.video)
   const readVideoUrl = useObjectURL(storedVideo.data)
   const videoUrl = draftVideoUrl ?? publicVideoUrl ?? readVideoUrl
@@ -504,18 +504,19 @@ export function PropertiesPanel({
             />
           </label>
         )}
-        <div className={styles.field}>
-          <span className={styles.fieldLabel}>{t('item_editor.basics.category')}</span>
-          <CategorySelect
-            value={draft.category}
-            // The options follow the item's files, which a reader may not have; what it is never changes for them.
-            categories={disabled && draft.category ? [draft.category] : categories}
-            disabled={disabled}
-            tone="dark"
-            testId={`${testId}-category`}
-            onChange={category => dispatch({ type: 'setCategory', category })}
-          />
-        </div>
+        {hasData && (
+          <div className={styles.field}>
+            <span className={styles.fieldLabel}>{t('item_editor.basics.category')}</span>
+            <CategorySelect
+              value={draft.category}
+              categories={categories}
+              disabled={disabled}
+              tone="dark"
+              testId={`${testId}-category`}
+              onChange={category => dispatch({ type: 'setCategory', category })}
+            />
+          </div>
+        )}
         {!isLinked && (
           <div className={styles.field}>
             <span className={styles.fieldLabel}>
@@ -535,7 +536,7 @@ export function PropertiesPanel({
         )}
       </EditorSection>
 
-      {isLinked && linkedContract && (
+      {hasData && isLinked && linkedContract && (
         <EditorSection title={t('mapping_editor.label')} testId={`${testId}-mapping`}>
           <MappingEditor
             key={`${item.id}:${revision}`}
@@ -552,7 +553,7 @@ export function PropertiesPanel({
         </EditorSection>
       )}
 
-      {isWearable && (
+      {hasData && isWearable && (
         <EditorSection title={t('item_editor.overrides.title')} testId={`${testId}-overrides`}>
           <HidesEditor
             contents={contents}
@@ -565,7 +566,7 @@ export function PropertiesPanel({
         </EditorSection>
       )}
 
-      {isEmote && (
+      {hasData && isEmote && (
         <EditorSection title={t('item_editor.animation.title')} testId={`${testId}-animation`}>
           <div className={styles.segmented} role="radiogroup" aria-label={t('add_items_modal.play_mode')}>
             {[EmotePlayMode.LOOP, EmotePlayMode.SIMPLE].map(mode => {
@@ -649,7 +650,7 @@ export function PropertiesPanel({
         )}
       </EditorSection>
 
-      {isWearable && (
+      {hasData && isWearable && (
         <EditorSection title={t('item_editor.options.title')} testId={`${testId}-options`}>
           {vrmFlag.enabled && (
             <div className={styles.toggle}>

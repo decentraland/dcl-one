@@ -1,5 +1,4 @@
 import { currentSession, signedFetch } from '../auth'
-import { getDeployedFileUrl } from '../catalyst'
 import type { Item } from '../items'
 import { BuilderServerError, baseUrl } from './transport'
 
@@ -11,16 +10,10 @@ const assertContentHash = (hash: string) => {
   if (!CONTENT_HASH.test(hash)) throw new BuilderServerError(`Not a content hash: ${hash}`, 0)
 }
 
-/** The Builder drops an approved file once a save stops naming it; the content server still holds it. */
-const readStored = async (hash: string, signal?: AbortSignal) => {
+const readStored = (hash: string, signal?: AbortSignal) => {
   assertContentHash(hash)
   const init: RequestInit = { signal, cache: 'no-store' }
-  const stored = await signedFetch(currentSession()?.address, baseUrl(), `/storage/contents/${hash}`, init)
-  if (stored.status !== 404) return stored
-  const deployed = await fetch(getDeployedFileUrl(hash), init).catch(() => null)
-  const [answer, unused] = deployed?.ok ? [deployed, stored] : [stored, deployed]
-  await unused?.body?.cancel()
-  return answer
+  return signedFetch(currentSession()?.address, baseUrl(), `/storage/contents/${hash}`, init)
 }
 
 /**

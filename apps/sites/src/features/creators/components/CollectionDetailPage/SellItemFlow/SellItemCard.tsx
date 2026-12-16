@@ -1,10 +1,9 @@
 import { useTranslation } from '@/data/lib/creators/intl'
-import { getContentsStorageUrl } from '@/data/lib/creators/builder'
 import { EmotePlayMode } from '@/data/lib/creators/itemFactory'
 import { ItemType, getItemBodyShapeType, getItemSales, isSmartWearable, type Item } from '@/data/lib/creators/items'
 import { SmartIcon } from '../../Icons'
 import { BodyShapeIcon, CategoryIcon, PlayModeIcon } from '../../ItemIcons'
-import { ItemThumbnail } from '../../ItemThumbnail'
+import { ItemFileThumbnail } from '../../ItemThumbnail'
 import { RarityPill } from '../../RarityPill'
 import styles from './SellItemModal.module.css'
 
@@ -27,7 +26,7 @@ export function SellItemCard({ item, showAvailability = false }: Props) {
   return (
     <div className={styles.card} data-testid="sell-item-card">
       <div className={styles.cardThumb}>
-        <ItemThumbnail src={thumbnailHash ? getContentsStorageUrl(thumbnailHash) : null} rarity={item.rarity} />
+        <ItemFileThumbnail item={item} hash={thumbnailHash} rarity={item.rarity} />
       </div>
       <div className={styles.cardBody}>
         <h3 className={styles.cardName} title={item.name}>
