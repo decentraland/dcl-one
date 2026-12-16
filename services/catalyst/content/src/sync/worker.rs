@@ -699,15 +699,22 @@ fn spawn_failed_deployment_jobs(
 
 async fn prune(ctx: &JobContext, pool: PgPool, ttl_days: i64) {
     ctx.progress("pruning failed deployments");
-    run_prune_loop(
-        pool,
-        ttl_days,
-        ctx.cancel.clone(),
-        move |outcome| match outcome {
-            Ok(pruned) => ctx.progress(format!("pruned {pruned}")),
-            Err(e) => ctx.error(e.to_string()),
-        },
-    )
+    let mut last_success = None;
+    run_prune_loop(pool, ttl_days, ctx.cancel.clone(), move |outcome| {
+        match outcome {
+            Ok(pruned) => {
+                let now = chrono::Utc::now().to_rfc3339();
+                ctx.progress(format!("pruned {pruned} at {now}"));
+                last_success = Some(now);
+            }
+            Err(e) => {
+                ctx.error(e.to_string());
+                let last = last_success.as_deref().unwrap_or("none on this lease");
+                ctx.progress(format!("prune failed, retry pending, last success: {last}"));
+            }
+        }
+        ctx.pass_done();
+    })
     .await;
 }
 
@@ -729,10 +736,7 @@ pub fn start_failed_deployments(
         jobs.spawn_leased("failed-deployments", move |ctx| {
             let pool = pool.clone();
             async move {
-                // Lease loss can arrive while the prune is waiting for a pool slot.
-                ctx.cancel
-                    .run_until_cancelled(prune(&ctx, pool, settings.prune_ttl_days))
-                    .await;
+                prune(&ctx, pool, settings.prune_ttl_days).await;
                 Ok(())
             }
         });
@@ -1103,7 +1107,11 @@ mod tests {
                 if owner().is_some_and(|lease| lease.generation > original.generation)
                     && jobs.report().iter().any(|job| {
                         job.name == "failed-deployments"
-                            && job.progress.as_deref() == Some("pruned 0")
+                            && job.passes == 1
+                            && job
+                                .progress
+                                .as_deref()
+                                .is_some_and(|s| s.starts_with("pruned 0 at "))
                     })
                 {
                     break;
