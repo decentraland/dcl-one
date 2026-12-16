@@ -131,6 +131,7 @@ describe('an item with files its creator has not sent to review', () => {
     const { page, requested, sent } = await open(shown, { data: { catalystEntities: [entityOf(shown.item)] } })
     await expect.poll(() => sent.some(text => text.includes(`/content/contents/${APPROVED}`)), { timeout: 30_000 }).toBe(true)
     await capture(`approved-model-${who.replace(/\W+/g, '-')}`)
+    expect(await page.$('[data-testid="editor-preview"]')).toBeNull()
     expect(sent.join()).not.toContain(UNSENT)
     expect(requested.filter(url => url.includes(UNSENT))).toEqual([])
   })

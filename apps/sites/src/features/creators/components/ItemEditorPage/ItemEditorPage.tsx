@@ -696,7 +696,7 @@ const ItemEditorPage = () => {
           onOpen={onValidationOpen}
         />
       )}
-      {collection && (mode === 'review' || (mode === 'edit' && hasRole)) && (
+      {collection && (mode === 'review' || readsUnsentFiles) && (
         <EditorPreviewLaunch
           collectionId={collection.id}
           itemCount={items.length}

@@ -813,10 +813,8 @@ const CollectionDetailPage = () => {
                   collection={collection}
                   address={address}
                   onPreviewInWorld={
-                    // The desktop client asks for the latest files, which a minter can't read while they are unsent.
-                    hasItems && (canManage || !allItems?.some(item => item.hasUnsentFiles))
-                      ? () => previewCollectionFromDetail(collection.id, total)
-                      : undefined
+                    // Only for who edits the items: a minter just sends copies of what is already approved.
+                    hasItems && canManage ? () => previewCollectionFromDetail(collection.id, total) : undefined
                   }
                   items={allItems}
                   showActivity={autoCuration && !!curationAddress && !!standardCollection?.isPublished}
