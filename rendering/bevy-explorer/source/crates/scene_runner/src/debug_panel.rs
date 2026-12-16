@@ -1,5 +1,7 @@
 use std::collections::HashSet;
 
+use bevy::diagnostic::DiagnosticsStore;
+use bevy::render::texture::{BC7_BYTES_AVOIDED, BC7_UPLOADS_AVOIDED};
 use bevy::{asset::RenderAssetUsages, prelude::*, render::render_resource::PrimitiveTopology};
 use bevy_console::ConsoleCommand;
 use common::structs::PrimaryUser;
@@ -232,6 +234,8 @@ impl Plugin for SceneDebugPanelPlugin {
                 fields: &[
                     ("Resident image assets", "count"),
                     ("Retained image bytes (CPU)", "bytes"),
+                    ("BC7 uploads avoided (web)", "bc7UploadsAvoided"),
+                    ("BC7 bytes avoided (web)", "bc7BytesAvoided"),
                 ],
                 actions: &[],
                 inputs: &[],
@@ -806,14 +810,28 @@ fn scene_list_state(mut input: ConsoleCommand<SceneListState>, list: Res<SceneLi
 #[command(name = "/texture_cache_state")]
 struct TextureState;
 
-fn texture_state(mut input: ConsoleCommand<TextureState>, images: Res<Assets<Image>>) {
+fn texture_state(
+    mut input: ConsoleCommand<TextureState>,
+    images: Res<Assets<Image>>,
+    diagnostics: Res<DiagnosticsStore>,
+) {
     if input.take().is_some() {
         let bytes: usize = images
             .iter()
             .filter_map(|(_, image)| image.data.as_ref())
             .map(Vec::len)
             .sum();
-        input.reply_ok(json!({"count":images.len(),"bytes":bytes}).to_string());
+        let value = |path: &bevy::diagnostic::DiagnosticPath| {
+            diagnostics
+                .get(path)
+                .and_then(|d| d.value())
+                .unwrap_or_default()
+        };
+        let uploads_avoided = value(&BC7_UPLOADS_AVOIDED) as usize;
+        let bytes_avoided = value(&BC7_BYTES_AVOIDED) as u64;
+        input.reply_ok(
+            json!({"count":images.len(),"bytes":bytes,"bc7UploadsAvoided":uploads_avoided,"bc7BytesAvoided":bytes_avoided}).to_string(),
+        );
     }
 }
 

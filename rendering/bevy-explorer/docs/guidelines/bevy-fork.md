@@ -77,6 +77,19 @@ across workers:
 
 ## GPU upload and render assets
 
+- On web, the glTF loader removes `COPY_DST` from embedded sampled BC7 images eligible
+  for sharing (single-level, single-layer, block-aligned 2D images of at least `MIN_BC7_BYTES` bytes).
+  Only `RenderAssetUsages::RENDER_WORLD` qualifies. First-visit processed copies keep
+  main-world pixels for the swap and skip sharing. Clear `bc7_digest` when replacing
+  pixels. Debug builds verify the stamp before sharing. The in-place reuse branch in `GpuImage::prepare_asset` requires `COPY_DST`
+  in the declared usage. wgpu adds it for the initial upload.
+  The loader hashes the pixels before publishing the image. The renderer shares immutable
+  storage by dimensions, format and BLAKE3 digest. Views and
+  samplers stay per image. The per-world index holds up to `MAX_BC7_INDEX_ENTRIES` weak references and
+  discards expired entries first. A full index of live textures skips new entries.
+  The web debug panel shows `render/bc7_uploads_avoided` and `render/bc7_bytes_avoided`,
+  the cumulative number and payload size of uploads skipped since startup.
+
 - Byte-budgeted, prioritised per-frame uploads: `RenderAssetTransferPriority`,
   `RenderAssetBytesPerFrame::new_with_priorities`, `request_bytes`. `RenderAssets` keeps the
   previous GPU copy while a re-upload is pending (`get_latest`, `set_stale`), and GPU textures
@@ -86,7 +99,8 @@ across workers:
 - `Material2dPlugin` prepares its materials after `GpuImage`, as `MaterialPlugin` does, so a
   2D material changed in the same frame as its image binds the new texture.
 - A re-prepared `GpuImage` reuses the previous texture view only when it reuses the texture;
-  a texture without `COPY_DST` is re-created even at an unchanged size.
+  an immutable texture without `COPY_DST` can still be reused on a shared upload hit.
+  A miss recreates that texture even when its size is unchanged.
 - `immediate_upload` on `Image`, `Mesh` and font atlases, and as a glTF loader setting, to
   bypass the byte budget.
 - **Fallback materials**: `ExtendedMaterial` renders its base while the extension's assets
@@ -192,7 +206,7 @@ across workers:
 - Every compressed decode (basis, dds, ktx2) gets the caller's asset usage, which upstream
   leaves at the default: a cached dds loads with `RENDER_WORLD` as its first load did.
 - The patched crates' tests (`bevy_image`, `bevy_gltf`, `bevy_animation`, `bevy_transform`,
-  `bevy_text`, `bevy_pbr`) run in the explorer's CI ("Test the patched Bevy crates"): they are git
+  `bevy_text`, `bevy_render`, `bevy_pbr`) run in the explorer's CI ("Test the patched Bevy crates"): they are git
   dependencies, so `cargo test --all` never runs them. Write the tree with `python3
   tooling/patched-sources.py materialise bevy`. Then, from `source`, seed its workspace with this
   lock file and run them there: `cp Cargo.lock ../bevy/Cargo.lock`, then `cargo test
@@ -200,6 +214,8 @@ across workers:
   bevy_transform -p bevy_text --lib --features
   bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd`, and `cargo test
   --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for the skinning tests.
+  Run `cargo test --manifest-path ../bevy/Cargo.toml -p bevy_render --lib`
+  for the renderer suite including BC7 reuse. This suite requires a GPU adapter.
 - Accessors with no `bufferView` are accepted (zero-filled per spec; Blender morph targets). When a
   `KHR_draco_mesh_compression` primitive reads an accessor with neither a `bufferView` nor sparse
   data (its indices or an attribute), the load fails with an error naming the extension, so
