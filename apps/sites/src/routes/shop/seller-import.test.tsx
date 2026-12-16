@@ -15,7 +15,7 @@ import { marketplaceOn } from "@/features/shop/market/testing-flags";
 import { TxPendingError } from "@/features/shop/market/lib/tx";
 import ImportListings from "@/features/shop/seller/components/ImportListings";
 import { importListing, RelistFailedError } from "@/features/shop/seller/lib/import";
-import { cancellationMayBeSent, oldListingDown, type OldListing } from "@/features/shop/seller/lib/movingListings";
+import { cancellationMayBeSent, movingListings, oldListingDown, type OldListing } from "@/features/shop/seller/lib/movingListings";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { StoryShell, testIdentity } from "./market-test-harness";
 
@@ -301,6 +301,30 @@ describe("the listing import keeps its outcome until the creator closes it", () 
       await act(async () => decline());
       close();
       expect(await screen.findByTestId(told)).toBeInTheDocument();
+    });
+
+    it("still isn't sure after a reload when the browser couldn't keep that it came down", async () => {
+      importable([row]);
+      let confirm!: () => void;
+      vi.mocked(importListing).mockImplementationOnce((_item, _price, { onCancellation }) => {
+        onCancellation?.("may-be-sent");
+        confirm = () => onCancellation?.("confirmed");
+        return new Promise<never>(() => {});
+      });
+      mountAccounts();
+      await list();
+      const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new DOMException("full", "QuotaExceededError");
+      });
+      act(() => confirm());
+      full.mockRestore();
+      // What a new page would find: the attempt's own record, and not the one that was refused.
+      expect(Object.keys(localStorage).filter((k) => k.includes(":attempt:"))).toHaveLength(1);
+      const [held] = movingListings(fakeWallet().address);
+      expect(held).toMatchObject({ id: "o1", state: "removed" });
+      // Once there is room it is kept, and the attempt's record goes.
+      oldListingDown(fakeWallet().address, held!);
+      expect(Object.keys(localStorage)).toEqual([expect.stringMatching(/:o1:down$/)]);
     });
 
     it("is told when the listings can't be read", async () => {

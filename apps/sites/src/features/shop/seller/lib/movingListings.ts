@@ -74,14 +74,17 @@ export function movingListings(account: string): readonly MovingListing[] {
   return rows;
 }
 
-function write(key: string, record: Stored | null): void {
+/** Whether the browser kept it, and not just this page. */
+function write(key: string, record: Stored | null): boolean {
   const text = record && JSON.stringify(record);
   try {
     if (text === null) localStorage.removeItem(key);
     else localStorage.setItem(key, text);
     unsaved.delete(key);
+    return true;
   } catch {
     unsaved.set(key, text);
+    return false;
   }
 }
 const tell = () => {
@@ -111,8 +114,8 @@ export function cancellationNotSent(account: string, attempt: string, id: string
 /** It was seen to come down, which settles every attempt. `told`: its item is for sale again, so there is nothing to say. */
 export function oldListingDown(account: string, { id, name, contractAddress, itemId }: OldListing, told = false): void {
   const key = downKey(account, id);
-  write(key, { id, name, contractAddress, itemId, downAt: Date.now(), told });
-  drop(account, new Set([id]), key);
+  // Until the browser keeps this one, what the attempts left is all that outlives the page.
+  if (write(key, { id, name, contractAddress, itemId, downAt: Date.now(), told })) drop(account, new Set([id]), key);
   tell();
 }
 
@@ -132,16 +135,18 @@ export function forgetSettled(account: string, ids: readonly string[], readAt: n
   tell();
 }
 
+function subscribe(l: () => void): () => void {
+  listeners.add(l);
+  window.addEventListener("storage", l);
+  return () => {
+    listeners.delete(l);
+    window.removeEventListener("storage", l);
+  };
+}
+
 export function useMovingListings(account: string | null): readonly MovingListing[] {
   return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      window.addEventListener("storage", l);
-      return () => {
-        listeners.delete(l);
-        window.removeEventListener("storage", l);
-      };
-    },
+    subscribe,
     () => (account ? movingListings(account) : NONE),
     () => NONE,
   );

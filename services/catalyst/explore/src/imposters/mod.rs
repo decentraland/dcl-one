@@ -690,6 +690,9 @@ impl State {
         if let Some(published) = &self.published {
             published.register_staging_sweep(files, "imposters-staging-sweep");
         }
+        if let Some(Baker::Rows(rows)) = &self.bake {
+            rows.register_sweep(files);
+        }
         if let Some(store) = &self.store {
             store.register_maintenance(files, "imposters-maintenance");
         }
@@ -2927,6 +2930,21 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(&pod.bake, Some(Baker::Rows(rows)) if !rows.bakes()));
+        let jobs = Jobs::new().with_fleet_jobs(false);
+        let mut files = crate::jobs::file_maintenance::FileMaintenance::default();
+        pod.register_file_maintenance(&mut files);
+        pod.spawn_jobs(&jobs);
+        files.spawn(&jobs);
+        assert_eq!(jobs.report().len(), 1);
+        assert_eq!(jobs.report()[0].name, "file-maintenance");
+        let reports = jobs.file_maintenance_reports();
+        let sweep = reports
+            .iter()
+            .find(|r| r.name == "imposters-bake-sweep")
+            .unwrap();
+        assert!(sweep.fleet_wide);
+        assert_eq!(sweep.state, crate::jobs::JobState::Running);
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
         let key = ImposterKey::new(0, 2, 4, 777).unwrap();
         let (status, _, _) = body_of(get_in_realm(&pod, "main", 0, key.zip_name()).await).await;
         assert_eq!(status, StatusCode::NOT_FOUND);

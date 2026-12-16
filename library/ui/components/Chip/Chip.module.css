@@ -1,6 +1,6 @@
 @layer dcl.reset, dcl.foundations, dcl.components;
 
-/* Not from Figma's pill-icon-text (Pills): the Explorer HUD's filter chip. The clear box's 45 % white outline has no token. */
+/* The Explorer HUD's filter chip, and `pill`, Figma's pill-icon-text (Pills, product=explorer, md). The clear box's 45 % white outline has no token. */
 @layer dcl.components {
   .root {
     display: inline-flex;
@@ -62,6 +62,58 @@
 
   .dark.selected {
     padding-left: 12px;
+  }
+
+  /* Figma's pill-icon-text, product=explorer, size=md: 8px before the icon, 12px after the label, 8px between,
+     Transparencies/White 10 (White 20 under the pointer) and action/secondary while selected, white on it
+     (a11y exception chip-pill-selected-contrast). */
+  .pill {
+    height: 40px;
+    padding: 0 var(--dcl-space-12) 0 var(--dcl-space-8);
+    border-radius: var(--dcl-radius-full);
+    background: var(--dcl-transparencies-white-10);
+    color: var(--dcl-neutrals-snow);
+    transition:
+      background-color 100ms ease-out,
+      color 100ms ease-out;
+  }
+
+  .pill .main {
+    gap: var(--dcl-space-8);
+  }
+
+  .pill .main > :not(.label) {
+    flex: none;
+    width: 24px;
+    height: 24px;
+  }
+
+  .pill .label {
+    font-size: var(--dcl-font-size-button-md);
+    font-weight: 700;
+    line-height: 1.25;
+    letter-spacing: 0.5px;
+  }
+
+  .pill.selected {
+    background: var(--dcl-action-secondary);
+    color: var(--dcl-text-on-action);
+  }
+
+  @media (hover: hover) {
+    .pill:not(.selected):hover {
+      background: var(--dcl-transparencies-white-20);
+    }
+
+    .pill.selected:hover {
+      background: var(--dcl-action-secondary-hover);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .pill {
+      transition: none;
+    }
   }
 
   /* A campaign's chip, as TabsBar's campaign tab: the label in the campaign's gradient, drifting, on the dark pill, with

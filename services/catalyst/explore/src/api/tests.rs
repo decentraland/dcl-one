@@ -726,7 +726,7 @@ async fn denylist_reload_timeout_retains_last_snapshot_and_recovers_after_sql_un
     .await
     .expect("the real snapshot query must reach PostgreSQL and wait for the table lock");
     let report = || {
-        jobs.report()
+        jobs.cache_reports()
             .into_iter()
             .find(|job| job.name == "explorer-denylist-reload")
             .unwrap()
@@ -2192,7 +2192,7 @@ async fn denylist_refresh_reaches_every_replica_without_mirrors_or_fleet_jobs() 
     second.state.spawn_jobs(&second_jobs);
     for jobs in [&first_jobs, &second_jobs] {
         assert!(
-            jobs.report()
+            jobs.cache_reports()
                 .iter()
                 .any(|j| j.name == "explorer-denylist-reload")
         );
@@ -2209,7 +2209,7 @@ async fn denylist_refresh_reaches_every_replica_without_mirrors_or_fleet_jobs() 
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if jobs.iter().all(|jobs| {
-                    jobs.report().iter().any(|job| {
+                    jobs.cache_reports().iter().any(|job| {
                         job.name == "explorer-denylist-reload"
                             && job.passes >= expected_passes
                             && job.last_error.is_none()
@@ -5597,6 +5597,34 @@ async fn live_upstream_passes_complete_and_the_boot_routes_answer() {
     db.teardown().await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn opensea_expiry_runs_on_start_then_hourly() {
+    let jobs = Jobs::new();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    jobs.register_expiry(
+        "opensea-cache-expiry",
+        super::opensea_expiry_schedule(),
+        move |_| {
+            tx.send(()).unwrap();
+            async { Ok(()) }
+        },
+    );
+    jobs.start_expiry_dispatcher();
+    tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(59 * 60)).await;
+    tokio::task::yield_now().await;
+    assert!(rx.try_recv().is_err());
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+}
+
 #[tokio::test]
 async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
     // The satellite mirror is optional (no upstream, no job); this node configures it so the
@@ -5612,6 +5640,8 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
     node.state.register_file_maintenance(&mut files);
     files.spawn(&jobs);
     flag_plan(&node.state).spawn(&node.state, &jobs);
+    assert_eq!(jobs.expiry_names(), ["opensea-cache-expiry"]);
+    jobs.start_expiry_dispatcher();
     let names: BTreeSet<String> = jobs.report().into_iter().map(|r| r.name).collect();
     assert_eq!(
         names,
@@ -5621,16 +5651,14 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
             "auth-api-socket-push",
             "feature-flags-publish",
             "explorer-denylist-mirror",
-            "explorer-denylist-reload",
+            "job-wakes",
             "explorer-lists-mirror",
-            "explorer-manifest-reload",
             "explorer-map-grid",
             "explorer-map-grid-reload",
             "explorer-satellite-mirror",
-            "explorer-satellite-reload",
             "explorer-world-manifest",
             "explorer-world-manifest-mirror",
-            "opensea-cache-expiry",
+            "expiry-dispatch",
         ]
         .into_iter()
         .map(String::from)

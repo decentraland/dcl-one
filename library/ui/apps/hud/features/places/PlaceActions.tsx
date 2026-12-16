@@ -1,7 +1,8 @@
 // What a player does with a place, shared by the Place Detail panel and the community card's place
 // cards (unity-explorer's PlaceCardView): like, dislike, favourite, set as home, share (Share on X,
 // Copy link), and JUMP IN, or ENTER PASSWORD for a World that asks one.
-// Votes and the favourite change at once and go back if the service refuses them. The place a list
+// Votes and the favourite change at once and go back if the service refuses them; their buttons stay pressable,
+// with one request out per field and the last press sent once it answers. The place a list
 // hands over may lack the player's own votes and favourite: `readSigned` adds them with a signed read.
 // What the service confirms for a place reaches every open view of it (a card and the Place Detail
 // it opened), so neither shows, nor sends again, a vote the other already changed.
@@ -92,7 +93,6 @@ export interface PlaceActions {
   /** The signed read, once it answered (`readSigned`). */
   signed: SignedPlace | null
   votes: Votes
-  busy: { vote: boolean; favorite: boolean }
   /** What the service answered for the counts after a vote or favourite. */
   counts: { likeRate?: number | null; favorites?: number }
   /** A World's access for the signed-in wallet; a parcel is always allowed. */
@@ -147,7 +147,9 @@ export function usePlaceActions(place: DetailPlace, { readSigned: read = true, s
   const writes = useRef<Record<Field, 'none' | 'sent'>>({ vote: 'none', favorite: 'none' })
   const answered = useRef<Record<Field, boolean>>({ vote: false, favorite: false })
   const [counts, setCounts] = useState<{ likeRate?: number | null; favorites?: number }>({})
-  const [busy, setBusy] = useState<{ vote: boolean; favorite: boolean }>({ vote: false, favorite: false })
+  // A press made while its field's request is out: sent once that request answers (`undefined`: none).
+  const nextVote = useRef<{ next: boolean | null; error: string } | undefined>(undefined)
+  const nextFavorite = useRef<boolean | undefined>(undefined)
   const self = useRef({}).current
 
   useEffect(() => {
@@ -223,12 +225,10 @@ export function usePlaceActions(place: DetailPlace, { readSigned: read = true, s
   // The vote's answer carries raw counts; only the catalogue's share weighs the qualifying votes, so the rating is
   // read again after each vote. A later vote on the place, from any view, supersedes the read, and a failed read keeps
   // the last known rating.
-  const vote = (next: boolean | null, error: string): void => {
+  const sendVote = (next: boolean | null, error: string): void => {
     const run = ++voteSeq
     lastVote.set(place.id, run)
     writes.current.vote = 'sent'
-    setVotes((v) => ({ ...v, like: next === true, dislike: next === false }))
-    setBusy((b) => ({ ...b, vote: true }))
     setPlaceLike(place.id, next).then(
       (result) => {
         writes.current.vote = 'none'
@@ -238,8 +238,13 @@ export function usePlaceActions(place: DetailPlace, { readSigned: read = true, s
         confirmed.current = { ...confirmed.current, like: result.user_like, dislike: result.user_dislike }
         know(readSigned, wallet, place.id, { like: result.user_like, dislike: result.user_dislike })
         tell({ from: self, id: place.id, field: 'vote', like: result.user_like, dislike: result.user_dislike })
+        const queued = nextVote.current
+        nextVote.current = undefined
+        if (queued !== undefined && ((queued.next === true) !== result.user_like || (queued.next === false) !== result.user_dislike)) {
+          sendVote(queued.next, queued.error)
+          return
+        }
         setVotes((v) => ({ ...v, like: result.user_like, dislike: result.user_dislike }))
-        setBusy((b) => ({ ...b, vote: false }))
         void readSigned(place.id).then((fresh) => {
           if (fresh == null || lastVote.get(place.id) !== run) return
           const rate = likeRate(fresh)
@@ -249,17 +254,20 @@ export function usePlaceActions(place: DetailPlace, { readSigned: read = true, s
       },
       () => {
         writes.current.vote = 'none'
+        nextVote.current = undefined
         setVotes((v) => ({ ...v, like: confirmed.current.like, dislike: confirmed.current.dislike }))
-        setBusy((b) => ({ ...b, vote: false }))
         showToast(error, { tone: 'error' })
       }
     )
   }
-  const favorite = (): void => {
-    const next = !votes.favorite
+  // Shown at once; sent now, or once the vote out answers.
+  const vote = (next: boolean | null, error: string): void => {
+    setVotes((v) => ({ ...v, like: next === true, dislike: next === false }))
+    if (writes.current.vote === 'sent') nextVote.current = { next, error }
+    else sendVote(next, error)
+  }
+  const sendFavorite = (next: boolean): void => {
     writes.current.favorite = 'sent'
-    setVotes((v) => ({ ...v, favorite: next }))
-    setBusy((b) => ({ ...b, favorite: true }))
     setPlaceFavorite(place.id, next).then(
       (result) => {
         writes.current.favorite = 'none'
@@ -269,16 +277,24 @@ export function usePlaceActions(place: DetailPlace, { readSigned: read = true, s
         know(readSigned, wallet, place.id, { favorite: result.user_favorite })
         setCounts((c) => ({ ...c, favorites: result.favorites }))
         tell({ from: self, id: place.id, field: 'favorite', favorite: result.user_favorite, favorites: result.favorites })
+        const queued = nextFavorite.current
+        nextFavorite.current = undefined
+        if (queued !== undefined && queued !== result.user_favorite) return sendFavorite(queued)
         setVotes((v) => ({ ...v, favorite: result.user_favorite }))
-        setBusy((b) => ({ ...b, favorite: false }))
       },
       () => {
         writes.current.favorite = 'none'
+        nextFavorite.current = undefined
         setVotes((v) => ({ ...v, favorite: confirmed.current.favorite }))
-        setBusy((b) => ({ ...b, favorite: false }))
         showToast(FAVORITE_ERROR, { tone: 'error' })
       }
     )
+  }
+  const favorite = (): void => {
+    const next = !votes.favorite
+    setVotes((v) => ({ ...v, favorite: next }))
+    if (writes.current.favorite === 'sent') nextFavorite.current = next
+    else sendFavorite(next)
   }
 
   const home = homeOf(session.homeScene())
@@ -296,7 +312,6 @@ export function usePlaceActions(place: DetailPlace, { readSigned: read = true, s
     place,
     signed,
     votes,
-    busy,
     counts,
     access,
     isHome,
@@ -375,14 +390,14 @@ function ShareMenu({ anchor, place, referrer, dismiss }: { anchor: DOMRect; plac
 
 /** Like, Dislike, Favorite, Set as Home and Share. `toggle` and `share` size the buttons. */
 export function PlaceActionButtons({ actions, iconSize = 24, toggle, share }: { actions: PlaceActions; iconSize?: number; toggle: string; share: string }): React.JSX.Element {
-  const { votes, busy, isHome, place, referrer } = actions
+  const { votes, isHome, place, referrer } = actions
   // `aria-expanded` also keeps a card's actions shown while the menu's layer takes the pointer (PlaceCard's reveal)
   const [sharing, setSharing] = useState(false)
   return (
     <>
-      <Toggle label="Like" on={votes.like} iconOn={likeSolid} iconOff={likeOutline} size={iconSize} className={toggle} disabled={busy.vote} onClick={actions.like} />
-      <Toggle label="Dislike" on={votes.dislike} iconOn={dislikeSolid} iconOff={dislikeOutline} size={iconSize} className={toggle} disabled={busy.vote} onClick={actions.dislike} />
-      <Toggle label="Favorite" on={votes.favorite} iconOn={favouriteSolid} iconOff={favouriteOutline} size={iconSize} className={toggle} disabled={busy.favorite} onClick={actions.favorite} />
+      <Toggle label="Like" on={votes.like} iconOn={likeSolid} iconOff={likeOutline} size={iconSize} className={toggle} onClick={actions.like} />
+      <Toggle label="Dislike" on={votes.dislike} iconOn={dislikeSolid} iconOff={dislikeOutline} size={iconSize} className={toggle} onClick={actions.dislike} />
+      <Toggle label="Favorite" on={votes.favorite} iconOn={favouriteSolid} iconOff={favouriteOutline} size={iconSize} className={toggle} onClick={actions.favorite} />
       {actions.canPinHome && <Toggle label="Set as Home" on={isHome} iconOn={homeSolid} iconOff={homeOutline} size={iconSize} className={toggle} onClick={actions.toggleHome} />}
       <CardActionButton
         appearance="toggle"

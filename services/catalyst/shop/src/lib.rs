@@ -9,7 +9,7 @@
 //! | module | what it holds | tables |
 //! | --- | --- | --- |
 //! | [`market`] | the marketplace-server surface (catalog, items, nfts, orders, bids, sales, trades, lists, picks, moderation, federation), the mirrors, the chain indexes, the subgraph readers, and the Catalyst lambdas that share its state | `shop.*` (schemas/30_shop.sql) |
-//! | [`coupons`] | creator discount coupons (`/v1/coupons`) and the CouponManager state reader, over the market's state | `shop.coupons`, `shop.coupon_state` |
+//! | [`coupons`] | creator discount coupons (`/v1/coupons`) and the CouponManager state reader, over the market's state | `shop.coupons`, `shop.coupon_state`, `shop.coupon_refresh_failure` |
 //! | [`credits`] | the credits program: wallets, ledger, packs, Stripe, authorizations, the CreditUsed index | `credits.*` (the accounting namespace, schemas/60_ops.sql) |
 //! | [`checkout`] | the NAME custody settlement the node executes itself, over `crate::evm`'s signers | `shop.broker_purchases`, `shop.name_transfers` |
 //! | [`treasury`] | what the relayer account holds and receives (the MANA payment readers and verifier) | none yet |
