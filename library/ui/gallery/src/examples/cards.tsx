@@ -667,7 +667,7 @@ export const cardEntries: GalleryEntry[] = [
       {
         id: 'hud',
         title: 'The Explorer HUD tile',
-        note: 'Not in Figma. The photo fills its frame; hover, keyboard focus or an open menu draw the orange outline and show the options trigger.',
+        note: 'The photo fills its frame; hover, keyboard focus or an open menu draw a 3px Cerise outline over its edge and show the options trigger on its darker square.',
         render: () => (
           <div className={layout.row}>
             <Photo

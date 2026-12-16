@@ -14,6 +14,18 @@ function service(reel: GalleryPhoto[]): ReturnType<typeof vi.fn<(offset: number,
   return vi.fn(async (offset: number, limit: number): Promise<ReelPage> => ({ ok: true, photos: reel.slice(offset, offset + limit), total: reel.length, max: 500 }))
 }
 
+async function guard<T>(request: Promise<T>): Promise<T> {
+  let timer!: ReturnType<typeof setTimeout>
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('Select All did not settle')), 2000)
+  })
+  try {
+    return await Promise.race([request, timeout])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 type Hook = { current: ReturnType<typeof useReelList> }
 function removeMany(result: Hook, removedIds: string[], unheld = false): RemovedPhotos {
   let removed!: RemovedPhotos
@@ -402,7 +414,23 @@ describe('loadAll', () => {
     expect((done as { ids: string[] }).ids).toHaveLength(147)
   })
 
-  it('resolves failed after one more ask when a full page brings only photos already gone, with no batch open', async () => {
+  it('reads again when the deletion settled while its old page was in flight', async () => {
+    const reel = reelOf(150)
+    const fetchPage = service(reel)
+    const { result } = await mount(fetchPage)
+    const removed = removeMany(result, ['p0'])
+    let finish!: (page: ReelPage) => void
+    fetchPage.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    fetchPage.mockImplementation(service(reel.slice(1)))
+    await act(async () => {
+      const all = result.current.loadAll()
+      result.current.settleRemoved(removed, new Set())
+      finish({ ok: true, photos: reel.slice(0, 100), total: 150, max: 500 })
+      expect(await guard(all)).toEqual({ ids: ids(reel.slice(1)) })
+    })
+  })
+
+  it('resolves failed on the first Select All request when a full page brings only photos already gone, with no batch open', async () => {
     // The service still lists a settled batch's photos at the front: the same page comes back on every ask.
     const answer = service(reelOf(230))
     // Past the asks expected, hold the page: a loop then waits instead of starving the timer.
@@ -410,13 +438,13 @@ describe('loadAll', () => {
     const { result } = await mount(fetchPage)
     const removed = removeMany(result, reelOf(100).map((p) => p.id))
     act(() => result.current.settleRemoved(removed, new Set()))
-    let all!: Awaited<ReturnType<typeof result.current.loadAll>> | 'pending'
+    let all!: Awaited<ReturnType<typeof result.current.loadAll>>
     await act(async () => {
-      all = await Promise.race([result.current.loadAll(), new Promise<'pending'>((resolve) => setTimeout(() => resolve('pending'), 200))])
+      all = await guard(result.current.loadAll())
     })
     expect(all).toBe('failed')
     expect(fetchPage.mock.calls.map(([offset]) => offset)).toEqual([0, 0])
-    expect(result.current.error).toBe(false)
+    expect(result.current.error).toBe(true)
   })
 
   it('resolves failed when a full page repeats only photos already held', async () => {
@@ -425,9 +453,9 @@ describe('loadAll', () => {
       fetchPage.mock.calls.length > 2 ? new Promise(() => {}) : Promise.resolve({ ok: true, photos: reel.slice(0, limit), total: 230, max: 500 })
     )
     const { result } = await mount(fetchPage)
-    let all!: Awaited<ReturnType<typeof result.current.loadAll>> | 'pending'
+    let all!: Awaited<ReturnType<typeof result.current.loadAll>>
     await act(async () => {
-      all = await Promise.race([result.current.loadAll(), new Promise<'pending'>((resolve) => setTimeout(() => resolve('pending'), 200))])
+      all = await guard(result.current.loadAll())
     })
     expect(all).toBe('failed')
     expect(fetchPage).toHaveBeenCalledTimes(2)
@@ -449,15 +477,21 @@ describe('loadAll', () => {
   it('a stale page does not end a later loadAll that makes progress', async () => {
     const reel = reelOf(230)
     let repeat = true
-    const fetchPage = vi.fn(async (offset: number, limit: number): Promise<ReelPage> => ({ ok: true, photos: repeat ? reel.slice(0, limit) : reel.slice(offset, offset + limit), total: 230, max: 500 }))
+    const fetchPage = vi.fn(async (offset: number, limit: number): Promise<ReelPage> => fetchPage.mock.calls.length > 4 ? new Promise<ReelPage>(() => {}) : ({ ok: true, photos: repeat ? reel.slice(0, limit) : reel.slice(offset, offset + limit), total: 230, max: 500 }))
     const { result } = await mount(fetchPage)
     await act(async () => {
-      expect(await result.current.loadAll()).toBe('failed')
+      expect(await guard(result.current.loadAll())).toBe('failed')
     })
+    expect(result.current.error).toBe(true)
+    act(() => result.current.loadMore(99))
+    expect(fetchPage).toHaveBeenCalledTimes(2)
     repeat = false
+    await act(async () => result.current.retry())
+    expect(result.current.error).toBe(false)
+    expect(result.current.photos).toHaveLength(200)
     let all!: Awaited<ReturnType<typeof result.current.loadAll>>
     await act(async () => {
-      all = await result.current.loadAll()
+      all = await guard(result.current.loadAll())
     })
     expect(all).toEqual({ ids: ids(reel) })
   })

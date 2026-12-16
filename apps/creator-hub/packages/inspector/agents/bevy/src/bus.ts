@@ -7,7 +7,7 @@
  *
  * The message shapes are the SHARED protocol package
  * (`@dcl/inspector-bevy-protocol`, a file: dep) — the single source of truth
- * both sides depend on, so they can't drift. It's pure types + a const, so it
+ * both sides depend on, so they can't drift. It has no imports, so it
  * resolves + bundles fine in the sdk-commands build.
  */
 import {

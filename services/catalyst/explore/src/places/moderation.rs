@@ -358,6 +358,7 @@ pub async fn apply_with(
         .await?;
     }
     // A retired world-scene identity takes the decision without a notice.
+    let mut queued = false;
     if let Some(base) = ctx.notify.filter(|_| row.active) {
         let notice = match decision {
             // `notifyDisablePlaces` on a disable (`updateDisabled.ts:69-71`).
@@ -378,9 +379,13 @@ pub async fn apply_with(
         };
         if let Some((kind, message)) = notice {
             capture(&mut tx, &id, kind, &message).await?;
+            queued = true;
         }
     }
     tx.commit().await?;
+    if queued {
+        crate::jobs::notify(pool, crate::shared::notifications::wake::MODERATION).await;
+    }
     tracing::info!(place = %id, field = decision.label(), actor, written, "place moderation recorded");
     Ok(Some(Applied { id, at, written }))
 }
@@ -457,19 +462,25 @@ async fn capture(
     enqueue(tx, Channel::Places, place_id, kind, message, None).await
 }
 
-/// The row as the read routes serve it after the decision.
+/// The row as the read routes serve it after the decision, its headcount
+/// included.
 pub async fn answer(
-    places: &super::PlacesComponent,
+    state: &crate::ExploreState,
     target: &Target<'_>,
     id: &str,
 ) -> Result<Option<PlaceRow>, ApiError> {
-    match target {
-        Target::Place(_) => places.find_by_id_for(id, None).await,
-        Target::World(_) => Ok(places
+    let mut row = match target {
+        Target::Place(_) => state.places.find_by_id_for(id, None).await?,
+        Target::World(_) => state
+            .places
             .find_world_by_id_for(id, None)
             .await?
-            .filter(PlaceRow::is_world_catalogue_row)),
+            .filter(PlaceRow::is_world_catalogue_row),
+    };
+    if let Some(row) = row.as_mut() {
+        super::live::fill_user_counts_or_null(std::slice::from_mut(row), &state.live.headcount());
     }
+    Ok(row)
 }
 
 /// The override in force for `id`, as the mirror re-applies it (for the
@@ -904,7 +915,6 @@ mod tests {
         };
         let links = crate::events::hooks::Links {
             base: "https://example.org".into(),
-            jump_in_site_url: "https://decentraland.org/jump".into(),
             asset_base: "https://example.org/events".into(),
             public_base: Some("https://example.org".into()),
         };

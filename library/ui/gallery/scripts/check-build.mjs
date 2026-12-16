@@ -467,7 +467,12 @@ async function checkGallery({ dist, prefix = '/', hosted = false, csp, browser }
           const frame = document.querySelector('iframe')
           if (!doc || doc.readyState !== 'complete' || frame.clientWidth !== ${width}) return null
           const button = doc.querySelector('[data-example="signed-out"] button[aria-label="Open menu"]')
-          if (!button) return null
+          const overlay = doc.querySelector('[data-example="overlay"] nav[data-surface="overlay"]')
+          if (!button || !overlay) return null
+          const cover = overlay.closest('[data-nav-cover]')
+          const backdrop = cover && getComputedStyle(cover, '::before')
+          const tinted = backdrop && backdrop.content !== 'none' && backdrop.backgroundColor !== 'rgba(0, 0, 0, 0)'
+          if (!cover || getComputedStyle(cover).backgroundImage === 'none' || tinted !== (${width} >= 1024)) throw new Error('Unexpected NavBar cover backdrop at ${width}px')
           const box = button.getBoundingClientRect()
           return { shown: box.width > 0 && box.height > 0 && getComputedStyle(button).visibility !== 'hidden' }
         })()`,

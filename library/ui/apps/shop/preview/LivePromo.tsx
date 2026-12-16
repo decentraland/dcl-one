@@ -50,6 +50,7 @@ export type LivePromoProps = {
   title: string
   cta: string
   ariaLabel: string
+  /** The picture until the avatar draws, or for good: the figure alone, since the card writes the title and the button. */
   fallback: string
   fallbackAlt: string
   testId?: string
@@ -93,16 +94,11 @@ export function LivePromo({
       to={to}
       aria-label={ariaLabel}
       data-testid={testId}
-      data-crest={show || undefined}
     >
       <span className={styles.card}>
         {/* The fitting room's animated backdrop under the avatar, as upstream's tile draws it: only while the tile is
             on screen, with larger drifting tiles (tiling 1, against the fitting room's 1.66) for the smaller card. */}
         {mounted ? backdrop : null}
-        <span className={styles.inner} data-ready={show || undefined}>
-          <span className={styles.title}>{title}</span>
-          <span className={styles.cta}>{cta}</span>
-        </span>
         <img
           className={styles.fallback}
           src={fallback}
@@ -110,6 +106,11 @@ export function LivePromo({
           data-hidden={show || undefined}
           decoding="async"
         />
+        {/* The same in both states, over the picture and the avatar's backdrop alike: only the figure changes. */}
+        <span className={styles.inner}>
+          <span className={styles.title}>{title}</span>
+          <span className={styles.cta}>{cta}</span>
+        </span>
       </span>
       {mounted ? (
         <span className={styles.avatar} data-ready={show || undefined} aria-hidden>
