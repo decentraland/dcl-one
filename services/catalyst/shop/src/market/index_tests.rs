@@ -8229,7 +8229,7 @@ async fn the_coupon_routes_read_the_store_and_refuse_writes_while_disabled() {
 }
 
 struct FakeManager {
-    uses: i64,
+    uses: Option<i64>,
     reads: AtomicUsize,
 }
 
@@ -8262,7 +8262,9 @@ impl crate::coupons::CouponChainReader for FakeManager {
     ) -> Result<crate::coupons::types::CouponChainState, crate::coupons::ChainReadError> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         Ok(crate::coupons::types::CouponChainState {
-            uses: self.uses,
+            uses: self
+                .uses
+                .ok_or_else(|| crate::coupons::ChainReadError::Rpc("state unavailable".into()))?,
             cancelled: false,
         })
     }
@@ -8285,7 +8287,7 @@ async fn a_coupon_is_stored_once_for_its_collections_creator_and_its_state_refre
     .await
     .unwrap();
     let manager = Arc::new(FakeManager {
-        uses: 0,
+        uses: Some(0),
         reads: AtomicUsize::new(0),
     });
     let component = crate::coupons::CouponsComponent::new(db.pool.clone(), manager.clone());
@@ -8307,7 +8309,7 @@ async fn a_coupon_is_stored_once_for_its_collections_creator_and_its_state_refre
     assert_eq!(listed.len(), 1);
     // The state reader: a used-up coupon reads exhausted after a refresh.
     let exhausted = Arc::new(FakeManager {
-        uses: 10,
+        uses: Some(10),
         reads: AtomicUsize::new(0),
     });
     sqlx::query("UPDATE shop.coupons SET effective_since = timezone('UTC', now()) - interval '1 hour', expires_at = timezone('UTC', now()) + interval '1 day'").execute(&db.pool).await.unwrap();
@@ -8392,6 +8394,25 @@ async fn a_coupon_is_stored_once_for_its_collections_creator_and_its_state_refre
     let before = deferred_attempts().await;
     assert_eq!(before.len(), 200);
     assert_eq!(component.refresh_state().await.unwrap(), 1);
+    assert_eq!(deferred_attempts().await, before);
+
+    // A recognised manager can also fail after its indexes have been read.
+    let unavailable = Arc::new(FakeManager {
+        uses: None,
+        reads: AtomicUsize::new(0),
+    });
+    let offline = crate::coupons::CouponsComponent::new(db.pool.clone(), unavailable.clone());
+    assert_eq!(offline.refresh_state().await.unwrap(), 0);
+    assert_eq!(unavailable.reads.load(Ordering::SeqCst), 1);
+    let deferred: bool = sqlx::query_scalar(
+        "SELECT f.attempted_at >= s.checked_at FROM shop.coupon_refresh_failure f
+         JOIN shop.coupon_state s USING (coupon_id)",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(deferred);
+    assert_eq!(component.refresh_state().await.unwrap(), 0);
     assert_eq!(deferred_attempts().await, before);
     db.drop().await;
 }
