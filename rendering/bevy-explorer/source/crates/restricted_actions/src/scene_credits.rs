@@ -76,7 +76,7 @@ pub(crate) fn validate(request: &GrantCreditsRequest) -> Result<ValidRequest, Gr
 
 /// Building, signing and sending the request, and reading credits-server's answer.
 mod remote {
-    use bevy::log::{error, warn};
+    use bevy::log::{error, warn, warn_once};
     use common::rpc::{GrantCreditsAnswer, GrantCreditsError};
     use serde::Deserialize;
 
@@ -252,11 +252,8 @@ mod remote {
         let base = common::base_domain::service(common::base_domain::Service::Credits);
         let url = grant_url_for(&base, program_id);
         if url.is_none() {
-            // once: every request to a refused Credits service ends here
-            static WARNED: std::sync::Once = std::sync::Once::new();
-            WARNED.call_once(|| {
-                warn!("scene credits: the Credits service is not an https url; not sending")
-            });
+            // every request to a refused Credits service ends here
+            warn_once!("scene credits: the Credits service is not an https url; not sending");
         }
         url
     }

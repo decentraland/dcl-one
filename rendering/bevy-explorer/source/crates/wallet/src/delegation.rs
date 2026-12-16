@@ -188,7 +188,7 @@ impl StorageDelegation {
         now_millis >= self.expiration
     }
 
-    /// Sign a world-storage request with this delegation (see [`sign_delegated`]).
+    /// Sign a world-storage request with this delegation (see `sign_delegated`).
     pub async fn sign(
         &self,
         method: &str,
@@ -328,7 +328,7 @@ impl CreditsDelegation {
         now_millis >= self.expiration
     }
 
-    /// Sign a request to credits-server with this delegation (see [`sign_delegated`]).
+    /// Sign a request to credits-server with this delegation (see `sign_delegated`).
     pub async fn sign(
         &self,
         method: &str,
