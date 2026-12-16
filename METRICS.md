@@ -2,7 +2,7 @@
 
 ## Presence archive passes skipped while the population view is unavailable (2026-12-11)
 
-`presence_passes_skipped_total{reason="view_unavailable"}` counts collector passes that recorded nothing because the population view was `Unavailable` (nothing received yet, or silent for over 30 s). Such a pass writes no snapshot and runs no rollup or retention sweep, and the job reports success, so the counter is the only signal. At the 60 s default a healthy node adds none; alert when it rises for several minutes while `DATA_WRITES_ENABLED` (or `PRESENCE_COLLECTOR_ENABLED`) is on, since Places then keeps serving the last archived snapshot. Pinned by `a_pass_while_the_view_is_unavailable_records_nothing` and `the_scheduled_job_skips_maintenance_while_the_view_is_unavailable`.
+`presence_passes_skipped_total{reason="view_unavailable"}` counts collector passes that recorded nothing because the population view was `Unavailable` (nothing received yet, or silent for over 30 s). Such a pass writes no snapshot, still runs the roll-up and the retention sweep, and the job reports success, so the counter is the only signal. At the 60 s default a healthy node adds none; alert when it rises for several minutes while `DATA_WRITES_ENABLED` (or `PRESENCE_COLLECTOR_ENABLED`) is on, since Places then keeps serving the last archived snapshot. Pinned by `a_pass_while_the_view_is_unavailable_records_nothing` and `the_scheduled_job_keeps_the_upkeep_going_while_the_view_is_unavailable`.
 
 ## Explore mirror starts and derived-row reads (2026-12-08)
 

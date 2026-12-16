@@ -346,7 +346,7 @@ pub async fn list_participants(
     }))
 }
 
-/// Shared roster lookup for HTTP and destinations.
+/// The roster lookup behind `GET /scene-participants`.
 pub async fn participants(
     state: &CommsState,
     q: ParticipantsQuery,

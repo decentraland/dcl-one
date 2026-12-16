@@ -15,9 +15,9 @@
 //! the population view ([`sources::ModuleSources`]) and the content lookup of
 //! the busiest scenes. A World's `count` and `live_users` are one number: its
 //! members in the view. A pass that finds the view unavailable records
-//! nothing (never a row of zeros), skips the rollup and the retention sweep
-//! too, counts itself in `presence_passes_skipped_total` and leaves the next
-//! sample on schedule. A pass is one transaction ([`collector::store_snapshot`])
+//! nothing (never a row of zeros), still runs the rollup and the retention
+//! sweep (an outage must not keep expired wallet addresses), counts itself in
+//! `presence_passes_skipped_total` and leaves the next sample on schedule. A pass is one transaction ([`collector::store_snapshot`])
 //! and is local authority, so the job runs
 //! only with `DATA_WRITES_ENABLED=true` (`crate::shared::writes::DataWrites`,
 //! the social switch's twin) unless `PRESENCE_COLLECTOR_ENABLED` decides it
@@ -32,8 +32,10 @@
 //! `/current/scenes`, `/current/worlds`, `/scenes/history?pointer=[&limit=]`,
 //! `/worlds/history?world=[&limit=]`, the old crate's paths unchanged. Not
 //! carried: the per-service `/health` (like every other old service's).
-//! `/current`'s `peers_count` counts the Genesis members only, as `/comms/peers`
-//! does; World members are counted under `worlds`.
+//! `/current`'s `peers_count` counts the Genesis members of the population view
+//! only; World members are counted under `worlds`. The history routes default to
+//! [`HISTORY_DEFAULT_LIMIT`] rows, about 3.3 hours of samples at the 60 s default
+//! (the 300 s interval before it gave about 16.7 hours); `limit` raises it.
 //! Retention is new and off by default ([`Settings::retention_days`],
 //! `PRESENCE_RETENTION_DAYS`): the old archive grew without bound; set, the
 //! pass deletes at most [`RETENTION_SWEEP_LIMIT`] expired snapshots. At 60 s

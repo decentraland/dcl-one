@@ -525,7 +525,6 @@ async fn routes_answer_the_envelope_while_the_archive_is_empty_and_the_archive_a
         .await
         .unwrap()
         .expect("the view is available");
-    let summary = &summary;
     assert_eq!(
         (
             summary.scenes_polled,
@@ -716,9 +715,10 @@ async fn a_pass_while_the_view_is_unavailable_records_nothing() {
 
 /// The scheduled job over an unavailable view: every pass reports "nothing
 /// recorded", never an error (which would back the job off for an hour), and
-/// it leaves the archive alone, retention included.
+/// it still runs the archive's upkeep: the expired snapshot goes although no new
+/// one is recorded.
 #[tokio::test]
-async fn the_scheduled_job_skips_maintenance_while_the_view_is_unavailable() {
+async fn the_scheduled_job_keeps_the_upkeep_going_while_the_view_is_unavailable() {
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
         return;
     };
@@ -758,19 +758,31 @@ async fn the_scheduled_job_skips_maintenance_while_the_view_is_unavailable() {
         "{:?}",
         report.progress
     );
+    let swept = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let kept: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM presence.snapshots WHERE id=$1)")
+                    .bind(old_id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            if !kept {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
     jobs.shutdown(std::time::Duration::from_secs(2)).await;
-    let kept: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM presence.snapshots WHERE id=$1)")
-            .bind(old_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert!(kept, "no retention sweep on a pass that recorded nothing");
+    assert!(swept.is_ok(), "the retention sweep runs on a skipped pass");
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM presence.snapshots")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(rows, 1, "no snapshot was recorded");
+    assert_eq!(
+        rows, 0,
+        "the expired snapshot is gone and none was recorded"
+    );
 }
 
 /// `count` and `live_users` of a World are the one number the view holds, and
@@ -1728,6 +1740,57 @@ mod module_sources {
         assert_eq!(seen.realm, "zone");
         assert_eq!(seen.hot_scenes[0].users_count, Some(3));
         assert_eq!(seen.occupancy[0].2.len(), 3);
+    }
+
+    /// The archive ranks scenes on the distinct-parcel count it stores, so a scene
+    /// that lists its busiest parcel twice does not outrank (or push out) a scene
+    /// with more users.
+    #[tokio::test]
+    async fn scenes_are_ranked_on_the_stored_count() {
+        struct Two;
+        #[async_trait]
+        impl stats::content::Source for Two {
+            async fn fetch(
+                &self,
+                _: &[String],
+            ) -> Result<Vec<crate::content::OrderedJson>, stats::content::Error> {
+                Ok(vec![
+                    serde_json::from_str(
+                        r#"{"id":"twice","metadata":{"scene":{"base":"4,4","parcels":["4,4","4,4"]}}}"#,
+                    )
+                    .unwrap(),
+                    serde_json::from_str(
+                        r#"{"id":"busier","metadata":{"scene":{"base":"9,9","parcels":["9,9"]}}}"#,
+                    )
+                    .unwrap(),
+                ])
+            }
+        }
+        let reader = Arc::new(stats::Reader::default());
+        let bus = InProcessBus::new();
+        let _sub = reader.subscribe(&bus);
+        let snapshot = Snapshot {
+            members: vec![
+                genesis_member(1, (4, 4)),
+                genesis_member(2, (4, 4)),
+                genesis_member(3, (9, 9)),
+                genesis_member(4, (9, 9)),
+                genesis_member(5, (9, 9)),
+            ],
+            taken_at_ms: 1,
+            ..Default::default()
+        };
+        publish_snapshot(&bus, &snapshot, 1);
+        let seen = super::super::sources::observe(&reader, &Two, "")
+            .await
+            .unwrap()
+            .unwrap();
+        let order: Vec<(&str, Option<i32>)> = seen
+            .hot_scenes
+            .iter()
+            .map(|scene| (scene.scene_id.as_str(), scene.users_count))
+            .collect();
+        assert_eq!(order, [("busier", Some(3)), ("twice", Some(2))]);
     }
 
     #[tokio::test]

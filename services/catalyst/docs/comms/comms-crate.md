@@ -363,10 +363,10 @@ the issued room under the existing local ownership guard after Pulse and SQL aut
 Every serve subscribes to ordered statistical changes and complete recovery frames.
 Contiguous changes become visible at subscription callback completion; no periodic
 timer delays the healthy change path. A gap retains the previous view until a
-watermarked complete recovery arrives. HTTP, about/realms and each archive pass
-retain one immutable snapshot across projection and content I/O. Cold state remains an empty
+watermarked complete recovery arrives. HTTP and about/realms retain one
+immutable snapshot across projection and content I/O, and each archive pass retains one population state. Cold state remains an empty
 successful view, and an outage retains the last complete snapshot without public peer expiry.
-Social keeps its existing topology subscription, united with World presence, and LiveKit keeps occupancy authority.
+Social keeps its existing topology subscription, united with World presence, and LiveKit keeps admission and capacity authority.
 Hot-scene HTTP and archive enrichment use serve's existing content pool and shared
 content denylist, preserving selected local document order before projection,
 stable count sorting and top-100 selection. Thumbnails name `CONTENT_URL`, or

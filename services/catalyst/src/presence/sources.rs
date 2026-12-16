@@ -3,8 +3,8 @@
 //! Peers, scene occupancy and world membership all come from one retained
 //! [`Population`] state, so a pass never mixes two moments of the view even
 //! while the content lookup for the hot scenes awaits. Islands come from the
-//! snapshot the same statistics reader holds, read right after the view, so it is
-//! never older than the view.
+//! snapshot the same statistics reader holds, read right after the view. The reader
+//! updates the view first, so the islands can be one update older than the view.
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -12,6 +12,9 @@ use async_trait::async_trait;
 use super::model::{HotScene, Island, Peer};
 use crate::comms::population::{Population, Realm, State, classify};
 use crate::comms::stats;
+
+/// The busiest scenes one pass keeps, as the `/hot-scenes` route does.
+const HOT_SCENE_LIMIT: usize = 100;
 
 /// One pass's reading of the view.
 #[derive(Debug, Clone, Default)]
@@ -88,20 +91,29 @@ pub async fn observe(
     let documents = stats::content::tile_documents(content, &tiles)
         .await
         .map_err(|_| anyhow::anyhow!("archive active content query failed"))?;
-    let projected = stats::content::project_hot_scenes(&documents, &tiles, url)
+    let projected = stats::content::project_scenes(&documents, &tiles, url)
         .map_err(|_| anyhow::anyhow!("archive hot scene projection failed"))?;
-    let mut hot_scenes = Vec::with_capacity(projected.len());
-    let mut occupancy = Vec::with_capacity(projected.len());
-    for scene in projected {
-        let parcels: Vec<(i32, i32)> = scene
-            .parcels
-            .iter()
-            .filter_map(|parcel| Some((integer(*parcel.first()?)?, integer(*parcel.get(1)?)?)))
-            .collect();
-        // The scene's users are the wallets on its distinct parcels: a parcel a
-        // malformed scene lists twice holds its users once. (The projection's own
-        // total, which the `/hot-scenes` route serves, counts a repeated parcel twice.)
-        let wallets = population.wallets_in(&Realm::Genesis, &parcels);
+    // The scene's users are the wallets on its distinct parcels: a parcel a
+    // malformed scene lists twice holds its users once. (The projection's own
+    // total, which the `/hot-scenes` route serves, counts a repeated parcel twice,
+    // so the archive ranks and cuts on this count, not on that one.)
+    let mut ranked: Vec<_> = projected
+        .into_iter()
+        .map(|scene| {
+            let parcels: Vec<(i32, i32)> = scene
+                .parcels
+                .iter()
+                .filter_map(|parcel| Some((integer(*parcel.first()?)?, integer(*parcel.get(1)?)?)))
+                .collect();
+            let wallets = population.wallets_in(&Realm::Genesis, &parcels);
+            (scene, wallets)
+        })
+        .collect();
+    ranked.sort_by_key(|(_, wallets)| std::cmp::Reverse(wallets.len()));
+    ranked.truncate(HOT_SCENE_LIMIT);
+    let mut hot_scenes = Vec::with_capacity(ranked.len());
+    let mut occupancy = Vec::with_capacity(ranked.len());
+    for (scene, wallets) in ranked {
         let users_in_scene = wallets.len();
         let hot_scene = HotScene {
             scene_id: scene

@@ -432,11 +432,33 @@ async fn collect_and_maintain(
     };
     let Some(data) = data else {
         // Nothing is known: not an error to back off from, and not a row of
-        // zeros either. The next pass reads the view again.
+        // zeros either. The next pass reads the view again. Upkeep needs only
+        // the clock and the fence, so the roll-up and the retention sweep still
+        // run: an outage must not keep expired wallet addresses.
         SKIPPED_PASSES.handle(["view_unavailable"]).increment(1);
         tracing::warn!("presence: the population view is unavailable; nothing recorded");
-        if let Some(report) = report {
-            report.progress("the population view is unavailable; nothing recorded");
+        let maintenance = if cancel.is_cancelled() {
+            Ok("maintenance cancelled")
+        } else {
+            maintain_archive(state, now, fence).await
+        };
+        match maintenance {
+            Ok(detail) => {
+                if let Some(report) = report {
+                    report.progress(format!(
+                        "the population view is unavailable; nothing recorded; {detail}"
+                    ));
+                }
+            }
+            Err(error) => {
+                let detail =
+                    format!("the population view is unavailable; nothing recorded; {error:#}");
+                tracing::error!(error = %format!("{error:#}"), "presence archive maintenance failed");
+                if let Some(report) = report {
+                    report.error(detail.clone());
+                    report.progress(detail);
+                }
+            }
         }
         return Ok(None);
     };
