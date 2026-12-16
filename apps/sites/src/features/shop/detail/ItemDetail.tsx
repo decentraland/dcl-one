@@ -8,7 +8,7 @@
 import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useHref, useLinkClickHandler, useLocation, useNavigate, useParams } from "react-router";
 
-import { Button, EmptyState, GeneralEdit, GeneralHideUi, GeneralTransfer, ItemThumb, NavArrow, RarityTag, ShopBadgeSkeleton, ShopSale, Tag, TextArrow, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon, type RarityTagRarity } from "@dcl/one-ui";
+import { Button, EmptyState, GeneralEdit, GeneralHideUi, GeneralLeftArrow, GeneralRightArrow, GeneralTransfer, ItemThumb, RarityTag, ShopBadgeSkeleton, ShopSale, Tag, TextArrow, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon, type RarityTagRarity } from "@dcl/one-ui";
 import { useCart, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { cartLineId } from "@shop/cart/store";
 import { sameAsset, type AssetId } from "@shop/model/asset";
@@ -265,8 +265,13 @@ function PhotoReel({ contractAddress, itemId }: { contractAddress: string; itemI
             );
           })}
         </div>
-        <NavArrow className="shop-reel__nav" direction="left" viewport="mobile" onClick={() => scroll(-1)} aria-label={REEL_TEXT.prev} />
-        <NavArrow className="shop-reel__nav" direction="right" viewport="mobile" data-side="right" onClick={() => scroll(1)} aria-label={REEL_TEXT.next} />
+        {/* over the photos, light or dark: the library's button for a picture */}
+        <Button className="shop-reel__nav" variant="translucent" iconOnly round={34} iconSize={20} onClick={() => scroll(-1)} aria-label={REEL_TEXT.prev}>
+          <GeneralLeftArrow aria-hidden="true" />
+        </Button>
+        <Button className="shop-reel__nav" data-side="right" variant="translucent" iconOnly round={34} iconSize={20} onClick={() => scroll(1)} aria-label={REEL_TEXT.next}>
+          <GeneralRightArrow aria-hidden="true" />
+        </Button>
       </div>
     </section>
   );

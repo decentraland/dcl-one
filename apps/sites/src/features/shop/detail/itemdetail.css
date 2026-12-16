@@ -297,7 +297,11 @@
   -webkit-line-clamp: unset;
   overflow: visible;
 }
-.shop-detail__more { align-self: flex-start; }
+/* Its label lines up with the text above it. */
+.shop-detail__more {
+  align-self: flex-start;
+  margin-left: calc(-1 * var(--dcl-space-12));
+}
 .shop-pdp .shop-detail__permissions {
   grid-column: 1 / -1;
   margin: 0;

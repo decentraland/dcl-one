@@ -701,6 +701,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
     readIfBought();
   };
   const [period, setPeriod] = useState<number | null>(null);
+  const viewsId = useId();
   const partOfEstate = partOfEstateOf(land);
   const executed = isRentalExecuted(rental);
   const endDate = executed && rental ? rentalEndDate(rental) : null;
@@ -728,11 +729,11 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
       {order ? <EstateUpgradeWarning result={result} listingCreatedAt={order.createdAt} isOwnListing={isOwner} /> : null}
       {rentalOpen && maxPrice ? (
         <TabsBar className="shop-landtoken__views" variant="pill" label="Sale or rent">
-          <Tabs variant="pill" label="Sale" selected={view === "sale"} onClick={() => setView("sale")} />
-          <Tabs variant="pill" label="Rent" selected={view === "rent"} onClick={() => setView("rent")} />
+          <Tabs variant="pill" id={`${viewsId}-sale`} aria-controls={viewsId} label="Sale" selected={view === "sale"} onClick={() => setView("sale")} />
+          <Tabs variant="pill" id={`${viewsId}-rent`} aria-controls={viewsId} label="Rent" selected={view === "rent"} onClick={() => setView("rent")} />
         </TabsBar>
       ) : null}
-      <div className="shop-landtoken__actions">
+      <div className="shop-landtoken__actions" {...(rentalOpen && maxPrice ? { id: viewsId, role: "tabpanel", "aria-labelledby": `${viewsId}-${view}` } : {})}>
         {view === "rent" && rentalOpen && maxPrice ? (
           <>
             <div className="shop-landtoken__price">
@@ -977,7 +978,7 @@ function PeriodPicker({ periods, value, onChange }: { periods: RentalListing["pe
   return (
     <Dropdown
       className="shop-landtoken__period"
-      variant="semiTransparent"
+      variant="dark"
       label="Period"
       placeholder="Select period"
       options={periods.map((p, i) => {

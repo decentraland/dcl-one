@@ -333,6 +333,10 @@
   width: 24px;
   height: 24px;
 }
+.shop-landpdp .shop-landtoken__primary[aria-disabled="true"] {
+  opacity: 0.4;
+  cursor: default;
+}
 
 /* Explore Nearby LAND: Figma shop-carousel's header (heading, View all) over the cards, both flush with the
    land-preview's left edge (the arrows reach into the page's gutter), and its cards 305px wide (Figma's 305.8),

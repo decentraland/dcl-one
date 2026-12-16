@@ -315,13 +315,15 @@
   padding: 24px;
 }
 .shop-landtoken__views {
-  margin: var(--dcl-space-16) var(--dcl-space-16) 0;
+  margin-bottom: var(--dcl-space-16);
 }
 .shop-landtoken__wide {
   width: 100%;
 }
+/* Its label lines up with the text above it. */
 .shop-landtoken__more {
   align-self: flex-start;
+  margin-left: calc(-1 * var(--dcl-space-12));
 }
 .shop-landtoken__price {
   display: flex;
@@ -398,6 +400,10 @@
 }
 .shop-landtoken__primary svg {
   color: #fff;
+}
+.shop-landtoken__primary[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .shop-landtoken__primary--builder {
   margin-bottom: 15px;
@@ -538,6 +544,7 @@
 }
 
 .shop-landtoken__period {
+  width: 100%;
   margin: 18px 0 20px;
 }
 
