@@ -3448,20 +3448,22 @@ pub(crate) mod scaled_shape_tests {
     }
 
     #[test]
-    fn the_cache_does_not_keep_a_build_no_one_waits_for() {
+    fn dropping_the_last_waiter_leaves_no_shape_and_allows_a_fresh_build() {
         bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
         let mut meshes = Assets::<Mesh>::default();
         let h_mesh = meshes.add(large_mesh());
         let mut shapes = ColliderShapes::default();
         let build = building(shapes.request(h_mesh.id(), &meshes));
 
+        let abandoned = Arc::downgrade(&build);
         drop(build);
 
-        assert!(shapes
-            .building
-            .get(&h_mesh.id())
-            .and_then(Weak::upgrade)
-            .is_none());
+        assert_eq!(shapes.builds_in_flight(), 0);
+        assert!(abandoned.upgrade().is_none());
+        // A cached shape would return Ready instead of starting a fresh build.
+        let retry = building(shapes.request(h_mesh.id(), &meshes));
+        let shape = wait_until_built(&mut shapes, h_mesh.id(), &retry);
+        assert!(shape.as_trimesh().is_some());
         assert_eq!(shapes.builds_in_flight(), 0);
     }
 

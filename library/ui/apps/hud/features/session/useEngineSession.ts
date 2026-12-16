@@ -3536,7 +3536,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       __onScenePolicyMissing?: (message: string) => void
     }
     w.__onEngineCrash = (message) => {
-      // boot.js decides when a crash supersedes an earlier report. Launch failures require a reload.
+      // The watchdog forwards runtime updates. Keep any launch or React failure until reload.
       setFatalError((prev) => preferFatalError(prev, {
         message: message || 'The engine stopped responding.', source: 'runtime'
       }))

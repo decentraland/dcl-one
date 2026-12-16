@@ -403,6 +403,10 @@
       "path": "library/explorer-core/features/error",
       "entries": [
         {
+          "name": "fatalError.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "fatalError.ts",
           "kind": "regular"
         }
@@ -14748,8 +14752,12 @@
       "sha256": "a19ba42ab122dc39e2922b9786a6d730d61ca604aa496da2304e11d0608611b3"
     },
     {
+      "path": "library/explorer-core/features/error/fatalError.test.ts",
+      "sha256": "174b5ec72292f803e8687a0d66a19ee2de7d20a922b05831197c0d6cade2f440"
+    },
+    {
       "path": "library/explorer-core/features/error/fatalError.ts",
-      "sha256": "7cc689a6b3d57dbd230c7fe801368b088859ea442573a8be4d0b71c1bb2a25ff"
+      "sha256": "870dd027edc79b2656b2c2544a7b140caeda99c02504b32997c3381fb9f0a5af"
     },
     {
       "path": "library/explorer-core/features/events/eventsApi.ts",
@@ -18441,7 +18449,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "8a0641675dbe23b6d58194130bab0c7465502341c51262495346fe6e72ddd13a"
+      "sha256": "dcdc2a0943073dce12d2a4166073880faf75c2a23cbfebc3806487b0346a093a"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -23997,6 +24005,21 @@
     {
       "from": "library/explorer-core/features/editorHost/source.ts",
       "to": "library/explorer-core/lib/loopback.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/error/fatalError.test.ts",
+      "to": "library/explorer-core/features/error/fatalError.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/error/fatalError.test.ts",
+      "to": "library/explorer-core/features/error/fatalError.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/error/fatalError.test.ts",
+      "to": "library/explorer-core/features/error/fatalError.ts",
       "kind": "test:runtime"
     },
     {
@@ -94257,6 +94280,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/features/editorHost/source.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/features/error/fatalError.test.ts",
       "kind": "type"
     },
     {
