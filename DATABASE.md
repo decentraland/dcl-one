@@ -248,8 +248,8 @@ old and an exclusive lock held through removal. Live writers keep that lock.
 The CID collector walks each registered content or item-files tree in bounded
 chunks and probes that tree's reference catalog by CID. Public content references,
 embedded scene content lists and configured global scene pins keep only content
-copies. Builder's `items.local_content_hash` and `uploaded_contents.hash` keep only
-item-file copies. Identical CIDs in both trees therefore have independent
+copies. Builder's `items.local_content_hash`, `uploaded_contents.hash` and
+`validation_pictures.hash` keep only item-file copies. Identical CIDs in both trees therefore have independent
 lifetimes. Before a scheduled or operator-triggered pass unlinks anything, every
 bound tree must have a declared catalog and every required source column must
 exist; an unknown tree or missing source refuses deletion. Immediate reclaim
@@ -409,7 +409,10 @@ a read. The `catalyst-jobs` crate is its only writer.
   their cursor (`land_authz.index_cursor`, `credits.usage_index_cursor`) only
   from the block the range was read on top of, so a range read before a
   replay or a reorg rewound the cursor is refused with or without a second
-  process. A LAND fold takes
+  process. LAND rejects a malformed or out-of-range `blockNumber` even on
+  discarded parcel documents. This is an RPC failure with backoff. Check
+  the provider response against the reported prefix before retrying.
+  A LAND fold takes
   `pg_advisory_xact_lock(hashtextextended('land-authz-fold:' || network, 0))`:
   one fold of a network at a time.
 - Explore's catalogue mirrors make it in every write of a pass.
@@ -1588,8 +1591,21 @@ Workload (expected, not measured):
   of the bake realm, at most 200 rows, at most once in 10 seconds a replica
   whether the read succeeds or not. One caller reads; callers that arrive
   meanwhile, and a failed read, answer the last rows read.
-- **Sweep.** Every replica with the bake realm runs one `DELETE` and one
-  `UPDATE` an hour (`imposters-bake-sweep`) that scan the table.
+- **Sweep.** Each server with the row queue registers
+  `imposters-bake-sweep` in `file-maintenance`. Any of these servers,
+  including an API replica without a renderer, can hold its independent
+  lease. On acquisition and hourly after completion the holder first deletes
+  obsolete rows, then requeues abandoned bakes. Each phase takes up to 16
+  batches of 256 rows in primary key order across realms. Progress shows
+  `capped` when either phase fills all 16 batches. Any remaining work waits
+  for the next pass. Each transaction uses `FOR UPDATE SKIP LOCKED` and
+  checks the lease generation before commit.
+  A failed check rolls back that batch. Skipped rows remain eligible on the
+  next pass. With `JOB_LEASES_ENABLED=false`, every server with the row queue
+  runs the same pass without a fence on startup and hourly after completion,
+  including API-only replicas. PostgreSQL skips rows another transaction
+  still holds locked and rechecks state and age for rows another transaction
+  changed and committed.
 
 Invariants:
 
@@ -4846,7 +4862,7 @@ Writers and readers:
   window has passed (`validator_seen_signatures_expires_idx`).
 - Each validator call whose signature verifies inserts its signature
   (`ON CONFLICT DO NOTHING` on the primary key) on the call's own
-  transaction, which also carries its claim, lease or verdict; a call that
+  transaction, which also carries its claim, lease, picture or verdict; a call that
   inserts nothing is a replay, and a call the node refuses rolls the row
   back with the rest of its work.
 
@@ -4888,6 +4904,60 @@ retention selects up to 1,000 due requests per pass in settlement-time order
 using `validation_requests_settled_idx` and skips rows held by another writer; the
 seen-signature sweep an index scan of
 `validator_seen_signatures_expires_idx`.
+
+### Validation pictures
+
+`builder.validation_pictures` holds the pictures the validator renders of a
+claim's items (`services/catalyst/builder/src/validator/pictures.rs`): one
+row per (request, claim, item, hash), with the picture's size and sides. The
+object pass creates it.
+
+- `POST /v1/validator/claims/{validationId}/pictures` first reads, on a
+  connection it gives back, whether its signature is in
+  `builder.validator_seen_signatures` (by primary key) and whether the
+  `builder` flag is on; only then does it store the PNG in the item-files
+  tree, before its transaction. Then, in the call's transaction, it admits
+  the call again (the seen-signature insert and the flag) and
+  locks the request row (`FOR UPDATE`, by primary key, with `claim_id`,
+  `settled_at IS NULL` and `lease_until` in the predicate), counts the
+  claim's pictures over the primary key's `(validation_id, claim_id)`
+  prefix, takes the store lock's shared side, checks the blob is still
+  stored and inserts the row. A replay or a call while the flag is off
+  stores nothing; a call its transaction refuses after the bytes were
+  stored leaves bytes no row names, which the collector takes after its age
+  floor.
+- A verdict from the current claim reads, over the primary key, that every
+  picture it names is a row of its claim and item.
+- `GET /v1/collections/{id}/pictures/{hash}` reads whether a row with that
+  hash (`validation_pictures_hash_idx`) belongs to a request of the
+  collection (`validation_requests` by primary key).
+- The collector probes `hash` (`validation_pictures_hash_idx`) as a source
+  of the item-files tree.
+- Rows go with their request (`ON DELETE CASCADE`), when the
+  `builder-validation-requests` job deletes it 30 days after it settled, or
+  with its collection. The import's start-over empties the table with the
+  requests. The review timeline (`builder.collection_events`) keeps the
+  hashes of the pictures a verdict named, so its links to pictures of a
+  deleted request answer 404.
+
+`item_id` has no foreign key to `builder.items`: a picture belongs to its
+request, which names its items in `item_ids` (an array, which no foreign
+key can reference), and outlives an item deleted while its request is kept,
+so curators still see what the verdict named. The invariant that `item_id`
+is one of its request's `item_ids` holds at the one write path,
+`pictures.rs::record`, which reads `$3 = ANY(item_ids)` from the request row
+it locks and refuses the picture (400) otherwise. Deleting an item deletes
+none of its pictures; they go with their request as above.
+
+Invariants: a picture is a PNG by its header (signature and IHDR) of 1
+byte to 2 MiB with sides of 1 to 2,048 pixels (checks on `size`, `width`
+and `height`); a claim keeps at most 8 pictures of an item, 400 in all and
+128 MiB together, counted under the request's row lock; only the open
+request's current claim, within its lease, adds one.
+
+Size: one review a day of a median of one item, a few pictures an item, kept
+30 days past settlement: hundreds of rows and, at the bounds, at most 128
+MiB a claim in the item-files tree.
 
 ## Builder review timeline workload
 
@@ -16627,15 +16697,59 @@ denylist and Explorer wallet denylist
 each have a row in `meta.projection_revisions`. Statement triggers advance the
 generation when the selected columns change, including directly issued SQL and
 TRUNCATE. Empty mutations and updates to mirror timestamps leave it unchanged.
-The satellite, denylist and manifest followers start on a shared monotonic
-schedule. Slow followers skip missed ticks and rejoin the schedule. Followers
-that wake together share one SQL statement for the satellite and denylist
-generations and the manifest CID, counts and publication time. Each replica reuses this observation for up to 250 ms. Independently
-scheduled probes outside that window read again. A change hint triggers the
-domain's usual locked reload. After a failed shared observation each follower
-reads its own tables within its own job budget, so a locked manifest table
-still permits denylist and flag updates. The shared observation does not
-acknowledge a revision or replace a held value.
+The local `shared_cache` module replaces seven periodic refresh jobs with
+seven readers on the existing `job-wakes` listener. These cover satellite
+regions, the Explorer and Content denylists, the world manifest, Camera
+withholding, the world index and active credit packs. Each reader retains
+its timing metrics and handler report. Selected application writers publish
+best-effort hints on `catalyst_jobs` after commit. Camera verdicts, credit
+pack edits, local denylist edits and world deployments, removals, settings
+and admin blocks send hints outside the request path. Each pool and topic
+has at most one sender. Writes before dispatch share a send. Writes during
+a send request one follow-up at the back of the queue. Up to four sends
+run at once per process. Waiting for a send slot has no deadline. After a
+sender gets a slot, its one-second timeout covers pool acquisition and
+`pg_notify`. A satellite pass also signals on failure or cancellation if
+region writes have already committed.
+A full notification queue cannot abort a source edit. World mirror writes,
+world rows created by access changes, direct SQL and lost hints rely on
+the durable markers. The listener coalesces repeated signals and checks
+all readers on reconnect.
+
+Databases migrated with preview builds from `be59782` through `0abb73d`
+may still have the abandoned `meta.notify_shared_cache()` triggers. The
+object installer does not remove them. On such a database, check the
+trigger definitions before removing these preview objects during a
+maintenance window. Each trigger drop locks its table.
+
+```sql
+DROP TRIGGER IF EXISTS projection_cache_wake ON meta.projection_revisions;
+DROP TRIGGER IF EXISTS world_manifest_cache_wake ON explore.world_manifest;
+DROP TRIGGER IF EXISTS index_revision_cache_wake ON worlds.index_revision;
+DROP TRIGGER IF EXISTS picks_revision_cache_wake ON shop.picks_revision;
+DROP TRIGGER IF EXISTS withheld_revision_cache_wake ON camera_reel.withheld_revision;
+DROP TRIGGER IF EXISTS packs_revision_cache_wake ON credits.packs_revision;
+DROP FUNCTION IF EXISTS meta.notify_shared_cache();
+```
+
+Every five seconds, one SELECT per pool checks the enabled markers, including
+the manifest CID, counts and publication time. This fixed schedule also covers
+deployments without a listening session. A slow
+reader receives the latest observation when ready. A match skips a read.
+A mismatch causes the reader to consult its own current state before installing
+anything. PostgreSQL bounds the combined statement at 400 ms or the session's
+shorter timeout. The client caps the whole probe at 500 ms including pool
+acquisition. On failure each reader checks its own source independently.
+The first pool and interval pair uses worker `shared-cache-probe`. Additional
+pairs use `shared-cache-probe-2`, `shared-cache-probe-3` and so on, in
+registration order within each process. For each worker, `dcl_job_duration_seconds` includes pool
+acquisition and `dcl_job_runs_total` counts success, timeout (including
+PostgreSQL query cancellation) and other errors. The counter
+`dcl_shared_cache_fallback_batches_total` counts failed batches sent to
+readers, once per batch regardless of reader count or coalescing.
+Signals wait at least one second after a pass finishes. During shutdown,
+readers finish in-flight work within the normal job shutdown deadline.
+The previously installed generation remains in effect until its owner successfully applies a refresh.
 Each follower reads its generation before loading the projection and remembers
 it only after installation. A concurrent change is eligible on the next probe.
 Explorer and Social each load their flags and local overrides in one SQL
@@ -16677,6 +16791,8 @@ transaction, so concurrent writers cannot observe partially installed triggers.
 Existing rows and revisions are preserved.
 
 Each replica probes the world index, active packs and Camera every 5 seconds.
+Pick counts use no listener or background probe. Local pick edits and list
+deletion invalidate the catalogue cache directly.
 For Shop, the first nonempty anonymous catalogue read with caching enabled
 checks the pick revision. All pages on the replica share this check for 5
 seconds from its start. The first read after expiry checks again before using
@@ -16701,8 +16817,8 @@ and order-book keys continue to govern the other catalogue page inputs.
 The healthy convergence interval is the 5-second probe interval plus successful
 query and requested-page refill time under continuous demand. The pick probe
 has up to 2.5 seconds within the 5-second total wait and refill budget.
-Background probes have a 5-second timeout. SQL outages or pool exhaustion
-can delay convergence.
+The shared background probe has a 500 ms client deadline and a server
+statement cap of 400 ms. SQL outages or pool exhaustion can delay convergence.
 World-index and pick refills coalesce requests for the same key; unrelated keys
 can fill concurrently through the existing pool. Their memos retain a bounded
 number of inactive entries and release excess entries after active fills settle

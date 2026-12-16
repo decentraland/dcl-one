@@ -2628,10 +2628,6 @@
           "kind": "regular"
         },
         {
-          "name": "calendar-icn.png",
-          "kind": "regular"
-        },
-        {
           "name": "close-icn-thin.png",
           "kind": "regular"
         },
@@ -2652,23 +2648,7 @@
           "kind": "regular"
         },
         {
-          "name": "live-event.png",
-          "kind": "regular"
-        },
-        {
-          "name": "live-icn.png",
-          "kind": "regular"
-        },
-        {
-          "name": "pin-outline.png",
-          "kind": "regular"
-        },
-        {
           "name": "players-icn.png",
-          "kind": "regular"
-        },
-        {
-          "name": "remind-me-event.png",
           "kind": "regular"
         },
         {
@@ -4845,6 +4825,10 @@
         },
         {
           "name": "EventsPage.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "SharedEventCard.tsx",
           "kind": "regular"
         },
         {
@@ -10284,6 +10268,10 @@
           "kind": "directory"
         },
         {
+          "name": "CalendarDate",
+          "kind": "directory"
+        },
+        {
           "name": "CampaignBanner",
           "kind": "directory"
         },
@@ -10392,7 +10380,15 @@
           "kind": "directory"
         },
         {
+          "name": "EventBanner",
+          "kind": "directory"
+        },
+        {
           "name": "EventCard",
+          "kind": "directory"
+        },
+        {
+          "name": "EventDetailPanel",
           "kind": "directory"
         },
         {
@@ -10981,6 +10977,23 @@
       ]
     },
     {
+      "path": "library/ui/components/CalendarDate",
+      "entries": [
+        {
+          "name": "CalendarDate.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "CalendarDate.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "CalendarDate.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
       "path": "library/ui/components/CampaignBanner",
       "entries": [
         {
@@ -11564,6 +11577,23 @@
       ]
     },
     {
+      "path": "library/ui/components/EventBanner",
+      "entries": [
+        {
+          "name": "EventBanner.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "EventBanner.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "EventBanner.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
       "path": "library/ui/components/EventCard",
       "entries": [
         {
@@ -11576,6 +11606,23 @@
         },
         {
           "name": "EventCard.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/EventDetailPanel",
+      "entries": [
+        {
+          "name": "EventDetailPanel.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "EventDetailPanel.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "EventDetailPanel.tsx",
           "kind": "regular"
         }
       ]
@@ -15997,10 +16044,6 @@
       "sha256": "cdb249fa3f7e7f0ab42f37c7139e43e4d9adf48a0aba92ad8305fd7e23933767"
     },
     {
-      "path": "library/ui/apps/hud/assets/events/calendar-icn.png",
-      "sha256": "972ce1fdbdbb0dc1c626aa543a241dd73523adb37770c0502b5296894021a1f0"
-    },
-    {
       "path": "library/ui/apps/hud/assets/events/close-icn-thin.png",
       "sha256": "9d751af8ec2813679a81ed185aff4ab3e13ba046b9537a3a35c3aad948016fae"
     },
@@ -16021,24 +16064,8 @@
       "sha256": "1c27dfbdabbd6bb191aeaceb38b2553dcbe083353091e6b5cb4eac045181f4b3"
     },
     {
-      "path": "library/ui/apps/hud/assets/events/live-event.png",
-      "sha256": "d759873d2ca242885ef3fbef56369d6e4ffc1c65730323671c92f975bfe982e1"
-    },
-    {
-      "path": "library/ui/apps/hud/assets/events/live-icn.png",
-      "sha256": "6c96a18bab96a62a444f44d759ea55d3680923ddafd0bbb2086dbc98def0f286"
-    },
-    {
-      "path": "library/ui/apps/hud/assets/events/pin-outline.png",
-      "sha256": "76ba1712beb95983f7c43bd1895d9d0786777758324cad4ad1ea93c19ea67c04"
-    },
-    {
       "path": "library/ui/apps/hud/assets/events/players-icn.png",
       "sha256": "00c5a1f61d3768694ddc9bbd37a789409916c81dc7c01e21e4682adde8b2b0fb"
-    },
-    {
-      "path": "library/ui/apps/hud/assets/events/remind-me-event.png",
-      "sha256": "8469a76514f0ec96f98bc5b0daa1cf7cea2b74425a3f2a3cc5c6fd0c0741bf1d"
     },
     {
       "path": "library/ui/apps/hud/assets/events/reminder-off.png",
@@ -17714,43 +17741,47 @@
     },
     {
       "path": "library/ui/apps/hud/features/events/EventCard.module.css",
-      "sha256": "06fef9465e54ceabfe60e4b2865c4c952e61c70afad201314381daed2dfc19e5"
+      "sha256": "531444fe1127181116ac5e09d71bf63ab389daf4297f8f0953a0e4b7e8285522"
     },
     {
       "path": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "sha256": "c1f2b1baf858a0ab40d8e548ac52682b0af810d6699977fc35952899bd002f61"
+      "sha256": "0c8a0ef3b0e367082e090b3b6729a77b80a69d92db9e8e84508528c70e57b0d8"
     },
     {
       "path": "library/ui/apps/hud/features/events/EventDetail.module.css",
-      "sha256": "23e12acdad542ffd2735e8bddd0776cafb9f38bbbe40c55f1de7075f3b103c15"
+      "sha256": "345e21e7fe05176353b23eb7f6c6324e11ecb9bee89cbcc3bc35aff61cf8fa10"
     },
     {
       "path": "library/ui/apps/hud/features/events/EventDetail.tsx",
-      "sha256": "232ee9204a055ac834821a6817eea0b2c911408b027c9cbdf94c3e235ccb3e03"
+      "sha256": "a49fe16a749a18a0f530f6d25c4bf76629566b978a785fcf07f277d19da841ea"
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsByDay.module.css",
-      "sha256": "1ab9648af75698d70ac3bbec51197f43ebd42f3da77202329ee3039be18b5df0"
+      "sha256": "226134afbff20325f4b4c57fcc82b0ca872f69605fb0c783917fcccc46ea7326"
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsByDay.tsx",
-      "sha256": "6be981f1fb556b38aa8fe79136a34bcfa695c18b38b7bfe3f830ed9e5175a5ab"
+      "sha256": "121dcbfe547f36c7537eadd12bce5ffc86db12084869027d9e54dbb0787ab692"
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsCalendar.module.css",
-      "sha256": "81e6ca1942931cbdb49b8c6cdfccbfd0b304d3d91fa569d7295fe051317a5bcc"
+      "sha256": "df80e73f493250cb1bb41bb64914424f6b2188a9b45c21af95969fcdccbc9aa0"
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsCalendar.tsx",
-      "sha256": "a607306b1d41deeae16a8f76e4c7fbfa7c476bc1b48b31bb20477e9b649d7f24"
+      "sha256": "8d3d495e24ae63128cbdae716ecfee9b87f242c9b23c6c64a2183d9c09ebb17e"
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsPage.module.css",
-      "sha256": "1e8896de45af89a7b9e7efae04eb73d4f8d828db38e3b9c42010f4b24b1c484a"
+      "sha256": "5e20fc0aa8e36348632b3a11558c16136ae3dc140a5f3dcfb219de047e3dfdcf"
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsPage.tsx",
-      "sha256": "ac6d3d6e2bb0ed23a12aa009bd28f229b2cbf1ba954d7a9fd73c7545cfba6f9d"
+      "sha256": "706c8a5947cd106f2a4e2ec1292bf36699c008f2fdedd406202a3753e6124708"
+    },
+    {
+      "path": "library/ui/apps/hud/features/events/SharedEventCard.tsx",
+      "sha256": "10040d58f98b32b7ba8c1e06def457452de9f25184bac733fee8e91bb9bb0fab"
     },
     {
       "path": "library/ui/apps/hud/features/events/eventFormat.ts",
@@ -17758,15 +17789,15 @@
     },
     {
       "path": "library/ui/apps/hud/features/events/eventsStore.ts",
-      "sha256": "ad292fba47266966282cf60f404975e9e9e6432adccb8123d74fff9d7c06451d"
+      "sha256": "e0291a3760b0379faace518e2d38a9382b1a20b1430a7e3a607d7707043173ea"
     },
     {
       "path": "library/ui/apps/hud/features/events/useEventActions.ts",
-      "sha256": "8aa222f4d1c8ebc4f2a0d923e2d8b8f24af1ba228a1bbe979c99bdf2c3443d27"
+      "sha256": "b3dd2bda0cc1605d2a192949ae1d701d46cde261cef3862d2657e9b86fbf2271"
     },
     {
       "path": "library/ui/apps/hud/features/events/useEventsData.ts",
-      "sha256": "7d24d40f96f54b891daa99fb84dedcfd7e77d1f8fb81d198908246ac7b56eb4d"
+      "sha256": "2fdf5f431f3ef7c8ec2a44d047d5ac7a44783f04272f20c5117067c2e56f0521"
     },
     {
       "path": "library/ui/apps/hud/features/events/useLiveEventCount.ts",
@@ -18802,7 +18833,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "c50aa2284ffa114788726ef68d85957cfcd2e6daed16f1ccff1474f82eaf9dee"
+      "sha256": "b2f629467305ed7ce393770770b5e0028f356b64bbf48794b1bd26c59e33e0a1"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -18842,11 +18873,11 @@
     },
     {
       "path": "library/ui/apps/hud/test/browser/event-actions.tsx",
-      "sha256": "9d2f8b0cff7b7f036876c1401570468c40e42dae57c78bd536326c2000b8404e"
+      "sha256": "8f7b21f3ce311941a48f5fc43ea4b4c46a3dfd0122379320ababbb9f733047e9"
     },
     {
       "path": "library/ui/apps/hud/test/browser/event-detail.tsx",
-      "sha256": "4e6343aac29fd70a94ec9ae3e73b42fbe153aa2dc58f442ee7b03d2c7385ef3a"
+      "sha256": "ec9dc6af08a53c78cff085ce13b47e8b815f222d0159f9463f1cbe64ce000ebc"
     },
     {
       "path": "library/ui/apps/hud/test/browser/friends-panel.tsx",
@@ -19130,7 +19161,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.events.test.tsx",
-      "sha256": "0421c707d660e9bf3f8570c417a5ab4b728787ddf1e02f33318fbbd3eace5f65"
+      "sha256": "229512347966c0fe10bd26cd14084886ac464a42c9f3828728a26b2994d71b01"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.invites.test.tsx",
@@ -19226,11 +19257,11 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/events.test.tsx",
-      "sha256": "ec7cb8f1808e3ec8e2a45d098ade3ca45ae311a9cbe15df2a850ed53f8a4a30f"
+      "sha256": "92df26fb5e107096200308d25b9b2597dd3b02c6ac2df52f9ec483d91b61f677"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/eventsStore.test.ts",
-      "sha256": "efd7c4a0e640385dcef0a4acd2153e865392f8477255ebc7fc40a947f8824256"
+      "sha256": "b18b143bdba8eec9a9cd502d29c2830e1e04559a004fcc93dcf305cbb6d711fa"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/friendCount.session.test.tsx",
@@ -19322,7 +19353,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobby.test.tsx",
-      "sha256": "cf2feec2ff20ac2f07bb698b8e4913f437d1c82240771ab9f503052f6d62240c"
+      "sha256": "415cf4b220bf5dc58ae6d7a2427ac5404f702df623ca09ccca8dd3698d0f90d3"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",
@@ -22081,6 +22112,14 @@
       "sha256": "4b7db569e926d3737ec6e5b831b509be62650f3058c5fd4087ef9cafb83f549d"
     },
     {
+      "path": "library/ui/components/CalendarDate/CalendarDate.module.css",
+      "sha256": "7941bfb0c99596d5b1ce5e070e8a64596e62a02e8c0bdcb8ce20919bd65dfacd"
+    },
+    {
+      "path": "library/ui/components/CalendarDate/CalendarDate.tsx",
+      "sha256": "b076dbcbb19916623e9f58bb9cb83f5e0a18e21423d9c8b2ac72812d97dd2c92"
+    },
+    {
       "path": "library/ui/components/CampaignBanner/CampaignBanner.module.css",
       "sha256": "86721fc183c1820b7ec770689c826017f7b3388c24096d832ec37f547f6c8c29"
     },
@@ -22317,12 +22356,28 @@
       "sha256": "4f797207c2707aa043561caa981f1887cb307d4e869ccf729b25330d60d8de8e"
     },
     {
+      "path": "library/ui/components/EventBanner/EventBanner.module.css",
+      "sha256": "75bf38f38c8c75d09c856eadc66192c3b740c2b474e3784623e7b7be22ff6030"
+    },
+    {
+      "path": "library/ui/components/EventBanner/EventBanner.tsx",
+      "sha256": "ccfffae0a84eb0ffa2241349cb7503b351ac4bf1f1bd09e1e8c1599b9f7d61c1"
+    },
+    {
       "path": "library/ui/components/EventCard/EventCard.module.css",
-      "sha256": "29b25719ad38a5e3e2573b8138f0b211fe8cbb8fda553148cfa7590f4b3a67d0"
+      "sha256": "5d5de54ab076178f4933036af4d362baa199be1a86bbc57673538d46867a3ffd"
     },
     {
       "path": "library/ui/components/EventCard/EventCard.tsx",
-      "sha256": "9b08269c1442f4faeff7df94ca4a6a6e3c26ea802e267a0cdc25f113d9230855"
+      "sha256": "e7988a4eef573633a3cfb3693ef957710e207036a6e3eed381258ff01c112ab0"
+    },
+    {
+      "path": "library/ui/components/EventDetailPanel/EventDetailPanel.module.css",
+      "sha256": "feac7090b01f2fcf2c5d56a91650c6ec1dec1d6bf6e9bc5d71d912f61c84bd86"
+    },
+    {
+      "path": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "sha256": "90cb255d9b7a1014b43795da43f778312d3c2356120763c312c497f31e830226"
     },
     {
       "path": "library/ui/components/EventEntry/EventEntry.module.css",
@@ -22494,11 +22549,11 @@
     },
     {
       "path": "library/ui/components/NavArrow/NavArrow.module.css",
-      "sha256": "b78f9986344ba16bd4ab4206e91799e8f9093d55beca22e4d3feea139238b7aa"
+      "sha256": "766b0fe63056ac3fad68ad351d2b6bb65074604af01735837ddc653e33dda575"
     },
     {
       "path": "library/ui/components/NavArrow/NavArrow.tsx",
-      "sha256": "0441500c3e8f4943ceb3266e6d2e2659fb898d7df5110368197ffc51a46a8886"
+      "sha256": "9b1582847b247dc58e5e76e0d527d94c794b59892eb87ab8708160189641ed86"
     },
     {
       "path": "library/ui/components/NavBar/NavBar.module.css",
@@ -22954,7 +23009,7 @@
     },
     {
       "path": "library/ui/components/TitleBar/TitleBar.tsx",
-      "sha256": "5a01acc1331cb8abfa02cf0bdbcc4c2a160331152ecfcaa833aa594ae761485d"
+      "sha256": "96037be8560a8d27a4f5c6305fb226d2556c4eb5484f1e5163e5eaa916de8964"
     },
     {
       "path": "library/ui/components/Toast/Toast.module.css",
@@ -22970,7 +23025,7 @@
     },
     {
       "path": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
-      "sha256": "52106a7de1d1c644e2fb086db03c44d3bb223105cdc405f27c09407a1c074352"
+      "sha256": "2fc179df86b2dd0a681a7c6225ae7af899e7d9734a194c2c10d37297a713ca21"
     },
     {
       "path": "library/ui/components/Tooltip/ModalPortalContext.ts",
@@ -23030,7 +23085,7 @@
     },
     {
       "path": "library/ui/foundations/icon-additions.tsx",
-      "sha256": "89b0f78f3b8d8ec10df15bb808d45b51b4c32d8d1969e6274f522349190e3c0a"
+      "sha256": "100f404d78093ccbd6bdab2127fac1fc41bee402a4f0d098d2359e5958aea0a9"
     },
     {
       "path": "library/ui/foundations/icons/backpack.tsx",
@@ -23098,7 +23153,7 @@
     },
     {
       "path": "library/ui/foundations/index.ts",
-      "sha256": "5288efc21802af7136b7a816709c9c03a215d8f3f361e6ee4303b7209474eb72"
+      "sha256": "97cd7c4ba2a6801a9176e4c91bb92e4f4fc4e65060296eef0b300ccf70ab4538"
     },
     {
       "path": "library/ui/foundations/layout/layout.css",
@@ -23154,7 +23209,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "99068f1db7d4356fd2abe6282f915bf424e7b09c59df27d1b243a1fe4fefe2ce"
+      "sha256": "4943a4ca2d957a2c1d9327bb60ad628667b30235405797dfc8d9dd60d112dc21"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -36880,21 +36935,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "to": "library/ui/apps/hud/assets/events/add-icn-gradient.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "to": "library/ui/apps/hud/assets/events/add-icn-gradient.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "to": "library/ui/apps/hud/assets/events/add-icn-gradient.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventCard.tsx",
       "to": "library/ui/apps/hud/assets/events/add-to-calendar-icn.png",
       "kind": "native:runtime"
     },
@@ -36906,21 +36946,6 @@
     {
       "from": "library/ui/apps/hud/features/events/EventCard.tsx",
       "to": "library/ui/apps/hud/assets/events/add-to-calendar-icn.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "to": "library/ui/apps/hud/assets/events/calendar-icn.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "to": "library/ui/apps/hud/assets/events/calendar-icn.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "to": "library/ui/apps/hud/assets/events/calendar-icn.png",
       "kind": "test:runtime"
     },
     {
@@ -36970,51 +36995,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "to": "library/ui/apps/hud/assets/events/live-event.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "to": "library/ui/apps/hud/assets/events/live-event.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "to": "library/ui/apps/hud/assets/events/live-event.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "to": "library/ui/apps/hud/assets/events/live-icn.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "to": "library/ui/apps/hud/assets/events/live-icn.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "to": "library/ui/apps/hud/assets/events/live-icn.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "to": "library/ui/apps/hud/assets/events/players-icn.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "to": "library/ui/apps/hud/assets/events/players-icn.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "to": "library/ui/apps/hud/assets/events/players-icn.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventCard.tsx",
       "to": "library/ui/apps/hud/assets/events/reminder-off.png",
       "kind": "native:runtime"
     },
@@ -37056,21 +37036,6 @@
     {
       "from": "library/ui/apps/hud/features/events/EventCard.tsx",
       "to": "library/ui/apps/hud/assets/events/share-icn.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "to": "library/ui/apps/hud/assets/events/time-icn.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "to": "library/ui/apps/hud/assets/events/time-icn.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "to": "library/ui/apps/hud/assets/events/time-icn.png",
       "kind": "test:runtime"
     },
     {
@@ -37120,21 +37085,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "to": "library/ui/apps/hud/features/events/eventFormat.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "to": "library/ui/apps/hud/features/events/eventFormat.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "to": "library/ui/apps/hud/features/events/eventFormat.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventCard.tsx",
       "to": "library/ui/index.ts",
       "kind": "native:runtime"
     },
@@ -37146,81 +37096,6 @@
     {
       "from": "library/ui/apps/hud/features/events/EventCard.tsx",
       "to": "library/ui/index.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventDetail.tsx",
-      "to": "library/ui/apps/hud/assets/events/add-to-calendar-icn.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventDetail.tsx",
-      "to": "library/ui/apps/hud/assets/events/add-to-calendar-icn.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventDetail.tsx",
-      "to": "library/ui/apps/hud/assets/events/add-to-calendar-icn.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventDetail.tsx",
-      "to": "library/ui/apps/hud/assets/events/close-icn-thin.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventDetail.tsx",
-      "to": "library/ui/apps/hud/assets/events/close-icn-thin.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventDetail.tsx",
-      "to": "library/ui/apps/hud/assets/events/close-icn-thin.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventDetail.tsx",
-      "to": "library/ui/apps/hud/assets/events/jump-in-outline.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventDetail.tsx",
-      "to": "library/ui/apps/hud/assets/events/jump-in-outline.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventDetail.tsx",
-      "to": "library/ui/apps/hud/assets/events/jump-in-outline.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventDetail.tsx",
-      "to": "library/ui/apps/hud/assets/events/pin-outline.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventDetail.tsx",
-      "to": "library/ui/apps/hud/assets/events/pin-outline.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventDetail.tsx",
-      "to": "library/ui/apps/hud/assets/events/pin-outline.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventDetail.tsx",
-      "to": "library/ui/apps/hud/assets/events/time-icn.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventDetail.tsx",
-      "to": "library/ui/apps/hud/assets/events/time-icn.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventDetail.tsx",
-      "to": "library/ui/apps/hud/assets/events/time-icn.png",
       "kind": "test:runtime"
     },
     {
@@ -37330,51 +37205,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/events/EventsByDay.tsx",
-      "to": "library/ui/apps/hud/assets/events/arrow-left.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventsByDay.tsx",
-      "to": "library/ui/apps/hud/assets/events/arrow-left.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventsByDay.tsx",
-      "to": "library/ui/apps/hud/assets/events/arrow-left.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventsByDay.tsx",
-      "to": "library/ui/apps/hud/assets/events/empty-events-img.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventsByDay.tsx",
-      "to": "library/ui/apps/hud/assets/events/empty-events-img.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventsByDay.tsx",
-      "to": "library/ui/apps/hud/assets/events/empty-events-img.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventsByDay.tsx",
-      "to": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventsByDay.tsx",
-      "to": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventsByDay.tsx",
-      "to": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventsByDay.tsx",
       "to": "library/ui/apps/hud/features/events/EventsByDay.module.css",
       "kind": "native:runtime"
     },
@@ -37386,6 +37216,21 @@
     {
       "from": "library/ui/apps/hud/features/events/EventsByDay.tsx",
       "to": "library/ui/apps/hud/features/events/EventsByDay.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/events/EventsByDay.tsx",
+      "to": "library/ui/apps/hud/features/events/SharedEventCard.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/events/EventsByDay.tsx",
+      "to": "library/ui/apps/hud/features/events/SharedEventCard.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/events/EventsByDay.tsx",
+      "to": "library/ui/apps/hud/features/events/SharedEventCard.tsx",
       "kind": "test:runtime"
     },
     {
@@ -37435,36 +37280,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/events/EventsCalendar.tsx",
-      "to": "library/ui/apps/hud/assets/events/arrow-left.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventsCalendar.tsx",
-      "to": "library/ui/apps/hud/assets/events/arrow-left.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventsCalendar.tsx",
-      "to": "library/ui/apps/hud/assets/events/arrow-left.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventsCalendar.tsx",
-      "to": "library/ui/apps/hud/assets/events/arrow-right.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventsCalendar.tsx",
-      "to": "library/ui/apps/hud/assets/events/arrow-right.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventsCalendar.tsx",
-      "to": "library/ui/apps/hud/assets/events/arrow-right.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventsCalendar.tsx",
       "to": "library/ui/apps/hud/assets/events/arrow-up.png",
       "kind": "native:runtime"
     },
@@ -37480,32 +37295,32 @@
     },
     {
       "from": "library/ui/apps/hud/features/events/EventsCalendar.tsx",
-      "to": "library/ui/apps/hud/features/events/EventCard.tsx",
+      "to": "library/ui/apps/hud/features/events/EventsCalendar.module.css",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/events/EventsCalendar.tsx",
-      "to": "library/ui/apps/hud/features/events/EventCard.tsx",
+      "to": "library/ui/apps/hud/features/events/EventsCalendar.module.css",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/events/EventsCalendar.tsx",
-      "to": "library/ui/apps/hud/features/events/EventCard.tsx",
+      "to": "library/ui/apps/hud/features/events/EventsCalendar.module.css",
       "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/events/EventsCalendar.tsx",
-      "to": "library/ui/apps/hud/features/events/EventsCalendar.module.css",
+      "to": "library/ui/apps/hud/features/events/SharedEventCard.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/events/EventsCalendar.tsx",
-      "to": "library/ui/apps/hud/features/events/EventsCalendar.module.css",
+      "to": "library/ui/apps/hud/features/events/SharedEventCard.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/events/EventsCalendar.tsx",
-      "to": "library/ui/apps/hud/features/events/EventsCalendar.module.css",
+      "to": "library/ui/apps/hud/features/events/SharedEventCard.tsx",
       "kind": "test:runtime"
     },
     {
@@ -37551,21 +37366,6 @@
     {
       "from": "library/ui/apps/hud/features/events/EventsPage.tsx",
       "to": "library/explorer-core/lib/analytics.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventsPage.tsx",
-      "to": "library/ui/apps/hud/assets/events/add-icn.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventsPage.tsx",
-      "to": "library/ui/apps/hud/assets/events/add-icn.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/events/EventsPage.tsx",
-      "to": "library/ui/apps/hud/assets/events/add-icn.png",
       "kind": "test:runtime"
     },
     {
@@ -37715,6 +37515,51 @@
     },
     {
       "from": "library/ui/apps/hud/features/events/EventsPage.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/events/SharedEventCard.tsx",
+      "to": "library/ui/apps/hud/features/events/EventCard.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/events/SharedEventCard.tsx",
+      "to": "library/ui/apps/hud/features/events/EventCard.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/events/SharedEventCard.tsx",
+      "to": "library/ui/apps/hud/features/events/EventCard.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/events/SharedEventCard.tsx",
+      "to": "library/ui/apps/hud/features/events/eventFormat.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/events/SharedEventCard.tsx",
+      "to": "library/ui/apps/hud/features/events/eventFormat.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/events/SharedEventCard.tsx",
+      "to": "library/ui/apps/hud/features/events/eventFormat.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/events/SharedEventCard.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/events/SharedEventCard.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/events/SharedEventCard.tsx",
       "to": "library/ui/index.ts",
       "kind": "test:runtime"
     },
@@ -86364,6 +86209,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/CalendarDate/CalendarDate.tsx",
+      "to": "library/ui/components/CalendarDate/CalendarDate.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CalendarDate/CalendarDate.tsx",
+      "to": "library/ui/components/CalendarDate/CalendarDate.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CalendarDate/CalendarDate.tsx",
+      "to": "library/ui/components/CalendarDate/CalendarDate.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
       "to": "library/ui/components/Button/Button.tsx",
       "kind": "native:runtime"
@@ -87789,6 +87649,186 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/EventBanner/EventBanner.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/CardActionButton/CardActionButton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/CardActionButton/CardActionButton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/CardActionButton/CardActionButton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/CardImage/CardImage.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/CardImage/CardImage.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/CardImage/CardImage.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/EventBanner/EventBanner.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/EventBanner/EventBanner.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/EventBanner/EventBanner.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/foundations/icons/menus.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/foundations/icons/menus.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventBanner/EventBanner.tsx",
+      "to": "library/ui/foundations/icons/menus.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/EventCard/EventCard.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -87865,6 +87905,36 @@
     },
     {
       "from": "library/ui/components/EventCard/EventCard.tsx",
+      "to": "library/ui/components/Skeleton/Skeleton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventCard/EventCard.tsx",
+      "to": "library/ui/components/Skeleton/Skeleton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventCard/EventCard.tsx",
+      "to": "library/ui/components/Skeleton/Skeleton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventCard/EventCard.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventCard/EventCard.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventCard/EventCard.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventCard/EventCard.tsx",
       "to": "library/ui/foundations/icons/general.tsx",
       "kind": "native:runtime"
     },
@@ -87876,6 +87946,111 @@
     {
       "from": "library/ui/components/EventCard/EventCard.tsx",
       "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/events/default-image-place.webp",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/events/default-image-place.webp",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/apps/hud/assets/events/default-image-place.webp",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/CloseButton/CloseButton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/CloseButton/CloseButton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/CloseButton/CloseButton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/EventDetailPanel/EventDetailPanel.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/EventDetailPanel/EventDetailPanel.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/EventDetailPanel/EventDetailPanel.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/ScrollThumb/ScrollThumb.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/ScrollThumb/ScrollThumb.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/components/ScrollThumb/ScrollThumb.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/foundations/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/foundations/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "to": "library/ui/foundations/index.ts",
       "kind": "test:runtime"
     },
     {
@@ -92275,6 +92450,21 @@
     },
     {
       "from": "library/ui/index.ts",
+      "to": "library/ui/components/CalendarDate/CalendarDate.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CalendarDate/CalendarDate.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CalendarDate/CalendarDate.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
       "to": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
       "kind": "native:runtime"
     },
@@ -92695,6 +92885,21 @@
     },
     {
       "from": "library/ui/index.ts",
+      "to": "library/ui/components/EventBanner/EventBanner.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/EventBanner/EventBanner.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/EventBanner/EventBanner.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
       "to": "library/ui/components/EventCard/EventCard.tsx",
       "kind": "native:runtime"
     },
@@ -92706,6 +92911,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/EventCard/EventCard.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
       "kind": "test:runtime"
     },
     {
@@ -96780,6 +97000,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/events/SharedEventCard.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/events/eventFormat.ts",
       "kind": "type"
     },
@@ -100045,6 +100270,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/CalendarDate/CalendarDate.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
       "kind": "type"
     },
@@ -100210,7 +100440,17 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/EventBanner/EventBanner.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/EventCard/EventCard.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
       "kind": "type"
     },
     {
@@ -102830,21 +103070,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/events/calendar-icn.png",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/events/calendar-icn.png",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/events/calendar-icn.png",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/events/close-icn-thin.png",
       "kind": "native:asset"
     },
@@ -102920,51 +103145,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/events/live-event.png",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/events/live-event.png",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/events/live-event.png",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/events/live-icn.png",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/events/live-icn.png",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/events/live-icn.png",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/events/pin-outline.png",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/events/pin-outline.png",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/events/pin-outline.png",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/events/players-icn.png",
       "kind": "native:asset"
     },
@@ -102976,21 +103156,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/events/players-icn.png",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/events/remind-me-event.png",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/events/remind-me-event.png",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/events/remind-me-event.png",
       "kind": "test:asset"
     },
     {

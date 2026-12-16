@@ -11,5 +11,6 @@ export {
   GeneralFavoritesBlocked,
   GeneralGameplay,
   GeneralPaste,
+  GeneralShareOutline,
   GeneralUser
 } from './icon-additions'

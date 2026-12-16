@@ -229,6 +229,21 @@ struct ResultItem {
     )]
     unsupported: Option<bool>,
     error: Option<String>,
+    #[serde(default)]
+    pictures: Vec<PictureRef>,
+}
+
+/// A picture of the item the claim stored ([`super::pictures`]), with the
+/// view it shows.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PictureRef {
+    hash: String,
+    #[allow(
+        dead_code,
+        reason = "kept on the timeline through the raw result; the node checks only its shape"
+    )]
+    view: String,
 }
 
 /// The validator's verdict on a claim: builder-server's validation result
@@ -279,6 +294,11 @@ impl Verdict {
                     && item.content_hash.chars().count() <= SHORT_TEXT
                     && within(&item.error, LONG_TEXT)
                     && within(&item.visual_summary, 50_000)
+                    && item.pictures.len() <= super::pictures::PER_ITEM
+                    && item
+                        .pictures
+                        .iter()
+                        .all(|p| dcl_auth::is_canonical_cid(&p.hash) && token(&p.view))
                     && item.findings.len() <= MAX_FINDINGS
                     && item.findings.iter().all(|f| {
                         f.rule.chars().count() <= SHORT_TEXT
@@ -421,6 +441,22 @@ pub async fn settle(
     if !current {
         tracing::info!(%validation, %collection, claim = %verdict.claim_id, "builder validation: a verdict from a claim that isn't current settles nothing");
         return Ok(Told::default());
+    }
+    let named_pictures: Vec<(Uuid, String)> = verdict
+        .items
+        .iter()
+        .flat_map(|item| {
+            let id = Uuid::parse_str(&item.item_id).expect("checked against the request's items");
+            item.pictures.iter().map(move |p| (id, p.hash.clone()))
+        })
+        .collect();
+    if let Some(hash) =
+        super::pictures::first_unheld(tx, validation, verdict.claim_id, &named_pictures).await?
+    {
+        return Err(ApiError::bad_request(
+            "The result names a picture the validation didn't receive",
+        )
+        .with_data(json!({ "id": path_id, "hash": hash })));
     }
     let handed_over = verdict.reason.as_deref() == Some(UNSUPPORTED);
     let retry =

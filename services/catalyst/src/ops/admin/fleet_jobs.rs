@@ -157,6 +157,7 @@ impl Publisher {
         let mut reports = jobs.report();
         reports.extend(jobs.file_maintenance_reports());
         reports.extend(jobs.delivery_reports());
+        reports.extend(jobs.cache_reports());
         let mut held = jobs.leases().map(|l| l.observations()).unwrap_or_default();
         held.sort_unstable_by_key(|l| l.acquisition);
         let full =
@@ -217,7 +218,8 @@ fn samples(
         .map(|r| r.name)
         .collect();
     let mut matched = HashSet::new();
-    let handlers = jobs.delivery_names();
+    let mut handlers = jobs.delivery_names();
+    handlers.extend(jobs.cache_reports().into_iter().map(|r| r.name));
     let mut samples: Vec<_> = reports
         .iter()
         .map(|j| {

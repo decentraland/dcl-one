@@ -1083,20 +1083,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .load_withheld()
         .await
         .context("loading camera_reel.withheld_blobs")?;
-    let camera_projection = camera_reel.clone();
-    jobs.spawn_periodic(
-        "camera-withheld-reload",
-        jobs::PeriodicCfg::every(Duration::from_secs(5)).after_first_interval(),
-        move |_ctx| {
-            let state = camera_projection.clone();
-            async move {
-                tokio::time::timeout(Duration::from_secs(5), state.load_withheld())
-                    .await
-                    .context("camera moderation reload timed out")??;
-                Ok(())
-            }
-        },
-    );
+    camera_reel.watch_withheld(&jobs);
     camera_reel.spawn_ranking_job(&jobs);
     builder.spawn_jobs(&jobs);
     camera_reel::events::spawn_retention_job(&camera_reel, &jobs);

@@ -940,6 +940,15 @@ pub fn cache_put<T>(cache: &TtlCache<T>, key: String, value: T, ttl: Duration) {
     );
 }
 
+/// Scalar expressions for the shared recovery query. Use the same missing-row
+/// convention as the individual projection reader below.
+pub const CONTENT_DENYLIST_REVISION: &str =
+    "COALESCE((SELECT revision FROM meta.projection_revisions WHERE name='content-denylist'),0)";
+pub const SATELLITE_REVISION: &str =
+    "COALESCE((SELECT revision FROM meta.projection_revisions WHERE name='satellite'),0)";
+pub const EXPLORER_DENYLIST_REVISION: &str =
+    "COALESCE((SELECT revision FROM meta.projection_revisions WHERE name='explorer-denylist'),0)";
+
 /// The last committed change to a served projection. A missing row is the
 /// initial generation, including existing data when the trigger was installed.
 pub async fn projection_revision(pool: &sqlx::PgPool, name: &str) -> sqlx::Result<i64> {

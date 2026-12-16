@@ -32,9 +32,8 @@ use anyhow::Context;
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 
-mod scan;
-pub use scan::Budget;
-pub(super) use scan::ScanRange;
+pub use crate::chain_index::runtime::Budget;
+pub(super) use crate::chain_index::runtime::ScanRange;
 
 use super::casts;
 use crate::chain_index::rpc::{BlockHeader, RpcLog};
