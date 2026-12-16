@@ -625,6 +625,8 @@ mod tests {
         let settings = LeaseSettings {
             namespace: format!("expiry-{}", uuid::Uuid::new_v4()),
             poll: Duration::from_millis(100),
+            // Keep the background keeper idle until the peer owns the lease
+            // and the test drives loss detection with keepalive_once().
             keepalive: Duration::from_secs(60),
         };
         let jobs = Jobs::with_leases(pool.clone(), settings.clone());
