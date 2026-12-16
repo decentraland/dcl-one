@@ -2337,9 +2337,12 @@ mod tests {
             return;
         };
         let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
+        // Exercise several active polling intervals with no binding. Keep the
+        // database and cross-replica socket exchange on the real clock.
+        tokio::time::pause();
         socket_state.auth_sockets.spawn(&socket_state, &jobs);
-        // No binding yet, so the worker must stay asleep past a polling interval.
-        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        tokio::time::resume();
         let idle = jobs
             .report()
             .into_iter()
