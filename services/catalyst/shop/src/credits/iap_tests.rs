@@ -1244,10 +1244,70 @@ async fn imported_purchases_count_toward_the_caps() {
         (Some("cap_exceeded"), Some("total_limit")),
         "{out}"
     );
-    // An imported purchase is not this node's credit order.
+    // The order belongs to this wallet even when the grant predates this node.
     let path = format!("/credits/users/{}/credit-orders", w.address);
     let (_, out) = call(&app, &w, "get", &path, &[], None).await;
-    assert_eq!(out["total"], 0, "{out}");
+    assert_eq!(out["total"], 1, "{out}");
+    assert_eq!(out["orders"][0]["status"], "credited");
+}
+
+#[tokio::test]
+async fn disabled_canonical_iap_posts_keep_the_retry_contract() {
+    let state = test_state(super::tests::lazy_pool(), StateCfg::default());
+    let api = Router::new().nest("/shop-api", super::shop_router(state));
+    for action in ["quote", "register", "verify"] {
+        let path = format!("/shop-api/v1/iap/{action}");
+        let (status, headers, body) = send(&api, "POST", &path, HeaderMap::new(), None).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path} {body}");
+        assert_eq!(headers["retry-after"], "60");
+        assert_eq!(body["source"], "shop-credits-iap");
+        assert_eq!(body["error"], "Service Unavailable");
+    }
+}
+
+#[tokio::test]
+async fn imported_apple_order_status_and_total_survive_a_card_page_boundary() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let w = scratch_wallet();
+    sqlx::query("INSERT INTO credits.purchases (address,sku,credits,amount_cents,currency,status,created_at)
+         VALUES ($1,'pack',10,100,'usd','paid','2026-01-03')")
+         .bind(&w.address).execute(&pool).await.unwrap();
+    let mut ids = Vec::new();
+    for (date, amount) in [
+        ("2026-01-04", 0_i64),
+        ("2026-01-02", 250),
+        ("2026-01-01", 1000),
+    ] {
+        let id = tx_id();
+        sqlx::query("INSERT INTO credits.iap_transactions (transaction_id,product_id,address,credits,amount_cents,status,created_at,refunded_at,refunded_cents,revoked_credits)
+            VALUES ($1,$2,$3,100,1000,'imported',$4::text::timestamp,CASE WHEN $5::bigint>0 THEN timestamp '2026-01-05' END,$5,$5::numeric/10)")
+            .bind(&id).bind(PRODUCT).bind(&w.address).bind(date).bind(amount).execute(&pool).await.unwrap();
+        ids.push(format!("apple:{id}"));
+    }
+    sqlx::query("INSERT INTO credits.iap_transactions (transaction_id,product_id,status) VALUES ($1,$2,'refunded')")
+        .bind(tx_id()).bind(PRODUCT).execute(&pool).await.unwrap();
+    let state = test_state(pool.clone(), StateCfg::default());
+    let first = state
+        .credits
+        .credit_orders_history(&w.address, 2, 0, 0, 0)
+        .await
+        .unwrap();
+    let second = state
+        .credits
+        .credit_orders_history(&w.address, 2, 2, 0, 0)
+        .await
+        .unwrap();
+    assert_eq!((first.total, second.total), (4, 4));
+    assert_eq!((first.orders.len(), second.orders.len()), (2, 2));
+    assert_eq!(first.orders[0].id, ids[0]);
+    assert_eq!(first.orders[0].status, "credited");
+    assert_eq!(first.orders[1].provider, "stripe");
+    assert_eq!(second.orders[0].id, ids[1]);
+    assert_eq!(second.orders[0].status, "partially_reversed");
+    assert_eq!(second.orders[1].id, ids[2]);
+    assert_eq!(second.orders[1].status, "reversed");
 }
 
 #[tokio::test]

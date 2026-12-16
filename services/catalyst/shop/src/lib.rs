@@ -152,7 +152,7 @@ pub fn router(states: States) -> Router {
 
 /// `503` with the lambdas envelope, `Retry-After` and `source` naming what
 /// is missing, as every deferred market route answers (`market::unavailable`).
-fn pending(source: &'static str) -> MethodRouter {
+fn pending<S: Clone + Send + Sync + 'static>(source: &'static str) -> MethodRouter<S> {
     any(move || async move {
         market::unavailable(
             market::Source::Deferred(source),

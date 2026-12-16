@@ -6382,7 +6382,7 @@ row's refund). A `refunded` row never credited (not an imported upstream
 marker) becomes `held` (`refund_reversed`) and commits before the credit runs
 in its own transaction, so a credit that fails leaves the purchase held, and a
 redelivery credits it. Readers are the wallet's credit orders (`address,
-created_at DESC`, rows this node credited), the caps (`address` and
+created_at DESC`, local and imported USD grants with refund evidence), the caps (`address` and
 `created_at` partial indexes; rows credited here or `imported`) and the
 operator's held list (`GET /credits/credits/iap/held`, the `status = 'held'`
 partial index). Rows are one per purchase.

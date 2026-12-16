@@ -1447,6 +1447,17 @@ pub fn router(state: SharedState) -> Router {
 /// `CREDITS_MOCK_CARD`). Behind the same write gate, with the canonical
 /// read `POST /v1/credit-quotes` open like its alias.
 pub fn shop_router(state: SharedState) -> Router {
+    let iap_routes = if state.settings.iap.is_some() {
+        Router::new()
+            .route("/v1/iap/quote", post(handlers::iap::quote))
+            .route("/v1/iap/register", post(handlers::iap::register))
+            .route("/v1/iap/verify", post(handlers::iap::verify))
+    } else {
+        Router::new()
+            .route("/v1/iap/quote", crate::pending("shop-credits-iap"))
+            .route("/v1/iap/register", crate::pending("shop-credits-iap"))
+            .route("/v1/iap/verify", crate::pending("shop-credits-iap"))
+    };
     let writes_enabled = state.settings.writes_enabled;
     let api = Router::new()
         .route("/v1/users", post(handlers::users::enroll))
@@ -1558,9 +1569,7 @@ pub fn shop_router(state: SharedState) -> Router {
         )
         .route("/dev/topup/mock-card", post(handlers::packs::mock_topup))
         .route("/v1/apple/webhook", post(handlers::iap::webhook))
-        .route("/v1/iap/quote", post(handlers::iap::quote))
-        .route("/v1/iap/register", post(handlers::iap::register))
-        .route("/v1/iap/verify", post(handlers::iap::verify))
+        .merge(iap_routes)
         .route("/admin/iap/credits", post(handlers::iap::admin_credit))
         .route("/admin/iap/refunds", post(handlers::iap::admin_refund))
         .route("/admin/iap/reversals", post(handlers::iap::admin_reversal))

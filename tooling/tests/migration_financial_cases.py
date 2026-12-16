@@ -669,9 +669,9 @@ class FinancialMigrationCases:
                           '2000003\trefunded'])
         self.assertEqual(self.sql(db, "SELECT created_at FROM credits.iap_transactions "
                                       "WHERE transaction_id = '2000001';\n").strip(), '2026-01-01 00:00:00')
-        self.assertEqual(self.sql(db, "SELECT refunded_at, refund_ref, refund_refs, revoked_credits "
+        self.assertEqual(self.sql(db, "SELECT refunded_at, refund_ref, refund_refs, revoked_credits, refunded_cents "
                                       "FROM credits.iap_transactions WHERE transaction_id='2000001';\n").strip(),
-                         '2026-01-02 00:00:00\told-refund\t{old-refund}\t50.1')
+                         '2026-01-02 00:00:00\told-refund\t{old-refund}\t50.1\t501')
         self.credits_load(db, 'iap_account_token',
                           ["'b6f6d6be-a49d-16cc-d4c2-425b671e63c7', '0x0000000000000000000000000000000000000001', "
                            "'2026-01-01'"])

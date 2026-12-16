@@ -40,6 +40,9 @@ stopped.
   for a purchase credited on the node). A USD refund before cutover
   carries its reference, time in seconds and actual recovered cents.
   Its ledger debit imports once. A reversal restores only the debit.
+  Wallet order history includes imported USD purchases alongside card
+  orders and uses recovered cents to distinguish partial and full refunds.
+  Wallet-less markers stay out of both the total and the page.
   The source has no direct refund-to-debit foreign key. Match a single
   non-card USD refund by wallet, exact recovered cents and second. Check
   that both source credit IDs match paid ledger rows and that each debit

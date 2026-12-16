@@ -12,6 +12,7 @@ BEGIN
                OR t.refund_ref IS DISTINCT FROM s.refund_ref
                OR t.refunded_at IS DISTINCT FROM (s.refunded_at AT TIME ZONE 'UTC')
                OR t.revoked_credits*10 <> COALESCE(s.reversed_cents,0)
+               OR t.refunded_cents <> COALESCE(s.reversed_cents,0)
                OR t.import_debit_id IS DISTINCT FROM s.debit_id
                OR t.refund_from_import <> (s.refunded_at IS NOT NULL)))
     ) THEN RAISE EXCEPTION 'App Store transaction differs from frozen source';
@@ -55,7 +56,7 @@ SELECT transaction_id, product_id, address,
        COALESCE(created_at AT TIME ZONE 'UTC', timezone('UTC', now())),
        CASE WHEN address IS NOT NULL AND refunded_at IS NOT NULL THEN ARRAY[refund_ref] ELSE '{}'::text[] END,
        CASE WHEN address IS NOT NULL THEN round(COALESCE(reversed_cents,0)::numeric / 10, 1) ELSE 0 END,
-       CASE WHEN address IS NOT NULL AND refunded_at IS NOT NULL THEN amount_cents ELSE 0 END,
+       CASE WHEN address IS NOT NULL THEN COALESCE(reversed_cents,0) ELSE 0 END,
        address IS NOT NULL AND refunded_at IS NOT NULL, debit_id
 FROM stage
 ON CONFLICT (transaction_id) DO NOTHING;
