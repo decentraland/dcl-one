@@ -501,6 +501,20 @@ fn trial_state(pool: sqlx::PgPool) -> SharedState {
 }
 
 #[tokio::test]
+async fn a_trial_records_photo_receipts_without_scheduling_reminders() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://localhost/credits_flags_test")
+        .unwrap();
+    let state = trial_state(pool);
+    let jobs = Jobs::new();
+    spawn_job(&state, &jobs);
+    let names: Vec<_> = jobs.report().into_iter().map(|job| job.name).collect();
+    assert_eq!(names, ["credits-photo-goals"]);
+    assert!(jobs.delivery_names().is_empty());
+    jobs.shutdown(Duration::from_secs(2)).await;
+}
+
+#[tokio::test]
 async fn a_credits_trial_signs_no_goal_credit_even_for_its_buyers() {
     let Some(db) = OwnDatabase::create("photo_goal_trial").await else {
         return;

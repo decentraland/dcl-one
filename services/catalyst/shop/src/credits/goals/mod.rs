@@ -129,8 +129,7 @@ async fn gate(state: &SharedState, conn: &mut PgConnection) -> Result<Gate, ApiE
     // configured, for its buyers too, whatever the flags say and even when they can't be read. A
     // photo processed meanwhile gets a terminal receipt (`disabled`, or `no-season` outside a
     // season) and is never counted later, and claiming a grant is refused (`claim`). Goal credits
-    // claimed before the trial stay spendable until they expire, and the reminder job, which reads
-    // this gate, sends nothing about them.
+    // claimed before the trial stay spendable until they expire. Trials schedule no reminders.
     if state.settings.trial.is_some() {
         return Ok(Gate {
             disabled: true,
@@ -632,7 +631,10 @@ pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
     if !state.settings.writes_enabled {
         return;
     }
-    reminders::spawn(state, jobs);
+    // Trial mode is fixed at startup. Photos still need terminal receipts during the trial.
+    if state.settings.trial.is_none() {
+        reminders::spawn(state, jobs);
+    }
     let state = Arc::clone(state);
     let last_sample = Arc::new(parking_lot::Mutex::new(None));
     jobs.spawn_periodic_leased(
