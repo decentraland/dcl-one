@@ -12,7 +12,6 @@ import { shortAddress } from "@/data/lib/catalyst/format/address";
 import type { ProfileVM } from "@/data/lib/catalyst/social/profile";
 
 import { ProfileMemberActions } from "./ProfileMemberActions";
-import { ProfileFriendsPreview, useFriendsPreview } from "./ProfileFriendsList";
 import { ProfileFriendsCount, ProfileInviteFriends } from "./ProfileOwnerActions";
 
 /**
@@ -46,10 +45,7 @@ type ProfileShellProps = {
  */
 export function ProfileShell({ profile, own, tabs, active, onTab, aside, children }: ProfileShellProps) {
   const { identity } = useAuth();
-  const friendsPreview = useFriendsPreview();
-  const actions = friendsPreview ? (
-    <ProfileFriendsPreview />
-  ) : own ? (
+  const actions = own ? (
     <>
       {profile.hasClaimedName ? (
         <Button href={MANAGE_WORLD_HREF} size="md">
