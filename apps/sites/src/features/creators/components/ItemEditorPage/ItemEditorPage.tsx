@@ -697,7 +697,12 @@ const ItemEditorPage = () => {
         />
       )}
       {collection && (mode === 'review' || (mode === 'edit' && hasRole)) && (
-        <EditorPreviewLaunch collectionId={collection.id} itemCount={items.length} reviewing={mode === 'review'} />
+        <EditorPreviewLaunch
+          collectionId={collection.id}
+          itemCount={items.length}
+          reviewing={mode === 'review'}
+          hasUnreadableFiles={replaced.size > 0}
+        />
       )}
     </AvatarPreview>
   )

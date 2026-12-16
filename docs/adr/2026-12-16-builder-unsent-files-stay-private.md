@@ -39,6 +39,8 @@ model to themselves until it was ready couldn't.
 - **Everyone else sees the approved version.** `/create` shows them the
   files the content server holds for the item, under its latest text and
   thumbnail. An item that was never approved shows a message instead.
+  Preview in World is off for them while such an item exists: the desktop
+  client asks the Builder for the latest files.
 - **An approval takes only what was sent.** When a curator opens a review, the
   creator's unsent files stay private, the curator sees the approved version,
   and `/create` refuses the approval before any signature. It pins a smart

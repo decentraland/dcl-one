@@ -1741,7 +1741,8 @@
     "done": "Done"
   },
   "preview_collection_button": {
-    "label": "Preview in World"
+    "label": "Preview in World",
+    "unsent_files": "Not available while the creator has changes that haven't been sent to review."
   },
   "collection_discount": {
     "create": "Create discounts",

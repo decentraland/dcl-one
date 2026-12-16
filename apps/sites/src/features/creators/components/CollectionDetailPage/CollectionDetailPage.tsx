@@ -812,7 +812,12 @@ const CollectionDetailPage = () => {
                 <CollectionActionsMenu
                   collection={collection}
                   address={address}
-                  onPreviewInWorld={hasItems ? () => previewCollectionFromDetail(collection.id, total) : undefined}
+                  onPreviewInWorld={
+                    // The desktop client asks for the latest files, which a minter can't read while they are unsent.
+                    hasItems && (canManage || !allItems?.some(item => item.hasUnsentFiles))
+                      ? () => previewCollectionFromDetail(collection.id, total)
+                      : undefined
+                  }
                   items={allItems}
                   showActivity={autoCuration && !!curationAddress && !!standardCollection?.isPublished}
                   commentAs={commentAs}

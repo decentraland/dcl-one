@@ -2,6 +2,7 @@
 import '@/data/lib/creators/test/setup'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { TranslationProvider } from '@/data/lib/creators/intl'
 import { EditorPreviewLaunch } from './EditorPreviewLaunch'
 
@@ -48,6 +49,16 @@ describe('EditorPreviewLaunch', () => {
         trigger: 'editor'
       })
     )
+  })
+
+  it('says why it is unavailable to who cannot read unsent files, and opens nothing', async () => {
+    renderLaunch({ reviewing: true, hasUnreadableFiles: true })
+    const launch = screen.getByTestId('editor-preview')
+    expect(launch).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(launch)
+    expect(state.previewCollection).not.toHaveBeenCalled()
+    await userEvent.hover(launch)
+    expect((await screen.findAllByTestId('editor-preview-tooltip'))[0]).toHaveTextContent("haven't been sent to review")
   })
 
   it('shows it is busy while the launch settles', async () => {
