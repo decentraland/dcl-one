@@ -101,7 +101,8 @@ export function ThumbnailModal({ type, contents, loadError = false, onSave, onCl
   const isEmote = type === ItemType.EMOTE
   // A new blob reference remounts the preview iframe, so keep it stable across local state changes.
   const blob = useMemo(
-    () => (contents ? (isEmote ? toEmoteWithBlobs(contents) : toWearableWithBlobs(contents)) : null),
+    // An emote plays over and over, so the creator can wait for the frame to capture.
+    () => (contents ? (isEmote ? toEmoteWithBlobs(contents, undefined, { loop: true }) : toWearableWithBlobs(contents)) : null),
     [isEmote, contents]
   )
   // A Bevy frame that dies after its engine started is mounted again once; a second death is this item's failure.
@@ -186,6 +187,9 @@ export function ThumbnailModal({ type, contents, loadError = false, onSave, onCl
               projection={PreviewProjection.PERSPECTIVE}
               zoom={50}
               wheelZoom={2}
+              // The capture leaves the floor out; the live view the creator frames it in does too.
+              shadow="off"
+              glow="off"
               {...(isEmote
                 ? {
                     profile: 'default',

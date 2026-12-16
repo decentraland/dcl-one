@@ -11,10 +11,12 @@ use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
     window::PrimaryWindow,
+    winit::{EventLoopProxyWrapper, UpdateMode, WakeUp, WinitSettings},
 };
 use collectibles::{
     urn::CollectibleUrn, wearables::Wearable, CollectibleType, Collectibles, Emote,
 };
+use common::runtime_analytics::AvatarLoadStage;
 use common::sets::SceneSets;
 use common::structs::{EmoteCommand, EmoteLifecycle, EmoteLifecycleEvent, EmoteMask};
 use dcl_component::proto_components::{
@@ -27,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use crate::PreviewAvatar;
 
 thread_local! {
+    static WAKE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
     static COMMANDS: RefCell<VecDeque<Command>> = const { RefCell::new(VecDeque::new()) };
     #[cfg(target_arch = "wasm32")]
     static ON_EVENT: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
@@ -42,13 +45,25 @@ static EMITTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new()
 pub fn preview_command(json: String) -> Result<(), wasm_bindgen::JsValue> {
     let command: Command = serde_json::from_str(&json)
         .map_err(|e| wasm_bindgen::JsValue::from_str(&format!("preview_command: {e}")))?;
+    let resume = matches!(command, Command::Resume);
     COMMANDS.with(|queue| queue.borrow_mut().push_back(command));
+    if resume {
+        if let Some(wake) = WAKE.take() {
+            wake();
+        }
+    }
     Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]
 pub fn set_event_callback(callback: js_sys::Function) {
     ON_EVENT.with(|slot| *slot.borrow_mut() = Some(callback));
+}
+
+fn timing(flags: &crate::StageFlags, name: &'static str) {
+    if flags.timings {
+        emit(&Event::Timing { name });
+    }
 }
 
 /// Hands an event to the page.
@@ -84,6 +99,10 @@ pub enum Command {
     /// The avatar: body shape and wearables by urn, colours as `#rrggbb`.
     #[serde(rename_all = "camelCase")]
     Outfit {
+        #[serde(default)]
+        marketplace: bool,
+        /// Optional result of the page's lookup for the requested wearable.
+        resolved: Option<serde_json::Value>,
         body_shape: Option<String>,
         #[serde(default)]
         wearables: Vec<String>,
@@ -216,6 +235,9 @@ pub enum Command {
         item: bool,
     },
     StopEmote,
+    /// Suspend a completed preview until the host updates it.
+    Park,
+    Resume,
     /// Hold the emote where it is, or let it run on.
     PauseEmote,
     ResumeEmote,
@@ -282,12 +304,20 @@ pub enum Command {
     SpringBonePoses {
         id: String,
     },
+    /// Where the drag has left the view (the page's debugging read, `?debug=1`).
+    CameraState {
+        id: String,
+    },
 }
 
 /// What the module reports.
 #[derive(Serialize, Debug, Clone)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Event {
+    /// A local User Timing mark consumed by the preview page.
+    Timing {
+        name: &'static str,
+    },
     /// The engine is up: its render device exists and its frames run. Sent once, from the first
     /// frame, before any other event.
     Started,
@@ -340,6 +370,16 @@ pub enum Event {
     SpringBonePoses {
         id: String,
         tips: Vec<[f32; 3]>,
+    },
+    /// The answer to `cameraState`: the subject's turn, the camera's pitch and the item's tilt
+    /// (radians), and whether the view shows the item on its own.
+    #[serde(rename_all = "camelCase")]
+    CameraState {
+        id: String,
+        alpha: f32,
+        pitch: f32,
+        tilt: f32,
+        item_view: bool,
     },
 }
 
@@ -399,10 +439,12 @@ fn item_metrics<M: Eq + std::hash::Hash, T: Eq + std::hash::Hash>(
 
 /// The view's state, applied every frame. As in the Unity preview renderer the camera stays put,
 /// looking at its subject, and the subject turns in front of it under a light fixed in the world:
-/// dragging turns the avatar on yaw only, with inertia (`alpha` is that turn); the item turns on
-/// both axes, the tilt easing back upright; auto-rotation resumes a second after the last drag;
-/// the right button slides the camera within 2 m; the wheel zooms between 1/1.5 and 2 times the
-/// framed distance.
+/// a drag follows the pointer at half a turn a panel height and coasts on briefly after a flick;
+/// sideways it turns the subject (`alpha` is that turn); up and down it tilts the item on its own
+/// (`tilt`, 30 degrees either way) or orbits the camera over the avatar (`lift`, from 10 degrees
+/// below its start to 40 above), and either levels back only while the view turns on its own;
+/// auto-rotation resumes a second after the last drag; the right button slides the camera within
+/// 2 m; the wheel zooms between 1/1.5 and 2 times the framed distance.
 #[derive(Resource, Debug, Clone)]
 pub struct OrbitCamera {
     pub alpha: f32,
@@ -419,7 +461,8 @@ pub struct OrbitCamera {
     pub auto_rotate_speed: f32,
     /// drag, wheel and pan
     pub interactive: bool,
-    /// radians per pixel of horizontal drag
+    /// radians a drag across the panel's height turns the subject (pi, the Unity renderer's
+    /// 180 degrees, in every mode)
     pub drag_speed: f32,
     pub lock_alpha: bool,
     pub lock_radius: bool,
@@ -467,15 +510,20 @@ pub struct OrbitCamera {
     pub boundaries: bool,
     /// the authentication platform is shown under the avatar
     pub platform: bool,
+    /// no vertical drag: neither the item's tilt nor the avatar view's orbit
     pub lock_beta: bool,
+    /// the item's tilt, positive bringing its top towards the camera
     tilt: f32,
+    /// the avatar view's camera raised above its pitch (negative lowers it)
+    lift: f32,
+    /// radians a second of the vertical drag's coast: the tilt's or the lift's, by the view
     tilt_velocity: f32,
     /// a view switch glides from where the camera was: its pivot, distance and pitch then, and
     /// how far through the glide it is (0..1)
     blend: Option<(Vec3, f32, f32, f32)>,
-    /// the framing an instant switch left (which view, turn, zoom, pan), put back by an instant
-    /// switch to that view
-    stash: Option<(bool, f32, f32, Vec2)>,
+    /// the framing an instant switch left (which view, turn, zoom, pan, and the tilt or lift), put
+    /// back by an instant switch to that view
+    stash: Option<(bool, f32, f32, Vec2, f32)>,
     dragging: bool,
     velocity: f32,
     since_drag: f32,
@@ -493,7 +541,7 @@ impl Default for OrbitCamera {
             auto_rotate: false,
             auto_rotate_speed: 0.2,
             interactive: true,
-            drag_speed: 0.5f32.to_radians(),
+            drag_speed: std::f32::consts::PI,
             lock_alpha: false,
             lock_radius: false,
             panning: true,
@@ -521,6 +569,7 @@ impl Default for OrbitCamera {
             platform: false,
             lock_beta: false,
             tilt: 0.0,
+            lift: 0.0,
             tilt_velocity: 0.0,
             blend: None,
             stash: None,
@@ -542,9 +591,30 @@ impl OrbitCamera {
         }
     }
 
-    /// The pitch the camera looks down at its subject from.
+    /// The pitch the camera looks down at its subject from: the avatar view's orbit lifts it.
     pub fn pitch(&self) -> f32 {
-        self.beta
+        if self.item_view {
+            self.beta
+        } else {
+            // never over the top or under the bottom, where the view would flip, whatever the
+            // host's own pitch
+            (self.beta + self.lift).clamp(-MAX_PITCH, MAX_PITCH)
+        }
+    }
+
+    /// The vertical drag's value in this view and its limits: the item's tilt, or the avatar
+    /// view's lift; none in a fixed view (the profile modes) or with `lockBeta`.
+    fn vertical(&mut self) -> Option<(&mut f32, f32, f32)> {
+        if self.lock_beta || (self.fixed && !self.item_view) {
+            None
+        } else if self.item_view {
+            Some((&mut self.tilt, -ITEM_TILT, ITEM_TILT))
+        } else {
+            // within the orbit's limits and, with the host's own pitch, short of the steepest view
+            let low = AVATAR_LIFT.0.max(-MAX_PITCH - self.beta).min(0.0);
+            let high = AVATAR_LIFT.1.min(MAX_PITCH - self.beta).max(0.0);
+            Some((&mut self.lift, low, high))
+        }
     }
 
     /// The point the view orbits.
@@ -565,7 +635,8 @@ impl OrbitCamera {
             return;
         }
         let from = (self.pivot(), self.distance(), self.pitch(), 0.0);
-        let left = (self.item_view, self.alpha, self.zoom, self.pan);
+        let vertical = if self.item_view { self.tilt } else { self.lift };
+        let left = (self.item_view, self.alpha, self.zoom, self.pan, vertical);
         self.item_view = item;
         self.reset_view();
         self.alpha = 0.0;
@@ -573,10 +644,15 @@ impl OrbitCamera {
         let kept = self.stash.take();
         if instant {
             match kept {
-                Some((view, alpha, zoom, pan)) if view == item => {
+                Some((view, alpha, zoom, pan, vertical)) if view == item => {
                     self.alpha = alpha;
                     self.zoom = zoom;
                     self.pan = pan;
+                    if item {
+                        self.tilt = vertical;
+                    } else {
+                        self.lift = vertical;
+                    }
                 }
                 _ => self.stash = Some(left),
             }
@@ -608,12 +684,78 @@ impl OrbitCamera {
         (self.pan + self.offset.truncate() * across).extend(self.offset.z * back)
     }
 
+    /// One frame of the left button: `held`, and the pointer's movement `delta` in pixels of a
+    /// panel `height` pixels tall, over `dt` seconds. The Unity renderer's `DragRotator`: a drag
+    /// turns the subject as far as the pointer travels (`drag_speed` a panel height) and keeps its
+    /// speed, half the last step's and half what it had; once let go, that speed carries it on,
+    /// falling to about a third every `COAST_SECONDS`. A vertical drag tilts the item or lifts the
+    /// avatar view's camera within their limits, a downward one showing the subject from above;
+    /// either levels back to the start only while the view turns on its own.
+    pub fn drag(&mut self, held: bool, delta: Vec2, height: f32, dt: f32) {
+        let per_pixel = self.drag_speed / height.max(1.0);
+        let turns = !self.lock_alpha;
+        let auto_rotating = self.auto_rotate && turns;
+        if held {
+            let yaw = if turns { -delta.x * per_pixel } else { 0.0 };
+            self.alpha += yaw;
+            let pitch = delta.y * per_pixel;
+            let vertical_step = match self.vertical() {
+                Some((value, min, max)) => {
+                    let before = *value;
+                    *value = (*value + pitch).clamp(min, max);
+                    *value - before
+                }
+                None => 0.0,
+            };
+            if dt > 0.0 {
+                // half the last step's speed and half the speed it had, at 60 frames a second, and
+                // as much per second at any other rate
+                let blend = 1.0 - (-dt / DRAG_SMOOTHING_SECONDS).exp();
+                self.velocity += (yaw / dt - self.velocity) * blend;
+                self.tilt_velocity += (vertical_step / dt - self.tilt_velocity) * blend;
+            }
+            self.since_drag = 0.0;
+        } else {
+            let decay = (-dt / COAST_SECONDS).exp();
+            self.velocity *= decay;
+            if turns {
+                self.alpha += self.velocity * dt;
+            } else {
+                self.velocity = 0.0;
+            }
+            if self.velocity.abs() < 1e-3 {
+                self.velocity = 0.0;
+            }
+            self.tilt_velocity *= decay;
+            let coast = self.tilt_velocity * dt;
+            let since_drag = self.since_drag + dt;
+            let mut stopped = false;
+            // only once the view turns on its own again: the turn has settled too
+            let levels = auto_rotating && since_drag > 1.0 && self.velocity == 0.0;
+            if let Some((value, min, max)) = self.vertical() {
+                let moved = *value + coast;
+                *value = moved.clamp(min, max);
+                // the coast stops at a limit, or it keeps arriving after the view has stopped
+                stopped = *value != moved;
+                if levels {
+                    *value *= 1.0 - (2.0 * dt).min(1.0);
+                }
+            }
+            if stopped || self.tilt_velocity.abs() < 1e-3 {
+                self.tilt_velocity = 0.0;
+            }
+            self.since_drag = since_drag;
+        }
+        self.dragging = held && turns;
+    }
+
     /// The view as the camera command last set it, and the controls' drift dropped.
     pub fn reset_view(&mut self) {
         self.zoom = self.zoom_start;
         self.pan = Vec2::ZERO;
         self.velocity = 0.0;
         self.tilt = 0.0;
+        self.lift = 0.0;
         self.tilt_velocity = 0.0;
     }
 }
@@ -621,6 +763,27 @@ impl OrbitCamera {
 /// The preview's camera.
 #[derive(Component)]
 pub struct PreviewCamera;
+
+/// Seconds for a flick's speed to fall to about a third once the drag stops: the Unity renderer's
+/// coast.
+const COAST_SECONDS: f32 = 0.15;
+
+/// The steepest the camera looks down or up at its subject.
+const MAX_PITCH: f32 = 1.4;
+
+/// How fast a held drag's speed follows its steps: half way in a frame at 60 frames a second, as the
+/// Unity renderer blends them each frame.
+const DRAG_SMOOTHING_SECONDS: f32 = 1.0 / 60.0 / std::f32::consts::LN_2;
+
+/// How far the item on its own tilts either way: the Unity renderer's item rotator, 30 degrees.
+const ITEM_TILT: f32 = 30.0 * std::f32::consts::PI / 180.0;
+
+/// How far the avatar view's camera orbits below and above where it starts: the Unity renderer's
+/// -10 and 40 degrees, which keep it above the floor.
+const AVATAR_LIFT: (f32, f32) = (
+    -10.0 * std::f32::consts::PI / 180.0,
+    40.0 * std::f32::consts::PI / 180.0,
+);
 
 /// Where the item view's subject stands, from the avatar: the Unity renderer's wearable offset.
 const ITEM_OFFSET: Vec3 = Vec3::new(-5.0, 0.0, 0.0);
@@ -632,7 +795,7 @@ const UNITY_CAMERA_DISTANCE: f32 = 7.0;
 /// (but the head when `keep_head`), casting no shadow, held in its first pose.
 #[derive(Component)]
 pub struct PreviewItem {
-    keep_head: bool,
+    pub(crate) keep_head: bool,
 }
 
 /// `load` waits until every subject the page asked for is framed: the avatar after an outfit
@@ -640,6 +803,7 @@ pub struct PreviewItem {
 #[derive(Resource, Default)]
 pub struct LoadGate {
     armed: bool,
+    marketplace: bool,
     avatar_framed: bool,
     avatar_failed: bool,
     item_wanted: bool,
@@ -715,6 +879,7 @@ impl Plugin for HostPlugin {
             Update,
             (
                 apply_commands,
+                crate::spring_bones::keep_item_bones_still,
                 crate::spring_bones::apply_spring_bone_params,
                 orbit_input,
                 watch_emote,
@@ -779,6 +944,11 @@ fn apply_commands(
         Res<Assets<Mesh>>,
         Res<Assets<SceneMaterial>>,
     ),
+    (mut settings, proxy, mut parked): (
+        ResMut<WinitSettings>,
+        Res<EventLoopProxyWrapper<WakeUp>>,
+        Local<bool>,
+    ),
     (items, mut gate, mut face, failures): (
         Query<Entity, With<PreviewItem>>,
         ResMut<LoadGate>,
@@ -809,7 +979,40 @@ fn apply_commands(
             continue;
         }
         match command {
+            Command::Park => {
+                sound.stop();
+                sound.held = true;
+                if !*parked {
+                    *parked = true;
+                    let mode = UpdateMode::Reactive {
+                        // A finite deadline keeps Winit in WaitUntil across redraws.
+                        // The Shop drops the frame after 15 seconds.
+                        wait: std::time::Duration::from_secs(60),
+                        react_to_user_events: true,
+                        react_to_window_events: false,
+                        react_to_device_events: false,
+                    };
+                    settings.focused_mode = mode;
+                    settings.unfocused_mode = mode;
+                    let proxy = (**proxy).clone();
+                    WAKE.set(Some(Box::new(move || {
+                        let _ = proxy.send_event(WakeUp);
+                    })));
+                }
+            }
+            Command::Resume => {
+                if *parked {
+                    // Restoring the unfocused reactive timer counts from the parked
+                    // deadline and can stall the next item for a minute.
+                    settings.focused_mode = UpdateMode::Continuous;
+                    settings.unfocused_mode = UpdateMode::Continuous;
+                    // Park and resume can arrive in the same frame.
+                    WAKE.set(None);
+                }
+            }
             Command::Outfit {
+                marketplace,
+                resolved,
                 body_shape,
                 wearables,
                 skin,
@@ -819,10 +1022,27 @@ fn apply_commands(
                 hide_face,
                 requested,
             } => {
+                if std::mem::take(&mut *parked) {
+                    // Keep the previous emote silent while the new outfit resolves.
+                    sound.held = false;
+                }
+                timing(&flags, "outfit");
+                if let (true, Some(result), [urn]) = (marketplace, resolved, requested.as_slice()) {
+                    // An unchanged worn URN can reuse the built avatar. Keep its
+                    // pointer intact until the avatar and its bounds are replaced.
+                    if can_supply_wearable(&gate, &wearables, urn)
+                        && !avatars
+                            .iter()
+                            .any(|(_, selection, _)| wears(&selection.shape.0, urn))
+                    {
+                        inline.use_resolved_wearable(urn, result);
+                    }
+                }
                 face.0 = hide_face;
                 gate.requested = requested;
                 // `load` follows once this outfit (and the item, if one comes) is framed
                 gate.armed = true;
+                gate.marketplace = marketplace;
                 gate.avatar_framed = false;
                 gate.avatar_failed = false;
                 gate.watched_emote = None;
@@ -1024,7 +1244,7 @@ fn apply_commands(
                     orbit.alpha = v;
                 }
                 if let Some(v) = beta {
-                    orbit.beta = v.clamp(-1.4, 1.4);
+                    orbit.beta = v.clamp(-MAX_PITCH, MAX_PITCH);
                 }
                 if let Some(v) = radius {
                     orbit.radius = v.max(0.2);
@@ -1099,12 +1319,7 @@ fn apply_commands(
                     // wearing it builds again with them, also when its model failed before (the
                     // avatar code leaves a failed urn out until told otherwise)
                     for (entity, selection, _) in avatars.iter() {
-                        let worn = selection
-                            .shape
-                            .0
-                            .wearables
-                            .iter()
-                            .any(|worn| worn.eq_ignore_ascii_case(&urn));
+                        let worn = wears(&selection.shape.0, &urn);
                         let failed = failures.get(entity).ok().map(|f| f.sorted());
                         match after_registration(worn, failed.as_ref(), &urn) {
                             Some(Registered::Rebuild) => {
@@ -1177,6 +1392,8 @@ fn apply_commands(
             }
             Command::Sound { enabled } => sound.enabled = enabled,
             Command::StopEmote => {
+                // the sound stops with the emote, as the Unity renderer stops its audio source
+                sound.stop();
                 for (entity, _, _) in avatars.iter() {
                     commands.entity(entity).insert(EmoteCommand {
                         urn: String::new(),
@@ -1354,6 +1571,13 @@ fn apply_commands(
                 emit(&Event::SpringBones { id });
             }
             Command::SpringBonePoses { id } => pose_requests.0.push(id),
+            Command::CameraState { id } => emit(&Event::CameraState {
+                id,
+                alpha: orbit.alpha,
+                pitch: orbit.pitch(),
+                tilt: orbit.tilt,
+                item_view: orbit.item_view,
+            }),
         }
     }
     if !deferred.is_empty() {
@@ -1375,7 +1599,90 @@ pub struct InlineCollectibles<'w, 's> {
     next: Local<'s, u32>,
 }
 
+// A superseded outfit can still have a pointer lookup in flight. Leave
+// resolution to the collectible loader until that outfit has finished.
+fn can_supply_wearable(gate: &LoadGate, wearables: &[String], urn: &str) -> bool {
+    !gate.armed
+        && wearables
+            .first()
+            .is_some_and(|first| first.eq_ignore_ascii_case(urn))
+}
+
+fn wears(shape: &PbAvatarShape, urn: &str) -> bool {
+    shape
+        .wearables
+        .iter()
+        .any(|worn| worn.eq_ignore_ascii_case(urn))
+}
+
+// A missing or malformed hint falls back to normal pointer resolution.
+fn resolved_wearable(
+    urn: &str,
+    mut result: serde_json::Value,
+    content_url: &str,
+) -> Option<(String, ipfs::ContentMap, String)> {
+    let peer = result.get("peer")?.as_str()?;
+    if format!("{peer}/content") != content_url {
+        return None;
+    }
+    let entity = result.get_mut("entity")?.take();
+    if entity.get("type")? != "wearable" {
+        return None;
+    }
+    let entity: ipfs::EntityDefinitionJson = serde_json::from_value(entity).ok()?;
+    let id = entity.id?;
+    let metadata = entity.metadata?;
+    let hash = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric());
+    if entity.pointers.len() != 1
+        || !entity.pointers[0].eq_ignore_ascii_case(urn)
+        || !metadata.get("id")?.as_str()?.eq_ignore_ascii_case(urn)
+        || !hash(&id)
+        || entity.content.is_empty()
+        || entity
+            .content
+            .iter()
+            .any(|f| f.file.is_empty() || !hash(&f.hash))
+    {
+        return None;
+    }
+    let files =
+        ipfs::ContentMap::from_content(entity.content.into_iter().map(|f| (f.file, f.hash)));
+    Some((id, files, metadata.to_string()))
+}
+
 impl InlineCollectibles<'_, '_> {
+    fn use_resolved_wearable(&mut self, urn: &str, result: serde_json::Value) {
+        use collectibles::base_wearables;
+        let Some((id, files, metadata)) =
+            resolved_wearable(urn, result, &base_wearables::base_url())
+        else {
+            return;
+        };
+        let Ok(urn) = CollectibleUrn::<Wearable>::new(urn) else {
+            return;
+        };
+        // Keep the content-addressed paths, aliases and variants used by the
+        // collectible loader so existing asset handles still resolve to the same files.
+        let files = Wearable::with_content_aliases(files)
+            .with(format!("collectible.{}", Wearable::extension()), id.clone())
+            .with(
+                format!("collectible.{}", Wearable::data_extension()),
+                id.clone(),
+            );
+        self.ipfs.add_collection(
+            id.clone(),
+            files,
+            Some(ipfs::IpfsModifier {
+                base_url: Some(base_wearables::content_url()),
+            }),
+            Some(metadata),
+        );
+        self.ipfs
+            .inner
+            .request_bevy_variants(&id, Wearable::variant_entity_kind());
+        self.wearables.insert_inline(urn, id);
+    }
+
     fn register(
         &mut self,
         kind: &str,
@@ -1454,7 +1761,14 @@ fn orbit_input(
     windows: Query<&Window, With<PrimaryWindow>>,
 ) {
     let dt = time.delta_secs();
-    let delta: Vec2 = motion.read().map(|m| m.delta).sum();
+    // the pointer's movement arrives in the screen's pixels: in the page's, a drag turns as far on any
+    // screen
+    let scale = windows
+        .single()
+        .map(|w| w.scale_factor())
+        .unwrap_or(1.0)
+        .max(0.1);
+    let delta: Vec2 = motion.read().map(|m| m.delta).sum::<Vec2>() / scale;
     let scroll: f32 = wheel
         .read()
         .map(|w| match w.unit {
@@ -1467,51 +1781,15 @@ fn orbit_input(
         orbit.velocity = 0.0;
         return;
     }
-    let turning = buttons.pressed(MouseButton::Left) && !orbit.lock_alpha;
-    if turning {
-        let step = -delta.x * orbit.drag_speed;
-        orbit.alpha += step;
-        if dt > 0.0 && delta.x != 0.0 {
-            orbit.velocity = step / dt;
-        } else if delta.x == 0.0 {
-            orbit.velocity = 0.0;
-        }
-        orbit.since_drag = 0.0;
-    } else {
-        // inertia, decaying to a quarter each second
-        orbit.alpha += orbit.velocity * dt;
-        orbit.velocity *= 0.25f32.powf(dt);
-        if orbit.velocity.abs() < 1e-3 {
-            orbit.velocity = 0.0;
-        }
-        orbit.since_drag += dt;
-    }
-    orbit.dragging = turning;
-
-    // the item view also tilts on a vertical drag, with inertia, and eases back upright a second
-    // after the last drag, as the Unity renderer's item rotator does
-    if orbit.item_view && !orbit.lock_beta {
-        if buttons.pressed(MouseButton::Left) {
-            let step = -delta.y * orbit.drag_speed;
-            orbit.tilt = (orbit.tilt + step).clamp(-1.4, 1.4);
-            orbit.tilt_velocity = if dt > 0.0 { step / dt } else { 0.0 };
-            orbit.since_drag = 0.0;
-        } else {
-            orbit.tilt = (orbit.tilt + orbit.tilt_velocity * dt).clamp(-1.4, 1.4);
-            orbit.tilt_velocity *= 0.25f32.powf(dt);
-            if orbit.since_drag > 1.0 {
-                orbit.tilt *= 1.0 - (2.0 * dt).min(1.0);
-            }
-        }
-    }
+    let height = windows
+        .single()
+        .map(|w| w.height())
+        .unwrap_or(768.0)
+        .max(1.0);
+    orbit.drag(buttons.pressed(MouseButton::Left), delta, height, dt);
 
     // right drag pans 1:1 with the cursor at the framed distance, within 2 m of the target
     if buttons.pressed(MouseButton::Right) && orbit.panning && delta != Vec2::ZERO {
-        let height = windows
-            .single()
-            .map(|w| w.height())
-            .unwrap_or(768.0)
-            .max(1.0);
         let per_pixel =
             2.0 * orbit.distance() * (orbit.fov_degrees.to_radians() / 2.0).tan() / height;
         // on the screen's axes, as the Unity renderer slides its camera: the avatar still turns
@@ -1565,6 +1843,7 @@ fn zoom_scale_of(v: f32) -> f32 {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn fit_to_bounds(
     time: Res<Time>,
+    flags: Res<crate::StageFlags>,
     mut orbit: ResMut<OrbitCamera>,
     mut avatars: Query<
         (
@@ -1576,6 +1855,7 @@ fn fit_to_bounds(
         With<PreviewAvatar>,
     >,
     playback: Query<(&AnimationPlayer, &AnimationTransitions)>,
+    processed: Query<&InheritedVisibility, With<avatar::AvatarProcessed>>,
     surfaces: Surfaces,
     windows: Query<&Window, With<PrimaryWindow>>,
     (mut reports, mut emote_events): (
@@ -1605,12 +1885,25 @@ fn fit_to_bounds(
         // now (a registration of a worn item with other files does bring one)
         if outfit_already_built(&built, &gate, &selection.shape.0) {
             state.loaded = Some(now - 1.0);
+            timing(&flags, "avatar-reused");
             // a requested item whose model failed before is still left out
             note_item_failure(&mut gate, failures.get(root).ok());
         }
     }
     for report in reports.read() {
         if report.owner == root {
+            timing(
+                &flags,
+                match report.stage {
+                    AvatarLoadStage::Resolving => "avatar-resolving",
+                    AvatarLoadStage::Loading { .. } => "avatar-building",
+                    AvatarLoadStage::Finished { .. } => "avatar-built",
+                    AvatarLoadStage::Failed { .. } => "avatar-failed",
+                    AvatarLoadStage::Unchanged => "avatar-unchanged",
+                    AvatarLoadStage::Retry { .. } => "avatar-retry",
+                    AvatarLoadStage::Cancelled => "avatar-cancelled",
+                },
+            );
             // `loaded` and `failed`; the timing-only stages change nothing
             state.observe_load(report, now);
             match report.scene_state() {
@@ -1625,7 +1918,6 @@ fn fit_to_bounds(
                 Some((LoadingState::Loading, _)) => {
                     // a build is under way after all: wait for its report
                     built.building = true;
-                    state.loaded = None;
                 }
                 _ => {}
             }
@@ -1661,9 +1953,13 @@ fn fit_to_bounds(
     };
 
     if state.samples.is_none() {
-        // measure the finished outfit once it plays what the host asked for; the page shows the
-        // canvas only on `load`, so the wait is behind the loading spinner (a lost report or an
-        // emote that never starts gives up after 10 s)
+        // The build is hidden while its meshes are attached. Its inherited visibility
+        // changes in PostUpdate, after the new hierarchy has been installed.
+        let visible = state.finished_build.is_some_and(|build| {
+            processed
+                .get(build)
+                .is_ok_and(|visibility| visibility.get())
+        });
         let settled = fit_settled(
             &state,
             &built,
@@ -1671,6 +1967,7 @@ fn fit_to_bounds(
             &selection.shape.0,
             control.duration,
             now,
+            visible && control.seek.is_none(),
         );
         // An emote can arrive after the body settles. Its first poses would then
         // include the idle clip until the animation player finishes blending.
@@ -1682,6 +1979,7 @@ fn fit_to_bounds(
         if (!settled || blending) && now - state.changed_at < 10.0 {
             return;
         }
+        timing(&flags, "sampling");
         // hold the clip and its sound while the pose is stepped through it
         state.restore = Some((control.paused, sound.held));
         sound.held = true;
@@ -1728,6 +2026,7 @@ fn fit_to_bounds(
     control.seek = Some(0.0);
     sound.held = held;
     gate.avatar_framed = true;
+    timing(&flags, "sampled");
     gate.avatar_failed = state.failed;
     let Some((min, max)) = state.seen else {
         return;
@@ -1751,6 +2050,26 @@ fn fit_to_bounds(
         .single()
         .map(|w| w.width() / w.height().max(1.0))
         .unwrap_or(1.0);
+    fit_avatar(
+        &mut orbit,
+        gate.marketplace && gate.item_wanted,
+        min,
+        max,
+        radius,
+        reach,
+        aspect,
+    );
+}
+
+fn fit_avatar(
+    orbit: &mut OrbitCamera,
+    marketplace_wearable: bool,
+    min: Vec3,
+    max: Vec3,
+    radius: f32,
+    reach: f32,
+    aspect: f32,
+) {
     let tan_v = (orbit.fov_degrees.to_radians() / 2.0).tan();
     let tan_h = tan_v * aspect;
     // the distance that keeps a body in view looking at a height: up and down from it, nearer by
@@ -1761,6 +2080,8 @@ fn fit_to_bounds(
         tall.max(wide)
     };
     let ordinary = needs(0.0, ORDINARY_TOP, ORDINARY_REACH, orbit.target.y);
+    let tall_item =
+        marketplace_wearable && orbit.auto_center && !orbit.boundaries && max.y > ORDINARY_TOP;
     if orbit.fixed {
         orbit.fit = 1.0;
         orbit.fit_target = Vec3::ZERO;
@@ -1773,14 +2094,19 @@ fn fit_to_bounds(
         let middle = (min.y + max.y) / 2.0;
         let distance = ((max.y - min.y) / 2.0 / tan_v).max(radius / tan_h) * MARGIN;
         orbit.fit = distance / orbit.radius.max(0.01);
-        orbit.fit_target = centre_on(&orbit, middle);
-    } else if needs(min.y, max.y, reach, orbit.target.y) > ordinary {
-        // too big for the default view: look at its middle, from as far as that needs, with a
-        // little room around it as the Unity renderer's fit keeps
+        orbit.fit_target = centre_on(orbit, middle);
+    } else if needs(min.y, max.y, reach, orbit.target.y) > ordinary || tall_item {
+        // Centre oversized outfits and leave room around the measured poses.
         const MARGIN: f32 = 1.1;
         let middle = (min.y + max.y) / 2.0;
         orbit.fit = (needs(min.y, max.y, reach, middle) * MARGIN / ordinary).max(1.0);
-        orbit.fit_target = centre_on(&orbit, middle);
+        // A tall, narrow hat can exceed the camera's height while staying inside
+        // the ordinary avatar's reach. Keep the same margin above and below it.
+        if tall_item {
+            let half_height = (max.y - min.y) / 2.0;
+            orbit.fit = orbit.fit.max(half_height * MARGIN / (tan_v * orbit.radius));
+        }
+        orbit.fit_target = centre_on(orbit, middle);
     } else {
         orbit.fit = 1.0;
         orbit.fit_target = Vec3::ZERO;
@@ -1944,6 +2270,7 @@ impl Surfaces<'_, '_> {
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn fit_item(
     time: Res<Time>,
+    flags: Res<crate::StageFlags>,
     mut orbit: ResMut<OrbitCamera>,
     items: Query<(Entity, Ref<AvatarSelection>), With<PreviewItem>>,
     surfaces: Surfaces,
@@ -1990,6 +2317,7 @@ fn fit_item(
     }
     state.done = true;
     gate.item_framed = true;
+    timing(&flags, "item-fit");
     let mut seen: Option<(Vec3, Vec3)> = None;
     surfaces.measure(item, false, &mut |point: Vec3| {
         let (min, max) = seen.get_or_insert((point, point));
@@ -2304,6 +2632,8 @@ fn blend(matrices: &[Mat4], index: &[u16; 4], weight: &[f32; 4]) -> Mat4 {
 struct FitState {
     changed_at: f32,
     loaded: Option<f32>,
+    expected_build: Option<Entity>,
+    finished_build: Option<Entity>,
     failed: bool,
     emote_wanted: bool,
     emote_started: bool,
@@ -2370,10 +2700,22 @@ impl FitState {
     }
 
     fn observe_load(&mut self, report: &AvatarLoadReport, now: f32) {
-        match report.scene_state() {
-            Some((LoadingState::Finished, _)) => self.loaded = Some(now),
+        match report.stage {
+            AvatarLoadStage::Loading { build, .. } => {
+                self.expected_build = Some(build);
+                self.loaded = None;
+                self.finished_build = None;
+            }
+            AvatarLoadStage::Finished { build, .. } => {
+                self.loaded = Some(now);
+                // An earlier outfit can finish just as the host changes the selection.
+                // Only a build started for this outfit can bypass the settling interval.
+                self.finished_build = self.expected_build.filter(|id| *id == build);
+            }
             // the error is the host's answer; the fit still frames what did load
-            Some((LoadingState::FinishedWithError, _)) => {
+            AvatarLoadStage::Failed { .. } => {
+                self.expected_build = None;
+                self.finished_build = None;
                 self.loaded = Some(now);
                 self.failed = true;
             }
@@ -2393,8 +2735,9 @@ struct AvatarBuilt {
     retry_seen: bool,
 }
 
-/// Whether the avatar can be measured for its framing: its outfit loaded a moment ago and plays
-/// the emote the host asked for. An update that leaves the outfit as it was brings no new build,
+/// The marketplace can sample a visible build as soon as its clip plays. Keep the settling
+/// interval for other hosts and as a fallback when a build has no visibility signal.
+/// An update that leaves the outfit as it was brings no new build,
 /// so no report: once the emote has failed (it never starts, and the avatar waits on its clip
 /// with none playing) the avatar is measured as soon as it shows this outfit.
 fn fit_settled(
@@ -2404,9 +2747,12 @@ fn fit_settled(
     shape: &PbAvatarShape,
     duration: f32,
     now: f32,
+    pose_ready: bool,
 ) -> bool {
     let emote_failed = gate.emote_failed.is_some();
-    (state.loaded.is_some_and(|at| now - at > 0.3)
+    (state
+        .loaded
+        .is_some_and(|at| (gate.marketplace && pose_ready) || now - at > 0.3)
         || (emote_failed && outfit_already_built(built, gate, shape)))
         && (!state.emote_wanted || state.emote_started || emote_failed)
         && (duration > 0.0 || emote_failed)
@@ -2719,6 +3065,7 @@ fn encode_png(image: Image) -> Result<String, String> {
 mod tests {
     use super::*;
     use common::runtime_analytics::AvatarLoadStage;
+    use std::f32::consts::PI;
 
     fn mesh(triangles: usize, material: u32, textures: &[u32]) -> MeshFacts<u32, u32> {
         MeshFacts {
@@ -2898,6 +3245,92 @@ mod tests {
         };
         orbit.set_offset(Vec3::new(0.4, -0.8, 1.0));
         assert_eq!(orbit.slide(), Vec3::new(0.1, -0.2, 1.0));
+    }
+
+    #[test]
+    fn a_worn_pointer_stays_in_use_even_when_the_urn_changes_case() {
+        let urn =
+            "urn:decentraland:matic:collections-v2:0x1111111111111111111111111111111111111111:3";
+        let shape = PbAvatarShape {
+            wearables: vec![urn.to_uppercase()],
+            ..Default::default()
+        };
+        assert!(wears(&shape, urn));
+        assert!(!wears(&shape, &format!("{urn}0")));
+    }
+
+    #[test]
+    fn a_replacement_during_loading_keeps_normal_pointer_resolution() {
+        let worn = ["urn:decentraland:matic:collections-v2:0xAbCd:3".to_owned()];
+        let urn = worn[0].to_ascii_lowercase();
+        let mut gate = LoadGate::default();
+        assert!(can_supply_wearable(&gate, &worn, &urn));
+        assert!(!can_supply_wearable(&gate, &worn, "other"));
+        gate.armed = true;
+        assert!(!can_supply_wearable(&gate, &worn, &urn));
+    }
+
+    #[test]
+    fn only_a_matching_published_wearable_can_supply_its_files() {
+        let peer = "https://peer.example.org";
+        let content = format!("{peer}/content");
+        let urn =
+            "urn:decentraland:matic:collections-v2:0x1111111111111111111111111111111111111111:3";
+        let result = serde_json::json!({
+            "peer": peer,
+            "entity": {
+                "type": "wearable", "id": "bafkreientity", "pointers": [urn],
+                "metadata": {"id": urn},
+                "content": [{"file": "hat.glb", "hash": "bafkreimodel"}]
+            }
+        });
+        let (id, files, _) =
+            resolved_wearable(&urn.to_ascii_uppercase(), result.clone(), &content).unwrap();
+        assert_eq!(id, "bafkreientity");
+        assert_eq!(files.hash("hat.glb").as_deref(), Some("bafkreimodel"));
+        assert!(resolved_wearable(urn, result.clone(), "https://other.invalid/content").is_none());
+        assert!(resolved_wearable("other", result.clone(), &content).is_none());
+        for path in [
+            "/entity/type",
+            "/entity/id",
+            "/entity/pointers/0",
+            "/entity/metadata/id",
+            "/entity/content/0/hash",
+        ] {
+            let mut bad = result.clone();
+            *bad.pointer_mut(path).unwrap() = serde_json::json!("/bad");
+            assert!(resolved_wearable(urn, bad, &content).is_none());
+        }
+    }
+
+    #[test]
+    fn tall_marketplace_items_fit_even_with_a_narrow_footprint() {
+        let mut orbit = OrbitCamera::default();
+        let top = 2.15;
+        let bounds = |orbit: &mut OrbitCamera, marketplace, height| {
+            fit_avatar(
+                orbit,
+                marketplace,
+                Vec3::ZERO,
+                Vec3::Y * height,
+                0.3,
+                0.3,
+                1.4,
+            );
+        };
+        bounds(&mut orbit, false, top);
+        assert_eq!(orbit.fit, 1.0);
+        orbit.boundaries = true;
+        bounds(&mut orbit, true, top);
+        assert_eq!(orbit.fit, 1.0);
+        orbit.boundaries = false;
+        bounds(&mut orbit, true, top);
+        let half_height = orbit.distance() * (orbit.fov_degrees.to_radians() / 2.0).tan();
+        assert!(half_height > top / 2.0);
+        assert_eq!(orbit.pivot().y, top / 2.0);
+        bounds(&mut orbit, true, 1.9);
+        assert_eq!(orbit.fit, 1.0);
+        assert_eq!(orbit.fit_target, Vec3::ZERO);
     }
 
     #[test]
@@ -3166,6 +3599,101 @@ mod tests {
         );
     }
 
+    fn loading_report(build: Entity) -> AvatarLoadReport {
+        AvatarLoadReport::now(
+            Entity::from_raw(1),
+            AvatarLoadStage::Loading {
+                build,
+                outfit_key: None,
+                body_shape: String::new(),
+                wearables_count: 0,
+                visible_wearables_count: 0,
+            },
+        )
+    }
+
+    #[test]
+    fn only_a_matching_build_for_this_outfit_can_skip_settling() {
+        let old = Entity::from_raw(2);
+        let new = Entity::from_raw(3);
+        let finished = |build| {
+            AvatarLoadReport::now(
+                Entity::from_raw(1),
+                AvatarLoadStage::Finished {
+                    build,
+                    body_shape: String::new(),
+                },
+            )
+        };
+        let mut state = FitState::default();
+        state.observe_load(&loading_report(old), 0.0);
+        state.outfit_changed(1.0, None, &mut false);
+        state.observe_load(&finished(old), 1.0);
+        assert_eq!(state.finished_build, None);
+        assert_eq!(state.loaded, Some(1.0));
+        state.observe_load(&loading_report(new), 1.1);
+        assert_eq!(state.loaded, None);
+        state.observe_load(&finished(old), 1.2);
+        assert_eq!(state.finished_build, None);
+        state.observe_load(&finished(new), 1.4);
+        assert_eq!(state.finished_build, Some(new));
+        state.observe_load(&loading_report(old), 1.5);
+        assert_eq!(state.finished_build, None);
+        assert_eq!(state.loaded, None);
+        state.observe_load(
+            &AvatarLoadReport::now(
+                Entity::from_raw(1),
+                AvatarLoadStage::Failed {
+                    body_shape: String::new(),
+                },
+            ),
+            1.6,
+        );
+        assert!(state.failed);
+        assert_eq!(state.expected_build, None);
+        assert_eq!(state.finished_build, None);
+    }
+
+    #[test]
+    fn marketplace_fit_waits_for_the_finished_build_and_requested_clip() {
+        let shape = PbAvatarShape::default();
+        let built = AvatarBuilt::default();
+        let mut gate = LoadGate {
+            marketplace: true,
+            ..default()
+        };
+        let mut state = FitState::default();
+        let build = Entity::from_raw(2);
+        assert!(!fit_settled(&state, &built, &gate, &shape, 1.0, 1.0, true));
+        state.observe_load(&loading_report(build), 0.9);
+        state.observe_load(
+            &AvatarLoadReport::now(
+                Entity::from_raw(1),
+                AvatarLoadStage::Finished {
+                    build,
+                    body_shape: String::new(),
+                },
+            ),
+            1.0,
+        );
+        assert_eq!(state.finished_build, Some(build));
+        assert!(!fit_settled(
+            &state, &built, &gate, &shape, 1.0, 1.01, false
+        ));
+        assert!(!fit_settled(&state, &built, &gate, &shape, 0.0, 1.01, true));
+        assert!(fit_settled(&state, &built, &gate, &shape, 1.0, 1.01, true));
+        state.emote_changed(1.01);
+        assert!(!fit_settled(&state, &built, &gate, &shape, 1.0, 1.02, true));
+        state.emote_started = true;
+        assert!(fit_settled(&state, &built, &gate, &shape, 1.0, 1.02, true));
+        assert!(fit_settled(&state, &built, &gate, &shape, 1.0, 1.31, false));
+        gate.marketplace = false;
+        assert!(!fit_settled(&state, &built, &gate, &shape, 1.0, 1.02, true));
+        assert!(fit_settled(&state, &built, &gate, &shape, 1.0, 1.31, true));
+        state.outfit_changed(2.0, None, &mut false);
+        assert_eq!(state.finished_build, None);
+    }
+
     #[test]
     fn a_failed_emote_frames_the_avatar_only_once_it_shows_the_new_outfit() {
         let old = PbAvatarShape {
@@ -3189,7 +3717,7 @@ mod tests {
             ..default()
         };
         // the new outfit's wearables are still being fetched: no report, no build yet
-        assert!(!fit_settled(&state, &built, &gate, &new, 0.0, 5.0));
+        assert!(!fit_settled(&state, &built, &gate, &new, 0.0, 5.0, false));
         // nothing built at all yet (the first outfit)
         assert!(!fit_settled(
             &state,
@@ -3197,14 +3725,15 @@ mod tests {
             &gate,
             &new,
             0.0,
-            5.0
+            5.0,
+            false
         ));
         // the outfit as the avatar already shows it
-        assert!(fit_settled(&state, &built, &gate, &old, 0.0, 5.0));
+        assert!(fit_settled(&state, &built, &gate, &old, 0.0, 5.0, false));
         // the new outfit's build reported
         built.shape = Some(new.clone());
         state.loaded = Some(4.0);
-        assert!(fit_settled(&state, &built, &gate, &new, 0.0, 5.0));
+        assert!(fit_settled(&state, &built, &gate, &new, 0.0, 5.0, false));
     }
 
     #[test]
@@ -3281,5 +3810,200 @@ mod tests {
         }
         assert_eq!(state.loaded, Some(2.0));
         assert!(state.failed);
+    }
+
+    /// `n` frames of 1/60 s with the left button `held` and the pointer moving `delta` pixels a
+    /// frame, on a panel 640 pixels tall.
+    fn frames(orbit: &mut OrbitCamera, held: bool, delta: Vec2, n: usize) {
+        for _ in 0..n {
+            orbit.drag(held, delta, 640.0, 1.0 / 60.0);
+        }
+    }
+
+    /// A drag held still before the button is let go: no flick.
+    fn slow_drag(orbit: &mut OrbitCamera, delta: Vec2, n: usize) {
+        frames(orbit, true, delta, n);
+        frames(orbit, true, Vec2::ZERO, 30);
+        frames(orbit, false, Vec2::ZERO, 120);
+    }
+
+    #[test]
+    fn a_drag_across_the_panel_height_turns_the_subject_half_a_turn() {
+        // the Unity renderer's rule: 180 degrees a panel height, whatever the mode
+        let mut orbit = OrbitCamera::default();
+        slow_drag(&mut orbit, Vec2::new(16.0, 0.0), 40);
+        assert!((orbit.alpha + PI).abs() < 0.01, "{}", orbit.alpha);
+    }
+
+    #[test]
+    fn a_flick_coasts_on_for_about_a_seventh_of_a_second_of_its_speed() {
+        let mut orbit = OrbitCamera::default();
+        frames(&mut orbit, true, Vec2::new(8.0, 0.0), 10);
+        let at_release = orbit.alpha;
+        // 8 px a frame of 640: 2.25 degrees a frame, 135 degrees a second
+        let speed = 8.0 / 640.0 * PI * 60.0;
+        frames(&mut orbit, false, Vec2::ZERO, 180);
+        let coast = at_release - orbit.alpha;
+        assert!(
+            (coast - speed * 0.15).abs() < speed * 0.15 * 0.2,
+            "coast {coast}, expected about {}",
+            speed * 0.15
+        );
+        assert_eq!(orbit.velocity, 0.0);
+    }
+
+    #[test]
+    fn a_downward_drag_brings_the_items_top_forward_up_to_30_degrees() {
+        let mut orbit = OrbitCamera {
+            item_view: true,
+            ..default()
+        };
+        // a tenth of the panel: 18 degrees, the top towards the camera
+        slow_drag(&mut orbit, Vec2::new(0.0, 16.0), 4);
+        assert!(
+            (orbit.tilt - 18f32.to_radians()).abs() < 0.01,
+            "{}",
+            orbit.tilt
+        );
+        slow_drag(&mut orbit, Vec2::new(0.0, 16.0), 40);
+        assert!(
+            (orbit.tilt - 30f32.to_radians()).abs() < 1e-4,
+            "{}",
+            orbit.tilt
+        );
+        slow_drag(&mut orbit, Vec2::new(0.0, -16.0), 80);
+        assert!(
+            (orbit.tilt + 30f32.to_radians()).abs() < 1e-4,
+            "{}",
+            orbit.tilt
+        );
+    }
+
+    #[test]
+    fn the_avatar_views_camera_orbits_from_10_degrees_below_to_40_above_its_start() {
+        let start = OrbitCamera::default().pitch();
+        let mut orbit = OrbitCamera::default();
+        // a downward drag lifts the camera: the avatar seen from above
+        slow_drag(&mut orbit, Vec2::new(0.0, 16.0), 4);
+        assert!((orbit.pitch() - start - 18f32.to_radians()).abs() < 0.01);
+        slow_drag(&mut orbit, Vec2::new(0.0, 16.0), 40);
+        assert!((orbit.pitch() - start - 40f32.to_radians()).abs() < 1e-4);
+        slow_drag(&mut orbit, Vec2::new(0.0, -16.0), 80);
+        assert!((orbit.pitch() - start + 10f32.to_radians()).abs() < 1e-4);
+        // the avatar itself stays upright
+        assert_eq!(orbit.tilt, 0.0);
+        // `lockBeta` holds it, and so does the profile modes' fixed camera
+        for (lock_beta, fixed) in [(true, false), (false, true)] {
+            let mut orbit = OrbitCamera {
+                lock_beta,
+                fixed,
+                ..default()
+            };
+            slow_drag(&mut orbit, Vec2::new(0.0, 16.0), 4);
+            assert_eq!(orbit.pitch(), start);
+        }
+    }
+
+    #[test]
+    fn a_tilt_holds_where_it_was_left_unless_the_view_turns_on_its_own() {
+        for item_view in [true, false] {
+            let mut orbit = OrbitCamera {
+                item_view,
+                ..default()
+            };
+            slow_drag(&mut orbit, Vec2::new(0.0, 16.0), 4);
+            let held = orbit.pitch() + orbit.tilt;
+            frames(&mut orbit, false, Vec2::ZERO, 300);
+            assert_eq!(orbit.pitch() + orbit.tilt, held, "item view {item_view}");
+            // auto-rotation levels it back to where the view started
+            orbit.auto_rotate = true;
+            frames(&mut orbit, false, Vec2::ZERO, 300);
+            assert!(
+                (orbit.pitch() + orbit.tilt - OrbitCamera::default().pitch()).abs() < 1e-3,
+                "item view {item_view}"
+            );
+        }
+    }
+
+    /// The turn a flick leaves to the coast: a pointer moving `per_second` pixels a second for
+    /// 0.2 s at `rate` frames a second, held still for 50 ms, then let go.
+    fn coast_after_flick(rate: f32, per_second: f32) -> f32 {
+        let mut orbit = OrbitCamera::default();
+        let dt = 1.0 / rate;
+        let frames = |n: f32| (n / dt).round() as usize;
+        for _ in 0..frames(0.2) {
+            orbit.drag(true, Vec2::new(per_second * dt, 0.0), 640.0, dt);
+        }
+        for _ in 0..frames(0.05) {
+            orbit.drag(true, Vec2::ZERO, 640.0, dt);
+        }
+        let at_release = orbit.alpha;
+        for _ in 0..frames(3.0) {
+            orbit.drag(false, Vec2::ZERO, 640.0, dt);
+        }
+        at_release - orbit.alpha
+    }
+
+    #[test]
+    fn a_flicks_coast_does_not_depend_on_the_frame_rate() {
+        // rates whose frames fit the hold exactly: the same 50 ms at each
+        let at_60 = coast_after_flick(60.0, 1200.0);
+        assert!(at_60 > 0.0);
+        for rate in [120.0, 240.0] {
+            let other = coast_after_flick(rate, 1200.0);
+            assert!(
+                (other - at_60).abs() < at_60 * 0.1,
+                "{rate}: {at_60} {other}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_avatar_views_camera_never_passes_overhead() {
+        // a host camera already high (`cameraY`), lifted to the orbit's top
+        let mut orbit = OrbitCamera {
+            beta: 1.2,
+            ..default()
+        };
+        slow_drag(&mut orbit, Vec2::new(0.0, 16.0), 40);
+        assert!(orbit.pitch() <= 1.4, "{}", orbit.pitch());
+        // and a drag back up moves it at once: no stretch of the drag where nothing moves
+        let top = orbit.pitch();
+        slow_drag(&mut orbit, Vec2::new(0.0, -16.0), 1);
+        assert!(
+            (top - orbit.pitch() - 4.5f32.to_radians()).abs() < 1e-3,
+            "{}",
+            top - orbit.pitch()
+        );
+    }
+
+    #[test]
+    fn a_tilt_waits_for_the_turn_to_settle_before_levelling() {
+        let mut orbit = OrbitCamera {
+            item_view: true,
+            auto_rotate: true,
+            ..default()
+        };
+        slow_drag(&mut orbit, Vec2::new(0.0, 16.0), 4);
+        let tilt = orbit.tilt;
+        // a hard sideways flick: the subject is still coasting more than a second later
+        frames(&mut orbit, true, Vec2::new(60.0, 0.0), 6);
+        frames(&mut orbit, false, Vec2::ZERO, 72);
+        assert!(orbit.velocity != 0.0);
+        assert_eq!(orbit.tilt, tilt);
+    }
+
+    #[test]
+    fn an_instant_switch_back_puts_the_avatar_orbit_back() {
+        let mut orbit = OrbitCamera::default();
+        slow_drag(&mut orbit, Vec2::new(0.0, 16.0), 4);
+        let pitch = orbit.pitch();
+        orbit.switch_view(true, true);
+        orbit.switch_view(false, true);
+        assert_eq!(orbit.pitch(), pitch);
+        // a gliding switch starts the view over
+        orbit.switch_view(true, false);
+        orbit.switch_view(false, false);
+        assert_eq!(orbit.pitch(), OrbitCamera::default().pitch());
     }
 }

@@ -31,5 +31,6 @@ For a service or fleet reliability review, give the coordinating session the
 role, the tracking issue and the application revision.
 
 For [upstream-removal-specialist](.claude/agents/upstream-removal-specialist.md),
-specify removal or independent review, the dependency, the target revision and
-the deployment profile in scope.
+specify removal or independent review, the content source, the target revision
+and the deployment profile. Include any known manual migration list. Pending
+imports do not block isolation.

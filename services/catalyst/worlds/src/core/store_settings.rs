@@ -313,6 +313,7 @@ pub async fn world_manifest(
 /// every occupied parcel, since a client asks for the scenes at exactly the
 /// parcels it is given. A world with no such scene has no parcel and a `total`
 /// of 0.
+/// Registry reads must use `registry_manifest` to keep ownership and parcels on one snapshot.
 pub async fn local_world_manifest(
     pool: &PgPool,
     world: &WorldName,
@@ -325,8 +326,8 @@ pub async fn local_world_manifest(
 /// numeric x then y order (the first `limit`), their count and the world's
 /// stored spawn. `local_only` leaves out mirrored scenes; `excluded` scene
 /// entity ids.
-async fn read_manifest(
-    pool: &PgPool,
+async fn read_manifest<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
     world: &WorldName,
     limit: i64,
     local_only: bool,
@@ -350,7 +351,7 @@ async fn read_manifest(
     .bind(limit)
     .bind(local_only)
     .bind(excluded)
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await?;
     Ok(WorldManifest {
         parcels,
@@ -363,8 +364,16 @@ async fn read_manifest(
 /// `mirror_source`): whether an operator blocked it and the entity ids of its
 /// local scenes. `None` for a world not held here or held only as a mirrored
 /// copy.
+/// Registry reads must use `registry_manifest` to keep ownership and parcels on one snapshot.
 pub async fn held_world(
     pool: &PgPool,
+    world: &WorldName,
+) -> Result<Option<(bool, Vec<String>)>, ApiError> {
+    held_world_on(pool, world).await
+}
+
+async fn held_world_on<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
     world: &WorldName,
 ) -> Result<Option<(bool, Vec<String>)>, ApiError> {
     Ok(sqlx::query_as(
@@ -374,6 +383,28 @@ pub async fn held_world(
          FROM worlds.worlds w WHERE w.name = $1 AND w.mirror_source IS NULL",
     )
     .bind(world.key())
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await?)
+}
+
+/// Read ownership, moderation candidates and parcels at one catalogue revision.
+/// A deployment committed after we inspect the scene IDs belongs to the next read.
+pub(crate) async fn registry_manifest(
+    pool: &PgPool,
+    world: &WorldName,
+    excluded: impl Fn(&str) -> bool,
+) -> Result<Option<WorldManifest>, ApiError> {
+    let mut tx = pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .await?;
+    let manifest = match held_world_on(&mut *tx, world).await? {
+        None => None,
+        Some((true, _)) => Some(WorldManifest::default()),
+        Some((false, scenes)) => {
+            let denied: Vec<_> = scenes.into_iter().filter(|id| excluded(id)).collect();
+            Some(read_manifest(&mut *tx, world, i64::MAX, true, &denied).await?)
+        }
+    };
+    tx.commit().await?;
+    Ok(manifest)
 }

@@ -1037,3 +1037,271 @@ describe('when the first focus is quiet', () => {
     expect(focus.mock.calls.at(-1)).toEqual([])
   })
 })
+
+describe('when a titled or purchase Modal stacks its actions on a phone', () => {
+  // A matchMedia whose phone query can change, telling its listeners as a resize does.
+  function viewport(initiallyPhone: boolean) {
+    let phone = initiallyPhone
+    const listeners = new Set<() => void>()
+    const native = window.matchMedia
+    window.matchMedia = vi.fn((query: string) => ({
+      get matches() {
+        return query === '(max-width: 767px)' ? phone : false
+      },
+      media: query,
+      addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+      removeEventListener: (_: string, listener: () => void) => listeners.delete(listener)
+    })) as unknown as typeof window.matchMedia
+    return {
+      resize(toPhone: boolean) {
+        phone = toPhone
+        act(() => listeners.forEach((listener) => listener()))
+      },
+      restore() {
+        window.matchMedia = native
+      }
+    }
+  }
+
+  const actionNames = () =>
+    within(screen.getByRole('dialog'))
+      .getAllByRole('button')
+      .map((button) => button.textContent)
+      .filter((name) => name === 'My offers' || name === 'Continue shopping')
+
+  function Sent({ layout = 'titled' }: { layout?: 'titled' | 'purchase' }) {
+    return (
+      <Modal
+        layout={layout}
+        title="Offer sent!"
+        onClose={vi.fn()}
+        actionsLayout="stack-on-phone"
+        actions={[
+          <button key="offers" type="button">
+            My offers
+          </button>,
+          <button key="continue" type="button">
+            Continue shopping
+          </button>
+        ]}
+      />
+    )
+  }
+
+  it('should put the main action first in the document on a phone, and last side by side', () => {
+    const screenSize = viewport(true)
+    try {
+      const { unmount } = render(<Sent />)
+      expect(screen.getByRole('dialog')).toHaveAttribute('data-actions-layout', 'stack-on-phone')
+      expect(actionNames()).toEqual(['Continue shopping', 'My offers'])
+      unmount()
+      screenSize.resize(false)
+      render(<Sent layout="purchase" />)
+      expect(actionNames()).toEqual(['My offers', 'Continue shopping'])
+    } finally {
+      screenSize.restore()
+    }
+  })
+
+  it('should order a pair that components draw, whatever they render', () => {
+    function Offers() {
+      return (
+        <>
+          <button type="button">My offers</button>
+        </>
+      )
+    }
+    function Continue() {
+      return <button type="button">Continue shopping</button>
+    }
+    const screenSize = viewport(true)
+    try {
+      render(
+        <Modal
+          layout="purchase"
+          title="Offer sent!"
+          onClose={vi.fn()}
+          actionsLayout="stack-on-phone"
+          actions={[<Offers key="offers" />, <Continue key="continue" />]}
+        />
+      )
+      expect(actionNames()).toEqual(['Continue shopping', 'My offers'])
+    } finally {
+      screenSize.restore()
+    }
+  })
+
+  it('should reorder the actions through a resize, keeping the focused one', () => {
+    const screenSize = viewport(false)
+    try {
+      render(<Sent />)
+      const main = screen.getByRole('button', { name: 'Continue shopping' })
+      main.focus()
+      screenSize.resize(true)
+      expect(actionNames()).toEqual(['Continue shopping', 'My offers'])
+      expect(screen.getByRole('button', { name: 'Continue shopping' })).toBe(main)
+      expect(main).toHaveFocus()
+      screenSize.resize(false)
+      expect(actionNames()).toEqual(['My offers', 'Continue shopping'])
+      expect(main).toHaveFocus()
+    } finally {
+      screenSize.restore()
+    }
+  })
+
+  it('should let Tab and Shift+Tab follow the order on screen at both widths', async () => {
+    const user = userEvent.setup()
+    const screenSize = viewport(true)
+    try {
+      render(<Sent />)
+      const main = screen.getByRole('button', { name: 'Continue shopping' })
+      const other = screen.getByRole('button', { name: 'My offers' })
+      main.focus()
+      await user.tab()
+      expect(other).toHaveFocus()
+      await user.tab({ shift: true })
+      expect(main).toHaveFocus()
+      screenSize.resize(false)
+      other.focus()
+      await user.tab()
+      expect(main).toHaveFocus()
+      await user.tab({ shift: true })
+      expect(other).toHaveFocus()
+    } finally {
+      screenSize.restore()
+    }
+  })
+
+  // An action with state of its own: a key the caller changes must reset it, a resize must not.
+  function Counter() {
+    const [count, setCount] = useState(0)
+    return (
+      <button type="button" onClick={() => setCount(count + 1)}>
+        {`Clicked ${count}`}
+      </button>
+    )
+  }
+  function ForItem({ itemId, stack }: { itemId: string; stack: boolean }) {
+    const cancel = <button type="button">Cancel</button>
+    const counter = <Counter key={itemId} />
+    return stack ? (
+      <Modal
+        layout="purchase"
+        title="Buy"
+        onClose={vi.fn()}
+        actionsLayout="stack-on-phone"
+        actions={[cancel, counter]}
+      />
+    ) : (
+      <Modal
+        layout="purchase"
+        title="Buy"
+        onClose={vi.fn()}
+        actions={
+          <>
+            {cancel}
+            {counter}
+          </>
+        }
+      />
+    )
+  }
+
+  it('should reset an action when the caller changes its key, stacked or not', () => {
+    for (const stack of [false, true]) {
+      const screenSize = viewport(true)
+      try {
+        const { rerender, unmount } = render(<ForItem itemId="item1" stack={stack} />)
+        fireEvent.click(screen.getByRole('button', { name: 'Clicked 0' }))
+        expect(screen.getByRole('button', { name: 'Clicked 1' })).toBeInTheDocument()
+        rerender(<ForItem itemId="item2" stack={stack} />)
+        expect(screen.getByRole('button', { name: 'Clicked 0' })).toBeInTheDocument()
+        unmount()
+      } finally {
+        screenSize.restore()
+      }
+    }
+  })
+
+  it('should keep the actions, their state and focus, through a resize with the same key', () => {
+    const screenSize = viewport(false)
+    try {
+      render(<ForItem itemId="item1" stack />)
+      const counter = screen.getByRole('button', { name: 'Clicked 0' })
+      fireEvent.click(counter)
+      counter.focus()
+      screenSize.resize(true)
+      expect(screen.getByRole('button', { name: 'Clicked 1' })).toBe(counter)
+      expect(counter).toHaveFocus()
+      screenSize.resize(false)
+      expect(screen.getByRole('button', { name: 'Clicked 1' })).toBe(counter)
+      expect(counter).toHaveFocus()
+    } finally {
+      screenSize.restore()
+    }
+  })
+
+  it('should leave the default row as it is', () => {
+    const screenSize = viewport(true)
+    try {
+      render(
+        <Modal
+          layout="titled"
+          title="Offer sent!"
+          onClose={vi.fn()}
+          actions={
+            <>
+              <button type="button">My offers</button>
+              <button type="button">Continue shopping</button>
+            </>
+          }
+        />
+      )
+      expect(screen.getByRole('dialog')).not.toHaveAttribute('data-actions-layout')
+      expect(actionNames()).toEqual(['My offers', 'Continue shopping'])
+    } finally {
+      screenSize.restore()
+    }
+  })
+
+  it('should take stacking only on titled and purchase, and only as a pair', () => {
+    const pair = [<button key="a" type="button" />, <button key="b" type="button" />] as const
+    function Pair() {
+      return (
+        <>
+          <button type="button" />
+          <button type="button" />
+        </>
+      )
+    }
+    const refused = [
+      // @ts-expect-error stack-on-phone is for the titled and purchase layouts only
+      <Modal
+        key="message"
+        layout="message"
+        title="x"
+        onClose={vi.fn()}
+        actionsLayout="stack-on-phone"
+        actions={pair}
+      />,
+      // @ts-expect-error the default layout is a message
+      <Modal
+        key="default"
+        title="x"
+        onClose={vi.fn()}
+        actionsLayout="stack-on-phone"
+        actions={pair}
+      />,
+      // @ts-expect-error a stacking dialog takes its two actions as a pair, not drawn by one component
+      <Modal
+        key="wrapped"
+        layout="purchase"
+        title="x"
+        onClose={vi.fn()}
+        actionsLayout="stack-on-phone"
+        actions={<Pair />}
+      />
+    ]
+    expect(refused).toHaveLength(3)
+  })
+})

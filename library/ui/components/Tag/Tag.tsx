@@ -102,7 +102,18 @@ export type TagProps = TagCommon &
         emphasis?: never
       }
     | {
-        variant: Exclude<TagVariant, 'category' | 'label' | 'item'>
+        /** Figma's `community-type` (9803:3828): who can see something, with a lock or a globe before the word. */
+        variant: 'public' | 'private'
+        /** `md` (default) is Figma's: 12px text and a 10px mark. `lg` is not in Figma: 16px text and a 14px mark, beside a page title. */
+        size?: 'md' | 'lg'
+        tone?: never
+        container?: never
+        emphasis?: never
+        icon?: never
+        viewport?: never
+      }
+    | {
+        variant: Exclude<TagVariant, 'category' | 'label' | 'item' | 'public' | 'private'>
         tone?: never
         size?: never
         container?: never
@@ -168,7 +179,7 @@ function ListeningMark() {
   )
 }
 
-function mark(variant: TagVariant): ReactNode {
+function mark(variant: TagVariant, large = false): ReactNode {
   switch (variant) {
     case 'live':
       return <GeneralLive className={styles.icon} size={18} {...hidden} />
@@ -189,9 +200,9 @@ function mark(variant: TagVariant): ReactNode {
     case 'location':
       return <GeneralMapPin className={styles.icon} size={14} {...hidden} />
     case 'public':
-      return <GeneralPublic className={styles.icon} size={10} {...hidden} />
+      return <GeneralPublic className={styles.icon} size={large ? 14 : 10} {...hidden} />
     case 'private':
-      return <GeneralPrivate className={styles.icon} size={10} {...hidden} />
+      return <GeneralPrivate className={styles.icon} size={large ? 14 : 10} {...hidden} />
     default:
       return null
   }
@@ -234,8 +245,9 @@ export function Tag({
       {...(variant === 'category' ? { 'data-tone': tone ?? 'about', 'data-size': size ?? 'md' } : null)}
       {...(variant === 'label' ? { 'data-container': container ?? 'light', 'data-emphasis': emphasis ?? 'primary' } : null)}
       {...(variant === 'item' ? { 'data-viewport': viewport ?? 'desktop' } : null)}
+      {...((variant === 'public' || variant === 'private') && size === 'lg' ? { 'data-size': 'lg' } : null)}
     >
-      {variant === 'item' || variant === 'label' ? (icon != null ? <span className={styles.itemIcon} aria-hidden="true">{icon}</span> : null) : mark(variant)}
+      {variant === 'item' || variant === 'label' ? (icon != null ? <span className={styles.itemIcon} aria-hidden="true">{icon}</span> : null) : mark(variant, size === 'lg')}
       {variant === 'role' ? text : text != null && <span className={styles.text}>{text}</span>}
       {WITH_COUNT.has(variant) && count != null ? (
         <span className={styles.count}>
