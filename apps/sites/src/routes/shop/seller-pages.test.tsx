@@ -493,7 +493,7 @@ describe("My store", () => {
     const boots = items.find((i) => i.textContent?.includes("Cyber Boots"))!;
     expect(boots).toHaveTextContent("Not listed");
     // What an earlier import left unlisted: the one listed here is no longer told, the other still is.
-    const left = (itemId: string) => ({ id: `old-${itemId}`, name: `Item ${itemId}`, contractAddress: BOOK.collection, itemId });
+    const left = (itemId: string) => ({ id: `old-${itemId}`, name: `Item ${itemId}`, contractAddress: BOOK.collection, itemId, state: "removed" as const });
     for (const itemId of ["8", "9"]) keepMoving(wallet.address, left(itemId));
     onTestFinished(() => forgetMoving(wallet.address, () => true));
     fireEvent.click(within(boots).getByTestId("store-item-list"));

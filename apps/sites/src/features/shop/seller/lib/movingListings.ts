@@ -1,10 +1,11 @@
 // The creations whose old MANA listing is being taken down to list them in the Shop, kept per account in this browser until
-// they are listed. An import can stop halfway (another account, a closed tab, a failed signature), and then nothing the Shop
-// reads says the item is no longer for sale: these records do.
+// they are listed. An import can stop halfway (another account, a closed tab, a lost answer, a failed signature), and then
+// nothing the Shop reads says the item is no longer for sale: these records do. Each one has its own key, so two tabs never
+// write over each other's.
 
 import { useSyncExternalStore } from "react";
 
-const KEY = "dcl-shop-moving-listings:v1";
+const PREFIX = "dcl-shop-moving-listing:v1:";
 
 export type MovingListing = {
   /** The old listing's trade. */
@@ -12,60 +13,72 @@ export type MovingListing = {
   name: string;
   contractAddress: string;
   itemId: string;
+  /** `sent`: its cancellation may have gone out, and nobody saw how it ended. `removed`: it was seen to come down. */
+  state: "sent" | "removed";
 };
 
 const NONE: readonly MovingListing[] = [];
 const listeners = new Set<() => void>();
-/** What this page holds when the browser keeps nothing. */
-let unsaved: string | null = null;
-let read: { raw: string | null; value: Record<string, MovingListing[]> } = { raw: null, value: {} };
+/** What the browser refused to keep, held for this page: a record's text, or null for a removed one. */
+const unsaved = new Map<string, string | null>();
+const seen = new Map<string, { text: string; rows: readonly MovingListing[] }>();
 
-const isRecord = (v: unknown): v is MovingListing =>
-  !!v && typeof v === "object" && (["id", "name", "contractAddress", "itemId"] as const).every((k) => typeof (v as Record<string, unknown>)[k] === "string");
+const accountPrefix = (account: string) => `${PREFIX}${account.toLowerCase()}:`;
 
-/** The records as last written by any tab: the same object while nothing changed. */
-function all(): Record<string, MovingListing[]> {
-  let raw = unsaved;
+function parse(text: string): MovingListing | null {
   try {
-    raw ??= localStorage.getItem(KEY);
+    const v = JSON.parse(text) as Record<string, unknown> | null;
+    const named = !!v && typeof v === "object" && ["id", "name", "contractAddress", "itemId"].every((k) => typeof v[k] === "string");
+    return named && (v.state === "sent" || v.state === "removed") ? (v as MovingListing) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** An account's records as any tab last wrote them, by name: the same array while none changed. */
+export function movingListings(account: string): readonly MovingListing[] {
+  const prefix = accountPrefix(account);
+  const texts = new Map<string, string | null>();
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key?.startsWith(prefix)) texts.set(key, localStorage.getItem(key));
+    }
   } catch {
     // Nothing kept: what this page holds, if anything.
   }
-  if (raw === read.raw) return read.value;
-  let value: Record<string, MovingListing[]> = {};
-  try {
-    const parsed = JSON.parse(raw ?? "{}") as unknown;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
-      value = Object.fromEntries(Object.entries(parsed).flatMap(([account, rows]) => (Array.isArray(rows) ? [[account, rows.filter(isRecord)]] : [])));
-  } catch {
-    // Not ours to read: as if there were none.
-  }
-  read = { raw, value };
-  return value;
+  for (const [key, text] of unsaved) if (key.startsWith(prefix)) texts.set(key, text);
+  const rows = [...texts].sort(([a], [b]) => a.localeCompare(b));
+  const text = JSON.stringify(rows);
+  const before = seen.get(prefix);
+  if (before?.text === text) return before.rows;
+  const records = rows.flatMap(([, t]) => (t === null ? [] : (parse(t) ?? [])));
+  const next = { text, rows: records.length > 0 ? records.sort((a, b) => a.name.localeCompare(b.name)) : NONE };
+  seen.set(prefix, next);
+  return next.rows;
 }
 
-function write(account: string, change: (rows: readonly MovingListing[]) => MovingListing[]): void {
-  const key = account.toLowerCase();
-  const { [key]: mine = [], ...others } = all();
-  const rows = change(mine);
-  const raw = JSON.stringify(rows.length > 0 ? { ...others, [key]: rows } : others);
+function write(account: string, id: string, text: string | null): void {
+  const key = `${accountPrefix(account)}${id}`;
   try {
-    localStorage.setItem(KEY, raw);
-    unsaved = null;
+    if (text === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, text);
+    unsaved.delete(key);
   } catch {
-    unsaved = raw;
+    unsaved.set(key, text);
   }
   for (const l of listeners) l();
 }
 
-/** Its old listing is about to be taken down. */
 export function keepMoving(account: string, listing: MovingListing): void {
-  write(account, (rows) => [...rows.filter((r) => r.id !== listing.id), listing]);
+  // Seen to come down once, it is down: a later attempt that isn't sure says less.
+  if (listing.state === "sent" && movingListings(account).some((m) => m.id === listing.id && m.state === "removed")) return;
+  write(account, listing.id, JSON.stringify(listing));
 }
 
 /** These ones are for sale, still or again, or their creator was told. */
 export function forgetMoving(account: string, which: (listing: MovingListing) => boolean): void {
-  if ((all()[account.toLowerCase()] ?? NONE).some(which)) write(account, (rows) => rows.filter((r) => !which(r)));
+  for (const m of movingListings(account)) if (which(m)) write(account, m.id, null);
 }
 
 export function useMovingListings(account: string | null): readonly MovingListing[] {
@@ -78,7 +91,7 @@ export function useMovingListings(account: string | null): readonly MovingListin
         window.removeEventListener("storage", l);
       };
     },
-    () => (account ? (all()[account.toLowerCase()] ?? NONE) : NONE),
+    () => (account ? movingListings(account) : NONE),
     () => NONE,
   );
 }

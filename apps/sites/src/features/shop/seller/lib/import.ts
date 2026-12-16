@@ -25,7 +25,7 @@ import {
   type Trade,
   type TradeCreation,
 } from "../../market/lib/trades";
-import type { WaitOptions } from "../../market/lib/tx";
+import { declined, isTxReverted, type WaitOptions } from "../../market/lib/tx";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 
 /** How long an imported listing stays up: six months from the seller's confirmation. */
@@ -127,6 +127,41 @@ export async function postListingWithRetry(
   }
 }
 
+/**
+ * What is known of an old listing's cancellation while it is sent. `may-be-sent`: the wallet signed it or was asked to send it,
+ * so from here a lost answer proves nothing. `not-sent`: the one thing asked was declined, or reverted. `confirmed`: it is down.
+ */
+export type CancellationStep = "may-be-sent" | "not-sent" | "confirmed";
+
+/** `provider`, unchanged in what it is asked and answers, telling when a cancellation may have gone out. */
+function watched(provider: Eip1193Provider, on: (step: CancellationStep) => void): { provider: Eip1193Provider; ended(e: unknown): void } {
+  let given = 0;
+  const may = () => {
+    given += 1;
+    on("may-be-sent");
+  };
+  const request: Eip1193Provider["request"] = async (args) => {
+    // The wallet sends this one itself, so it counts from the moment it is asked.
+    if (args.method === "eth_sendTransaction") may();
+    const answer = await provider.request(args);
+    if (args.method === "eth_signTypedData_v4") may();
+    return answer;
+  };
+  return {
+    provider: new Proxy(provider, {
+      get(target, key, receiver) {
+        if (key === "request") return request;
+        const value = Reflect.get(target, key, receiver) as unknown;
+        return typeof value === "function" ? (value.bind(target) as unknown) : value;
+      },
+    }),
+    // Only when a single thing was given: after a relay that never answered, declining the next one says nothing of the first.
+    ended(e) {
+      if (given === 1 && (declined(e) || isTxReverted(e))) on("not-sent");
+    },
+  };
+}
+
 /** The old listing was taken down but the new one did not post: the item is now unlisted. */
 /** What a creator is told when the old listing is gone but the Shop listing failed. */
 export const RELIST_FAILED_MESSAGE = "Your old listing was removed, but listing it in the Shop failed. List it again from My Store.";
@@ -184,6 +219,8 @@ export async function importListing(
     /** When the listing expires, as the seller confirmed it; six months from signing when not given. */
     expiresAtMs?: number;
     onPhase?: (phase: ImportPhase) => void;
+    /** What is known of the old listing's cancellation, as it happens. */
+    onCancellation?: (step: CancellationStep) => void;
     now?: () => number;
     wait?: WaitOptions;
     sleep?: (ms: number) => Promise<void>;
@@ -200,10 +237,17 @@ export async function importListing(
     });
     if (old) {
       opts.onPhase?.({ step: "cancelling" });
-      const cancelled = cancelTrade({ provider: opts.provider, review: opts.review, trade: old, wait: opts.wait });
+      const watch = watched(opts.provider, (step) => opts.onCancellation?.(step));
+      const cancelled = cancelTrade({ provider: watch.provider, review: opts.review, trade: old, wait: opts.wait });
       opts.onPhase?.({ step: "confirming-cancel" });
-      await cancelled;
+      try {
+        await cancelled;
+      } catch (e) {
+        watch.ended(e);
+        throw e;
+      }
       removedOld = true;
+      opts.onCancellation?.("confirmed");
     }
   }
   try {

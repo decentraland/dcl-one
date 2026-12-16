@@ -203,6 +203,69 @@ describe("listing import is restricted to eligible primary inventory", () => {
     expect(shop.requests[1]!.body).toEqual({ amounts: ["3000000000000000000"] });
   });
 
+  describe("what it tells of the old listing's cancellation", () => {
+    const HASH = `0x${"a".repeat(64)}`;
+    const answered = (body: unknown, status = 200) => async () => new Response(JSON.stringify(body), { status });
+    const noAnswer = async () => {
+      throw new TypeError("Failed to fetch");
+    };
+    const no = Object.assign(new Error("User rejected"), { code: 4001 });
+
+    it.each<[string, { relay?: () => Promise<Response>; declines?: string; reverts?: boolean }, string[]]>([
+      ["declines to sign", { declines: "eth_signTypedData_v4" }, []],
+      ["signs, and the relay never answers", { relay: noAnswer }, ["may-be-sent"]],
+      ["signs, the relay fails and they decline to send it themselves", { relay: answered(null, 502), declines: "eth_sendTransaction" }, ["may-be-sent", "may-be-sent"]],
+      ["signs, and it reverts", { relay: answered({ ok: true, txHash: HASH }), reverts: true }, ["may-be-sent", "not-sent"]],
+      ["signs, and it is confirmed", { relay: answered({ ok: true, txHash: HASH }) }, ["may-be-sent", "confirmed"]],
+    ])("when the creator %s", async (_, { relay = noAnswer, declines, reverts }, expected) => {
+      const wallet = fakeWallet();
+      const market = latestOffChainMarketplace(CHAIN.POLYGON);
+      restore = fakeChain({
+        contracts: {
+          [market.address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+          [BOOK.collection]: { abi: (await import("@shop/market/lib/contracts")).COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? true : 0n) },
+        },
+        reverted: new Set(reverts ? [HASH] : []),
+      });
+      const old = await createPrimaryUsdPeggedListing({ review: reviewAttempt(), provider: wallet, item: { contractAddress: BOOK.collection, itemId: "7", chainId: CHAIN.POLYGON }, usdCents: 50, expiresAtMs: Date.now() + DAY });
+      const shop = fakeShop([
+        { method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: { ...old, id: "old-1", contract: market.address } } }) },
+        { method: "POST", path: /^\/v1\/trades$/, reply: () => ({ status: 500, body: { ok: false, message: "down" } }) },
+      ]);
+      const { setShopClient } = await import("@shop/api/document-client");
+      setShopClient(shop.client);
+      globalThis.fetch = relay as typeof fetch;
+      if (declines) wallet.failNext(declines, no);
+      const steps: string[] = [];
+      try {
+        await expect(importListing(importItem("primary"), 15, { review: reviewAttempt(), provider: wallet, wait: noWait, sleep: async () => {}, onCancellation: (s) => steps.push(s) })).rejects.toBeInstanceOf(Error);
+      } finally {
+        setShopClient(null);
+      }
+      expect(steps).toEqual(expected);
+    });
+
+    it("when a wallet that pays its own gas declines", async () => {
+      const wallet = fakeWallet({ chainId: 1 });
+      const market = latestOffChainMarketplace(CHAIN.ETHEREUM);
+      const old = await createPrimaryUsdPeggedListing(
+        { review: reviewAttempt(), provider: wallet, item: { contractAddress: BOOK.collection, itemId: "7", chainId: CHAIN.POLYGON }, usdCents: 50, expiresAtMs: Date.now() + DAY },
+      ).catch(() => null);
+      restore = fakeChain({ contracts: {} });
+      const shop = fakeShop([{ method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: { ...(old ?? {}), id: "old-1", chainId: CHAIN.ETHEREUM, contract: market.address } } }) }]);
+      const { setShopClient } = await import("@shop/api/document-client");
+      setShopClient(shop.client);
+      wallet.failNext("eth_sendTransaction", no);
+      const steps: string[] = [];
+      try {
+        await expect(importListing(importItem("primary"), 15, { review: reviewAttempt(), provider: wallet, wait: noWait, onCancellation: (s) => steps.push(s) })).rejects.toBe(no);
+      } finally {
+        setShopClient(null);
+      }
+      expect(steps).toEqual(["may-be-sent", "not-sent"]);
+    });
+  });
+
   it("refuses a secondary token BEFORE touching its live listing: no read, no cancel, no signature", async () => {
     const wallet = fakeWallet();
     const shop = fakeShop([]);
