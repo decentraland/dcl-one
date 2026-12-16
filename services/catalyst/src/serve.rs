@@ -1781,8 +1781,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         },
     );
     jobs.verify_lease_names().await?;
-    jobs.start_notification_dispatcher();
     jobs.start_expiry_dispatcher();
+    jobs.start_notification_dispatcher();
     run_http(addr, app, connector_lifecycle, &jobs).await
 }
 
