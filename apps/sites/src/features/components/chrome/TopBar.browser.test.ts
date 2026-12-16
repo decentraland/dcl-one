@@ -1,10 +1,14 @@
 // @vitest-environment node
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { browserPage } from "../../test-utils/browser/harness";
 
 const page = browserPage("/src/features/components/chrome/topBar.browser.tsx", { aliases: true });
 beforeAll(page.open, 120_000);
 afterAll(page.close);
+afterEach(async () => {
+  await page.send("Emulation.clearDeviceMetricsOverride");
+  expect(page.runtimeErrors).toEqual([]);
+});
 
 const MENU = "header nav button[aria-haspopup=dialog]";
 const BALANCES = ["credits", "ethereum", "polygon"];
@@ -15,6 +19,7 @@ const PANEL = "[data-testid=navbar-panel]";
 async function at(width: number) {
   await page.send("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: false });
   await page.load();
+  await page.send("Page.bringToFront");
   await page.until("document.querySelector('[data-testid=balances]')");
   await page.evaluate("document.fonts.ready.then(() => true)");
 }
@@ -32,6 +37,36 @@ function boxes(selector: string) {
 
 const scrollWidth = () => page.evaluate<number>("document.documentElement.scrollWidth");
 
+function balanceLinks() {
+  return page.evaluate(`[...document.querySelectorAll("header nav a[data-balance]")].map((link) => {
+    const box = link.getBoundingClientRect();
+    const style = getComputedStyle(link);
+    const icon = link.querySelector("img, svg");
+    const points = [box.left + 1, box.right - 1];
+    return {
+      label: link.textContent, font: style.fontSize, weight: style.fontWeight, gap: style.columnGap,
+      icon: icon.getBoundingClientRect().width, decorative: icon.getAttribute("aria-hidden"),
+      clickable: points.every((x) => link.contains(document.elementFromPoint(x, box.top + box.height / 2))),
+    };
+  })`);
+}
+
+it("shows all three balances at 390px when they fit and hides them again when the amounts grow", async () => {
+  await at(390);
+  const toggle = await page.center("#toggle-balances");
+  await page.press(toggle);
+  await page.until("document.querySelector('[data-balance=credits]').textContent === '30'");
+  expect(await balanceLinks()).toEqual([
+    { label: "30", font: "12px", weight: "600", gap: "4px", icon: 14, decorative: "true", clickable: true },
+    { label: "101.1", font: "12px", weight: "400", gap: "2px", icon: 14, decorative: "true", clickable: true },
+    { label: "101.1", font: "12px", weight: "400", gap: "2px", icon: 14, decorative: "true", clickable: true },
+  ]);
+  expect(await scrollWidth()).toBe(390);
+  await page.press(toggle);
+  await page.until("document.querySelector('[data-balance=credits]').textContent === '1,250.5'");
+  expect(await boxes("header nav a[data-balance]")).toEqual([null, null, null]);
+}, 30_000);
+
 describe.each([320, 360, 390, 430])("the signed-in Sites top bar at %ipx", (width) => {
   it("does not scroll sideways and draws the whole menu button inside the viewport", async () => {
     await at(width);
@@ -44,7 +79,7 @@ describe.each([320, 360, 390, 430])("the signed-in Sites top bar at %ipx", (widt
     expect(menu!.bottom).toBeLessThanOrEqual(844);
   }, 30_000);
 
-  it("leaves the balances out of the bar and lists all three, inside the drawer, once the menu opens", async () => {
+  it("keeps long balances out of the bar and lists all three inside the drawer when the menu opens", async () => {
     await at(width);
     expect((await boxes("header nav [data-balance]")).every((box) => box === null)).toBe(true);
     await page.press(await page.center(MENU));
@@ -69,11 +104,32 @@ describe.each([320, 360, 390, 430])("the signed-in Sites top bar at %ipx", (widt
   }, 30_000);
 });
 
+it("keeps long balances clear of the bell beside French tabs at 1024px", async () => {
+  await at(1024);
+  await page.press(await page.center("#translate"));
+  await page.until("document.querySelector('header nav').textContent.includes('Découvrir')");
+  const [bell] = await boxes("header nav button[aria-label^=Notifications]");
+  expect(bell).not.toBeNull();
+  const links = await boxes("header nav a[data-balance]");
+  expect(links).toHaveLength(3);
+  for (const box of links) {
+    expect(box).not.toBeNull();
+    expect(box!.right).toBeLessThanOrEqual(bell!.left);
+    expect(box!.top).toBeGreaterThanOrEqual(0);
+    expect(box!.bottom).toBeLessThanOrEqual(92);
+  }
+}, 30_000);
+
 describe.each([768, 1024, 1440])("the signed-in Sites top bar at %ipx", (width) => {
   it("shows all three balances in the bar on one line without scrolling sideways", async () => {
     await at(width);
     const shown = await Promise.all(BALANCES.map((balance) => boxes(`header nav [data-balance=${balance}]`)));
     expect(shown.map(([box]) => box !== null)).toEqual([true, true, true]);
+    expect(await balanceLinks()).toMatchObject([
+      { font: "16px", weight: "600", icon: 20, clickable: true },
+      { font: "16px", weight: "400", icon: 16, clickable: true },
+      { font: "16px", weight: "400", icon: 16, clickable: true },
+    ]);
     const tops = await page.evaluate<number[]>(
       `[...document.querySelectorAll("header nav [data-balance]")].map((el) => Math.round(el.getBoundingClientRect().top))`,
     );

@@ -15,20 +15,20 @@ import {
   type RefObject
 } from 'react'
 import {
-  GeneralBell,
+  GeneralReminderFilled,
   GeneralClose,
   GeneralDecentralandColor,
   GeneralDownArrow,
   GeneralMana,
-  GeneralManaColour,
   GeneralPolygonMana
 } from '../../foundations/icons/general'
 import { MenusCopy } from '../../foundations/icons/menus'
-import { ShopCredits } from '../../foundations/icons/shop'
+import creditsCoin from '../../assets/credits-coin.svg'
 import { breakpoints } from '../../foundations/layout/layout'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { CopyFeedback } from '../CopyFeedback/CopyFeedback'
 import { CurrencyTip, type TipCurrency } from '../CurrencyTip/CurrencyTip'
+import { ConnectionStatus, type ConnectionStatusValue } from '../ProfilePic/ConnectionStatus'
 import styles from './NavBar.module.css'
 import profileStyles from './NavBar.profile.module.css'
 
@@ -55,6 +55,8 @@ export type NavBarAccount = {
   name?: string
   /** The account's face image; the Decentraland mark is shown without one. */
   avatarUrl?: string
+  /** Omit when the host has no presence information. */
+  status?: ConnectionStatusValue
   /** The full-body snapshot in the desktop profile panel. */
   bodyUrl?: string
   /** Content for the open desktop portrait, with its existing snapshot as the fallback. */
@@ -106,7 +108,7 @@ export type NavBarLabels = {
 /** Slot content owns its labels, loading state and events. Controls remount when moved between header and drawer. */
 type NavBarCommonProps = {
   sections: readonly NavBarSection[]
-  /** Drawer disclosures, when supplied. Other callers reuse sections as expanded groups. */
+  /** Drawer disclosures. An empty array hides the menu button when there is no other drawer content. Omit to reuse sections as expanded groups. */
   mobileSections?: readonly NavBarSection[]
   /** Defaults to `/`. */
   logoHref?: string
@@ -114,6 +116,7 @@ type NavBarCommonProps = {
   balances?: NavBarBalances
   /** Responsive tinted backdrop or minimal desktop overlay. The host positions and stacks the header above page content. */
   surface?: 'solid' | 'overlay'
+  theme?: 'dark' | 'light'
   /** Tighter desktop spacing for a wordmark, many section links and a wide account action. */
   density?: 'default' | 'compact'
   /** App-owned balance action beside numeric balances, rendered in the header or open drawer, never both. */
@@ -303,7 +306,6 @@ function SectionDropdown({
   section,
   index,
   renderLink,
-  compact,
   activation,
   onOpen,
   onClose
@@ -311,7 +313,6 @@ function SectionDropdown({
   section: Extract<NavBarSection, { items: readonly NavBarLink[] }>
   index: number
   renderLink: LinkRenderer
-  compact: boolean
   activation: SectionActivation | undefined
   onOpen: (index: number, activation: SectionActivation) => void
   onClose: (index: number) => void
@@ -363,7 +364,6 @@ function SectionDropdown({
       <ul
         id={listId}
         className={styles.dropdown}
-        data-compact={compact || undefined}
         hidden={!open}
         tabIndex={-1}
       >
@@ -466,21 +466,19 @@ function Avatar({ account }: { account: NavBarAccount }) {
 function Balances({
   balances,
   labels,
-  format,
-  profile = false
+  format
 }: {
   balances: NavBarBalances
   labels: NavBarLabels
   format: Intl.NumberFormat
-  profile?: boolean
 }) {
   const entries = [
-    { key: 'credits', value: balances.credits, label: labels.credits, Icon: ShopCredits, tip: 'credits' as TipCurrency },
+    { key: 'credits', value: balances.credits, label: labels.credits, Icon: null, tip: 'credits' as TipCurrency },
     {
       key: 'mana',
       value: balances.mana,
       label: labels.mana,
-      Icon: profile ? GeneralMana : GeneralManaColour,
+      Icon: GeneralMana,
       tip: { network: 'ethereum' } as TipCurrency
     },
     {
@@ -497,13 +495,41 @@ function Balances({
       {entries.map(({ key, value, label, Icon, tip }) => (
         <li key={key} className={styles.balance} data-balance={key}>
           <CurrencyTip currency={tip}>
-            {(ref) => <Icon ref={ref} className={styles.balanceIcon} size={20} aria-hidden="true" />}
+            {(ref) => Icon ? (
+              <Icon ref={ref} className={styles.balanceIcon} size={20} aria-hidden="true" />
+            ) : (
+              <img ref={ref} className={styles.balanceIcon} src={creditsCoin} alt="" aria-hidden="true" />
+            )}
           </CurrencyTip>
           <span className={styles.visuallyHidden}>{label}: </span>
           {format.format(value)}
         </li>
       ))}
     </ul>
+  )
+}
+
+// Measure the whole row, including app-supplied links, so the drawer can take over before any amount is clipped.
+function HeaderBalances({ children }: { children: ReactNode }) {
+  const slot = useRef<HTMLDivElement>(null)
+  const row = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const frame = slot.current
+    const content = row.current
+    if (!frame || !content || typeof ResizeObserver === 'undefined') return
+    const measure = () => {
+      frame.toggleAttribute('data-overflow', content.getBoundingClientRect().width > frame.getBoundingClientRect().width)
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(frame)
+    observer.observe(content)
+    measure()
+    return () => observer.disconnect()
+  }, [])
+  return (
+    <div ref={slot} className={styles.barBalances}>
+      <div ref={row} className={styles.balanceRow}>{children}</div>
+    </div>
   )
 }
 
@@ -532,7 +558,7 @@ function NotificationsButton({
         onClick()
       }}
     >
-      {icon ?? <GeneralBell size={24} aria-hidden="true" />}
+      {icon ?? <GeneralReminderFilled size={24} aria-hidden="true" />}
       {count > 0 ? (
         <span className={styles.badge} aria-hidden="true">
           {count > BADGE_MAX ? `${BADGE_MAX}+` : count}
@@ -654,6 +680,7 @@ function AccountMenu({
         onClick={toggle}
       >
         <Avatar account={account} />
+        {account.status ? <ConnectionStatus className={styles.status} status={account.status} /> : null}
       </button>
       <div
         id={menuId}
@@ -698,7 +725,7 @@ function AccountMenu({
                 {balances || balancesPending ? (
                   <div className={profileStyles.balances} aria-busy={balancesPending || undefined}>
                     {balances ? (
-                      <Balances balances={balances} labels={labels} format={format} profile />
+                      <Balances balances={balances} labels={labels} format={format} />
                     ) : null}
                   </div>
                 ) : null}
@@ -916,6 +943,7 @@ export function NavBar({
   signIn: signInAction,
   balances,
   surface = 'solid',
+  theme = 'dark',
   density = 'default',
   balanceAction,
   accountControl,
@@ -1007,6 +1035,13 @@ export function NavBar({
   }, [dismissDrawer])
 
   const hasAccountOverride = accountControl !== null && accountControl !== undefined
+  const hasDrawerContent =
+    mobileSections?.length !== 0 ||
+    typeof mobileSecondaryNavigation === 'function' ||
+    hasSlot(mobileSecondaryNavigation) ||
+    hasSlot(accountControl) ||
+    hasSlot(balanceAction) ||
+    Boolean(account && balances)
   const secondaryNavigation = drawerOpen
     ? typeof mobileSecondaryNavigation === 'function'
       ? mobileSecondaryNavigation({ closeDrawer })
@@ -1049,6 +1084,8 @@ export function NavBar({
         className={styles.root}
         aria-label={labels.navigation}
         data-surface={surface}
+        data-theme={theme}
+        data-signed-out={(!account && !hasAccountOverride) || undefined}
         data-density={density === 'compact' ? density : undefined}
         data-menu-open={drawerOpen || undefined}
       >
@@ -1071,7 +1108,6 @@ export function NavBar({
                   index={index}
                   section={section}
                   renderLink={renderLink}
-                  compact={mobileSections !== undefined}
                   activation={
                     desktopSection?.index === index ? desktopSection.activation : undefined
                   }
@@ -1094,14 +1130,14 @@ export function NavBar({
         </div>
         <div className={styles.end}>
           {!drawerOpen && ((account && balances) || hasSlot(balanceAction)) ? (
-            <div className={styles.barBalances}>
+            <HeaderBalances>
               {account && balances ? (
                 <Balances balances={balances} labels={labels} format={format} />
               ) : null}
               {hasSlot(balanceAction) ? (
                 <div className={styles.compositionControl}>{balanceAction}</div>
               ) : null}
-            </div>
+            </HeaderBalances>
           ) : null}
           {account && notifications ? (
             <div
@@ -1147,6 +1183,7 @@ export function NavBar({
             ref={menuButtonRef}
             type="button"
             className={styles.menuButton}
+            hidden={!drawerOpen && !hasDrawerContent}
             aria-label={drawerOpen ? labels.closeMenu : labels.openMenu}
             aria-expanded={drawerOpen}
             aria-controls={drawerOpen ? drawerId : undefined}

@@ -137,6 +137,50 @@ describe('when native public NavBar bounds are measured independently of capture
     expect(nativeNavBarCases).toHaveLength(19)
     expect(new Set(nativeNavBarCases.map((value) => value.id)).size).toBe(19)
   })
+  for (const [width, height, logo, firstTab] of [
+    [390, 72, 48, null],
+    [1024, 92, 60, 156],
+    [1920, 92, 60, 172]
+  ] as const) {
+    it(`should size the signed-out bar and expose navigation at ${width}px`, async () => {
+      await openCase('out-solid-0', width)
+      expect(
+        await evaluate(`(() => {
+          const bar = document.querySelector('#native-bounds-root > div > nav')
+          const logo = bar.querySelector('a').getBoundingClientRect()
+          const tab = bar.querySelector('ul button').getBoundingClientRect()
+          const menu = bar.querySelector('[aria-label="Open menu"]')
+          return {
+            height: bar.offsetHeight, logo: logo.width,
+            firstTab: tab.width ? Math.round(tab.left) : null, menu: menu.offsetWidth > 0
+          }
+        })()`)
+      ).toEqual({ height, logo, firstTab, menu: firstTab === null })
+    }, 60_000)
+  }
+  it('should leave the full gap before notifications when only Credits are shown on mobile', async () => {
+    await openCase('in-solid-1', 390)
+    expect(
+      await evaluate(`(() => {
+        const credits = document.querySelector('[data-balance="credits"]')
+        const bell = document.querySelector('button[aria-label^="Notifications"]')
+        return bell.getBoundingClientRect().left - credits.getBoundingClientRect().right
+      })()`)
+    ).toBe(12)
+  }, 60_000)
+  it('should separate both MANA balances from each other on mobile', async () => {
+    await openCase('in-solid-3', 390)
+    expect(
+      await evaluate(`(() => {
+        const mana = document.querySelector('[data-balance="mana"]')
+        const polygon = document.querySelector('[data-balance="polygonMana"]')
+        return {
+          visible: [mana, polygon].every(el => el.checkVisibility({ visibilityProperty: true })),
+          gap: polygon.getBoundingClientRect().left - mana.getBoundingClientRect().right
+        }
+      })()`)
+    ).toEqual({ visible: true, gap: 10 })
+  }, 60_000)
   for (const width of [1024, 1280])
     it(`should keep seven compact links clear of the wordmark and join action at ${width}px`, async () => {
       await openCase('out-compact', width)
@@ -427,7 +471,7 @@ describe('when the public Sites navigation runs with browser input', () => {
         ).toEqual({
           left: 0,
           right: 485,
-          top: 64,
+          top: 72,
           bottom: 926,
           opacity: reduced ? 1 : 0,
           animations: reduced ? 0 : 1

@@ -11,4 +11,10 @@
   .root[data-header-layout="native"] {
     --top-h: 64px;
   }
+  .topbar[data-header-layout="native"]:has(nav[data-signed-out]) {
+    --site-header-h: 72px;
+  }
+  .topbar:has(nav[data-signed-out]) + .root[data-header-layout="native"] {
+    --top-h: 72px;
+  }
 }

@@ -433,6 +433,13 @@ export const navigationEntries: GalleryEntry[] = [
         render: () => <NavBar {...navBarBase} signIn={{ href: '#sign-in' }} />
       },
       {
+        id: 'signed-out-light',
+        title: 'Signed out, light theme',
+        render: () => (
+          <NavBar sections={[]} mobileSections={[]} theme="light" signIn={{ href: '#sign-in' }} />
+        )
+      },
+      {
         id: 'signed-in',
         title: 'Signed in, with balances and unread notifications',
         render: () => (
