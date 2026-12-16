@@ -599,7 +599,11 @@
   :where(.hud)[data-size='dialog']:is(:disabled, [data-disabled]) {
     opacity: 0.4;
   }
-  /* Its see-through black (the design's secondary-dark) turns black under the pointer and while pressed. */
+  /* Its see-through black is the design's secondary-dark, black at 60%, and turns black under the pointer and while
+     pressed. */
+  :where(.hud)[data-size='dialog'][data-variant='dark'] {
+    background: var(--dcl-transparencies-black-60);
+  }
   :where(.hud)[data-size='dialog'][data-variant='dark']:is(:hover, :active):not(
       :disabled,
       [data-disabled]
