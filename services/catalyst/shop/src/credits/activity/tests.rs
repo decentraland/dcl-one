@@ -1059,6 +1059,44 @@ async fn an_empty_recap_needs_both_trade_and_sale_publications_and_polygon_compl
 }
 
 #[tokio::test]
+async fn shadow_seeds_missing_lanes_once_before_publication() {
+    let Some(db) = OwnDatabase::create("activity_seed").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let s = config();
+    sqlx::query(
+        "INSERT INTO credits.shop_activity_progress(live,source,position)
+        VALUES(false,'matic:raw',12),(true,'matic:sale',8)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    for tip in [40, 42] {
+        chain::observe(pool, &s, ChainNet::Matic, 0, tip, 100)
+            .await
+            .unwrap();
+    }
+    let rows = sqlx::query_as::<_, (bool, String, i64)>(
+        "SELECT live,source,position FROM credits.shop_activity_progress
+         WHERE source LIKE 'matic:%' ORDER BY live,source",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            (false, "matic:collection".into(), 40),
+            (false, "matic:raw".into(), 12),
+            (false, "matic:sale".into(), 40),
+            (true, "matic:sale".into(), 8),
+        ]
+    );
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn receipt_siblings_move_independently_of_their_frozen_cards() {
     let Some(db) = OwnDatabase::create("activity_relocation").await else {
         return;
