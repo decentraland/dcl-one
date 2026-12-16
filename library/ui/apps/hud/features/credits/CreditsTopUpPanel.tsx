@@ -1,7 +1,8 @@
 // The Buy Credits panel, drawn over the app by the host that can order a pack (the Sites /play web shell): the
 // buyer picks a pack, the host opens the payment page in another tab, and the panel waits for the payment there.
-// Its steps: loading, the packs (or that they couldn't be read), the payment page being asked for, waiting for the
-// payment, a payment not seen in the watch's time, the Credits granted, and failed (RETRY where it can help).
+// Its steps: loading, the packs (or that they couldn't be read, or that none is sold for now), the payment page being
+// asked for, waiting for the payment, a payment not seen in the watch's time, the Credits granted, and failed (RETRY
+// where it can help).
 // Every step is the Explorer modal the Shop's own purchase steps use (ShopModal: the title in heading/3, the text in
 // body/md, the CTA row last, the close-button at the corner). Only the packs step has a design of its own (Figma
 // "Choose your Credits Pack · DCL-ONE"): the loading step keeps its wide card, so the packs replace the spinner in place,
@@ -141,6 +142,17 @@ export function CreditsTopUpPanel({ view, handlers }: { view: CreditsTopUpView; 
             <h2 className={styles.heading}>{TITLE}</h2>
           </ShopModalHeader>
           <p className={styles.text}>The Credits packs couldn&apos;t be loaded. Please try again.</p>
+        </ShopModal>
+      )
+    case 'paused':
+      return (
+        <ShopModal label="Buy Credits" onClose={handlers.onClose} actions={<Close onClose={handlers.onClose} />}>
+          <div className={styles.status} role="status">
+            <ShopModalHeader>
+              <h2 className={styles.heading}>Buy Credits</h2>
+            </ShopModalHeader>
+            <p className={styles.text}>{view.message}</p>
+          </div>
         </ShopModal>
       )
     case 'creating':

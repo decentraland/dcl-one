@@ -142,6 +142,15 @@ describe('the Buy Credits panel', () => {
     expect(handlers.onClose).toHaveBeenCalledTimes(1)
   })
 
+  it('says Credits are not sold for now as a note, not as an error, with CLOSE alone', () => {
+    const handlers = show({ step: 'paused', message: 'Buying Credits by card is paused for now.' })
+    const dialog = within(screen.getByRole('dialog', { name: 'Buy Credits' }))
+    expect(dialog.getByRole('status').textContent).toBe('Buy CreditsBuying Credits by card is paused for now.')
+    expect(dialog.queryByRole('button', { name: 'RETRY' })).toBeNull()
+    act(() => dialog.getByRole('button', { name: 'CLOSE' }).click())
+    expect(handlers.onClose).toHaveBeenCalledTimes(1)
+  })
+
   it('says what went wrong, with RETRY only where it can help', () => {
     const view = render(<CreditsTopUpPanel view={{ step: 'failed', message: 'Card payments are not available right now.', retry: false }} handlers={{ onClose: vi.fn() }} />)
     const alert = within(screen.getByRole('alertdialog', { name: 'Something Went Wrong' }))
@@ -157,6 +166,7 @@ describe('the Buy Credits panel', () => {
     const views: CreditsTopUpView[] = [
       { step: 'loading' },
       { step: 'packsFailed' },
+      { step: 'paused', message: 'Buying Credits by card is paused for now.' },
       { step: 'creating', pack: SMALL },
       { step: 'waiting', pack: SMALL, url: 'https://pay.test/c/1' },
       { step: 'unsettled', pack: SMALL },
