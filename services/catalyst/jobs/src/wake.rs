@@ -118,8 +118,8 @@ impl Jobs {
     }
 
     /// Observe real messages on one additional channel using the shared listener.
-    /// Configure after the pool and wake routes and before registering jobs. The callback runs
-    /// inline, receives no payload and must never block.
+    /// Configure after the pool and wake routes and before registering jobs.
+    /// The callback runs inline, receives no payload and must never block.
     pub fn with_channel_observer(mut self, channel: &'static str, observe: fn()) -> Self {
         self.assert_wake_setup_open();
         assert!(
