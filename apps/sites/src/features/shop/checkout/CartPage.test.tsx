@@ -441,6 +441,38 @@ describe("the cart page", () => {
     };
   }
 
+  it.each([
+    ["shows the cart's Credits on the button while all of it is still to buy", false],
+    ["shows no figure on the button when a line was already bought, and buys only the other", true],
+  ])("%s", async (_, bought) => {
+    const offers = [(s: Parameters<typeof creatorOrder>[0]) => creatorOrder(s), (s: Parameters<typeof storeMint>[0]) => storeMint(s, "wearable", 8n)];
+    const { demo } = renderCart({
+      session: "web3",
+      lines: [{ offer: offers[0]!, listing: { tradeId: "trade-creator-1" }, name: "Order" }, { offer: offers[1]!, name: "Mint" }],
+      checkout: bought
+        ? (_lines, cart) => {
+            const session = { kind: "web3", wallet: BOOK.buyer } as const;
+            const part = partitionCart(cart.getSnapshot().lines.map((line, i) => ({ line, offer: offers[i]!(session) })), session);
+            const state = newCheckout(BOOK.buyer, part.groups, Date.now(), "earlier");
+            const order = cart.getSnapshot().lines[0]!.id;
+            state.groups = state.groups.map((g) => (g.lineIds.includes(order) ? { ...g, status: "confirmed", attempts: 1, txHash: `0x${"ab".repeat(32)}` } : g));
+            return state;
+          }
+        : undefined,
+    });
+    const button = await waitFor(() => {
+      const b = screen.getByTestId("pay-with-credits");
+      expect(b).toBeEnabled();
+      return b;
+    });
+    expect(button).toHaveAccessibleName(bought ? "Checkout" : "Checkout 22 Credits");
+    await act(async () => fireEvent.click(button));
+    await waitFor(() => expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(true));
+    const asked = demo.shop.log.filter((r) => r.name === "authorizeCreditBatch").map((r) => JSON.stringify(r.body));
+    expect(asked.some((b) => /"itemId":"?8"?/.test(b))).toBe(true);
+    expect(asked.some((b) => /"itemId":"?7"?/.test(b))).toBe(!bought);
+  });
+
   it("a covered credits cart pays from one Checkout button, and the line has no chooser", async () => {
     renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }] });
     await waitFor(() => expect(screen.getByTestId("pay-with-credits")).toBeEnabled());

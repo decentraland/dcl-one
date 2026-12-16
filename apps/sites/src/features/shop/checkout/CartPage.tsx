@@ -241,9 +241,10 @@ function CartScreen() {
 
   const working = co.running || rails.paying;
   const ctaLabel = working ? "Working…" : "Checkout";
-  // The total on screen in whole Credits while they alone pay it: what the red button charges, so it can show it. With any
-  // line in MANA the button moves or splits the payment, and shows no figure.
-  const creditsOnly = co.partition && co.partition.groups.length > 0 && co.partition.groups.every((g) => g.total.method === "credits") ? creditsFloor(co.partition.totals.credits.charged) : null;
+  // The cart's total in whole Credits, for the red button to show, while it is also what a confirmation would charge: every
+  // line paid in Credits, and none of them bought already by a checkout that stopped halfway. Signed out or short of
+  // Credits the press charges nothing yet (it asks for sign-in, or opens the top-up); the figure is the cart's total.
+  const creditsOnly = co.buysWholeCart && co.partition && co.partition.groups.length > 0 && co.partition.groups.every((g) => g.total.method === "credits") ? creditsFloor(co.partition.totals.credits.charged) : null;
   const manaRail = summaryRails.rails.find((r) => r.method === "mana");
   const rate = creditsOnly !== null && summaryRails.rails.length > 1 && manaRail ? manaPerCredit(manaRail.manaWei, creditsOnly) : null;
   // A balance that could not be read prices no credits rail; the fallback would only guess, so it waits.
