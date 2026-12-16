@@ -5,7 +5,7 @@
 //! Foundation" on every event record (`Event/model.ts:493`,
 //! `getEventCreatorDisplayName`). Upstream refreshed the list from the
 //! feature-flags service every five minutes; this node reads the `events`
-//! feature-flags document that `api::feature_flags::refresh_events` stores
+//! feature-flags document that `api::flag_publisher::Publisher` stores
 //! from `EVENTS_FEATURE_FLAGS_URL` (row `explore_api.feature_flags` app
 //! `events`), independently of `EXPLORER_MIRRORS_ENABLED`, on the same
 //! cadence, lazily from the event reads, and keeps the last list when the

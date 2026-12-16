@@ -21,7 +21,7 @@ use futures::future::BoxFuture;
 use sqlx::PgPool;
 
 use super::rows::{PlaceListFilters, PlaceRow};
-use crate::shared::cache::TtlMap;
+use crate::shared::cache::{Coalesce, TtlMap};
 
 const COUNTS_TTL: Duration = Duration::from_secs(30);
 const PARTICIPANTS_TTL: Duration = Duration::from_secs(30);
@@ -68,6 +68,7 @@ pub struct Live {
     pool: PgPool,
     counts: TtlMap<(), Arc<LiveUserCounts>>,
     participants: OnceLock<Arc<dyn Participants>>,
+    lookups: Coalesce<(bool, String), Option<Vec<String>>>,
     known: TtlMap<(bool, String), Option<Vec<String>>>,
     unknown: TtlMap<(bool, String), Option<Vec<String>>>,
 }
@@ -78,6 +79,7 @@ impl Live {
             pool,
             counts: TtlMap::bounded(COUNTS_TTL, 1),
             participants: OnceLock::new(),
+            lookups: Coalesce::new(),
             known: TtlMap::bounded(PARTICIPANTS_TTL, 10_000),
             unknown: TtlMap::bounded(UNKNOWN_TTL, 10_000),
         }
@@ -91,35 +93,52 @@ impl Live {
     /// The latest presence snapshot's headcounts; empty when no snapshot
     /// exists or the read fails (the old client's empty answer).
     pub async fn live_user_counts(&self) -> Arc<LiveUserCounts> {
-        if let Some(v) = self.counts.get_fresh(&()) {
-            return v;
+        if let Some(counts) = self.counts.get_fresh(&()) {
+            return counts;
         }
-        let counts = Arc::new(read_counts(&self.pool).await.unwrap_or_else(|e| {
-            tracing::debug!(error = %e, "presence headcounts read failed");
-            LiveUserCounts::default()
-        }));
-        self.counts.insert((), Arc::clone(&counts));
+        let result = self
+            .counts
+            .get_or_fetch((), || async {
+                let counts = read_counts(&self.pool).await.unwrap_or_else(|e| {
+                    tracing::debug!(error = %e, "presence headcounts read failed");
+                    LiveUserCounts::default()
+                });
+                Ok::<_, std::convert::Infallible>(Arc::new(counts))
+            })
+            .await;
+        let Ok(counts) = result;
         counts
     }
 
     async fn participants_of(&self, world: bool, key: String) -> Option<Vec<String>> {
         let cache_key = (world, key);
-        if let Some(v) = self
-            .known
-            .get_fresh(&cache_key)
-            .or_else(|| self.unknown.get_fresh(&cache_key))
-        {
-            return v;
-        }
-        let answer = match self.participants.get() {
-            Some(p) => p.participants(world, &cache_key.1).await,
-            None => None,
+        let cached = || {
+            self.known
+                .get_fresh(&cache_key)
+                .or_else(|| self.unknown.get_fresh(&cache_key))
         };
-        match &answer {
-            Some(_) => self.known.insert(cache_key, answer.clone()),
-            None => self.unknown.insert(cache_key, answer.clone()),
+        if let Some(answer) = cached() {
+            return answer;
         }
-        answer
+        self.lookups
+            .run(cache_key.clone(), || async {
+                // A previous lookup may have finished between the miss and this flight.
+                if let Some(answer) = cached() {
+                    return answer;
+                }
+                let answer = match self.participants.get() {
+                    Some(p) => p.participants(world, &cache_key.1).await,
+                    None => None,
+                };
+                let memo = if answer.is_some() {
+                    &self.known
+                } else {
+                    &self.unknown
+                };
+                memo.insert(cache_key.clone(), answer.clone());
+                answer
+            })
+            .await
     }
 
     /// One lookup per distinct location, at most 16 in flight.
@@ -280,6 +299,81 @@ mod tests {
             let v = self.0.clone();
             Box::pin(async move { v })
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn overlapping_participant_lookups_share_known_and_unknown_answers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Rooms(AtomicUsize);
+        impl Participants for Rooms {
+            fn participants<'a>(
+                &'a self,
+                world: bool,
+                _: &'a str,
+            ) -> BoxFuture<'a, Option<Vec<String>>> {
+                Box::pin(async move {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                    tokio::task::yield_now().await;
+                    world.then(Vec::new)
+                })
+            }
+        }
+        let live = Live::new(PgPool::connect_lazy("postgres://localhost/unused").unwrap());
+        let rooms = Arc::new(Rooms(AtomicUsize::new(0)));
+        live.set_participants(rooms.clone());
+        for world in [true, false] {
+            let read = || live.participants_of(world, "same-key".to_owned());
+            let expected = world.then(Vec::new);
+            assert_eq!(
+                tokio::join!(read(), read()),
+                (expected.clone(), expected.clone())
+            );
+            assert_eq!(read().await, expected);
+        }
+        tokio::time::advance(Duration::from_secs(14)).await;
+        assert_eq!(live.participants_of(false, "same-key".into()).await, None);
+        assert_eq!(rooms.0.load(Ordering::Relaxed), 2);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert_eq!(
+            live.participants_of(true, "same-key".into()).await,
+            Some(vec![])
+        );
+        assert_eq!(rooms.0.load(Ordering::Relaxed), 2);
+        assert_eq!(live.participants_of(false, "same-key".into()).await, None);
+        assert_eq!(rooms.0.load(Ordering::Relaxed), 3);
+    }
+
+    #[tokio::test]
+    async fn a_waiter_retries_when_the_participant_lookup_is_cancelled() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Rooms(AtomicBool);
+        impl Participants for Rooms {
+            fn participants<'a>(
+                &'a self,
+                _: bool,
+                _: &'a str,
+            ) -> BoxFuture<'a, Option<Vec<String>>> {
+                Box::pin(async move {
+                    if self.0.swap(false, Ordering::Relaxed) {
+                        std::future::pending::<()>().await;
+                    }
+                    Some(vec!["wallet".into()])
+                })
+            }
+        }
+        let live = Live::new(PgPool::connect_lazy("postgres://localhost/unused").unwrap());
+        live.set_participants(Arc::new(Rooms(AtomicBool::new(true))));
+        let read = || Box::pin(live.participants_of(true, "room".into()));
+        let mut leader = read();
+        let mut waiter = read();
+        assert!(futures::poll!(&mut leader).is_pending());
+        assert!(futures::poll!(&mut waiter).is_pending());
+        drop(leader);
+        let answer = tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .unwrap();
+        assert_eq!(answer, Some(vec!["wallet".into()]));
+        assert_eq!(read().await, answer);
     }
 
     #[tokio::test(flavor = "current_thread")]

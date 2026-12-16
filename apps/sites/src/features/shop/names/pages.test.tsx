@@ -455,7 +455,7 @@ describe("the NAME buy dialog", () => {
     const radios = await rows(dialog);
     expect(radios.map((r) => r.getAttribute("aria-labelledby") && document.getElementById(r.getAttribute("aria-labelledby")!)!.textContent)).toEqual(["Credits", "Ethereum MANA"]);
     expect(radios.map((r) => (r as HTMLInputElement).checked)).toEqual([true, false]);
-    expect(radios[1]).toHaveAccessibleDescription(/1 Credit = 0\.2 MANA$/);
+    expect(radios[1]).toHaveAccessibleDescription(expect.stringMatching(/^MANA Balance:[^=]*MANA$/));
   });
 
   it("Escape returns focus to Claim without sending a NAME purchase", async () => {
@@ -1105,12 +1105,14 @@ describe("the NAME buy dialog", () => {
 
   const creditRoute = (answer?: Answer) => {
     const credit = { id: `0x${"ab".repeat(32)}`, amount: "102000000000000000000", availableAmount: "102000000000000000000", expiresAt: 1, signature: "0x5151", contract: "0x000000000000000000000000000000000000c0de" };
-    const route = { body: { externalCall: { target: "0x000000000000000000000000000000000000e0e0", selector: "0x11223344", data: "0x", expiresAt: 1, salt: "0x01" }, customExternalCallSignature: "0x", quoteId: "q", estimatedRouteDuration: 1, fromChainId: "137", toChainId: "1" } };
+    // As the node answers: the authorization's credit unsigned, and the route carrying it signed.
+    const route = { body: { externalCall: { target: "0x000000000000000000000000000000000000e0e0", selector: "0x11223344", data: "0x", expiresAt: 1, salt: "0x01" }, customExternalCallSignature: "0x", quoteId: "q", estimatedRouteDuration: 1, fromChainId: "137", toChainId: "1", credit } };
+    const { signature: _withheld, ...unsigned } = credit;
     return {
       credit,
       extra: {
         "GET /shop-api/v1/names/credit-route": answer ?? route,
-        "POST /shop-api/v1/credit-authorizations": { body: { credit, maxCreditedValue: credit.amount, usdCents: 5000, oracleRate: "1" } },
+        "POST /shop-api/v1/credit-authorizations": { body: { credit: unsigned, maxCreditedValue: credit.amount, usdCents: 5000, oracleRate: "1" } },
         "POST /shop-api/v1/credit-authorizations/submitted": { body: { recorded: 1 } },
       } satisfies Record<string, Answer>,
       route,
@@ -1176,9 +1178,10 @@ describe("the NAME buy dialog", () => {
     const { credit, route, extra } = creditRoute();
     const price = NAME_PRICE_WEI.toString();
     const issued = { ...credit, amount: price, availableAmount: price, contract: requireContracts(CHAIN.POLYGON).creditsManager!.address };
-    const authorized = { body: { credit: issued, maxCreditedValue: price, usdCents: 5000, oracleRate: "1" } };
+    const { signature: _withheld, ...unsignedIssued } = issued;
+    const authorized = { body: { credit: unsignedIssued, maxCreditedValue: price, usdCents: 5000, oracleRate: "1" } };
     const externalCall = { ...route.body.externalCall, target: NAME_EXECUTOR, selector: NAME_ROUTE_SELECTOR, salt: `${nameRouteBinding(routed, BUYER)}${"02".repeat(16)}` };
-    const signed = { body: { ...route.body, externalCall, customExternalCallSignature: `0x${"66".repeat(65)}` } };
+    const signed = { body: { ...route.body, externalCall, customExternalCallSignature: `0x${"66".repeat(65)}`, credit: issued } };
     const { wallet } = setup({
       session: "web2",
       chainId: 137,
@@ -1467,7 +1470,8 @@ describe("the NAME buy dialog", () => {
   });
 
   it("shows NAME credits being closed with the reason, and offers a web3 buyer MANA", async () => {
-    setup({ session: "web3", chainId: 137, extra: { "GET /shop-api/v1/names/credit-route": { status: 404, body: { error: "Name registration is not enabled", code: "NAMES_DISABLED" } } } });
+    const closed = creditRoute({ status: 404, body: { error: "Name registration is not enabled", code: "NAMES_DISABLED" } });
+    setup({ session: "web3", chainId: 137, extra: { ...closed.extra, "POST /shop-api/v1/credit-authorizations/cancel": { body: { released: 1, retired: 0, spendableAtSeconds: null } } } });
     const dialog = await open();
     reenter(dialog, "Nacho");
     fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));

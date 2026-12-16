@@ -1,11 +1,12 @@
 // The page's side of an order on its way (Figma B4, `mana-notice` state=processing): once the Buy MANA dialog closed
 // on an order that may still deliver, the page's notice says the MANA is on its way, offers View status, and goes on
-// following the order. When the order ends, the dialog opens on that end (B5 when the MANA arrived).
+// following the order. When the order ends, the dialog opens on that end (B5 when the MANA arrived). A Buy ETH order is
+// followed the same way, by the purchase that needs the ETH.
 
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 
-import { TRANSAK_FOLLOW_MS } from "@shop/checkout/lib/transak";
+import { TRANSAK_FOLLOW_MS, type TransakCurrency } from "@shop/checkout/lib/transak";
 
 import { invalidateAfterManaDelivered } from "@/data/lib/shop/transak";
 
@@ -54,7 +55,7 @@ export type BuyManaPending = {
 };
 
 /**
- * `account`'s order on its way, as the notice shows it. Only one surface reads an order at a time, so one order never
+ * `account`'s order of `currency` on its way, as the notice shows it. Only one surface reads an order at a time, so one order never
  * has two end dialogs. On the page, while any Buy MANA dialog is open, the notice neither starts showing a new order nor
  * reads it. Across tabs and windows, the notice reads only while it holds the browser's lease on the order
  * (`claimManaFollow`), which a dialog always takes.
@@ -63,13 +64,14 @@ export type BuyManaPending = {
  *   then): an end shows that end, anything else says it stopped checking.
  * - Another tab ending the record returns the notice to its default with no dialog, and refreshes both networks'
  *   balances, since this tab can't tell how or where the order ended.
+ * - ETH has no balance on the page to refresh: whoever needs it reads it again when `pending` or `dialog` goes away.
  */
 export function useBuyManaPending(
   account: string | null,
-  { pollMs = PENDING_POLL_MS, followMs = TRANSAK_FOLLOW_MS }: { pollMs?: number; followMs?: number } = {},
+  { pollMs = PENDING_POLL_MS, followMs = TRANSAK_FOLLOW_MS, currency = "MANA" }: { pollMs?: number; followMs?: number; currency?: TransakCurrency } = {},
 ): BuyManaPending {
   const queryClient = useContext(QueryClientContext);
-  const record = usePendingManaOrder(account);
+  const record = usePendingManaOrder(account, currency);
   const dialogOpen = useBuyManaDialogOpen();
   const visible = useDocumentVisible();
   // The dialog belongs to the wallet it was opened for: another wallet drops it, so no wallet follows another's order.
@@ -86,8 +88,8 @@ export function useBuyManaPending(
   const seen = record && sight?.orderId === record.orderId ? sight : null;
   const live = record && seen?.live ? record : null;
   useEffect(() => {
-    if (account && record && seen && !seen.live) clearPendingManaOrder(account, record.orderId);
-  }, [account, record, seen]);
+    if (account && record && seen && !seen.live) clearPendingManaOrder(account, record.orderId, currency);
+  }, [account, record, seen, currency]);
 
   // The notice starts showing an order only while no Buy MANA dialog is open; once shown, it stays through View status.
   const [started, setStarted] = useState<string | null>(null);
@@ -106,34 +108,34 @@ export function useBuyManaPending(
       orderId: order.orderId,
       until: order.startedAt + followMs,
       pollMs,
-      mayRead: () => claimManaFollow(account, order.orderId, "notice", pollMs * 2),
-      keep: (holdMs) => claimManaFollow(account, order.orderId, "notice", holdMs),
-      holds: () => holdsManaFollow(account, order.orderId, "notice"),
+      mayRead: () => claimManaFollow(account, order.orderId, "notice", pollMs * 2, { currency }),
+      keep: (holdMs) => claimManaFollow(account, order.orderId, "notice", holdMs, { currency }),
+      holds: () => holdsManaFollow(account, order.orderId, "notice", { currency }),
       hint: () => order.hint,
       onRead: (read, outcome) => {
         if (outcome === "pending") return;
-        clearPendingManaOrder(account, order.orderId);
+        clearPendingManaOrder(account, order.orderId, currency);
         // No purchase (a closed-on order never paid): the notice just returns to its default.
         if (outcome === "none") return;
         const known = mergeRead({}, read);
-        if (outcome === "completed" && queryClient) invalidateAfterManaDelivered(queryClient, account, manaLandedOn(known, order.network));
+        if (outcome === "completed" && queryClient && currency === "MANA") invalidateAfterManaDelivered(queryClient, account, manaLandedOn(known, order.network));
         setHeld({ account, dialog: { ...order, end: { outcome, read: known, reason: read.errorMessage ?? null } } });
       },
       onStop: () => {
-        clearPendingManaOrder(account, order.orderId);
+        clearPendingManaOrder(account, order.orderId, currency);
         setHeld({ account, dialog: { ...order, end: { outcome: "untracked", read: {}, reason: null } } });
       },
     });
     return () => {
       stop();
-      releaseManaFollow(account, order.orderId, "notice");
+      releaseManaFollow(account, order.orderId, "notice", { currency });
     };
-  }, [account, pending, dialogOpen, visible, pollMs, followMs, queryClient]);
+  }, [account, pending, dialogOpen, visible, pollMs, followMs, queryClient, currency]);
 
   // Another tab ended this wallet's order (or replaced it with a new one): its balances may have changed on either
   // network, and this tab can't tell which.
   useEffect(() => {
-    if (!account || !queryClient) return;
+    if (!account || !queryClient || currency !== "MANA") return;
     const key = pendingManaOrderKey(account);
     const ended = (event: StorageEvent) => {
       if (event.key !== key) return;
@@ -146,7 +148,7 @@ export function useBuyManaPending(
     };
     window.addEventListener("storage", ended);
     return () => window.removeEventListener("storage", ended);
-  }, [account, queryClient, followMs]);
+  }, [account, queryClient, followMs, currency]);
 
   return {
     pending,

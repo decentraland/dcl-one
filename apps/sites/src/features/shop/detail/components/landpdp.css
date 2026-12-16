@@ -333,12 +333,7 @@
   width: 24px;
   height: 24px;
 }
-.shop-landpdp button.shop-landtoken__bid {
-  font-family: inherit;
-  cursor: default;
-}
-.shop-landpdp .shop-landtoken__primary[aria-disabled="true"],
-.shop-landpdp .shop-landtoken__bid[aria-disabled="true"] {
+.shop-landpdp .shop-landtoken__primary[aria-disabled="true"] {
   opacity: 0.4;
   cursor: default;
 }
@@ -517,29 +512,6 @@
 }
 .shop-landpdp .shop-landtoken__table-grid td a {
   color: var(--dcl-system-blue-light-1);
-}
-.shop-landpdp .shop-landtoken__pagination {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--dcl-space-16);
-  color: var(--dcl-text-secondary);
-  font-size: var(--dcl-font-size-body-sm);
-}
-.shop-landpdp .shop-landtoken__page {
-  min-width: 36px;
-  height: 36px;
-  border: 0;
-  border-radius: var(--dcl-radius-sm);
-  background: none;
-  color: var(--dcl-text-primary);
-  font-size: var(--dcl-font-size-body-sm);
-  font-weight: 600;
-  cursor: pointer;
-}
-.shop-landpdp .shop-landtoken__page[aria-current="page"] {
-  background: var(--dcl-neutrals-snow);
-  color: var(--dcl-neutrals-shadow);
 }
 
 @media (max-width: 1024px) {

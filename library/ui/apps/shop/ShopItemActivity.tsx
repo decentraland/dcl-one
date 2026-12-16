@@ -13,6 +13,7 @@ import type { ShopCardLinkProps } from '../../components/ShopCard/ShopCard'
 import { Tabs } from '../../components/Tabs/Tabs'
 import { TabsBar } from '../../components/TabsBar/TabsBar'
 import { GeneralRightArrow } from '../../foundations/icons/general'
+import { GeneralUser } from '../../foundations/icon-additions'
 import { ShopOffer, ShopSale } from '../../foundations/icons/shop'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { pdpText } from '../../../shop/detail/lib/copy'
@@ -330,7 +331,15 @@ export function ShopActivityListings({
         failed && rows.length === 0 ? (
           <ActivityFailed onRetry={failed.onRetry} />
         ) : loaded && total === 0 ? (
-          <EmptyState appearance="shop" variant="inline" title={pdpText('activity.noListings')} />
+          <EmptyState
+            variant="inline"
+            size="lg"
+            className={styles.empty}
+            icon={<ShopSale size={48} aria-hidden="true" />}
+            iconWash
+            title={pdpText('activity.noListings')}
+            subtitle={pdpText('activity.noListingsLine')}
+          />
         ) : null
       }
       // One read failed and another answered: its rows show, and the notice says some may be missing (the failed one
@@ -435,7 +444,15 @@ export function ShopActivityOwners({
         failed && rows.length === 0 ? (
           <ActivityFailed onRetry={failed.onRetry} />
         ) : loaded && total === 0 ? (
-          <EmptyState appearance="shop" variant="inline" title={pdpText('activity.noOwners')} />
+          <EmptyState
+            variant="inline"
+            size="lg"
+            className={styles.empty}
+            icon={<GeneralUser size={48} aria-hidden="true" />}
+            iconWash
+            title={pdpText('activity.noOwners')}
+            subtitle={pdpText('activity.noOwnersLine')}
+          />
         ) : null
       }
       // A page that failed over the rows kept from the last one: they show, and the notice says this page didn't load.

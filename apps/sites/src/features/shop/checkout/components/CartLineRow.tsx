@@ -1,7 +1,7 @@
 // from: shop@3a322cf9:app/src/pages/Cart.tsx (the cart line card: the rarity tile with its category flap, name,
 //       the creator, the Creator tag, quantity stepper, live price with the old one struck through,
 //       availability, favourite + remove) and Cart.styles.ts (Card, Thumb, Info, Desc, Foot, Stepper, Price)
-import { ShopManaAmount } from "@dcl/one-ui";
+import { Button, MarkAsFavorite, QuantityStepper, ShopManaAmount } from "@dcl/one-ui";
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 
 import { lineAudience, needsMarketplace, useMarketplaceAccess } from "../../market/access";
@@ -80,18 +80,6 @@ export type CartLineRowProps = {
   priority?: boolean;
 };
 
-const Minus = () => (
-  <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-    <path d="M3.5 8h9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-  </svg>
-);
-
-const Plus = () => (
-  <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-    <path d="M8 3.5v9M3.5 8h9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-  </svg>
-);
-
 const CreatorLeaf = () => (
   <svg className="shop-cartline__tag-ico" viewBox="0 0 12 11" aria-hidden="true">
     <path d="M1 10C1 5 4.5 1.5 11 1c-.4 6.2-4 9-9 9H1zm0 0l5-5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
@@ -122,17 +110,13 @@ function FavoriteToggle({ favKey, name, disabled }: { favKey: string; name: stri
     }
   }
   return (
-    <button
-      type="button"
-      className="shop-cartline__icon-btn shop-cartline__fav"
-      data-on={saved || undefined}
+    <MarkAsFavorite
+      size="md"
+      selected={saved}
+      busy={busy || disabled}
       onClick={() => void toggle()}
-      disabled={disabled || busy}
       aria-label={saved ? `Remove ${name} from favorites` : `Add ${name} to favorites`}
-      title={saved ? "Remove from favorites" : "Add to favorites"}
-    >
-      <Icon name={saved ? "heart-solid" : "heart"} size={24} />
-    </button>
+    />
   );
 }
 
@@ -230,15 +214,16 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
           ) : (
             <>
               {isMint ? (
-                <div className="shop-cartline__qty" role="group" aria-label={`Quantity of ${line.display.name}`}>
-                  <button type="button" onClick={() => onQuantity(quantity - 1)} disabled={disabled || quantity <= 1} aria-label={`Fewer ${line.display.name}`}>
-                    <Minus />
-                  </button>
-                  <output aria-live="polite">{quantity}</output>
-                  <button type="button" onClick={() => onQuantity(quantity + 1)} disabled={disabled || (max !== null && quantity >= max)} aria-label={`More ${line.display.name}`}>
-                    <Plus />
-                  </button>
-                </div>
+                <QuantityStepper
+                  size="sm"
+                  value={quantity}
+                  onChange={onQuantity}
+                  max={max ?? undefined}
+                  disabled={disabled}
+                  label={`Quantity of ${line.display.name}`}
+                  decreaseLabel={`Fewer ${line.display.name}`}
+                  increaseLabel={`More ${line.display.name}`}
+                />
               ) : null}
               {price ? (
                 <div className="shop-cartline__price">
@@ -269,9 +254,9 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
         ) : null}
         {view?.guidance && guidance ? (
           <div className="shop-cartline__guidance">
-            <button type="button" className="shop-cartline__toggle" aria-expanded={showGuidance} onClick={() => setShowGuidance((v) => !v)}>
+            <Button variant="inline" className="shop-cartline__toggle" aria-expanded={showGuidance} onClick={() => setShowGuidance((v) => !v)}>
               {showGuidance ? "Hide how to pay with MANA" : "How to pay with MANA"}
-            </button>
+            </Button>
             {showGuidance ? (
               <ManaGuidance
                 {...guidance}
@@ -287,9 +272,9 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
       </div>
       <div className="shop-cartline__actions">
         {favKey ? <FavoriteToggle favKey={favKey} name={line.display.name} disabled={disabled} /> : null}
-        <button type="button" className="shop-cartline__icon-btn shop-cartline__remove" onClick={onRemove} disabled={disabled} aria-label={`Remove ${line.display.name}`} title="Remove">
-          <Icon name="trash" size={24} />
-        </button>
+        <Button variant="text" iconOnly round={28} iconSize={20} onClick={onRemove} disabled={disabled} aria-label={`Remove ${line.display.name}`}>
+          <Icon name="trash" size={20} />
+        </Button>
       </div>
     </article>
   );

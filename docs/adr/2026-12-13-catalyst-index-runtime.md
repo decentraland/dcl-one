@@ -156,9 +156,15 @@ process runs all its configured projections and still checks cursor ownership.
   at 60 seconds to bound the delay for peers. A solo gate times out
   after 60 seconds without progress or five minutes total. Only the
   Collections gate reports intermediate progress. A timeout cancels
-  the check and retries that projection after backoff. The timers end
-  at admission. See the [gate and retry rules](2026-12-12-catalyst-chain-indexers.md#scheduling-and-publication).
-- In-flight lease requests can finish during shutdown so the supervisor
+  the check and retries that projection after backoff. The gate timers
+  end at admission. Shared walks retain separate member deadlines for
+  opening, filters and commit. Close observes lease loss and shutdown
+  without a member deadline. A later change to a prerequisite
+  does not revoke admission. Recheck mutable prerequisites at the write boundary when
+  correctness depends on them. Walk and cursor commits check ownership.
+  Collections gate writes use the reads lock and rewind token.
+  See the [gate and retry rules](2026-12-12-catalyst-chain-indexers.md#scheduling-and-publication).
+- In-flight lease requests can finish during shutdown so the driver
   can release any lock they acquire.
 - Even at the tip, a pass can check freshness or perform time-dependent
   work. Only independent Committee passes can slow their polling when
@@ -171,7 +177,7 @@ holds Collections. A can group NFT and Sales locally. B can query some
 of the same blocks independently. No process distributes a global stream
 of logs to the other replicas. If A stops, an eligible successor can
 acquire either lease, load that writer's cursor and verify its hash.
-The new lease clears local scheduling state and preserves committed history.
+Losing a lease clears local scheduling state and preserves committed history.
 
 The arrows show two replicas polling the same provider and committing
 to the same database. The writer names show the leases held in this
@@ -228,7 +234,7 @@ backoff. Each member gets a fresh budget on its next attempt.
 | Registration | [`Registration::expected` and `bind`](../../services/catalyst/shop/src/market/chain_jobs/registration.rs) | Monitoring can retain a missing source. Execution needs a bound source, lease name and factory. |
 | Network driver | [`NetworkDriver`](../../services/catalyst/chain-index/src/runtime/supervisor.rs) | Keep slot identities stable, mark all participants busy at dispatch and handle a failed task by its ID. |
 | Network supervisor | `supervisor::run` | Observe the driver's shutdown token, drain completions and then release leases. |
-| Scheduling | [`Slot` and `IdleCadence`](../../services/catalyst/chain-index/src/runtime/schedule.rs) | A fallback spends its remaining budget. A new lease clears the in-memory checkpoint and fallback state. |
+| Scheduling | [`Slot` and `IdleCadence`](../../services/catalyst/chain-index/src/runtime/schedule.rs) | A fallback spends its remaining budget. Losing a lease clears the in-memory checkpoint and fallback state. |
 | Read admission | [`Budget` and `ScanRange`](../../services/catalyst/chain-index/src/runtime/scan.rs) | Shop allows a first paid read for progress. LAND applies a strict remaining allowance. A returned prefix must end inside the requested inclusive range. |
 | Source | [`LogSource`](../../services/catalyst/chain-index/src/logs.rs) | The chain walker validates headers, timestamps and coverage before offering a window to a writer. A network label such as `matic` alone cannot distinguish Polygon from Amoy. |
 | Projection | [`ChainIndex`](../../services/catalyst/shop/src/market/chain_walk.rs) | The writer defines filters, capture, extra coverage, rewind, fold, publication and repair. `walks_alone` controls sharing. `holds_fold` can defer folding while an existing publication is within `READY_WINDOW`. |
@@ -453,8 +459,9 @@ During shutdown, collect any late acquisition and release it without
 starting another pass. Test lease loss during a write and a restart after
 a committed prefix before handing over a live writer.
 
-Shop shares a reader for solo and grouped passes. Historical bid repair
-still uses a separate header bracket for its checkpoint and predecessor. Before a
+Shop shares a reader for solo and grouped passes. Historical bid repair,
+NFT estate repair and third-party registry repair each check their own
+block anchors around historical reads. Before a
 second domain adopts it, replay its history through its current reader and
 the shared reader. Compare checkpoints, persisted rows and consumer answers. LAND keeps
 its periodic job and authorization evidence. It uses `Budget` and
