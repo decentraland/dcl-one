@@ -160,11 +160,12 @@ describe('friends panel beside the bar', () => {
     expect(h.session().chat.open).toBe(open)
   })
 
-  it.each(['Friends', 'Escape', 'world'])('returns to open chat after dismissing Friends with %s', async (via) => {
+  it.each(['Friends', 'Escape', 'world', 'hotkey'])('returns to open chat after dismissing Friends with %s', async (via) => {
     const h = await barWithFriends()
     if (!h.session().chat.open) await press('Chat')
     await press('Friends')
     if (via === 'Friends') await press('Friends')
+    else if (via === 'hotkey') h.driver.emit({ kind: 'systemAction', action: 'Friends', pressed: true })
     else if (via === 'Escape') h.driver.emit({ kind: 'systemAction', action: 'Cancel', pressed: true })
     else await userEvent.click(screen.getByTestId('world'))
     expect(h.session().friends.open).toBe(false)
@@ -180,13 +181,21 @@ describe('friends panel beside the bar', () => {
     expect(h.session().chat.open).toBe(true)
   })
 
-  it.each(['Backpack', 'Notifications', 'Emotes', 'Shop'])('switching from Friends to %s keeps unread messages', async (button) => {
+  it.each(['Backpack', 'Notifications', 'Emotes', 'Shop', 'Open map'])('switching from Friends to %s keeps unread messages', async (button) => {
     const h = await barWithFriends()
     if (!h.session().chat.open) await press('Chat')
+    if (button === 'Open map') {
+      if (barButton('Map').getAttribute('aria-pressed') !== 'true') await press('Map')
+      const expand = screen.queryByRole('button', { name: 'Expand minimap' })
+      if (expand) await userEvent.click(expand)
+    }
     await press('Friends')
     h.driver.emit({ kind: 'chat', chat: { sender: '0xabc', message: 'hello', channel: 'Nearby', messageId: 'nearby:1' } })
     expect(h.session().chat.unread).toBe(1)
-    await press(button)
+    if (button === 'Open map') {
+      await userEvent.click(screen.getByRole('button', { name: 'Open map' }))
+      expect(h.session().map.open).toBe(true)
+    } else await press(button)
     expect(h.session().friends.open).toBe(false)
     expect(h.session().chat.open).toBe(false)
     expect(h.session().chat.unread).toBe(1)

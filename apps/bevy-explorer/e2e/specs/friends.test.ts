@@ -51,7 +51,7 @@ scenario('L opens the Friends panel and L again closes it', async ({ explorer, r
   await waitClosed(explorer)
 })
 
-scenario("the rail's Friends button opens the Friends panel and Close friends closes it", async ({ explorer, restore }) => {
+scenario("the rail's Friends button hides open chat and Close friends restores it", async ({ explorer, restore }) => {
   restore(async () => {
     if (await explorer.hud.isVisible(CLOSE)) await explorer.hud.click(CLOSE)
   })

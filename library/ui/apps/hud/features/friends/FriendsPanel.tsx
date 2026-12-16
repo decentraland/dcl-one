@@ -25,9 +25,6 @@ import jumpInIcon from '../../assets/friends/jump-in.png'
 import styles from './FriendsPanel.module.css'
 import { getHudScale } from '@explorer-core/lib/hudScale'
 
-/** Sidebar buttons whose click already closes Friends. */
-const EXCLUSIVE_BUTTON = '[data-rail-exclusive]'
-
 type Tab = 'friends' | 'requests' | 'blocked'
 /** Open the user menu for `address` above the element that was clicked. */
 type MenuAt = (address: string, el: HTMLElement, context?: MenuContext) => void
@@ -320,19 +317,22 @@ export function FriendsPanel({
         })
       }
 
-  // Exclusive panels handle their own clicks. Restoring chat on pointerdown would mark
-  // messages read before the other panel opens, or toggle Chat twice.
+  // Let the clicked control act first. If it opens another panel, Friends unmounts
+  // its listener and cancels the restore before chat can mark messages read.
   const close = friends.close
   useEffect(() => {
     if (!friends.open) return
-    const onDown = (e: PointerEvent): void => {
-      const t = e.target as Node | null
-      if (t == null || rootRef.current?.contains(t) || hasOpenPopup()) return
-      if (t instanceof Element && t.closest(EXCLUSIVE_BUTTON)) return
-      close()
+    let pending: ReturnType<typeof setTimeout> | undefined
+    const onClick = (event: MouseEvent): void => {
+      if (!(event.target instanceof Node) || rootRef.current?.contains(event.target) || hasOpenPopup()) return
+      clearTimeout(pending)
+      pending = setTimeout(close, 0)
     }
-    document.addEventListener('pointerdown', onDown, true)
-    return () => document.removeEventListener('pointerdown', onDown, true)
+    document.addEventListener('click', onClick, true)
+    return () => {
+      document.removeEventListener('click', onClick, true)
+      clearTimeout(pending)
+    }
   }, [friends.open, close])
   // Row click opens the shared profile card at the click (same card the chat + world open).
   // The menu opens up from the clicked button (its bottom-left 5px right of and 10px above the

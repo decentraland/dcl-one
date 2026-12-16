@@ -6377,8 +6377,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     if (action === 'Cancel') {
       if (dispatchCancelLayer(topPopupOrder())) return
       if (hasOpenPopup()) closeTopPopup()
-      // the lobby sits under the panels it opens: close those first, then the lobby
       else if (friendsOpen) closeFriends()
+      // the lobby sits under the panels it opens: close those first, then the lobby
       else if (anyPanelOpenExceptLobby) panelSetters.forEach((set) => set(false))
       // the debug panel closes after every popup, leaf layer, panel and the lobby
       else if (isDebugPanelOpen() && !lobbyOpen) closeDebugPanel()
