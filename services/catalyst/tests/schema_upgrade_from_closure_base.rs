@@ -150,6 +150,7 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0137_credits_name_route_settlement",
             "0138_shared_feature_flags",
             "0139_credits_spent_elsewhere",
+            "0140_builder_item_sent_files",
         ])
         .collect()
 }
@@ -684,6 +685,37 @@ async fn spent_elsewhere_upgrade_keeps_settled_rows_of_every_kind() {
     .await
     .unwrap();
     assert!(validated);
+    old.drop().await;
+}
+
+/// Step 0140 leaves every item an earlier release wrote with no unsent change.
+#[tokio::test]
+async fn item_sent_files_upgrade_starts_every_item_unmarked() {
+    let Some(old) = prepared_v2(None).await else {
+        return;
+    };
+    let item = uuid::Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO builder.items (id, eth_address, name, type) VALUES ($1, '0x' || repeat('a', 40), 'Hat', 'wearable')",
+    )
+    .bind(item)
+    .execute(&old.pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/schemas/migrations/0140_builder_item_sent_files.sql"
+    )))
+    .execute(&old.pool)
+    .await
+    .unwrap();
+    let sent: Option<Vec<String>> =
+        sqlx::query_scalar("SELECT sent_files FROM builder.items WHERE id = $1")
+            .bind(item)
+            .fetch_one(&old.pool)
+            .await
+            .unwrap();
+    assert_eq!(sent, None);
     old.drop().await;
 }
 

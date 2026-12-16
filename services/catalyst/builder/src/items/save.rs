@@ -19,6 +19,8 @@
 //! a delete, loses its upload records once no item names it, so the blob
 //! collector can take the bytes.
 
+use std::collections::BTreeSet;
+
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
@@ -33,6 +35,7 @@ use super::body::{FullItemOut, Reached};
 use super::hash::{self, Hashed};
 use super::listing;
 use super::schema::{ItemInput, ItemType};
+use super::sent;
 use super::urn::ThirdPartyItemUrn;
 
 pub(crate) const MAX_TAGS: usize = 20;
@@ -515,6 +518,19 @@ impl ItemsComponent {
             .bind(save.signer())
             .execute(&mut *tx)
             .await?;
+        let named_before: BTreeSet<&str> = before_hashes
+            .iter()
+            .copied()
+            .chain(video_before.as_deref())
+            .collect();
+        let named_after: BTreeSet<&str> = hashes
+            .iter()
+            .copied()
+            .chain(video_after.as_deref())
+            .collect();
+        let replaced: Option<Vec<&str>> =
+            (named_before != named_after).then(|| named_before.into_iter().collect());
+        sent::on_save(&mut tx, &view, id, replaced.as_deref()).await?;
         let dropped: Vec<String> = previous
             .into_iter()
             .map(|(_, h, _)| h)

@@ -2279,6 +2279,8 @@ pub struct CuratedState {
     /// The signer is the collection's creator: the chain's once the copy
     /// holds it, the stored owner before.
     pub creator: bool,
+    /// The signer holds a role on the collection, on the committee or not.
+    pub role: bool,
     pub third_party: bool,
     pub contract: Option<String>,
     pub published: bool,
@@ -2385,6 +2387,7 @@ async fn curated_state(
     Ok(CuratedState {
         name,
         creator: c.creator.as_deref().unwrap_or(&c.stored_owner) == curator.signer,
+        role: c.role(&curator.signer),
         third_party: c.third_party,
         contract: c.contract,
         published: c.published,

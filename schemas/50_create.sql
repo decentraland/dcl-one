@@ -152,6 +152,7 @@ CREATE TABLE builder.items (
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     video_named_by text,
+    sent_files text[],
     CONSTRAINT items_pkey PRIMARY KEY (id),
     CONSTRAINT items_collection_id_fkey FOREIGN KEY (collection_id)
         REFERENCES builder.collections (id) ON DELETE CASCADE,

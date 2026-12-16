@@ -2207,3 +2207,127 @@ async fn on_amoy_a_publication_of_another_chain_or_none_answers_503() {
         }
     }
 }
+
+/// A linked item's unsent file change is kept apart once its review is
+/// decided, and sent by its manager's own requests alone.
+#[tokio::test]
+async fn a_linked_items_unsent_files_are_sent_by_its_managers_requests_alone() {
+    use super::sent_files::sent_files;
+    let Some(w) = world_with(crate::Settings {
+        admin_token: Some(OPERATOR_TOKEN.into()),
+        ..crate::Settings::default()
+    })
+    .await
+    else {
+        return;
+    };
+    let (id, item, urn) = submitted(&w).await;
+    let curation = format!("/v1/items/{item}/curation");
+    let to =
+        |status: &str, hash: &str| json!({ "curation": { "status": status, "contentHash": hash } });
+    let edited = edit(&w, id, item, &urn, "in review").await;
+    assert_eq!(sent_files(&w.pool, item).await, None, "its review is open");
+
+    let (status, answer) = send(
+        &w.app,
+        COMMITTEE_KEY,
+        "PATCH",
+        &curation,
+        to("approved", &edited),
+    )
+    .await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(sent_files(&w.pool, item).await, None, "approved as sent");
+    let unsent = edit(&w, id, item, &urn, "unsent").await;
+    let held = Some(vec![dcl_auth::hash_bytes_v1(b"in review")]);
+    assert_eq!(sent_files(&w.pool, item).await, held);
+
+    let operated = format!("/v1/collections/{id}/items/{item}/status");
+    let (status, answer) = operate(&w, operated, json!({ "status": "pending" })).await;
+    assert_eq!(status, 200, "{answer}");
+    for (status, hash) in [
+        ("rejected", None),
+        ("approved", Some(&unsent)),
+        ("pending", None),
+    ] {
+        let mut body = json!({ "curation": { "status": status } });
+        if let Some(hash) = hash {
+            body["curation"]["contentHash"] = json!(hash);
+        }
+        let (answered, answer) = send(&w.app, COMMITTEE_KEY, "PATCH", &curation, body).await;
+        assert_eq!(answered, 200, "{answer}");
+        assert_eq!(sent_files(&w.pool, item).await, held, "{status}");
+    }
+    let pending = json!({ "curation": { "status": "pending" } });
+    let (status, answer) = send(&w.app, MANAGER_KEY, "PATCH", &curation, pending).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(
+        sent_files(&w.pool, item).await,
+        None,
+        "the hash taken again"
+    );
+
+    for route in ["item", "publish"] {
+        let (_, newest) = newest_curation(&w, item).await;
+        let (status, answer) = send(
+            &w.app,
+            COMMITTEE_KEY,
+            "PATCH",
+            &curation,
+            to("approved", &newest),
+        )
+        .await;
+        assert_eq!(status, 200, "{answer}");
+        edit(&w, id, item, &urn, &format!("unsent before {route}")).await;
+        assert!(sent_files(&w.pool, item).await.is_some());
+        let (status, answer) = if route == "item" {
+            send(&w.app, COMMITTEE_KEY, "POST", &curation, json!({})).await
+        } else {
+            sqlx::query(
+                "INSERT INTO builder.uploaded_contents (hash, size, uploaded_by) \
+                 SELECT hash, 1, named_by FROM builder.item_contents WHERE item_id = $1",
+            )
+            .bind(item)
+            .execute(&w.pool)
+            .await
+            .unwrap();
+            w.state
+                .items
+                .blobs
+                .store(
+                    &dcl_auth::hash_bytes_v1(b"unsent before publish"),
+                    bytes::Bytes::from_static(b"unsent before publish"),
+                )
+                .await
+                .unwrap();
+            let provider: String =
+                sqlx::query_scalar("SELECT third_party_id FROM builder.collections WHERE id = $1")
+                    .bind(id)
+                    .fetch_one(&w.pool)
+                    .await
+                    .unwrap();
+            let body =
+                json!({ "itemIds": [item], "cheque": cheque(MANAGER_KEY, &provider, 1, &salt()) });
+            call(&w.app, Some(MANAGER_KEY), publish(id), Some(body)).await
+        };
+        assert_eq!(status, 200, "{route}: {answer}");
+        if route == "item" {
+            assert!(
+                sent_files(&w.pool, item).await.is_some(),
+                "a curator's POST sends nothing"
+            );
+            let (_, newest) = newest_curation(&w, item).await;
+            send(
+                &w.app,
+                COMMITTEE_KEY,
+                "PATCH",
+                &curation,
+                to("approved", &newest),
+            )
+            .await;
+            let (status, answer) = send(&w.app, MANAGER_KEY, "POST", &curation, json!({})).await;
+            assert_eq!(status, 200, "{answer}");
+        }
+        assert_eq!(sent_files(&w.pool, item).await, None, "{route}");
+    }
+}

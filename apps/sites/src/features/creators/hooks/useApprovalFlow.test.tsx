@@ -30,7 +30,7 @@ const api = vi.hoisted(() => ({
   publishCollectionItems: vi.fn(),
   updateCollectionCuration: vi.fn(),
   pushCollectionCuration: vi.fn(),
-  fetchContent: vi.fn()
+  fetchPublicContent: vi.fn()
 }))
 const auth = vi.hoisted(() => ({
   sendContractTransaction: vi.fn(),
@@ -114,6 +114,8 @@ describe('useApprovalFlow', () => {
     await act(() => result.current.runApprove())
     expect(result.current.view).toEqual({ kind: 'success' })
     expect(api.updateCollectionCuration).toHaveBeenCalledWith('0xme', 'c1', { status: 'approved' })
+    await flow.deployItems.mock.calls[0][2].fetchContent('bafmodel')
+    expect(api.fetchPublicContent, 'the deploy reads the files as anyone can').toHaveBeenCalledWith('bafmodel')
   })
 
   it('skips the steps with nothing to do', async () => {

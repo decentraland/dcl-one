@@ -8,7 +8,7 @@ import {
   keccak256Hash
 } from '@dcl/hashing'
 import { EntityType } from '@dcl/schemas'
-import { fetchContent } from './builder'
+import { fetchPublicContent } from './builder'
 import type { Collection } from './collections'
 import { THUMBNAIL_PATH } from './itemFiles'
 import { IMAGE_PATH, ItemType, VIDEO_PATH, type Item, type ItemData, type ItemRepresentation } from './items'
@@ -28,7 +28,7 @@ export type ImageDeps = {
 
 /** How the approval flow renders the image.png an item saved without one deploys; measuring renders it the same way. */
 export const catalystImageDeps: ImageDeps = {
-  fetchContent: hash => fetchContent(hash),
+  fetchContent: hash => fetchPublicContent(hash),
   renderCatalystImage: (thumbnail, rarity) => generateCatalystImage(thumbnail, rarity)
 }
 

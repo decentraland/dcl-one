@@ -20,6 +20,7 @@ use crate::SharedState;
 use crate::access::{self, Curator, Operator};
 use crate::chain_state;
 use crate::http::ApiError;
+use crate::items::sent;
 use crate::shared::audit;
 use crate::validator;
 
@@ -466,6 +467,9 @@ pub async fn update_collection(
     if update.status == Some(Status::Approved) {
         pin_videos(&mut tx, id).await?;
     }
+    if curated.role && update.status == Some(Status::Pending) {
+        sent::collection_sent(&mut tx, id).await?;
+    }
     let updated: CollectionCurationOut = sqlx::query_as(
         "UPDATE builder.collection_curations SET \
            assignee = CASE WHEN $2 THEN $3 ELSE assignee END, \
@@ -667,6 +671,9 @@ pub async fn open_collection(
         open.assignee.as_deref(),
     )
     .await?;
+    if curated.role {
+        sent::collection_sent(&mut tx, id).await?;
+    }
     let (created_at, updated_at): (chrono::NaiveDateTime, chrono::NaiveDateTime) = sqlx::query_as(
         "SELECT created_at, updated_at FROM builder.collection_curations WHERE id = $1",
     )
@@ -748,7 +755,7 @@ pub async fn update_item(
     let previous = rows::newest_of_item(&mut tx, item).await?;
     let from = previous.as_ref().and_then(|k| Status::parse(&k.status));
     let curator = admitted(&mut tx, state, curator, Curation::Item, from, request).await?;
-    access::confirm_curator(&mut tx, &view, state, &curator).await?;
+    let curated = access::confirm_curator(&mut tx, &view, state, &curator).await?;
     let Change::Update { status, .. } =
         transitions::decide(Curation::Item, from, request, actor(&curator))
             .map_err(|r| refused(r, item))?
@@ -769,6 +776,9 @@ pub async fn update_item(
         approves,
     )
     .await?;
+    if curated.role && curated.third_party && status == Some(Status::Pending) {
+        sent::items_sent(&mut tx, &[item]).await?;
+    }
     if curator.committee() {
         audited(
             &mut tx,
@@ -960,7 +970,7 @@ pub async fn open_item(
     let view =
         chain_state::for_decision(&mut tx, &state.items.clock, state.settings.network.chain_id)
             .await?;
-    access::confirm_curator(&mut tx, &view, state, &curator).await?;
+    let curated = access::confirm_curator(&mut tx, &view, state, &curator).await?;
     let previous = rows::newest_of_item(&mut tx, item).await?;
     let from = previous.as_ref().and_then(|k| Status::parse(&k.status));
     transitions::decide(Curation::Item, from, request, actor(&curator))
@@ -968,6 +978,9 @@ pub async fn open_item(
     let (hash, mapped) = submitted(&mut tx, item).await?;
     let opened =
         super::record_item_curation(&mut tx, item, Status::Pending.as_str(), &hash, mapped).await?;
+    if curated.role && curated.third_party {
+        sent::items_sent(&mut tx, &[item]).await?;
+    }
     let (created_at, updated_at): (chrono::NaiveDateTime, chrono::NaiveDateTime) =
         sqlx::query_as("SELECT created_at, updated_at FROM builder.item_curations WHERE id = $1")
             .bind(opened)

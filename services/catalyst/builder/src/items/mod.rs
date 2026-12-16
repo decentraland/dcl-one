@@ -19,6 +19,7 @@ pub mod minted;
 pub mod places;
 pub mod save;
 pub mod schema;
+pub(crate) mod sent;
 pub mod upload;
 pub mod urn;
 pub mod video;
