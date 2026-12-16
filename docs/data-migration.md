@@ -91,7 +91,8 @@ between these two cases before preparing the target:
    cleanup restrictions and paired database/file recovery in this guide also
    apply to `.zone`; test data can still contain private records and secrets.
 2. **Select the test chains and content peer.** For the Sepolia/Amoy environment,
-   configure the target as follows before the Genesis content copy in step 3:
+   configure the target as follows before the
+   [Run order content copy](#3-copy-genesis-content-before-dependent-database-imports):
 
    ```sh
    export ETH_NETWORK=sepolia
@@ -99,13 +100,30 @@ between these two cases before preparing the target:
    export RPC_ENDPOINT_POLYGON=https://rpc.decentraland.org/amoy
    export SYNC_SOURCE=https://peer.decentraland.zone/content
    export SYNC_FROM_DAO=false
+   export COLLECTIONS_CHAIN_ID=80002
+   export POLYGON_CHAIN_ID=80002
+   export CONTRACT_ADDRESSES_CHAIN_KEY=amoy
+   export MARKETPLACE_INDEX_CHAIN_ID_MATIC=80002
+   export MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM=11155111
+   export TRADE_RPC_URLS=80002=https://rpc.decentraland.org/amoy,11155111=https://rpc.decentraland.org/sepolia
+   export ETH_COLLECTIONS_SUBGRAPH_URL=https://subgraph.decentraland.org/collections-ethereum-sepolia
+   export MATIC_COLLECTIONS_SUBGRAPH_URL=https://subgraph.decentraland.org/collections-matic-amoy
+   export MARKETPLACE_SUBGRAPH_URL=https://subgraph.decentraland.org/marketplace-sepolia
+   export TRADES_SYNC_UPSTREAM_URL=https://marketplace-api.decentraland.zone/v1/trades
+   export VITE_SHOP_CHAIN_ID=80002
    ```
 
-   These select Ethereum Sepolia (11155111) and Polygon Amoy (80002).
+   These select Ethereum Sepolia (11155111) and Polygon Amoy (80002) for
+   content/LAND authorization, Shop's catalogue, contract map, trade RPCs and
+   marketplace indexers. `VITE_SHOP_CHAIN_ID` applies to the Sites build.
    `SYNC_FROM_DAO=false` keeps the copy on the explicitly selected peer rather
-   than a discovered registry list. Apply step 3's full-copy settings and
-   completion checks as well. Audit explicit Shop/indexer chain IDs, RPCs and
-   contract configuration for the same pair before rebuilding in step 6.
+   than a discovered registry list. Apply the content copy's full-copy settings
+   and completion checks as well. Before the
+   [Run order rebuild](#6-rebuild-chain-data-and-generated-caches), verify each
+   enabled indexer's reported chain and publication. These are read-source
+   settings, not authorization to enable trading, payments or relays. Keep
+   Credits jobs, signing and external effects disabled; do not copy the local
+   testnet profile's signer keys, mock-card, relay or transaction-upstream settings.
 3. **Point every source at the same environment.** Set each variable in the
    [source table](#database-sources), such as `PLACES_DATABASE_URL` and
    `SOCIAL_SERVICE_EA_DATABASE_URL`, to its `.zone` service database or restored
@@ -119,7 +137,8 @@ between these two cases before preparing the target:
 4. **Check mappings before running.** Run `migrate.py check` with the selected
    source and target connections, then use the same file-before-row and database
    dependency order in [Run order](#run-order), first with `--dry-run` for each
-   database import. A successful check validates SQL shape, not network
+   database import. Use the explicit [zone source sequence](#zone-source-sequence)
+   below instead of the generic SQL block or `run all`. A successful check validates SQL shape, not network
    compatibility. The current [Builder mapping](../tooling/migration/sources/builder-server/MAPPING.md)
    constructs Polygon mainnet `matic` URNs and supports import only into
    `ETH_NETWORK=mainnet`; do not run it against the Sepolia/Amoy target.
@@ -129,12 +148,115 @@ between these two cases before preparing the target:
    preserve saved results rather than SNS/SQS messages.
 5. **Verify the copy without production fallbacks.** Inspect all enabled
    upstreams, including places, events, Worlds, communities, lists, flags and
-   denylists. Disable feeds for SQL-imported services as step 1 requires; for
+   denylists. Disable feeds for SQL-imported services as
+   [target preparation](#1-prepare-the-target-and-source-snapshots) requires; for
    other required feeds, configure verified environment-specific sources or
    explicitly record a shared production source. `NODE_POSTURE=mirror` supplies
    production defaults; `ETH_NETWORK=sepolia` alone does not change them all.
-   Check destination records and file bytes using the verification gates below.
+   Use the [zone media commands](#zone-media-and-rebuild-sources) and feed policy
+   below instead of the production media/rebuild examples. Check destination
+   records and file bytes using the verification gates below.
    Keep the target restricted until omitted sources and failed checks are resolved.
+
+### Zone source sequence
+
+The following sequence selects 11 nonfinancial SQL sources. It omits
+`builder-server`: testnet collections, item drafts, curations and their private
+files remain pending until a network-aware Builder mapping exists. It also omits
+the four [handover sources](#7-handle-explicit-handovers-separately)
+(`credits-server`, `shop-server`, `marketplace-server` and
+`marketplace-favorites-server`). Do not
+substitute `run all`, which selects Builder. Any handover needs a separate
+environment-specific review and the financial safeguards in that section.
+
+1. Complete [target preparation](#1-prepare-the-target-and-source-snapshots), using the testnet
+   settings above and source snapshots from `.zone`. Run `migrate.py check` for
+   the selected sources, with their connections configured.
+2. Follow [file preparation](#2-copy-files-that-must-precede-rows) for Worlds and
+   Camera, using the `.zone` object exports and Camera MIME inventory. Omit
+   Builder and the Shop handover. Complete the destination read-back and recovery
+   checks for each selected tree.
+3. Complete the [Genesis content copy](#3-copy-genesis-content-before-dependent-database-imports)
+   from `https://peer.decentraland.zone/content`, including scene identity bindings.
+4. Run each command below first with `--dry-run`, inspect its report, then run
+   without that flag. The block is for a fresh destination; for an existing target,
+   use the preservation procedure next to the
+   [main Places/Worlds examples](#4-import-nonfinancial-sources-in-dependency-order).
+
+   ```sh
+   python3 tooling/migration/migrate.py run places
+   python3 tooling/migration/migrate.py run worlds-content-server --worlds-blocked-names "$WORLD_BLOCKED_NAMES_FILE" --target-worlds-blocked-names "$TARGET_WORLD_BLOCKED_NAMES_FILE"
+   python3 tooling/migration/migrate.py run comms-gatekeeper
+   python3 tooling/migration/migrate.py run world-storage-service
+   python3 tooling/migration/migrate.py run social-service-ea
+   python3 tooling/migration/migrate.py run referral-server
+   python3 tooling/migration/migrate.py run events
+   python3 tooling/migration/migrate.py run notifications-workers
+   python3 tooling/migration/migrate.py run badges
+   python3 tooling/migration/migrate.py run camera-reel-service
+   python3 tooling/migration/migrate.py run signatures-server
+   ```
+
+   Before Comms and scene/player storage, verify the required Genesis scenes'
+   `content.deployments` and `content.active_pointers` bindings as required by
+   [Run order step 4](#4-import-nonfinancial-sources-in-dependency-order).
+   Use the effective `.zone` blocked-name lists and its `FORUM_URL`; keep outgoing
+   forum/email/validator actions disabled even though their saved state is imported.
+5. Copy media with the commands below. Apply World limits, moderators, denylist
+   and encryption configuration from the same environment as described in
+   [Run order step 5](#5-copy-row-dependent-media-and-operator-configuration).
+   Rebuild only from the sources approved below, then run the verification gates.
+
+### Zone media and rebuild sources
+
+Set `ZONE_BADGE_ART_DIR`, `ZONE_COMMUNITY_THUMBNAILS_DIR` and
+`ZONE_EVENT_POSTERS_DIR` to verified offline exports from `.zone`, laid out as
+required by the [file copier instructions](../tooling/migration/README.md).
+These are operator shell variables, not service settings. Require all three so
+an omitted path cannot select a production CDN. Use the target storage settings
+from [Run order step 1](#1-prepare-the-target-and-source-snapshots) on every command.
+
+```sh
+: "${ZONE_BADGE_ART_DIR:?Set the zone badge art export directory}"
+: "${ZONE_COMMUNITY_THUMBNAILS_DIR:?Set the zone community thumbnail export directory}"
+: "${ZONE_EVENT_POSTERS_DIR:?Set the zone event poster export directory}"
+python3 tooling/migration/migrate.py blobs badges --from-dir "$ZONE_BADGE_ART_DIR" --to "$BADGES_ASSETS_DIR"
+python3 tooling/migration/migrate.py blobs social-service-ea --from-dir "$ZONE_COMMUNITY_THUMBNAILS_DIR"
+python3 tooling/migration/migrate.py blobs events --from-dir "$ZONE_EVENT_POSTERS_DIR"
+python3 tooling/migration/migrate.py blobs badges --verify --to "$BADGES_ASSETS_DIR"
+# Retry missing community pictures against the same zone export, never the default CDN.
+python3 tooling/migration/migrate.py blobs social-service-ea --from-dir "$ZONE_COMMUNITY_THUMBNAILS_DIR"
+python3 tooling/migration/migrate.py blobs events --verify
+python3 tooling/migration/migrate.py blobs worlds-content-server --verify
+python3 tooling/migration/migrate.py blobs camera-reel-service --verify
+```
+
+For a verified `.zone` HTTP source, replace a copy command's `--from-dir` with
+`--from-url "$ZONE_MEDIA_BASE_URL"`, using a separate verified base per source
+and the same override on the community retry. Verification reads the destination;
+do not pass source flags to `--verify`. The community retry has no `--verify`
+and does not audit already stored thumbnails. Resolve failures and perform
+the target API byte checks with `READ_THROUGH_ENABLED=false` and `SYNC_ENABLED=false`.
+
+Apply this feed policy before starting the target. `NODE_POSTURE=mirror` supplies
+production defaults, including for feeds not switched by the testnet exports.
+An unset setting is not evidence that a feed is disabled.
+
+| Feed | Zone copy policy |
+| --- | --- |
+| Places, events, World catalogue/content, communities | Set `PLACES_MIRROR_UPSTREAM=false`, `EVENTS_MIRROR_UPSTREAM=false`, `WORLDS_MIRROR_UPSTREAM=false`, `WORLDS_CONTENT_MIRROR_ENABLED=false` and `COMMUNITIES_MIRROR_UPSTREAM=false` before SQL imports. Keep `WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS=false` and `READ_THROUGH_ENABLED=false` during destination checks. Do not refill imported rows from production mirrors. |
+| Scene/profile content | Use the explicit `.zone` peer above during Genesis preparation; afterward set `SYNC_ENABLED=false` for isolated verification. Re-enabling sync is a separate choice. |
+| NFT/LAND ownership, collections/items, trades | Use Sepolia/Amoy RPCs, chain IDs, subgraphs and `.zone` trades from the exports above. Enable only required read-only rebuild workers. Do not use the generic production feeds. |
+| Lists, flags, remote denylists | Keep `EXPLORER_MIRRORS_ENABLED=false` during the isolated copy. Before enabling it, replace `EXPLORER_LISTS_SOURCE_URL`, `EXPLORER_FEATURE_FLAGS_SOURCE_URL` and `EXPLORER_DENYLIST_SOURCE_URL` with operator-verified `.zone` documents, or record each intentionally shared production document and compare the stored values with it. Independently configure or explicitly empty `FF_URL`, `EVENTS_FEATURE_FLAGS_URL`, `SHOP_FEATURE_FLAGS_URL`, `CREDITS_FEATURE_FLAGS_URL`, `DENYLIST_URLS`, `DENY_LIST_URL` and `DENYLIST_JSON_URL`; these are not all stopped by that switch. Keep required admission/denylist policy in place before opening access. |
+| Event poster read-through | Replace `EVENTS_POSTER_UPSTREAM_URL` with the verified `.zone` base or explicitly empty it; use the offline copy above for verification. |
+| Map imagery, asset bundles, imposter archives and Registry | Audit the effective URLs against the [upstream inventory](development.md#production-apis-in-use). Disable an unverified fetch or replace it with an environment-specific source; a shared production source needs explicit operator acceptance and cannot prove `.zone` file coverage. Seed only a cache belonging to the intended test realm. |
+
+Acceptance still requires a rehearsal against consistent `.zone` source snapshots.
+Compare Places identities, Events and saved Going responses, every required World
+file, and effective World admission (including community membership and bans).
+Exercise both allowed and denied wallets. Record omitted Builder data, failed
+checks and intentionally shared feeds; manifest validation alone does not accept
+the copy.
 
 For a local catalogue/trading test rather than a database transfer, use
 `FOUNDATION_DEV_PROFILE=testnet` in a separate worktree as described in
@@ -395,6 +517,21 @@ public development copies use the exclusions above and do not run this block.
 python3 tooling/migration/migrate.py run places
 python3 tooling/migration/migrate.py run worlds-content-server --worlds-blocked-names "$WORLD_BLOCKED_NAMES_FILE" --target-worlds-blocked-names "$TARGET_WORLD_BLOCKED_NAMES_FILE" --dry-run
 python3 tooling/migration/migrate.py run worlds-content-server --worlds-blocked-names "$WORLD_BLOCKED_NAMES_FILE" --target-worlds-blocked-names "$TARGET_WORLD_BLOCKED_NAMES_FILE"
+```
+
+**Existing target with local Worlds:** follow the
+[existing-target preservation procedure](../tooling/migration/README.md#before-a-cutover-run)
+instead of running the fresh-target commands unchanged. Export the local World
+names to `WORLD_PRESERVE_TARGET_NAMES_FILE` as a JSON array and pass
+`--worlds-preserve-target-names "$WORLD_PRESERVE_TARGET_NAMES_FILE"` on every
+Places and Worlds import, including dry runs, resumes and full walks. The option
+is required once scoped checkpoints exist; use an explicit empty array only when
+the target should import every World. If Places has only completed scoped walks,
+select both sources in the same invocation on every Worlds import:
+
+```sh
+python3 tooling/migration/migrate.py run places worlds-content-server --worlds-preserve-target-names "$WORLD_PRESERVE_TARGET_NAMES_FILE" --worlds-blocked-names "$WORLD_BLOCKED_NAMES_FILE" --target-worlds-blocked-names "$TARGET_WORLD_BLOCKED_NAMES_FILE" --dry-run
+python3 tooling/migration/migrate.py run places worlds-content-server --worlds-preserve-target-names "$WORLD_PRESERVE_TARGET_NAMES_FILE" --worlds-blocked-names "$WORLD_BLOCKED_NAMES_FILE" --target-worlds-blocked-names "$TARGET_WORLD_BLOCKED_NAMES_FILE"
 ```
 
 Before the next commands, verify the imported catalogue's required Genesis scenes
