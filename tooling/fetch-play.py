@@ -215,7 +215,7 @@ def commit_time(revision):
     return int(done.stdout) if done.returncode == 0 and str(done.stdout).strip().isdigit() else None
 
 
-def engine_changed(pr, base):
+def engine_changed(pr, base, expected):
     """Whether the PR changes an engine input (engine source, protos, HUD, build scripts)
     relative to the commit it is based on, whose fingerprint is `base` (None when unreadable).
     A PR that does not has main's engine, so it is tested with the newest main build that
@@ -223,7 +223,7 @@ def engine_changed(pr, base):
     inputs; a PR that does gets its own Bevy run and needs that exact build."""
     if not pr or not pr.get('base'):
         return True
-    return base is None or base != artifact.inputs(ROOT)
+    return base is None or base != expected
 
 
 def trusted(run, pr=None):
@@ -396,7 +396,7 @@ def fetch(wait=0, production=False, receipt=None):
     pr = None if production else current_pr()
     # Production and engine-changing PRs need the build of exactly these inputs.
     base_inputs = inputs_at(pr['base']) if pr and pr.get('base') else None
-    match_inputs = production or engine_changed(pr, base_inputs)
+    match_inputs = production or engine_changed(pr, base_inputs, expected)
     # Only the PR's own runs build its engine change; an unreadable base makes engine_changed() a guess.
     own_only = match_inputs and base_inputs is not None
     if not match_inputs:
@@ -416,7 +416,7 @@ def fetch(wait=0, production=False, receipt=None):
     based = commit_time(pr['base']) if pr and pr.get('base') and not match_inputs else None
     poll_delay = min(60, max(2, wait // 4))
     checked = set()
-    keys = {}
+    keys = {pr['base']: base_inputs} if base_inputs is not None and not match_inputs else {}
     incompatible = 0
     # The newest Bevy run of this commit and why it cannot supply the build: named for a rerun.
     head = pr['head'] if pr else os.environ.get('GITHUB_SHA')
@@ -548,8 +548,12 @@ def fetch(wait=0, production=False, receipt=None):
         wanted = f'with inputs {expected[:12]}' if match_inputs else 'on main (this PR changes no engine input)'
         print(f'Waiting for a successful {gate} {wanted} '
               f'({"matching run in progress" if pending else "no matching uploaded producer"})', flush=True)
-        time.sleep(min(poll_delay, max(0, deadline - time.monotonic())))
-        poll_delay = min(poll_delay * 2, 120)
+        remaining = max(0, deadline - time.monotonic())
+        # Leave time for a final API read. A read started at the deadline always times out.
+        if not match_inputs and remaining > 20:
+            remaining -= 20
+        time.sleep(min(poll_delay, remaining))
+        poll_delay = min(poll_delay * 2, 120 if match_inputs else 60)
         candidates = poll_runs(pending, read_deadline)
 
 

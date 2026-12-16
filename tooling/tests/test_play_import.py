@@ -963,13 +963,13 @@ class PlayImportTests(unittest.TestCase):
         fingerprints = {None: 'ours', 'b' * 40: 'ours'}
         with patch.object(play.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)), \
                 patch.object(contract, 'inputs', side_effect=lambda root, revision=None: fingerprints[revision]):
-            self.assertFalse(play.engine_changed(pr, play.inputs_at(pr['base'])))
+            self.assertFalse(play.engine_changed(pr, play.inputs_at(pr['base']), 'ours'))
             fingerprints['b' * 40] = 'theirs'
-            self.assertTrue(play.engine_changed(pr, play.inputs_at(pr['base'])))
-        self.assertTrue(play.engine_changed(None, None))
-        self.assertTrue(play.engine_changed({'number': 7, 'head': SHA, 'merge': 'c' * 40}, None))
+            self.assertTrue(play.engine_changed(pr, play.inputs_at(pr['base']), 'ours'))
+        self.assertTrue(play.engine_changed(None, None, 'ours'))
+        self.assertTrue(play.engine_changed({'number': 7, 'head': SHA, 'merge': 'c' * 40}, None, 'ours'))
         with patch.object(play.subprocess, 'run', side_effect=OSError):
-            self.assertTrue(play.engine_changed(pr, play.inputs_at(pr['base'])))
+            self.assertTrue(play.engine_changed(pr, play.inputs_at(pr['base']), 'ours'))
 
     def test_pr_base_is_the_main_tip_the_merge_commit_was_built_on(self):
         tip, head, stale, merge = 'd' * 40, 'e' * 40, 'f' * 40, 'c' * 40
@@ -1748,6 +1748,39 @@ class PlayImportTests(unittest.TestCase):
                 error, downloads = self.non_engine_pr([pending], [None], wait=wait)
             self.assertIn(f'after the {limit} s wait', str(error))
             self.assertEqual(downloads, [42])
+
+    def test_smoke_reuse_polls_for_late_uploads_before_the_deadline(self):
+        pending = run(status='in_progress', conclusion=None)
+        for uploaded in (815, 965, 1175):
+            now = 0
+
+            def sleep(seconds):
+                nonlocal now
+                now += seconds
+
+            def download(*args, **kwargs):
+                return self.build if now >= uploaded else None
+
+            with self.subTest(uploaded=uploaded), patch.dict(os.environ, FOUNDATION_PLAY_REUSE_WAIT_SECONDS='1200'), \
+                    patch.object(play.time, 'monotonic', side_effect=lambda: now), \
+                    patch.object(play.time, 'sleep', side_effect=sleep), \
+                    patch.object(play, 'poll_runs', side_effect=lambda ids, deadline: iter([pending])):
+                result, _ = self.non_engine_pr([pending], download, wait=5400)
+            self.assertEqual(result, self.build)
+            self.assertLess(now, 1200)
+            self.assertLessEqual(now - uploaded, 60)
+
+    def test_smoke_reuse_fingerprints_checkout_and_base_only_once(self):
+        pr = {'number': 7, 'head': SHA, 'base': 'b' * 40, 'merge': 'c' * 40}
+        with patch.object(play, 'current_pr', return_value=pr), \
+                patch.object(play, 'workflow_runs', return_value=[run(head_sha=pr['base'])]), \
+                patch.object(play, 'commit_time', return_value=self.BASE_TIME), \
+                patch.object(play, 'inputs_at', return_value='ours') as base, \
+                patch.object(contract, 'inputs', return_value='ours') as checkout, \
+                patch.object(play, 'download_run', return_value=self.build):
+            self.assertEqual(play.fetch(), self.build)
+        checkout.assert_called_once_with(play.ROOT)
+        base.assert_called_once_with(pr['base'])
 
     def test_non_engine_pr_stops_after_five_rejected_builds_older_than_its_base(self):
         main = [run(id=60 - n, head_sha=f'{n}' * 40, created_at=self.OLDER) for n in range(6)]
