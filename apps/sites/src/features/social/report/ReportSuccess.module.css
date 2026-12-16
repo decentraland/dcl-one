@@ -8,7 +8,7 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: var(--dcl-space-96) var(--dcl-space-32) var(--dcl-space-64);
+  padding: var(--dcl-space-96) min(var(--dcl-layout-margin-x), var(--dcl-space-32)) var(--dcl-space-64);
   box-sizing: border-box;
   color: rgb(240, 240, 240);
   font-family: Inter, Helvetica, Arial, sans-serif;
@@ -27,7 +27,7 @@
 .card {
   background-color: rgba(22, 7, 35, 0.92);
   border-radius: var(--dcl-radius-md);
-  padding: 56px var(--dcl-space-32);
+  padding: calc(var(--dcl-space-48) + var(--dcl-space-8)) var(--dcl-layout-margin-x);
   max-width: 608px;
   width: 100%;
   box-sizing: border-box;
@@ -51,7 +51,7 @@
 .title {
   margin: 0;
   letter-spacing: normal;
-  font-size: 48px; /* reference 48px, no token (heading-lg is 32px below 768px) */
+  font-size: var(--dcl-font-size-heading-lg);
   line-height: 1.167;
   font-weight: 600;
   text-align: center;
@@ -87,6 +87,6 @@
   }
 
   .card {
-    padding: 56px 72px;
+    padding-inline: calc(var(--dcl-layout-margin-x) + var(--dcl-space-8));
   }
 }
