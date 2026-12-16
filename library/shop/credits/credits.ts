@@ -368,7 +368,7 @@ export function creditOrderPill(status: CreditOrderStatus): "SETTLED" | "PENDING
   return "PENDING";
 }
 
-/** The buyer's pack orders, newest first. Never throws: an unavailable endpoint reads as no orders. */
+/** The buyer's pack orders, newest first. Throws when they can't be read: that is not the same as having none. */
 export async function fetchUserCreditOrders(
   address: string,
   opts: { first?: number; skip?: number } = {},

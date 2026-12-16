@@ -117,7 +117,8 @@ function useLineFavorite(favKey: string | null) {
       if (shopFavorites.getState().account !== owner || shopFavorites.isFavorite(favKey) === wanted) return;
       if ((await shopFavorites.toggle(item)) === false) throw new Error("The favorites service refused it");
     } catch {
-      setFailure({ account, text: "We couldn't update your favorites. Press the heart to try again." });
+      // A list read meanwhile may already have it as the press wanted.
+      if (shopFavorites.isFavorite(favKey) !== wanted) setFailure({ account, text: "We couldn't update your favorites. Press the heart to try again." });
     } finally {
       setBusy(false);
     }

@@ -126,6 +126,32 @@ describe("the activity page", () => {
     expect(screen.queryByTestId("activity-empty-all")).toBeNull();
   });
 
+  it("an empty list that can't be read again is an error with a retry, which repeats only that read", async () => {
+    let orders: unknown = { orders: [] };
+    const reads: string[] = [];
+    renderAt(<ActivityPage />, {
+      path: "/shop/activity",
+      handlers: {
+        userPurchases: () => (reads.push("purchases"), { purchases: [], total: 0 }),
+        userCreditOrders: () => (reads.push("orders"), orders),
+        sales: ({ query }) => (reads.push(query.get("seller") ? "sales" : "bought"), { data: [], total: 0 }),
+      },
+    });
+    await screen.findByTestId("activity-empty-all");
+    orders = DOWN;
+    fireEvent.click(screen.getByTestId("activity-filter-sales"));
+    await screen.findByTestId("activity-empty-sales");
+    fireEvent.click(screen.getByTestId("activity-filter-purchases"));
+    const error = await screen.findByTestId("activity-error");
+    expect(screen.queryByTestId("activity-empty-purchases")).toBeNull();
+    orders = { orders: [ORDER] };
+    await waitFor(() => expect(within(error).getByRole("button", { name: "Try again" })).not.toHaveAttribute("aria-disabled"));
+    reads.length = 0;
+    fireEvent.click(within(error).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId("credit-order")).toBeInTheDocument();
+    expect(reads).toEqual(["orders"]);
+  });
+
   it("keeps quiet when rows it already has can't be read again: none is missing", async () => {
     let down = false;
     const reads: string[] = [];

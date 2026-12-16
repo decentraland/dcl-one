@@ -385,10 +385,10 @@ function ActivityScreen() {
 
   const loading = purchases.isLoading || sales.isLoading || creditOrders.isLoading || manaPurchases.isLoading;
   // Each tab answers for what it reads: the purchases' reads where they are shown, the sales' where those are.
-  const failed = [...(filter === "sales" ? [] : [purchases, creditOrders, manaPurchases]), ...(filter === "purchases" ? [] : [sales])].filter(
-    // Rows read before stay true when reading them again fails: only a first read or a next page leaves some missing.
-    (read) => read.isLoadingError || (read === purchases && purchases.isFetchNextPageError),
-  );
+  const unread = [...(filter === "sales" ? [] : [purchases, creditOrders, manaPurchases]), ...(filter === "purchases" ? [] : [sales])].filter((read) => read.isError);
+  // With rows on screen, the ones read before stay true when reading them again fails: only a first read or a next page
+  // leaves some missing. With none, any failed read may be why.
+  const failed = feed.length === 0 ? unread : unread.filter((read) => read.isLoadingError || (read === purchases && purchases.isFetchNextPageError));
   const retrying = failed.some((read) => read.isFetching);
   const retry = () => {
     for (const read of failed) void (read === purchases && purchases.isFetchNextPageError ? purchases.fetchNextPage() : read.refetch());
@@ -430,7 +430,7 @@ function ActivityScreen() {
             title="We couldn't load your activity"
             subtitle="Try again in a moment."
             actions={
-              <Button variant="secondary" size="md" onClick={retry}>
+              <Button variant="secondary" size="md" onClick={retry} aria-disabled={retrying || undefined}>
                 Try again
               </Button>
             }
