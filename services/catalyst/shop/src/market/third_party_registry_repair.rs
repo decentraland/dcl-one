@@ -59,7 +59,7 @@ pub(super) async fn backfill_reviews(
     }
     let before = source.header(tip).await?;
     ensure!(
-        before.value.hash == hash,
+        before.value.hash.eq_ignore_ascii_case(&hash),
         "registry review repair anchor changed"
     );
     let groups = [log_group(index.contract)];
@@ -103,7 +103,7 @@ pub(super) async fn backfill_reviews(
     }
     let after = source.header(tip).await?;
     ensure!(
-        after.value == before.value,
+        after.value.same_block(&before.value),
         "registry review repair anchor changed"
     );
     used += after.requests;

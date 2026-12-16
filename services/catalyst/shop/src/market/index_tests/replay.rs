@@ -308,6 +308,24 @@ async fn checkpoint_append_failure_rolls_back_pruning_and_cursor_progress() {
     db.drop().await;
 }
 
+#[tokio::test]
+async fn a_mixed_case_checkpoint_matches_a_stable_solo_header() {
+    let chain = FakeChain::new(100, vec![], 1000, 1000);
+    let url = serve(chain).await;
+    let http = crate::http::Outbound::for_tests();
+    let source = chain_walk::RpcSource::new(Rpc::at(&http, &url));
+    let header = chain_walk::LogSource::header(&source, 42)
+        .await
+        .unwrap()
+        .value;
+    let stored = header.hash.to_ascii_uppercase();
+    assert_ne!(stored, header.hash);
+    chain_walk::Spent::default()
+        .close_bracket(&source, (42, &stored), header, "checking checkpoint")
+        .await
+        .unwrap();
+}
+
 /// An idle pass renews the publication under the same owner without even
 /// issuing a fold marker update. A successor must still fence that idle pass.
 #[tokio::test]

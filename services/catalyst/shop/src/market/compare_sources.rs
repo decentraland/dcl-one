@@ -45,6 +45,7 @@ use super::chain_walk::{self, ChainIndex, ChainNet, LogGroup, LogSource, RpcSour
 use crate::chain_index::portal::compare::{self, AcceptedRead, Outcome, Verdict};
 use crate::chain_index::portal::{AddressHistory, Coverage, PortalReader, SendCounts};
 use crate::chain_index::rpc::Rpc;
+use crate::chain_index::runtime::walker;
 
 /// Drain rounds a window may take to bring every portal batch to its end.
 const ROUNDS: usize = 8;
@@ -326,7 +327,7 @@ async fn rpc_read(
 ) -> anyhow::Result<AcceptedRead> {
     let before = source.header(to).await?.value;
     let window = source.window(from, to, groups, chunk).await?;
-    let times = chain_walk::window_times(source, &window.logs, &before)
+    let times = walker::window_times(source, &window.logs, &before)
         .await?
         .value;
     let reached = if window.reached == to {
@@ -339,11 +340,11 @@ async fn rpc_read(
         _ => None,
     };
     let after = source.header(to).await?.value;
-    if before != after {
+    if !before.same_block(&after) {
         return Err(Moved(format!("the chain changed while reading [{from}, {to}]")).into());
     }
     if let (Some(p), Some(parent)) = (&predecessor, parent)
-        && p.hash != parent
+        && !p.hash.eq_ignore_ascii_case(parent)
     {
         return Err(Moved(format!(
             "block {} is no longer the previous window's end",
