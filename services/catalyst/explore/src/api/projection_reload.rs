@@ -27,7 +27,7 @@ pub(super) fn spawn(state: &Shared, jobs: &Jobs, every: Duration, timeout: Durat
     jobs.watch_cache(
         &state.pool,
         "explorer-satellite-reload",
-        "COALESCE((SELECT revision FROM meta.projection_revisions WHERE name='satellite'),0)",
+        crate::shared::cache::SATELLITE_REVISION,
         every,
         move |revision| {
             let state = satellite.clone();
@@ -42,17 +42,27 @@ pub(super) fn spawn(state: &Shared, jobs: &Jobs, every: Duration, timeout: Durat
         },
     );
     let denylist = state.clone();
-    jobs.watch_cache(&state.pool, "explorer-denylist-reload",
-        "COALESCE((SELECT revision FROM meta.projection_revisions WHERE name='explorer-denylist'),0)",
-        every, move |revision| {
+    jobs.watch_cache(
+        &state.pool,
+        "explorer-denylist-reload",
+        crate::shared::cache::EXPLORER_DENYLIST_REVISION,
+        every,
+        move |revision| {
             let state = denylist.clone();
             bounded(timeout, async move {
-                if let Some(revision) = revision && state.denylist.has_revision(revision).await {
+                if let Some(revision) = revision
+                    && state.denylist.has_revision(revision).await
+                {
                     return Ok(());
                 }
-                state.denylist.reload(&state.pool).await.context("reloading the denylist")
+                state
+                    .denylist
+                    .reload(&state.pool)
+                    .await
+                    .context("reloading the denylist")
             })
-        });
+        },
+    );
     let manifest = state.clone();
     jobs.watch_cache(
         &state.pool,

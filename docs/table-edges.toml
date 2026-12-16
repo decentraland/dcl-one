@@ -298,10 +298,13 @@ worlds = [
 # failures belong to that write. `meta` holds the projection revision counter every area's
 # cached projection shares.
 [triggers]
+"camera_reel.withheld_revision" = ["meta.notify_shared_cache"]
 "content.denylist" = ["meta.advance_projection_revision"]
 "content.deployments" = ["social.profile_deployed"]
+"credits.packs_revision" = ["meta.notify_shared_cache"]
 "explore.event" = ["social.note_ranking_event", "social.note_ranking_rebuild"]
 "explore.satellite_region" = ["meta.advance_projection_revision"]
+"explore.world_manifest" = ["meta.notify_shared_cache"]
 "explore_api.denylist_users" = ["meta.advance_projection_revision"]
 "explore_api.denylist_users_local" = ["meta.advance_projection_revision"]
 "explore_api.feature_flags" = ["meta.advance_projection_revision"]
@@ -315,4 +318,6 @@ worlds = [
   "land_authz.order_long_names",
   "land_authz.rank_land_name",
 ]
+"shop.picks_revision" = ["meta.notify_shared_cache"]
+"worlds.index_revision" = ["meta.notify_shared_cache"]
 "worlds.world_scenes" = ["explore.clear_world_removal_admin_keys"]

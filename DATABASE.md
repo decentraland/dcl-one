@@ -285,6 +285,8 @@ area's schema is an edge in `[edges]` like any other.
 | `land_authz.token_right`, `land_authz.authz_event` | `shop.account_listing_capture_token_right`, `shop.account_listing_capture_authz_event` | each row |
 | `land_authz.token_right`, `authz_event`, `estate_land`, `index_cursor` | `shop.account_listing_guard_reset` | a truncate |
 | `content.denylist`, `explore.satellite_region`, `explore_api.feature_flags`, `feature_flags_local`, `denylist_users`, `denylist_users_local` | `meta.advance_projection_revision` | each statement |
+| `camera_reel.withheld_revision`, `credits.packs_revision`, `shop.picks_revision`, `worlds.index_revision` | `meta.notify_shared_cache` | each insert, update, delete or truncate statement |
+| `explore.world_manifest` | `meta.notify_shared_cache` | each insert, delete, truncate or update of the CID, counts or fetch time |
 
 The time these functions add to their writes is not measured. Measure the
 write with and without the trigger before changing one.

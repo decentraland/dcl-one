@@ -1016,25 +1016,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .load_withheld()
         .await
         .context("loading camera_reel.withheld_blobs")?;
-    let camera_projection = camera_reel.clone();
-    jobs.watch_cache(
-        &pool,
-        "camera-withheld-reload",
-        "COALESCE((SELECT revision FROM camera_reel.withheld_revision WHERE singleton), 0)",
-        jobs::shared_cache::RECOVERY,
-        move |observed: Option<i64>| {
-            let state = camera_projection.clone();
-            async move {
-                if observed.is_some_and(|revision| state.has_withheld_revision(revision)) {
-                    return Ok(());
-                }
-                tokio::time::timeout(Duration::from_secs(5), state.load_withheld())
-                    .await
-                    .context("camera moderation reload timed out")??;
-                Ok(())
-            }
-        },
-    );
+    camera_reel.watch_withheld(&jobs);
     camera_reel.spawn_ranking_job(&jobs);
     builder.spawn_jobs(&jobs);
     camera_reel::events::spawn_retention_job(&camera_reel, &jobs);

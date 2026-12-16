@@ -236,11 +236,31 @@ impl State {
         }
     }
 
-    /// Load at startup, then probe a scalar revision on each replica follower.
-    pub fn has_withheld_revision(&self, revision: i64) -> bool {
-        self.withheld_revision
-            .load(std::sync::atomic::Ordering::Acquire)
-            == revision
+    /// Follow the committed moderation revision after the initial load.
+    pub fn watch_withheld(self: &Arc<Self>, jobs: &jobs::Jobs) {
+        use anyhow::Context;
+        let reader = self.clone();
+        jobs.watch_cache(
+            self.db.pool(),
+            "camera-withheld-reload",
+            "COALESCE((SELECT revision FROM camera_reel.withheld_revision WHERE singleton), 0)",
+            jobs::shared_cache::RECOVERY,
+            move |observed: Option<i64>| {
+                let state = reader.clone();
+                async move {
+                    let current = state
+                        .withheld_revision
+                        .load(std::sync::atomic::Ordering::Acquire);
+                    if observed == Some(current) {
+                        return Ok(());
+                    }
+                    tokio::time::timeout(jobs::shared_cache::RECOVERY, state.load_withheld())
+                        .await
+                        .context("camera moderation reload timed out")??;
+                    Ok(())
+                }
+            },
+        );
     }
 
     /// Retained deleted-photo hashes are scanned only after a committed change.

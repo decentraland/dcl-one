@@ -814,21 +814,32 @@ impl ContentState {
     /// freshness budget). A failed pass keeps the previous projection.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         let state = self.clone();
-        jobs.watch_cache(&self.pool, "content-denylist-reload",
-            "COALESCE((SELECT revision FROM meta.projection_revisions WHERE name='content-denylist'),0)",
-            RELOAD_INTERVAL, move |seen: Option<i64>| {
+        jobs.watch_cache(
+            &self.pool,
+            "content-denylist-reload",
+            crate::shared::cache::CONTENT_DENYLIST_REVISION,
+            RELOAD_INTERVAL,
+            move |seen: Option<i64>| {
                 let state = state.clone();
                 async move {
                     tokio::time::timeout(RELOAD_INTERVAL, async {
-                        if let Some(seen) = seen && state.denylist.operator_reload.lock().await
-                            .is_some_and(|(current, _)| current == seen) {
+                        if let Some(seen) = seen
+                            && state
+                                .denylist
+                                .operator_reload
+                                .lock()
+                                .await
+                                .is_some_and(|(current, _)| current == seen)
+                        {
                             return Ok(());
                         }
                         state.load_denylist().await?;
                         Ok(())
-                    }).await?
+                    })
+                    .await?
                 }
-            });
+            },
+        );
     }
 }
 
