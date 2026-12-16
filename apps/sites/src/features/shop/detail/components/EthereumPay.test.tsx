@@ -314,14 +314,30 @@ describe("EthereumPay", () => {
   describe("when it is an Estate", () => {
     const listing = { ...base.listing, contractAddress: net.estate };
     const FINGERPRINT = `0x${"ab".repeat(32)}` as const;
+    const AS_SHOWN = { fingerprint: FINGERPRINT, asShown: true };
 
     it("should buy the composition read when it opened", async () => {
-      mount({ listing, loadFingerprint: async () => FINGERPRINT });
+      mount({ listing, loadEstate: async () => AS_SHOWN });
       await waitFor(() => expect(lastPurchase()).toMatchObject({ kind: "legacy", fingerprint: FINGERPRINT }));
     });
 
+    it("should sell nothing when it doesn't hold the parcels the page shows", async () => {
+      mount({ listing, loadEstate: async () => ({ fingerprint: FINGERPRINT, asShown: false }) });
+      await waitFor(() => expect(screen.getByTestId("ethereum-notice")).toHaveAttribute("data-reason", "estate-changed"));
+      expect(hook.seen.every((purchase) => purchase === null)).toBe(true);
+      expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+    });
+
+    it("should still show what was sent for it then, with no new fee nor review to confirm", async () => {
+      show({ review: null, send: { kind: "fee-moved", steps: [{ step: "buy", state: "waiting" }], confirmedMax: 1n, fee: { likely: 1n, max: 2n }, ethBalance: 10n } as EthereumPurchaseView["send"] });
+      mount({ listing, underWay: true, loadEstate: async () => ({ fingerprint: FINGERPRINT, asShown: false }) });
+      expect(await screen.findByRole("alert")).toHaveTextContent("This listing changed");
+      fireEvent.click(screen.getByRole("button", { name: "Confirm the new fee" }));
+      expect(did.confirmFee).not.toHaveBeenCalled();
+    });
+
     it("should stop before the review when it can't be read", async () => {
-      mount({ listing, loadFingerprint: async () => Promise.reject(new Error("down")) });
+      mount({ listing, loadEstate: async () => Promise.reject(new Error("down")) });
       await waitFor(() => expect(screen.getByTestId("ethereum-notice")).toHaveAttribute("data-reason", "estate-unread"));
       expect(hook.seen.every((purchase) => purchase === null)).toBe(true);
     });
@@ -329,12 +345,12 @@ describe("EthereumPay", () => {
     it("should show what was already sent before it is read, and offer a new try only once it was", async () => {
       const tryAgain = vi.fn();
       show({ review: null, send: { kind: "unconfirmed" }, tryAgain });
-      let answer: (value: typeof FINGERPRINT) => void = () => {};
-      mount({ listing, underWay: true, loadFingerprint: () => new Promise((resolve) => (answer = resolve)) });
+      let answer: (value: typeof AS_SHOWN) => void = () => {};
+      mount({ listing, underWay: true, loadEstate: () => new Promise((resolve) => (answer = resolve)) });
       expect(screen.getByTestId("ethereum-send")).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
       await waitFor(() => expect(lastPurchase()).toMatchObject({ kind: "legacy", fingerprint: null }));
-      await act(async () => answer(FINGERPRINT));
+      await act(async () => answer(AS_SHOWN));
       await waitFor(() => expect(lastPurchase()).toMatchObject({ fingerprint: FINGERPRINT }));
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
       expect(tryAgain).toHaveBeenCalledOnce();
@@ -342,20 +358,20 @@ describe("EthereumPay", () => {
 
     it("should look for what was sent only once it was read, as what comes after it may be a new review", async () => {
       show({ review: null, send: { kind: "unconfirmed" } });
-      let answer: (value: typeof FINGERPRINT) => void = () => {};
-      mount({ listing, underWay: true, loadFingerprint: () => new Promise((resolve) => (answer = resolve)) });
+      let answer: (value: typeof AS_SHOWN) => void = () => {};
+      mount({ listing, underWay: true, loadEstate: () => new Promise((resolve) => (answer = resolve)) });
       await waitFor(() => expect(lastPurchase()).toMatchObject({ fingerprint: null }));
       expect(did.refresh).not.toHaveBeenCalled();
-      await act(async () => answer(FINGERPRINT));
+      await act(async () => answer(AS_SHOWN));
       await waitFor(() => expect(did.refresh).toHaveBeenCalledOnce());
     });
 
     it("should read it again from what was sent when it couldn't be read", async () => {
       show({ review: null, send: { kind: "unconfirmed" }, tryAgain: vi.fn() });
-      const loadFingerprint = vi.fn().mockRejectedValue(new Error("down"));
-      mount({ listing, underWay: true, loadFingerprint });
+      const loadEstate = vi.fn().mockRejectedValue(new Error("down"));
+      mount({ listing, underWay: true, loadEstate });
       fireEvent.click(await screen.findByRole("button", { name: "Check again" }));
-      await waitFor(() => expect(loadFingerprint).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(loadEstate).toHaveBeenCalledTimes(2));
       expect(did.refresh).not.toHaveBeenCalled();
     });
   });

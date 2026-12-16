@@ -6,6 +6,7 @@ import { useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BOOK } from "@shop/payment/fixtures";
+import { landNetwork } from "@shop/land/contracts";
 import type { EvmAddress } from "@shop/model/address";
 import { catalogClient, fixtureHost, RESELLER, ShopHarness } from "../../discovery/fixtures";
 import { invalidateShopQueries, peekShopQuery } from "@shop/discovery/queryCache";
@@ -25,7 +26,8 @@ vi.mock("@/features/shop/market/purchase/executeOrder", async (importOriginal) =
 const capability = vi.hoisted(() => ({ on: false }));
 vi.mock("@/features/shop/market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on, ethereumByEmailNow: () => capability.on }));
 vi.mock("@/features/shop/detail/components/EthereumPay", () => ({
-  default: ({ open, listing }: { open: boolean; listing: { tokenId: string; price: bigint } }) => (open ? <div data-testid="ethereum-pay">{`${listing.tokenId} for ${listing.price}`}</div> : null),
+  default: ({ open, subject, item, listing }: { open: boolean; subject: string; item: { kind: string }; listing: { tokenId: string; price: bigint; orderId: string | null; parcels?: object[] } }) =>
+    open ? <div data-testid="ethereum-pay">{`${listing.tokenId} for ${listing.price} | ${subject} | ${item.kind} | ${listing.orderId} | ${JSON.stringify(listing.parcels)}`}</div> : null,
 }));
 
 const { PRICE } = vi.hoisted(() => ({ PRICE: "4000000000000000000000" }));
@@ -226,12 +228,12 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
 });
 
 describe("an email account on a LAND for sale", () => {
-  const page = () => {
-    const client = catalogClient("ok", { "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") ? { data: [parcel(BOUGHT)], total: 1 } : { data: [], total: 0 }), "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 } });
+  const page = (row: object = parcel(BOUGHT), contractAddress: string = BOOK.land) => {
+    const client = catalogClient("ok", { "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") ? { data: [row], total: 1 } : { data: [], total: 0 }), "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 } });
     render(
       <ShopHarness session="web2" client={client}>
         <QueryClientProvider client={new QueryClient()}>
-          <LandBranch contractAddress={BOOK.land} tokenId={BOUGHT} viewer={BOOK.buyer} />
+          <LandBranch contractAddress={contractAddress} tokenId={BOUGHT} viewer={BOOK.buyer} />
         </QueryClientProvider>
       </ShopHarness>,
     );
@@ -249,10 +251,22 @@ describe("an email account on a LAND for sale", () => {
 
   it("buys it from its own address where it can, and still sees no offer, rent nor manage", async () => {
     capability.on = true;
+    listing = "trade";
     page();
     fireEvent.click(await screen.findByTestId("land-buy"));
-    expect(await screen.findByTestId("ethereum-pay")).toHaveTextContent(`${BOUGHT} for ${PRICE}`);
+    expect(await screen.findByTestId("ethereum-pay")).toHaveTextContent(`${BOUGHT} for ${PRICE} | This LAND | LAND | null | undefined`);
     expect(screen.queryByTestId("order-buy")).toBeNull();
     for (const id of ["make-offer", "land-rent", "land-manage"]) expect(screen.queryByTestId(id)).toBeNull();
+  });
+
+  it("calls an Estate an Estate, and hands the purchase its order and the parcels on the page", async () => {
+    capability.on = true;
+    listing = "legacy order";
+    const { nft, order } = parcel(BOUGHT);
+    const estate = landNetwork(1).estate;
+    const parcels = [{ x: 12, y: -4 }, { x: 13, y: -4 }];
+    page({ nft: { ...nft, category: "estate", contractAddress: estate, name: "Dragon City", data: { estate: { size: 2, parcels, description: null } } }, order: { ...order, contractAddress: estate }, rental: null }, estate);
+    fireEvent.click(await screen.findByTestId("land-buy"));
+    expect(await screen.findByTestId("ethereum-pay")).toHaveTextContent(`${BOUGHT} for ${PRICE} | This Estate | Estate | order-${BOUGHT} | ${JSON.stringify(parcels)}`);
   });
 });

@@ -9,7 +9,7 @@ import { rpcReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { landCategoryOf } from "@shop/land/contracts";
-import { readEstateFingerprint } from "@shop/land/estate";
+import { readEstateAsShown } from "@shop/land/estate";
 import type { TransakCurrency } from "@shop/checkout/lib/transak";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import type { ManaWei } from "@shop/model/money";
@@ -32,6 +32,8 @@ export type EthereumPayListing = EthereumListing & {
   /** A classic order's id; null for a trade. */
   orderId: string | null;
   marketplaceAddress?: string | null;
+  /** An Estate's parcels, as the page shows them: one that holds any others isn't what the buyer saw. */
+  parcels?: readonly { x: number; y: number }[];
 };
 
 export type EthereumPayProps = {
@@ -53,11 +55,11 @@ export type EthereumPayProps = {
   onBought(): void;
   onMyItems?(): void;
   loadTrade?: (tradeId: string) => Promise<Trade>;
-  loadFingerprint?: typeof estateFingerprint;
+  loadEstate?: typeof estateNow;
   env?: EthereumPurchaseEnv;
 };
 
-const estateFingerprint = (listing: EthereumListing, signal: AbortSignal) => readEstateFingerprint(rpcReader(listing.chainId), listing.contractAddress, listing.tokenId, signal);
+const estateNow = (listing: EthereumPayListing, signal: AbortSignal) => readEstateAsShown(rpcReader(listing.chainId), listing.contractAddress, listing.tokenId, listing.parcels ?? [], signal);
 
 /**
  * Which listing it is. A trade can't change: its price in MANA moves with the rate when it is set in USD. An order
@@ -139,21 +141,22 @@ function useFunding({ account, free, refresh }: { account: string | null; free: 
 
 /**
  * The purchase the dialog opened on, or why there is none. `reading`: it can show what was sent, but a new review waits
- * for the Estate's composition.
+ * for the Estate's composition. `changed`: the same, but the Estate isn't the one the page shows, so nothing new is bought.
  */
-function useListedPurchase({ item, listing, manaQuote, underWay, loadTrade = fetchTrade, loadFingerprint = estateFingerprint }: Omit<EthereumPayProps, "open">): {
+function useListedPurchase({ item, listing, manaQuote, underWay, loadTrade = fetchTrade, loadEstate = estateNow }: Omit<EthereumPayProps, "open">): {
   purchase: EthereumPurchase | null;
   fault: ShopEthereumNoticeReason | null;
   reading?: boolean;
+  changed?: boolean;
   retry?: () => void;
 } {
   const { tradeId } = listing;
   const estate = tradeId === null && landCategoryOf(listing.contractAddress)?.category === "estate";
   // Read for each opening and never kept: what is bought is what the node and the registry say now.
   const trade = useQuery({ queryKey: ["ethereum-pay-trade", tradeId], queryFn: () => loadTrade(tradeId!), enabled: tradeId !== null, staleTime: 0, gcTime: 0, retry: false, refetchOnWindowFocus: false });
-  const fingerprint = useQuery({
-    queryKey: ["ethereum-pay-fingerprint", listing.chainId, listing.contractAddress, listing.tokenId],
-    queryFn: ({ signal }) => loadFingerprint(listing, signal),
+  const now = useQuery({
+    queryKey: ["ethereum-pay-estate", listing.chainId, listing.contractAddress, listing.tokenId],
+    queryFn: ({ signal }) => loadEstate(listing, signal),
     enabled: estate,
     staleTime: 0,
     gcTime: 0,
@@ -166,20 +169,23 @@ function useListedPurchase({ item, listing, manaQuote, underWay, loadTrade = fet
     const fault = tradeFault(trade.data, listing, manaQuote != null);
     return fault ? { purchase: null, fault } : { purchase: { kind: "trade", trade: trade.data, manaQuote: manaQuote ?? null, item }, fault: null };
   }
-  const retry = fingerprint.isError ? () => void fingerprint.refetch() : undefined;
-  const reading = estate && !fingerprint.data;
+  const retry = now.isError ? () => void now.refetch() : undefined;
+  const reading = estate && !now.data;
   if (reading && !underWay) return { purchase: null, fault: retry ? "estate-unread" : null, retry };
+  const changed = estate && now.data?.asShown === false;
+  if (changed && !underWay) return { purchase: null, fault: "estate-changed" };
   const { chainId, contractAddress, tokenId, price, marketplaceAddress } = listing;
   const order = { contractAddress, tokenId, price: price.toString(), chainId, marketplaceAddress };
-  return { purchase: { kind: "legacy", order, fingerprint: fingerprint.data ?? null, item }, fault: null, reading, retry };
+  return { purchase: { kind: "legacy", order, fingerprint: now.data?.fingerprint ?? null, item }, fault: null, reading, changed, retry };
 }
 
 function PaySession(props: EthereumPayProps & { changed: boolean }) {
-  const { open, changed, subject, item, listing, onClose, onBought, onMyItems, env } = props;
+  const { open, subject, item, listing, onClose, onBought, onMyItems, env } = props;
   const qc = useQueryClient();
   const capable = useEthereumByEmail();
   const { account } = useShopWallet();
   const listed = useListedPurchase(props);
+  const changed = props.changed || !!listed.changed;
   // The purchase this opening is about, one object until the next: the hook reviews again whatever newer one it is given.
   const [held, setHeld] = useState<{ purchase: EthereumPurchase; reading: boolean } | null>(null);
   if (listed.purchase !== null && (held === null || (held.reading && !listed.reading))) setHeld({ purchase: listed.purchase, reading: !!listed.reading });
