@@ -70,8 +70,13 @@ export type ShopEthereumSendState =
    */
   | { kind: 'complete'; item: ShopEthereumItem; price?: bigint; steps: ShopEthereumCompleteSteps }
 
+/** What is being sent: a purchase, the approval an offer needs, or the cancellation of an offer. */
+export type ShopEthereumPurpose = 'purchase' | 'offer' | 'cancel'
+
 export type ShopEthereumSendProps = {
   state: ShopEthereumSendState
+  /** A purchase when missing. */
+  purpose?: ShopEthereumPurpose
   /** The last transaction sent, on the block explorer. */
   txUrl?: string | null
   /** `fee-moved` only: confirm the new fee. */
@@ -108,12 +113,31 @@ export type ShopEthereumSendProps = {
 }
 
 const TITLE = {
-  sending: 'Purchase in progress',
-  'fee-moved': 'The network fee went up',
-  failed: "The purchase didn't go through",
-  unconfirmed: 'Not confirmed yet',
-  complete: 'Purchase complete!'
+  purchase: {
+    sending: 'Purchase in progress',
+    'fee-moved': 'The network fee went up',
+    failed: "The purchase didn't go through",
+    unconfirmed: 'Not confirmed yet',
+    complete: 'Purchase complete!'
+  },
+  offer: {
+    sending: 'Authorizing your MANA',
+    'fee-moved': 'The network fee went up',
+    failed: "Your offer wasn't sent",
+    unconfirmed: 'Not confirmed yet',
+    complete: 'MANA authorized'
+  },
+  cancel: {
+    sending: 'Cancelling your offer',
+    'fee-moved': 'The network fee went up',
+    failed: "Your offer wasn't cancelled",
+    unconfirmed: 'Not confirmed yet',
+    complete: 'Offer cancelled'
+  }
 } as const
+
+/** What is sent, inside a sentence. */
+const THING = { purchase: 'your purchase', offer: 'the authorization', cancel: 'the cancellation' } as const
 
 const DONE = { approve: 'MANA authorized', buy: 'Bought', register: 'Registered' } as const
 const DOING = { approve: 'Authorizing MANA', buy: 'Buying', register: 'Registering' } as const
@@ -160,7 +184,9 @@ const REFUSED: Record<ShopEthereumRefusal, string> = {
 }
 
 /** `charged`: a step before it went through, or reached Ethereum, and cost its fee (the steps list says which). */
-function failedLead(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, charged: boolean): string {
+function failedLead(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, charged: boolean, purpose: ShopEthereumPurpose): string {
+  if (purpose !== 'purchase' && state.reason === 'reverted')
+    return purpose === 'offer' ? "The network turned the authorization down. Your offer wasn't sent and your MANA wasn't spent." : 'The network turned the cancellation down, so your offer is still open.'
   if (state.reason !== 'rejected')
     return state.reason === 'reverted'
       ? "The network turned the purchase down (someone may have bought it first). Your MANA wasn't spent."
@@ -205,8 +231,10 @@ function Body({
   onDismiss,
   onMyItems,
   usd,
+  purpose = 'purchase',
   onClose
 }: Omit<ShopEthereumSendProps, 'returnFocusRef'>): ReactNode {
+  const thing = THING[purpose]
   // "Done", not "Close": the title bar's close already has that name, and two controls named alike can't be told apart.
   const done = (
     <Button size="lg" variant="secondary" className={dialog.wide} onClick={onClose}>
@@ -220,7 +248,7 @@ function Body({
         <Status art={<Spinner variant="thick" size={40} aria-hidden />}>
           {allSent
             ? "Sent to Ethereum. It can take a few minutes; closing this doesn't stop it."
-            : 'Sending to Ethereum. It can take a few minutes; keep this open until the purchase is sent.'}
+            : `Sending to Ethereum. It can take a few minutes; keep this open until ${purpose === 'purchase' ? 'the purchase' : thing} is sent.`}
         </Status>
         <Steps steps={state.steps} />
         <div className={dialog.action}>
@@ -239,8 +267,8 @@ function Body({
       <>
         <Status>
           {sentSome
-            ? 'Ethereum got busier before we sent the rest of your purchase, and its fee rose past what you confirmed. Nothing else was sent.'
-            : 'Ethereum got busier before we sent your purchase, and the fee rose past what you confirmed. Nothing was sent and nothing was charged.'}
+            ? `Ethereum got busier before we sent the rest${purpose === 'purchase' ? ' of your purchase' : ''}, and its fee rose past what you confirmed. Nothing else was sent.`
+            : `Ethereum got busier before we sent ${thing}, and the fee rose past what you confirmed. Nothing was sent and nothing was charged.`}
         </Status>
         {sentSome ? <Steps steps={state.steps} /> : null}
         <dl className={dialog.box}>
@@ -304,7 +332,7 @@ function Body({
       .join(' ')
     return (
       <>
-        <Status art={<Illustration src={illustrationError} />}>{failedLead(state, charged)}</Status>
+        <Status art={<Illustration src={illustrationError} />}>{failedLead(state, charged, purpose)}</Status>
         {state.steps.length > 0 ? <Steps steps={state.steps} /> : null}
         <div className={dialog.action}>
           {note ? <p className={dialog.footnote}>{note}</p> : null}
@@ -344,10 +372,10 @@ function Body({
     <>
       <Status art={<GeneralTime size={40} aria-hidden="true" focusable="false" />}>
         {onTryAgain
-          ? "Ethereum doesn't have your purchase anymore, so it probably won't go through. If you try again, the new purchase takes its place: you can't be charged for both."
+          ? `Ethereum doesn't have ${thing} anymore, so it probably won't go through. If you try again, the new one takes its place: you can't be charged for both.`
           : onDismiss
             ? "Ethereum doesn't have your purchase anymore, so it probably won't go through. It's no longer on sale here, so there is nothing to try again."
-            : "Ethereum hasn't confirmed your purchase yet. It can still go through: check Etherscan before trying again."}
+            : `Ethereum hasn't confirmed ${thing} yet. It can still go through: check Etherscan before trying again.`}
       </Status>
       <div className={dialog.action}>
         <ShopEthereumExplorer txUrl={txUrl} />
@@ -388,7 +416,7 @@ export function ShopEthereumSend({ state, onClose, returnFocusRef, ...body }: Sh
       </>
     ) : undefined
   return (
-    <Modal layout="titled" title={TITLE[state.kind]} onClose={onClose} returnFocusRef={returnFocusRef} actions={actions}>
+    <Modal layout="titled" title={TITLE[body.purpose ?? 'purchase'][state.kind]} onClose={onClose} returnFocusRef={returnFocusRef} actions={actions}>
       <div className={dialog.column} data-testid="ethereum-send" data-state={state.kind}>
         <Body state={state} onClose={onClose} {...body} />
       </div>

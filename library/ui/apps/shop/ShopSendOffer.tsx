@@ -18,6 +18,7 @@ import { ItemThumb } from '../../components/ItemThumb/ItemThumb'
 import { Modal } from '../../components/Modal/Modal'
 import { ProfilePic } from '../../components/ProfilePic/ProfilePic'
 import type { RarityTagRarity } from '../../components/RarityTag/RarityTag'
+import { ShopEthereumFundsCheck, type ShopEthereumFundsCheckProps } from './ShopEthereumFundsCheck'
 import illustrationSuccess from './assets/modal/illustration-success.png'
 import { ShopManaMark } from './ShopManaMark'
 import styles from './ShopSendOffer.module.css'
@@ -51,6 +52,12 @@ export type ShopSendOfferApproval = {
   chain: string
 }
 
+/**
+ * What an email account needs to send the offer on Ethereum from its own address: its MANA, and ETH for the approval's
+ * network fee. `covered`: the MANA is already authorized, so nothing is paid.
+ */
+export type ShopSendOfferEthereum = { kind: 'covered' } | ({ kind: 'pays' } & Omit<ShopEthereumFundsCheckProps, 'feeOnly'>)
+
 export type ShopSendOfferStep =
   | {
       /** The price and the expiration date, then Send offer. */
@@ -68,6 +75,10 @@ export type ShopSendOfferStep =
       minExpiresAt: string
       onExpiresAt: (value: string) => void
       expiresAtError?: string
+      /** Under the fields: how long the offer lasts and what ending it sooner takes. */
+      expiryNote?: string
+      /** An email account's offer on Ethereum: what it needs, under the fields. */
+      ethereum?: ShopSendOfferEthereum
       /** The write's progress or failure, or what the form still waits for, under the fields. */
       status?: ReactNode
       /** A write is running: the fields and the close button wait. */
@@ -207,6 +218,12 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
               onChange={(event) => step.onExpiresAt(event.target.value)}
             />
           </div>
+          {step.expiryNote ? <p className={styles.note}>{step.expiryNote}</p> : null}
+          {step.ethereum?.kind === 'covered' ? (
+            <p className={styles.note}>Your MANA is already authorized, so sending this offer costs no network fee.</p>
+          ) : step.ethereum ? (
+            <ShopEthereumFundsCheck {...step.ethereum} />
+          ) : null}
           {spelledOut ? (
             <p id={amountId} className={styles.amount}>
               You&apos;re offering <ShopManaMark network={spelledOut.network} size={16} tip={false} /> <strong>{spelledOut.amount} MANA</strong>

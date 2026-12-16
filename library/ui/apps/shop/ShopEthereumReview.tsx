@@ -53,6 +53,8 @@ export type ShopEthereumReviewProps = {
   steps: readonly ShopEthereumStep[]
   /** MANA/USD and ETH/USD: the price and the fee show about what they are in USD. */
   usd?: ShopEthereumUsd
+  /** MANA wei of the account's open offers that this purchase leaves without their authorization; none when it leaves it. */
+  openOffers?: bigint
   /** It can't be confirmed: the review says why and what to do, with no button to confirm. */
   blocked?: ShopEthereumBlock | null
   onConfirm(): void
@@ -95,6 +97,7 @@ export function ShopEthereumReview({
   fee,
   steps,
   usd,
+  openOffers,
   blocked,
   onConfirm,
   onClose,
@@ -167,6 +170,12 @@ export function ShopEthereumReview({
               checked={accepted === price}
               onCheckedChange={(checked) => setAccepted(checked ? price : null)}
             />
+          </Alert>
+        ) : null}
+        {openOffers && !blocked ? (
+          <Alert tone="info">
+            It uses the MANA you authorized for your open offers ({formatMana(openOffers as ManaWei, { group: true })} MANA). To keep them valid, authorize
+            them again in My offers after you buy.
           </Alert>
         ) : null}
         <div className={dialog.action}>
