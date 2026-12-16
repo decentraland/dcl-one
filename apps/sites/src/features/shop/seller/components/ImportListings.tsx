@@ -304,11 +304,13 @@ function LeftUnlisted({ account, moving, query }: { account: string; moving: rea
           tone="warning"
           className={styles.unlisted}
           data-testid="shop-import-unsure"
-          control={dismiss(unsure)}
-          action={
-            <Button variant="inline" aria-disabled={query.isFetching || undefined} onClick={() => void query.refetch()}>
-              {query.isFetching ? "Checking…" : "Check again"}
-            </Button>
+          control={
+            <div className={styles.unlistedActions}>
+              <Button size="sm" variant="secondary" aria-disabled={query.isFetching || undefined} onClick={() => void query.refetch()}>
+                {query.isFetching ? "Checking…" : "Check again"}
+              </Button>
+              {dismiss(unsure)}
+            </div>
           }
         >
           We couldn&apos;t confirm whether {unsure.length === 1 ? "the old listing of" : "the old listings of"} {names(unsure)} {unsure.length === 1 ? "was" : "were"} removed.
