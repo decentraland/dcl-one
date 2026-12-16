@@ -527,6 +527,15 @@ impl CoreState {
     /// those of owners it failed to evaluate.
     pub async fn quota_pass(&self) -> anyhow::Result<()> {
         let started = chrono::Utc::now().naive_utc();
+        // An unlimited source cannot create a block. Existing blocks still need
+        // the regular owner checks and transactional restoration notices.
+        if !self.allowance.is_limited()
+            && !sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM worlds.quota_blocks)")
+                .fetch_one(&self.pool)
+                .await?
+        {
+            return Ok(());
+        }
         let rows: Vec<(String, Option<String>)> = sqlx::query_as(
             "SELECT w.name, w.owner FROM worlds.worlds w \
               WHERE w.mirror_source IS NULL \
