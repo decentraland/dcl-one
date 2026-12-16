@@ -40,6 +40,7 @@ function intentFor(account: string, venue: EthereumVenue, amount: bigint): Ether
     venue,
     approve: { token: MANA, spender: venue.kind === "name" ? venue.controller : venue.marketplace, amount, reset: false },
     fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n, gas: { approve: 60_000n, buy: 300_000n } },
+    clock: venue.kind === "trade" ? { chain: BigInt(NOW / 1000), device: NOW } : null,
   };
 }
 
@@ -585,7 +586,12 @@ describe("the Ethereum purchase sender", () => {
       expect(records.read(signer.address)).toEqual([]);
     };
 
-    it("should drop the signature of a trade that expired", async () => {
+    it.each([
+      ["right", 0],
+      ["a year ahead", 365 * 86_400_000],
+      ["a year behind", -365 * 86_400_000],
+    ])("should drop the signature of a trade that expired, with this device's clock %s", async (_, off) => {
+      clock += off;
       const t = {
         signer: SELLER,
         signature: `0x${"11".repeat(65)}` as Hex,
@@ -595,7 +601,7 @@ describe("the Ethereum purchase sender", () => {
       };
       for (const [fn, result] of [["paused", false], ["cancelledSignatures", false], ["signatureUses", 0n], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, TRADES, TRADES_STATE, fn, result);
       scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
-      const intent = intentFor(signer.address, { kind: "trade", marketplace: TRADES, nft: { contract: net.land.toLowerCase(), tokenId: 7n }, trade: t, manaCap: 5n }, 5n);
+      const intent = { ...intentFor(signer.address, { kind: "trade", marketplace: TRADES, nft: { contract: net.land.toLowerCase(), tokenId: 7n }, trade: t, manaCap: 5n }, 5n), clock: { chain: chain.time, device: clock } };
       await expect(sendWhile(() => (clock += 31_000), intent)).rejects.toMatchObject({ reason: "intent", cause: "listing-ended" });
       nothingLeft();
     });

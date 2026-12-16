@@ -1083,20 +1083,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .load_withheld()
         .await
         .context("loading camera_reel.withheld_blobs")?;
-    let camera_projection = camera_reel.clone();
-    jobs.spawn_periodic(
-        "camera-withheld-reload",
-        jobs::PeriodicCfg::every(Duration::from_secs(5)).after_first_interval(),
-        move |_ctx| {
-            let state = camera_projection.clone();
-            async move {
-                tokio::time::timeout(Duration::from_secs(5), state.load_withheld())
-                    .await
-                    .context("camera moderation reload timed out")??;
-                Ok(())
-            }
-        },
-    );
+    camera_reel.watch_withheld(&jobs);
     camera_reel.spawn_ranking_job(&jobs);
     builder.spawn_jobs(&jobs);
     camera_reel::events::spawn_retention_job(&camera_reel, &jobs);
@@ -1475,7 +1462,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         outfits.eip1654.clone(),
     ));
     subscriptions.spawn_jobs(&jobs);
-    stage5_ops.credits.credits.spawn_packs_reload(&jobs);
+    stage5_ops.credits.credits.watch_packs(&jobs);
     stage5_ops.credits.start_receipts(
         shop::credits::receipts::Sender {
             mailer: Arc::new(adapters::ShopMailer(social.notifications.email.clone())),
@@ -1848,6 +1835,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         },
     );
     jobs.verify_lease_names().await?;
+    jobs.start_expiry_dispatcher();
     jobs.start_notification_dispatcher();
     run_http(addr, app, connector_lifecycle, &jobs, social.badges.clone()).await
 }
@@ -1877,17 +1865,21 @@ fn spawn_rate_limit_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
 fn spawn_handoff_pin_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
     use storage::gc::handoff;
     const MAX_BATCHES: usize = 20;
-    jobs.spawn_periodic_leased(
+    jobs.register_expiry(
         handoff::SWEEP_JOB,
         jobs::PeriodicCfg::every(handoff::SWEEP_INTERVAL),
-        move |_ctx| {
+        move |ctx| {
             let pool = pool.clone();
             async move {
+                let mut deleted = 0;
                 for _ in 0..MAX_BATCHES {
-                    if handoff::sweep(&pool).await? < handoff::SWEEP_BATCH.unsigned_abs() {
+                    let count = handoff::sweep(&pool).await?;
+                    deleted += count;
+                    if count < handoff::SWEEP_BATCH.unsigned_abs() {
                         break;
                     }
                 }
+                ctx.progress(format!("{deleted} expired handoff pins deleted"));
                 Ok(())
             }
         },
