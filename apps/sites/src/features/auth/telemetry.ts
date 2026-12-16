@@ -73,10 +73,18 @@ const EXPECTED_FAILURES: ReadonlySet<AuthErrorCategory> = new Set([
   "invalid_code",
 ]);
 
-/** A plain token read off a failure (its name or code), or nothing: never free text, which can carry personal data. */
-function token(value: unknown): string {
-  const text = typeof value === "number" ? String(value) : typeof value === "string" ? value : "";
-  return /^[\w.-]{1,60}$/.test(text) ? text : "";
+/**
+ * A failure's name as reported: a class name in letters alone (`TypeError`, `ErrorUnlockingWallet`), or nothing. Digits
+ * are refused, so a wallet address or a request id a provider puts there never passes.
+ */
+function errorName(value: unknown): string {
+  return typeof value === "string" && /^[A-Z][A-Za-z]{0,59}$/.test(value) ? value : "";
+}
+
+/** A failure's code as reported: a bounded integer (`-32603`) or a symbolic constant (`ACTION_REJECTED`), or nothing. */
+function errorCode(value: unknown): string {
+  if (typeof value === "number") return Number.isInteger(value) && Math.abs(value) < 1_000_000 ? String(value) : "";
+  return typeof value === "string" && /^[A-Z][A-Z_]{0,59}$/.test(value) ? value : "";
 }
 
 /**
@@ -89,8 +97,8 @@ export function reportUnexpectedFailure(error: unknown, context: string): void {
     const category = authErrorCategory(error);
     if (EXPECTED_FAILURES.has(category)) return;
     const failure = (error && typeof error === "object" ? error : {}) as { code?: unknown; name?: unknown };
-    const name = token(failure.name) || (error instanceof Error ? "Error" : typeof error);
-    const code = token(failure.code);
+    const name = errorName(failure.name) || (error instanceof Error ? "Error" : typeof error);
+    const code = errorCode(failure.code);
     console.error(`[auth] unexpected failure in ${context} (${category}): ${name}${code ? ` (code ${code})` : ""}`);
   } catch {
     // Reporting must never throw back into the caller's catch block.

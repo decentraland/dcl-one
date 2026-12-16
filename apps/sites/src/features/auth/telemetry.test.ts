@@ -221,6 +221,22 @@ describe("reportUnexpectedFailure", () => {
     logged.mockRestore();
   });
 
+  it("never reports a wallet address or a request id put in a failure's name or code", () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const id = "3f2b8c1e-9d4a-4b6f-8e2a-1c5d7f9a0b3e";
+    reportUnexpectedFailure({ name: ACCOUNT, code: id }, "Social sign-in");
+    reportUnexpectedFailure({ name: id, code: ACCOUNT }, "Social sign-in");
+    reportUnexpectedFailure({ name: "ProviderError", code: "SERVER_ERROR" }, "Social sign-in");
+    reportUnexpectedFailure({ name: "ProviderError", code: 12_345_678_901 }, "Social sign-in");
+    expect(logged.mock.calls).toEqual([
+      ["[auth] unexpected failure in Social sign-in (unknown): object"],
+      ["[auth] unexpected failure in Social sign-in (unknown): object"],
+      ["[auth] unexpected failure in Social sign-in (unknown): ProviderError (code SERVER_ERROR)"],
+      ["[auth] unexpected failure in Social sign-in (unknown): ProviderError"],
+    ]);
+    logged.mockRestore();
+  });
+
   it("leaves out what a person or their device causes: a refusal, a locked wallet, the network, a wrong code", () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     reportUnexpectedFailure(Object.assign(new Error("User rejected the request."), { code: 4001 }), "Browser wallet sign-in");

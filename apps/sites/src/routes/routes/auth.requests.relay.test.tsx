@@ -20,6 +20,20 @@ vi.hoisted(() => {
 });
 
 vi.mock("@/data/lib/auth/context", () => ({ useAuth: () => ({ disconnect: vi.fn(async () => {}) }) }));
+const tracker = vi.hoisted(() => ({
+  interaction: vi.fn(),
+  classified: vi.fn(),
+  approved: vi.fn(),
+  denied: vi.fn(),
+  outcomeSent: vi.fn(),
+  expired: vi.fn(),
+  deepLinkFailed: vi.fn(),
+  deepLinkOpened: vi.fn(),
+}));
+vi.mock("@/features/auth/telemetry", async (original) => ({
+  ...(await original<typeof import("@/features/auth/telemetry")>()),
+  useRequestTracker: () => tracker,
+}));
 
 import AuthRequestRoute from "./auth.requests.$id";
 
@@ -50,6 +64,8 @@ type Node = {
   /** Whether the n-th read finds the request already read by the app (410, with `relay` when there is one). */
   gone?: (read: number) => boolean;
   answer?: () => { status: number; body: unknown } | Promise<{ status: number; body: unknown }>;
+  /** The auth API's answer to the page's outcome post (taken when absent). */
+  outcome?: () => { status: number; body: unknown };
 };
 
 function serve(
@@ -86,7 +102,10 @@ function serve(
         });
       }
       if (url.endsWith("/validation")) return json({ requiresValidation: false });
-      if (url.endsWith("/outcome")) return json({});
+      if (url.endsWith("/outcome")) {
+        const answer = node.outcome?.();
+        return answer ? json(answer.body, answer.status) : json({});
+      }
       if (url.endsWith("/internal/thirdweb-sign")) return json({ signature: SIGNATURE });
       if (url === "/transactions-api/v1/transactions") {
         const answer = await node.answer?.();
@@ -708,5 +727,44 @@ describe("a tip whose call another device relays: the node's relay holds the req
     expect(await screen.findByText(/^Success!/, undefined, settled)).toBeTruthy();
     expect(posts(calls, "/transactions")).toHaveLength(1);
     expect(posts(calls, "/outcome")).toEqual([]);
+  });
+});
+
+describe("a relayed call's outcome in the page's analytics", () => {
+  const tipRequest = { method: "eth_sendTransaction", params: [{ from: ACCOUNT, to: POLYGON_MANA, data: tip }] };
+  // The node's relay stores the outcome of a call it settled before the page posts it, so the post reads as answered.
+  const alreadyAnswered = () => ({ status: 400, body: { error: `Request with id "${REQUEST_ID}" already has a response` } });
+
+  it("counts a sent tip's hash once, though the node stored it before the page's post", async () => {
+    browserWallet();
+    serve(tipRequest, undefined, { outcome: alreadyAnswered });
+    open();
+    await confirmTransfer();
+    expect(await screen.findByText("Success! 10 MANA tip sent to")).toBeTruthy();
+    await waitFor(() => expect(tracker.outcomeSent).toHaveBeenCalledTimes(1));
+    expect(tracker.outcomeSent).toHaveBeenCalledWith({ sender: ACCOUNT, result: TX_HASH });
+  });
+
+  it("counts a call of unknown fate as an error outcome, though the node stored it first", async () => {
+    browserWallet();
+    serve(tipRequest, undefined, {
+      answer: () => ({
+        status: 409,
+        body: { ok: false, code: "request_answered", message: "The approval request was already answered." },
+      }),
+      outcome: () => ({ status: 410, body: { error: `Request with id "${REQUEST_ID}" has already been fulfilled` } }),
+    });
+    open();
+    await confirmTransfer();
+    expect(await screen.findByText(/couldn't confirm/)).toBeTruthy();
+    await waitFor(() => expect(tracker.outcomeSent).toHaveBeenCalledTimes(1));
+    expect(tracker.outcomeSent.mock.calls[0]?.[0]).toMatchObject({ sender: ACCOUNT, error: { code: expect.any(Number) } });
+  });
+
+  it("counts nothing for a call another device sent, which the page only shows", async () => {
+    serve(tipRequest, undefined, { relay: () => ({ state: "sent", txHash: TX_HASH }) });
+    open();
+    expect(await screen.findByText("Approved")).toBeTruthy();
+    expect(tracker.outcomeSent).not.toHaveBeenCalled();
   });
 });

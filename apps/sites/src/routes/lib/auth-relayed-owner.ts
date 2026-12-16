@@ -15,6 +15,7 @@ import {
   forgetRelayedSubmission,
   markRelayedSubmissionDelivered,
   settleRelayedSubmission,
+  type Ending,
   type Settlement,
   type SubmissionClaim,
   type SubmissionOutcome,
@@ -52,8 +53,11 @@ export type SubmissionOwner = {
   abandon: (why?: Abandonment) => void;
 };
 
-/** Posts the outcome to the auth API: true when the request now has an answer (auth-api-client.ts `deliverOutcome`). */
-export type Deliver = (sender: string, outcome: SubmissionOutcome) => Promise<boolean>;
+/**
+ * Posts the outcome to the auth API: true when the request now has an answer (auth-api-client.ts `deliverOutcome`).
+ * `ending` says how the call ended, so the post knows whether the node's relay already stored this outcome.
+ */
+export type Deliver = (sender: string, outcome: SubmissionOutcome, ending: Ending) => Promise<boolean>;
 
 /** How long the owner waits before each further attempt once no page shows it. */
 const OWNER_RETRY_DELAYS_MS: readonly number[] = [2_000, 8_000];
@@ -127,7 +131,7 @@ export function ownSubmission(
     if (ended || !settlement || delivery === "delivering" || delivery === "delivered") return;
     delivery = "delivering";
     notify();
-    const told = await deliver(sender, settlement.outcome).catch(() => false);
+    const told = await deliver(sender, settlement.outcome, settlement.ending).catch(() => false);
     if (ended) return;
     if (told) {
       markRelayedSubmissionDelivered(requestId, settlement);

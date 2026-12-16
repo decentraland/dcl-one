@@ -358,6 +358,23 @@ function originOf(url: string): string {
 }
 
 /**
+ * A page URL fit for a log or an error report. A sign-in page keeps only the site's origin and its route
+ * (authPagePath): its query and fragment carry a nested `redirectTo` (a Cast link's streaming key, URL-encoded), OAuth
+ * `state` and a phone app's user and session ids, which no parameter list can name in full. Any other page drops its
+ * credential parameters and paths (withoutSensitiveParams).
+ */
+export function reportedPageUrl(raw: string): string {
+  let pathname: string;
+  try {
+    pathname = new URL(raw, "http://local.invalid").pathname;
+  } catch {
+    pathname = raw.split(/[?#]/, 1)[0] ?? "";
+  }
+  if (!/^\/auth(\/|$)/i.test(pathname)) return withoutSensitiveParams(raw);
+  return `${originOf(raw)}${authPagePath(pathname)}`;
+}
+
+/**
  * The page as the auth source records it, from an allowlist: the route, the site's origin, the referring site's origin,
  * and nothing the visitor's URL or the referring page carries. Sign-in URLs and the pages that link to them hold
  * personal data and short-lived capabilities (an invite's wallet in the path or the query, an e-mail, a desktop sign-in's
