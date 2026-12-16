@@ -77,6 +77,21 @@ describe("oneAtATime", () => {
     expect(run).not.toHaveBeenCalled();
   });
 
+  it("should run nothing, and let go, when its dialog closes while the lock is being granted", async () => {
+    const { request } = (navigator as unknown as { locks: { request: (...args: unknown[]) => Promise<unknown> } }).locks;
+    let grant = () => {};
+    const granted = new Promise<void>((resolve) => (grant = resolve));
+    vi.stubGlobal("navigator", { locks: { request: async (...args: unknown[]) => (await granted, request(...args)) } });
+    const closed = new AbortController();
+    const run = vi.fn(async () => 7);
+    const asked = oneAtATime(ACCOUNT, 1, run, closed.signal);
+    closed.abort(new Error("closed"));
+    grant();
+    await expect(asked).rejects.toThrow("closed");
+    expect(run).not.toHaveBeenCalled();
+    expect(held.size).toBe(0);
+  });
+
   it("should let go when what it runs fails, and say why", async () => {
     await expect(oneAtATime(ACCOUNT, 1, () => Promise.reject(new Error("no")))).rejects.toThrow("no");
     expect(held.size).toBe(0);
