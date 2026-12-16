@@ -125,7 +125,8 @@ export interface NotificationSummary {
   fitImage?: boolean
 }
 
-/** A Credits notification carries no picture: the design system's reward icon stands for it, as in the Sites inbox. */
+/** A Credits notification: with no picture of its own, the design system's reward icon stands for it. The Sites inbox
+ *  draws that icon for every Credits notification, also for one that carries a picture. */
 export const isCredits = (n: AppNotification): boolean => n.type.startsWith('credits_')
 
 export function summarize(n: AppNotification): NotificationSummary {

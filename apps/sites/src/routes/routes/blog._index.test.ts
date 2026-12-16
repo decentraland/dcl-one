@@ -344,7 +344,7 @@ describe("blog meta", () => {
       let tags: Tags;
 
       beforeEach(() => {
-        tags = categoryMeta({ matches: [root], loaderData: listData({ kind: "category", title: "Platform", subtitle: "About" }) } as never);
+        tags = categoryMeta({ matches: [root], location: { search: "" }, loaderData: listData({ kind: "category", title: "Platform", subtitle: "About" }) } as never);
       });
 
       it("should title and describe it after the category", () => {
@@ -357,7 +357,7 @@ describe("blog meta", () => {
 
     describe("and it has no description", () => {
       it("should use the blog's default description", () => {
-        expect(content(categoryMeta({ matches: [root], loaderData: listData({ kind: "category", title: "Platform", subtitle: "" }) } as never), "description")).toEqual([
+        expect(content(categoryMeta({ matches: [root], location: { search: "" }, loaderData: listData({ kind: "category", title: "Platform", subtitle: "" }) } as never), "description")).toEqual([
           BLOG_DEFAULT_DESCRIPTION,
         ]);
       });
@@ -365,13 +365,13 @@ describe("blog meta", () => {
 
     describe("and it is missing", () => {
       it("should answer the not-found head", () => {
-        expect(categoryMeta({ matches: [root], loaderData: { state: "not-found", kind: "category" } } as never)).toEqual(notFoundMeta());
+        expect(categoryMeta({ matches: [root], location: { search: "" }, loaderData: { state: "not-found", kind: "category" } } as never)).toEqual(notFoundMeta());
       });
     });
 
     describe("and the CMS is unavailable", () => {
       it("should answer the blog's default card", () => {
-        const tags = categoryMeta({ matches: [root], loaderData: { state: "unavailable" } } as never);
+        const tags = categoryMeta({ matches: [root], location: { search: "" }, loaderData: { state: "unavailable" } } as never);
         expect(titleOf(tags)).toBe("Decentraland Blog");
         expect(content(tags, "description")).toEqual([BLOG_DEFAULT_DESCRIPTION]);
       });
@@ -383,7 +383,7 @@ describe("blog meta", () => {
       let tags: Tags;
 
       beforeEach(() => {
-        tags = authorMeta({ matches: [root], loaderData: listData({ kind: "author", title: "Jane", subtitle: "Writes things" }) } as never);
+        tags = authorMeta({ matches: [root], location: { search: "" }, loaderData: listData({ kind: "author", title: "Jane", subtitle: "Writes things" }) } as never);
       });
 
       it("should title it as the author's posts", () => {
@@ -395,7 +395,7 @@ describe("blog meta", () => {
 
     describe("and it is missing", () => {
       it("should answer the not-found head", () => {
-        expect(authorMeta({ matches: [root], loaderData: { state: "not-found", kind: "author" } } as never)).toEqual(notFoundMeta());
+        expect(authorMeta({ matches: [root], location: { search: "" }, loaderData: { state: "not-found", kind: "author" } } as never)).toEqual(notFoundMeta());
       });
     });
   });
@@ -594,6 +594,12 @@ describe("blog list previews", () => {
     installFakeCms();
     const result = await call(load, path + "?utm_source=link", params);
     const tags = head(postArgs(result.data, path));
+    const paged = (search: string) => head({ loaderData: { ...result.data, total: 8 }, matches: [root], location: { search } } as never);
+    const page = paged("?page=2&utm_source=x");
+    expect(canonicalHrefs(paged("?page=9"))).toEqual([BASE + path + "?page=2"]);
+    expect(canonicalHrefs(paged("?page=-1"))).toEqual([BASE + path]);
+    expect(canonicalHrefs(page)).toEqual([BASE + path + "?page=2"]);
+    expect(content(page, "og:url")).toEqual(canonicalHrefs(page));
     expect(canonicalHrefs(tags)).toEqual([BASE + path]);
     expect(content(tags, "og:url")).toEqual([BASE + path]);
     expect(content(tags, "og:image")).toEqual([`https://images.example/${asset}.png`]);
@@ -609,7 +615,9 @@ describe("blog list previews", () => {
 
   it("shares only the normalized search term", () => {
     const tags = searchMeta({ loaderData: listData(), matches: rootMatches(BASE), location: { search: "?q=A%26B%20%2B&token=secret" } } as never);
-    expect(canonicalHrefs(tags)).toEqual([BASE + "/blog/search?q=A%26B+%2B"]);
+    expect(canonicalHrefs(tags)).toEqual([]);
+    expect(content(tags, "robots")).toEqual(["noindex"]);
+    expect(content(tags, "og:title")[0]).toContain("A&B +");
     expect(content(tags, "og:url")).toEqual(canonicalHrefs(tags));
   });
 

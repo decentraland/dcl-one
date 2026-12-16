@@ -177,6 +177,7 @@ describe("the send records", () => {
     ["a success without its block", { ...fresh, outcome: "success", settledAt: now - 1 }],
     ["an outcome without when it was learned", { ...fresh, outcome: "dropped" }],
     ["a block that is no number", { ...fresh, block: "0x1" }],
+    ["a price that is no number", { ...fresh, price: "1.5" }],
     ["nothing", null],
   ])("should not read past an entry with %s: it could be a step on its way", (_name, bad) => {
     expect(() => liveRecords([fresh, bad], now)).toThrow(RecordsUnreadableError);
@@ -196,9 +197,47 @@ describe("the send records", () => {
     for (const bad of ["{", "", "null", "{}", `"[]"`]) {
       data.set(KEY, bad);
       expect(() => store.read(ACCOUNT), bad).toThrow(RecordsUnreadableError);
-      expect(store.show(ACCOUNT)).toEqual([]);
+      expect(localRecordStore(() => now).show(ACCOUNT)).toEqual([]);
+      expect(store.show(ACCOUNT), bad).toEqual([fresh]);
       expect(data.get(KEY)).toBe(bad);
     }
+  });
+
+  it("should still know, until the page is closed, what it read or wrote and the browser lost", () => {
+    const data = new Map<string, string>();
+    useStorage(working(data));
+    const other = { ...fresh, hash: `0x${"0b".repeat(32)}` as const };
+    const writer = localRecordStore(() => now);
+    writer.write(ACCOUNT, [fresh]);
+    const reader = localRecordStore(() => now);
+    expect(reader.show(ACCOUNT.toUpperCase().replace("0X", "0x"))).toEqual([fresh]);
+    data.clear();
+    for (const store of [writer, reader]) {
+      expect(store.read(ACCOUNT)).toEqual([fresh]);
+      expect(store.show(ACCOUNT)).toEqual([fresh]);
+      expect(store.read(`0x${"b2".repeat(20)}`)).toEqual([]);
+    }
+    expect(localRecordStore(() => now).read(ACCOUNT)).toEqual([]);
+    // Another tab wrote since: what is kept counts, with what it lacks, and a settle keeps it all again.
+    data.set(KEY, JSON.stringify([other]));
+    expect(reader.read(ACCOUNT)).toEqual([other, fresh]);
+    settleRecords(reader, ACCOUNT, [{ ...fresh, outcome: "dropped", settledAt: now }]);
+    expect(JSON.parse(data.get(KEY)!)).toEqual([other, { ...fresh, outcome: "dropped", settledAt: now }]);
+  });
+
+  it("should take what is kept over what it saw before, and forget what is too old to matter", () => {
+    const data = new Map<string, string>();
+    useStorage(working(data));
+    let clock = now;
+    const store = localRecordStore(() => clock);
+    store.write(ACCOUNT, [fresh]);
+    const settled = { ...fresh, outcome: "success" as const, block: "1", settledAt: now };
+    data.set(KEY, JSON.stringify([settled]));
+    expect(store.read(ACCOUNT)).toEqual([settled]);
+    data.clear();
+    expect(store.read(ACCOUNT)).toEqual([settled]);
+    clock = now + RECORD_TTL_MS;
+    expect(store.read(ACCOUNT)).toEqual([]);
   });
 
   it("should show the records it can read beside one it can't, and settle none of them", () => {
@@ -225,6 +264,7 @@ describe("the send records", () => {
     ["a success", `{"purchase":"1:legacy:0xf87e31492faf9a91b02ee0deaad50d51d56d5d4d:7","step":"approve","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000,"outcome":"success","settledAt":1800000012000,"block":"26635278","fee":"510928000000000"}`],
     ["a revert", `{"purchase":"1:name:juanito","step":"buy","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000,"outcome":"reverted","settledAt":1800000012000,"block":"26635278","fee":"510928000000000"}`],
     ["a dropped step", `{"purchase":"1:name:juanito","step":"reset","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000,"outcome":"dropped","settledAt":1800000012000}`],
+    ["a success with the price its review showed", `{"purchase":"1:name:juanito","step":"buy","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000,"price":"100000000000000000000","outcome":"success","settledAt":1800000012000,"block":"26635278"}`],
     ["a refused step", `{"purchase":"1:name:juanito","step":"buy","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000,"outcome":"refused"}`],
   ])("should still read a v1 record of %s", (_name, kept) => {
     useStorage(working(new Map([[KEY, `[${kept}]`]])));

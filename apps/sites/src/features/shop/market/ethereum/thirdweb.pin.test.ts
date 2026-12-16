@@ -7,7 +7,8 @@ import { parseTransaction, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { connectInApp, memoryStorage, tokenKey, type SignableTransaction } from "./thirdweb";
+import { connectInApp, forgetWalletsExcept, memoryStorage, type SignableTransaction, thirdwebSigner, tokenKey } from "./thirdweb";
+import { setThirdwebSession } from "@/data/lib/auth/thirdweb/session";
 
 const CLIENT_ID = "test-client-id";
 const TOKEN = "test-token-for-the-pin";
@@ -105,6 +106,27 @@ describe("the thirdweb in-app wallet", () => {
     for (const body of analytics) {
       expect(body).not.toContain(TOKEN);
       expect(Object.keys(JSON.parse(body)).sort()).toEqual(["action", "chainId", "source", "walletAddress", "walletType"]);
+    }
+  });
+
+  it("should forget another account's wallet, and its token with it, and keep this one's", async () => {
+    vi.stubGlobal("__DCL_PUBLIC__", { thirdwebClientId: CLIENT_ID });
+    setThirdwebSession({ token: TOKEN, address: account });
+    try {
+      const first = thirdwebSigner(account, 1);
+      await first;
+      forgetWalletsExcept(account.toUpperCase().replace("0X", "0x"));
+      expect(thirdwebSigner(account, 1)).toBe(first);
+      forgetWalletsExcept(`0x${"b2".repeat(20)}`);
+      const second = thirdwebSigner(account, 1);
+      expect(second).not.toBe(first);
+      await second;
+      forgetWalletsExcept(null);
+      expect(thirdwebSigner(account, 1)).not.toBe(second);
+      await thirdwebSigner(account, 1);
+    } finally {
+      setThirdwebSession(null);
+      forgetWalletsExcept(null);
     }
   });
 

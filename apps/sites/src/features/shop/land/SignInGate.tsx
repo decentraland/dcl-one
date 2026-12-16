@@ -1,7 +1,7 @@
 // from: marketplace@3bf3662f:webapp/src/components/SignInPage/SignInPage.{tsx,css}; decentraland-ui
 // src/components/SignIn/SignIn.{tsx,css}; decentraland-dapps en.json `sign_in` copy.
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace, decentraland-ui, decentraland-dapps), Apache-2.0.
-import { StarWalletIcon } from "@dcl/one-ui";
+import { Button, StarWalletIcon } from "@dcl/one-ui";
 import "./signingate.css";
 
 export default function SignInGate({ onSignIn, connecting = false }: { onSignIn?: () => void; connecting?: boolean }) {
@@ -19,9 +19,9 @@ export default function SignInGate({ onSignIn, connecting = false }: { onSignIn?
           </a>{" "}
           extension or your email account
         </p>
-        <button type="button" className="shop-land-signin__connect" onClick={() => onSignIn?.()} disabled={!onSignIn || connecting}>
+        <Button className="shop-land-signin__connect" size="lg" onClick={() => onSignIn?.()} disabled={!onSignIn || connecting}>
           {connecting ? "Connecting..." : "Connect"}
-        </button>
+        </Button>
       </div>
     </div>
   );

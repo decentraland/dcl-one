@@ -181,28 +181,10 @@ export function CommunityCreateModal({
   // An open list shows in full. The shared Dropdown draws its list inside the field, so the scroller would cut
   // it at its edges: on opening, the scroller moves just enough to hold the whole list, and the CSS drops the
   // fade while a list is open. The list stays with its field when the form scrolls.
-  // While a list is open it is also a cancel layer, as `@hud/design`'s Dropdown makes its own: the engine's
-  // Cancel (key or gamepad) closes the list and not the form. This form's dropdowns take no `whileOpen`, so the
-  // layer follows the list's `hidden`, and closes it through its own trigger.
+  // This follows the `hidden` of the list's panel: the white panel is what opens and closes.
   useEffect(() => {
     const area = scroller.current
     if (area == null) return
-    const layers = new Map<HTMLElement, () => void>()
-    const release = (list: HTMLElement) => {
-      layers.get(list)?.()
-      layers.delete(list)
-    }
-    const track = (list: HTMLElement) => {
-      if (layers.has(list)) return
-      layers.set(
-        list,
-        registerCancelLayer(() => {
-          release(list)
-          const trigger = area.querySelector<HTMLElement>(`[aria-controls="${CSS.escape(list.id)}"]`)
-          if (trigger?.getAttribute('aria-expanded') === 'true') trigger.click()
-        })
-      )
-    }
     const reveal = (list: HTMLElement) => {
       const box = area.getBoundingClientRect()
       const at = list.getBoundingClientRect()
@@ -213,19 +195,12 @@ export function CommunityCreateModal({
     }
     const watch = new MutationObserver((changes) => {
       for (const { target } of changes) {
-        if (!(target instanceof HTMLElement) || target.getAttribute('role') !== 'listbox') continue
-        if (target.hidden) release(target)
-        else {
-          reveal(target)
-          track(target)
-        }
+        if (!(target instanceof HTMLElement) || target.hidden) continue
+        if (target.querySelector(':scope > [role="listbox"]') != null) reveal(target)
       }
     })
     watch.observe(area, { subtree: true, attributes: true, attributeFilter: ['hidden'] })
-    return () => {
-      watch.disconnect()
-      for (const list of [...layers.keys()]) release(list)
-    }
+    return () => watch.disconnect()
   }, [loadingPlaces])
   const isEdit = editing != null
   // as unity-explorer: on edit only the owner may change the name, membership and discoverability
@@ -448,6 +423,7 @@ export function CommunityCreateModal({
                 disabled={!ownerFields}
                 options={MEMBERSHIP.map((o) => ({ value: o.value, label: o.label, detail: o.note }))}
                 onChange={(value) => setPrivacy(value)}
+                whileOpen={registerCancelLayer}
               />
 
               <Dropdown
@@ -457,6 +433,7 @@ export function CommunityCreateModal({
                 disabled={!ownerFields}
                 options={VISIBILITY.map((o) => ({ value: o.value, label: o.label }))}
                 onChange={(value) => setVisibility(value)}
+                whileOpen={registerCancelLayer}
               />
 
               <div className={styles.counted}>
@@ -494,6 +471,7 @@ export function CommunityCreateModal({
                   disabled={linkedFailed}
                   options={owned.filter((o) => !places.some((p) => p.id === o.id)).map((o) => ({ value: o.id, label: o.label }))}
                   onChange={addPlace}
+                  whileOpen={registerCancelLayer}
                 />
                 {places.length > 0 && (
                   <ul className={styles.placeTags} aria-label="Linked places">
