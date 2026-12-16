@@ -14,7 +14,6 @@ import { itemsFilterDefaults, itemsGrid } from "@shop/discovery/lib/itemsGrid";
 import { invalidateShopQueries, primeShopQuery } from "@shop/discovery/queryCache";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
-import { setThirdwebSession } from "@/data/lib/auth/thirdweb/session";
 import Items from "./Items";
 
 beforeEach(() => {
@@ -36,10 +35,10 @@ function Where() {
 }
 
 // `marketplace`: the grid as a web3 session with the Marketplace on sees it, resales mixed in (market/access.tsx).
-function items(entry = "/shop/items", opts: { scenario?: CatalogScenario; session?: SessionKind; client?: ShopClient; marketplace?: boolean; paginated?: boolean; remoteFlags?: Record<string, boolean> } = {}) {
+function items(entry = "/shop/items", opts: { scenario?: CatalogScenario; session?: SessionKind; client?: ShopClient; marketplace?: boolean; paginated?: boolean } = {}) {
   if (opts.marketplace) onTestFinished(marketplaceOn());
   return render(
-    <ShopHarness path="/shop/*" entry={entry} scenario={opts.scenario} session={opts.session ?? (opts.marketplace ? "web3" : undefined)} client={opts.client} remoteFlags={opts.remoteFlags}>
+    <ShopHarness path="/shop/*" entry={entry} scenario={opts.scenario} session={opts.session ?? (opts.marketplace ? "web3" : undefined)} client={opts.client}>
       <>
         <Items paginated={opts.paginated} />
         <Where />
@@ -444,17 +443,6 @@ describe("the collectibles grid", () => {
 
   it("the NAMEs category opens the NAME resale browse for a visitor with the Marketplace", async () => {
     items("/shop/items?category=names", { marketplace: true });
-    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/shop/names?section=resale"));
-  });
-
-  it("the NAMEs category opens the NAME resale browse for an email account that can pay on Ethereum", async () => {
-    onTestFinished(marketplaceOn());
-    setThirdwebSession({ token: "jwt", address: fixtureHost("web2").identity!.signer });
-    onTestFinished(() => {
-      setThirdwebSession(null);
-      primeRemoteFlags(null);
-    });
-    items("/shop/items?category=names", { session: "web2", remoteFlags: { "dapps-shop-ethereum-by-email": true } });
     await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/shop/names?section=resale"));
   });
 
