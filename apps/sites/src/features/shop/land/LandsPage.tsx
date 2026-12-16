@@ -102,7 +102,7 @@ const VIEWS = [
 
 /** Figma `segmented-switch-icon` (map view): the grid and the map, the shown one on a white pill. */
 function ViewToggle({ isMap, onChange }: { isMap: boolean; onChange(isMap: boolean): void }) {
-  return <SegmentedSwitchIcon aria-label="View" size="sm" options={VIEWS} value={isMap ? "map" : "grid"} onChange={(view) => onChange(view === "map")} />;
+  return <SegmentedSwitchIcon aria-label="View" size="md" options={VIEWS} value={isMap ? "map" : "grid"} onChange={(view) => onChange(view === "map")} />;
 }
 
 const MAX_PAGE = 50;
