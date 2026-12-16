@@ -51,7 +51,7 @@ const CONFIRMATION_POINTS: Record<string, { binds: string }> = {
   [`${SHOP}/seller/pages/TokenSell.tsx`]: { binds: `${SHOP}/seller/pages/TokenSell.tsx` },
   [`${SHOP}/seller/components/PrimaryListModal.tsx`]: { binds: `${SHOP}/seller/components/PrimaryListModal.tsx` },
   [`${SHOP}/seller/components/ImportListings.tsx`]: { binds: `${SHOP}/seller/components/ImportListings.tsx` },
-  [`${SHOP}/market/pages/TokenBid.tsx`]: { binds: `${SHOP}/market/pages/TokenBid.tsx` },
+  [`${SHOP}/market/components/OfferDialog.tsx`]: { binds: `${SHOP}/market/components/OfferDialog.tsx` },
   [`${SHOP}/market/pages/TokenTransfer.tsx`]: { binds: `${SHOP}/market/pages/TokenTransfer.tsx` },
   [`${SITES}/data/lib/creators/sales.ts`]: { binds: `${SITES}/features/creators/hooks/useSales.ts` },
   ["apps/bevy-explorer/src/play/shell/gift/guard.ts"]: { binds: "apps/bevy-explorer/src/play/shell/gift/guard.ts" },
@@ -62,6 +62,9 @@ const CONFIRMATION_POINTS: Record<string, { binds: string }> = {
   [`${SHOP}/names/NameBuyModal.tsx`]: { binds: `${SHOP}/names/NameBuyModal.tsx` },
   [`${PLAY_SHOP}/purchase.ts`]: { binds: `${PLAY_SHOP}/purchase.ts` },
   [`${PLAY_SHOP}/manaFlow.ts`]: { binds: `${PLAY_SHOP}/manaFlow.ts` },
+  // An email account's purchase on Ethereum, paid from its own ETH and MANA: the review's Confirm, and the confirmation of
+  // a moved fee, each build the intent from what the screen showed (`confirm`, `confirmFee`).
+  [`${SHOP}/market/ethereum/purchase.ts`]: { binds: `${SHOP}/market/ethereum/purchase.ts` },
 };
 
 // Every way a trade, an NFT transfer or a purchase gets signed, with the only modules that may use it: a confirmation
@@ -78,7 +81,7 @@ const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[]
   },
   { name: "importListing", definedIn: `${SHOP}/seller/lib/import.ts`, users: [`${SHOP}/seller/components/ImportListings.tsx`] },
   { name: "createBidTrade", definedIn: `${SHOP}/market/lib/trades.ts`, users: [`${SHOP}/market/purchase/bids.ts`] },
-  { name: "placeBid", definedIn: `${SHOP}/market/purchase/bids.ts`, users: [`${SHOP}/market/pages/TokenBid.tsx`] },
+  { name: "placeBid", definedIn: `${SHOP}/market/purchase/bids.ts`, users: [`${SHOP}/market/components/OfferDialog.tsx`] },
   { name: "transferItem", definedIn: `${SHOP}/market/purchase/transfer.ts`, users: [`${SHOP}/market/pages/TokenTransfer.tsx`] },
   { name: "tradeSigner", definedIn: `${SITES}/data/lib/creators/trades.ts`, users: [`${SITES}/features/creators/hooks/useSales.ts`] },
   { name: "sellItem", definedIn: `${SITES}/data/lib/creators/sales.ts`, users: [`${SITES}/features/creators/hooks/useSales.ts`] },
@@ -134,6 +137,13 @@ describe("signing intents", () => {
 
   it("register a bound entry only for the in-app wallet", () => {
     expect(users("registerBoundSigner", "library/shop/market/lib/intentProvider.ts")).toEqual([`${SITES}/data/lib/auth/shop-wallet.ts`]);
+    expect(users("registerBoundSender", "library/shop/market/lib/intentProvider.ts")).toEqual([`${SITES}/data/lib/auth/shop-wallet.ts`]);
+  });
+  it("send an Ethereum purchase only through the in-app wallet's sender, built in one place", () => {
+    expect(users("createEthereumSender", `${SHOP}/market/ethereum/sender.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
+    // Only the web Shop's host hands the in-app wallet a sender: the in-world Shop, /play and the creators' pages don't.
+    expect(users("defaultEthereumSend", `${SHOP}/market/ethereum/defaultSender.ts`)).toEqual([`${SITES}/routes/shop/host.tsx`]);
+    expect(users("thirdwebSigner", `${SHOP}/market/ethereum/thirdweb.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
   });
 
   it("set where a browser wallet's mismatches are counted in one place", () => {

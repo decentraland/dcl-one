@@ -157,17 +157,17 @@ describe('focus', () => {
     act(() => {
       void showConfirm({ title: 'Sure?' })
     })
-    const close = screen.getByRole('button', { name: 'Close' })
+    const cancelButton = screen.getByRole('button', { name: 'Cancel' })
     const confirm = screen.getByRole('button', { name: 'Confirm' })
     confirm.focus()
     fireEvent.keyDown(document, { key: 'Tab' })
-    expect(close).toHaveFocus()
+    expect(cancelButton).toHaveFocus()
     fireEvent.keyDown(document, { key: 'Tab', shiftKey: true })
     expect(confirm).toHaveFocus()
   })
 
   it.each([
-    ['Tab', false, 'Close'],
+    ['Tab', false, 'Cancel'],
     ['Shift+Tab', true, 'Confirm']
   ])('takes %s back into the top layer when the focus fell to the page and the browser moved it out', async (_, shiftKey, name) => {
     render(<PopupHost />)
@@ -245,13 +245,11 @@ describe("a confirm's answer", () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('is false from Cancel, from the × and from a press on the scrim', async () => {
+  it('is false from Cancel and from a press on the scrim, and has no ×', async () => {
     render(<PopupHost />)
     let { answer } = open()
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(await answer).toBe(false)
-    ;({ answer } = open())
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(await answer).toBe(false)
     ;({ answer } = open())
     fireEvent.click(topBackdrop())

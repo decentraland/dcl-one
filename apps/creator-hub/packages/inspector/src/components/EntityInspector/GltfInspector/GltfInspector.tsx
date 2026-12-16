@@ -10,7 +10,7 @@ import { FileUploadField, Dropdown, Label, InfoTooltip } from '../../ui';
 import { Message, MessageType } from '../../ui/Message';
 import { ACCEPTED_FILE_TYPES } from '../../ui/FileUploadField/types';
 import { useAppSelector } from '../../../redux/hooks';
-import { selectAssetCatalog } from '../../../redux/app';
+import { selectAssetCatalog, selectProjectFiles } from '../../../redux/app';
 import {
   fromGltf,
   toGltf,
@@ -26,17 +26,18 @@ import './GltfInspector.css';
 
 export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
   const files = useAppSelector(selectAssetCatalog);
+  const projectFiles = useAppSelector(selectProjectFiles);
   const modelOptions = useAssetOptions(ACCEPTED_FILE_TYPES['model']);
   const { GltfContainer } = sdk.components;
 
   const hasGltf = useHasComponent(entity, GltfContainer);
   const handleInputValidation = useCallback(
-    ({ src }: { src: string }) => !!files && isValidInput(files, src),
-    [files],
+    ({ src }: { src: string }) => !!files && isValidInput(files, src, projectFiles?.paths),
+    [files, projectFiles],
   );
   const { getInputProps, isValid } = useComponentInput(entity, GltfContainer, fromGltf, toGltf, {
     validateInput: handleInputValidation,
-    deps: [files],
+    deps: [files, projectFiles],
   });
 
   const handleRemove = useCallback(async () => {
