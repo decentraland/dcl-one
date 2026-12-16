@@ -549,10 +549,12 @@ def fetch(wait=0, production=False, receipt=None):
         print(f'Waiting for a successful {gate} {wanted} '
               f'({"matching run in progress" if pending else "no matching uploaded producer"})', flush=True)
         remaining = max(0, deadline - time.monotonic())
-        # Leave time for a final API read. A read started at the deadline always times out.
-        if not match_inputs and remaining > 20:
-            remaining -= 20
-        time.sleep(min(poll_delay, remaining))
+        # Poll at the start of the final 20 seconds, then every five seconds
+        # within that window. A read started at the deadline always times out.
+        delay = min(poll_delay, remaining)
+        if not match_inputs:
+            delay = min(delay, remaining - 20 if remaining > 20 else 5)
+        time.sleep(delay)
         poll_delay = min(poll_delay * 2, 120 if match_inputs else 60)
         candidates = poll_runs(pending, read_deadline)
 

@@ -1751,24 +1751,34 @@ class PlayImportTests(unittest.TestCase):
 
     def test_smoke_reuse_polls_for_late_uploads_before_the_deadline(self):
         pending = run(status='in_progress', conclusion=None)
-        for uploaded in (815, 965, 1175):
+        for uploaded in (815, 965, 1175, 1181, 1194, None):
             now = 0
 
             def sleep(seconds):
                 nonlocal now
+                self.assertGreater(seconds, 0)
                 now += seconds
 
+            def poll(ids, deadline):
+                if now >= deadline:
+                    raise TimeoutError
+                yield pending
+
             def download(*args, **kwargs):
-                return self.build if now >= uploaded else None
+                return self.build if uploaded is not None and now >= uploaded else None
 
             with self.subTest(uploaded=uploaded), patch.dict(os.environ, FOUNDATION_PLAY_REUSE_WAIT_SECONDS='1200'), \
                     patch.object(play.time, 'monotonic', side_effect=lambda: now), \
                     patch.object(play.time, 'sleep', side_effect=sleep), \
-                    patch.object(play, 'poll_runs', side_effect=lambda ids, deadline: iter([pending])):
+                    patch.object(play, 'poll_runs', side_effect=poll):
                 result, _ = self.non_engine_pr([pending], download, wait=5400)
-            self.assertEqual(result, self.build)
-            self.assertLess(now, 1200)
-            self.assertLessEqual(now - uploaded, 60)
+                if uploaded is None:
+                    self.assertIsInstance(result, RuntimeError)
+                    self.assertEqual(now, 1200)
+                else:
+                    self.assertEqual(result, self.build)
+                    self.assertLess(now, 1200)
+                    self.assertLessEqual(now - uploaded, 5 if uploaded > 1180 else 60)
 
     def test_smoke_reuse_fingerprints_checkout_and_base_only_once(self):
         pr = {'number': 7, 'head': SHA, 'base': 'b' * 40, 'merge': 'c' * 40}
