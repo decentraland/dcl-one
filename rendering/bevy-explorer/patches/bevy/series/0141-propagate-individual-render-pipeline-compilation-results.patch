@@ -1,0 +1,134 @@
+From 0000000000000000000000000000000000000000
+Subject: Propagate individual render pipeline compilation results
+Date: 2026-12-16T15:02:58+00:00
+
+---
+diff --git a/crates/bevy_render/src/render_resource/pipeline_cache.rs b/crates/bevy_render/src/render_resource/pipeline_cache.rs
+index e1149216eedb465f12a44f2865750cd2b18ea59f..385458bbad4a6b4d88fb8296dce8b9298d1e45ea 100644
+--- a/crates/bevy_render/src/render_resource/pipeline_cache.rs
++++ b/crates/bevy_render/src/render_resource/pipeline_cache.rs
+@@ -576,7 +576,7 @@ pub trait PipelineCompilationHandler: Send + Sync + 'static {
+         &self,
+         device: &'a RenderDevice,
+         desc: &'a RawRenderPipelineDescriptor,
+-    ) -> BoxedFuture<'a, ()>;
++    ) -> BoxedFuture<'a, Result<(), PipelineCacheError>>;
+ }
+ 
+ #[derive(Default, Clone)]
+@@ -965,7 +965,7 @@ impl PipelineCache {
+                 {
+                     pipeline_compilation_handler
+                         .precreate_render_pipeline(&device, &descriptor)
+-                        .await
++                        .await?
+                 }
+ 
+                 Ok(Pipeline::RenderPipeline(
+@@ -1132,6 +1132,10 @@ impl PipelineCache {
+                     error!("failed to process shader:\n{}", error_detail);
+                     return;
+                 }
++                PipelineCacheError::RenderPipelineRejected(reason) => {
++                    error!("device rejected render pipeline {id}: {reason}");
++                    return;
++                }
+                 PipelineCacheError::CreateShaderModule(description) => {
+                     error!("failed to create shader module: {}", description);
+                     return;
+@@ -1216,6 +1220,8 @@ pub enum PipelineCacheError {
+     ShaderImportNotYetAvailable,
+     #[error("Could not create shader module: {0}")]
+     CreateShaderModule(String),
++    #[error("The device rejected the render pipeline: {0}")]
++    RenderPipelineRejected(String),
+ }
+ 
+ // TODO: This needs to be kept up to date with the capabilities in the `create_validator` function in wgpu-core
+@@ -1314,3 +1320,86 @@ fn get_capabilities(features: Features, downlevel: DownlevelFlags) -> Capabiliti
+ 
+     capabilities
+ }
++
++#[cfg(test)]
++mod pipeline_rejection {
++    use super::*;
++    use bevy_platform::time::Instant;
++    use core::time::Duration;
++
++    pub(super) struct Reject;
++    impl PipelineCompilationHandler for Reject {
++        fn precreate_render_pipeline<'a>(
++            &self,
++            _: &'a RenderDevice,
++            _: &'a RawRenderPipelineDescriptor,
++        ) -> BoxedFuture<'a, Result<(), PipelineCacheError>> {
++            Box::pin(async {
++                Err(PipelineCacheError::RenderPipelineRejected(
++                    "test rejection".into(),
++                ))
++            })
++        }
++    }
++
++    #[test]
++    fn a_rejected_pipeline_stays_failed() {
++        let instance = wgpu::Instance::default();
++        let Some(adapter) = bevy_tasks::block_on(instance.request_adapter(&default())) else {
++            assert!(
++                !(cfg!(target_os = "linux") && std::env::var_os("CI").is_some()),
++                "Linux CI requires a Vulkan adapter for the pipeline integration test"
++            );
++            eprintln!("No graphics adapter available for pipeline cache integration test");
++            return;
++        };
++        let (device, _queue) =
++            bevy_tasks::block_on(adapter.request_device(&default(), None)).unwrap();
++        let pool = bevy_tasks::AsyncComputeTaskPool::get_or_init(bevy_tasks::TaskPool::new);
++        let mut cache = PipelineCache::new(
++            device.into(),
++            RenderAdapter(Arc::new(WgpuWrapper::new(adapter))),
++            PipelineCompilationMode::async_with_handler(Reject),
++        );
++        let descriptor = RenderPipelineDescriptor {
++            label: None,
++            layout: vec![],
++            push_constant_ranges: vec![],
++            vertex: VertexState {
++                shader: default(),
++                shader_defs: vec![],
++                entry_point: "vertex".into(),
++                buffers: vec![],
++            },
++            primitive: default(),
++            depth_stencil: None,
++            multisample: default(),
++            fragment: None,
++            zero_initialize_workgroup_memory: false,
++        };
++        cache.set_shader(
++            descriptor.vertex.shader.id(),
++            &Shader::from_wgsl(
++                "@vertex fn vertex() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }",
++                "rejected.wgsl",
++            ),
++        );
++        let id = cache.queue_render_pipeline(descriptor);
++        cache.process_queue();
++        let start = Instant::now();
++        while cache.waiting_pipelines().next().is_some() {
++            assert!(start.elapsed() < Duration::from_secs(10));
++            pool.with_local_executor(|executor| {
++                executor.try_tick();
++            });
++            std::thread::sleep(Duration::from_millis(1));
++            cache.process_queue();
++        }
++        cache.process_queue();
++        assert!(matches!(
++            cache.get_render_pipeline_state(id),
++            CachedPipelineState::Err(PipelineCacheError::RenderPipelineRejected(_))
++        ));
++        assert!(cache.get_render_pipeline(id).is_none());
++    }
++}

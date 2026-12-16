@@ -115,3 +115,50 @@ test('a burst persists one complete GPU index and the original descriptors', asy
     '[GPU Cache] failed to store requiredItems',
   ]);
 });
+
+test('each pipeline can render when its own compilation finishes', async t => {
+  const device = await new GPUAdapter().requestDevice({});
+  const pending = new Map();
+  t.mock.method(device, 'createRenderPipelineAsync', ({ label }) => {
+    return new Promise((resolve, reject) => pending.set(label, { resolve, reject }));
+  });
+  const start = label => {
+    globalThis.allowADummyPipeline();
+    device.createRenderPipeline({ label });
+    return globalThis.waitForPipelines();
+  };
+
+  let slowReady = false;
+  const slow = start('slow').then(() => { slowReady = true; });
+  const fast = start('fast');
+  const failed = start('failed');
+  const fourth = start('fourth');
+  assert.equal(globalThis.pendingAsyncPipelineCount, 4);
+  const pipeline = {};
+  pending.get('fast').resolve(pipeline);
+  await fast;
+  assert.equal(globalThis.pendingAsyncPipelineCount, 3);
+  assert.equal(slowReady, false);
+  assert.equal(device.createRenderPipeline({ label: 'fast' }), pipeline);
+
+  await setImmediate();
+  const persisted = () => writes.filter(w => w.name === 'pipeline').length;
+  const beforeFailure = persisted();
+  pending.get('failed').reject(new Error('compile failed'));
+  await assert.rejects(failed, /compile failed/);
+  await setImmediate();
+  assert.equal(persisted(), beforeFailure);
+  assert.equal(globalThis.pendingAsyncPipelineCount, 2);
+  pending.get('slow').resolve({});
+  pending.get('fourth').resolve({});
+  await Promise.all([slow, fourth]);
+  assert.equal(globalThis.pendingAsyncPipelineCount, 0);
+
+  // A rejected descriptor must not turn into a cache hit.
+  const retry = start('failed');
+  assert.equal(globalThis.lastPipelineWasValid(), false);
+  assert.equal(globalThis.pendingAsyncPipelineCount, 1);
+  pending.get('failed').resolve(pipeline);
+  await retry;
+  assert.equal(device.createRenderPipeline({ label: 'failed' }), pipeline);
+});
