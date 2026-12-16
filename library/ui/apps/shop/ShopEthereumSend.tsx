@@ -63,8 +63,11 @@ export type ShopEthereumSendState =
   | { kind: 'failed'; reason: 'rejected'; cause?: ShopEthereumRefusal; steps: readonly ShopEthereumSentStep[] }
   /** Ethereum hasn't confirmed it yet, and it can still go through. */
   | { kind: 'unconfirmed' }
-  /** Every step went through: the item, bought at `price` (MANA wei), is the account's now. The steps say what each cost. */
-  | { kind: 'complete'; item: ShopEthereumItem; price: bigint; steps: ShopEthereumCompleteSteps }
+  /**
+   * Every step went through: the item, bought at `price` (MANA wei), is the account's now. The steps say what each cost.
+   * Without `price` (this browser didn't keep it) the item shows none.
+   */
+  | { kind: 'complete'; item: ShopEthereumItem; price?: bigint; steps: ShopEthereumCompleteSteps }
 
 export type ShopEthereumSendProps = {
   state: ShopEthereumSendState
@@ -324,7 +327,7 @@ function Body({
               art={<ItemThumb image={state.item.image} rarity={state.item.rarity} size={137} />}
               title={state.item.name}
               creator={{ name: state.item.kind }}
-              price={<ShopCatalogueManaAmount wei={state.price as ManaWei} network="ethereum" size="lg" />}
+              price={state.price !== undefined ? <ShopCatalogueManaAmount wei={state.price as ManaWei} network="ethereum" size="lg" /> : null}
             />
           }
         >

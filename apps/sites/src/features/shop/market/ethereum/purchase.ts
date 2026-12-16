@@ -192,12 +192,14 @@ export class EthereumPurchaseStore {
 
   /**
    * Reads the balances and the fee again (the checks' Retry, or back from Buy MANA / Buy ETH). Over a step that isn't
-   * confirmed yet it looks for that step again, and makes a new review only when the network doesn't know it.
+   * confirmed yet it looks for that step again, and makes a new review only when the network doesn't know it. A purchase
+   * known only from its records has no review to make: it is looked for again.
    */
   refresh = async (): Promise<void> => {
     if (this.view.busy || this.view.mustStayOpen || this.view.send?.kind === "sending") return;
     const mine = this.take();
-    if (this.view.send?.kind === "unconfirmed" && !this.view.replaceable) {
+    const kept = this.purchase.kind === "kept";
+    if (kept || (this.view.send?.kind === "unconfirmed" && !this.view.replaceable)) {
       this.set({ busy: true });
       // The buyer is waiting to learn how that step ended, so it is told however long ago another tab read it. With no
       // record left it may still go through, and the screen says so until there is a new review.
@@ -205,6 +207,7 @@ export class EthereumPurchaseStore {
       if (!mine()) return;
       this.set({ busy: false });
       if (found) return;
+      if (kept) return this.unsure();
     }
     this.set({ busy: true, funds: "checking", review: null, replaceable: false, historyBlocked: !this.readable() });
     const result = await this.latestPlan();
@@ -283,8 +286,12 @@ export class EthereumPurchaseStore {
     return isUsdPegged(venue) && purchase.kind === "trade" ? (purchase.manaQuote ?? amount) : amount;
   }
 
-  /** The price to show for what was bought, when its record kept none: an Estate's order says it before its fingerprint is read. */
-  private askedPrice(): bigint {
+  /**
+   * The price to show for what was bought, when its record kept none: an Estate's order says it before its fingerprint is
+   * read. Undefined when only the records are known.
+   */
+  private askedPrice(): bigint | undefined {
+    if (this.purchase.kind === "kept") return undefined;
     const venue = venueOf(this.purchase, this.deps.account, this.deps.chainId);
     if (venue) return this.priceOf(this.purchase, venue);
     return this.purchase.kind === "legacy" && /^\d+$/.test(this.purchase.order.price) ? BigInt(this.purchase.order.price) : 0n;
@@ -627,7 +634,7 @@ export class EthereumPurchaseStore {
     }
     if (buy?.outcome === "success") {
       const price = buy.price !== undefined ? BigInt(buy.price) : this.askedPrice();
-      this.set({ txUrlHash: hash, replaceable: false, send: { kind: "complete", item: this.purchase.item, price, steps: this.screenSteps().map((s) => ({ ...s, state: "confirmed" as const })) as never } });
+      this.set({ txUrlHash: hash, replaceable: false, send: { kind: "complete", item: this.purchase.item, ...(price !== undefined ? { price } : {}), steps: this.screenSteps().map((s) => ({ ...s, state: "confirmed" as const })) as never } });
       return true;
     }
     this.set({ txUrlHash: hash, replaceable: false });

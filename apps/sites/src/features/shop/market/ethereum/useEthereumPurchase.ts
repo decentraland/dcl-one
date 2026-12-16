@@ -30,7 +30,8 @@ export type EthereumPurchaseView = {
   confirmFee(): void;
   /**
    * While the purchase is `unconfirmed`, and only once the network turns out not to know it: makes a new review, whose
-   * purchase takes the place of that one (at most one of the two can go through). Null otherwise.
+   * purchase takes the place of that one (at most one of the two can go through). Null otherwise, and for a purchase known
+   * only from its records: there is no listing to review.
    */
   tryAgain: (() => void) | null;
   /**
@@ -124,7 +125,7 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
     confirm: store ? () => void store.confirm() : noop,
     send: view.send,
     confirmFee: store ? () => void store.confirmFee() : noop,
-    tryAgain: store && view.replaceable ? () => void store.refresh() : null,
+    tryAgain: store && view.replaceable && purchase?.kind !== "kept" ? () => void store.refresh() : null,
     historyBlocked: view.historyBlocked,
     txUrl: view.txUrlHash && chainId !== null ? explorerTxUrl(chainId, view.txUrlHash) : null,
     mustStayOpen: view.mustStayOpen,

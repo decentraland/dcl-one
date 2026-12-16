@@ -573,6 +573,11 @@ describe('ShopEthereumSend', () => {
     expect(screen.getByTestId('ethereum-complete-item')).toHaveTextContent('120.005')
   })
 
+  it('should show the item with no price on the purchase complete when the price is not known', () => {
+    render(<ShopEthereumSend state={{ kind: 'complete', item: { name: 'Pixel Cap', kind: 'Wearable' }, steps: [{ step: 'buy', state: 'confirmed' }] }} onClose={noop} />)
+    expect(screen.getByTestId('ethereum-complete-item').textContent).toBe('Pixel CapWearable')
+  })
+
   it('should end on the purchase complete as the other purchases do: the item, what each step cost, My items and Continue shopping', () => {
     const onClose = vi.fn()
     const onMyItems = vi.fn()
