@@ -6,7 +6,7 @@
 //! Input: every verified LiveKit join and leave, which the gatekeeper hands
 //! to [`sink::EventSink`]; it stores them in `social.presence_events` before
 //! the webhook is acknowledged. The
-//! leased `badges-presence` job applies the stored events in order, one
+//! leased `badges-presence` handler applies the stored events in order, one
 //! transaction per event that also deletes it ([`engine`]); the leased
 //! `badges-presence-sweep` job closes visits whose leave was lost
 //! ([`sweeper`]) against this process's LiveKit occupancy. Grants go through
@@ -404,9 +404,11 @@ pub fn spawn_jobs(
     let asset_base = Arc::new(asset_base);
     let retries = Arc::new(tokio::sync::Mutex::new(Retries::default()));
     let (p, s, a) = (pool.clone(), settings.clone(), asset_base.clone());
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "badges-presence",
         crate::jobs::PeriodicCfg::every(settings.poll_interval)
+            .with_batched_wakes()
+            .with_wake(crate::shared::notifications::wake::PRESENCE)
             .with_error_backoff(Duration::from_secs(60)),
         move |_ctx| {
             let (pool, settings, asset_base, retries) =

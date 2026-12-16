@@ -44,17 +44,18 @@ use common::{
     dynamics::landed,
     sets::PostUpdateSets,
     structs::{
-        AvatarDynamicState, Clips, ForeignAvatar, GroundCarry, HeadSync, LocomotionSpeeds,
-        MoveKind, PlayerTeleported, PointAtSync, PreviewMode, PrimaryUser, SceneDrivenAnim,
+        AvatarDynamicState, Clips, ForeignAvatar, GroundCarry, HeadSync, LocalFilePathsClip,
+        LocomotionSpeeds, MoveKind, PlayerTeleported, PointAtSync, PreviewMode, PrimaryUser,
+        SceneDrivenAnim,
     },
 };
 use comms::{
     broadcast_position::{Outgoing, PlayerFrame, PositionSender},
     global_crdt::{
         movement_sync, position_event, scene_anim_event, PlayerPositionEvent, PlayerSceneAnimEvent,
-        RemoteAnimState,
+        PulseCarriesSceneAnimation, RemoteAnimState,
     },
-    pulse::{from_movement, PulseParcelGrid, PulseReceipt},
+    pulse::{input_state, PulseParcelGrid, PulseReceipt, SceneContentIndices},
 };
 use console::{
     reply::refusal, AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand,
@@ -574,6 +575,10 @@ struct Run {
     /// This client's sender, run beside `broadcast_position` on the same frames: it builds what
     /// that sends, so the replica reads nothing from the transports.
     sender: PositionSender,
+    /// What the Pulse transport keeps of its connection: the scene files registered and the last
+    /// input built.
+    scene_content: SceneContentIndices,
+    last_state: Option<pulse::PlayerState>,
     /// What this client sent this frame, until the loopback takes it.
     outbox: Vec<SentFrame>,
 }
@@ -823,6 +828,8 @@ fn start(
         trace: gizmos::Trace::default(),
         playback: *playback,
         sender: PositionSender::default(),
+        scene_content: SceneContentIndices::default(),
+        last_state: None,
         outbox: Vec::new(),
     });
     Ok(reply)
@@ -1413,6 +1420,7 @@ type SendingPlayer<'w, 's> = Query<
         &'static GlobalTransform,
         &'static AvatarDynamicState,
         Option<&'static SceneDrivenAnim>,
+        Option<&'static LocalFilePathsClip>,
         Option<&'static HeadSync>,
         Option<&'static PointAtSync>,
         Option<&'static LocomotionSpeeds>,
@@ -1439,6 +1447,7 @@ fn send_to_loopback(
     mut teleports: EventReader<PlayerTeleported>,
     keys: Res<ButtonInput<KeyCode>>,
     player: SendingPlayer,
+    over_pulse: Res<PulseCarriesSceneAnimation>,
 ) {
     // the latest teleport of the frame, as the client coalesces them
     let teleport = teleports.read().last().map(|teleport| teleport.position);
@@ -1452,7 +1461,9 @@ fn send_to_loopback(
         return;
     };
     let player = player.single().ok();
-    if let Some((transform, dynamics, scene_anim, head_sync, point_at, speeds, carry)) = player {
+    if let Some((transform, dynamics, scene_anim, local_clip, head_sync, point_at, speeds, carry)) =
+        player
+    {
         let (_, rotation, translation) = transform.to_scale_rotation_translation();
         let frame = PlayerFrame {
             time: time.elapsed_secs_f64(),
@@ -1460,10 +1471,13 @@ fn send_to_loopback(
             rotation,
             dynamics,
             scene_anim: scene_anim.and_then(|anim| anim.active.as_ref()),
+            local_clip,
             head_sync: head_sync.copied().unwrap_or_default(),
             point_at: point_at.copied().unwrap_or_default(),
             speeds: speeds.copied().unwrap_or_default(),
             ground_carry: carry.map_or(Vec3::ZERO, |carry| carry.velocity),
+            // as this client's own connection carries the scene-driven animation
+            over_pulse: over_pulse.0,
         };
         if let Some(Outgoing {
             movement,
@@ -1521,7 +1535,17 @@ fn send_to_loopback(
     for frame in run.weak.pass(now_ms, sent) {
         run.io.sent += 1;
         run.io.sent_anims += u32::from(frame.scene_driven_animation.is_some());
-        let state = from_movement(&frame.movement, &PulseParcelGrid::default());
+        let state = input_state(
+            &frame.movement,
+            &PulseParcelGrid::default(),
+            &mut run.scene_content,
+            &mut run.last_state,
+            now_ms / 1000.0,
+        );
+        // reliable: a frame lost on the sender's hop does not take them with it
+        for registration in run.scene_content.take_unsent() {
+            run.loopback.register(now_ms, registration);
+        }
         if lost {
             let anim = frame.scene_driven_animation.is_some();
             run.counts.shift_lost += u64::from(state.is_some()) + u64::from(anim);

@@ -58,7 +58,7 @@ pub fn make_code() -> String {
     Uuid::new_v4().simple().to_string()
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct EmailConfig {
     pub notifications_cdn_url: String,
     pub shop_email_assets_url: String,
@@ -87,6 +87,12 @@ pub struct EmailConfig {
     pub environment: String,
     /// `turnstile-verification` and `credits-blacklisted-domains`.
     pub dapps_flags: DappsFlags,
+}
+
+impl std::fmt::Debug for EmailConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmailConfig").finish_non_exhaustive()
+    }
 }
 
 impl EmailConfig {
@@ -132,7 +138,7 @@ impl EmailSource {
 pub use crate::shared::notifications::SendFailure;
 
 /// Where a notification email's signed unsubscribe links point.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Unsubscribe {
     signing_key: String,
     base_url: String,
@@ -801,6 +807,18 @@ pub fn refusal_fields(body: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn email_debug_omits_credentials() {
+        let config = EmailConfig {
+            sendgrid_api_key: Some("mail-canary".into()),
+            turnstile_secret_key: Some("challenge-canary".into()),
+            ..Default::default()
+        };
+        for output in [format!("{config:?}"), format!("{config:#?}")] {
+            assert!(!output.contains("canary"));
+        }
+    }
+
     /// A refusal names only the request fields SendGrid blames: never the
     /// message or the body, which can echo the recipient.
     #[test]
@@ -1217,18 +1235,17 @@ mod tests {
                 .unwrap()
                 .contains("https://images.example.org/email/seasonal-icon.png")
         );
-        let pending =
-            json!({"image":"https://assets-cdn.decentraland.org/credits/notification-icon.png"});
+        let pending = json!({"image":"https://assets-cdn.decentraland.org/streaming/streaming-notification.png"});
         let event = render("events_started", &pending);
         assert!(
             event["content"]
                 .as_str()
                 .unwrap()
-                .contains("https://images.example.org/icons/credits/notification-icon.png")
+                .contains("https://images.example.org/icons/streaming/streaming-notification.png")
         );
         assert_eq!(
             pending["image"],
-            "https://assets-cdn.decentraland.org/credits/notification-icon.png"
+            "https://assets-cdn.decentraland.org/streaming/streaming-notification.png"
         );
     }
 

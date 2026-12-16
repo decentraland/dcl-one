@@ -69,16 +69,16 @@
 //! `CREDITS_MANAGER_CONTRACT`; it debits the ledger it folds, as the old
 //! reconciler did, so it is local authority too: it runs in `serve` and
 //! folds only with `OPS_WRITES_ENABLED`, indexing
-//! the log either way), and `credits-purchase-receipts` (the receipt
-//! outbox, `receipts.rs`, with `OPS_WRITES_ENABLED`). Metrics: the
-//! Prometheus families in `metrics.rs`, recorded by serve after each fact's
-//! commit (its doc maps credits-server's series to them).
+//! the log either way). With `OPS_WRITES_ENABLED` the notification dispatcher
+//! also drains the purchase receipt outbox through `receipts.rs`. The
+//! Prometheus families in `metrics.rs` record each fact after commit.
 //! Not carried: the `ts-rs`
 //! bindings, the per-service `/health`, `/ping` (the content server owns
 //! them), `CREDITS_PG_CONNECTION_STRING`, `MARKET_BASE_URL`,
 //! `PRICE_BASE_URL`, `ECONOMY_BASE_URL` and `CATALYRST_ECONOMY_ADMIN_TOKEN`
 //! (the economy module's own).
 
+pub mod activity;
 pub mod admin;
 pub mod admin_store;
 pub mod alerts;
@@ -101,6 +101,7 @@ pub mod maintenance;
 pub mod mana_payments;
 pub mod metrics;
 pub mod money;
+pub mod name_route;
 pub mod orders;
 pub mod packs;
 pub mod pricing;
@@ -198,6 +199,7 @@ pub struct RawSettings {
     /// the credits alerts are posted to (`alerts.rs`); unset, each is logged
     /// at error and not sent.
     pub alerts_slack_webhook: Option<String>,
+    pub activity: Option<Arc<activity::Settings>>,
     /// `STRIPE_SECRET_KEY` (or `_FILE`): enables the Stripe client.
     pub stripe_secret_key: Option<String>,
     /// `STRIPE_WEBHOOK_SECRET` (or `_FILE`): the webhook signature secret.
@@ -290,14 +292,22 @@ pub struct RawSettings {
     pub credits_revoker_key: Option<String>,
     /// `CREDITS_EXTERNAL_CALL_SIGNER_KEY_FILE` (the plain variable is refused): the `EXTERNAL_CALL_SIGNER_ROLE` signer of the `createCollection` call a publication credit pays for; unset, the publication authorization answers 503.
     pub credits_external_call_signer_key: Option<String>,
+    /// `CREDITS_NAME_ROUTE_RECOVERY`: where a NAME route's leftovers go on Ethereum; unset, NAME routes are off (`name_route`).
+    pub name_route_recovery: Option<String>,
+    /// `CREDITS_NAME_ROUTE_ACROSS_API_URL` (empty; Across's public API under the mirror posture).
+    pub name_route_across_api_url: String,
+    /// `CREDITS_NAME_ROUTE_ACROSS_INTEGRATOR_ID` (`0xdc1d`).
+    pub name_route_across_integrator_id: String,
+    /// `CREDITS_NAME_ROUTE_MAX_OVERHEAD_MANA` (40): from 2 to 50 MANA.
+    pub name_route_max_overhead_mana: u32,
+    /// `CREDITS_NAME_ROUTE_RATE_TOLERANCE_BPS` (1000).
+    pub name_route_rate_tolerance_bps: u32,
     /// `CREDITS_TRIAL_MODE` (false): a closed trial (`trial.rs`).
     pub trial_mode: bool,
     /// `CREDITS_TRIAL_BUYERS` (or `_FILE`): the trial's buyers.
     pub trial_buyers: Option<String>,
     /// `SHOP_BASE_URL`: the grant notification's link (the old `${DECENTRALAND_URL}/shop`).
     pub shop_base_url: String,
-    /// `NOTIFICATIONS_CDN_URL`: base of the credits notification icon (the old `CDN_URL`).
-    pub notifications_cdn_url: String,
 }
 
 impl Default for RawSettings {
@@ -312,6 +322,7 @@ impl Default for RawSettings {
             captcha_secret: None,
             captcha_verify_url: DEFAULT_CAPTCHA_VERIFY_URL.to_string(),
             alerts_slack_webhook: None,
+            activity: None,
             stripe_secret_key: None,
             stripe_webhook_secret: None,
             stripe_api_base: stripe::DEFAULT_STRIPE_API_BASE.to_string(),
@@ -355,10 +366,14 @@ impl Default for RawSettings {
             credit_buffer_bps: batch::DEFAULT_ORACLE_BUFFER_BPS,
             credits_revoker_key: None,
             credits_external_call_signer_key: None,
+            name_route_recovery: None,
+            name_route_across_api_url: String::new(),
+            name_route_across_integrator_id: name_route::across::DEFAULT_INTEGRATOR_ID.to_string(),
+            name_route_max_overhead_mana: name_route::DEFAULT_MAX_OVERHEAD_MANA,
+            name_route_rate_tolerance_bps: name_route::DEFAULT_RATE_TOLERANCE_BPS,
             trial_mode: false,
             trial_buyers: None,
             shop_base_url: crate::subscriptions::DEFAULT_SHOP_BASE_URL.to_string(),
-            notifications_cdn_url: crate::shared::notifications::DEFAULT_CDN_URL.to_string(),
         }
     }
 }
@@ -382,6 +397,7 @@ pub struct Settings {
     pub captcha_verify_url: String,
     /// The credits alerts' Slack webhook, checked to be a public https URL.
     pub alerts_slack_webhook: Option<String>,
+    pub activity: Option<Arc<activity::Settings>>,
     pub stripe_secret_key: Option<String>,
     pub stripe_webhook_secret: Option<String>,
     pub stripe_api_base: String,
@@ -427,11 +443,12 @@ pub struct Settings {
     pub credit_buffer_bps: u32,
     pub credits_revoker_key: Option<String>,
     pub credits_external_call_signer_key: Option<String>,
+    /// The NAME route's own settings (`name_route`); its signer is `credits_external_call_signer_key`.
+    pub name_route: name_route::Settings,
     /// `Some` under `CREDITS_TRIAL_MODE`: only these buyers get new credit authorizations, and
     /// the MANA top-up routes refuse.
     pub trial: Option<trial::TrialBuyers>,
     pub shop_base_url: String,
-    pub notifications_cdn_url: String,
 }
 
 fn non_empty(v: Option<String>) -> Option<String> {
@@ -480,7 +497,10 @@ impl Settings {
     /// Names the variable in every refusal, never a value. The two external
     /// endpoints (Stripe, hCaptcha) must be public https: both carry a secret.
     pub fn parse(raw: RawSettings) -> anyhow::Result<Self> {
-        let goal_flags_source = raw.goal_flags_source.normalize()?;
+        let mut goal_flags_source = raw.goal_flags_source;
+        goal_flags_source.refresh = goal_flags_source
+            .refresh
+            .max(crate::shared::feature_flags::MIN_REFRESH);
         let stripe_api_base = raw.stripe_api_base.trim().trim_end_matches('/').to_string();
         let stripe_api_base = if stripe_api_base.is_empty() {
             stripe::DEFAULT_STRIPE_API_BASE.to_string()
@@ -619,6 +639,13 @@ impl Settings {
         if !(30..=3600).contains(&raw.credit_publication_ttl_seconds) {
             anyhow::bail!("CREDITS_PUBLICATION_TTL_SECONDS must be between 30 and 3600");
         }
+        let name_route = name_route::Settings::parse(
+            raw.name_route_recovery.as_deref(),
+            &raw.name_route_across_api_url,
+            &raw.name_route_across_integrator_id,
+            raw.name_route_max_overhead_mana,
+            raw.name_route_rate_tolerance_bps,
+        )?;
         let credits_revoker_key = non_empty(raw.credits_revoker_key);
         if credits_revoker_key.is_some() && !usage.is_configured() {
             tracing::warn!(
@@ -701,6 +728,7 @@ impl Settings {
             captcha_secret,
             captcha_verify_url,
             alerts_slack_webhook,
+            activity: raw.activity,
             stripe_secret_key,
             stripe_webhook_secret: non_empty(raw.stripe_webhook_secret),
             stripe_api_base,
@@ -746,13 +774,12 @@ impl Settings {
             credit_buffer_bps: raw.credit_buffer_bps,
             credits_revoker_key,
             credits_external_call_signer_key: non_empty(raw.credits_external_call_signer_key),
+            name_route,
             trial,
             shop_base_url: non_empty(Some(raw.shop_base_url))
                 .unwrap_or_else(|| crate::subscriptions::DEFAULT_SHOP_BASE_URL.to_string())
                 .trim_end_matches('/')
                 .to_string(),
-            notifications_cdn_url: non_empty(Some(raw.notifications_cdn_url))
-                .unwrap_or_else(|| crate::shared::notifications::DEFAULT_CDN_URL.to_string()),
         })
     }
 
@@ -874,6 +901,11 @@ pub struct State {
     /// The builder's publications ([`publication::Publications`]); unattached, a publication authorization
     /// answers 503.
     pub(crate) publications: std::sync::OnceLock<Arc<dyn publication::Publications>>,
+    /// NAME registration with credits ([`name_route`]): on only when fully configured.
+    pub name_routes: name_route::Availability,
+    /// Who holds a NAME: the market's authorizing names index; none, NAME
+    /// credits and routes cannot say a NAME is free and refuse.
+    pub(crate) name_holders: Option<Arc<dyn name_route::NameHolders>>,
 }
 
 pub type SharedState = Arc<State>;
@@ -887,6 +919,13 @@ impl State {
         eip1654: Option<Arc<dyn Eip1654Validator>>,
     ) -> Self {
         let dapps_flags = sources.market.as_ref().map(|m| m.dapps_flags());
+        let name_holders = sources
+            .market
+            .as_ref()
+            .and_then(|m| m.authorizing_names.clone())
+            .map(|names| {
+                Arc::new(name_route::IndexHolders(names)) as Arc<dyn name_route::NameHolders>
+            });
         let market: Arc<dyn pricing::Market> = Arc::new(pricing::LocalMarket {
             pool: pool.clone(),
             market: sources.market,
@@ -899,6 +938,13 @@ impl State {
         };
         let mut state = Self::with_sources(pool, http, settings, market, mana_payments, eip1654);
         state.dapps_flags = dapps_flags;
+        state.name_holders = name_holders;
+        match &state.name_routes {
+            name_route::Availability::On(routes) => {
+                tracing::info!(executor = %routes.executor, manager = %routes.manager, "NAME routes with credits are on");
+            }
+            name_route::Availability::Off(why) => tracing::info!("{why}"),
+        }
         state
     }
 
@@ -921,9 +967,7 @@ impl State {
             market,
             settings.marketplace_markup_bps,
         ));
-        let mut credits = Credits::new(pool)
-            .with_shop_base_url(&settings.shop_base_url)
-            .with_notifications_cdn_url(&settings.notifications_cdn_url);
+        let mut credits = Credits::new(pool).with_shop_base_url(&settings.shop_base_url);
         if settings.usage.is_configured() {
             credits = credits.with_usage_index(settings.usage.chain_id);
         }
@@ -977,7 +1021,8 @@ impl State {
             settings.alerts_slack_webhook.clone(),
             &settings.shop_base_url,
             http.clone(),
-        );
+        )
+        .with_activity(settings.activity.clone());
         let daily_summary = daily_summary::DailySummary {
             hour_utc: settings.daily_summary_hour_utc,
             chain: daily_summary::ChainReader::for_usage(
@@ -987,7 +1032,8 @@ impl State {
             ),
         };
         let card_profiles = Arc::new(card_admission::CanonicalProfiles(http.clone()));
-        let goal_flags = goals::flags::Flags::new(settings.goal_flags_source.clone(), http);
+        let name_routes = name_route::NameRoutes::from_settings(&settings, http);
+        let goal_flags = goals::flags::Flags::new(settings.goal_flags_source, credits.pool.clone());
         Self {
             goal_flags,
             goal_scan_after: std::sync::atomic::AtomicI64::new(0),
@@ -1014,12 +1060,13 @@ impl State {
             publications: std::sync::OnceLock::new(),
             balance_changes: stream::BalanceChanges::default(),
             receipts: std::sync::OnceLock::new(),
+            name_routes,
+            name_holders: None,
         }
     }
 
-    /// Sets the purchase receipt's sender and starts the
-    /// `credits-purchase-receipts` job (`receipts::spawn_job`). A second call
-    /// keeps the first sender and starts nothing.
+    /// Install the first sender and register its receipt handler once.
+    /// The operator test route uses the same sender.
     pub fn start_receipts(
         self: &Arc<Self>,
         sender: receipts::Sender,
@@ -1027,7 +1074,7 @@ impl State {
         jobs: &Jobs,
     ) {
         if self.receipts.set(Arc::new(sender)).is_ok() {
-            receipts::spawn_job(self, interval, jobs);
+            receipts::register_delivery(self, interval, jobs);
         }
     }
 
@@ -1060,6 +1107,23 @@ impl State {
         self.publications.set(publications).is_ok()
     }
 
+    /// The tests' NAME routes over `quotes` in place of Across.
+    #[cfg(test)]
+    pub(crate) fn with_name_route_quotes(
+        mut self,
+        quotes: Arc<dyn name_route::across::Quotes>,
+    ) -> Self {
+        self.name_routes = name_route::NameRoutes::configured(&self.settings, quotes);
+        self
+    }
+
+    /// The tests' NAME holders in place of the names index.
+    #[cfg(test)]
+    pub(crate) fn with_name_holders(mut self, holders: Arc<dyn name_route::NameHolders>) -> Self {
+        self.name_holders = Some(holders);
+        self
+    }
+
     /// The tests' gate in place of the chain read.
     pub fn with_gate(mut self, gate: Arc<dyn settlement::IssuanceGate>) -> Self {
         self.gate = gate;
@@ -1080,7 +1144,13 @@ impl State {
 
     /// Every node runs the maintenance tick (authorization expiry and
     /// captcha cleanup) and the credits jobs below.
-    pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
+    pub async fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
+        let mut delivery = self.alerts.clone();
+        if self.settings.writes_enabled {
+            delivery
+                .prepare(&self.credits, chrono::Utc::now().timestamp())
+                .await;
+        }
         // The balance streams end with the node, so its graceful shutdown
         // never waits on them.
         self.balance_changes.end_on(jobs.root_token().child_token());
@@ -1100,7 +1170,7 @@ impl State {
         alerts::spawn(
             jobs,
             self.credits.clone(),
-            self.alerts.clone(),
+            delivery,
             self.settings.writes_enabled,
         );
         daily_summary::spawn(
@@ -1469,6 +1539,36 @@ pub fn shop_router(state: SharedState) -> Router {
         ))
         .with_state(state);
     writes::guard(api, writes_enabled)
+}
+
+#[cfg(test)]
+mod delivery_registration_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_a_credits_writer_registers_one_receipt_handler() {
+        let pool = PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+        for writes_enabled in [true, false] {
+            let jobs = Jobs::new();
+            let mut state = tests::webhook_state(&pool);
+            Arc::get_mut(&mut state).unwrap().settings.writes_enabled = writes_enabled;
+            for _ in 0..2 {
+                state.start_receipts(
+                    receipts_tests::sender(receipts_tests::Recorder::configured()),
+                    Duration::from_secs(30),
+                    &jobs,
+                );
+            }
+            let handlers = jobs.delivery_names();
+            if writes_enabled {
+                assert_eq!(handlers, ["credits-purchase-receipts"]);
+            } else {
+                assert!(handlers.is_empty());
+            }
+            assert!(jobs.report().is_empty());
+            jobs.shutdown(Duration::from_secs(1)).await;
+        }
+    }
 }
 
 #[cfg(test)]

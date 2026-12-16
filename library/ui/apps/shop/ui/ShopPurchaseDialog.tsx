@@ -36,6 +36,8 @@ import balanceCredit from '../assets/modal/balance-credit-small.svg'
 import creditsCoin from '../assets/modal/credits-coin.svg'
 import illustrationCredits from '../assets/modal/illustration-credits.png'
 import illustrationError from '../assets/modal/illustration-error.png'
+import illustrationPending from '../assets/modal/illustration-pending.png'
+import illustrationSignIn from '../assets/modal/illustration-sign-in.png'
 import illustrationSign from '../assets/modal/illustration-sign.png'
 import illustrationSuccess from '../assets/modal/illustration-success.png'
 import paymentCheck from '../assets/modal/payment-check.svg'
@@ -595,6 +597,7 @@ export function ShopPurchaseDialog({
           }
         >
           <ShopModalHeader>
+            <Illustration kind="pending" />
             <h2 className={styles.title}>Purchase in progress</h2>
           </ShopModalHeader>
           {/* A status: what it says changes while the dialog stays up (RETRY opening, minutes later), and is announced. */}
@@ -654,6 +657,7 @@ export function ShopPurchaseDialog({
           }
         >
           <ShopModalHeader>
+            <Illustration kind="signIn" />
             <h2 className={styles.title}>Sign in to buy</h2>
           </ShopModalHeader>
           <p className={styles.text}>Buying needs an account: sign in to pay with your Credits.</p>
@@ -704,8 +708,15 @@ function SimulationNote({ shown }: { shown?: boolean }): React.JSX.Element | nul
 }
 
 /** The modal-illustration above a title, as the design system's sheet draws each. */
-function Illustration({ kind }: { kind: 'success' | 'credits' | 'sign' | 'error' }): React.JSX.Element {
-  const src = { success: illustrationSuccess, credits: illustrationCredits, sign: illustrationSign, error: illustrationError }[kind]
+function Illustration({ kind }: { kind: 'success' | 'credits' | 'sign' | 'signIn' | 'pending' | 'error' }): React.JSX.Element {
+  const src = {
+    success: illustrationSuccess,
+    credits: illustrationCredits,
+    sign: illustrationSign,
+    signIn: illustrationSignIn,
+    pending: illustrationPending,
+    error: illustrationError
+  }[kind]
   return (
     <span className={styles.illustration} aria-hidden="true">
       <img className={styles[kind]} src={src} alt="" />

@@ -65,7 +65,7 @@ async function buy() {
   expect(invalidated(balance)).toBe(false);
 
   // Enabled once the wallet's network is read.
-  expect(screen.getByRole("dialog", { name: "Buy Vintage Jacket" }).getAttribute("aria-modal")).toBe("true");
+  expect(screen.getByRole("dialog", { name: "Buy Item — Vintage Jacket" }).tagName).toBe("DIALOG");
   await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
   await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
 }
@@ -94,7 +94,10 @@ describe("LegacyOrderBuy", () => {
     await buy();
     await within(await screen.findByTestId("order-pending")).findByText(APPROVAL_STILL_PENDING);
     // The approval to watch, on the order's chain.
-    expect(screen.getByRole("link", { name: "View transaction" }).getAttribute("href")).toBe(`https://polygonscan.com/tx/0x${"a".repeat(64)}`);
+    const tx = screen.getByRole("link", { name: "View transaction" });
+    expect(tx.getAttribute("href")).toBe(`https://polygonscan.com/tx/0x${"a".repeat(64)}`);
+    // Too long to share a phone's row with Close: the two stack there (CheckoutDialog.browser.test.ts measures it).
+    expect(tx.parentElement).toHaveAttribute("data-stack");
     expect(screen.queryByText(/The purchase was sent/)).toBeNull();
     // No second Buy while the approval confirms: it would send a second approval.
     expect(screen.queryByTestId("order-buy")).toBeNull();
@@ -151,7 +154,7 @@ function open({ display, walletChainId, quoted = null }: { display?: { name: str
       <LegacyOrderBuy name="Vintage Jacket" display={display} contractAddress={BOOK.collection} tokenId="42" order={ORDER} quoted={quoted as ManaWei | null} onClose={() => {}} />
     </DemoShell>,
   );
-  return screen.getByRole("dialog", { name: "Buy Vintage Jacket" });
+  return screen.getByRole("dialog", { name: "Buy Item — Vintage Jacket" });
 }
 
 /** Tab and Shift+Tab, three of each, never leave the dialog: the page's own control behind it is never reached. */
@@ -206,6 +209,8 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     const user = userEvent.setup();
     const dialog = open({ walletChainId: 1 });
     const change = await screen.findByTestId("order-switch");
+    // Too long to share a phone's row with Cancel: the two stack there.
+    expect(change.parentElement).toHaveAttribute("data-stack");
     await press(user, change);
     await tabsStayInside(user, dialog);
   });
@@ -223,11 +228,11 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     expect(status).toHaveTextContent(/^$/);
     await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
     await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
-    expect(status).toHaveTextContent("Allow the marketplace to use your MANA in your wallet…");
+    await vi.waitFor(() => expect(status).toHaveTextContent("Allow the marketplace to use your MANA in your wallet…"));
     act(() => step("confirming"));
-    expect(status).toHaveTextContent("Confirm the purchase in your wallet…");
+    await vi.waitFor(() => expect(status).toHaveTextContent("Confirm the purchase in your wallet…"));
     await act(async () => wallet.settle(`0x${"f".repeat(64)}`));
-    expect(status).toHaveTextContent("Purchase complete. Vintage Jacket is on its way to your wallet.");
+    await vi.waitFor(() => expect(status).toHaveTextContent("Purchase complete. Vintage Jacket is on its way to your wallet."));
     // The same region the whole time: a screen reader keeps reading the one it was given.
     expect(status.isConnected).toBe(true);
   });
@@ -263,7 +268,7 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
       await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
       await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
       await screen.findByTestId("order-complete");
-      await act(async () => fireEvent.click(screen.getByRole("button", { name: "My items" })));
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Go to my items" })));
       expect(here).toBe(`/shop/my-items?section=${section}`);
       cleanup();
     }
@@ -303,7 +308,8 @@ async function openFromPage(user: ReturnType<typeof userEvent.setup>) {
 
 /** Closes the open dialog by its X or by Escape. */
 async function closeBy(user: ReturnType<typeof userEvent.setup>, way: "X" | "Escape") {
-  if (way === "X") await user.click(screen.getByTestId("legacy-order-buy-close"));
+  // The header's X, before a screen's own Close.
+  if (way === "X") await user.click(within(screen.getByRole("dialog")).getAllByRole("button", { name: "Close" })[0]!);
   else await user.keyboard("{Escape}");
 }
 
@@ -356,8 +362,8 @@ describe("LegacyOrderBuy as it closes", () => {
     await openFromPage(user);
     await user.click(screen.getByTestId("order-buy"));
     await user.keyboard("{Escape}");
-    expect(screen.getByRole("dialog", { name: "Buy Vintage Jacket" })).toBeTruthy();
-    expect(screen.queryByTestId("legacy-order-buy-close")).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Buy Item — Vintage Jacket" })).toBeTruthy();
+    expect(within(screen.getByRole("dialog")).queryByRole("button", { name: "Close" })).toBeNull();
     await act(async () => wallet.settle(`0x${"f".repeat(64)}`));
     await screen.findByTestId("order-complete");
     expect(executeLegacyOrder).toHaveBeenCalledTimes(1);

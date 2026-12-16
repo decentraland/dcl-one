@@ -35,8 +35,6 @@ pub struct Credits {
     pub(crate) usage_chain: Option<i64>,
     /// The grant notification's link (`SHOP_BASE_URL`).
     pub(crate) shop_base_url: Arc<str>,
-    /// The grant notification's icon base (`NOTIFICATIONS_CDN_URL`).
-    pub(crate) notifications_cdn_url: Arc<str>,
     /// Where the revenue events go (`events.rs`), attached by the node once
     /// it is built and shared by every clone; none leaves them unsent.
     pub(crate) revenue_events: Arc<std::sync::OnceLock<Arc<dyn super::events::RevenueEvents>>>,
@@ -89,7 +87,6 @@ impl Credits {
             packs_revision: Arc::new(std::sync::atomic::AtomicI64::new(-1)),
             usage_chain: None,
             shop_base_url: crate::subscriptions::DEFAULT_SHOP_BASE_URL.into(),
-            notifications_cdn_url: crate::shared::notifications::DEFAULT_CDN_URL.into(),
             revenue_events: Arc::default(),
             scene_evidence: Arc::default(),
         }
@@ -117,11 +114,6 @@ impl Credits {
 
     pub fn with_shop_base_url(mut self, url: &str) -> Self {
         self.shop_base_url = url.trim_end_matches('/').into();
-        self
-    }
-
-    pub fn with_notifications_cdn_url(mut self, url: &str) -> Self {
-        self.notifications_cdn_url = url.into();
         self
     }
 

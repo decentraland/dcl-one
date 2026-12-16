@@ -61,7 +61,23 @@ export {
   ShopCollectionMosaic,
   ShopCreatorBadge
 } from './ShopCollection'
-export { ShopFavoriteLists, ShopFavoritesView, ShopSavedItems } from './ShopFavorites'
+export type { ShopCollectionMosaicCell } from './ShopCollection'
+export {
+  listsCount,
+  savedItemsCount,
+  ShopFavoriteCardActions,
+  ShopFavoriteListCard,
+  ShopFavoriteListHead,
+  ShopFavoriteListPage,
+  ShopFavoriteLists,
+  ShopFavoriteListState,
+  ShopFavoritesGrid,
+  ShopFavoritesView,
+  ShopSavedItems
+} from './ShopFavorites'
+export type { ShopFavoriteCardAction, ShopFavoriteCardCart, ShopFavoriteListCardData, ShopFavoritesTab } from './ShopFavorites'
+export { ShopDeleteListDialog, ShopListEditorDialog, ShopListFields, ShopSaveToListsDialog } from './ShopFavoriteDialogs'
+export type { ShopListDraft, ShopListFieldsProps, ShopSaveToListsRow } from './ShopFavoriteDialogs'
 export { ShopCategoryGlyph } from './ShopCategoryGlyph'
 export { ShopGlyph } from './ShopGlyph'
 export {
@@ -113,6 +129,7 @@ export {
   type ShopManaGuidanceProps,
   type GuidanceRevalidation
 } from './ShopManaGuidance'
+export { cardRarity } from './cardRarity'
 export { ShopPaymentChoice, type PaymentChoiceProps } from './ShopPaymentChoice'
 export {
   ShopPaymentMethodStep,
@@ -122,6 +139,9 @@ export {
 } from './ShopPaymentMethodStep'
 // The full-colour Credits coin (library/ui/assets), for an app's own Credits price.
 export { default as shopCreditsCoinUrl } from '../../assets/credits-coin.svg'
+// The design system's modal-illustration `error` (a red cross in a white ring), for an app's own failure screen; Modal's
+// illustration slot takes the caller's artwork. `illustration-error.png` beside it holds the set's `bug` art.
+export { default as shopModalIllustrationErrorUrl } from './assets/modal/illustration-error-cross.png'
 export { HolidayLights } from './holiday/HolidayLights'
 export { HolidaySnowflake } from './holiday/HolidaySnowflake'
 export { Snowfall, type SnowArea, type SnowDepth } from './holiday/Snowfall'
@@ -156,6 +176,7 @@ export {
   type ShopEthereumCompleteSteps,
   type ShopEthereumDoneStep,
   type ShopEthereumFeeMovedStep,
+  type ShopEthereumRefusal,
   type ShopEthereumSendProps,
   type ShopEthereumSendState,
   type ShopEthereumSentStep
@@ -171,3 +192,10 @@ export {
   type ShopEthereumUsd,
   type ShopUsdRate
 } from './shopEthereumFunds'
+export {
+  ShopStoreSettingsForm,
+  ShopStoreSettingsPage,
+  type ShopStoreCover,
+  type ShopStoreLinkField,
+  type ShopStoreLinkType
+} from './ShopStoreSettings'
