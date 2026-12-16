@@ -1,7 +1,7 @@
 // from: credits-server@3a7c8ce38:src/logic/usd-purchase-alerts.ts (the cap share, the batch, the lease, the max age), src/migrations/1787000000000_usd-purchase-alerts.ts (one row per kind and credit, sent only once Slack accepted it), src/adapters/db/db.ts (enqueueUsdPurchaseAlerts, getRepeatedlyExpiringBuyers), src/logic/usd-reconciler.ts (the stuck buyers, the recovered intents)
 //! Credits alerts: the conditions an operator must hear about, each written
 //! as a `credits.alerts` row in the transaction that detects it, and posted
-//! to `CREDITS_ALERTS_SLACK_WEBHOOK` by the `credits-alerts` job.
+//! to `CREDITS_ALERTS_SLACK_WEBHOOK` by the `credits-alerts` handler.
 //!
 //! - **Settlement** (`settlement.rs`): a credit used on chain after its hold
 //!   was released or expired (the double-spend backstop: the debit is
@@ -53,6 +53,7 @@ use crate::http::Outbound;
 use crate::jobs::{JobContext, Jobs, PeriodicCfg};
 use crate::shared::writes::{PassGate, WRITES_DISABLED_MESSAGE};
 
+pub(crate) const WAKE: &str = crate::shared::notifications::wake::ALERTS;
 pub const JOB_NAME: &str = "credits-alerts";
 
 /// A credit used on chain after its hold was released or expired.
@@ -219,7 +220,7 @@ pub(crate) async fn record_pack_credited(
     conn: &mut PgConnection,
     purchase: &super::packs::SettledPurchase,
     event_id: &str,
-) -> sqlx::Result<()> {
+) -> sqlx::Result<bool> {
     let key = purchase
         .order_id
         .as_deref()
@@ -236,7 +237,7 @@ pub(crate) async fn record_pack_credited(
     .fetch_optional(&mut *conn)
     .await?
     .flatten();
-    record(
+    queue(
         conn,
         PACK_CREDITED,
         &format!("pack:{key}"),
@@ -258,7 +259,7 @@ pub(crate) async fn record_reversal(
     event_id: &str,
     payment_intent: &str,
     reason: &str,
-) -> sqlx::Result<()> {
+) -> sqlx::Result<bool> {
     use super::packs::ReversalOutcome;
     let key = format!("stripe:{event_id}:{payment_intent}");
     match outcome {
@@ -287,7 +288,7 @@ pub(crate) async fn record_reversal(
             } else {
                 format!("{id}:dispute:{}", dispute.as_deref().unwrap_or(event_id))
             };
-            record(
+            queue(
                 conn,
                 PACK_REVERSED,
                 &key,
@@ -300,7 +301,7 @@ pub(crate) async fn record_reversal(
             .await
         }
         ReversalOutcome::NoPaidPurchase => {
-            record(
+            queue(
                 conn,
                 REVERSAL_UNMATCHED,
                 &key,
@@ -308,7 +309,7 @@ pub(crate) async fn record_reversal(
             )
             .await
         }
-        ReversalOutcome::NothingToReverse => Ok(()),
+        ReversalOutcome::NothingToReverse => Ok(false),
     }
 }
 
@@ -1261,7 +1262,11 @@ fn items_list(items: &[(&str, &str)], shop: &str) -> String {
 fn via(payload: &Value) -> String {
     payload["source"]
         .as_str()
-        .map(slack_label)
+        .map(|source| match source {
+            "in_world" => "In-world Shop".into(),
+            "mobile" => "Mobile".into(),
+            other => slack_label(other),
+        })
         .filter(|source| !source.is_empty())
         .map(|source| format!(" · via {source}"))
         .unwrap_or_default()
@@ -1425,7 +1430,7 @@ fn slack_label(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// The `credits-alerts` job: a pass every [`INTERVAL`]. Delivery ends rows,
+/// The `credits-alerts` handler: a pass every [`INTERVAL`]. Delivery ends rows,
 /// which only the node that writes the ledger does, so it stands down while
 /// `OPS_WRITES_ENABLED` is off.
 pub fn spawn(jobs: &Jobs, credits: Credits, delivery: Delivery, writes_enabled: bool) {
@@ -1447,9 +1452,10 @@ pub fn spawn(jobs: &Jobs, credits: Credits, delivery: Delivery, writes_enabled: 
         );
     }
     let gate = Arc::new(PassGate::new(JOB_NAME));
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         delivery.job_name(),
         PeriodicCfg::every(INTERVAL)
+            .with_wake(WAKE)
             .with_jitter(Duration::from_secs(5))
             .with_error_backoff(Duration::from_secs(300)),
         move |ctx: JobContext| {
@@ -1538,6 +1544,11 @@ mod unit_tests {
 
     #[test]
     fn settled_purchases_share_a_message_and_name_only_what_settled() {
+        for (source, label) in [("in_world", "In-world Shop"), ("mobile", "Mobile")] {
+            let name = json!({"registeredName":"cool_name","lines":1,"source":source});
+            let text = settled_message(&[&name], SHOP);
+            assert!(text.contains("NAME @cool_name") && text.contains(&format!("via {label}")));
+        }
         let hash = format!("0x{}", "ab".repeat(32));
         let cart = json!({ "address": "0x02", "usdCents": 1230, "manaWei": "12345678900000000000", "txHash": hash, "chainId": 137,
             "recovered": false, "source": null, "lines": 2, "registeredName": null,

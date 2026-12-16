@@ -2460,6 +2460,7 @@ async fn a_contract_wallet_picks_through_the_eip1654_validator() {
     .await
     .unwrap();
     let path = format!("/v1/picks/{item}");
+    let stats = format!("/v1/picks/{item}/stats");
     let with = |state: &mut SharedState, wallet| {
         Arc::get_mut(state).expect("an unshared state").eip1654 =
             Some(Arc::new(StubEip1654(wallet)));
@@ -2479,15 +2480,19 @@ async fn a_contract_wallet_picks_through_the_eip1654_validator() {
     let (status, body) = call(
         market_router(state.clone()),
         "GET",
-        &path,
-        contract_wallet_headers(&contract, "get", &path).await,
+        &stats,
+        contract_wallet_headers(&contract, "get", &stats).await,
         None,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
-        body["data"]["results"][0]["userAddress"], contract,
-        "the caller (the contract) first: {body}"
+        (
+            body["data"]["count"].as_i64(),
+            body["data"]["pickedByUser"].as_bool()
+        ),
+        (Some(1), Some(true)),
+        "the caller (the contract) picked it: {body}"
     );
 
     for (wallet, code) in [
@@ -2508,8 +2513,8 @@ async fn a_contract_wallet_picks_through_the_eip1654_validator() {
         let (status, body) = call(
             market_router(state.clone()),
             "GET",
-            &path,
-            contract_wallet_headers(&contract, "get", &path).await,
+            &stats,
+            contract_wallet_headers(&contract, "get", &stats).await,
             None,
         )
         .await;
@@ -2591,7 +2596,7 @@ async fn contract_wallet_checks_are_budgeted_per_source_before_any_rpc_call() {
     Arc::get_mut(&mut state).expect("an unshared state").eip1654 =
         Some(Arc::new(SourceBudgeted::new(counter.clone())));
     let contract = format!("0x{:0>40}", "c0de2").to_lowercase();
-    let path = format!("/v1/picks/{}-0", contract_of(&tag(), 8));
+    let path = format!("/v1/picks/{}-0/stats", contract_of(&tag(), 8));
     let get_from = |peer: &'static str| {
         let (app, path, contract) = (
             scope_client_source(market_router(state.clone()), Vec::new()),
@@ -2728,11 +2733,12 @@ async fn writes_ask_the_contract_and_optional_reads_fail_closed() {
         StatusCode::UNAUTHORIZED,
         "a write asks the contract: {body}"
     );
+    let stats = format!("/v1/picks/{item}/stats");
     let (status, body) = call(
         market_router(state.clone()),
         "GET",
-        &path,
-        contract_wallet_headers(&contract, "get", &path).await,
+        &stats,
+        contract_wallet_headers(&contract, "get", &stats).await,
         None,
     )
     .await;

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode, useState, type ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ManaWei } from "@shop/model/money";
@@ -53,14 +54,14 @@ describe("the checkout dialog's shell", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps its status region, the same node, across the screens it announces", () => {
+  it("keeps its status region, the same node, across the screens it announces", async () => {
     const { rerender } = render(<Shell status="" />);
     const status = screen.getByTestId("purchase-status");
     expect(status).toHaveAttribute("role", "status");
     rerender(<Shell status="Approve MANA in your wallet." />);
     rerender(<Shell status="Purchase complete." />);
     expect(screen.getByTestId("purchase-status")).toBe(status);
-    expect(status).toHaveTextContent("Purchase complete.");
+    await waitFor(() => expect(status).toHaveTextContent("Purchase complete."));
   });
 
   it("hands back to the dialog the focus of a control a screen of its own disables, with no render of the shell", async () => {
@@ -145,7 +146,7 @@ describe("the checkout dialog's buttons and warnings", () => {
   it("announces a warning as a status, and one the buyer must act on as an alert, both in the warning colour", () => {
     render(
       <>
-        <DialogWarning status testId="waits">
+        <DialogWarning testId="waits">
           This listing changed.
         </DialogWarning>
         <DialogWarning alert testId="acts">
@@ -162,7 +163,7 @@ describe("the checkout dialog's buttons and warnings", () => {
     const user = userEvent.setup();
     const onClick = vi.fn();
     render(
-      <DialogWarning status>
+      <DialogWarning>
         Connect your wallet. <DialogTextButton onClick={onClick}>Connect wallet</DialogTextButton>
       </DialogWarning>,
     );
@@ -291,18 +292,48 @@ describe("the checkout dialog's amounts", () => {
 });
 
 describe("the dialog's status region", () => {
-  it("mounts empty and takes its text after, so a purchase already running when the dialog opens is read out", () => {
-    const changes = new MutationObserver(() => {});
-    changes.observe(document.body, { childList: true, characterData: true, subtree: true });
-    render(
-      <DialogShell title="Buy Items" testId="running" busy onClose={() => {}} status="Preparing your purchase…">
+  it("stays empty through the dialog's first paint and then holds the latest step, so a purchase already running when the dialog opens is read out", async () => {
+    const shell = (status: string) => (
+      <DialogShell title="Buy Items" testId="running" busy onClose={() => {}} status={status}>
         <p>On its way</p>
-      </DialogShell>,
+      </DialogShell>
     );
+    const { rerender } = render(shell("Preparing your purchase…"));
     const status = screen.getByTestId("running-status");
-    expect(status).toHaveTextContent("Preparing your purchase…");
-    // The text arrived as a change to the region already in the page, not along with it.
-    expect(changes.takeRecords().some((change) => change.target === status || status.contains(change.target))).toBe(true);
-    changes.disconnect();
+    const said: string[] = [];
+    const watch = new MutationObserver(() => said.push(status.textContent ?? ""));
+    watch.observe(status, { childList: true, characterData: true, subtree: true });
+    // Empty with the dialog in the page, and one frame later: the frame a browser paints it in.
+    expect(status.textContent).toBe("");
+    await new Promise((next) => requestAnimationFrame(next));
+    expect(status.textContent).toBe("");
+    rerender(shell("Completing transaction..."));
+    await waitFor(() => expect(status).toHaveTextContent("Completing transaction..."));
+    // After that a step is written as it changes, and the one that ended before the paint never was.
+    rerender(shell("Purchase complete."));
+    expect(status).toHaveTextContent("Purchase complete.");
+    await waitFor(() => expect(said).toEqual(["Completing transaction...", "Purchase complete."]));
+    watch.disconnect();
+  });
+});
+
+describe("an item's creator", () => {
+  it("is named beside a decorative picture: the address's blockie when the profile has no face", async () => {
+    const creator = `0x${"a1".repeat(20)}`;
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <DialogAsset display={{ name: "Nacho Hat", creator }} priceCredits={12} testId="asset" />
+      </QueryClientProvider>,
+    );
+    const row = screen.getByTestId("asset");
+    await waitFor(() => expect(row).toHaveTextContent("0xa1a1"));
+    // The picture says nothing of its own: no image or initial reaches the row's text.
+    expect(within(row).queryByRole("img")).toBeNull();
+    await waitFor(() => expect(row.querySelector("[data-fallback=blockie], path")).not.toBeNull());
+  });
+
+  it("draws no picture for an item that names no creator", () => {
+    render(<DialogAsset display={{ name: "Genesis Plaza" }} priceCredits={12} testId="asset" />);
+    expect(screen.getByTestId("asset")).toHaveTextContent(/^Genesis Plaza/);
   });
 });

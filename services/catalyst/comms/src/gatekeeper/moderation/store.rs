@@ -319,6 +319,7 @@ impl Moderation {
         )
         .await?;
         txn.commit().await?;
+        crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
         Ok(())
     }
 
@@ -360,6 +361,7 @@ impl Moderation {
         )
         .await?;
         txn.commit().await?;
+        crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
         Ok(u64::from(version.is_some()))
     }
 
@@ -624,6 +626,7 @@ impl Moderation {
             )
             .await?;
         txn.commit().await?;
+        crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
         Ok(ban_from_row(row))
     }
 
@@ -660,6 +663,7 @@ impl Moderation {
             )
             .await?;
         txn.commit().await?;
+        crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
         Ok(ban_from_row(row))
     }
 
@@ -703,6 +707,7 @@ impl Moderation {
             )
             .await?;
         txn.commit().await?;
+        crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
         Ok(warning_from_row(row))
     }
 

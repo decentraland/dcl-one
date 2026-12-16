@@ -142,6 +142,10 @@ fn ts_field(v: &Value, key: &str) -> Result<DateTime<Utc>, String> {
 }
 
 pub fn parse_list_row(v: &Value) -> Result<UpstreamTradeHead, String> {
+    parse_head(v, v.get("checks").cloned())
+}
+
+fn parse_head(v: &Value, checks: Option<Value>) -> Result<UpstreamTradeHead, String> {
     let trade_type = str_field(v, "type")?;
     match trade_type.as_str() {
         "bid" | "public_nft_order" | "public_item_order" => {}
@@ -158,7 +162,7 @@ pub fn parse_list_row(v: &Value) -> Result<UpstreamTradeHead, String> {
         .map_err(|_| "chain_id out of range")?,
         signature: str_field(v, "signature")?.to_lowercase(),
         hashed_signature: str_field(v, "hashed_signature")?.to_lowercase(),
-        checks: v.get("checks").cloned().ok_or("missing checks")?,
+        checks: checks.ok_or("missing checks")?,
         signer: str_field(v, "signer")?.to_lowercase(),
         trade_type,
         expires_at: ts_field(v, "expires_at")?,
@@ -866,7 +870,9 @@ struct ParsedRow(ListRow);
 
 impl<'de> Deserialize<'de> for ParsedRow {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(Self(parse_list_row(&Value::deserialize(d)?)))
+        let mut row = Value::deserialize(d)?;
+        let checks = row.get_mut("checks").map(Value::take);
+        Ok(Self(parse_head(&row, checks)))
     }
 }
 
@@ -924,7 +930,7 @@ async fn fetch_list(state: &MarketplaceState, url: &str) -> Result<(Vec<ListRow>
 pub struct PassList {
     pass: i64,
     upstream: String,
-    rows: Vec<ListRow>,
+    rows: Box<[ListRow]>,
 }
 
 impl PassList {
@@ -1149,7 +1155,7 @@ pub async fn run_pass(
                     let list = Arc::new(PassList {
                         pass: s.pass,
                         upstream: upstream.to_string(),
-                        rows,
+                        rows: rows.into_boxed_slice(),
                     });
                     let page = page_of(&list.rows, s.next_skip);
                     hold_list(state, Some(list.clone()));
