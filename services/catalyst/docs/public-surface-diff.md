@@ -133,11 +133,11 @@ Only volatile fields are replaced; a body is otherwise compared exactly as serve
 spacing and number spelling included). The run prints every replacement it used (also
 `normalized-fields.txt` in the capture folder): the `date`, `x-request-id`, `x-trace-id` and `traceparent` headers, listener ports in bodies and
 header values (`:<port>` not followed by a digit), the `content-length` of a body that was
-rewritten (a port or a volatile value changed its length), the body fields in `VOLATILE_KEYS` (clock values
-and snapshot ids; the replacement keeps the value's type, `<volatile:int>`), `_INBOX.*` bus subjects and, in Linux mode, the metric values and series
+rewritten (a port or a volatile value changed its length), the body fields in `VOLATILE_KEYS` (clock values,
+including `lastPing`, the receipt time the statistics routes report, and snapshot ids; the replacement keeps the value's type, `<volatile:int>`), `_INBOX.*` bus subjects and, in Linux mode, the metric values and series
 named above.
 Presence tables are compared as the rows of the latest complete collector pass, without ids and
-timestamps, because the number of passes differs between runs.
+timestamps (`last_ping` included), because the number of passes differs between runs.
 
 The base is captured twice and the two captures must match after normalizing. That catches a
 field that varies between runs and is not listed; it does not catch a rule that also hides a

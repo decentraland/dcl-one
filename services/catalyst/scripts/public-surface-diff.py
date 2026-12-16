@@ -329,7 +329,7 @@ for path in ("/about", "/lambdas/explore/realms", "/realm-provider-ea/about", "/
 VOLATILE_HEADERS = {"date", "x-request-id", "x-trace-id", "traceparent"}
 VOLATILE_KEYS = {"uptime", "uptimeSecs", "uptime_secs", "uptimeSeconds", "timestamp", "lastUpdated",
                  "takenAt", "taken_at", "currentTime", "current_time", "serverTime", "now", "startedAt",
-                 "snapshotId", "snapshot_id", "id_ms"}
+                 "snapshotId", "snapshot_id", "id_ms", "lastPing", "last_ping"}
 # Warnings the run prints about the changed files.
 NOTES = []
 
@@ -753,7 +753,7 @@ def capture_side(label, binary, services, args, out):
                 where = f"WHERE t.snapshot_id = {latest}"
             rows = services.psql(database, (
                 "SELECT coalesce(jsonb_agg(r ORDER BY r::text),'[]') FROM (SELECT to_jsonb(t) - "
-                f"ARRAY['id','snapshot_id','taken_at','created_at','updated_at'] AS r FROM presence.{table} t {where}) q;"))
+                f"ARRAY['id','snapshot_id','taken_at','created_at','updated_at','last_ping'] AS r FROM presence.{table} t {where}) q;"))
             raw[f"presence.{table} (rows)"] = {"status": 200, "headers": [], "body": rows.strip().encode()}
         feeder.stop.set()
         subjects = {re.sub(r"^_INBOX\..*", "_INBOX.<id>", s): n for s, n in watcher.snapshot().items()
