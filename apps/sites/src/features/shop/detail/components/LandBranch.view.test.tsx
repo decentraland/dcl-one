@@ -576,6 +576,32 @@ describe("the LAND page", () => {
     });
   });
 
+  it("shows who sold, bought, let and rented by the name of their profile", async () => {
+    const people = { [`0x${"5e".repeat(20)}`]: "Ada", [`0x${"b0".repeat(20)}`]: "Bo" };
+    const [ada, bo] = Object.keys(people) as [string, string];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const ids = (JSON.parse(String(init?.body ?? "{}")) as { ids?: string[] }).ids ?? [];
+        return new Response(JSON.stringify(ids.filter((id) => people[id]).map((id) => ({ avatars: [{ ethAddress: id, userId: id, name: people[id], hasClaimedName: true, avatar: {} }] }))), { status: 200, headers: { "content-type": "application/json" } });
+      }),
+    );
+    renderLand({
+      answers: {
+        ...NO_ACTIVITY,
+        "/v1/sales": { data: [{ id: "sale-1", seller: ada, buyer: bo, type: "order", timestamp: Date.now(), price: "1000000000000000000", network: "ETHEREUM", chainId: 1, contractAddress: BOOK.land, tokenId: "77", itemId: null, txHash: "0x" }], total: 1 },
+        "/v1/rentals-listings": { ok: true, data: { results: [{ ...listing("executed", ada), tenant: bo }], total: 1 } },
+      },
+    });
+    const sales = await screen.findByTestId("land-sales");
+    expect((await within(sales).findAllByRole("link", { name: "Ada" }))[0]).toHaveAttribute("href", `/shop/accounts/${ada}`);
+    expect(within(sales).getAllByRole("link", { name: "Bo" })[0]).toHaveAttribute("href", `/shop/accounts/${bo}`);
+    fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
+    const rentals = await screen.findByTestId("land-rentals");
+    expect((await within(rentals).findAllByRole("link", { name: "Ada" })).length).toBeGreaterThan(0);
+    expect(within(rentals).getAllByRole("link", { name: "Bo" }).length).toBeGreaterThan(0);
+  });
+
   describe("the latest sales", () => {
     it("say there are none once the read answers with no sales", async () => {
       renderLand({ answers: { ...NO_ACTIVITY, "/v1/sales": { data: [], total: 0 } } });
