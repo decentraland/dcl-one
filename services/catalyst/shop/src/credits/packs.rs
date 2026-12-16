@@ -10,7 +10,7 @@ use serde_json::Value as JsonValue;
 use sqlx::Row;
 
 use super::errors::ApiError;
-use super::store::Credits;
+use super::store::{Credits, SYSTEM_ACTOR};
 
 pub(crate) fn validate_sku(raw: &str) -> Result<String, ApiError> {
     let s = raw.trim();
@@ -295,13 +295,21 @@ impl Credits {
 
     pub fn spawn_packs_reload(&self, jobs: &crate::jobs::Jobs) {
         let state = self.clone();
-        jobs.spawn_periodic(
+        jobs.watch_cache(
+            &self.pool,
             "credits-packs-reload",
-            crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(5))
-                .after_first_interval(),
-            move |_ctx| {
+            "COALESCE((SELECT revision FROM credits.packs_revision WHERE singleton), 0)",
+            crate::jobs::shared_cache::RECOVERY,
+            move |observed: Option<i64>| {
                 let state = state.clone();
-                async move { state.reload_packs().await }
+                async move {
+                    crate::jobs::shared_cache::refresh_if_changed(
+                        observed,
+                        &state.packs_revision,
+                        state.reload_packs(),
+                    )
+                    .await
+                }
             },
         );
     }
@@ -944,6 +952,7 @@ impl Credits {
                         &format!("stripe:{}", event_id),
                         "stripe payment reversed (refund/dispute)",
                         &detail,
+                        SYSTEM_ACTOR,
                     )
                     .await?;
                 Some((charged_back, outcome))

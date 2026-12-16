@@ -432,11 +432,15 @@ export async function hasApproval(opts: { contractAddress: string; chainId: Chai
   })) as boolean;
 }
 
-export async function ensureApproval(opts: { provider: Eip1193Provider; review: ReviewToken; contractAddress: string; chainId: ChainId; wait?: WaitOptions }): Promise<string | null> {
+/**
+ * Lets a marketplace move the owner's tokens of one contract: `operator`, the one an offer was signed for, or the newest,
+ * where a new listing is signed.
+ */
+export async function ensureApproval(opts: { provider: Eip1193Provider; review: ReviewToken; contractAddress: string; chainId: ChainId; operator?: string; wait?: WaitOptions }): Promise<string | null> {
   const owner = await walletAccount(opts.provider);
-  const marketplace = latestOffChainMarketplace(opts.chainId);
-  if (await hasApproval({ contractAddress: opts.contractAddress, chainId: opts.chainId, owner, operator: marketplace.address })) return null;
-  const data = encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [marketplace.address, true] });
+  const operator = (opts.operator ?? latestOffChainMarketplace(opts.chainId).address) as Hex;
+  if (await hasApproval({ contractAddress: opts.contractAddress, chainId: opts.chainId, owner, operator })) return null;
+  const data = encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [operator, true] });
   const hash = isPolygon(opts.chainId)
     ? await sendMetaTransaction({ review: opts.review, provider: opts.provider, contract: collectionV2(opts.chainId, opts.contractAddress), kind: "collection", functionData: data })
     : await sendCall(opts.provider, { review: opts.review,
@@ -444,7 +448,7 @@ export async function ensureApproval(opts: { provider: Eip1193Provider; review: 
         to: opts.contractAddress,
         abi: ERC721_ABI,
         functionName: "setApprovalForAll",
-        args: [marketplace.address, true],
+        args: [operator, true],
       });
   return waitForReceipt(opts.chainId, hash, "The approval", opts.wait);
 }

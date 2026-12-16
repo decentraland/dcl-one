@@ -23,7 +23,8 @@ import { prepareResume, resumePlan, type GroupEvent } from "@shop/cart/machine";
 import type { CartGroup } from "@shop/cart/partition";
 import type { CartStore } from "@shop/cart/store";
 import type { GroupFailure, GroupProgress, PurchaseState } from "@shop/model/purchase";
-import { authorizeUsdCreditGroup, cancelUsdIntents, fetchUserPurchases, type NamedAuthorization, type SignedSession } from "@shop/credits/credits";
+import { isIapMode } from "../../iap";
+import { authorizeUsdCreditGroup, creditOrigin, cancelUsdIntents, fetchUserPurchases, type NamedAuthorization, type SignedSession } from "@shop/credits/credits";
 import { gaslessEnabled } from "../chain/config";
 import { isGaslessUnavailable, isSignatureDeclined } from "../chain/metatx";
 import { assertSender, isNoSender, offRelayChain, relayRuns } from "../chain/sender";
@@ -83,6 +84,8 @@ export type SplitPlan = {
 
 export type CheckoutDeps = {
   ctx: RailContext;
+  /** In-world checkout shares this executor with Sites. */
+  creditSurface?: "in_world";
   store: CartStore;
   /** A self-custody wallet approves MANA spending explicitly; resolves true once the approval is granted. */
   requestApproval?: (request: ApprovalRequest) => Promise<boolean>;
@@ -366,11 +369,11 @@ async function postWithin(
 async function authorizeNamed(
   deps: CheckoutDeps,
   operationId: string,
-  items: CreditBatchRequest["items"],
+  request: Omit<CreditBatchRequest, "operationId">,
   session: SignedSession | undefined,
   post: (named: NamedAuthorization) => Promise<CreditBatchAuthorization>,
 ): Promise<Asked> {
-  const body: CreditBatchRequest = { items, source: "website", operationId };
+  const body: CreditBatchRequest = { ...request, operationId };
   const ms = deps.authorizeTimeoutMs ?? AUTHORIZE_MS;
   const dispatch = (attempt: 1 | 2): boolean => checkpoint(() => deps.onAuthorizeDispatch?.({ operationId, attempt, body, ...(session ? { session } : {}) }));
   if (!dispatch(1)) return { kind: "unkept" };
@@ -419,14 +422,15 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
     return { status: "failed", failure, released: [] };
   }
   const items = split ? [{ ...checkoutLineFor(units[0]!), creditsCents: split.creditsCents }] : units.map(checkoutLineFor);
-  const post = (named?: NamedAuthorization) => authorizeUsdCreditGroup(items, "website", ctx.client, ctx.review, split?.session, named);
+  const surface = deps.creditSurface ?? (isIapMode() ? "mobile" : "website");
+  const post = (named?: NamedAuthorization) => authorizeUsdCreditGroup(items, surface, ctx.client, ctx.review, split?.session, named);
   // Named only with a UUID: an empty or malformed id, or a dispatch hook without one, starts nothing rather than run unnamed.
   if (named(deps) && !OPERATION_ID.test(deps.operationId ?? "")) {
     const failure: GroupFailure = { kind: "refused", message: "This purchase couldn't start. Nothing was charged." };
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [] };
   }
-  const asked = named(deps) ? await authorizeNamed(deps, deps.operationId!, items, split?.session, post) : await authorizeOnce(post);
+  const asked = named(deps) ? await authorizeNamed(deps, deps.operationId!, { items, ...creditOrigin(surface) }, split?.session, post) : await authorizeOnce(post);
   if (asked.kind === "unknown") return { status: "authUnknown", operationId: deps.operationId! };
   if (asked.kind === "unkept") {
     const failure: GroupFailure = { kind: "refused", message: "This browser couldn't keep a record of this purchase, so it wasn't sent. Nothing was charged." };

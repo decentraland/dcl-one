@@ -241,7 +241,9 @@ class WorldsMigrationCases:
             FROM explore.event_profile_settings WHERE "user"='wallet';''').strip(), 't\t2026-02-01 00:00:00')
 
     def test_event_browser_subscriptions_preserve_keys_and_first_import_time(self):
+        from tooling.tests import migration_harness as harness
         db = self.catalyst_db('worlds_fix_subscriptions')
+        self.sql(db, harness.migrate.CHECKPOINT_DDL)
         self.sql(db, '''CREATE TABLE public.profile_subscriptions (endpoint text PRIMARY KEY,
             "user" text NOT NULL, p256dh text NOT NULL, auth text NOT NULL);
             INSERT INTO public.profile_subscriptions VALUES ('https://push.example/device', 'Wallet', 'public-key', 'auth-secret');''')
@@ -255,6 +257,59 @@ class WorldsMigrationCases:
         self.sql(db, "UPDATE public.profile_subscriptions SET p256dh='new-key';")
         self.sql(db, stage + load)
         self.assertEqual(self.sql(db, 'SELECT count(*), min(p256dh) FROM explore.event_profile_subscriptions;').strip(), '1\tnew-key')
+
+    def test_event_subscriptions_reconcile_only_unchanged_imports(self):
+        import os
+        from unittest.mock import patch
+        from tooling.tests import migration_harness as harness
+
+        src = self.fresh_db('event_browsers')
+        db = self.catalyst_db('event_browser_target')
+        self.sql(src, """
+            CREATE TABLE profile_subscriptions (endpoint text PRIMARY KEY, "user" text, p256dh text, auth text);
+            INSERT INTO profile_subscriptions
+              SELECT name, 'Wallet', 'key', 'secret'
+              FROM unnest(ARRAY['gone','kept','rotated','replaced','local','removed']) AS name;
+        """)
+        self.sql(db, """INSERT INTO explore.event_profile_subscriptions(endpoint,"user",p256dh,auth)
+                        VALUES ('local','wallet','key','secret');""")
+
+        def sync(*args, expected=0):
+            with patch.dict(os.environ, EVENTS_DATABASE_URL=self.url(src), TARGET_DATABASE_URL=self.url(db)):
+                code, out = self.migrate('run', 'events', '--step', 'profile_subscription',
+                                         '--batch-size', '1', '--since', 'last', *args,
+                                         sources_dir=harness.migrate.SOURCES)
+            self.assertEqual(code, expected, out)
+
+        def rows():
+            return self.sql(db, """SELECT endpoint, "user", p256dh FROM explore.event_profile_subscriptions
+                                   ORDER BY endpoint;""").strip().splitlines()
+
+        sync()
+        self.assertEqual(self.count(db, 'dcl_migration.event_subscription_loaded'), 5)
+        self.sql(db, """
+            UPDATE explore.event_profile_subscriptions SET p256dh='local-key' WHERE endpoint='rotated';
+            UPDATE explore.event_profile_subscriptions SET "user"='other' WHERE endpoint='replaced';
+            DELETE FROM explore.event_profile_subscriptions WHERE endpoint='removed';
+        """)
+        self.sql(src, """DELETE FROM profile_subscriptions WHERE endpoint IN ('gone','local','replaced');
+                         UPDATE profile_subscriptions SET p256dh='new-key';""")
+        before = rows()
+        sync('--dry-run')
+        self.assertEqual(rows(), before)
+        for _ in range(2):
+            sync()
+            self.assertEqual(rows(), ['kept\twallet\tnew-key', 'local\twallet\tkey',
+                                      'replaced\tother\tkey', 'rotated\twallet\tlocal-key'])
+        self.sql(src, 'DELETE FROM profile_subscriptions;')
+        before = rows()
+        sync(expected=1)
+        self.assertEqual(rows(), before)
+        sync('--allow-empty', 'events/profile_subscription')
+        self.assertEqual(rows(), before[1:])
+        self.assertEqual(self.count(db, 'dcl_migration.event_subscription_loaded'), 0)
+        sync()
+        self.assertEqual(rows(), before[1:])
 
     def test_world_scene_final_imported_undeploy_retains_exact_removal_admin_keys(self):
         from tooling.tests import migration_harness as harness

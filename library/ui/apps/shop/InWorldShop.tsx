@@ -219,10 +219,11 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     setAskedUrn(null)
   }
   const [page, setPage] = useState(0)
-  // A scene's request (openExplorerUi) opens the Shop on its section: the Shop's home, or Names where a
-  // NAME is claimed. Taken while rendering, so the first frame of the Shop it opens is that section: the
-  // stage's framing and the catalogue's reads never start from the section the player left. The Shop was
-  // closed until then, so nothing is selected, tried on or playing; All and Names lead into the wearables
+  // A request, a scene's (openExplorerUi) or another HUD surface's (the Backpack's SHOP, a claim-a-NAME button),
+  // opens the Shop on its section: the Shop's home, or Names where a NAME is claimed. Taken while rendering, so the
+  // first frame of the Shop it opens is that section: the stage's framing and the catalogue's reads never start from
+  // the section the player left. A scene's finds the Shop closed, with nothing selected, tried on or playing; a
+  // surface's may find it open, and leaves what was picked there (below). All and Names lead into the wearables
   // catalogue, whose filters they take.
   const requested = shop.request ?? null
   const [taken, setTaken] = useState<typeof requested>(null)
@@ -642,6 +643,24 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }, [shop.open, focus, restoreLook, stopEmote])
   useEffect(() => restoreLook, [restoreLook])
   useEffect(() => stopEmote, [stopEmote])
+  // A section asked for while the Shop is open (CLAIM NAME in a passport opened over it) leaves what the player had
+  // picked, as picking that section's tab does (enterSection): no panel, try-on, playing emote, menu or item asked for
+  // follows them there. Before the paint, so no frame draws the panel over the section asked for. A request that opened
+  // the Shop finds nothing to leave.
+  const requestLeft = useRef<typeof requested>(null)
+  useLayoutEffect(() => {
+    if (requested === requestLeft.current) return
+    requestLeft.current = requested
+    if (requested == null) return
+    setAskedUrn(null)
+    reportedFilters.current = null
+    setSelected(null)
+    retireConfirmation()
+    setTryingOn(null)
+    restoreLook()
+    stopEmote()
+    setMenu(null)
+  })
 
   // Names draws the avatar smaller and lower than the catalogue does, with room over its head for the nametag. A
   // change of page tells the engine again, the stage staying up (the effect below would take it down and back).
