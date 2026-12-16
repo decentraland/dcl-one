@@ -759,7 +759,7 @@ async fn the_sweep_caps_each_phase_and_finishes_the_backlog_on_the_next_pass() {
          FROM generate_series(1, $1::int) x
          CROSS JOIN (VALUES (7,'resting'),(8,'baking')) AS work(y,status)",
     )
-    .bind(SWEEP_PHASE_LIMIT as i32 + 1)
+    .bind(i32::try_from(SWEEP_PHASE_LIMIT + 1).unwrap())
     .execute(&pool)
     .await
     .unwrap();
@@ -801,7 +801,7 @@ async fn an_overlapping_successor_fences_the_second_sweep_batch_but_keeps_the_fi
         "INSERT INTO ops.imposter_bakes (realm,level,x,y,status)
          SELECT 'main',0,x,7,'resting' FROM generate_series($1::int,0) x",
     )
-    .bind(-(SWEEP_BATCH as i32))
+    .bind(i32::try_from(-SWEEP_BATCH).unwrap())
     .execute(&pool)
     .await
     .unwrap();
