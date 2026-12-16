@@ -137,6 +137,8 @@ describe('when the pill is pressed', () => {
 
 describe('when the heart takes the keyboard focus', () => {
   it('should ring the whole pill', async () => {
+    // Navigation can finish before React mounts the first tab stop.
+    await pill('dark-md')
     await browser.session.send('Input.dispatchKeyEvent', {
       type: 'keyDown',
       key: 'Tab',
