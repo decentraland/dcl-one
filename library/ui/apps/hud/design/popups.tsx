@@ -104,6 +104,18 @@ export function closeTopPopup(): void {
   if (stack.length > 0) requestCloseById(stack[stack.length - 1].id)
 }
 
+/** The USER leaving every popup for another surface (a link in one that opens a page): asks each from the top down as
+ *  a deliberate close does (its `confirmClose` guard) and closes it. Resolves false, with the rest left open, once a
+ *  popup keeps itself; true when none is left. */
+export async function requestCloseAllPopups(): Promise<boolean> {
+  while (stack.length > 0) {
+    const { id, options } = stack[stack.length - 1]
+    if (options.confirmClose != null && !(await options.confirmClose())) return false
+    closeById(id)
+  }
+  return true
+}
+
 /** Subscribe to popup-stack changes — the module store changes outside React, so the session's
  *  uiFocus relay (and any other imperative observer) needs its own subscription. */
 export function subscribePopups(cb: () => void): () => void {
