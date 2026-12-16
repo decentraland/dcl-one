@@ -495,7 +495,8 @@ pub struct RetryStats {
     pub pages: u64,
 }
 
-/// Prune immediately after startup or the sync bootstrap wait, then daily.
+/// Prune when the loop begins, after lease acquisition or the sync bootstrap
+/// wait where applicable. Successful passes repeat daily.
 /// Failures retry after one minute, doubling to a one-hour maximum.
 /// Unlike a periodic job that drains an in-flight pass, lease loss must
 /// interrupt even a pending pool acquisition so the next owner can proceed.
