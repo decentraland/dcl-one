@@ -515,6 +515,25 @@ CREATE INDEX validation_requests_collection_created_idx
 CREATE INDEX validation_requests_settled_idx ON builder.validation_requests (settled_at)
     WHERE settled_at IS NOT NULL;
 
+CREATE TABLE builder.validation_pictures (
+    validation_id uuid NOT NULL,
+    claim_id uuid NOT NULL,
+    item_id uuid NOT NULL,
+    hash text NOT NULL,
+    size integer NOT NULL,
+    width smallint NOT NULL,
+    height smallint NOT NULL,
+    created_at timestamp without time zone NOT NULL,
+    CONSTRAINT validation_pictures_pkey PRIMARY KEY (validation_id, claim_id, item_id, hash),
+    CONSTRAINT validation_pictures_validation_id_fkey FOREIGN KEY (validation_id)
+        REFERENCES builder.validation_requests (id) ON DELETE CASCADE,
+    CONSTRAINT validation_pictures_size_check CHECK (size BETWEEN 1 AND 2097152),
+    CONSTRAINT validation_pictures_dimensions_check
+        CHECK (width BETWEEN 1 AND 2048 AND height BETWEEN 1 AND 2048)
+);
+
+CREATE INDEX validation_pictures_hash_idx ON builder.validation_pictures (hash);
+
 CREATE TABLE builder.validator_seen_signatures (
     signature text NOT NULL,
     expires_at timestamp without time zone NOT NULL,

@@ -155,6 +155,7 @@ impl Publisher {
         now: Instant,
     ) -> sqlx::Result<()> {
         let mut reports = jobs.report();
+        reports.extend(jobs.file_maintenance_reports());
         reports.extend(jobs.delivery_reports());
         let mut held = jobs.leases().map(|l| l.observations()).unwrap_or_default();
         held.sort_unstable_by_key(|l| l.acquisition);
@@ -210,6 +211,11 @@ fn samples(
 ) -> (Vec<JobSample>, bool) {
     let leases = jobs.leases();
     let by_name: HashMap<_, _> = held.iter().map(|h| (h.name.as_str(), h)).collect();
+    let file_handlers: HashSet<_> = jobs
+        .file_maintenance_reports()
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
     let mut matched = HashSet::new();
     let handlers = jobs.delivery_names();
     let mut samples: Vec<_> = reports
@@ -236,7 +242,11 @@ fn samples(
                 detail_sampled_at: Some(sampled_at),
                 name: bounded_text(&j.name, 128),
                 state: match j.state {
-                    JobState::Running if handlers.contains(&j.name) => "handler",
+                    JobState::Running
+                        if handlers.contains(&j.name) || file_handlers.contains(&j.name) =>
+                    {
+                        "handler"
+                    }
                     JobState::Running => "running",
                     JobState::Standby => "standby",
                     JobState::StoodDown => "stood-down",
@@ -600,6 +610,49 @@ mod tests {
         assert_eq!(report.place_rebuild_intent.requested_generation, 1);
         assert_eq!(report.place_rebuild_intent.completed_generation, 0);
         assert!(report.worlds_cleanup.is_none());
+    }
+
+    #[tokio::test]
+    async fn file_maintenance_reports_local_and_leased_operations_separately() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let jobs =
+            Jobs::with_leases(pool.clone(), LeaseSettings::default()).with_first_pass_now(true);
+        let mut files = crate::jobs::file_maintenance::FileMaintenance::default();
+        files.register("cache", Duration::from_secs(600), || async {
+            Ok("bytes=20 budget=40".into())
+        });
+        files.register_shared("staging", Duration::from_secs(3600), |_| async {
+            Ok("removed 1".into())
+        });
+        files.spawn(&jobs);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while jobs
+                .file_maintenance_reports()
+                .iter()
+                .any(|r| r.passes == 0)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        publish(&pool, &jobs, Uuid::new_v4(), "replica")
+            .await
+            .unwrap();
+        let report = read(&pool).await.unwrap();
+        let row = |name: &str| report.jobs.iter().find(|j| j.job.name == name).unwrap();
+        assert_eq!(row("file-maintenance").job.passes, 2);
+        assert_eq!(row("cache").job.state, "handler");
+        assert!(!row("cache").job.fleet_wide);
+        assert_eq!(
+            row("cache").job.progress.as_deref(),
+            Some("bytes=20 budget=40")
+        );
+        assert_eq!(row("staging").job.state, "handler");
+        assert_eq!(row("staging").lease_observation, "held");
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 
     #[tokio::test]

@@ -567,6 +567,11 @@ impl Policy {
             || (world.is_ens_world() && self.ens_enabled() && crate::ens::resolvable(world.key()))
     }
 
+    /// A replica without either source would hold the lease while skipping every name.
+    pub(crate) fn can_reconcile_owners(&self) -> bool {
+        self.ens_enabled() || self.names_reader().is_some()
+    }
+
     /// Whether `world`'s owner comes from a live authority. Without one the
     /// reads use `worlds.owner` and [`Self::is_owner`] refuses DCL NAME worlds.
     pub(crate) fn has_live_authority(&self, world: &WorldName) -> bool {
@@ -3100,6 +3105,20 @@ mod tests {
         let p = Policy::new(pool, PersonalWorldsPolicy::disabled(), None)
             .with_name_authority(Some(indexed.clone() as Arc<dyn NameAuthority>));
         (p, indexed)
+    }
+
+    #[tokio::test]
+    async fn owner_reconciliation_requires_at_least_one_authority() {
+        let (policy, _) = indexed_policy();
+        assert!(policy.can_reconcile_owners());
+        let neither = policy.with_name_authority(None);
+        assert!(!neither.can_reconcile_owners());
+        let (resolver, _ens) = crate::ens::test_support::resolver().await;
+        assert!(
+            neither
+                .with_ens(Some(resolver), 1024)
+                .can_reconcile_owners()
+        );
     }
 
     /// The admission memo serves an indexed holder only under the
