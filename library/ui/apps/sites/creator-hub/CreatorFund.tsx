@@ -82,10 +82,10 @@ export function CreatorFund({
         className={styles.navigation}
         logoHref="/"
         density="compact"
-        labels={{ navigation: 'Creator Funds sections', home: 'Visit Decentraland' }}
+        labels={{ navigation: 'Creator Fund sections', home: 'Visit Decentraland' }}
         brand={
           <a className={styles.wordmark} href="#overview">
-            <strong>Creator Funds</strong>
+            <strong>Creator Fund</strong>
             <small>by Decentraland</small>
           </a>
         }
@@ -133,7 +133,7 @@ export function CreatorFund({
               Beta starts Nov 15
             </Tag>
             <h1 className={styles.title}>
-              Creator Funds <br />
+              Creator Fund <br />
               <span className={styles.highlight}>Earn In Decentraland.</span>
             </h1>
             <p className={styles.subtitle}>
@@ -262,7 +262,7 @@ export function CreatorFund({
               <h3 className={styles.cardTitle}>Real Players. Real Play.</h3>
               <p className={styles.copy}>
                 We review experiences for bots and fake activity, which can mean withheld payouts or
-                exclusion from the Creator Funds. Only real players on official Decentraland apps who
+                exclusion from the Creator Fund. Only real players on official Decentraland apps who
                 follow the Terms of Use count.
               </p>
             </div>
@@ -328,7 +328,7 @@ export function CreatorFund({
         </section>
         <section id="dates" className={styles.section}>
           <div className={styles.inner}>
-            <h2 className={styles.sectionTitle}>Creator Funds: Beta Schedule</h2>
+            <h2 className={styles.sectionTitle}>Creator Fund: Beta Schedule</h2>
             <div className={styles.timeline} aria-hidden="true">
               <div className={styles.cycles}>
                 <span>Cycle 1</span>
@@ -377,7 +377,7 @@ export function CreatorFund({
         </section>
         <section id="join" className={`${styles.section} ${styles.join}`}>
           <div className={styles.inner}>
-            <h2 className={styles.sectionTitle}>Creator Funds Start November 15</h2>
+            <h2 className={styles.sectionTitle}>Creator Fund Starts November 15</h2>
             <p className={styles.copy}>
               Build from day one.{' '}
               <a className={styles.link} href={TERMS} target="_blank" rel="noopener noreferrer">

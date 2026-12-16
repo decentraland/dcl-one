@@ -43,7 +43,7 @@ describe("/creator-fund", () => {
     expect(
       main.getByRole("heading", {
         level: 1,
-        name: "Creator Funds Earn In Decentraland.",
+        name: "Creator Fund Earn In Decentraland.",
       }),
     ).toBeTruthy();
     for (const name of [
@@ -51,9 +51,9 @@ describe("/creator-fund", () => {
       "What We Reward",
       "Payouts",
       "Eligibility",
-      "Creator Funds: Beta Schedule",
+      "Creator Fund: Beta Schedule",
       "More Ways To Earn",
-      "Creator Funds Start November 15",
+      "Creator Fund Starts November 15",
       "FAQ",
     ]) {
       expect(main.getByRole("heading", { level: 2, name })).toBeTruthy();
@@ -152,7 +152,7 @@ describe("/creator-fund", () => {
   it("provides section anchors and the page's own navigation", () => {
     openPage();
     const nav = within(
-      screen.getByRole("navigation", { name: "Creator Funds sections" }),
+      screen.getByRole("navigation", { name: "Creator Fund sections" }),
     );
     for (const [label, id] of [
       ["How it works", "how"],
@@ -211,7 +211,7 @@ describe("/creator-fund", () => {
           "https://cdn.decentraland.org/@dcl/sites/0.79.1-42864292937.commit-3d85c0e/images/creator-fund-share.jpg",
       });
     }
-    expect(tags).toContainEqual({ title: "Creator Funds | Decentraland" });
+    expect(tags).toContainEqual({ title: "Creator Fund | Decentraland" });
     expect(tags).toContainEqual({
       name: "description",
       content:
