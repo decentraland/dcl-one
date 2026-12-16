@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! item_render --out <dir> (--job <job.json> | --serve) [--realm <catalyst root>]
-//!             [--settle-frames N] [--max-frames N] [--job-timeout-ms N]
+//!             [--settle-frames N] [--job-timeout-ms N]
 //! ```
 //!
 //! `--job` runs one job and exits; `--serve` reads one job per stdin line, answers one result line
@@ -51,8 +51,8 @@
 //! absolute; or `{"id", "ok": false, "error", "retryable", "ms", "frames"}`. `retryable` is false
 //! when the job or the item is at fault (a bad job, a file that is missing or does not parse, no
 //! representation for a body shape, an item that draws nothing) and true when another run may pass
-//! (the realm failed to answer, a download failed, the deadline or the frame cap passed, the
-//! item's frame did not settle). `id` is null for a line that has none.
+//! (the realm failed to answer, a download failed, the deadline passed, the item's frame did not
+//! settle). `id` is null for a line that has none.
 //!
 //! `--job` exits 0 when the job succeeds, 2 when the job or the item is at fault, 1 otherwise.
 //!
@@ -64,6 +64,11 @@
 //! frames. A body shape's moments share the frame fitted at the first one, so an emote's pictures
 //! compare with each other instead of each filling the picture. The lens, light and picture are `avatar_render`'s: orthographic, flat ambient
 //! light, rendered four times as large and shrunk in linear light.
+//!
+//! The deadline is the only bound on a whole job. Frames run uncapped while the base avatar
+//! downloads, so a count of them passes in seconds on a fast machine and says nothing of how long
+//! the download has had. Once the avatar is built every wait has a frame bound of its own: a hold
+//! is `--settle-frames`, a probe 60 frames, a readback 60 frames.
 
 #[path = "avatar_render/picture.rs"]
 mod picture;
@@ -556,7 +561,6 @@ fn usage(message: &str) -> AppExit {
 struct Settings {
     out: PathBuf,
     settle_frames: u32,
-    max_frames: u32,
     default_deadline: Duration,
     one_shot: bool,
 }
@@ -712,7 +716,6 @@ fn main() -> AppExit {
     let out: Option<PathBuf> = args.opt_value_from_str("--out").ok().flatten();
     let realm: Option<String> = args.opt_value_from_str("--realm").ok().flatten();
     let settle_frames: u32 = args.value_from_str("--settle-frames").unwrap_or(120);
-    let max_frames: u32 = args.value_from_str("--max-frames").unwrap_or(3600);
     let timeout_ms: u64 = args
         .value_from_str("--job-timeout-ms")
         .unwrap_or(DEFAULT_TIMEOUT_MS);
@@ -807,7 +810,6 @@ fn main() -> AppExit {
     app.insert_resource(Settings {
         out,
         settle_frames,
-        max_frames,
         default_deadline: Duration::from_millis(timeout_ms),
         one_shot: job_path.is_some(),
     });
@@ -1080,12 +1082,6 @@ fn step(
         return Err(Failure::retry(format!(
             "not done within {} ms",
             active.job.deadline.as_millis()
-        )));
-    }
-    if frame - active.started_frame > settings.max_frames {
-        return Err(Failure::retry(format!(
-            "not done within {} frames",
-            settings.max_frames
         )));
     }
 
