@@ -545,15 +545,10 @@ fn pipe_events(
                         ),
                         (&mat_replace.emissive_texture, &mat.emissive_texture),
                     ] {
-                        if let (Some(h_replace_img), Some(h_img)) =
-                            (h_replace.clone(), h_item.clone())
-                        {
-                            let Some(img) = images.get(&h_replace_img) else {
-                                continue;
-                            };
-
-                            let img = img.clone();
-                            images.insert(h_img.id(), img.clone());
+                        let (Some(source), Some(target)) = (h_replace, h_item) else {
+                            continue;
+                        };
+                        if replace_image(&mut images, source.id(), target.id()) {
                             imgs_replaced += 1;
                         }
                     }
@@ -567,6 +562,24 @@ fn pipe_events(
         debug!("replaced {} imgs", imgs_replaced);
         stats.swapped += imgs_replaced;
     }
+}
+
+/// A processed image can feed multiple materials. Keep its pixels available to
+/// the remaining consumers, but preserve the original image's extraction policy.
+/// Replacing an existing asset emits Modified, so load-time cleanup won't run again.
+fn replace_image(
+    images: &mut Assets<Image>,
+    source: AssetId<Image>,
+    target: AssetId<Image>,
+) -> bool {
+    let Some(mut replacement) = images.get(source).cloned() else {
+        return false;
+    };
+    if let Some(original) = images.get(target) {
+        replacement.asset_usage = original.asset_usage;
+    }
+    images.insert(target, replacement);
+    true
 }
 
 /// The satellite tile fetch's wait for response headers, and for each body chunk after them.
@@ -671,5 +684,53 @@ async fn download_satellite_tile(client: &reqwest::Client, url: &str) -> Result<
             Some(None) => return Ok(body),
             None => return Err("satellite tile download stalled".to_owned()),
         }
+    }
+}
+
+#[cfg(test)]
+mod swap_tests {
+    use super::*;
+    use bevy::asset::RenderAssetUsages;
+    use bevy::render::{render_asset::RenderAsset, texture::GpuImage};
+
+    #[test]
+    fn shared_replacement_releases_only_render_only_pixels() {
+        let mut images = Assets::<Image>::default();
+        let source = images.add(Image {
+            data: Some(vec![42; 4]),
+            ..default()
+        });
+        for usage in [
+            RenderAssetUsages::RENDER_WORLD,
+            RenderAssetUsages::MAIN_WORLD,
+            RenderAssetUsages::default(),
+        ] {
+            let target = images.add(Image {
+                asset_usage: usage,
+                ..default()
+            });
+            assert!(replace_image(&mut images, source.id(), target.id()));
+            let replaced = images.get_mut(&target).unwrap();
+            assert_eq!(replaced.asset_usage, usage);
+            assert_eq!(replaced.data.as_deref(), Some([42; 4].as_slice()));
+            if usage == RenderAssetUsages::RENDER_WORLD {
+                let upload = GpuImage::take_gpu_copy(replaced, None).unwrap();
+                assert!(replaced.data.is_none());
+                assert_eq!(upload.data, images.get(&source).unwrap().data);
+            }
+        }
+        assert!(images.get(&source).unwrap().data.is_some());
+    }
+
+    #[test]
+    fn missing_processed_image_leaves_original_intact() {
+        let mut images = Assets::<Image>::default();
+        let original = images.add(Image::default());
+        assert!(!replace_image(
+            &mut images,
+            AssetId::default(),
+            original.id()
+        ));
+        assert!(images.contains(original.id()));
     }
 }
