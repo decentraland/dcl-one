@@ -4,7 +4,7 @@ vi.mock("../client", async (original) => ({ ...await original<typeof import("../
 vi.mock("../schema-drift", () => ({ reportSchemaDrift: vi.fn() }));
 import { reportSchemaDrift } from "../schema-drift";
 import { getJSON, signedGetJSON } from "../client";
-import { DestinationSchema } from "../generated-schemas/places";
+import type { DestinationSchema } from "../generated-schemas/places";
 import { fetchDestinations, loadWorldPlace, resolveLegacyPlace } from "./destinations";
 import { mapPlace } from "./index";
 import type { AuthIdentity } from "../../auth/types";
@@ -23,6 +23,13 @@ describe("when browsing the unified destinations feed", () => {
   it("should order by activity and request live decorations from the destinations endpoint", async () => {
     await fetchDestinations({ limit: 40 });
     expect(getJSON).toHaveBeenCalledWith("/places/api/destinations", expect.objectContaining({ query: expect.objectContaining({ order_by: "most_active", limit: 40, with_realms_detail: true, with_live_events: true }) }));
+  });
+
+  it("should scope a detail lookup to the requested id and include its running event", async () => {
+    vi.mocked(getJSON).mockResolvedValueOnce({ ok: true, data: [{ ...row, live: true, live_event_name: "Encore" }], total: 1 });
+    const result = await fetchDestinations({ ids: row.id, limit: 1 });
+    expect(getJSON).toHaveBeenCalledWith("/places/api/destinations", expect.objectContaining({ query: expect.objectContaining({ ids: row.id, limit: 1, with_live_events: true }) }));
+    expect(result.data).toMatchObject([{ id: row.id, live: true, live_event_name: "Encore" }]);
   });
 
   it("should preserve world locations and unavailable presence in rendered card data", async () => {

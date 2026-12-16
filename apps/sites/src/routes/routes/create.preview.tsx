@@ -1,18 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useMachine } from "@xstate/react";
 
-import MpLaunchForm from "@ui/creatorhub/mp/MpLaunchForm";
-import MpLiveRunView from "@ui/creatorhub/mp/MpLiveRunView";
-import MpReportView, { type MpPerfSeries } from "@ui/creatorhub/mp/MpReportView";
-import MpReplayDialog from "@ui/creatorhub/mp/MpReplayDialog";
-import MpUnpaired from "@ui/creatorhub/mp/MpUnpaired";
-import type { MpLane, MpLaunchRequest } from "@ui/creatorhub/mp/rules";
+import { MpLaunchForm, MpLiveRunView, type MpPerfSeries, MpReplayDialog, MpReportView, MpUnpaired } from "@dcl/one-ui";
+import type { MpLane, MpLaunchRequest } from "@web-core/multiplayer-test/rules";
 import {
   MpSidecar,
   readPairing,
   type MpConnState,
   type MpPairing,
-} from "@ui/creatorhub/mp/sidecar";
+} from "@web-core/multiplayer-test/sidecar";
 import {
   normalizeBot,
   normalizeReport,
@@ -25,7 +21,7 @@ import {
   type MpRunSummary,
   type MpTimelineEntry,
   type MpVerdict,
-} from "@ui/creatorhub/mp/types";
+} from "@web-core/multiplayer-test/types";
 
 import { isDesktopShell } from "@/data/lib/auth/native-shell";
 import { type PageDefaults } from "@/core/lib/telemetry/page-loader";
@@ -507,25 +503,25 @@ const HEAD: React.CSSProperties = { marginBottom: 20 };
 const TITLE: React.CSSProperties = { margin: 0, fontSize: 26, lineHeight: 1.25 };
 const SUBTITLE: React.CSSProperties = {
   margin: "6px 0 0",
-  color: "var(--ink-7)",
+  color: "rgba(255, 255, 255, 0.7)",
   fontSize: 14,
   lineHeight: 1.5,
 };
 const BANNER: React.CSSProperties = {
   margin: "0 0 14px",
   padding: "8px 12px",
-  border: "1px solid var(--line)",
-  borderRadius: "var(--r-control)",
-  background: "var(--fill-1)",
-  color: "var(--ink-7)",
+  border: "1px solid rgba(255, 255, 255, 0.08)",
+  borderRadius: "10px",
+  background: "rgba(255, 255, 255, 0.04)",
+  color: "rgba(255, 255, 255, 0.7)",
   fontSize: 13,
 };
 const RECENT: React.CSSProperties = {
   marginTop: 20,
   padding: "12px 14px",
-  border: "1px solid var(--line)",
-  borderRadius: "var(--r-card)",
-  background: "var(--panel)",
+  border: "1px solid rgba(255, 255, 255, 0.08)",
+  borderRadius: "14px",
+  background: "var(--dcl-neutrals-shadow)",
 };
 const RECENT_TITLE: React.CSSProperties = {
   margin: "0 0 8px",
@@ -533,7 +529,7 @@ const RECENT_TITLE: React.CSSProperties = {
   fontWeight: 600,
   letterSpacing: 0.3,
   textTransform: "uppercase",
-  color: "var(--ink-7)",
+  color: "rgba(255, 255, 255, 0.7)",
 };
 const RECENT_LIST: React.CSSProperties = {
   margin: 0,
@@ -553,13 +549,13 @@ const RECENT_ID: React.CSSProperties = {
   fontFamily: "var(--mono, monospace)",
   fontSize: 12,
 };
-const RECENT_META: React.CSSProperties = { color: "var(--ink-7)", flex: 1 };
+const RECENT_META: React.CSSProperties = { color: "rgba(255, 255, 255, 0.7)", flex: 1 };
 const RECENT_BTN: React.CSSProperties = {
   padding: "4px 12px",
-  border: "1px solid var(--line)",
-  borderRadius: "var(--r-control)",
-  background: "var(--fill-2)",
-  color: "var(--text)",
+  border: "1px solid rgba(255, 255, 255, 0.08)",
+  borderRadius: "10px",
+  background: "rgba(255, 255, 255, 0.06)",
+  color: "var(--dcl-neutrals-snow)",
   fontSize: 12,
   cursor: "pointer",
 };

@@ -10,17 +10,18 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use parking_lot::Mutex;
 
 #[cfg(feature = "db")]
 pub mod api_error;
 mod body;
 pub mod jsonrpc;
 
-pub use body::read_body_capped;
+pub use body::{TransferRateGuard, read_body_capped, read_peer_body_capped};
 
 pub const USER_AGENT: &str = concat!("catalyst/", env!("CARGO_PKG_VERSION"));
 
@@ -428,6 +429,17 @@ pub fn is_private_or_internal_host(host: &str) -> bool {
     is_internal_hostname(&normalized)
 }
 
+/// True for a host string that is a loopback IP literal (`127.0.0.0/8`,
+/// `[::1]`) in the standard notation; never a name. A parsed URL's host is
+/// already normalised (`127.1` is `127.0.0.1` there).
+pub fn is_loopback_literal(host: &str) -> bool {
+    host.strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host)
+        .parse::<IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
 /// True only for an `http`/`https` URL whose host is publicly routable.
 ///
 /// A clicked link reaches an unrestricted URL opener on the viewer's machine
@@ -708,7 +720,7 @@ where
                     attempt,
                     of = if rate_limited { max_attempts } else { attempts },
                     rate_limited,
-                    wait_ms = wait.as_millis() as u64,
+                    wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
                     "retrying after backoff"
                 );
                 tokio::time::sleep(wait).await;
@@ -769,6 +781,8 @@ pub struct Outbound {
     pinned: Arc<Mutex<HashMap<String, Pinned>>>,
     max_redirects: usize,
     allow_private: bool,
+    #[cfg(feature = "test-support")]
+    allow_loopback: bool,
     #[cfg(test)]
     test_pins: Arc<Mutex<HashMap<String, SocketAddr>>>,
 }
@@ -841,6 +855,8 @@ impl Outbound {
             direct,
             pinned: Arc::new(Mutex::new(HashMap::new())),
             allow_private: false,
+            #[cfg(feature = "test-support")]
+            allow_loopback: false,
             #[cfg(test)]
             test_pins: Arc::new(Mutex::new(HashMap::new())),
         })
@@ -861,6 +877,10 @@ impl Outbound {
             ..(*self.cfg).clone()
         })?;
         profile.allow_private = self.allow_private;
+        #[cfg(feature = "test-support")]
+        {
+            profile.allow_loopback = self.allow_loopback;
+        }
         Ok(profile)
     }
 
@@ -870,7 +890,6 @@ impl Outbound {
     fn with_test_pin(self, host: &str, addr: SocketAddr) -> Self {
         self.test_pins
             .lock()
-            .unwrap()
             .insert(host.to_ascii_lowercase(), addr);
         self
     }
@@ -894,6 +913,15 @@ impl Outbound {
     /// Tests only: send to private hosts through the direct client, unpinned.
     pub fn allowing_private_hosts(mut self) -> Self {
         self.allow_private = true;
+        self
+    }
+
+    /// Test builds only: a loopback IP literal ([`is_loopback_literal`])
+    /// passes the guard, on every redirect hop; names and every other private
+    /// address stay refused.
+    #[cfg(feature = "test-support")]
+    pub fn admitting_loopback_literals(mut self) -> Self {
+        self.allow_loopback = true;
         self
     }
 
@@ -1023,6 +1051,10 @@ impl Outbound {
                 url.scheme()
             )));
         }
+        #[cfg(feature = "test-support")]
+        if self.allow_loopback && is_loopback_literal(host) {
+            return Ok(self.direct.clone());
+        }
         if !is_safe_http_url(url.as_str()) {
             return Err(SendError::Refused(format!(
                 "{host} refused by the SSRF guard (private, internal or single-label host)"
@@ -1036,13 +1068,13 @@ impl Outbound {
             return Ok(self.direct.clone());
         }
         let key = host.to_ascii_lowercase();
-        if let Some(p) = self.pinned.lock().unwrap().get(&key)
+        if let Some(p) = self.pinned.lock().get(&key)
             && p.resolved_at.elapsed() < PIN_TTL
         {
             return Ok(p.client.clone());
         }
         #[cfg(test)]
-        let test_pin = self.test_pins.lock().unwrap().get(&key).copied();
+        let test_pin = self.test_pins.lock().get(&key).copied();
         #[cfg(not(test))]
         let test_pin: Option<SocketAddr> = None;
         let addr = match test_pin {
@@ -1053,7 +1085,7 @@ impl Outbound {
                 ))
             })?,
         };
-        let mut pinned = self.pinned.lock().unwrap();
+        let mut pinned = self.pinned.lock();
         if let Some(p) = pinned.get_mut(&key)
             && p.addr.ip() == addr.ip()
         {
@@ -1092,7 +1124,7 @@ impl Outbound {
 
     #[cfg(test)]
     fn pinned_hosts(&self) -> Vec<String> {
-        let mut hosts: Vec<String> = self.pinned.lock().unwrap().keys().cloned().collect();
+        let mut hosts: Vec<String> = self.pinned.lock().keys().cloned().collect();
         hosts.sort();
         hosts
     }
@@ -1185,7 +1217,7 @@ mod tests {
         let asked = Arc::new(Mutex::new(Vec::<String>::new()));
         let seen = asked.clone();
         let resolver = ReservedNamesResolver::over(move |host| {
-            seen.lock().unwrap().push(host);
+            seen.lock().push(host);
             Box::pin(async {
                 Ok(
                     Box::new(std::iter::once(SocketAddr::from(([192, 0, 2, 1], 0))))
@@ -1209,9 +1241,9 @@ mod tests {
             );
         }
         assert!(
-            asked.lock().unwrap().is_empty(),
+            asked.lock().is_empty(),
             "asked the system resolver for {:?}",
-            asked.lock().unwrap()
+            asked.lock()
         );
         let addrs: Vec<SocketAddr> = resolver
             .resolve("peer.example.org".parse().unwrap())
@@ -1219,7 +1251,7 @@ mod tests {
             .unwrap()
             .collect();
         assert_eq!(addrs, [SocketAddr::from(([192, 0, 2, 1], 0))]);
-        assert_eq!(*asked.lock().unwrap(), ["peer.example.org"]);
+        assert_eq!(*asked.lock(), ["peer.example.org"]);
     }
 
     #[tokio::test]
@@ -1918,7 +1950,7 @@ mod tests {
                     let headers = request.headers().clone();
                     let bytes = axum::body::to_bytes(request.into_body(), 1 << 20).await.unwrap();
                     let header = |name: &str| headers.get(name).map(|value| value.to_str().unwrap().to_string());
-                    observed.lock().unwrap().push(serde_json::json!({"path":path,"method":method,"content_type":header("content-type"),"content_length":header("content-length"),"token":header("x-token"),"body":String::from_utf8(bytes.to_vec()).unwrap()}));
+                    observed.lock().push(serde_json::json!({"path":path,"method":method,"content_type":header("content-type"),"content_length":header("content-length"),"token":header("x-token"),"body":String::from_utf8(bytes.to_vec()).unwrap()}));
                     let parts: Vec<_> = path.split('/').collect();
                     let status: u16 = parts[2].parse().unwrap();
                     let remaining: usize = parts[3].parse().unwrap();
@@ -1954,7 +1986,7 @@ mod tests {
             );
             drop(result);
             assert_eq!(
-                *requests.lock().unwrap(),
+                *requests.lock(),
                 *case["requests"].as_array().unwrap(),
                 "status={} hops={}",
                 case["status"],
@@ -1984,7 +2016,7 @@ mod tests {
                 let headers = request.headers().clone();
                 let bytes = axum::body::to_bytes(request.into_body(), 1 << 20).await.unwrap();
                 let header = |name: &str| headers.get(name).map(|value| value.to_str().unwrap().to_string());
-                observed.lock().unwrap().push(serde_json::json!({"path":path,"method":method,"content_type":header("content-type"),"content_length":header("content-length"),"token":header("x-token"),"body":String::from_utf8(bytes.to_vec()).unwrap()}));
+                observed.lock().push(serde_json::json!({"path":path,"method":method,"content_type":header("content-type"),"content_length":header("content-length"),"token":header("x-token"),"body":String::from_utf8(bytes.to_vec()).unwrap()}));
                 if path.ends_with("/1") {
                     (axum::http::StatusCode::TEMPORARY_REDIRECT, [("location", format!("http://other.example.test:{}/jump/307/0",address.port()))]).into_response()
                 } else { "unused".into_response() }
@@ -2005,10 +2037,7 @@ mod tests {
             .await
             .unwrap();
         drop(response);
-        assert_eq!(
-            *requests.lock().unwrap(),
-            *expected["requests"].as_array().unwrap()
-        );
+        assert_eq!(*requests.lock(), *expected["requests"].as_array().unwrap());
         assert_eq!(
             http.pinned_hosts(),
             vec!["other.example.test", "public.example.test"]
@@ -2150,6 +2179,56 @@ mod tests {
         assert_eq!(resp.status(), 200);
     }
 
+    #[test]
+    fn loopback_literals_are_the_standard_forms_only() {
+        for host in ["127.0.0.1", "127.9.9.9", "[::1]", "::1"] {
+            assert!(is_loopback_literal(host), "{host}");
+        }
+        for host in [
+            "localhost",
+            "127.1",
+            "0x7f000001",
+            "10.0.0.1",
+            "[::ffff:127.0.0.1]",
+            "example.com",
+        ] {
+            assert!(!is_loopback_literal(host), "{host}");
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn admitting_loopback_literals_passes_only_loopback_literals() {
+        let addr = redirect_stub().await;
+        let out = Outbound::new(HttpClientCfg::default())
+            .unwrap()
+            .admitting_loopback_literals();
+        let resp = out.get(format!("http://{addr}/ok")).send().await.unwrap();
+        assert_eq!(resp.status(), 200);
+        for url in [
+            format!("http://localhost:{}/ok", addr.port()),
+            "http://10.0.0.1:9/x".to_string(),
+            "http://169.254.169.254/latest/".to_string(),
+        ] {
+            let err = out.get(&url).send().await.unwrap_err();
+            assert!(matches!(err, SendError::Refused(_)), "{url}: {err}");
+        }
+        let profile = out.provider_profile(None, None).unwrap();
+        assert!(profile.allow_loopback, "a profile keeps the allowance");
+    }
+
+    #[tokio::test]
+    async fn the_default_guard_refuses_a_loopback_literal() {
+        let addr = redirect_stub().await;
+        let err = Outbound::new(HttpClientCfg::default())
+            .unwrap()
+            .get(format!("http://{addr}/ok"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SendError::Refused(_)), "{err}");
+    }
+
     #[tokio::test]
     async fn for_tests_sends_to_the_loopback_unpinned() {
         let addr = redirect_stub().await;
@@ -2216,7 +2295,7 @@ mod tests {
         let start = tokio::time::Instant::now();
         let result: Option<()> =
             retry_with_backoff("test", attempts, base_ms, move || async move {
-                times_ref.lock().unwrap().push(start.elapsed());
+                times_ref.lock().push(start.elapsed());
                 Ok(RetryDecision::Retry {
                     after,
                     rate_limited,
@@ -2225,7 +2304,7 @@ mod tests {
             .await
             .unwrap();
         assert!(result.is_none());
-        times.into_inner().unwrap()
+        times.into_inner()
     }
 
     #[tokio::test(start_paused = true)]

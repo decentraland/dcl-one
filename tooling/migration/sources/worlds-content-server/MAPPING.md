@@ -52,8 +52,10 @@ grace window does not restart) and the later `updated_at`; `worlds-limits` refus
 object the imported rows name: the entity file of each DEPLOYED scene (its
 `entity_id`, the original signed bytes; `world_scenes.entity` is upstream's
 JSONB, never the bytes to serve), each of its content files, and each world's
-thumbnail. A world imported here is local, so neither the mirror nor
-read-through fetches its files.
+thumbnail. An imported local scene prevents a per-world fill and takes
+precedence over scheduled mirroring. A referenced blob missing from the node
+can still trigger content read-through when `READ_THROUGH_ENABLED` is set.
+The node tries `SYNC_SOURCE` before `WORLDS_CONTENT_MIRROR_SOURCE`.
 
 ```sh
 export WORLDS_CONTENT_SERVER_DATABASE_URL=postgres://...  TARGET_DATABASE_URL=postgres://...
@@ -101,8 +103,16 @@ thumbnail names, and fails (exit 1, listing them) when one is missing: run
   CIDv0 against either upstream spelling (raw sha256, or `ipfs add`).
 - Upstream's uploaded thumbnails are keyed by the sha256 hex of their bytes.
   They are stored under their `hash_bytes_v1` CID, and `world` rewrites
-  `thumbnail_hash` to that CID, so a thumbnail of any size resolves.
-  Deploy-derived thumbnails already are a scene content CID.
+  `thumbnail_hash` to that CID. It records the verified hex-to-CID mapping
+  in `worlds.thumbnail_aliases` for uploads over 256 KiB and up to 1 MiB,
+  so saved hex URLs still resolve on the worlds mount. To recover mappings
+  on an earlier import, run `blobs worlds-content-server` and replay the
+  `world` step with `--since` set before the source rows. The aliases are
+  recorded even for worlds that retain newer local settings. Import pins
+  these blobs by clearing `mirror_expires_at` on a matching alias previously
+  recorded by the mirror. The import verification checks pinned aliases.
+  Deploy-derived
+  thumbnails already are a scene content CID.
 - The store layout is the node's: `<STORAGE_ROOT_FOLDER>/contents/<sha1
   shard>/<cid>`, written through a new staging file (`O_EXCL|O_NOFOLLOW`, as
   the node) and a rename; the staging file is removed when the read fails. Run
@@ -118,13 +128,32 @@ thumbnail names, and fails (exit 1, listing them) when one is missing: run
   recorded size are skipped, so the copy runs again before each
   `run --since last`. A file the store already holds for an unrecorded key is
   re-hashed, and copied again when its bytes do not match.
-- `--verify` lists each imported local scene (and world thumbnail) whose
+- `--verify` lists each imported local scene, world thumbnail and legacy alias whose
   blobs are not in the store. It checks existence; the copy checked content.
 - Places: upstream Places stored an uploaded world thumbnail as the image URL
   `<worlds server>/contents/<sha256 hex>`. The `places` source's `place` step
   rewrites the hex to the recorded CID, so run this copy before `run places`;
   a `places` run before it leaves those URLs (it prints a notice), and the
   step re-scans fully, so running it again after the copy fixes them.
+
+### Verifying the selected Worlds
+
+For a one-time import, choose the wanted Worlds and preserve local publications.
+Use a reviewed source snapshot. The row loader copies the snapshot's signed
+deployment chains and grants, so verify scene signatures, signer authority,
+scoped grants, and moderation when preparing the snapshot. Include only
+records that pass those checks. Defer the import if its snapshot still
+contains records that cannot be verified. Check exact scene IDs, required
+files, legacy thumbnail aliases, and any required bundles. Review
+`blob_missing` as well as store verification. A previously mirrored or filled
+World can have a scene row before all of its files have arrived.
+
+Check that settings and parcel-scoped grants match the approved data, that
+valid access works, and that a revoked wallet is refused. Once the node owns
+subsequent writes, [disable the Worlds source](../../../../docs/development.md#worlds-isolation-and-manual-imports).
+An upstream-only name outside the selection can stay absent. For wanted data
+that has yet to be copied, keep serving the expected missing or denied result
+until the operator completes the manual import.
 
 ## Per-world limits
 
@@ -182,14 +211,46 @@ the columns' range are capped (`max_parcels` at 2^31-1).
 ## Blocked names: required cutover preflight
 
 Export the running source deployment's `BLOCKED_WORLD_NAMES` setting to a JSON
-array file and pass `--worlds-blocked-names FILE` for worlds runs (including dry
-runs). An explicitly confirmed empty array `[]` is accepted; a missing file or
-nonempty list stops the migration. Do not infer an empty list from the database:
-this restriction is deployment configuration, not a table.
+array and pass `--worlds-blocked-names FILE` for Worlds runs, including dry runs.
+An explicitly confirmed empty array `[]` is accepted. For a nonempty list,
+configure the target's `BLOCKED_WORLD_NAMES` and pass its effective setting as a
+JSON array with `--target-worlds-blocked-names FILE`. The migration requires the
+target to include every source name after trimming and lowercasing. Extra target
+blocks are allowed. Take both exports from the running configurations.
 
-The source blocks exact world names. The target's shared banned-name list removes
-`.eth`/`.dcl` when checking names, so copying this list could also block an
-unrelated sibling name. Setting `blocked_since` on existing worlds would miss
-blocked names without rows and does not establish equivalent admission checks.
-For a nonempty list, retain the current service owner until an equivalent target
-exact-name policy is implemented and verified across deployment and read routes.
+`BLOCKED_WORLD_NAMES` matches the whole world name, including for names without
+rows. Use it to carry the source's exact blocks. The shared banned-name list
+strips name suffixes during its checks and can affect sibling names.
+Verify the block on deployment, `/about`, and room admission.
+For `GET /permissions`, expect the default access setting. Stored grants and
+the owner can still appear. A name blocked only on the target can still acquire
+scenes by mirroring or by a fill while the Worlds source is configured.
+`/scenes` can list held scenes for blocked names. Files requested by CID
+follow the separate content denylist.
+
+The `world_scene` load locks affected worlds and active identities in order,
+stages exact retiring bindings, deletes their backing scenes, then retires
+only bindings still matching the saved tuple and lacking a backing scene.
+The final retirement snapshots active admin namespaces into both catalogue
+legs before periodic removal. Identities imported ahead of their backing
+scenes are not retired by an unrelated batch. Real scene insertion clears
+catalogue removal evidence while queued removal events retain theirs.
+
+Identity updates and retirements also write `explore.world_scene_binding`
+through its schema trigger. Exact displaced `(world_name, entity_id, identity)`
+facts survive replay, retirement and deletion; imports never clear them.
+These facts support deferred legacy streaming notices without assigning
+a sibling scene or inferring authority from parcel overlap.
+
+Access type, secret-hash and NFT changes applied to an existing world run
+`worlds_host_access_change` in the import transaction. The trigger advances
+`social.world_access_rechecks` and notifies scene hosts; it preserves retained
+cutoffs when an import leaves access unchanged. Host reads do not claim or remove
+Comms retry work.
+
+The `world` and `world_scene` loads fire target statement triggers that advance
+`worlds.index_revision` in their transaction. An imported publish, undeploy or
+world block-status change invalidates every serving replica’s index projection on
+its next revision poll. Empty statements and updates that leave index fields
+unchanged do not advance it. The marker is derived state and is never copied
+from the source.

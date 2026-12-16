@@ -1,14 +1,14 @@
 //! Notifications: the signed-fetch reader/marker surface of
 //! notifications.decentraland.org (`GET /notifications`, `PUT
 //! /notifications/read`, the subscription, email confirmation and opt-out
-//! routes), the bearer-gated broadcast, the producers' ingest (`ingest`), the `email` outbox worker
+//! routes), the bearer-gated broadcast, the producers' ingest (`ingest`), the `email` outbox handler
 //! (`delivery`), the `friend_first_wear` producer (`first_wear`), the
 //! `land_transfer_received` producer over the land_authz index
 //! (`land_transfers`) and the community events' rows (`community`), all
 //! over the ONE pool and the ONE outbound client.
 //! Tables: `social.notifications`, `notification_deliveries`,
 //! `subscriptions`, `unconfirmed_emails`, `subscription_opt_outs`,
-//! `notification_reader_seen`, `broadcast_notifications`, `broadcast_reads`, `worn_history`, `first_wear_baseline`,
+//! `notification_reader_seen`, `broadcast_notifications`, `broadcast_reads`, `worn_history`, `first_wear_baseline`, `first_wear_outbox`,
 //! `land_transfer_cursor`; the first-wear cursor is the `friend_first_wear`
 //! row of `badge_cursors`.
 //!
@@ -18,6 +18,7 @@
 //! `x-original-path` so the signature still verifies.
 
 pub mod admin;
+pub(crate) mod assets;
 pub mod common_email;
 pub mod community;
 pub mod delivery;
@@ -45,14 +46,13 @@ use axum::Router;
 use sqlx::PgPool;
 
 use crate::auth::eip1654::Eip1654Validator;
-use crate::chain_index::ChainIndex;
 use crate::http::Outbound;
 use crate::jobs::{Jobs, PeriodicCfg};
 
 pub use email::EmailConfig;
 pub use errors::ApiError;
 pub use first_wear::FirstWearSettings;
-pub use store::{NewNotification, NotificationsStore, insert_notifications};
+pub use store::{NewNotification, NotificationsStore, insert_notifications_without_wake};
 
 pub const ADMIN_TOKEN_ENV: &str = "CATALYRST_NOTIFICATIONS_ADMIN_TOKEN";
 
@@ -60,7 +60,7 @@ pub use crate::shared::notifications::{DEFAULT_CDN_URL, cdn_asset};
 
 /// The settings `serve` resolves from `Config`; env names are the old
 /// binary's where they map 1:1 (`main.rs` of catalyrst-notifications).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Settings {
     /// `CATALYRST_NOTIFICATIONS_ADMIN_TOKEN`: bearer of `POST /notifications/broadcast`; unset refuses it.
     pub admin_token: Option<String>,
@@ -109,6 +109,12 @@ pub struct Settings {
     pub event_slack_notices: bool,
 }
 
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings").finish_non_exhaustive()
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -147,9 +153,9 @@ pub struct State {
     /// Contract-wallet (EIP-1654) signature check for signed-fetch chains;
     /// `None` refuses such chains (the old binary had no validator either).
     pub eip1654: Option<Arc<dyn Eip1654Validator>>,
-    /// The collections subgraph reader the first-wear producer resolves
-    /// items through; `None` means no first wear is ever notifiable.
-    pub market: Option<Arc<ChainIndex>>,
+    /// The catalogue the first-wear producer resolves items through
+    /// ([`State::set_item_source`]); unset, no first wear is notifiable.
+    items: OnceLock<Arc<dyn first_wear::ItemSource>>,
     /// The data-warehouse events client (`context: notification_server`).
     analytics: OnceLock<crate::analytics::Analytics>,
 }
@@ -162,7 +168,6 @@ impl State {
         settings: Settings,
         http: Outbound,
         eip1654: Option<Arc<dyn Eip1654Validator>>,
-        market: Option<Arc<ChainIndex>>,
     ) -> Self {
         Self {
             store: NotificationsStore::new(pool).with_broadcast_horizon(settings.broadcast_horizon),
@@ -171,9 +176,15 @@ impl State {
             settings,
             http,
             eip1654,
-            market,
+            items: OnceLock::new(),
             analytics: OnceLock::new(),
         }
+    }
+
+    /// The catalogue the first-wear producer looks worn items up in; set
+    /// before [`State::spawn_jobs`].
+    pub fn set_item_source(&self, items: Arc<dyn first_wear::ItemSource>) {
+        let _ = self.items.set(items);
     }
 
     /// Emits the old inbox's data-warehouse events through `analytics`.
@@ -190,7 +201,8 @@ impl State {
         }
     }
 
-    /// The outbox worker and broadcast retention always; the first-wear producer when enabled.
+    /// Register the inbox email handler even without credentials so that the
+    /// dispatcher can expire stale rows and prune completed deliveries.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         let state = self.clone();
         let max_age = self.settings.delivery_max_age;
@@ -211,9 +223,14 @@ impl State {
                 "SIGNING_KEY unset: notification emails stay pending (no unsubscribe link can be signed) until it is set"
             );
         }
-        jobs.spawn_periodic_leased(
+        let mut delivery =
+            PeriodicCfg::every(self.settings.delivery_interval.max(Duration::from_secs(1)));
+        if configured && can_sign {
+            delivery = delivery.with_wake(crate::shared::notifications::wake::DELIVERY);
+        }
+        jobs.register_delivery(
             "notification-deliveries",
-            PeriodicCfg::every(self.settings.delivery_interval.max(Duration::from_secs(1)))
+            delivery
                 .with_jitter(Duration::from_secs(5))
                 .with_error_backoff(Duration::from_secs(300)),
             move |ctx| {
@@ -294,7 +311,7 @@ impl State {
         if self.settings.first_wear_enabled {
             first_wear::spawn(self, jobs);
             tracing::info!(
-                market = self.market.is_some(),
+                items = self.items.get().is_some(),
                 "friend_first_wear producer up"
             );
         } else {
@@ -319,6 +336,7 @@ impl admin::AdminSecretSource for SharedState {
 /// and refusals keep upstream's JSON wire ([`errors::json_wire`]).
 pub fn router(state: SharedState) -> Router {
     Router::new()
+        .route("/assets/{*path}", get(assets::get))
         .route("/status", get(handlers::get_status))
         .route(
             "/notifications",
@@ -350,6 +368,34 @@ pub fn router(state: SharedState) -> Router {
         .layer(axum::extract::DefaultBodyLimit::max(256 * 1024))
         .layer(tower_http::cors::CorsLayer::permissive())
         .with_state(state)
+}
+
+#[cfg(test)]
+mod delivery_registration_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn unconfigured_email_still_registers_the_inbox_handler_for_retention() {
+        let state = Arc::new(State::new(
+            PgPool::connect_lazy("postgres://localhost/unused").unwrap(),
+            Settings::default(),
+            Outbound::for_tests(),
+            None,
+        ));
+        let jobs = Jobs::new();
+        state.spawn_jobs(&jobs);
+        assert!(
+            jobs.delivery_names()
+                .iter()
+                .any(|name| name == "notification-deliveries")
+        );
+        assert!(
+            jobs.report()
+                .iter()
+                .all(|job| job.name != "notification-deliveries")
+        );
+        jobs.shutdown(Duration::from_secs(1)).await;
+    }
 }
 
 #[cfg(test)]

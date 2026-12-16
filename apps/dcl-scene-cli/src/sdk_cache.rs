@@ -982,8 +982,9 @@ mod tests {
             "node_modules/@dcl/sdk/internal/x.js",
             "node_modules/@dcl/sdk/package.json",
         ] {
+            let input = s.at(rel).canonicalize().unwrap();
             assert!(
-                files.iter().any(|f| Path::new(&f.path) == s.at(rel)),
+                files.iter().any(|f| Path::new(&f.path) == input),
                 "{rel} is an input"
             );
         }

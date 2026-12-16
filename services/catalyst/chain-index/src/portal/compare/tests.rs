@@ -112,6 +112,7 @@ fn only_the_prefix_up_to_the_highest_common_hash_is_compared() {
     assert_eq!(out.fetched, Some((101, 120)));
     assert_eq!(out.compared, Some((101, 110)));
     assert_eq!((out.compared_blocks, out.skipped_blocks), (10, 40));
+    assert_eq!((out.rpc_logs, out.portal_logs), (1, 1));
     assert_eq!(
         out.coverage.address_history,
         AddressHistory::Unknown,
@@ -186,6 +187,11 @@ fn empty_windows_agree_only_on_a_common_branch() {
     );
     assert_eq!(same.verdict, Verdict::Equal);
     assert_eq!((same.compared, same.skipped_blocks), (Some((101, 150)), 0));
+    assert_eq!(
+        (same.rpc_logs, same.portal_logs),
+        (0, 0),
+        "an equal verdict over no logs is visible as such"
+    );
     let fork = compare(
         &r,
         &fetched(101, 150, Some(150), &[(150, h(151))], vec![]),
@@ -265,6 +271,11 @@ fn differences_are_counted_by_kind() {
     assert_eq!((out.missing, out.extra, out.mismatch), (1, 1, 1));
     assert_eq!(out.timestamp, 1);
     assert_eq!((out.arity_filtered, out.drift_filtered), (1, 1));
+    assert_eq!(
+        (out.rpc_logs, out.portal_logs),
+        (3, 3),
+        "the portal's count is what the exact filter keeps"
+    );
     // Expected local filtering alone never makes a read different.
     let r = read(101, 150, h(150), vec![], json!([T0, null]));
     let f = fetched(
@@ -523,4 +534,58 @@ async fn a_stop_keeps_the_complete_pages_already_read() {
     .await;
     assert_eq!(f.stopped, Some(Stop::Irreducible));
     assert_eq!(f.common_upper, None);
+}
+
+#[tokio::test]
+async fn a_single_address_retries_a_size_rejection_by_splitting_topic_alternatives() {
+    let (origin, seen) = fake(vec![
+        status(413, "", "{\"error\":\"too large\"}"),
+        ok_ndjson(&[
+            json!({"header": header_line(110), "logs": [log_line(0, A, &[T0, T0])]}),
+            json!({"header": header_line(150)}),
+        ]),
+        ok_ndjson(&[
+            json!({"header": header_line(110), "logs": [log_line(1, A, &[T0, T1])]}),
+            json!({"header": header_line(150)}),
+        ]),
+    ])
+    .await;
+    let reader = PortalReader::new(&origin, "polygon-mainnet", None, 100.0).unwrap();
+    let groups = [group(&[A], json!([T0, [T0, T1]]))];
+    let f = fetch(&reader, 101, 150, &filters(&groups).unwrap(), 0).await;
+    assert_eq!(f.stopped, None);
+    assert_eq!(f.common_upper, Some(150));
+    assert_eq!(f.logs.len(), 2);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    let original: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
+    assert_eq!(
+        original["logs"],
+        json!([{"address":[A],"topic0":[T0],"topic1":[T0,T1]}])
+    );
+    for (sent, topic) in seen[1..].iter().zip([T0, T1]) {
+        let body: serde_json::Value = serde_json::from_str(&sent.body).unwrap();
+        assert_eq!(
+            body["logs"],
+            json!([{"address":[A],"topic0":[T0],"topic1":[topic]}])
+        );
+    }
+}
+
+#[tokio::test]
+async fn persistent_size_rejections_stop_at_the_split_depth() {
+    let responses = (0..=MAX_SPLIT_DEPTH)
+        .map(|_| status(413, "", "too large"))
+        .collect();
+    let (origin, seen) = fake(responses).await;
+    let reader = PortalReader::new(&origin, "polygon-mainnet", None, 100.0).unwrap();
+    let alternatives: Vec<_> = (0..(2 << MAX_SPLIT_DEPTH)).map(h).collect();
+    let groups = [group(&[A], json!([alternatives]))];
+    let fetched = fetch(&reader, 101, 150, &filters(&groups).unwrap(), 0).await;
+    assert_eq!(fetched.stopped, Some(Stop::Irreducible));
+    assert_eq!(fetched.common_upper, None);
+    let sends = reader.sends();
+    assert_eq!(sends.pages, 1);
+    assert_eq!(sends.retries, MAX_SPLIT_DEPTH as usize);
+    assert_eq!(seen.lock().unwrap().len(), 1 + MAX_SPLIT_DEPTH as usize);
 }

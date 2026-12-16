@@ -3,20 +3,23 @@ import { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router";
 
 import SitesLayout from "@/features/components/chrome/SitesLayout";
-import { BlogIndexPage, BlogNotFound, BlogRoutingProvider, BlogSearchForm, BlogUnavailable } from "@dcl/one-ui/apps/sites/blog";
+import { BlogIndexPage, BlogNotFound, BlogRoutingProvider, BlogSearchForm, BlogUnavailable } from "@dcl/one-ui";
 
 import type { BlogListPayload } from "@/data/lib/blog/types";
 import { track } from "@/core/lib/telemetry/track";
 import type { StoryId } from "@/core/lib/telemetry/story-id";
+import { usePageView } from "@/core/lib/telemetry/page-view";
 
 import { blogRouting, clickedPostSlug } from "@/features/blog/routing";
 
+import { blogListPageView } from "./page-view";
+
 import { useBlogSearchSuggestions } from "@/features/blog/useBlogSearchSuggestions";
 
-function DesktopBlogSearch({ query }: { query: string }) {
+function BlogSearch({ query, variant }: { query: string; variant: "bar" | "outline" }) {
   const [input, setInput] = useState("");
   const preview = useBlogSearchSuggestions(input);
-  return <BlogSearchForm variant="bar" query={query} preview={{ ...preview, onQueryChange: setInput }} />;
+  return <BlogSearchForm variant={variant} query={query} preview={{ ...preview, onQueryChange: setInput }} />;
 }
 
 const STORY: StoryId = "misc/blog";
@@ -37,6 +40,8 @@ export function BlogIndexView(data: BlogIndexData) {
     track("lp_blog_viewed", { post_count: total }, { sid, story: STORY });
   }, [sid, viewKey, total]);
 
+  usePageView(blogListPageView(data));
+
   function onPostClick(e: React.MouseEvent<HTMLDivElement>) {
     const slug = clickedPostSlug(e);
     if (slug) track("lp_blog_post_clicked", { slug }, { sid, story: STORY });
@@ -53,7 +58,8 @@ export function BlogIndexView(data: BlogIndexData) {
               title={data.title}
               subtitle={data.subtitle}
               query={data.query}
-              desktopSearch={<DesktopBlogSearch key={location.pathname} query={data.query} />}
+              desktopSearch={<BlogSearch key={location.pathname} variant="bar" query={data.query} />}
+              mobileSearch={<BlogSearch key={location.pathname} variant="outline" query={data.query} />}
               searched={data.kind === "search"}
               posts={data.posts}
               total={data.total}

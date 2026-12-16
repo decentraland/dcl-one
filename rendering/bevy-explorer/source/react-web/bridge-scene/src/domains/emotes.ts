@@ -38,8 +38,8 @@ type CatalogElement = {
   urn: string
   name?: string
   rarity?: string
-  individualData?: Array<{ id?: string; tokenId?: string }>
-  entity?: { metadata?: { name?: string; thumbnail?: string; rarity?: string }; content?: Array<{ file: string; hash: string }> }
+  individualData?: Array<{ id?: string; tokenId?: string; transferredAt?: string }>
+  entity?: { metadata?: { name?: string; description?: unknown; thumbnail?: string; rarity?: string }; content?: Array<{ file: string; hash: string }> }
 }
 
 const OWNED_PAGE_SIZE = 200
@@ -54,6 +54,11 @@ async function fetchOwned(base: string, address: string): Promise<CatalogElement
       )) ?? {},
     { pageSize: OWNED_PAGE_SIZE, maxPages: OWNED_MAX_PAGES }
   )
+}
+
+function acquired(el: CatalogElement): { firstAcquiredAt?: number; lastAcquiredAt?: number } {
+  const times = (el.individualData ?? []).map((copy) => Number(copy.transferredAt)).filter((t) => t > 0)
+  return times.length === 0 ? {} : { firstAcquiredAt: Math.min(...times), lastAcquiredAt: Math.max(...times) }
 }
 
 function thumbUrl(base: string, el: CatalogElement): string {
@@ -171,9 +176,12 @@ export function registerEmotes(ctx: Ctx): void {
     const customEmotes: Emote[] = owned.map((el) => ({
       urn: el.urn,
       name: el.entity?.metadata?.name ?? el.name ?? baseEmoteName(el.urn),
+      // The catalog's JSON is unchecked and the HUD trims this, so only text goes through.
+      description: typeof el.entity?.metadata?.description === 'string' ? el.entity.metadata.description : undefined,
       rarity: el.rarity ?? el.entity?.metadata?.rarity ?? 'base',
       thumbnail: thumbUrl(base, el),
-      slot: slotByItem.get(itemUrn(el.urn))
+      slot: slotByItem.get(itemUrn(el.urn)),
+      ...acquired(el)
     }))
 
     // dedupe by item urn (base first, so a base emote equipped in a slot isn't duplicated)

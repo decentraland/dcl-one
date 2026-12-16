@@ -1,11 +1,18 @@
 use bevy::{
+    ecs::query::QueryData,
     math::{FloatOrd, Mat3A, Vec3A},
     prelude::*,
 };
 use common::{
-    sets::PostUpdateSets,
-    structs::{AttachPoints, AvatarDynamicState, MoveKind},
+    inputs::SystemAction,
+    sets::{PostUpdateSets, SceneSets},
+    structs::{
+        AttachPoints, AvatarDynamicState, MoveKind, PhotoMode, PlayerModifiers, PrimaryCamera,
+        PrimaryUser,
+    },
 };
+use comms::BlockedOrBanned;
+use input_manager::{InputManager, InputPriority};
 
 use crate::ghost::AvatarGhost;
 use bevy_console::ConsoleCommand;
@@ -37,13 +44,34 @@ impl Plugin for DynamicNametagPlugin {
         );
 
         app.insert_resource(NametagsVisible(true))
+            .add_systems(Update, toggle_nametags_on_key.in_set(SceneSets::Input))
             .add_console_command::<Nametags, _>(nametags_command);
     }
 }
 
-/// Visibility of the nametags; photo mode flips it on its nametags key.
+/// Visibility of the nametags; the nametags key flips it, and the value stays until the next
+/// flip.
 #[derive(Resource)]
 pub struct NametagsVisible(pub bool);
+
+/// The nametags key, whose only reader this is. In the world it is read at the scenes' level, so
+/// a key typed into a text field, or pressed under a HUD page, popup or the lobby, flips nothing.
+/// In photo mode the HUD holds every input at its own level for the overlay, so the key is read
+/// at that level there.
+fn toggle_nametags_on_key(
+    input_manager: InputManager,
+    photo_mode: Query<(), (With<PrimaryCamera>, With<PhotoMode>)>,
+    mut visible: ResMut<NametagsVisible>,
+) {
+    let level = if photo_mode.is_empty() {
+        InputPriority::Scene
+    } else {
+        InputPriority::Ui
+    };
+    if input_manager.just_down(SystemAction::HideNames, level) {
+        visible.0 = !visible.0;
+    }
+}
 
 /// Read or set visibility of the nametags.
 #[derive(clap::Parser, ConsoleCommand)]
@@ -97,6 +125,41 @@ fn nametag_height(head: f32, head_scale: f32, others: [f32; 3], offset: f32, gli
         height + GLIDE_OFFSET
     } else {
         height
+    }
+}
+
+/// What of a player decides whether anything shows over their head. The nametag and the
+/// reactions both ask it, so an avatar hidden for one is hidden for the other.
+#[derive(QueryData)]
+pub(crate) struct Overhead {
+    is_local: Has<PrimaryUser>,
+    blocked: Has<BlockedOrBanned>,
+    modifiers: Option<&'static PlayerModifiers>,
+    drawn: Option<&'static InheritedVisibility>,
+}
+
+impl OverheadItem<'_> {
+    pub(crate) fn is_local(&self) -> bool {
+        self.is_local
+    }
+
+    /// Whether the space over the player's head is one to draw in: nametags are on, and the
+    /// avatar, standing at `avatar`, is not blocked, hidden (the Max Avatars cap hides the player
+    /// itself, so it is among these) or scaled to nothing, nor the local player's own seen through their eyes (`first_person`).
+    pub(crate) fn shows(
+        &self,
+        visible: &NametagsVisible,
+        avatar: &GlobalTransform,
+        first_person: bool,
+    ) -> bool {
+        visible.0
+            && !self.blocked
+            && !self.modifiers.is_some_and(|modifiers| modifiers.hide)
+            // a scene hides its avatars by their visibility, their parents' or a scale of
+            // nothing
+            && self.drawn.is_none_or(|drawn| drawn.get())
+            && avatar_units(avatar).is_some()
+            && !(self.is_local && first_person)
     }
 }
 
@@ -194,7 +257,117 @@ pub(crate) fn dynamic_nametag_position(
 
 #[cfg(test)]
 mod tests {
+    use common::inputs::{Action, InputIdentifier, InputMap};
+    use input_manager::{CumulativeAxisData, InputPriorities, InputType};
+
     use super::*;
+
+    /// The nametags key's system over the default bindings, with the nametags showing.
+    fn key_app() -> App {
+        let mut app = App::new();
+        app.init_resource::<InputMap>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<CumulativeAxisData>()
+            .init_resource::<InputPriorities>()
+            .insert_resource(NametagsVisible(true))
+            .add_systems(Update, toggle_nametags_on_key);
+        app
+    }
+
+    /// `key` goes down, is held for a frame and comes up; whether the nametags show after it.
+    fn tap(app: &mut App, key: KeyCode) -> bool {
+        for step in [Some(true), None, Some(false)] {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.clear();
+            match step {
+                Some(true) => keys.press(key),
+                Some(false) => keys.release(key),
+                None => {}
+            }
+            app.update();
+        }
+        app.world().resource::<NametagsVisible>().0
+    }
+
+    #[test]
+    fn the_nametags_key_hides_the_nametags_and_shows_them_again() {
+        let mut app = key_app();
+        // one flip for the press, none for the frames the key is held or comes up
+        assert!(!tap(&mut app, KeyCode::KeyN));
+        assert!(tap(&mut app, KeyCode::KeyN));
+        // a key of another action
+        assert!(tap(&mut app, KeyCode::KeyU));
+    }
+
+    #[test]
+    fn a_key_typed_into_a_field_or_pressed_under_a_page_flips_nothing() {
+        for (ty, level) in [
+            (InputType::Keyboard, InputPriority::TextEntry),
+            (InputType::Keyboard, InputPriority::UiText),
+            (InputType::All, InputPriority::Ui),
+        ] {
+            let mut app = key_app();
+            app.world_mut()
+                .resource_mut::<InputPriorities>()
+                .reserve(ty, level);
+            assert!(tap(&mut app, KeyCode::KeyN), "{ty:?} held at {level:?}");
+            app.world_mut()
+                .resource_mut::<InputPriorities>()
+                .release(ty, level);
+            assert!(!tap(&mut app, KeyCode::KeyN), "{ty:?} released");
+        }
+    }
+
+    #[test]
+    fn photo_mode_reads_the_nametags_key_under_the_hold_of_its_overlay() {
+        let mut app = key_app();
+        let camera = app
+            .world_mut()
+            .spawn((PrimaryCamera::default(), PhotoMode))
+            .id();
+        // opened with nothing holding the input, as from the console: one flip for a press
+        assert!(!tap(&mut app, KeyCode::KeyN));
+        assert!(tap(&mut app, KeyCode::KeyN));
+
+        // the overlay's hold leaves the key working
+        app.world_mut()
+            .resource_mut::<InputPriorities>()
+            .reserve(InputType::All, InputPriority::Ui);
+        assert!(!tap(&mut app, KeyCode::KeyN));
+
+        // closing photo mode keeps what the key left, and a hold that outlasts it blocks the key
+        // as a page's does
+        app.world_mut().entity_mut(camera).remove::<PhotoMode>();
+        app.update();
+        assert!(!app.world().resource::<NametagsVisible>().0);
+        assert!(!tap(&mut app, KeyCode::KeyN));
+        app.world_mut()
+            .resource_mut::<InputPriorities>()
+            .release(InputType::All, InputPriority::Ui);
+        assert!(tap(&mut app, KeyCode::KeyN));
+    }
+
+    #[test]
+    fn a_key_typed_into_a_field_in_photo_mode_flips_nothing() {
+        let mut app = key_app();
+        app.world_mut().spawn((PrimaryCamera::default(), PhotoMode));
+        app.world_mut()
+            .resource_mut::<InputPriorities>()
+            .reserve(InputType::Keyboard, InputPriority::UiText);
+        assert!(tap(&mut app, KeyCode::KeyN));
+    }
+
+    #[test]
+    fn a_rebound_nametags_key_is_the_one_that_flips() {
+        let mut app = key_app();
+        app.world_mut().resource_mut::<InputMap>().inputs.insert(
+            Action::System(SystemAction::HideNames),
+            vec![InputIdentifier::Key(KeyCode::F8)],
+        );
+        assert!(tap(&mut app, KeyCode::KeyN));
+        assert!(!tap(&mut app, KeyCode::F8));
+    }
 
     #[test]
     fn the_offset_clears_what_the_avatar_wears() {

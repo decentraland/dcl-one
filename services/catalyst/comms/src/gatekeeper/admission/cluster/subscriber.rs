@@ -15,9 +15,10 @@
 //! and is indistinguishable from the component not existing.
 
 use crate::gatekeeper::admission::cluster::safety::DispatchState;
+use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -75,6 +76,23 @@ impl GatewayError {
     pub fn new(_private_detail: impl Into<String>) -> Self {
         Self::Unknown
     }
+}
+
+/// Bounds a fenced recovery's island occupant read (`ListRooms`, then `GetParticipant`) inside
+/// the 10 s recovery budget, so a slow LiveKit ends as a reported failure. A healthy read takes
+/// well under a second and a room no node answers for 503s after about 3 s.
+const OCCUPANT_READ_DEADLINE: Duration = Duration::from_secs(4);
+
+/// A failed island occupant read. Every variant displays only a status or failure class, which is
+/// safe to log.
+#[derive(Debug, thiserror::Error)]
+pub enum OccupantError {
+    #[error("island occupant read timed out")]
+    Deadline,
+    #[error(transparent)]
+    Livekit(#[from] crate::gatekeeper::livekit::RoomServiceError),
+    #[error(transparent)]
+    Gateway(#[from] GatewayError),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,14 +154,17 @@ pub trait ClusterGateway: Send + Sync {
         &self,
         room: &str,
         wallet: &str,
-    ) -> Result<IslandOccupant, GatewayError> {
-        self.holds_participant(room, wallet).await.map(|held| {
-            if held {
-                IslandOccupant::Unattributed
-            } else {
-                IslandOccupant::Absent
-            }
-        })
+    ) -> Result<IslandOccupant, OccupantError> {
+        self.holds_participant(room, wallet)
+            .await
+            .map(|held| {
+                if held {
+                    IslandOccupant::Unattributed
+                } else {
+                    IslandOccupant::Absent
+                }
+            })
+            .map_err(OccupantError::from)
     }
 }
 
@@ -227,18 +248,18 @@ fn accept_assignment_session(wallet: &str, session: &str) -> bool {
 /// Self-hosted LiveKit ignores the cutoff; this value does not protect against old-token reuse there.
 #[cfg(test)]
 fn next_whole_second_unix() -> u64 {
-    now_unix_ms().div_euclid(1000) as u64 + 1
+    crate::casts::non_negative(now_unix_ms().div_euclid(1000)) + 1
 }
 
 fn now_unix_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
+        .map(crate::casts::millis_i64)
         .unwrap_or_default()
 }
 
 fn now_unix_seconds() -> u64 {
-    now_unix_ms().div_euclid(1000).max(0) as u64
+    crate::casts::non_negative(now_unix_ms().div_euclid(1000))
 }
 
 pub(crate) fn island_token_not_before(floor: u64, now_ms: u64) -> u64 {
@@ -269,10 +290,10 @@ fn fenced_token_is_fresh(expires_at_unix: Option<u64>) -> bool {
 impl ClusterSubscriber {
     pub(crate) fn admission_now_ms(&self) -> u64 {
         #[cfg(test)]
-        if let Some((base, elapsed)) = *self.test_clock.lock().unwrap() {
-            return base.saturating_add(elapsed.elapsed().as_millis().min(u64::MAX as u128) as u64);
+        if let Some((base, elapsed)) = *self.test_clock.lock() {
+            return base.saturating_add(crate::casts::millis(elapsed.elapsed()));
         }
-        now_unix_ms().max(0) as u64
+        crate::casts::non_negative(now_unix_ms())
     }
 
     pub fn new(
@@ -321,7 +342,7 @@ impl ClusterSubscriber {
     /// Hands every assignment minted from now on to `sockets`, the `/ws` connector's, in place
     /// of any attached before.
     pub fn attach_sockets(&self, sockets: Arc<dyn IslandSockets>) {
-        *self.sockets.lock().unwrap() = Some(sockets);
+        *self.sockets.lock() = Some(sockets);
     }
 
     pub fn peers(&self) -> &Arc<ClusterPeerState> {
@@ -345,7 +366,7 @@ impl ClusterSubscriber {
             return;
         }
 
-        let mut lifecycle = self.lifecycle.lock().unwrap();
+        let mut lifecycle = self.lifecycle.lock();
         if lifecycle.owner.is_some() {
             return;
         }
@@ -380,7 +401,7 @@ impl ClusterSubscriber {
     /// orchestrator kills the process.
     pub async fn stop(&self) {
         let owner = {
-            let mut lifecycle = self.lifecycle.lock().unwrap();
+            let mut lifecycle = self.lifecycle.lock();
             let owner = lifecycle.owner.take();
             lifecycle.subscription = None;
             self.recovery.clear();
@@ -453,7 +474,7 @@ impl ClusterSubscriber {
             let Some(me) = Weak::upgrade(&weak) else {
                 return;
             };
-            let lifecycle = me.lifecycle.lock().unwrap();
+            let lifecycle = me.lifecycle.lock();
             if !lifecycle
                 .owner
                 .as_ref()
@@ -493,7 +514,7 @@ impl ClusterSubscriber {
     where
         F: FnOnce(Arc<Self>) -> futures::future::BoxFuture<'static, ()> + Send + 'static,
     {
-        let lifecycle = self.lifecycle.lock().unwrap();
+        let lifecycle = self.lifecycle.lock();
         self.spawn_scoped(lifecycle.owner.as_ref().unwrap().clone(), wallet, work);
     }
 
@@ -601,7 +622,7 @@ impl ClusterSubscriber {
     }
 
     fn announce_class(self: &Arc<Self>, wallet: &str, session: &str, maintenance: bool) {
-        let lifecycle = self.lifecycle.lock().unwrap();
+        let lifecycle = self.lifecycle.lock();
         let Some(owner) = lifecycle.owner.clone() else {
             return;
         };
@@ -672,17 +693,17 @@ impl ClusterSubscriber {
         if change.cluster_id.is_empty() || !accept_assignment_session(wallet, &change.session) {
             return;
         }
-        if let Some(authority) = &self.assignment_fence {
-            if !matches!(
+        if let Some(authority) = &self.assignment_fence
+            && !matches!(
                 tokio::time::timeout(
                     super::fence::FENCE_CALL_TIMEOUT,
                     authority.accept_selected_hint(wallet, change)
                 )
                 .await,
                 Ok(true)
-            ) {
-                return;
-            }
+            )
+        {
+            return;
         }
         self.reconcile_current(wallet, &change.session, true, takeover.as_ref())
             .await;
@@ -837,7 +858,7 @@ impl ClusterSubscriber {
         conn_str: String,
         stamp: &PulseAdmissionStamp,
     ) {
-        let sockets = self.sockets.lock().unwrap().clone();
+        let sockets = self.sockets.lock().clone();
         let Some(sockets) = sockets else {
             crate::gatekeeper::admission::cluster::metrics::cluster_island_undelivered();
             if !self.unattached_reported.swap(true, Ordering::Relaxed) {
@@ -1164,7 +1185,13 @@ impl ClusterSubscriber {
                 // The durable-for-this-process dispatch receipt already exists before polling RPC.
                 let outcome = self
                     .gateway
-                    .remove_participant(&room, wallet, Some(receipt.cutoff as i64))
+                    .remove_participant(
+                        &room,
+                        wallet,
+                        Some(crate::protocol::bus::cluster::cutoff_seconds(
+                            receipt.cutoff,
+                        )),
+                    )
                     .await;
                 match outcome {
                     Ok(_) => {
@@ -1255,7 +1282,13 @@ impl ClusterSubscriber {
                 );
                 match self
                     .gateway
-                    .remove_participant(&room, wallet, Some(receipt.cutoff as i64))
+                    .remove_participant(
+                        &room,
+                        wallet,
+                        Some(crate::protocol::bus::cluster::cutoff_seconds(
+                            receipt.cutoff,
+                        )),
+                    )
                     .await
                 {
                     Ok(_) => self.receipts.set(
@@ -1316,7 +1349,6 @@ impl ClusterSubscriber {
             || self
                 .sockets
                 .lock()
-                .unwrap()
                 .as_ref()
                 .is_some_and(|sockets| sockets.selected_transport_is_current(snapshot))
     }
@@ -1336,15 +1368,12 @@ impl ClusterSubscriber {
         let Some(snapshot) = self.lookup_current(wallet, session).await else {
             if let Some(authority) = &self.assignment_fence {
                 authority.settle_idle(wallet).await;
-                if let Some(target) = retirement {
-                    if let Some(payload) = target.lookup.encode() {
-                        if let Ok(reply) = self.bus.request(&target.lookup.subject(), payload).await
-                        {
-                            if let Some(reply) = target.lookup.decode_reply(&reply) {
-                                authority.retire_selected(target, reply).await;
-                            }
-                        }
-                    }
+                if let Some(target) = retirement
+                    && let Some(payload) = target.lookup.encode()
+                    && let Ok(reply) = self.bus.request(&target.lookup.subject(), payload).await
+                    && let Some(reply) = target.lookup.decode_reply(&reply)
+                {
+                    authority.retire_selected(target, reply).await;
                 }
             }
             crate::gatekeeper::admission::cluster::metrics::cluster_reannounce_unresolved();
@@ -1589,18 +1618,35 @@ impl ClusterSubscriber {
         wallet: &str,
         room: &str,
     ) -> Option<IslandOccupant> {
-        match self.gateway.island_occupant(room, wallet).await {
+        let generation = self
+            .assignment_fence
+            .as_ref()
+            .and_then(|authority| authority.selected_occupant_generation(wallet));
+        let occupant = tokio::time::timeout(
+            OCCUPANT_READ_DEADLINE,
+            self.gateway.island_occupant(room, wallet),
+        )
+        .await
+        .unwrap_or(Err(OccupantError::Deadline));
+        if let Some(authority) = &self.assignment_fence {
+            match &occupant {
+                Ok(_) => authority.selected_occupant_read(wallet),
+                Err(_) => authority.selected_occupant_failed(wallet, generation),
+            }
+        }
+        match occupant {
             Ok(occupant @ (IslandOccupant::Absent | IslandOccupant::Session(_))) => Some(occupant),
             Ok(IslandOccupant::Unattributed) => {
                 crate::gatekeeper::admission::cluster::metrics::cluster_reannounce_suppressed();
                 None
             }
-            Err(_) => {
+            Err(error) => {
                 crate::gatekeeper::admission::cluster::metrics::cluster_reannounce_check_failed();
                 tracing::warn!(
                     %wallet,
                     %room,
                     reason = "gateway failure",
+                    %error,
                     "cannot safely recover a fenced island assignment"
                 );
                 None
@@ -1608,15 +1654,23 @@ impl ClusterSubscriber {
         }
     }
 
+    /// The unfenced path's occupant read: bounded like the fenced one, with no wallet slot to slow.
     async fn recovery_room_available(&self, wallet: &str, session: &str, room: &str) -> bool {
-        let occupant = match self.gateway.island_occupant(room, wallet).await {
+        let occupant = tokio::time::timeout(
+            OCCUPANT_READ_DEADLINE,
+            self.gateway.island_occupant(room, wallet),
+        )
+        .await
+        .unwrap_or(Err(OccupantError::Deadline));
+        let occupant = match occupant {
             Ok(occupant) => occupant,
-            Err(_) => {
+            Err(error) => {
                 crate::gatekeeper::admission::cluster::metrics::cluster_reannounce_check_failed();
                 tracing::warn!(
                     %wallet,
                     %room,
                     reason = "gateway failure",
+                    %error,
                     "cannot tell whether the wallet already holds its island; not re-announcing"
                 );
                 return false;
@@ -1710,7 +1764,13 @@ impl ClusterSubscriber {
                     // SFU RPC. Cancellation or unknown leaves every replica closed.
                     let outcome = self
                         .gateway
-                        .remove_participant(&room, &expected.wallet, Some(dispatch.cutoff as i64))
+                        .remove_participant(
+                            &room,
+                            &expected.wallet,
+                            Some(crate::protocol::bus::cluster::cutoff_seconds(
+                                dispatch.cutoff,
+                            )),
+                        )
                         .await;
                     use super::safety::{QuarantinePolicy, RemovalOutcome, classify_removal};
                     let classified = match outcome {
@@ -1828,7 +1888,7 @@ impl ClusterSubscriber {
 
     pub(crate) async fn replay_due(self: &Arc<Self>) {
         let due = {
-            let mut next = self.selected_reconcile_at.lock().unwrap();
+            let mut next = self.selected_reconcile_at.lock();
             let due = tokio::time::Instant::now() >= *next;
             if due {
                 *next = tokio::time::Instant::now() + Duration::from_secs(1);

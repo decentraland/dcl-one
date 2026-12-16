@@ -54,6 +54,38 @@ impl std::fmt::Debug for StripeClient {
 /// pin cache and pool, the request carries the budget).
 pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// Stripe's floor for a Checkout session's `expires_at`: 30 minutes after it creates the session.
+const STRIPE_MIN_SESSION_SECS: u64 = 30 * 60;
+
+/// The replaying handler's own work before the saved form reaches Stripe: its signature check, the
+/// profile read (3 s) and the reservation's writes. It is an allowance, not a deadline: a contract
+/// wallet's EIP-1654 check can wait longer on its RPC. Any excess is taken from
+/// [`CLOCK_SKEW_SECS`]; past both, Stripe refuses the expiry, and the attempt is retired like any
+/// provider refusal.
+const HANDLER_DELAY_SECS: u64 = 15;
+
+/// The longest a saved checkout form can wait before it reaches Stripe. The form, and so its
+/// `expires_at`, is saved with the purchase and sent again unchanged when the same signed request
+/// is replayed. A signature may be up to dcl-auth's `MAX_FUTURE_SKEW_SECS` ahead of the first
+/// arrival and is honoured up to its `SIGNED_FETCH_WINDOW_SECS` past its timestamp, so a replay can
+/// come that much later, plus the replaying handler's own work ([`HANDLER_DELAY_SECS`]).
+const REPLAY_DELAY_SECS: u64 = dcl_auth::signed_fetch::MAX_FUTURE_SKEW_SECS.unsigned_abs()
+    + dcl_auth::signed_fetch::SIGNED_FETCH_WINDOW_SECS.unsigned_abs()
+    + HANDLER_DELAY_SECS;
+
+/// How far this node's clock may be behind Stripe's.
+const CLOCK_SKEW_SECS: u64 = 60;
+
+/// How long a Checkout session stays payable after the order asks for it, in seconds: Stripe's
+/// floor plus the longest a saved form can wait, so even a replay asks for at least the floor by
+/// Stripe's clock.
+pub const CHECKOUT_SESSION_TTL_SECS: u64 =
+    STRIPE_MIN_SESSION_SECS + REPLAY_DELAY_SECS + CLOCK_SKEW_SECS;
+
+// A pause of card purchases leaves no session payable for much more than half an hour (Stripe's
+// default is a day).
+const _: () = assert!(CHECKOUT_SESSION_TTL_SECS <= 35 * 60);
+
 impl StripeClient {
     pub fn new(secret: String, base_url: String, client: Outbound) -> Self {
         Self {
@@ -63,10 +95,10 @@ impl StripeClient {
         }
     }
 
-    async fn post_form<T: serde::de::DeserializeOwned>(
+    async fn post_saved_form<T: serde::de::DeserializeOwned>(
         &self,
         path: &str,
-        params: &[(&str, &str)],
+        body: String,
         idempotency_key: &str,
         what: &str,
         gateway: bool,
@@ -92,7 +124,7 @@ impl StripeClient {
                 reqwest::header::CONTENT_TYPE,
                 "application/x-www-form-urlencoded",
             )
-            .body(form_encode(params))
+            .body(body)
             .send()
             .await
             .map_err(|e| fail(format!("stripe request failed: {e}")))?;
@@ -100,13 +132,80 @@ impl StripeClient {
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
-            tracing::error!(status, body = %truncate(&body, 500), "stripe {what} create failed");
+            tracing::error!(status, error = %stripe_error(&body), "stripe {what} create failed");
+            if (400..500).contains(&status) && !matches!(status, 409 | 429) {
+                return Err(ApiError::CardProviderRejected);
+            }
             return Err(fail(format!("stripe returned status {status}")));
         }
 
         resp.json()
             .await
             .map_err(|e| fail(format!("stripe response parse failed: {e}")))
+    }
+
+    pub async fn reserved_intent(&self, body: &str, key: &str) -> Result<PaymentIntent, ApiError> {
+        self.post_saved_form(
+            "/v1/payment_intents",
+            body.to_owned(),
+            key,
+            "payment_intent",
+            false,
+        )
+        .await
+    }
+
+    pub async fn reserved_checkout(
+        &self,
+        body: &str,
+        key: &str,
+    ) -> Result<CheckoutSession, ApiError> {
+        self.post_saved_form(
+            "/v1/checkout/sessions",
+            body.to_owned(),
+            key,
+            "checkout session",
+            true,
+        )
+        .await
+    }
+
+    pub fn intent_body(
+        amount: i64,
+        currency: &str,
+        address: &str,
+        sku: &str,
+        credits: &str,
+    ) -> String {
+        form_encode(&[
+            ("amount", &amount.to_string()),
+            ("currency", currency),
+            ("metadata[address]", address),
+            ("metadata[sku]", sku),
+            ("metadata[credits]", credits),
+            ("automatic_payment_methods[enabled]", "true"),
+        ])
+    }
+
+    /// The session's form: one line of `order.quantity` units at the pack's unit price, so
+    /// Stripe's `amount_total` is the product the order row stores and the webhook compares
+    /// against. `expires_at` (unix seconds) is fixed when the order is reserved, so a replay sends
+    /// the same form under the same idempotency key.
+    pub fn checkout_body(
+        order: &PackOrder<'_>,
+        address: &str,
+        order_id: &str,
+        success: &str,
+        cancel: &str,
+        expires_at: u64,
+    ) -> String {
+        let params = checkout_session_params(order, address, order_id, success, cancel, expires_at);
+        form_encode(
+            &params
+                .iter()
+                .map(|(k, v)| (*k, v.as_str()))
+                .collect::<Vec<_>>(),
+        )
     }
 
     pub async fn create_payment_intent(
@@ -118,21 +217,9 @@ impl StripeClient {
         credits: &str,
         idempotency_key: &str,
     ) -> Result<PaymentIntent, ApiError> {
-        let amount = amount_cents.to_string();
-        let params = [
-            ("amount", amount.as_str()),
-            ("currency", currency),
-            ("metadata[address]", address),
-            ("metadata[sku]", sku),
-            ("metadata[credits]", credits),
-            ("automatic_payment_methods[enabled]", "true"),
-        ];
-        self.post_form(
-            "/v1/payment_intents",
-            &params,
+        self.reserved_intent(
+            &Self::intent_body(amount_cents, currency, address, sku, credits),
             idempotency_key,
-            "payment_intent",
-            false,
         )
         .await
     }
@@ -166,7 +253,7 @@ impl StripeClient {
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
-            tracing::error!(status, body = %truncate(&body, 500), "stripe checkout session retrieve failed");
+            tracing::error!(status, error = %stripe_error(&body), "stripe checkout session retrieve failed");
             return Err(ApiError::bad_gateway(format!(
                 "stripe returned status {status}"
             )));
@@ -214,7 +301,7 @@ impl StripeClient {
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
-            tracing::error!(status, body = %truncate(&body, 500), "stripe checkout session expire failed");
+            tracing::error!(status, error = %stripe_error(&body), "stripe checkout session expire failed");
             return Err(ApiError::bad_gateway(format!(
                 "stripe returned status {status}"
             )));
@@ -225,30 +312,6 @@ impl StripeClient {
             .map_err(|e| ApiError::bad_gateway(format!("stripe response parse failed: {e}")))?;
         Ok(Some(session_state(&v)))
     }
-
-    /// One line of `order.quantity` units at the pack's unit price, so
-    /// Stripe's `amount_total` is the product the order row stores and the
-    /// webhook compares against.
-    pub async fn create_checkout_session(
-        &self,
-        order: &PackOrder<'_>,
-        address: &str,
-        order_id: &str,
-        success_url: &str,
-        cancel_url: &str,
-        idempotency_key: &str,
-    ) -> Result<CheckoutSession, ApiError> {
-        let params = checkout_session_params(order, address, order_id, success_url, cancel_url);
-        let params: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        self.post_form(
-            "/v1/checkout/sessions",
-            &params,
-            idempotency_key,
-            "checkout session",
-            true,
-        )
-        .await
-    }
 }
 
 fn checkout_session_params(
@@ -257,10 +320,12 @@ fn checkout_session_params(
     order_id: &str,
     success_url: &str,
     cancel_url: &str,
+    expires_at: u64,
 ) -> Vec<(&'static str, String)> {
     let pack = order.pack;
     let mut params = vec![
         ("mode", "payment".into()),
+        ("expires_at", expires_at.to_string()),
         ("line_items[0][price_data][currency]", pack.currency.clone()),
         (
             "line_items[0][price_data][unit_amount]",
@@ -310,18 +375,45 @@ fn session_state(v: &serde_json::Value) -> super::orders::SessionState {
                 .map(str::to_string)
                 .or_else(|| p.get("id").and_then(|i| i.as_str()).map(str::to_string))
         }),
+        buyer_email: session_buyer_email(v),
     }
 }
 
-fn truncate(s: &str, max: usize) -> &str {
-    if s.len() <= max {
-        s
+/// A Checkout Session's `customer_details.email`, trimmed: the address the
+/// buyer typed into the hosted page. Only a session carries it; a
+/// `payment_intent.succeeded` object has none.
+pub(crate) fn session_buyer_email(session: &serde_json::Value) -> Option<String> {
+    session
+        .pointer("/customer_details/email")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|email| !email.is_empty())
+        .map(str::to_string)
+}
+
+/// What a Stripe error body may say in a log: its `error.type`, `code` and
+/// `param` (the request field it blames), never its message or the raw body,
+/// which can carry a customer's details.
+pub(crate) fn stripe_error(body: &str) -> String {
+    let error = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("error").cloned());
+    let parts: Vec<String> = ["type", "code", "param"]
+        .iter()
+        .filter_map(|key| {
+            let value = error.as_ref()?.get(*key)?.as_str()?;
+            let safe = !value.is_empty()
+                && value.len() <= 64
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-[]".contains(&b));
+            safe.then(|| format!("{key}={value}"))
+        })
+        .collect();
+    if parts.is_empty() {
+        "unclassified".to_string()
     } else {
-        let mut end = max;
-        while !s.is_char_boundary(end) && end > 0 {
-            end -= 1;
-        }
-        &s[..end]
+        parts.join(" ")
     }
 }
 
@@ -425,6 +517,7 @@ mod tests {
             "ord_1",
             "https://shop/ok",
             "https://shop/no",
+            1_700_000_000,
         );
         let get = |k: &str| {
             params
@@ -432,6 +525,7 @@ mod tests {
                 .find(|(key, _)| *key == k)
                 .map(|(_, v)| v.as_str())
         };
+        assert_eq!(get("expires_at"), Some("1700000000"));
         assert_eq!(get("line_items[0][price_data][unit_amount]"), Some("500"));
         assert_eq!(get("line_items[0][quantity]"), Some("3"));
         assert_eq!(get("metadata[quantity]"), Some("3"));
@@ -452,11 +546,25 @@ mod tests {
             "ord_2",
             "https://builder/ok",
             "https://builder/no",
+            1_700_000_000,
         );
         assert!(
             params
                 .iter()
                 .any(|(k, v)| *k == "metadata[source]" && v == "builder")
+        );
+    }
+
+    #[test]
+    fn a_checkout_session_expires_after_stripes_floor_with_room_for_a_replay() {
+        // From the signature limits themselves: widening either one past the margin fails here.
+        let replay = dcl_auth::signed_fetch::MAX_FUTURE_SKEW_SECS.unsigned_abs()
+            + dcl_auth::signed_fetch::SIGNED_FETCH_WINDOW_SECS.unsigned_abs()
+            + HANDLER_DELAY_SECS;
+        let by_stripes_clock = CHECKOUT_SESSION_TTL_SECS - replay - 60;
+        assert!(
+            by_stripes_clock >= 30 * 60,
+            "a replay a minute behind Stripe's clock still asks for 30 minutes: {by_stripes_clock}"
         );
     }
 

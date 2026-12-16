@@ -23,7 +23,6 @@ vi.mock('../../../lib/creatorFundApi', () => ({
   getPlaces: vi.fn(),
   getNews: vi.fn(),
   getBanner: vi.fn(),
-  getPayouts: vi.fn(),
   getPayoutWallet: vi.fn(),
   putPayoutWallet: vi.fn(),
   postEmailVerification: vi.fn(),
@@ -46,6 +45,8 @@ const cycle = (id: number, start: string, end: string, status: Cycle['status']):
   start_at: `${start}T00:00:00Z`,
   end_at: `${end}T00:00:00Z`,
   pool_usdc: 10000,
+  payout_at: null,
+  leaderboard_published_at: status === 'closed' ? `${end}T12:00:00Z` : null,
   status,
 });
 
@@ -83,6 +84,7 @@ const place = (id: string, overrides: Partial<CreatorFundPlace> = {}): CreatorFu
   role: 'owner',
   status: 'in_program',
   reasons: [],
+  payout: null,
   ...overrides,
 });
 
@@ -237,6 +239,19 @@ describe('creatorFund slice', () => {
       expect(selectors.getLatestClosedCycle(store.getState())?.id).toBe(CLOSED_NEW.id);
     });
 
+    it('should offer only the closed cycles with a published leaderboard, newest first', async () => {
+      vi.mocked(api.getCycles).mockResolvedValue(
+        ok({
+          cycles: [CLOSED_OLD, RUNNING, { ...CLOSED_NEW, leaderboard_published_at: null }],
+        }),
+      );
+      await store.dispatch(actions.fetchCycles());
+
+      expect(selectors.getLeaderboardCycles(store.getState()).map(entry => entry.id)).toEqual([
+        CLOSED_OLD.id,
+      ]);
+    });
+
     it('should list My Places cycles with the running one first, then the closed newest first, never an upcoming one', () => {
       expect(selectors.getMyPlacesCycles(store.getState()).map(entry => entry.id)).toEqual([
         RUNNING.id,
@@ -337,7 +352,6 @@ describe('creatorFund slice', () => {
         expect(selectors.getLatestClosedCycle(state)).toBeNull();
         expect(selectors.getMyPlacesCycles(state)).toEqual([]);
         expect(selectors.getFirstCycle(state)?.id).toBe(1);
-        expect(selectors.getFirstPayoutCycle(state)?.id).toBe(1);
       });
     });
 
@@ -429,6 +443,41 @@ describe('creatorFund slice', () => {
     });
   });
 
+  describe('when checking for a place in the program', () => {
+    it('should ask for the places with no cycle', async () => {
+      vi.mocked(api.getPlaces).mockResolvedValue(ok(places(RUNNING, [place('a')])));
+
+      await store.dispatch(actions.fetchHasActivePlace());
+
+      expect(api.getPlaces).toHaveBeenCalledWith();
+    });
+
+    it.each([
+      ['one place is in the program', [place('a', { status: 'not_eligible' }), place('b')], true],
+      [
+        'no place is in the program',
+        [place('a', { status: 'not_eligible' }), place('b', { status: 'not_eligible' })],
+        false,
+      ],
+      ['there are no places', [], false],
+    ])('should store %s as %s', async (_case, list, expected) => {
+      vi.mocked(api.getPlaces).mockResolvedValue(ok(places(RUNNING, list)));
+
+      await store.dispatch(actions.fetchHasActivePlace());
+
+      expect(store.getState().creatorFund.hasActivePlace.data).toBe(expected);
+    });
+
+    it('should fail, and store no answer, when the places cannot be read', async () => {
+      vi.mocked(api.getPlaces).mockResolvedValue(fail(500));
+
+      await store.dispatch(actions.fetchHasActivePlace());
+
+      expect(store.getState().creatorFund.hasActivePlace.status).toBe('failed');
+      expect(store.getState().creatorFund.hasActivePlace.data).toBeNull();
+    });
+  });
+
   describe('when fetching the metrics of my places', () => {
     it('should ask by world name or base position and key the answer by place', async () => {
       vi.mocked(metricsApi.fetchMetrics).mockResolvedValue({
@@ -470,8 +519,11 @@ describe('creatorFund slice', () => {
   });
 
   describe('when there is no banner', () => {
-    it('should succeed with no banner', async () => {
-      vi.mocked(api.getBanner).mockResolvedValue(ok(null, 204));
+    it.each([
+      ['answers 204', ok(null, 204)],
+      ['has no banner route', fail(404)],
+    ])('should succeed with no banner when the service %s', async (_, response) => {
+      vi.mocked(api.getBanner).mockResolvedValue(response as never);
 
       await store.dispatch(actions.fetchBanner());
 
@@ -480,6 +532,155 @@ describe('creatorFund slice', () => {
         status: 'succeeded',
       });
     });
+  });
+
+  describe('when fetching the payouts', () => {
+    const PAID = {
+      amount_usdc: 12.5,
+      tx_url: 'https://etherscan.io/tx/0x01',
+      recorded_at: '2026-11-14T00:00:00Z',
+    };
+
+    beforeEach(() => {
+      vi.mocked(api.getCycles).mockResolvedValue(ok({ cycles: [CLOSED_OLD, RUNNING, CLOSED_NEW] }));
+    });
+
+    it("should build one payout per closed cycle from that cycle's places, newest first", async () => {
+      const fresh = { ...CLOSED_NEW, leaderboard_published_at: null };
+      vi.mocked(api.getPlaces).mockImplementation(async id =>
+        id === CLOSED_NEW.id
+          ? ok(places(fresh, [place('a')]))
+          : ok(places(CLOSED_OLD, [place('b', { payout: PAID })])),
+      );
+
+      await store.dispatch(actions.fetchPayouts());
+
+      expect(api.getPlaces).toHaveBeenCalledTimes(2);
+      expect(
+        store
+          .getState()
+          .creatorFund.payouts.data?.map(entry => [entry.cycle, entry.status, entry.amount_usdc]),
+      ).toEqual([
+        [fresh, 'processing', null],
+        [CLOSED_OLD, 'paid', 12.5],
+      ]);
+    });
+
+    it('should leave out a cycle none of whose places was in the program', async () => {
+      vi.mocked(api.getPlaces).mockImplementation(async id =>
+        ok(
+          places(
+            id === CLOSED_NEW.id ? CLOSED_NEW : CLOSED_OLD,
+            id === CLOSED_NEW.id ? [] : [place('b')],
+          ),
+        ),
+      );
+
+      await store.dispatch(actions.fetchPayouts());
+
+      expect(store.getState().creatorFund.payouts.data?.map(entry => entry.cycle.id)).toEqual([
+        CLOSED_OLD.id,
+      ]);
+    });
+
+    it('should ask for the cycles once when they are already being fetched', async () => {
+      vi.mocked(api.getPlaces).mockResolvedValue(ok(places(CLOSED_NEW, [place('a')])));
+
+      await Promise.all([
+        store.dispatch(actions.fetchCycles()),
+        store.dispatch(actions.fetchPayouts()),
+      ]);
+
+      expect(api.getCycles).toHaveBeenCalledTimes(1);
+      expect(store.getState().creatorFund.payouts.data).toHaveLength(2);
+    });
+
+    describe("and one cycle's places fail", () => {
+      beforeEach(async () => {
+        vi.mocked(api.getPlaces).mockImplementation(async id =>
+          id === CLOSED_OLD.id ? (fail(500) as never) : ok(places(CLOSED_NEW, [place('a')])),
+        );
+        await store.dispatch(actions.fetchPayouts());
+        vi.mocked(api.getPlaces).mockClear();
+      });
+
+      it('should keep the cycles that loaded and mark that one as not loaded', () => {
+        const { payouts } = store.getState().creatorFund;
+        expect(payouts.status).toBe('succeeded');
+        expect(payouts.data?.map(entry => ['failed' in entry, entry.cycle.id])).toEqual([
+          [false, CLOSED_NEW.id],
+          [true, CLOSED_OLD.id],
+        ]);
+      });
+
+      it('should load only that cycle again on retry and put its payout in its place', async () => {
+        vi.mocked(api.getPlaces).mockResolvedValue(
+          ok(places(CLOSED_OLD, [place('b', { payout: PAID })])),
+        );
+
+        await store.dispatch(actions.fetchCyclePayout(CLOSED_OLD));
+
+        expect(api.getPlaces).toHaveBeenCalledExactlyOnceWith(CLOSED_OLD.id);
+        expect(
+          store
+            .getState()
+            .creatorFund.payouts.data?.map(entry =>
+              'failed' in entry ? 'failed' : [entry.cycle.id, entry.status],
+            ),
+        ).toEqual([
+          [CLOSED_NEW.id, 'not_eligible'],
+          [CLOSED_OLD.id, 'paid'],
+        ]);
+      });
+
+      it('should keep the cycle marked when the retry fails too', async () => {
+        vi.mocked(api.getPlaces).mockResolvedValue(fail(500) as never);
+
+        await store.dispatch(actions.fetchCyclePayout(CLOSED_OLD));
+
+        expect(store.getState().creatorFund.payouts.data?.[1]).toEqual({
+          cycle: CLOSED_OLD,
+          failed: true,
+        });
+      });
+
+      it('should drop the cycle when the retry finds none of its places in the program', async () => {
+        vi.mocked(api.getPlaces).mockResolvedValue(ok(places(CLOSED_OLD, [])));
+
+        await store.dispatch(actions.fetchCyclePayout(CLOSED_OLD));
+
+        expect(store.getState().creatorFund.payouts.data?.map(entry => entry.cycle.id)).toEqual([
+          CLOSED_NEW.id,
+        ]);
+      });
+    });
+
+    it('should fail when the cycles fail', async () => {
+      vi.mocked(api.getCycles).mockResolvedValue(fail(500) as never);
+
+      await store.dispatch(actions.fetchPayouts());
+
+      expect(store.getState().creatorFund.payouts.status).toBe('failed');
+      expect(api.getPlaces).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when fetching a leaderboard', () => {
+    it.each([
+      ['as a string', { cycle_id: String(CLOSED_OLD.id) }],
+      ['not at all', {}],
+    ])(
+      'should file it under the cycle asked for when the service sends its id %s',
+      async (_, id) => {
+        vi.mocked(api.getLeaderboard).mockResolvedValue(
+          ok({ ...id, published_at: '2026-10-16T12:00:00Z', places: [] }) as never,
+        );
+
+        await store.dispatch(actions.fetchLeaderboard(CLOSED_OLD.id));
+
+        expect(store.getState().creatorFund.leaderboard.data?.cycle_id).toBe(CLOSED_OLD.id);
+      },
+    );
   });
 
   describe('when fetching the news', () => {
@@ -590,7 +791,7 @@ describe('creatorFund slice', () => {
 
   describe('when signing out or switching accounts', () => {
     it('should forget the payouts, the wallet and the verification', async () => {
-      vi.mocked(api.getPayouts).mockResolvedValue(ok({ payouts: [] }));
+      vi.mocked(api.getCycles).mockResolvedValue(ok({ cycles: [] }));
       vi.mocked(api.getPayoutWallet).mockResolvedValue(
         ok({ address: '0x0000000000000000000000000000000000000002', updated_at: 'x' }),
       );
@@ -626,21 +827,152 @@ describe('creatorFund slice', () => {
     });
   });
 
-  describe('when naming the cycle of the first payout', () => {
-    it.each([
-      ['the running cycle', [CLOSED_OLD, RUNNING, UPCOMING], RUNNING],
+  describe('when naming the payout setup step to take', () => {
+    const VERIFIED = { ...ENROLLMENT, email_verified_at: '2026-11-02T10:00:00Z' };
+    const WALLET = { address: '0x0000000000000000000000000000000000000002', updated_at: '' };
+    const never = () => new Promise<never>(() => {});
+
+    type Setup = {
+      flag?: boolean;
+      enrollment?: Promise<unknown>;
+      wallet?: Promise<unknown>;
+      places?: Promise<unknown>;
+    };
+
+    async function load({
+      flag = true,
+      enrollment = Promise.resolve(ok(ENROLLMENT)),
+      wallet = Promise.resolve(fail(404)),
+      places: placesAnswer = Promise.resolve(ok(places(RUNNING, [place('a')]))),
+    }: Setup) {
+      store.dispatch(
+        fetchFeatureFlags.fulfilled(
+          { flags: { [FeatureFlag.CREATOR_FUND_PAYOUT]: flag }, variants: {} },
+          '',
+        ),
+      );
+      vi.mocked(api.getEnrollment).mockReturnValue(enrollment as any);
+      vi.mocked(api.getPayoutWallet).mockReturnValue(wallet as any);
+      vi.mocked(api.getPlaces).mockReturnValue(placesAnswer as any);
+      void store.dispatch(actions.fetchEnrollment());
+      void store.dispatch(actions.fetchPayoutWallet());
+      void store.dispatch(actions.fetchHasActivePlace());
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const step = selectors.getPayoutSetupStep(store.getState());
+      expect(selectors.isPayoutSetupPending(store.getState())).toBe(step !== null);
+      return step;
+    }
+
+    const NO_PLACE_IN_PROGRAM = Promise.resolve(
+      ok(places(RUNNING, [place('a', { status: 'not_eligible' })])),
+    );
+
+    it.each<[string, Setup, string]>([
+      ['the email is not verified', {}, 'verify_email'],
       [
-        'the next upcoming cycle when none runs',
-        [cycle(6, '2026-12-01', '2026-12-16', 'upcoming'), UPCOMING],
-        UPCOMING,
+        'the email is not verified and the places cannot be read',
+        { places: Promise.resolve(fail(500)) },
+        'verify_email',
       ],
-      ['nothing when there is neither', [CLOSED_OLD], null],
-    ])('should pick %s', async (_name, cycles, expected) => {
-      vi.mocked(api.getCycles).mockResolvedValue(ok({ cycles }));
+      ['the email is not verified and the wallet is loading', { wallet: never() }, 'verify_email'],
+      [
+        'the email is verified and there is no payout wallet',
+        { enrollment: Promise.resolve(ok(VERIFIED)) },
+        'add_wallet',
+      ],
+      [
+        'the email is verified, there is no payout wallet and the places cannot be read',
+        { enrollment: Promise.resolve(ok(VERIFIED)), places: Promise.resolve(fail(500)) },
+        'add_wallet',
+      ],
+    ])('should name the step when %s', async (_name, setup, step) => {
+      expect(await load(setup)).toBe(step);
+    });
 
-      await store.dispatch(actions.fetchCycles());
+    it.each<[string, Setup]>([
+      ['the payout flag is off', { flag: false }],
+      [
+        'the creator is not enrolled',
+        { enrollment: Promise.resolve(fail(404, { message: 'not enrolled' })) },
+      ],
+      [
+        'the enrollment is suspended',
+        { enrollment: Promise.resolve(ok({ ...ENROLLMENT, status: 'suspended' })) },
+      ],
+      ['the enrollment is loading', { enrollment: never() }],
+      ['the enrollment failed to load', { enrollment: Promise.resolve(fail(500)) }],
+      ['the places are loading', { places: never() }],
+      ['no place is in the program and the email is not verified', { places: NO_PLACE_IN_PROGRAM }],
+      [
+        'no place is in the program and there is no payout wallet',
+        { enrollment: Promise.resolve(ok(VERIFIED)), places: NO_PLACE_IN_PROGRAM },
+      ],
+      [
+        'the email is verified and the wallet is loading',
+        { enrollment: Promise.resolve(ok(VERIFIED)), wallet: never() },
+      ],
+      [
+        'the email is verified and the wallet failed to load',
+        { enrollment: Promise.resolve(ok(VERIFIED)), wallet: Promise.resolve(fail(500)) },
+      ],
+      [
+        'the email is verified and there is a payout wallet',
+        { enrollment: Promise.resolve(ok(VERIFIED)), wallet: Promise.resolve(ok(WALLET)) },
+      ],
+    ])('should name no step when %s', async (_name, setup) => {
+      expect(await load(setup)).toBeNull();
+    });
 
-      expect(selectors.getFirstPayoutCycle(store.getState())).toEqual(expected);
+    describe('and a request refetches', () => {
+      it.each<[string, Setup, () => unknown, string]>([
+        ['the enrollment', {}, () => actions.fetchEnrollment(), 'verify_email'],
+        ['the places', {}, () => actions.fetchHasActivePlace(), 'verify_email'],
+        [
+          'the payout wallet',
+          { enrollment: Promise.resolve(ok(VERIFIED)) },
+          () => actions.fetchPayoutWallet(),
+          'add_wallet',
+        ],
+        [
+          'the places',
+          { enrollment: Promise.resolve(ok(VERIFIED)) },
+          () => actions.fetchHasActivePlace(),
+          'add_wallet',
+        ],
+      ])('should keep the last answer while %s reloads', async (_name, setup, refetch, step) => {
+        expect(await load(setup)).toBe(step);
+        vi.mocked(api.getEnrollment).mockReturnValue(never());
+        vi.mocked(api.getPayoutWallet).mockReturnValue(never());
+        vi.mocked(api.getPlaces).mockReturnValue(never());
+
+        void store.dispatch(refetch() as any);
+
+        expect(selectors.getPayoutSetupStep(store.getState())).toBe(step);
+        expect(selectors.isPayoutSetupPending(store.getState())).toBe(true);
+      });
+
+      it('should keep naming no step while the wallet that failed to load reloads', async () => {
+        expect(
+          await load({
+            enrollment: Promise.resolve(ok(VERIFIED)),
+            wallet: Promise.resolve(fail(500)),
+          }),
+        ).toBeNull();
+        vi.mocked(api.getPayoutWallet).mockReturnValue(never());
+
+        void store.dispatch(actions.fetchPayoutWallet());
+
+        expect(selectors.getPayoutSetupStep(store.getState())).toBeNull();
+      });
+
+      it('should change the step once the new answer settles', async () => {
+        expect(await load({ enrollment: Promise.resolve(ok(VERIFIED)) })).toBe('add_wallet');
+        vi.mocked(api.getPayoutWallet).mockResolvedValue(ok(WALLET) as any);
+
+        await store.dispatch(actions.fetchPayoutWallet());
+
+        expect(selectors.getPayoutSetupStep(store.getState())).toBeNull();
+      });
     });
   });
 });

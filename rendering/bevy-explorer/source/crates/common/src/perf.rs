@@ -4,6 +4,10 @@
 use bevy::{diagnostic::DiagnosticPath, prelude::*};
 use serde::Serialize;
 
+/// Milliseconds a frame spends processing avatars whose parts are ready.
+pub const AVATAR_PROCESSING: DiagnosticPath =
+    DiagnosticPath::const_new("instantiation/avatar_processing");
+
 /// Why frame sampling is paused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -15,6 +19,13 @@ pub enum SamplingPausedReason {
     #[cfg(target_arch = "wasm32")]
     ViewportInactive,
 }
+
+/// Why the frames are not a measurement right now (the loading screen, not in the world, an
+/// inactive viewport or an unfocused window), in that order of precedence; `None` while they are.
+/// Written once per frame by the frame inputs, read by whatever must not treat the frames of a
+/// pause as a measurement.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SamplingPause(pub Option<SamplingPausedReason>);
 
 /// Whether frames are being sampled right now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

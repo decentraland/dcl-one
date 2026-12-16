@@ -6,6 +6,8 @@
 //!   with one line, the single-route messages);
 //! - `POST /credits/authorize/batch`: one credit for a whole settlement
 //!   group, its lines echoed in request order;
+//! - `POST /credits/authorize-publication`: a collection's publication fee
+//!   (`handlers::publication`);
 //! - `POST /credits/authorize/cancel`: retire the signer's pledges by salt;
 //!   the answer is upstream's `{released, retired, spendableAtSeconds}`, the
 //!   money rejoins the balance only when the CreditUsed index has read the
@@ -13,8 +15,9 @@
 //! - `POST /credits/authorize/submitted`: stamp the transaction the credit
 //!   was submitted in (`{recorded}`);
 //! - `GET /credits/usage-index/status`: the index's cursor and readiness;
-//! - `GET /credits/credits-name-route`: NAME registration with credits stays
-//!   unavailable (503 naming the missing executor; docs/shop/CONTRACTS.md).
+//! - `GET /credits/credits-name-route`: the cross-chain route a NAME credit
+//!   pays through, checked and co-signed (`credits::name_route`); 503 naming
+//!   what is missing while NAME routes are off.
 //!
 //! The idempotency key of an authorization is derived from the signer, the
 //! lines and the signed-fetch timestamp, so a retried request replays the
@@ -36,9 +39,7 @@ use sha2::{Digest, Sha256};
 
 use super::signer_from;
 use crate::credits::SharedState;
-use crate::credits::batch::{
-    self, AuthorizeError, NAME_EXECUTOR_CONFIGURE, NAME_EXECUTOR_SOURCE, ValidatedLine,
-};
+use crate::credits::batch::{self, AuthorizeError, ValidatedLine};
 use crate::credits::digest::{bytes32_hex, parse_bytes32};
 use crate::credits::errors::ApiError;
 use crate::credits::history::releases_at_seconds;
@@ -123,11 +124,11 @@ pub(crate) fn derive_idempotency_key(
     format!("authz:{}", hex::encode(h.finalize()))
 }
 
-fn body_json(body: &[u8]) -> Value {
+pub(super) fn body_json(body: &[u8]) -> Value {
     serde_json::from_slice(body).unwrap_or(Value::Object(Default::default()))
 }
 
-fn refuse(e: AuthorizeError, single: bool) -> Response {
+pub(super) fn refuse(e: AuthorizeError, single: bool) -> Response {
     let (status, body) = e.wire(single);
     let mut response = (
         axum::http::StatusCode::from_u16(status)
@@ -144,6 +145,19 @@ fn refuse(e: AuthorizeError, single: bool) -> Response {
     response
 }
 
+// Optional detail refines an existing source. It never changes eligibility,
+// the amount, or the operation's identity on retry.
+fn checkout_source(body: &Value) -> Result<Option<&'static str>, String> {
+    let source = batch::parse_source(body.get("source"))?;
+    Ok(
+        match (source, body.get("shopSurface").and_then(Value::as_str)) {
+            (Some("client"), Some("in_world")) => Some("in_world"),
+            (Some("website"), Some("mobile")) => Some("mobile"),
+            _ => source,
+        },
+    )
+}
+
 async fn run(
     state: &SharedState,
     headers: &HeaderMap,
@@ -151,7 +165,7 @@ async fn run(
     body: Value,
     single: bool,
 ) -> Response {
-    let source = match batch::parse_source(body.get("source")) {
+    let source = match checkout_source(&body) {
         Ok(source) => source,
         Err(message) => return refuse(AuthorizeError::Line { index: 0, message }, true),
     };
@@ -290,6 +304,10 @@ fn salts_of(body: &Value) -> Result<Vec<String>, ApiError> {
 
 #[derive(Debug, Serialize)]
 pub struct CancelOut {
+    /// Both counts are every credit the cancel took, in upstream's shape: the
+    /// ones it retired (still held until the chain is read past their expiry)
+    /// and the NAME credits it released outright because their signature
+    /// never left. `spendableAtSeconds` is null when every one was released.
     pub released: i64,
     pub retired: i64,
     #[serde(rename = "spendableAtSeconds")]
@@ -315,7 +333,7 @@ pub async fn cancel(
         .credits
         .retire_intents(&salts, signer.as_str())
         .await?;
-    tracing::info!(address = %signer.as_str(), submitted = salts.len(), retired = retired.retired, "retired reserved credits");
+    tracing::info!(address = %signer.as_str(), submitted = salts.len(), retired = retired.retired, released = retired.released, "retired reserved credits");
     Ok(Json(CancelOut {
         released: retired.retired,
         retired: retired.retired,
@@ -358,19 +376,32 @@ pub async fn submitted(
     Ok(Json(SubmittedOut { recorded }))
 }
 
-/// `GET /credits/credits-name-route`: no executor builds a NAME registration
-/// on chain yet, so the credits route is unavailable and says so.
+/// `GET /credits/credits-name-route?name&chainId&provider`: the route the
+/// signer's NAME credit pays through (`credits::name_route::issue`).
 pub async fn name_credit_route(
     State(state): State<SharedState>,
     original: OriginalUri,
     headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
-    signer_from(&state, &headers, "get", "/credits-name-route", &original).await?;
-    Err(ApiError::source_unavailable(
-        NAME_EXECUTOR_SOURCE,
-        NAME_EXECUTOR_CONFIGURE,
-        "NAME registration with credits is unavailable: no executor builds the registration on chain (docs/shop/CONTRACTS.md, \"NAME credits\"); register the NAME with MANA",
-    ))
+    axum::extract::Query(query): axum::extract::Query<crate::credits::name_route::Query>,
+) -> Result<Json<Value>, crate::credits::name_route::RouteError> {
+    let signer = signer_from(&state, &headers, "get", "/credits-name-route", &original).await?;
+    // Verified above, so the chain parses: an EIP-1654 link means the signer
+    // is a contract wallet.
+    let contract_wallet = crate::shared::signed_fetch::extract_auth_chain(&headers)
+        .map(|chain| {
+            chain.iter().any(|link| {
+                matches!(
+                    link.link_type,
+                    crate::auth::AuthLinkType::EcdsaEip1654Ephemeral
+                        | crate::auth::AuthLinkType::EcdsaEip1654SignedEntity
+                )
+            })
+        })
+        .unwrap_or(true);
+    let now_s = u64::try_from(chrono::Utc::now().timestamp()).unwrap_or(0);
+    crate::credits::name_route::issue(&state, signer.as_str(), contract_wallet, &query, now_s)
+        .await
+        .map(Json)
 }
 
 /// `GET /credits/usage-index/status`: the cursor row, readiness and what the
@@ -434,6 +465,31 @@ mod tests {
     }
 
     #[test]
+    fn checkout_origin_only_refines_the_declared_source() {
+        for (source, detail, expected) in [
+            ("website", "mobile", "mobile"),
+            ("client", "in_world", "in_world"),
+            ("website", "in_world", "website"),
+            ("client", "mobile", "client"),
+            ("client", "<!channel>", "client"),
+        ] {
+            assert_eq!(
+                checkout_source(&json!({"source":source,"shopSurface":detail})).unwrap(),
+                Some(expected)
+            );
+        }
+        assert_eq!(
+            checkout_source(&json!({"source":"client"})).unwrap(),
+            Some("client")
+        );
+        assert_eq!(
+            checkout_source(&json!({"shopSurface":"mobile"})).unwrap(),
+            None
+        );
+        assert!(checkout_source(&json!({"source":"unsupported"})).is_err());
+    }
+
+    #[test]
     fn wire_identity_authorize_credit() {
         let out = AuthorizeCreditOut {
             credit: AuthorizedCreditOut {
@@ -441,7 +497,7 @@ mod tests {
                 amount: "1000000000000000000".into(),
                 available_amount: "1000000000000000000".into(),
                 expires_at: 1_690_000_600,
-                signature: "0xsig".into(),
+                signature: Some("0xsig".into()),
                 contract: "0xcontract".into(),
             },
             max_credited_value: "1000000000000000000".into(),

@@ -4,8 +4,11 @@
 // the activity page), then "Gift Sent to <name>!" with rays and OK, or "Something went wrong" with TRY AGAIN and
 // Contact Support. The host resolves the recipient and the item itself.
 
-import { ArmedButton, Avatar, Button, Modal, ModalActions, ModalTitle, Spinner, VerifiedBadge } from '../../design'
+import { Button, Spinner } from '@dcl/one-ui'
+import { ArmedButton, Avatar, ConfirmationDialog, Modal, ModalActions, ModalTitle, VerifiedBadge } from '../../design'
+import warningImage from '../../assets/confirmation/warning.png'
 import { ItemTile, RaysPopup } from '../rewards/RewardPopup'
+import dialog from '../../design/ExplorerDialog.module.css'
 import styles from './GiftTransferPanel.module.css'
 
 export interface GiftTransferRecipient {
@@ -64,16 +67,16 @@ export function GiftTransferPanel({ view, handlers }: { view: GiftTransferView; 
   switch (view.step) {
     case 'loading':
       return (
-        <Modal width={420} ariaLabel="Preparing Gift">
+        <Modal look="explorer" className={`${dialog.card} ${dialog.noActions}`} ariaLabel="Preparing Gift">
           <div className={styles.centre}>
-            <Spinner />
+            <Spinner variant="thin" />
           </div>
         </Modal>
       )
     case 'confirm':
       return (
-        <Modal width={480} ariaLabel={`Send Gift to ${nameOf(view.recipient)}`}>
-          <ModalTitle title="Send Gift to" onClose={handlers.onClose} closeLabel="Close" />
+        <Modal look="explorer" className={dialog.card} ariaLabel={`Send Gift to ${nameOf(view.recipient)}`}>
+          <ModalTitle title={<span className={dialog.heading}>Send Gift to</span>} centered onClose={handlers.onClose} closeLabel="Close" />
           <div className={styles.body}>
             <div className={styles.recipient}>
               <Recipient recipient={view.recipient} size={32} />
@@ -87,19 +90,21 @@ export function GiftTransferPanel({ view, handlers }: { view: GiftTransferView; 
             <span className={styles.itemName}>{view.item.name}</span>
             <p className={styles.hint}>Gifting an item cannot be undone.</p>
           </div>
-          <ModalActions>
-            <Button variant="secondary" onClick={handlers.onClose}>
+          <ModalActions equal className={dialog.actions}>
+            <Button appearance="hud" variant="dark" size="dialog" onClick={handlers.onClose}>
               CANCEL
             </Button>
             {/* Opened by a press in the app (the picker's SEND GIFT): a second click of that press must not send. */}
-            <ArmedButton onClick={handlers.onConfirm}>SEND GIFT</ArmedButton>
+            <ArmedButton size="dialog" onClick={handlers.onConfirm}>
+              SEND GIFT
+            </ArmedButton>
           </ModalActions>
         </Modal>
       )
     case 'preparing':
       return (
-        <Modal width={480} ariaLabel={`Preparing Gift for ${nameOf(view.recipient)}`}>
-          <ModalTitle title="Preparing Gift for" onClose={handlers.onClose} closeLabel="Close" />
+        <Modal look="explorer" className={`${dialog.card} ${dialog.noActions}`} ariaLabel={`Preparing Gift for ${nameOf(view.recipient)}`}>
+          <ModalTitle title={<span className={dialog.heading}>Preparing Gift for</span>} centered onClose={handlers.onClose} closeLabel="Close" />
           <div className={styles.body}>
             <div className={styles.recipient}>
               <Recipient recipient={view.recipient} size={32} />
@@ -111,7 +116,7 @@ export function GiftTransferPanel({ view, handlers }: { view: GiftTransferView; 
             <ItemTile rarity={view.item.rarity} image={view.item.image} category={view.item.category} />
             <span className={styles.itemName}>{view.item.name}</span>
             <div className={styles.status} role="status">
-              <Spinner size={18} />
+              <Spinner variant="thin" size={18} />
               <span>{view.status}</span>
             </div>
             {view.slow && (
@@ -134,7 +139,7 @@ export function GiftTransferPanel({ view, handlers }: { view: GiftTransferView; 
             <h2 id="gift-sent-title" className={styles.sentTitle}>
               Gift Sent to <span style={view.recipient.nameColor ? { color: view.recipient.nameColor } : undefined}>{nameOf(view.recipient)}</span>!
             </h2>
-            <Button size="lg" onClick={handlers.onClose}>
+            <Button appearance="hud" size="lg" onClick={handlers.onClose}>
               OK
             </Button>
           </RaysPopup>
@@ -142,21 +147,17 @@ export function GiftTransferPanel({ view, handlers }: { view: GiftTransferView; 
       )
     case 'failed':
       return (
-        <Modal width={420} ariaLabel="Something went wrong">
-          <ModalTitle title="Something went wrong" centered />
-          <p className={styles.failed}>
-            Your gift wasn&apos;t delivered. Please try again or contact Support.{' '}
-            <button type="button" className={styles.link} onClick={handlers.onSupport}>
-              Contact Support
-            </button>
-          </p>
-          <ModalActions>
-            <Button variant="secondary" onClick={handlers.onClose}>
-              CLOSE
-            </Button>
-            <Button onClick={handlers.onRetry}>TRY AGAIN</Button>
-          </ModalActions>
-        </Modal>
+        <ConfirmationDialog
+          text="Something went wrong"
+          subText="Your gift wasn't delivered. Please try again or contact Support."
+          image={warningImage}
+          imageFit="contain"
+          link={{ label: 'Contact Support', onClick: handlers.onSupport }}
+          cancelLabel="CLOSE"
+          confirmLabel="TRY AGAIN"
+          onCancel={handlers.onClose}
+          onConfirm={handlers.onRetry}
+        />
       )
   }
 }

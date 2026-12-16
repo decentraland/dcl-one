@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useDrop } from 'react-dnd';
+import { useDrop, useDragLayer } from 'react-dnd';
+import { NativeTypes } from 'react-dnd-html5-backend';
 import { cx } from '../../lib/utils/cx';
 import type { Entity, Vector3Type } from '@dcl/ecs';
 
-import { DIRECTORY, withAssetDir } from '../../lib/data-layer/host/fs-utils';
 import { useAppSelector } from '../../redux/hooks';
 import type {
   CatalogAssetDrop,
@@ -22,6 +22,7 @@ import type { CustomAsset } from '../../lib/logic/catalog';
 import { getAssetById, isFileOnly, isGround, isSmart, type Asset } from '../../lib/logic/catalog';
 import { useImportAssetToFilesystem } from '../../hooks/useImportAssetToFilesystem';
 import { useSnackbar } from '../../hooks/useSnackbar';
+import { useUnpublishedAssetNotice } from '../../hooks/useUnpublishedAssetNotice';
 import {
   areGizmosDisabled,
   getHiddenPanels,
@@ -72,6 +73,8 @@ import { Shortcuts } from './Shortcuts';
 import { TransformInput } from './TransformInput';
 import { Metrics } from './Metrics';
 import { SceneMinimap } from './SceneMinimap';
+import { PreviewStatus } from './PreviewStatus';
+import { deleteSelectedEntities, duplicateSelectedEntities } from './entity-shortcuts';
 
 import './Renderer.css';
 
@@ -103,6 +106,7 @@ const Renderer: React.FC = () => {
   const [isLoading, setIsLoading] = useState(false);
   const isMounted = useIsMounted();
   const { pushNotification } = useSnackbar();
+  const noticeIfUnpublished = useUnpublishedAssetNotice();
   const { importCatalogAssetToFilesystem, importCustomAssetToFilesystem } =
     useImportAssetToFilesystem();
   const gizmosDisabled = useAppSelector(areGizmosDisabled);
@@ -138,32 +142,14 @@ const Renderer: React.FC = () => {
   const isUIDesignerOpen = !hiddenPanels[PanelName.UI_DESIGNER];
   const assetExplorerActive = useAppSelector(isAssetExplorerActive);
 
-  const deleteSelectedEntities = useCallback(() => {
+  const handleDeleteShortcut = useCallback(() => {
     if (!sdk || isUIDesignerOpen) return;
-    const selectedEntitites = sdk.operations.getSelectedEntities();
-    selectedEntitites.forEach(entity => sdk.operations.removeEntity(entity));
-    void sdk.operations.dispatch();
+    deleteSelectedEntities(sdk);
   }, [sdk, isUIDesignerOpen]);
 
-  const duplicateSelectedEntities = useCallback(() => {
+  const handleDuplicateShortcut = useCallback(() => {
     if (!sdk || isUIDesignerOpen) return;
-    sdk.renderer.camera.setControlEnabled(false);
-    const selectedEntitites = sdk.operations.getSelectedEntities();
-    const preferredGizmo =
-      selectedEntitites.length > 0
-        ? sdk.components.Selection.getOrNull(selectedEntitites[0])?.gizmo
-        : undefined;
-    sdk.operations.removeSelectedEntities();
-    let insertAfter =
-      selectedEntitites.length > 1 ? selectedEntitites[selectedEntitites.length - 1] : undefined;
-    selectedEntitites.forEach(entity => {
-      const cloned = sdk.operations.duplicateEntity(entity, preferredGizmo, insertAfter);
-      insertAfter = cloned;
-    });
-    void sdk.operations.dispatch();
-    setTimeout(() => {
-      sdk.renderer.camera.setControlEnabled(true);
-    }, 100);
+    duplicateSelectedEntities(sdk);
   }, [sdk, isUIDesignerOpen]);
 
   const copySelectedEntities = useCallback(() => {
@@ -213,10 +199,10 @@ const Renderer: React.FC = () => {
   }, [sdk]);
 
   const entityKeys = { enabled: !assetExplorerActive };
-  useHotkey([DELETE, BACKSPACE], deleteSelectedEntities, document.body, entityKeys);
+  useHotkey([DELETE, BACKSPACE], handleDeleteShortcut, document.body, entityKeys);
   useHotkey([COPY, COPY_ALT], copySelectedEntities, document.body, entityKeys);
   useHotkey([PASTE, PASTE_ALT], pasteSelectedEntities, document.body, entityKeys);
-  useHotkey([DUPLICATE, DUPLICATE_ALT], duplicateSelectedEntities, document.body, entityKeys);
+  useHotkey([DUPLICATE, DUPLICATE_ALT], handleDuplicateShortcut, document.body, entityKeys);
   const cameraKeys = { enabled: !isUIDesignerOpen };
   useHotkey([ZOOM_IN, ZOOM_IN_ALT], zoomIn, document.body, cameraKeys);
   useHotkey([ZOOM_OUT, ZOOM_OUT_ALT], zoomOut, document.body, cameraKeys);
@@ -422,7 +408,8 @@ const Renderer: React.FC = () => {
       template.id,
       false,
     );
-    operations.setQuickItemSource(entity, kind, withAssetDir(asset.asset.src), name);
+    operations.setQuickItemSource(entity, kind, asset.asset.src, name);
+    noticeIfUnpublished(asset.asset.src);
     await operations.dispatch();
     analytics.track(Event.ADD_ITEM, {
       itemId: template.id,
@@ -459,7 +446,9 @@ const Renderer: React.FC = () => {
             // promise, so run the async placement without awaiting it here.
             void (async () => {
               const position = await getDropPosition();
-              await addAsset(model, position, DIRECTORY.ASSETS, false);
+              // A local asset's path is relative to the scene folder already.
+              await addAsset(model, position, '', false);
+              noticeIfUnpublished(model.asset.src);
             })();
             return;
           }
@@ -497,6 +486,11 @@ const Renderer: React.FC = () => {
   // lands. Babylon draws into the visible canvas in-process, so it keeps using the
   // canvas as the drop target (its proven path, unchanged).
   const usesIframeViewport = getConfig().renderer === 'bevy';
+  // A file from the computer is imported by the editor-wide drop, which this target does not
+  // take; the overlay still has to catch it, or the drop lands inside the iframe.
+  const isFileDrag = useDragLayer(
+    monitor => monitor.isDragging() && monitor.getItemType() === NativeTypes.FILE,
+  );
   const dropOverlayRef = useCallback(
     (node: HTMLDivElement | null) => {
       if (usesIframeViewport) drop(node);
@@ -525,11 +519,12 @@ const Renderer: React.FC = () => {
             zIndex: 10,
             // Only intercept while a compatible drag is active, so the overlay
             // never blocks engine pointer input the rest of the time.
-            pointerEvents: isDragActive ? 'auto' : 'none',
+            pointerEvents: isDragActive || isFileDrag ? 'auto' : 'none',
           }}
         />
       )}
       {isLoading && <Loading />}
+      <PreviewStatus />
       <Warnings />
       <CameraSpeed />
       <TransformInput />

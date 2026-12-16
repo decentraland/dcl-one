@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import banner from "@dcl/one-ui/apps/sites/assets/creator-hub-banner.png";
+import { creatorHubBannerUrl as banner } from "@dcl/one-ui";
 import logo from "./creator-hub-download-logo.svg?url";
 import SitesLayout from "../components/chrome/SitesLayout";
 
@@ -9,6 +9,7 @@ import { detectMacChip, isTouchMac, preferChip } from "@/data/lib/download/mac-c
 import { track } from "@/core/lib/telemetry/track";
 
 import { SubNav } from "../creators/components/SubNav";
+import { useHelpChat } from "../creators/hooks/useHelpChat";
 import { CREATOR_HUB_DOWNLOAD_STORY, useCreatorHubDownloadClick } from "./creator-hub-click";
 import CreatorHubDownload from "./CreatorHubDownload";
 import CreatorHubElsewhere from "./CreatorHubElsewhere";
@@ -18,6 +19,8 @@ const copy = { title: "Decentraland Creator Hub" };
 
 type Props = {
   sid: string;
+  /** The verified wallet, sent as the download Click's `userId`. */
+  userId?: string | null;
   version: string;
   /** The link named a system or a chip. */
   overridden: boolean;
@@ -33,6 +36,7 @@ type Props = {
 /** The Creator Hub download page: the installer for this system and the other builds under it. */
 export default function CreatorHubDownloadPage({
   sid,
+  userId,
   version,
   overridden,
   macChipUnknown,
@@ -42,8 +46,9 @@ export default function CreatorHubDownloadPage({
   secondary,
 }: Props) {
   const [offered, setOffered] = useState({ primary, others: secondary });
-  const onDownload = useCreatorHubDownloadClick(sid);
+  const onDownload = useCreatorHubDownloadClick({ sid, userId }, "download-page");
   const viewed = useRef<string | null>(null);
+  useHelpChat();
 
   useEffect(() => {
     const next =

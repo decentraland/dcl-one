@@ -1163,6 +1163,11 @@ async fn reject_and_disconnect_delete_through_voice_owner_before_signalling() {
 
 async fn seed_community(pool: &PgPool, active: bool, address: &str, role: &str) -> Uuid {
     let id = Uuid::new_v4();
+    seed_community_with_id(pool, id, active, address, role).await;
+    id
+}
+
+async fn seed_community_with_id(pool: &PgPool, id: Uuid, active: bool, address: &str, role: &str) {
     sqlx::query(
         "INSERT INTO social.communities (id, name, description, owner_address, private, active, unlisted) \
          VALUES ($1, 'Voice Soft Delete Community', 'description', $2, FALSE, $3, FALSE)",
@@ -1180,7 +1185,6 @@ async fn seed_community(pool: &PgPool, active: bool, address: &str, role: &str) 
         .execute(pool)
         .await
         .unwrap();
-    id
 }
 
 async fn drop_community(pool: &PgPool, id: Uuid) {
@@ -1562,6 +1566,14 @@ async fn spawn_server_with(
         Db::new(pool.clone()),
         Arc::new(FakeVoiceRooms::new(pool.clone())),
     );
+    spawn_server_with_context(settings, ctx, eip1654).await
+}
+
+async fn spawn_server_with_context(
+    settings: Settings,
+    ctx: Context,
+    eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
+) -> Server {
     let state = Arc::new(State::with_context(settings, ctx, eip1654));
     let jobs = Jobs::new();
     state.start_topology(&jobs, Arc::new(crate::comms::topology::Topology::default()));
@@ -1660,6 +1672,7 @@ async fn ws_handshake_timeout_closes_connection() {
 /// ping and pong are skipped, a close ends it.
 #[derive(Default)]
 struct SocketReadGate {
+    withhold_data_ack: std::sync::atomic::AtomicBool,
     pause_after_response: std::sync::atomic::AtomicBool,
     paused: std::sync::atomic::AtomicBool,
     closed: std::sync::atomic::AtomicBool,
@@ -1727,6 +1740,17 @@ impl Transport for TungsteniteTransport {
     }
 
     async fn send(&self, message: TransportMessage) -> Result<(), TransportError> {
+        use crate::rpc::drpc::rpc_protocol::{RpcMessageTypes, StreamMessage, parse::parse_header};
+        if self.gate.as_ref().is_some_and(|gate| {
+            gate.withhold_data_ack
+                .load(std::sync::atomic::Ordering::Acquire)
+        }) && matches!(
+            parse_header(&message),
+            Some((RpcMessageTypes::StreamAck, _))
+        ) && StreamMessage::decode(message.as_slice()).is_ok_and(|msg| msg.sequence_id > 0)
+        {
+            return Ok(());
+        }
         self.write
             .lock()
             .await

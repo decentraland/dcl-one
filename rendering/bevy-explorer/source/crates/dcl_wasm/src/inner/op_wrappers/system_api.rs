@@ -87,6 +87,19 @@ pub async fn op_set_setting(
 }
 
 #[wasm_bindgen]
+pub async fn op_get_settings_stream(state: &WorkerContext) -> u32 {
+    dcl_js::system_api::op_get_settings_stream(state.rc()).await
+}
+
+#[wasm_bindgen]
+pub async fn op_read_settings_stream(
+    state: &WorkerContext,
+    rid: u32,
+) -> Result<JsValue, WasmError> {
+    serde_result!(dcl_js::system_api::op_read_settings_stream(state.rc(), rid).await)
+}
+
+#[wasm_bindgen]
 pub async fn op_kernel_fetch_headers(
     state: &WorkerContext,
     uri: String,
@@ -104,14 +117,19 @@ pub async fn op_kernel_fetch_headers(
 }
 
 #[wasm_bindgen]
-pub async fn op_set_avatar(state: &WorkerContext, avatar: JsValue) -> Result<u32, WasmError> {
+pub async fn op_set_avatar(
+    state: &WorkerContext,
+    owner: String,
+    avatar: JsValue,
+) -> Result<JsValue, WasmError> {
     // map_err rather than serde_parse!'s unwrap: with deny_unknown_fields a caller mistake
     // must surface as a catchable JS error, not a worker panic.
     let avatar = serde_wasm_bindgen::from_value(avatar)
         .map_err(|e| WasmError::from(anyhow::anyhow!("setAvatar: {e}")))?;
-    dcl_js::system_api::op_set_avatar(state.rc(), avatar)
-        .await
-        .map_err(WasmError::from)
+    let result = dcl_js::system_api::op_set_avatar(state.rc(), owner, avatar).await?;
+    result
+        .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+        .map_err(|e| WasmError::from(anyhow::anyhow!("setAvatar: {e}")))
 }
 
 #[wasm_bindgen]
@@ -182,6 +200,19 @@ pub async fn op_get_service_urls(state: &WorkerContext) -> Result<JsValue, WasmE
 }
 
 #[wasm_bindgen]
+pub async fn op_get_official_wallets(state: &WorkerContext) -> Result<JsValue, WasmError> {
+    serde_result!(dcl_js::system_api::op_get_official_wallets(state.rc()).await)
+}
+
+#[wasm_bindgen]
+pub async fn op_get_feature_flags(
+    state: &WorkerContext,
+    names: Vec<String>,
+) -> Result<JsValue, WasmError> {
+    serde_result!(dcl_js::system_api::op_get_feature_flags(state.rc(), names).await)
+}
+
+#[wasm_bindgen]
 pub async fn op_get_welcome(state: &WorkerContext) -> Result<JsValue, WasmError> {
     serde_result!(dcl_js::system_api::op_get_welcome(state.rc()).await)
 }
@@ -230,6 +261,11 @@ pub fn op_set_home_scene(state: &WorkerContext, realm: String, parcel: JsValue) 
 }
 
 #[wasm_bindgen]
+pub fn op_clear_home_scene(state: &WorkerContext) {
+    dcl_js::system_api::op_clear_home_scene(state.rc());
+}
+
+#[wasm_bindgen]
 pub async fn op_get_system_action_stream(state: &WorkerContext) -> u32 {
     dcl_js::system_api::op_get_system_action_stream(state.rc()).await
 }
@@ -263,6 +299,20 @@ pub fn op_set_chat_bubble_text(state: &WorkerContext, message_id: String, messag
 }
 
 #[wasm_bindgen]
+pub fn op_set_avatar_shape_nametag(
+    state: &WorkerContext,
+    entity: u32,
+    nametag: JsValue,
+) -> Result<(), WasmError> {
+    // map_err rather than serde_parse!'s unwrap: with deny_unknown_fields a caller mistake
+    // must surface as a catchable JS error, not a worker panic.
+    let nametag = serde_wasm_bindgen::from_value(nametag)
+        .map_err(|e| WasmError::from(anyhow::anyhow!("setAvatarShapeNametag: {e}")))?;
+    dcl_js::system_api::op_set_avatar_shape_nametag(state.rc(), entity, nametag);
+    Ok(())
+}
+
+#[wasm_bindgen]
 pub async fn op_get_chat_reaction_stream(state: &WorkerContext) -> u32 {
     dcl_js::system_api::op_get_chat_reaction_stream(state.rc()).await
 }
@@ -282,8 +332,34 @@ pub fn op_send_chat_reaction(
     message_id: String,
     emoji: String,
     remove: bool,
+    participation: i32,
 ) {
-    dcl_js::system_api::op_send_chat_reaction(state.rc(), channel, message_id, emoji, remove)
+    dcl_js::system_api::op_send_chat_reaction(
+        state.rc(),
+        channel,
+        message_id,
+        emoji,
+        remove,
+        participation,
+    )
+}
+
+#[wasm_bindgen]
+pub async fn op_get_reaction_stream(state: &WorkerContext) -> u32 {
+    dcl_js::system_api::op_get_reaction_stream(state.rc()).await
+}
+
+#[wasm_bindgen]
+pub async fn op_read_reaction_stream(
+    state: &WorkerContext,
+    rid: u32,
+) -> Result<JsValue, WasmError> {
+    serde_result!(dcl_js::system_api::op_read_reaction_stream(state.rc(), rid).await)
+}
+
+#[wasm_bindgen]
+pub fn op_send_reaction(state: &WorkerContext, emoji: String) {
+    dcl_js::system_api::op_send_reaction(state.rc(), emoji)
 }
 
 #[wasm_bindgen]
@@ -371,6 +447,32 @@ pub fn op_set_item_purchase_state(
     let purchase_state = serde_wasm_bindgen::from_value(purchase_state)
         .map_err(|e| WasmError::from(anyhow::anyhow!("setItemPurchaseState: {e}")))?;
     dcl_js::system_api::op_set_item_purchase_state(state.rc(), id, purchase_state);
+    Ok(())
+}
+
+#[wasm_bindgen]
+pub async fn op_get_shop_request_stream(state: &WorkerContext) -> u32 {
+    dcl_js::system_api::op_get_shop_request_stream(state.rc()).await
+}
+
+#[wasm_bindgen]
+pub async fn op_read_shop_request_stream(
+    state: &WorkerContext,
+    rid: u32,
+) -> Result<JsValue, WasmError> {
+    serde_result!(dcl_js::system_api::op_read_shop_request_stream(state.rc(), rid).await)
+}
+
+#[wasm_bindgen]
+pub fn op_set_shop_request_refused(
+    state: &WorkerContext,
+    id: u32,
+    reason: JsValue,
+) -> Result<(), WasmError> {
+    // map_err rather than serde_parse!'s unwrap: an unknown reason throws in JS, as on Deno.
+    let reason = serde_wasm_bindgen::from_value(reason)
+        .map_err(|e| WasmError::from(anyhow::anyhow!("setShopRequestRefused: {e}")))?;
+    dcl_js::system_api::op_set_shop_request_refused(state.rc(), id, reason);
     Ok(())
 }
 
@@ -515,6 +617,19 @@ pub async fn op_read_world_access_stream(
 }
 
 #[wasm_bindgen]
+pub async fn op_get_auto_graphics_stream(state: &WorkerContext) -> u32 {
+    dcl_js::system_api::op_get_auto_graphics_stream(state.rc()).await
+}
+
+#[wasm_bindgen]
+pub async fn op_read_auto_graphics_stream(
+    state: &WorkerContext,
+    rid: u32,
+) -> Result<JsValue, WasmError> {
+    serde_result!(dcl_js::system_api::op_read_auto_graphics_stream(state.rc(), rid).await)
+}
+
+#[wasm_bindgen]
 pub async fn op_get_platform_ban_stream(state: &WorkerContext) -> u32 {
     dcl_js::system_api::op_get_platform_ban_stream(state.rc()).await
 }
@@ -525,6 +640,24 @@ pub async fn op_read_platform_ban_stream(
     rid: u32,
 ) -> Result<JsValue, WasmError> {
     serde_result!(dcl_js::system_api::op_read_platform_ban_stream(state.rc(), rid).await)
+}
+
+#[wasm_bindgen]
+pub async fn op_check_platform_ban(state: &WorkerContext) -> Result<JsValue, WasmError> {
+    serde_result!(dcl_js::system_api::op_check_platform_ban(state.rc()).await)
+}
+
+#[wasm_bindgen]
+pub async fn op_get_scene_ban_stream(state: &WorkerContext) -> u32 {
+    dcl_js::system_api::op_get_scene_ban_stream(state.rc()).await
+}
+
+#[wasm_bindgen]
+pub async fn op_read_scene_ban_stream(
+    state: &WorkerContext,
+    rid: u32,
+) -> Result<JsValue, WasmError> {
+    serde_result!(dcl_js::system_api::op_read_scene_ban_stream(state.rc(), rid).await)
 }
 
 #[wasm_bindgen]

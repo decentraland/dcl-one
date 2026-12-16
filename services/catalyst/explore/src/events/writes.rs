@@ -183,6 +183,10 @@ const INTEGER_FIELDS: &[&str] = &[
 /// A whole float (`11.0`) is the integer `11`, as JavaScript read it, so the
 /// readers (`as_i64`, the typed create body) see no float; a fraction stays
 /// for the schema to refuse (`validate::EVENT_INTEGER_FIELDS`).
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "i64's bounds as f64 only bound the range check"
+)]
 fn normalize_integers(body: &mut Map<String, Value>) {
     for key in INTEGER_FIELDS {
         if let Some(value) = body.get_mut(*key)
@@ -190,7 +194,7 @@ fn normalize_integers(body: &mut Map<String, Value>) {
             && let Some(whole) = value.as_f64().filter(|f| f.fract() == 0.0)
             && (i64::MIN as f64..=i64::MAX as f64).contains(&whole)
         {
-            *value = json!(whole as i64);
+            *value = json!(crate::casts::f64_i64(whole));
         }
     }
 }
@@ -370,7 +374,7 @@ async fn answer_admin(
 /// `POST /api/events` (`Event/routes/index.ts:76`, `createEvent.ts:46-271`):
 /// a signed fetch (the admin bearer is not honoured here; fixture
 /// `events.create.bearer_not_accepted`) by a wallet whose profile this node
-/// holds (`withAuthProfile()`, 404 `Not found profile for "<user>"`); the
+/// holds or reads through (`withAuthProfile()`, 404 `Not found profile for "<user>"`); the
 /// body null-defaulted (`:61-79`), validated against `newEventSchema` (the
 /// ajv 400 echoes the defaulted body), then upstream's checks in its order
 /// (`moderation::create_as`). `schedules` are always stored `[]` (`:260`); a
@@ -385,7 +389,7 @@ pub async fn create_event(
 ) -> Result<Json<ApiData<Value>>, ApiError> {
     state.user_writes()?;
     let signer = state.signer(&headers, method.as_str(), uri.path()).await?;
-    super::profiles::require_profile(&state.pool, &signer).await?;
+    super::profiles::require_profile(&state, &signer).await?;
     let mut data = match serde_json::from_slice::<Value>(&body) {
         Ok(Value::Object(map)) => map,
         _ => Map::new(),
@@ -418,15 +422,20 @@ pub async fn create_event(
     normalize_integers(&mut data);
     let has_custom_url = !is_falsy(data.get("url"));
     if !has_custom_url {
-        let x = data.get("x").and_then(Value::as_i64).unwrap_or(0) as i32;
-        let y = data.get("y").and_then(Value::as_i64).unwrap_or(0) as i32;
+        let x = data.get("x").and_then(Value::as_i64).unwrap_or(0);
+        let y = data.get("y").and_then(Value::as_i64).unwrap_or(0);
         let server = data
             .get("server")
             .and_then(Value::as_str)
             .map(str::to_owned);
         data.insert(
             "url".to_string(),
-            json!(super::metadata::jump_in_url(server.as_deref(), x, y)),
+            json!(super::metadata::jump_in_url(
+                &state.settings.jump_in_site_url,
+                server.as_deref(),
+                x,
+                y
+            )),
         );
     }
     let mut schema_body = data.clone();
@@ -464,13 +473,14 @@ pub async fn create_event(
             "Poster uploads are unavailable because this node has no blob store configured",
         ));
     }
-    let id = moderation::create_as(
+    let id = moderation::create_with_url_source(
         &state.pool,
         &event,
         &signer,
         &signer,
         &state.settings,
         Some(&state.places),
+        !has_custom_url,
     )
     .await?;
     // createEvent.ts:235-270: the answer is the object the route built
@@ -787,7 +797,10 @@ fn text(raw: &Map<String, Value>, key: &str) -> Option<String> {
 /// limits, the categories, the enrichment, the recurrence, the date checks,
 /// the rejection reset, the re-moderation of changed content, the actors of
 /// the transitions and the community check.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the update needs the request parts and the editor"
+)]
 async fn update_event(
     state: &SharedState,
     headers: &HeaderMap,
@@ -941,14 +954,12 @@ async fn update_event(
             );
         }
     }
-    // updateEvent.ts:238-243: an empty or generated url follows the location.
-    // The stored custom url is kept as the merged attribute (upstream's pick
-    // left it out of the owner's merge and regenerated it; the documented
-    // rule is "regenerated when empty or under JUMP_IN_SITE_URL").
+    // Retain the stored URL when the editor did not replace it.
     if !updated.contains_key("url") {
         pick(&before, &["url"], &mut updated);
     }
-    super::metadata::refresh_target(&mut updated, &before);
+    normalize_integers(&mut updated);
+    super::metadata::refresh_target(&state.settings.jump_in_site_url, &mut updated, &before);
     let body_has = |key: &str| body.contains_key(key);
     // dcl-one's own provenance: an explicit poster stops the generated refresh.
     if body_has("image") && body.get("image") != before.get("image") {
@@ -959,7 +970,6 @@ async fn update_event(
     // posters are router-local paths here (`/poster/<file>`, the default
     // asset); the schema sees them on the events mount, as the reads answer
     // them. A stored interval of 0 (an older local document) is upstream's 1.
-    normalize_integers(&mut updated);
     if updated
         .get("recurrent_interval")
         .is_none_or(|v| v.is_null() || v.as_i64() == Some(0))
@@ -968,6 +978,7 @@ async fn update_event(
     }
     let mut echo = updated.clone();
     echo.remove("_image_source");
+    echo.remove(super::metadata::JUMP_URL_SOURCE);
     absolute_schema_posters(&mut echo, &state.settings);
     validate::validate(
         &validate::NEW_EVENT_BODY,
@@ -1058,9 +1069,9 @@ async fn update_event(
         return Err(refuse(&max_duration_message()));
     }
     // updateEvent.ts:349-357
-    let x = updated.get("x").and_then(Value::as_i64).unwrap_or(0) as i32;
-    let y = updated.get("y").and_then(Value::as_i64).unwrap_or(0) as i32;
-    check_world_limits(x, y, &echo)?;
+    let x = updated.get("x").and_then(Value::as_i64).unwrap_or(0);
+    let y = updated.get("y").and_then(Value::as_i64).unwrap_or(0);
+    let (x, y) = check_world_limits(x, y, &echo)?;
     // updateEvent.ts:362-373
     if updated.get("categories").is_some() {
         let mut check = Map::new();
@@ -1115,7 +1126,6 @@ async fn update_event(
         &mut tx,
         &mut raw,
         Some(&before),
-        false,
         &state.settings.events_base_url,
         Some(&state.places),
     )
@@ -1225,6 +1235,7 @@ async fn update_event(
     )
     .await?;
     tx.commit().await?;
+    super::notifications::after_commit(&state.pool, &state.settings).await;
     match editor {
         Editor::Admin { .. } => answer_admin(state, event_id).await,
         Editor::Wallet { signer, .. } => answer(state, event_id, Some(&signer)).await,
@@ -1360,6 +1371,7 @@ pub async fn delete_event(
         .await?;
     }
     tx.commit().await?;
+    super::notifications::after_commit(&state.pool, &state.settings).await;
     match signer.as_deref() {
         None => answer_admin(&state, &event_id).await,
         Some(signer) => answer(&state, &event_id, Some(signer)).await,
@@ -1371,8 +1383,8 @@ pub async fn delete_event(
 
 /// `EventAttendee/routes.ts:61-85`: a signed fetch, `getEvent` (400
 /// non-UUID, 404 missing or hidden; the bearer is not mounted here), the RSVP
-/// row and the list. The POST needs the signer's profile
-/// (`withAuthProfile()`, 404 `Not found profile for "<user>"`), whose name
+/// row and the list. The POST needs the signer's profile, held or read
+/// through (`withAuthProfile()`, 404 `Not found profile for "<user>"`), whose name
 /// is the row's `user_name`.
 async fn rsvp(
     state: SharedState,
@@ -1385,7 +1397,7 @@ async fn rsvp(
     state.user_writes()?;
     let signer = state.signer(&headers, method.as_str(), path).await?;
     let user_name = if going {
-        let (_, metadata) = super::profiles::local_profile(&state.pool, &signer)
+        let (_, metadata) = super::profiles::profile(&state, &signer)
             .await?
             .ok_or_else(|| ApiError::not_found(format!("Not found profile for \"{signer}\"")))?;
         metadata
@@ -1622,16 +1634,15 @@ mod tests {
     /// Uploads through `POST /api/poster[-vertical]` as the test wallet, which
     /// needs a profile this node holds (`withAuthProfile()`); the old envelope's
     /// `data.url` is absolute on the events mount, and the event routes store
-    /// its router-local path, which is what this answers.
+    /// its router-local path, which this answers along with `data.url`.
     async fn upload_native_poster(
         pool: &sqlx::PgPool,
         app: &axum::Router,
         vertical: bool,
         public_base: Option<&str>,
-    ) -> (String, Vec<u8>) {
-        if super::super::profiles::local_profile(pool, &address())
+    ) -> (String, String, Vec<u8>) {
+        if super::super::profiles::test_support::held_profile(pool, &address())
             .await
-            .unwrap()
             .is_none()
         {
             super::super::profiles::test_support::deploy_profile(pool, &address(), json!({})).await;
@@ -1663,19 +1674,89 @@ mod tests {
         assert_eq!(status, StatusCode::CREATED, "{body}");
         let filename = body["data"]["filename"].as_str().unwrap();
         let local = format!("/{filename}");
+        let url = body["data"]["url"].as_str().unwrap().to_owned();
         assert_eq!(
-            body["data"]["url"],
-            format!("{}/events-assets-099ac00{local}", public_base.unwrap_or(""))
+            url,
+            format!(
+                "{}/{}{local}",
+                public_base.unwrap_or(""),
+                crate::api::posters::HOST_PREFIX
+            )
         );
-        (local, png)
+        (local, url, png)
+    }
+
+    /// The `data.url` an upload answers is served by the routes serve merges
+    /// at the root (#1614).
+    #[tokio::test]
+    async fn an_uploaded_poster_is_served_at_the_url_the_upload_returns() {
+        let Some(pool) = crate::db::scratch::pool(6).await else {
+            return;
+        };
+        struct TempDir(std::path::PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TempDir(
+            std::env::temp_dir().join(format!("poster-roundtrip-{}", uuid::Uuid::new_v4())),
+        );
+        let storage = Arc::new(crate::storage::Storage::from_config(&dir.0).await.unwrap());
+        let content = Arc::new(crate::content::ContentState::new(
+            pool.clone(),
+            crate::content::Settings::for_tests(),
+            storage.clone(),
+        ));
+        let api = crate::api::State::new(
+            crate::api::Settings::for_tests(crate::api::Sources::defaults()),
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            content,
+        )
+        .await
+        .unwrap();
+        for public_url in [None, Some("http://localhost:8080")] {
+            let settings = Settings {
+                configured_public_base: Settings::configured_public_base_for(public_url),
+                user_writes_enabled: true,
+                ..Settings::for_tests()
+            };
+            let app = router(Arc::new(
+                ExploreState::new(pool.clone(), settings, None).with_storage(storage.clone()),
+            ))
+            .merge(crate::api::router(api.clone()));
+            for vertical in [false, true] {
+                let (local, url, png) =
+                    upload_native_poster(&pool, &app, vertical, public_url).await;
+                let path = url
+                    .strip_prefix(public_url.unwrap_or(""))
+                    .unwrap()
+                    .to_owned();
+                assert_eq!(
+                    path,
+                    format!("/{}{local}", crate::api::posters::HOST_PREFIX)
+                );
+                let response = app
+                    .clone()
+                    .oneshot(Request::get(&path).body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK, "{path}");
+                assert_eq!(response.headers()["content-type"], "image/png");
+                let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+                    .await
+                    .unwrap();
+                assert_eq!(body.as_ref(), png.as_slice(), "{path}");
+            }
+        }
     }
 
     /// `withAuthProfile()`: the test wallet needs a profile this node holds to
     /// create events and RSVP.
     async fn ensure_profile(pool: &sqlx::PgPool) {
-        if super::super::profiles::local_profile(pool, &address())
+        if super::super::profiles::test_support::held_profile(pool, &address())
             .await
-            .unwrap()
             .is_none()
         {
             super::super::profiles::test_support::deploy_profile(pool, &address(), json!({})).await;
@@ -2763,8 +2844,8 @@ mod tests {
             let app = router(Arc::new(
                 ExploreState::new(pool.clone(), settings, None).with_storage(storage.clone()),
             ));
-            let (uploaded, _) = upload_native_poster(&pool, &app, false, public_url).await;
-            let (vertical, _) = upload_native_poster(&pool, &app, true, public_url).await;
+            let (uploaded, _, _) = upload_native_poster(&pool, &app, false, public_url).await;
+            let (vertical, _, _) = upload_native_poster(&pool, &app, true, public_url).await;
             let mounted =
                 |key: &str| format!("{}/events-assets-099ac00{key}", public_url.unwrap_or(""));
             for (key, vertical_key, image, image_vertical) in [
@@ -2852,8 +2933,8 @@ mod tests {
         let app = router(Arc::new(
             ExploreState::new(pool.clone(), settings.clone(), None).with_storage(storage.clone()),
         ));
-        let (poster, bytes) = upload_native_poster(&pool, &app, false, None).await;
-        let (vertical, _) = upload_native_poster(&pool, &app, true, None).await;
+        let (poster, _, bytes) = upload_native_poster(&pool, &app, false, None).await;
+        let (vertical, _, _) = upload_native_poster(&pool, &app, true, None).await;
         let cid: String = sqlx::query_scalar(
             "SELECT blob_cid FROM explore.poster WHERE kind='poster' AND file=$1",
         )
@@ -3224,18 +3305,15 @@ mod tests {
         let second_place = format!("event-place-{}", uuid::Uuid::new_v4());
         sqlx::query("INSERT INTO explore.place (id,base_position,title,raw) VALUES ($1,'41,42','Known scene','{\"positions\":[\"41,42\"],\"title\":\"Known scene\",\"estate_id\":\"known-estate\",\"estate_name\":\"Known estate\",\"image\":\"https://cdn.example.org/scene.png\"}'),($2,'43,44','Other scene','{\"positions\":[\"43,44\"],\"title\":\"Other scene\"}')")
             .bind(&first_place).bind(&second_place).execute(&pool).await.unwrap();
+        let settings = Settings {
+            user_writes_enabled: true,
+            jump_in_site_url: "https://node.example.org/gateway/jump".into(),
+            ..Settings::for_tests()
+        };
         let app = router(Arc::new(
-            ExploreState::new(
-                pool.clone(),
-                Settings {
-                    user_writes_enabled: true,
-                    ..Settings::for_tests()
-                },
-                None,
-            )
-            .with_storage(storage),
+            ExploreState::new(pool.clone(), settings, None).with_storage(storage),
         ));
-        let (poster, _) = upload_native_poster(&pool, &app, false, None).await;
+        let (poster, _, _) = upload_native_poster(&pool, &app, false, None).await;
         let mut event = new_event();
         event["x"] = json!(41);
         event["y"] = json!(42);
@@ -3245,6 +3323,10 @@ mod tests {
         assert_eq!(created["data"]["user_name"], "Known Creator");
         assert_eq!(created["data"]["scene_name"], "Known scene");
         assert_eq!(created["data"]["estate_id"], "known-estate");
+        assert_eq!(
+            created["data"]["url"],
+            "https://node.example.org/gateway/jump/events?position=41%2C42"
+        );
         assert_eq!(
             created["data"]["image"],
             "https://api.decentraland.org/v1/estates/known-estate/map.png",
@@ -3286,9 +3368,122 @@ mod tests {
         );
         assert_eq!(
             moved["data"]["url"],
-            "https://decentraland.org/jump/events?position=43%2C44"
+            "https://node.example.org/gateway/jump/events?position=43%2C44"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn generated_event_url_follows_a_move_after_gateway_change() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        ensure_profile(&pool).await;
+        let old = router(Arc::new(ExploreState::new(
+            pool.clone(),
+            Settings {
+                user_writes_enabled: true,
+                jump_in_site_url: "https://old.example.org/jump".into(),
+                ..Settings::for_tests()
+            },
+            None,
+        )));
+        let (status, created) = call(
+            &old,
+            "POST",
+            "/api/events",
+            Some("signed"),
+            Some(new_event()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let old_url = "https://old.example.org/jump/events?position=10%2C-20";
+        assert_eq!(created["data"]["url"], old_url);
+        assert!(
+            created["data"]
+                .get(super::super::metadata::JUMP_URL_SOURCE)
+                .is_none()
+        );
+        let path = format!("/api/events/{}", created["data"]["id"].as_str().unwrap());
+        let current = router(Arc::new(ExploreState::new(
+            pool,
+            Settings {
+                user_writes_enabled: true,
+                operator_writes_enabled: true,
+                events_admin_token: Some("admin-test".into()),
+                jump_in_site_url: "https://current.example.org/jump".into(),
+                ..Settings::for_tests()
+            },
+            None,
+        )));
+        let (status, edited) = call(
+            &current,
+            "PATCH",
+            &path,
+            Some("signed"),
+            Some(json!({"name":"Renamed event"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{edited}");
+        assert_eq!(edited["data"]["url"], old_url);
+        let (status, moved) = call(
+            &current,
+            "PATCH",
+            &path,
+            Some("signed"),
+            Some(json!({"x":20})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{moved}");
+        assert_eq!(
+            moved["data"]["url"],
+            "https://current.example.org/jump/events?position=20%2C-20"
+        );
+
+        let custom_url = "https://current.example.org/jump/events?position=21%2C-20";
+        let (status, replaced) = call(
+            &current,
+            "PATCH",
+            &path,
+            Some("admin-test"),
+            Some(json!({"x":21,"url":custom_url})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{replaced}");
+        let (status, moved_again) = call(
+            &current,
+            "PATCH",
+            &path,
+            Some("signed"),
+            Some(json!({"x":22})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{moved_again}");
+        assert_eq!(moved_again["data"]["url"], custom_url);
+
+        let custom_url = "https://current.example.org/jump/events?position=10%2C-20";
+        let mut explicit = new_event();
+        explicit["url"] = json!(custom_url);
+        let (status, created) = call(
+            &current,
+            "POST",
+            "/api/events",
+            Some("signed"),
+            Some(explicit),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let path = format!("/api/events/{}", created["data"]["id"].as_str().unwrap());
+        let (status, moved) = call(
+            &current,
+            "PATCH",
+            &path,
+            Some("signed"),
+            Some(json!({"x":23})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{moved}");
+        assert_eq!(moved["data"]["url"], custom_url);
     }
 
     #[tokio::test]
@@ -3426,7 +3621,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::CREATED, "{moved}");
         assert!(moved["data"]["image"].is_null());
-        let (uploaded, _) = upload_native_poster(&pool, &app, false, None).await;
+        let (uploaded, _, _) = upload_native_poster(&pool, &app, false, None).await;
         let (status, poster) = call(
             &app,
             "PATCH",

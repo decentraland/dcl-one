@@ -1,10 +1,11 @@
 import { useEffect, useId, useState } from 'react';
-import Button from '@ui/atoms/Button';
-import IconButton from '@ui/atoms/IconButton';
-import Spinner from '@ui/atoms/Spinner';
-import Text from '@ui/atoms/Text';
-import Tooltip from '@ui/atoms/Tooltip';
-import { ChevronRightIcon, DeleteOutlineIcon } from '@ui/atoms/icons-material';
+import Button from '/@/atoms/Button';
+import IconButton from '/@/atoms/IconButton';
+import Spinner from '/@/atoms/Spinner';
+import Text from '/@/atoms/Text';
+import { Tooltip } from '@dcl/one-ui';
+import { LIGHT_REGULAR_TOOLTIP } from '/@/themes/tooltip';
+import { ChevronRightIcon, DeleteOutlineIcon } from '/@/atoms/icons-material';
 
 import { hasSharingConsent } from '/shared/types/ai-sharing';
 
@@ -77,9 +78,12 @@ export function AiSharingSection() {
   }, [showShared, address, dispatch]);
 
   useEffect(() => {
-    if (showDigests && address !== null) {
-      void dispatch(aiSharingActions.loadDigests({ reset: true }));
-    }
+    if (!showDigests || address === null) return;
+    void dispatch(aiSharingActions.loadDigests({ reset: true }));
+    // Hidden summaries are dropped, so an erasure doesn't load them again.
+    return () => {
+      dispatch(aiSharingActions.clearDigests());
+    };
   }, [showDigests, address, dispatch]);
 
   if (!visible) return null;
@@ -227,7 +231,10 @@ export function AiSharingSection() {
                     <p className={`${styles.line} ${styles.gray}`}>
                       {when(turn.startedAt)} · {turn.prompt.text}
                     </p>
-                    <Tooltip label={label('viewer_delete')}>
+                    <Tooltip
+                      {...LIGHT_REGULAR_TOOLTIP}
+                      label={label('viewer_delete')}
+                    >
                       <span>
                         <IconButton
                           size="small"
@@ -291,7 +298,7 @@ export function AiSharingSection() {
                   return (
                     <div key={digest.conversationId}>
                       <p className={`${styles.line} ${styles.gray}`}>
-                        {day(digest.createdAt)} · {digest.goal} ·{' '}
+                        {day(digest.createdAt)} · {digest.goal ? `${digest.goal} · ` : ''}
                         {translated(
                           `modal.app_settings.fields.ai_sharing.digest_outcome.${digest.outcome}`,
                           digest.outcome,

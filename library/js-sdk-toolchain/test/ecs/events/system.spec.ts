@@ -1,10 +1,8 @@
-import { Engine, Entity, IEngine, components, PointerEventType, InputAction } from '../../../packages/@dcl/ecs/src'
+import type { Entity, IEngine } from '../../../packages/@dcl/ecs/src'
+import { Engine, components, PointerEventType, InputAction } from '../../../packages/@dcl/ecs/src'
 import { createInputSystem } from '../../../packages/@dcl/ecs/src/engine/input'
-import {
-  createPointerEventsSystem,
-  getDefaultOpts,
-  PointerEventsSystem
-} from '../../../packages/@dcl/ecs/src/systems/events'
+import type { PointerEventsSystem } from '../../../packages/@dcl/ecs/src/systems/events'
+import { createPointerEventsSystem, getDefaultOpts } from '../../../packages/@dcl/ecs/src/systems/events'
 import { createTestPointerDownCommand } from './utils'
 
 let engine: IEngine
@@ -338,5 +336,109 @@ describe('Events System', () => {
     expect(counter).toBe(1)
     const feedback = PointerEvents.getOrNull(entity)?.pointerEvents
     expect(feedback?.length).toBe(0)
+  })
+
+  it('should run pointer drag', async () => {
+    const entity = engine.addEntity()
+    let counter = 0
+    EventsSystem.onPointerDrag({ entity }, () => {
+      counter += 1
+    })
+    fakePointer(entity, PointerEventType.PET_DRAG)
+    await engine.update(1)
+    expect(counter).toBe(1)
+  })
+
+  it('should remove pointer drag', async () => {
+    const entity = engine.addEntity()
+    const PointerEvents = components.PointerEvents(engine)
+    let counter = 0
+    EventsSystem.onPointerDrag({ entity, opts: { hoverText: 'test' } }, () => {
+      counter += 1
+      EventsSystem.removeOnPointerDrag(entity)
+    })
+    fakePointer(entity, PointerEventType.PET_DRAG)
+    await engine.update(1)
+    expect(counter).toBe(1)
+
+    await engine.update(1)
+    expect(counter).toBe(1)
+    const feedback = PointerEvents.getOrNull(entity)?.pointerEvents
+    expect(feedback?.length).toBe(0)
+  })
+
+  it('should run pointer drag locked', async () => {
+    const entity = engine.addEntity()
+    let counter = 0
+    EventsSystem.onPointerDragLocked({ entity }, () => {
+      counter += 1
+    })
+    fakePointer(entity, PointerEventType.PET_DRAG_LOCKED)
+    await engine.update(1)
+    expect(counter).toBe(1)
+  })
+
+  it('should remove pointer drag locked', async () => {
+    const entity = engine.addEntity()
+    const PointerEvents = components.PointerEvents(engine)
+    let counter = 0
+    EventsSystem.onPointerDragLocked({ entity, opts: { hoverText: 'test' } }, () => {
+      counter += 1
+      EventsSystem.removeOnPointerDragLocked(entity)
+    })
+    fakePointer(entity, PointerEventType.PET_DRAG_LOCKED)
+    await engine.update(1)
+    expect(counter).toBe(1)
+
+    await engine.update(1)
+    expect(counter).toBe(1)
+    const feedback = PointerEvents.getOrNull(entity)?.pointerEvents
+    expect(feedback?.length).toBe(0)
+  })
+
+  it('should run pointer drag end', async () => {
+    const entity = engine.addEntity()
+    let counter = 0
+    EventsSystem.onPointerDragEnd({ entity }, () => {
+      counter += 1
+    })
+    fakePointer(entity, PointerEventType.PET_DRAG_END)
+    await engine.update(1)
+    expect(counter).toBe(1)
+  })
+
+  it('should remove pointer drag end', async () => {
+    const entity = engine.addEntity()
+    const PointerEvents = components.PointerEvents(engine)
+    let counter = 0
+    EventsSystem.onPointerDragEnd({ entity, opts: { hoverText: 'test' } }, () => {
+      counter += 1
+      EventsSystem.removeOnPointerDragEnd(entity)
+    })
+    fakePointer(entity, PointerEventType.PET_DRAG_END)
+    await engine.update(1)
+    expect(counter).toBe(1)
+
+    await engine.update(1)
+    expect(counter).toBe(1)
+    const feedback = PointerEvents.getOrNull(entity)?.pointerEvents
+    expect(feedback?.length).toBe(0)
+  })
+
+  it('should give every input command of the tick, an entity at a time and its oldest first', async () => {
+    const [first, second] = [engine.addEntity(), engine.addEntity()]
+    const PointerEventsResult = components.PointerEventsResult(engine)
+    const Input = createInputSystem(engine)
+    expect([...Input.getInputCommands()]).toEqual([])
+
+    PointerEventsResult.addValue(first, createTestPointerDownCommand(first, 1, PointerEventType.PET_DOWN))
+    PointerEventsResult.addValue(second, createTestPointerDownCommand(second, 2, PointerEventType.PET_DRAG))
+    PointerEventsResult.addValue(first, createTestPointerDownCommand(first, 3, PointerEventType.PET_UP))
+    await engine.update(1)
+    expect([...Input.getInputCommands()].map((command) => command.timestamp)).toEqual([2, 1, 3])
+
+    // a tick with nothing new has none
+    await engine.update(1)
+    expect([...Input.getInputCommands()]).toEqual([])
   })
 })

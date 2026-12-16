@@ -1,23 +1,26 @@
 import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
-import { DownloadSuccess } from "@dcl/one-ui/apps/sites/download/DownloadSuccess";
-import { DownloadSuccessFooter } from "@dcl/one-ui/apps/sites/download/DownloadSuccessFooter";
+import {
+  DownloadSuccess,
+  DownloadSuccessFooter,
+  sitesFooterCopy,
+  SITES_LANGUAGES,
+  SitesLocaleContext,
+  type SitesLocaleHandle,
+  saveSitesLocale,
+  sitesLanguage,
+} from "@dcl/one-ui";
 import { parseCookies } from "@/core/lib/telemetry/session";
+import { clearDownloadReferrer, parseReferrer, withReferrer } from "@/core/lib/referrer";
 import { installerUrl } from "@/data/lib/download/installers";
 import { installerSelection } from "@/features/download/installers";
+import { useDownloadReferrer } from "@/features/download/useDownloadReferrer";
 import {
   detectDownloadBrowser,
   stepImages,
   type DownloadBrowser,
 } from "@/features/download/steps";
 import { successCopy } from "@/features/download/success-copy";
-import { sitesFooterCopy } from "@dcl/one-ui/apps/sites/chrome/footer-copy";
-import {
-  SITES_LANGUAGES,
-  SitesLocaleContext,
-  saveSitesLocale,
-  sitesLanguage,
-} from "@dcl/one-ui/apps/sites/chrome/sites-locale";
 import { publicBase } from "../lib/social-meta";
 import { staticPageMeta } from "../lib/static-page-meta";
 import type { Route } from "./+types/download_success";
@@ -32,6 +35,8 @@ function linkText(message: string, link: ReactNode) {
     </>
   );
 }
+
+export const handle = { sitesLocalized: true } satisfies SitesLocaleHandle;
 
 // The card follows decentraland.org; the page itself stays out of the index.
 export function meta({ matches }: Route.MetaArgs) {
@@ -52,16 +57,14 @@ export function loader({ request }: Route.LoaderArgs) {
     url,
     locale,
     year: new Date().getUTCFullYear(),
+    queryReferrer: parseReferrer(params.get("referrer")),
   };
 }
 
 export default function DownloadSuccessRoute({
   loaderData,
 }: Route.ComponentProps) {
-  const { os, url: href, locale, year } = loaderData;
-  useEffect(() => {
-    document.documentElement.lang = locale;
-  }, [locale]);
+  const { os, url: href, locale, year, queryReferrer } = loaderData;
   const copy = successCopy[locale];
   const success = copy.success;
   const footer = sitesFooterCopy[locale];
@@ -74,18 +77,22 @@ export default function DownloadSuccessRoute({
       detectDownloadBrowser(navigator.userAgent, "brave" in navigator),
     );
   }, []);
+  const { referrer, ready } = useDownloadReferrer(queryReferrer);
+  const installer = withReferrer(href, referrer);
   useEffect(() => {
+    if (!ready) return;
     // Locale changes keep this attempt; a different artifact or a new mount starts another.
     const visit = href;
     if (started.current === visit) return;
     started.current = visit;
     const link = document.createElement("a");
-    link.href = href;
+    link.href = installer;
     link.hidden = true;
     document.body.append(link);
     link.click();
     link.remove();
-  }, [href]);
+    clearDownloadReferrer();
+  }, [href, installer, ready]);
   const steps = success.steps[os === "windows" ? "windows" : "macOS"];
   return (
     <>
@@ -101,7 +108,7 @@ export default function DownloadSuccessRoute({
         footerLines={[
           {
             text: (link) => linkText(success.footer_retry, link),
-            link: { label: success.footer_retry_link, href },
+            link: { label: success.footer_retry_link, href: installer },
           },
           {
             text: (link) => linkText(success.footer_help, link),
@@ -158,8 +165,7 @@ export default function DownloadSuccessRoute({
           },
         ]}
         language={{
-          listLabel: "Languages",
-          triggerLabel: (label) => `Change language: ${label}`,
+          triggerLabel: (label) => `${footer.language.change}: ${label}`,
           locales: SITES_LANGUAGES,
           current: locale,
           onChange: (code) => {
@@ -172,10 +178,10 @@ export default function DownloadSuccessRoute({
           },
         }}
         legal={[
-          { label: "Privacy Policy", href: "/privacy" },
-          { label: "Terms of Use", href: "/terms" },
-          { label: "Content Policy", href: "/content" },
-          { label: "Code of Ethics", href: "/ethics" },
+          { label: footer.legal.privacy, href: "/privacy" },
+          { label: footer.legal.terms, href: "/terms" },
+          { label: footer.legal.content, href: "/content" },
+          { label: footer.legal.ethics, href: "/ethics" },
         ]}
         copyright={`© ${year} Decentraland`}
       />

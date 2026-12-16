@@ -6,16 +6,15 @@
 // (Mirrors unity-explorer's Edit Username dialog.)
 
 import { useEffect, useRef, useState } from 'react'
-import { Button, ModalShell, Select, Tabs, TextInput, openPopup, type TabItem } from '../../design'
+import { ModalShell, Select, Tabs, TextInput, openPopup, type TabItem } from '../../design'
 import { useSession } from '../session/SessionContext'
 import { splitName } from '@explorer-core/lib/identity'
+import { track } from '@explorer-core/lib/analytics'
 import { NAME_MAX, isValidName } from '@explorer-core/features/profile/profileFields'
 import { addressSuffix } from '@explorer-core/engine/profileEdit'
 import styles from './NameEditModal.module.css'
-import { siteUrl } from '@hud-host'
-
-/** Where a NAME is bought. Same destination as the communities modal's "Get a NAME". */
-const NAMES_URL = siteUrl('/marketplace/names/claim')
+import { useShopLinks } from '../shop/whereShopOpens'
+import { Button } from '@dcl/one-ui'
 
 type Tab = 'unique' | 'custom'
 const NAME_TABS: TabItem<Tab>[] = [
@@ -23,10 +22,15 @@ const NAME_TABS: TabItem<Tab>[] = [
   { id: 'custom', label: 'NON-UNIQUE USERNAME' }
 ]
 
-export function NameEditModal({ onClose }: { onClose: () => void }): React.JSX.Element {
+export function NameEditModal({ onClose }: { onClose: () => void }): React.JSX.Element | null {
   const session = useSession()
+  // CLAIM NAME: the in-world Shop's Names where this HUD runs it; otherwise the claim page on the web, as the
+  // communities modal's GET A NAME.
+  const shop = useShopLinks()
   const { ownedNames, saving, saveError, save, dismissSaveError } = session.profile
   const profile = session.profile.data
+  const editorAddress = useRef(profile?.address.toLowerCase())
+  const accountChanged = profile != null && profile.address.toLowerCase() !== editorAddress.current
   const currentName = profile?.name ?? ''
   const { base } = splitName(currentName)
   // Derived from the address rather than read off the current name, which carries no suffix at all
@@ -50,12 +54,32 @@ export function NameEditModal({ onClose }: { onClose: () => void }): React.JSX.E
   // Only the part before the '#': the suffix is the protocol's, not something you type.
   const [typed, setTyped] = useState(base)
 
-  // Close once a save has actually landed — a rejected deploy comes back as an error to show here.
+  // The save state is the session's, shared with the passport's editors behind this dialog, so the
+  // dialog tracks its own save: it closes once that one has landed, and shows only that one's refusal.
+  const mine = useRef(false)
+  const [failed, setFailed] = useState(false)
   const wasSaving = useRef(false)
   useEffect(() => {
-    if (wasSaving.current && !saving && saveError == null) onClose()
+    const ended = wasSaving.current && !saving
     wasSaving.current = saving
-  }, [saving, saveError, onClose])
+    if (accountChanged) return onClose()
+    if (!ended || !mine.current) return
+    mine.current = false
+    if (saveError == null) onClose()
+    else setFailed(true)
+  }, [accountChanged, saving, saveError, onClose])
+  const ownError = failed ? saveError : null
+  // Only its own message is this dialog's to take down: an editor's stays with its unsaved edits.
+  const dismissOwnError = (): void => {
+    if (!failed) return
+    dismissSaveError()
+    setFailed(false)
+  }
+  const saveName = (name: string): void => {
+    mine.current = true
+    setFailed(false)
+    save({ name })
+  }
 
   // A claimed NAME can only be picked once the list has arrived; a typed one must be deployable.
   // The typed field holds only the part before the '#', so it is compared against that part of the
@@ -64,6 +88,12 @@ export function NameEditModal({ onClose }: { onClose: () => void }): React.JSX.E
   const valid = tab === 'unique' ? chosen !== '' : isValidName(chosen)
   const unchanged = chosen === (tab === 'unique' ? currentName : base)
   const canSave = valid && !unchanged && !saving
+  if (accountChanged) return null
+  if (profile == null) return saveError == null ? null : (
+    <ModalShell title="Edit Username" onClose={onClose} width={520} bodyClassName={styles.body}>
+      <p role="alert">{saveError}</p>
+    </ModalShell>
+  )
 
   return (
     <ModalShell
@@ -78,7 +108,7 @@ export function NameEditModal({ onClose }: { onClose: () => void }): React.JSX.E
           items={NAME_TABS}
           value={tab}
           onChange={(id) => {
-            dismissSaveError()
+            dismissOwnError()
             setTab(id)
           }}
           aria-label="Name type"
@@ -103,7 +133,7 @@ export function NameEditModal({ onClose }: { onClose: () => void }): React.JSX.E
               maxLength={NAME_MAX}
               invalid={typed.trim() !== '' && !isValidName(typed.trim())}
               onChange={(v) => {
-                dismissSaveError()
+                dismissOwnError()
                 setTyped(v)
               }}
             />
@@ -120,15 +150,15 @@ export function NameEditModal({ onClose }: { onClose: () => void }): React.JSX.E
         </>
       )}
 
-      {saveError != null && <div className={styles.error}>{saveError}</div>}
+      {ownError != null && <div className={styles.error}>{ownError}</div>}
 
       {/* The actions live in the body rather than the shell's footer: the claim panel sits BELOW
           them, filling the bottom of the dialog, and a footer would land under it. */}
       <div className={styles.actions}>
-        <Button variant="secondary" onClick={onClose} disabled={saving}>
+        <Button appearance="hud" variant="secondary" onClick={onClose} disabled={saving}>
           CANCEL
         </Button>
-        <Button variant="primary" onClick={() => save({ name: chosen })} disabled={!canSave}>
+        <Button appearance="hud" variant="primary" onClick={() => saveName(chosen)} disabled={!canSave}>
           {saving ? 'SAVING…' : 'SAVE'}
         </Button>
       </div>
@@ -142,7 +172,10 @@ export function NameEditModal({ onClose }: { onClose: () => void }): React.JSX.E
             ? 'Each NAME adds a World to your collection and increases your overall World size limits. Plus, NAMEs are each worth 100 Voting Power!'
             : 'A NAME comes with a World you can build and host events in, and grants DAO Voting Power too!'}
         </p>
-        <Button variant="primary" onClick={() => window.open(NAMES_URL, '_blank', 'noopener')}>
+        <Button appearance="hud" variant="primary" onClick={() => {
+          track('name_claim_requested')
+          shop.names()
+        }}>
           CLAIM NAME
         </Button>
       </div>

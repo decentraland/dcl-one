@@ -13,19 +13,23 @@ use crate::checkout::calls::{
 use crate::checkout::claims::{
     BrokerPurchaseClaim, Claim, NameTransferClaim, claim_broker_purchase, claim_name_transfer,
 };
+use crate::checkout::recorded::{
+    self, DEAD_CONFIRM_SECS, DEAD_RELEASE_MAX_AGE_DAYS, Ledger, Recheck,
+};
 use crate::evm::SharedState;
 use crate::evm::contracts_addrs::NameContracts;
 use crate::evm::errors::ApiError;
 use crate::evm::handlers::admin::require_admin;
 use crate::evm::handlers::{idempotency_key, require_broadcast_enabled};
 use crate::evm::signer::{DirectSigner, ReceiptOutcome};
+use crate::types::chain_id_column;
 
 fn name_mint_price() -> U256 {
     U256::from(100_000_000_000_000_000_000u128)
 }
 
-fn eth_signer(state: &SharedState) -> Result<&DirectSigner, ApiError> {
-    require_broadcast_enabled(state, "name operations")?;
+async fn eth_signer(state: &SharedState) -> Result<&DirectSigner, ApiError> {
+    require_broadcast_enabled(state, "name operations").await?;
     state
         .eth_signer
         .as_ref()
@@ -100,7 +104,7 @@ pub async fn buy(
     let buyer = parse_address("buyerAddress", &body.buyer_address)?;
     let chain_id = state.settings.names_chain_id;
 
-    let signer = eth_signer(&state)?;
+    let signer = eth_signer(&state).await?;
     let relayer = signer.relayer_address();
 
     let beneficiary = match (mode, body.beneficiary_address.as_deref()) {
@@ -202,7 +206,7 @@ pub async fn buy(
             buyer_address: &buyer_hex,
             escrow_address: &custody_hex,
             price_wei: &price_wei.to_string(),
-            chain_id: chain_id as i64,
+            chain_id: chain_id_column(chain_id)?,
             mode: mode.as_str(),
             trade_hashed_signature: None,
             usd_amount_wei: None,
@@ -375,7 +379,7 @@ pub async fn transfer(
     let to = parse_address("toAddress", &body.to_address)?;
     let chain_id = state.settings.names_chain_id;
 
-    let signer = eth_signer(&state)?;
+    let signer = eth_signer(&state).await?;
     let relayer = signer.relayer_address();
     if to == relayer {
         return Err(ApiError::InvalidTransaction(
@@ -389,40 +393,51 @@ pub async fn transfer(
         ));
     };
 
-    let claim = claim_name_transfer(
+    let target = TransferTarget {
+        registrar: format!("{registrar:#x}"),
+        token_id: token_id.to_string(),
+        to_address: format!("{to:#x}"),
+    };
+    // The claim's database-clock stamp fences this caller's record and
+    // failure mark.
+    let stamped = claim_name_transfer(
         &state.pool,
         &NameTransferClaim {
             key: &key,
-            registrar: &format!("{registrar:#x}"),
-            token_id: &token_id.to_string(),
+            registrar: &target.registrar,
+            token_id: &target.token_id,
             from_address: &format!("{relayer:#x}"),
-            to_address: &format!("{to:#x}"),
-            chain_id: chain_id as i64,
+            to_address: &target.to_address,
+            chain_id: chain_id_column(chain_id)?,
         },
-        crate::evm::now(),
     )
     .await?;
+    let claim = stamped.claim;
 
-    if !claim.claimed
-        && let Some(tx) = resume_transfer(&state, signer, &key, claim).await?
-    {
+    // A re-armed claim reports the status it had before (`error`, or
+    // `pending` for a stale claim taken over) and is this caller's to send.
+    if claim.rearmed {
+        tracing::info!(idempotency_key = %key, prior = claim.status(), "re-arming name transfer (its prior attempt failed or stopped before its record, or was released as dead)");
+    } else if !claim.claimed {
+        let tx = resume_transfer(&state, signer, &key, claim, &target).await?;
         return Ok(Json(json!({ "ok": true, "txHash": tx })));
     }
 
+    let claimed_at = stamped.claimed_at.ok_or_else(|| {
+        ApiError::Internal(format!(
+            "name transfer {key:?} was claimed without a claim stamp"
+        ))
+    })?;
     let call = build_name_transfer(registrar, relayer, to, token_id);
-    let tx = match signer.send_direct_call(call.to, call.data).await {
-        Ok(h) => h,
-        Err(e) => {
-            set_transfer_status_if(&state, &key, "pending", "error").await;
-            return Err(e);
-        }
-    };
-    sqlx::query(
-        "UPDATE shop.name_transfers SET tx_hash = $2, status = 'sent', updated_at = timezone('UTC', now()) WHERE idempotency_key = $1",
+    let id = recorded::id_of(&state.pool, Ledger::NameTransfers, &key).await?;
+    let tx = recorded::send_recorded(
+        &state.pool,
+        signer,
+        Ledger::NameTransfers,
+        id,
+        claimed_at,
+        call,
     )
-    .bind(&key)
-    .bind(&tx)
-    .execute(&state.pool)
     .await?;
 
     settle_transfer(&state, signer, &key, &tx).await?;
@@ -430,12 +445,23 @@ pub async fn transfer(
     Ok(Json(json!({ "ok": true, "txHash": tx })))
 }
 
+/// The registrar, token and recipient a transfer request names, as the
+/// claim stores them.
+struct TransferTarget {
+    registrar: String,
+    token_id: String,
+    to_address: String,
+}
+
+/// Answers a request whose claim found its key already held and did not
+/// re-arm it: a replay of the recorded transfer, or a 409.
 async fn resume_transfer(
     state: &SharedState,
     signer: &DirectSigner,
     key: &str,
     claim: Claim,
-) -> Result<Option<String>, ApiError> {
+    target: &TransferTarget,
+) -> Result<String, ApiError> {
     let tx_hash = claim.tx_hash.clone();
 
     match claim.status() {
@@ -446,7 +472,7 @@ async fn resume_transfer(
                 ))
             })?;
             tracing::info!(idempotency_key = %key, tx_hash = %tx, "name transfer idempotent replay -> recorded txHash");
-            Ok(Some(tx))
+            Ok(tx)
         }
         "reverted" => Err(ApiError::RelayReverted(format!(
             "name transfer {key:?} reverted on a prior attempt; not re-broadcasting"
@@ -455,23 +481,86 @@ async fn resume_transfer(
             let tx = tx_hash.ok_or_else(|| {
                 ApiError::Internal(format!("name transfer {key:?} is 'sent' without a tx_hash"))
             })?;
+            recheck_transfer(state, signer, key, &tx).await?;
             settle_transfer(state, signer, key, &tx).await?;
-            Ok(Some(tx))
+            Ok(tx)
         }
-        "error" => {
-            if !claim.rearmed {
-                return Err(ApiError::Conflict(format!(
-                    "name transfer {key:?} changed state concurrently; retry"
-                )));
-            }
-            tracing::info!(idempotency_key = %key, "re-arming errored name transfer for re-broadcast (prior attempt failed pre-broadcast; no NFT moved)");
-            Ok(None)
+        // Not re-armed: either the row names another transfer, or another
+        // caller holds the claim (a fresh `pending`, a concurrent re-arm, or
+        // a `pending` kept from before write-ahead claims, never taken over).
+        "error" | "pending" => {
+            let row: Option<(bool, bool, String)> = sqlx::query_as(
+                "SELECT registrar = $2 AND token_id = $3 AND to_address = $4, write_ahead, status \
+                 FROM shop.name_transfers WHERE idempotency_key = $1",
+            )
+            .bind(key)
+            .bind(&target.registrar)
+            .bind(&target.token_id)
+            .bind(&target.to_address)
+            .fetch_optional(&state.pool)
+            .await?;
+            Err(ApiError::Conflict(match row {
+                Some((false, _, _)) => format!(
+                    "name transfer {key:?} was claimed for another registrar, token or \
+                     recipient; use a new key for this transfer"
+                ),
+                Some((true, false, status)) if status == "pending" => format!(
+                    "name transfer {key:?} is pending from before claims recorded their \
+                     transaction first; it may have been sent and needs manual reconciliation \
+                     (see DATABASE.md, \"Recorded NAME transfers\")"
+                ),
+                Some((true, _, status)) if status == "error" => format!(
+                    "name transfer {key:?} was re-armed by another request; retry once it settles"
+                ),
+                Some((_, _, status)) => format!(
+                    "name transfer {key:?} is in flight (status {status:?}); retry once it settles"
+                ),
+                None => format!("name transfer {key:?} is in flight; retry once it settles"),
+            }))
         }
-        "pending" => Err(ApiError::Conflict(format!(
-            "name transfer {key:?} is in flight (status 'pending'); retry once it settles"
-        ))),
         other => Err(ApiError::Conflict(format!(
             "name transfer {key:?} has unexpected status {other:?}; reconcile manually"
+        ))),
+    }
+}
+
+/// Re-sends a recorded transfer's bytes (a transfer recorded without them
+/// is left to its receipt). One that can never mine is released after two
+/// dead looks, and this call answers 409: the next request with the key
+/// transfers again.
+async fn recheck_transfer(
+    state: &SharedState,
+    signer: &DirectSigner,
+    key: &str,
+    tx: &str,
+) -> Result<(), ApiError> {
+    let row: Option<(i64, Option<String>)> = sqlx::query_as(
+        "SELECT id, signed_tx FROM shop.name_transfers WHERE idempotency_key = $1 AND tx_hash = $2",
+    )
+    .bind(key)
+    .bind(tx)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((id, Some(raw))) = row else {
+        return Ok(());
+    };
+    match recorded::recheck(&state.pool, signer, Ledger::NameTransfers, id, tx, &raw).await? {
+        Recheck::Alive => Ok(()),
+        Recheck::FirstDeadLook => Err(ApiError::RelayerTimeout(format!(
+            "name transfer {key:?}'s recorded transaction {tx} looks dead; a retry at least \
+             {DEAD_CONFIRM_SECS} s later confirms it before anything is released"
+        ))),
+        Recheck::Released => Err(ApiError::Conflict(format!(
+            "name transfer {key:?}'s recorded transaction {tx} can never mine (a finalized \
+             transaction holds its nonce); nothing moved, and the next request with this key \
+             transfers again"
+        ))),
+        Recheck::TooOld => Err(ApiError::Conflict(format!(
+            "name transfer {key:?}'s recorded transaction {tx} looks dead, but the claim is \
+             older than {DEAD_RELEASE_MAX_AGE_DAYS} days \u{2014} reconcile manually"
+        ))),
+        Recheck::Moved => Err(ApiError::Conflict(format!(
+            "name transfer {key:?} changed state concurrently; retry"
         ))),
     }
 }
@@ -484,11 +573,11 @@ async fn settle_transfer(
 ) -> Result<(), ApiError> {
     match signer.await_receipt(tx).await? {
         ReceiptOutcome::Confirmed => {
-            set_transfer_status_if(state, key, "sent", "confirmed").await;
+            set_transfer_status_if(state, key, tx, "confirmed").await;
             Ok(())
         }
         ReceiptOutcome::Reverted => {
-            set_transfer_status_if(state, key, "sent", "reverted").await;
+            set_transfer_status_if(state, key, tx, "reverted").await;
             Err(ApiError::RelayReverted(format!(
                 "name transfer tx {tx} reverted on-chain (NAME still in relayer custody)"
             )))
@@ -499,13 +588,17 @@ async fn settle_transfer(
     }
 }
 
-async fn set_transfer_status_if(state: &SharedState, key: &str, from: &str, to: &str) {
+/// Settles the `sent` transfer recorded under `key` with transaction `tx`;
+/// a row since released and sent again with another transaction is left
+/// alone.
+async fn set_transfer_status_if(state: &SharedState, key: &str, tx: &str, to: &str) {
     if let Err(e) = sqlx::query(
-        "UPDATE shop.name_transfers SET status = $3, updated_at = timezone('UTC', now()) \
-         WHERE idempotency_key = $1 AND status = $2",
+        "UPDATE shop.name_transfers SET status = $3, dead_seen_at = NULL, \
+         updated_at = timezone('UTC', now()) \
+         WHERE idempotency_key = $1 AND status = 'sent' AND tx_hash = $2",
     )
     .bind(key)
-    .bind(from)
+    .bind(tx)
     .bind(to)
     .execute(&state.pool)
     .await
@@ -545,7 +638,7 @@ pub async fn approve_mana(
         None => U256::MAX,
     };
 
-    let signer = eth_signer(&state)?;
+    let signer = eth_signer(&state).await?;
     let call = build_mana_approve(contracts.mana_token, spender, amount);
     let tx = signer.send_direct_call(call.to, call.data).await?;
 

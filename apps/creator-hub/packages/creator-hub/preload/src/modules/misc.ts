@@ -5,6 +5,10 @@ import { isUrl } from '/shared/utils';
 
 import { invoke } from '../services/ipc';
 
+export async function fetchAuthIdentity(url: string, id: string, verifier: string) {
+  return invoke('electron.fetchAuthIdentity', url, id, verifier);
+}
+
 export async function openExternal(url: string) {
   if (!isUrl(url)) throw new Error('Invalid URL provided');
   await invoke('electron.openExternal', url);
@@ -13,6 +17,11 @@ export async function openExternal(url: string) {
 /** Opens a `decentraland://` link in the desktop client; false when it isn't installed. */
 export async function openDeepLink(url: string) {
   return invoke('electron.openDeepLink', url);
+}
+
+/** Restarts the app, e.g. to apply a setting read only at startup. */
+export async function relaunch() {
+  await invoke('electron.relaunch');
 }
 
 export async function showSaveDialog(opts: Partial<SaveDialogOptions>) {

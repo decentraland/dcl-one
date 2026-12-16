@@ -5,6 +5,10 @@ ignorable: `golden` and `scene_editor` fail without it). Other dependencies use
 `#[ignore = "needs <VAR>: <why>; see docs/testing.md"]`; `tests/testgate_contract.rs` rejects a bare
 `#[ignore]` and gating variables missing from this page.
 
+The SDK workflow runs `make scene-cli-test` to test the CLI, scene authoring, scene build and both preview tunnel crates on Linux.
+It also runs the ignored Basis Universal determinism test and the script tests. The SDK build runs
+`environment-sdk.test.mjs` separately after installing the SDK packages.
+
 ## Gated tests
 
 ```

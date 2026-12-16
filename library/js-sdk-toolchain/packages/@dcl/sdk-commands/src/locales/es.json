@@ -58,27 +58,24 @@
       "invalid_project": "La escena solicitada no existe. Opciones válidas son: {{options}}",
       "invalid_template_zip_url": "El zip descargado tiene muchas carpetas en la raíz, asegúrate de que tenga solo una carpeta en la raíz."
     },
-    "quests": {
-      "invalid_target": "El objetivo proporcionado no es una URL válida",
-      "invalid_json": "{{path}} no contiene un JSON válido",
-      "invalid_quest_json": "Proporcionaste un JSON de Quest inválido. Por favor revisa la documentación",
-      "file_does_not_exist": "El archivo no existe",
-      "creation_cancelled": "La creación de la quest fue cancelada",
-      "invalid_address": "Debes proporcionar una dirección EVM válida",
-      "invalid_uuid": "Debes proporcionar un uuid válido"
-    },
     "bundle": {
       "scene_main_required": "Esta escena no tiene el archivo requerido scene.main",
       "scene_runtime_version_required": "El campo `\"runtimeVersion\": \"7\"` debe estar presente en el archivo scene.json de la escena. Asegúrate de que el código de la escena esté escrito en SDK 7.x.",
       "tsconfig_required": "Esta escena no tiene el archivo requerido {{tsconfig}}",
       "no_input_files": "No hay archivos de entrada para construir: {{entrypointSource}}",
       "rebuild_failed": "No se pudo reconstruir el bundle: {{error}}",
+      "composite_failed": "No se pudo construir el composite principal de la escena ({{composites}}), así que no se escribió main.crdt. Corrígelo y vuelve a construir.",
       "type_checker_failed": "El typechecker salió con código {{code}}."
     },
     "code_to_composite": {
       "build_failed": "Error al construir la escena: {{error}}",
       "bundle_not_found": "No se pudo encontrar la escena empaquetada en {{bundlePath}}",
       "execution_failed": "Error al ejecutar el código de la escena: {{error}}"
+    }
+  },
+  "warnings": {
+    "bundle": {
+      "main_crdt_kept": "main.crdt no se actualizó porque no se pudo construir el composite principal de la escena. La escena conserva su main.crdt anterior hasta que se corrija el composite."
     }
   }
 }

@@ -1,5 +1,6 @@
 pub mod js;
 
+use common::sync::MutexExt;
 use std::{
     panic::{self, AssertUnwindSafe},
     sync::Mutex,
@@ -33,7 +34,7 @@ pub(crate) static VM_HANDLES: Lazy<Mutex<HashMap<SceneId, (IsolateHandle, KillFl
 /// loop doesn't exit on uncaught errors, so without the flag a deterministic
 /// wedge would just re-enter its loop on the next tick.
 pub fn terminate_scene(scene_id: SceneId) {
-    if let Some((handle, kill_flag)) = VM_HANDLES.lock().unwrap().get(&scene_id) {
+    if let Some((handle, kill_flag)) = VM_HANDLES.lock_ignore_poison().get(&scene_id) {
         bevy::log::warn!("[{scene_id:?}] scene thread still running after kill; force-terminating");
         kill_flag.kill();
         handle.terminate_execution();
@@ -42,24 +43,24 @@ pub fn terminate_scene(scene_id: SceneId) {
 
 /// must be called from main thread on linux before any isolates are created
 pub fn init_runtime() {
-    let _ = deno_core::v8::Platform::new(1, false);
+    deno_core::JsRuntime::init_platform(None);
 }
 
 /// The test harness runs each test on its own thread. V8's default platform lets an isolate run
 /// only on the thread that started V8 and on that thread's children, so on a host with memory
 /// protection keys the second test that builds a runtime stops the process. The tests start V8
-/// with the unprotected platform, which has no such rule.
-#[cfg(test)]
-pub(crate) fn test_platform() {
+/// with the unprotected platform, which has no such rule. Public for the tests of
+/// `dcl_wasmtime`, which run a scene here to compare a guest with.
+pub fn test_platform() {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
-        deno_core::JsRuntime::init_platform(
-            Some(deno_core::v8::new_unprotected_default_platform(0, false).make_shared()),
-            false,
-        );
+        deno_core::JsRuntime::init_platform(Some(
+            deno_core::v8::new_unprotected_default_platform(0, false).make_shared(),
+        ));
     });
 }
 
+/// Starts the scene on a thread of its own. An error is the system's, with no thread started.
 pub fn spawn_scene(
     initial_crdt_store: CrdtStore,
     scene_context: CrdtContext,
@@ -71,11 +72,14 @@ pub fn spawn_scene(
     inspect: bool,
     super_user: Option<tokio::sync::mpsc::UnboundedSender<SystemApi>>,
     scene_origin: bevy::prelude::Vec3,
-) -> UnboundedSender<RendererResponse> {
+) -> std::io::Result<(
+    UnboundedSender<RendererResponse>,
+    std::thread::JoinHandle<()>,
+)> {
     let id = scene_context.scene_id;
     let (main_sx, thread_rx) = tokio::sync::mpsc::unbounded_channel::<RendererResponse>();
 
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name(format!("scene thread {:?}", id.0))
         .stack_size(8388608)
         .spawn(move || {
@@ -99,9 +103,8 @@ pub fn spawn_scene(
                 error!("[{id:?}] caught scene thread panic: {e:?}");
             }
 
-            VM_HANDLES.lock().unwrap().remove(&id);
-        })
-        .unwrap();
+            VM_HANDLES.lock_ignore_poison().remove(&id);
+        })?;
 
-    main_sx
+    Ok((main_sx, thread))
 }

@@ -6,11 +6,14 @@ import os
 import fnmatch
 import re
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import textwrap
 import unittest
 from unittest.mock import patch
+
+from tooling.tests.cache_cleanup_fixture import cache_cleanup_api
 
 
 SPEC = importlib.util.spec_from_file_location('image_cache', Path(__file__).parents[1] / 'image-cache.py')
@@ -116,6 +119,32 @@ class CachePlanTest(unittest.TestCase):
             values = dict(line.split('=', 1) for line in output.read_text().splitlines())
             self.assertEqual(values, self.plan())
 
+    def test_command_plans_only_the_groups_it_is_given(self):
+        # The profile-images workflow reads the APIs image's Catalyst entries under the same keys
+        # and evaluates no Sites package.
+        selected = {package: drv for package, drv in self.derivations.items()
+                    if package in cache.PACKAGES['catalyst'] + cache.PACKAGES['apis']}
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'outputs'
+            env = {'GITHUB_EVENT_NAME': 'push', 'GITHUB_REF': 'refs/heads/main', 'GITHUB_OUTPUT': str(output)}
+            argv = ['image-cache.py', 'keys', '--arch', 'arm64', '--group', 'apis', '--group', 'catalyst',
+                    '--group', 'apis']
+            with patch.dict(cache.os.environ, env, clear=True), patch('sys.argv', argv), \
+                    patch.object(cache.subprocess, 'check_output', return_value=json.dumps(selected)) as run, \
+                    patch('sys.stdout', new_callable=io.StringIO):
+                cache.main()
+            run.assert_called_once()
+            evaluated = re.findall(r'"([^"]+)" = packages', run.call_args.args[0][-1])
+            self.assertEqual(evaluated, list(cache.PACKAGES['apis'] + cache.PACKAGES['catalyst']))
+            values = dict(line.split('=', 1) for line in output.read_text().splitlines())
+            full = self.plan('push', 'refs/heads/main')
+            expected = {key: value for key, value in full.items()
+                        if key == 'save' or key.startswith(('apis-', 'catalyst-'))}
+            self.assertEqual(values, expected)
+        with patch('sys.argv', ['image-cache.py', 'keys', '--arch', 'arm64', '--group', 'other']), \
+                patch('sys.stderr', new_callable=io.StringIO), self.assertRaises(SystemExit):
+            cache.main()
+
 
 class CatalystSourceTest(unittest.TestCase):
     def test_every_library_path_the_backend_sources_name_is_in_the_nix_source_set(self):
@@ -126,11 +155,13 @@ class CatalystSourceTest(unittest.TestCase):
         self.assertNotIn('(root + /library)', nix)
         listed = ['library/' + path for path in re.findall(r'\(library \+ /([\w./-]+)\)', nix)]
         self.assertEqual(sorted(listed), ['library/catalyst-api/openapi', 'library/protocol/proto',
-                                          'library/vendor/rusty_enet'])
+                                          'library/ui/apps/hud/assets/lobby/default-profile-thumbnail.png',
+                                          'library/vendor/basisu', 'library/vendor/rusty_enet'])
         self.assertIn('file.hasExt "json") (library + /catalyst-api/openapi)', nix)
         self.assertIn('lib.hasPrefix "dcl-" name', nix)
         tracked = subprocess.run(['git', 'ls-files', '-z', '--', 'services/catalyst', 'library/dcl-*',
-                                  'library/vendor/rusty_enet'], cwd=root, capture_output=True, text=True, check=True)
+                                  'library/vendor/rusty_enet', 'library/vendor/basisu'], cwd=root, capture_output=True,
+                                 text=True, check=True)
         named = set()
         for name in tracked.stdout.split('\0'):
             if name.endswith('.rs'):
@@ -180,7 +211,7 @@ class CompileWorkflowTest(unittest.TestCase):
         self.assertEqual(*self.arches)
         setup = [name for name in self.packages if name.startswith('uses: ')]
         self.assertEqual([name.split('@')[0] for name in setup],
-                         ['uses: actions/checkout', 'uses: cachix/install-nix-action', 'uses: actions/setup-python'])
+                         ['uses: actions/checkout', 'uses: ./.github/actions/install-nix', 'uses: actions/setup-python'])
         for name in ('Preserve disk headroom on small runners', 'Fetch Sites media and shared fonts from Git LFS',
                      'Identify exact Nix cache inputs', *setup):
             with self.subTest(step=name):
@@ -271,8 +302,9 @@ class WorkflowSetupTest(unittest.TestCase):
                     'library/ui/apps/sites/assets/hero_desktop.webp',
                     'library/ui/apps/sites/assets/catch_the_vibe/alan.mp4',
                     'library/ui/apps/sites/assets/video_landing.webm',
+                    'library/ui/assets/logo-pattern.webp',
                     'library/ui/foundations/typography/fonts/inter-latin-wght-normal.woff2',
-                    'apps/ui3/public/assets/invite/referral.webm')
+                    'library/ui/apps/sites/assets/invite/referral.webm')
         for path in required:
             with self.subTest(path=path):
                 self.assertTrue(any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns))
@@ -298,6 +330,7 @@ class WorkflowSetupTest(unittest.TestCase):
                      'library/ui/components/Button/Button.tsx',
                      'library/ui/components/Button/Button.module.css',
                      'library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx',
+                     'library/ui/assets/logo-pattern.webp',
                      'library/ui/foundations/foundations.css'):
             with self.subTest(path=path):
                 self.assertTrue(included(path), f'Sites archive omits browser input: {path}')
@@ -312,8 +345,8 @@ class WorkflowSetupTest(unittest.TestCase):
         source = (repo / 'infra/packages/sites.nix').read_text()
         archive = source.split('  src = lib.fileset.toSource {', 1)[1].split('  # A build', 1)[0]
         archive = re.sub(r'lib\.fileset\.maybeMissing \(.*?\)', '', archive)
-        aliases = {'sites': repo / 'apps/sites', 'ui': repo / 'apps/ui3', 'root': repo}
-        for alias, path in re.findall(r'\((sites|ui|root) \+ /([^\s)]+)\)', archive):
+        aliases = {'sites': repo / 'apps/sites', 'root': repo}
+        for alias, path in re.findall(r'\((sites|root) \+ /([^\s)]+)\)', archive):
             with self.subTest(alias=alias, path=path):
                 self.assertTrue((aliases[alias] / path).exists(), f'Sites archive input is missing: {alias}/{path}')
 
@@ -326,21 +359,24 @@ class WorkflowSetupTest(unittest.TestCase):
             root = Path(directory)
             work = root / 'apps/sites'
             assets = root / 'library/ui/apps/sites/assets'
+            shared = root / 'library/ui/assets'
             fonts = root / 'library/ui/foundations/typography/fonts'
-            invite = root / 'apps/ui3/public/assets/invite'
-            for path in (work, assets, fonts, invite):
+            for path in (work, assets, shared, fonts):
                 path.mkdir(parents=True)
             media = assets / 'hero.webp'
+            pattern = shared / 'logo-pattern.webp'
             font = fonts / 'inter.woff2'
-            clip = invite / 'referral.webm'
+            clip = assets / 'invite/referral.webm'
+            clip.parent.mkdir()
             payload = b'actual\0binary'
             media.write_bytes(payload)
+            pattern.write_bytes(payload)
             font.write_bytes(payload)
             clip.write_bytes(payload)
             result = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', script],
                                     cwd=work, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            for path in (media, font, clip):
+            for path in (media, pattern, font, clip):
                 with self.subTest(path=path.name):
                     path.write_text('version https://git-lfs.github.com/spec/v1\n'
                                     'oid sha256:' + 'a' * 64 + '\nsize 12\n')
@@ -562,19 +598,13 @@ class ImageRetentionTest(unittest.TestCase):
         workflow = Path(__file__).parents[2] / '.github/workflows/closed-pr-cache.yml'
         source = workflow.read_text()
         script = textwrap.dedent(source.split("python3 - <<'PY'\n", 1)[1].rsplit('\n          PY', 1)[0])
-        calls = []
-        def api(args, **kwargs):
-            calls.append(args)
-            if any(arg.endswith('/actions/caches') for arg in args):
-                return json.dumps([{'actions_caches': entries[:3]}, {'actions_caches': entries[3:]}])
-            pr = args[-1].rsplit('/', 1)[-1]
-            return json.dumps({'state': 'closed' if pr in closed else 'open'})
+        pages = [{'actions_caches': entries[:3]}, {'actions_caches': entries[3:]}]
+        states = dict.fromkeys(closed, 'CLOSED')
         with patch.dict(os.environ, {'GITHUB_EVENT_NAME': event, 'PR_NUMBER': number,
                                      'GITHUB_REPOSITORY': 'decentraland/dcl-one'}), \
-                patch('subprocess.check_output', side_effect=api), \
-                patch('subprocess.run') as deletion, patch('builtins.print'):
+                patch('subprocess.run', side_effect=cache_cleanup_api(pages, states)) as cli, patch('builtins.print'):
             exec(compile(script, str(workflow), 'exec'), {})
-        return {int(call.args[0][-1].rsplit('/', 1)[-1]) for call in deletion.call_args_list}
+        return {int(call.args[0][-1].rsplit('/', 1)[-1]) for call in cli.call_args_list if 'DELETE' in call.args[0]}
 
     def entry(self, number, scope='main', group='catalyst', arch='amd64', **changes):
         ref = 'refs/heads/main' if scope == 'main' else f'refs/pull/{scope[3:]}/merge'
@@ -593,6 +623,22 @@ class ImageRetentionTest(unittest.TestCase):
         for event in ('schedule', 'workflow_dispatch'):
             with self.subTest(event=event):
                 self.assertEqual(self.sweep(rows[::-1], event=event), expected)
+
+    def test_the_newest_profile_images_renderer_and_dependency_layer_stay_on_main(self):
+        # Each key names one derivation; only main's are swept, and a branch's expire on their own.
+        workflow = (Path(__file__).parents[2] / '.github/workflows/profile-images-images.yml').read_text()
+        prefixes = sorted(set(re.findall(r'key: (profile-images-[a-z0-9-]+-)\$\{\{', workflow)))
+        self.assertEqual(prefixes, ['profile-images-renderer-arm64-', 'profile-images-renderer-deps-arm64-'])
+        rows = []
+        for ref in ('refs/heads/main', 'refs/heads/ci/profile-images-measure'):
+            for prefix in prefixes:
+                for name in ('a', 'b'):
+                    rows.append(dict(id=len(rows) + 1, ref=ref, key=prefix + name * 32,
+                                     created_at=f'2026-12-09T00:{len(rows):02d}:00Z'))
+        # Not a derivation hash: left alone.
+        rows.append(dict(id=len(rows) + 1, ref='refs/heads/main', key=prefixes[0] + 'c' * 31,
+                         created_at='2026-12-08T00:00:00Z'))
+        self.assertEqual(self.sweep(rows), {1, 3})
 
     def test_creation_time_then_id_not_listing_order_or_access_time(self):
         rows = [self.entry(i) for i in (1, 2, 3, 4)]
@@ -633,6 +679,287 @@ class ImageRetentionTest(unittest.TestCase):
         self.assertEqual(self.sweep(rows), {1, 2})
         # A later sweep sees the new upload and retains it plus its predecessor.
         self.assertEqual(self.sweep(rows[2:] + [self.entry(5)]), {3})
+
+
+class CatalystJobTest(unittest.TestCase):
+    """The profile-images `catalyst` job, an accelerator `build` does not need."""
+
+    WORKFLOW = Path(__file__).parents[2] / '.github/workflows/profile-images-images.yml'
+
+    def job(self, name):
+        job = re.search(rf'(?ms)^  {name}:\n(.*?)(?=^  [a-z][a-z-]*:\n|\Z)', self.WORKFLOW.read_text())
+        self.assertIsNotNone(job, name)
+        return job[1]
+
+    def steps(self, name):
+        # Each step by its id, else by its name: its condition and failure handling, and what names an
+        # entry or artifact: a cache's path, key and restore keys (actions/cache folds `path` into the
+        # entry's version), an artifact's name and path.
+        steps = {}
+        for step in re.split(r'(?m)^      - ', self.job(name))[1:]:
+            fields = dict(re.findall(
+                r'(?m)^ {8,10}(id|if|continue-on-error|timeout-minutes|name|path|key|restore-keys): (.+)$', step))
+            title = re.match(r'name: (.+)', step)
+            label = fields.pop('id', None) or (title and title[1])
+            if label:
+                steps[label] = fields
+        return steps
+
+    def test_a_failed_catalyst_job_leaves_the_run_to_build(self):
+        self.assertIn('\n    continue-on-error: true\n', self.job('catalyst'))
+
+    def test_a_change_to_the_workflow_alone_runs_these_checks(self):
+        # Tooling tests runs on changes under tooling/tests; this workflow runs on changes to itself.
+        for test in ('CatalystJobTest', 'CatalystWaitTest'):
+            self.assertIn(f'tooling.tests.test_image_cache.{test}', self.job('build'))
+
+    def test_the_catalyst_job_has_no_display_name(self):
+        # The wait selects `.name == "catalyst"`: a display name would make every run compile in `build`.
+        self.assertNotRegex(self.job('catalyst'), r'(?m)^    name:')
+        self.assertIn('select(.name == "catalyst")', self.job('build'))
+
+    def test_both_jobs_compute_the_keys_the_same_way(self):
+        # The lookups' key expressions match (below); so must the commands behind their values.
+        def identities(name):
+            step = re.search(r'(?ms)^      - name: Identify the cached derivations\n(.*?)(?=^      - )', self.job(name))
+            self.assertIsNotNone(step, name)
+            return {line.strip() for line in step[1].splitlines()}
+        catalyst, build = identities('catalyst'), identities('build')
+        for line in ['catalyst=$(nix eval --raw .#catalyst.drvPath)',
+                     'store_hash() { local name=${1#/nix/store/}; echo "${name%%-*}"; }',
+                     'echo "renderer=$(store_hash "$renderer")" | tee -a "$GITHUB_OUTPUT"',
+                     'echo "catalyst=$(store_hash "$catalyst")" | tee -a "$GITHUB_OUTPUT"']:
+            self.assertIn(line, catalyst)
+            self.assertIn(line, build)
+        keys = {line for line in catalyst | build if line.startswith('python3 tooling/image-cache.py keys')}
+        self.assertEqual(len(keys), 1, keys)
+        self.assertTrue(all(keys <= lines for lines in (catalyst, build)))
+        # The renderer's derivation: evaluated directly here, with its deps layer in build.
+        self.assertIn('renderer=$(nix eval --raw .#avatar-render.drvPath)', catalyst)
+        self.assertIn('read -r renderer deps <<< "$drvs"', build)
+
+    def test_both_jobs_look_up_the_same_entries_under_matching_conditions(self):
+        catalyst, build = self.steps('catalyst'), self.steps('build')
+        dependencies = "Restore the catalyst's compiled dependencies"
+        for step in ('renderer-cache', 'apis-cache', dependencies):
+            for field in ('path', 'key', 'restore-keys'):
+                self.assertEqual(catalyst[step].get(field), build[step].get(field), f'{step} {field}')
+            # Present, so the comparison above compares something; `restore-keys` is optional.
+            for field in ('path', 'key'):
+                self.assertIn(field, build[step], f'{step} {field}')
+        # The hand-over is an artifact of the run, uploaded under the name build downloads.
+        uploaded = catalyst['Hand the catalyst over to the image build']
+        for field in ('name', 'path'):
+            self.assertEqual(uploaded[field], build['handoff'][field], field)
+        self.assertIn('${{ steps.cache-keys.outputs.catalyst }}', uploaded['name'])
+        self.assertIn('uses: actions/upload-artifact@', self.job('catalyst'))
+        self.assertNotIn('profile-images-handoff', self.WORKFLOW.read_text(), 'no hand-over cache entry')
+        renderer_missed = "steps.renderer-cache.outputs.cache-hit != 'true'"
+        apis_missed = "steps.apis-cache.outputs.cache-matched-key == ''"
+        # The catalyst job compiles only when build will wait for it and download its hand-over.
+        self.assertEqual(catalyst['apis-cache']['if'], renderer_missed)
+        compiles = f"steps.apis-cache.outcome == 'success' && {apis_missed}"
+        self.assertEqual(catalyst['compile']['if'], compiles)
+        self.assertEqual(catalyst[dependencies]['if'], compiles)
+        self.assertEqual(uploaded['if'], "steps.compile.outcome == 'success'")
+        waits = re.search(r'(?m)^      - name: Wait for the catalyst job\n        if: (.+)$', self.job('build'))
+        self.assertEqual(waits[1], f'{renderer_missed} && {apis_missed}')
+        self.assertEqual(build['handoff']['if'], f'{renderer_missed} && {apis_missed}')
+        # A missing or stalled download leaves the compile to build, from its dependency entry.
+        self.assertEqual(build['handoff'].get('continue-on-error'), 'true')
+        self.assertIn('timeout-minutes', build['handoff'])
+        self.assertEqual(build[dependencies]['if'], f"{apis_missed} && steps.handoff.outcome != 'success'")
+
+
+@unittest.skipUnless(shutil.which('jq'), 'the stubbed API answers through jq, as `gh --jq` does')
+class CatalystWaitTest(unittest.TestCase):
+    """`build`'s wait for the catalyst job (profile-images-images.yml), against a stubbed API and clock."""
+
+    WORKFLOW = Path(__file__).parents[2] / '.github/workflows/profile-images-images.yml'
+    STUBS = {
+        # Each call answers the next line of `answers`, the last one repeated: a jobs listing, or ERROR.
+        'gh': '#!/usr/bin/env bash\n'
+              'echo "$*" >> "$STUB/calls"\n'
+              'answer=$(sed -n "$(wc -l < "$STUB/calls")p" "$STUB/answers")\n'
+              '[ -n "$answer" ] || answer=$(tail -n 1 "$STUB/answers")\n'
+              'if [ "$answer" = ERROR ]; then echo "HTTP 502: Bad Gateway" >&2; exit 1; fi\n'
+              'while [ "$1" != --jq ]; do shift; done\n'
+              'printf "%s" "$answer" | jq -r "$2"\n',
+        'sleep': '#!/usr/bin/env bash\necho $(( $(cat "$STUB/clock") + $1 )) > "$STUB/clock"\n',
+        'date': '#!/usr/bin/env bash\ncat "$STUB/clock"\n',
+    }
+
+    def setUp(self):
+        workflow = self.WORKFLOW.read_text()
+        build = workflow.split('\n  build:\n', 1)[1].split('\n  publish:\n', 1)[0]
+        self.assertIn('    permissions:\n      contents: read\n      # The wait for the catalyst job reads this '
+                      "run's jobs.\n      actions: read\n", build)
+        lines = build.split('      - name: Wait for the catalyst job\n', 1)[1].splitlines()
+        body = []
+        for line in lines[lines.index('        run: |') + 1:]:
+            if line and not line.startswith(' ' * 10):
+                break
+            body.append(line[10:])
+        self.script = '\n'.join(body)
+
+    @staticmethod
+    def jobs(status=None, conclusion=None):
+        rows = [{'name': 'build', 'status': 'in_progress', 'conclusion': None}]
+        if status:
+            rows.append({'name': 'catalyst', 'status': status, 'conclusion': conclusion})
+        return json.dumps({'jobs': rows})
+
+    def wait(self, *answers):
+        with tempfile.TemporaryDirectory() as directory:
+            stub = Path(directory)
+            for name, source in self.STUBS.items():
+                (stub / name).write_text(source)
+                (stub / name).chmod(0o755)
+            (stub / 'answers').write_text('\n'.join(answers) + '\n')
+            (stub / 'clock').write_text('0\n')
+            env = dict(os.environ, PATH=f'{stub}{os.pathsep}{os.environ["PATH"]}', STUB=str(stub),
+                       GITHUB_REPOSITORY='decentraland/dcl-one', GITHUB_RUN_ID='42', GH_TOKEN='token')
+            done = subprocess.run(['bash', '-e', '-c', self.script], env=env, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            calls = (stub / 'calls').read_text().splitlines()
+            clock = int((stub / 'clock').read_text())
+        for call in calls:
+            self.assertTrue(call.startswith('api repos/decentraland/dcl-one/actions/runs/42/jobs?filter=latest --jq '))
+        return len(calls), clock, done.stdout
+
+    def test_a_running_job_is_waited_for_until_it_succeeds(self):
+        running = self.jobs('in_progress')
+        calls, clock, out = self.wait(running, running, self.jobs('completed', 'success'))
+        self.assertEqual((calls, clock), (3, 120))
+        self.assertIn('The catalyst job has ended', out)
+        self.assertNotIn('::warning::', out)
+
+    def test_a_job_not_started_ended_otherwise_or_absent_is_not_waited_for(self):
+        for answer, shown in [(self.jobs('queued'), 'queued'), (self.jobs('waiting'), 'waiting'),
+                              (self.jobs('completed', 'failure'), 'completed failure'),
+                              (self.jobs('completed', 'cancelled'), 'completed cancelled'),
+                              (self.jobs(), 'missing')]:
+            with self.subTest(shown=shown):
+                calls, clock, out = self.wait(answer)
+                self.assertEqual((calls, clock), (1, 0))
+                self.assertIn(f'::warning::The catalyst job is not running ({shown}): compiling the catalyst here', out)
+
+    def test_three_failed_reads_in_a_row_stop_the_wait_and_a_good_one_resets_the_count(self):
+        running = self.jobs('in_progress')
+        calls, _, out = self.wait('ERROR', 'ERROR', running, 'ERROR', 'ERROR', self.jobs('completed', 'success'))
+        self.assertEqual(calls, 6)
+        self.assertIn('The catalyst job has ended', out)
+        calls, _, out = self.wait('ERROR', 'ERROR', 'ERROR', self.jobs('completed', 'success'))
+        self.assertEqual(calls, 3)
+        self.assertIn("::warning::Cannot read this run's jobs: compiling the catalyst here", out)
+
+    def test_the_wait_ends_after_25_minutes(self):
+        calls, clock, out = self.wait(self.jobs('in_progress'))
+        self.assertEqual((calls, clock), (26, 25 * 60))
+        self.assertIn('::warning::The catalyst job is still running after 25 minutes', out)
+
+
+class CacheSweepBudgetTest(unittest.TestCase):
+    """The sweep's rate-budget gates, and PR-state reads that come back partial or refused."""
+
+    WORKFLOW = Path(__file__).parents[2] / '.github/workflows/closed-pr-cache.yml'
+    RATE_LIMITED = 'gh: API rate limit already exceeded for installation ID 1. (HTTP 403)'
+
+    def setUp(self):
+        source = self.WORKFLOW.read_text()
+        self.script = textwrap.dedent(source.split("python3 - <<'PY'\n", 1)[1].rsplit('\n          PY', 1)[0])
+        self.reserve = int(re.search(r'^RESERVE = ([0-9]+)$', self.script, re.M)[1])
+        self.listing_cost = int(re.search(r'^LISTING_COST = ([0-9]+)$', self.script, re.M)[1])
+
+    def sweep(self, entries, **api):
+        with patch.dict(os.environ, {'GITHUB_EVENT_NAME': 'schedule', 'PR_NUMBER': '',
+                                     'GITHUB_REPOSITORY': 'decentraland/dcl-one'}), \
+                patch('subprocess.run', side_effect=cache_cleanup_api([{'actions_caches': entries}], **api)) as cli, \
+                patch('builtins.print') as printed:
+            try:
+                exec(compile(self.script, str(self.WORKFLOW), 'exec'), {})
+                code = None
+            except SystemExit as stop:
+                code = stop.code
+        calls = [call.args[0] for call in cli.call_args_list]
+        deleted = [int(call[-1].rsplit('/', 1)[-1]) for call in calls if 'DELETE' in call]
+        output = '\n'.join(str(arg) for call in printed.call_args_list for arg in call.args)
+        return calls, deleted, code, output
+
+    @staticmethod
+    def image(number, scope='main', size=0):
+        ref = 'refs/heads/main' if scope == 'main' else f'refs/pull/{scope[3:]}/merge'
+        return dict(id=number, ref=ref, key=f'images-v2-{scope}-catalyst-amd64-{number:064x}',
+                    created_at=f'2026-11-08T00:{number:02d}:00Z', size_in_bytes=size)
+
+    def test_a_budget_at_the_listing_cost_skips_the_sweep_before_listing(self):
+        rows = [self.image(1, 'pr-93'), self.image(2, 'pr-93')]
+        floor = self.reserve + self.listing_cost
+        calls, deleted, code, output = self.sweep(rows, states={'93': 'CLOSED'}, remaining=(floor,))
+        self.assertEqual((code, deleted), (0, []))
+        self.assertEqual(calls, [['gh', 'api', 'rate_limit']])
+        self.assertIn('below the listing cost', output)
+        _, deleted, code, _ = self.sweep(rows, states={'93': 'CLOSED'}, remaining=(floor + 1,))
+        self.assertEqual((code, sorted(deleted)), (None, [1, 2]))
+
+    def test_a_primary_rate_limit_while_listing_ends_the_sweep_without_deleting(self):
+        calls, deleted, code, output = self.sweep([self.image(1, 'pr-93')], states={'93': 'CLOSED'},
+                                                  listing_error=self.RATE_LIMITED)
+        self.assertEqual((code, deleted), (0, []))
+        self.assertFalse(any('graphql' in call for call in calls))
+        self.assertIn('rate limited while listing caches', output)
+
+    def test_the_sweep_stops_at_the_reserve_after_freeing_the_biggest_entries(self):
+        rows = [self.image(i, 'pr-93', size) for i, size in {1: 10, 2: 40, 3: 30, 4: 20}.items()]
+        # The first read lets the listing start. The one before the first deletion leaves two calls above the reserve.
+        _, deleted, code, output = self.sweep(rows, states={'93': 'MERGED'}, remaining=(1000, self.reserve + 2))
+        self.assertEqual((code, deleted), (None, [2, 3]))
+        self.assertIn('stopped with 2 entries left to free', output)
+
+    def test_a_partial_state_answer_frees_the_closed_pr_and_keeps_the_unresolved_one(self):
+        rows = [self.image(1, 'pr-93'), self.image(2, 'pr-94'), self.image(3, 'pr-95')]
+        calls, deleted, code, _ = self.sweep(rows, states={'93': 'CLOSED', '94': None})
+        self.assertEqual((code, deleted), (None, [1]))
+        self.assertEqual(sum('graphql' in call for call in calls), 1)
+
+    def test_a_rate_limit_resolving_states_defers_closed_prs_but_still_prunes_main(self):
+        rows = [self.image(1), self.image(2), self.image(3), self.image(4, 'pr-93')]
+        _, deleted, code, output = self.sweep(rows, states={'93': 'CLOSED'}, states_error=self.RATE_LIMITED)
+        self.assertEqual((code, deleted), (None, [1]))
+        self.assertIn('closed-PR cleanup deferred', output)
+
+    def test_a_failed_state_lookup_still_prunes_main_and_fails_the_run(self):
+        rows = [self.image(1), self.image(2), self.image(3), self.image(4, 'pr-93')]
+        # An empty stderr (a killed gh) must fail the run as well.
+        for error in ('gh: Bad credentials (HTTP 401)', ''):
+            with self.subTest(error=error):
+                calls, deleted, code, output = self.sweep(rows, states={'93': 'CLOSED'}, states_error=error)
+                self.assertEqual((code, deleted), (1, [1]))
+                self.assertEqual(sum('graphql' in call for call in calls), 1)
+                self.assertIn('::error::PR states unresolved', output)
+                self.assertNotIn('deferred', output)
+                self.assertNotIn('query=', output)
+
+    def test_a_failed_batch_keeps_the_states_resolved_before_it(self):
+        # 101 PRs make two state queries; only the second fails, so the closed PR of the first is still freed.
+        rows = [self.image(number, f'pr-{number}') for number in range(1, 102)]
+        for error, code, line in (('gh: Bad credentials (HTTP 401)', 1, 'unresolved for 1 of 101'),
+                                  (self.RATE_LIMITED, None, 'deferred to the next sweep for 1 of 101')):
+            with self.subTest(error=error):
+                calls, deleted, exit_code, output = self.sweep(rows, states={'1': 'CLOSED', '101': 'CLOSED'},
+                                                               states_error=error, states_error_from=1)
+                self.assertEqual((exit_code, deleted), (code, [1]))
+                self.assertEqual(sum('graphql' in call for call in calls), 2)
+                self.assertIn(line, output)
+
+    def test_a_graphql_query_error_is_retried_before_it_fails_the_run(self):
+        rows = [self.image(1), self.image(2), self.image(3), self.image(4, 'pr-93')]
+        error = 'gh: Something went wrong while executing your query. Please include `ABCD:1234` when reporting this issue.'
+        with patch('time.sleep') as slept:
+            calls, deleted, code, _ = self.sweep(rows, states={'93': 'CLOSED'}, states_error=error)
+        self.assertEqual(sum('graphql' in call for call in calls), 4)
+        self.assertEqual(slept.call_count, 3)
+        self.assertEqual((code, deleted), (1, [1]))
 
 
 if __name__ == '__main__':

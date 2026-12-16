@@ -191,6 +191,13 @@ const messages = {
     '{day}のイベント'
   ],
   'Jump In': ['Entrar', 'Rejoindre', '进入', '입장하기', '参加する'],
+  'Reminder set': [
+    'Recordatorio activado',
+    'Rappel activé',
+    '已设置提醒',
+    '알림이 설정되었습니다',
+    'リマインダーを設定しました'
+  ],
   'Remind me': ['Avisarme', 'M’avertir', '提醒我', '알림 받기', '通知する'],
   'Add to calendar': [
     'Agregar al calendario',
@@ -199,6 +206,8 @@ const messages = {
     '캘린더에 추가',
     'カレンダーに追加'
   ],
+  Share: ['Compartir', 'Partager', '分享', '공유', '共有'],
+  'Share on X': ['Compartir en X', 'Partager sur X', '分享到 X', 'X에 공유', 'Xで共有'],
   'Copy link': ['Copiar enlace', 'Copier le lien', '复制链接', '링크 복사', 'リンクをコピー'],
   Copied: ['Copiado', 'Copié', '已复制', '복사됨', 'コピーしました'],
   'Copied!': ['¡Copiado!', 'Copié !', '已复制！', '복사했어요!', 'コピーしました！'],
@@ -645,7 +654,7 @@ const messages = {
     '기간(시간)',
     '所要時間（時間）'
   ],
-  'Repeat Hangout': [
+  'Repeat Event': [
     'Repetir evento',
     'Répéter l’événement',
     '重复活动',
@@ -679,12 +688,12 @@ const messages = {
     '추천 웨어러블, 이모트 또는 컬렉션',
     '注目のウェアラブル、エモート、コレクション'
   ],
-  'Selected: {asset}': [
-    'Seleccionado: {asset}',
-    'Sélection : {asset}',
-    '已选择：{asset}',
-    '선택됨: {asset}',
-    '選択済み：{asset}'
+  'Selected asset': [
+    'Elemento seleccionado',
+    'Élément sélectionné',
+    '已选道具',
+    '선택한 아이템',
+    '選択済みのアイテム'
   ],
   'Remove featured asset': [
     'Quitar elemento destacado',
@@ -742,9 +751,23 @@ const messages = {
     '추천 아이템 검색 결과',
     '注目アイテムの検索結果'
   ],
-  Collection: ['Colección', 'Collection', '系列', '컬렉션', 'コレクション'],
-  Item: ['Elemento', 'Objet', '道具', '아이템', 'アイテム'],
+  Collections: ['Colecciones', 'Collections', '系列', '컬렉션', 'コレクション'],
+  Items: ['Elementos', 'Objets', '道具', '아이템', 'アイテム'],
+  'By {creator}': [
+    'Por {creator}',
+    'Par {creator}',
+    '作者：{creator}',
+    '{creator} 제작',
+    '作者：{creator}'
+  ],
   Community: ['Comunidad', 'Communauté', '社区', '커뮤니티', 'コミュニティ'],
+  'Untitled community': [
+    'Comunidad sin nombre',
+    'Communauté sans nom',
+    '未命名社区',
+    '이름 없는 커뮤니티',
+    '名前のないコミュニティ'
+  ],
   'Current community': [
     'Comunidad actual',
     'Communauté actuelle',
@@ -752,12 +775,12 @@ const messages = {
     '현재 커뮤니티',
     '現在のコミュニティ'
   ],
-  'Loading communities and schedules…': [
-    'Cargando comunidades y horarios…',
-    'Chargement des communautés et des horaires…',
-    '正在加载社区和日程…',
-    '커뮤니티와 일정을 불러오는 중…',
-    'コミュニティとスケジュールを読み込み中…'
+  'Loading communities…': [
+    'Cargando comunidades…',
+    'Chargement des communautés…',
+    '正在加载社区…',
+    '커뮤니티를 불러오는 중…',
+    'コミュニティを読み込み中…'
   ],
   'Could not load your communities: {error}': [
     'No se pudieron cargar tus comunidades: {error}',
@@ -845,6 +868,21 @@ const messages = {
     '이벤트를 삭제하지 못했습니다. 다시 시도해 주세요.',
     'イベントを削除できませんでした。もう一度お試しください。'
   ],
+  'Your session changed. Sign in again to delete this event.': [
+    'Tu sesión cambió. Volvé a iniciar sesión para eliminar este evento.',
+    'Votre session a changé. Reconnectez-vous pour supprimer cet événement.',
+    '你的登录状态已更改。请重新登录以删除此活动。',
+    '세션이 변경되었습니다. 이 이벤트를 삭제하려면 다시 로그인해 주세요.',
+    'セッションが変更されました。このイベントを削除するには、もう一度ログインしてください。'
+  ],
+  "Your browser couldn't keep your draft for sign-in. Copy what you wrote, then choose Sign In again to continue without it.":
+    [
+      'Tu navegador no pudo guardar tu borrador para iniciar sesión. Copiá lo que escribiste y elegí Iniciar sesión otra vez para continuar sin él.',
+      'Votre navigateur n’a pas pu conserver votre brouillon pour la connexion. Copiez ce que vous avez écrit, puis choisissez à nouveau Se connecter pour continuer sans lui.',
+      '你的浏览器无法为登录保留草稿。请复制你写的内容，然后再次选择登录，不保留草稿继续。',
+      '브라우저가 로그인하는 동안 초안을 보관하지 못했습니다. 작성한 내용을 복사한 다음 다시 로그인을 선택하면 초안 없이 계속합니다.',
+      'ブラウザがログイン用に下書きを保持できませんでした。書いた内容をコピーしてから、もう一度ログインを選ぶと下書きなしで続行します。'
+    ],
   'Check access again': [
     'Volver a verificar el acceso',
     'Vérifier à nouveau l’accès',
@@ -980,6 +1018,20 @@ const messages = {
     '显示下一个实时场景',
     '다음 라이브 장면 표시',
     '次のライブシーンを表示'
+  ],
+  'Show previous live events': [
+    'Mostrar eventos en vivo anteriores',
+    'Afficher les événements en direct précédents',
+    '显示上一个直播活动',
+    '이전 진행 중인 이벤트 표시',
+    '前の開催中のイベントを表示'
+  ],
+  'Show next live events': [
+    'Mostrar los siguientes eventos en vivo',
+    'Afficher les événements en direct suivants',
+    '显示下一个直播活动',
+    '다음 진행 중인 이벤트 표시',
+    '次の開催中のイベントを表示'
   ],
   'Repeats daily': [
     'Se repite diariamente',
@@ -1202,6 +1254,17 @@ const messages = {
     '(최근 24시간)',
     '（過去24時間）'
   ],
+  'Starting day': ['Día de inicio', 'Jour de début', '起始日期', '시작일', '開始日'],
+  'Previous month': ['Mes anterior', 'Mois précédent', '上个月', '이전 달', '前の月'],
+  'Next month': ['Mes siguiente', 'Mois suivant', '下个月', '다음 달', '次の月'],
+  'Arrow keys move between days, Home and End to the start and end of the week, Page Up and Page Down between months.':
+    [
+      'Las flechas mueven entre días, Inicio y Fin al comienzo y al final de la semana, Re Pág y Av Pág entre meses.',
+      'Les flèches passent d’un jour à l’autre, Début et Fin au début et à la fin de la semaine, Page précédente et Page suivante d’un mois à l’autre.',
+      '方向键在日期间移动，Home 和 End 移到一周的开始和结束，Page Up 和 Page Down 在月份间切换。',
+      '화살표 키로 날짜 사이를 이동하고, Home과 End로 주의 시작과 끝으로, Page Up과 Page Down으로 달 사이를 이동합니다.',
+      '矢印キーで日付間を移動し、Home と End で週の始めと終わりへ、Page Up と Page Down で月の間を移動します。'
+    ],
   Reject: ['Rechazar', 'Refuser', '拒绝', '거부', '却下する']
 } as const
 

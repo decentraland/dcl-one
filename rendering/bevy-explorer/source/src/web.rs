@@ -1,6 +1,9 @@
 use bevy::{
     asset::WasmLoaderHandle,
-    log::{BoxedLayer, Level, LogPlugin},
+    log::{
+        tracing_subscriber::{Layer, Registry},
+        BoxedLayer,
+    },
     prelude::*,
     render::{render_resource::PipelineCompilationHandler, renderer::RenderDevice},
     tasks::BoxedFuture,
@@ -8,21 +11,23 @@ use bevy::{
     winit::{UpdateMode, WinitSettings},
 };
 use bevy_console::ConsoleConfiguration;
+use common::sync::MutexExt;
 use common::{
     perf::{HudMainThreadCostDataPoint, LongAnimationFrameSums, ReactCommitSums},
     rpc::RpcResultSender,
+    sets::SceneSets,
     structs::{
-        AppConfig, CurrentRealm, EditorMode, PreviewMode, PrimaryUser, SessionGraphics,
-        StartupScenes, WorldHold,
+        AppConfig, CurrentRealm, EditorMode, PreviewMode, PrimaryUser, StartupScenes, WorldHold,
     },
     util::JsThread,
 };
+use console::log_ring::LogRingLayer;
 use dcl_wasm::init_runtime;
 use futures_lite::io::{AsyncReadExt, AsyncWriteExt};
 use input_manager::InputPriorities;
 use once_cell::sync::OnceCell;
 use perf_output::{layer::PerfLogLayer, stream::Stream};
-use scene_runner::vec3_to_parcel;
+use scene_runner::{update_scene::pointer_lock::ExitFullscreenRequest, vec3_to_parcel};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Mutex,
@@ -89,7 +94,7 @@ pub fn engine_set_hud_main_thread_cost(
             style_and_layout_time_sum_ms,
         }),
     };
-    let Ok(mut stored) = HUD_MAIN_THREAD_COST_WINDOW.try_lock() else {
+    let Some(mut stored) = HUD_MAIN_THREAD_COST_WINDOW.try_lock_ignore_poison() else {
         return false;
     };
     match stored.as_mut() {
@@ -105,6 +110,17 @@ pub fn engine_set_hud_main_thread_cost(
 #[wasm_bindgen]
 pub fn engine_set_perf_stream(path: String, csv: bool) {
     let _ = PERF_STREAM.set((path, csv));
+}
+
+/// The page's `?sceneLoop=legacy|relay|deadline|both`: the web scene loop's scheduling mode
+/// (`dcl_wasm::scene_loop_mode`). false for an unknown name, which leaves it as it was.
+#[wasm_bindgen]
+pub fn engine_set_scene_loop_mode(name: String) -> bool {
+    let mode = dcl_wasm::scene_loop_mode::SceneLoopMode::parse(&name);
+    if let Some(mode) = mode {
+        dcl_wasm::scene_loop_mode::set(mode);
+    }
+    mode.is_some()
 }
 
 /// What the engine queued for the benchmark stream and has not handed to the page: `{ csv, log }`,
@@ -147,9 +163,11 @@ extern "C" {
     #[wasm_bindgen(js_name = "__engineHeartbeat")]
     fn engine_heartbeat();
 
-    /// Mirror "an engine text field holds keyboard focus" to the page (boot.js stores it
-    /// on window.__engineTextFocus). The react HUD's hotkey handlers see key events before
-    /// the engine does (capture-phase window listener vs the canvas), and an engine-rendered
+    /// Mirror "something claims the keyboard" to the page (boot.js stores it on
+    /// window.__engineTextFocus): an engine text field, press-a-key capture, or the HUD's
+    /// declared text focus.
+    /// The react HUD's hotkey handlers see key events before the engine does
+    /// (capture-phase window listener vs the canvas), and an engine-rendered
     /// text field is invisible to their DOM-focus checks — this flag is how they know to
     /// leave keys alone while the user types into scene UI.
     #[wasm_bindgen(js_name = "__setEngineTextFocus")]
@@ -194,6 +212,12 @@ extern "C" {
     /// heartbeat stops now, and the page's crash watchdog stands down.
     #[wasm_bindgen(js_name = "__engineExit")]
     fn engine_exit();
+
+    /// The player's Cancel found nothing to close (`ExitFullscreenRequest`): boot.js leaves
+    /// fullscreen, through the web shell when the page runs inside it, and does nothing when the
+    /// page is not fullscreen or the HUD closes a surface the engine cannot see (the debug panel).
+    #[wasm_bindgen(js_name = "__bevyExitFullscreen")]
+    fn page_exit_fullscreen();
 }
 
 /// The page function [`perf_panic`] calls, looked up before calling it from a panic hook.
@@ -382,19 +406,24 @@ async fn read_config_file() -> Option<String> {
     None
 }
 
-/// The persisted home scene — the pinned realm (null = none pinned: the HUD substitutes its own
-/// default realm, since this runs before `engine_run` latches the base domain the engine would
-/// compose one from) + "x,y" parcel — as a JSON string. Valid after [`engine_init`] (it reads the
+/// The home that applies at startup (the stored sign-in's account's, else the last account's) —
+/// the pinned realm (null = none pinned: the HUD substitutes its own default realm, since this
+/// runs before `engine_run` latches the base domain the engine would compose one from), the
+/// "x,y" parcel and whether a home is pinned — as a JSON string. Valid after [`engine_init`] (it reads the
 /// loaded config); exposed so the HUD's places picker can target home from "Skip" BEFORE the
 /// engine is launched.
 #[wasm_bindgen]
 pub fn engine_home_scene() -> String {
-    let (realm, parcel) = INIT_DATA
-        .get()
-        .map(|config| (config.home_realm.clone(), config.home_location()))
-        .unwrap_or_else(|| (None, AppConfig::default().home_location()));
-    serde_json::json!({ "realm": realm, "parcel": format!("{},{}", parcel.x, parcel.y) })
-        .to_string()
+    let home = INIT_DATA.get().and_then(|config| config.startup_home());
+    let parcel = home
+        .as_ref()
+        .map_or(bevy::math::IVec2::ZERO, |home| home.location);
+    serde_json::json!({
+        "realm": home.as_ref().map(|home| &home.realm),
+        "parcel": format!("{},{}", parcel.x, parcel.y),
+        "pinned": home.is_some(),
+    })
+    .to_string()
 }
 
 /// Whether the terms are accepted on this install (the loaded config), so the HUD can launch a
@@ -484,7 +513,7 @@ pub fn engine_start(
     glue_url: String,
 ) -> Result<JsValue, JsValue> {
     let compute_threads = parse_options(&options)?
-        .client
+        .launch
         .compute_threads
         .map_or_else(default_compute_threads, |n| n as u32);
     let config = web_worker_config(glue_url, options, compute_threads);
@@ -565,11 +594,11 @@ pub fn engine_run(options: JsValue) -> Result<(), JsValue> {
     let options = parse_options(&options)?;
     let _ = LAUNCH_OPTIONS.set(options.clone());
     // the shared launch options' globals (src/launch.rs) — before anything composes a backend url
-    crate::launch::latch(&options.launch)
+    crate::launch::latch(&options.launch, None)
         .map_err(|e| JsValue::from_str(&format!("engine_run: {e}")))?;
     init_runtime();
 
-    let default_filter = "symphonia=warn";
+    let default_filter = "info,symphonia=warn";
     let filter = match std::option_env!("RUST_LOG") {
         Some(env) if !env.is_empty() => format!("{default_filter},{env}"),
         _ => default_filter.to_string(),
@@ -585,25 +614,19 @@ pub fn engine_run(options: JsValue) -> Result<(), JsValue> {
             console_hook(info);
         }));
     }
-    let decentraland_app = DecentralandApp::new(LogPlugin {
-        level: Level::INFO,
+    let decentraland_app = DecentralandApp::new(crate::logging::Logging {
         filter,
-        custom_layer: |_| {
-            // the benchmark log when the page streams it
+        record_layer: {
+            // the benchmark log when the page streams it, then the ring `/scene_logs` reads
             let benchmark_log = perf_output::stream::log_sink().map(PerfLogLayer::new);
+            let layer = <Option<PerfLogLayer> as Layer<Registry>>::and_then(
+                benchmark_log,
+                LogRingLayer::new(),
+            );
             // and in a `performance-profiler` build the scope profiler's layer
             #[cfg(feature = "performance-profiler")]
-            {
-                use bevy::log::tracing_subscriber::{Layer, Registry};
-                Some(
-                    Box::new(<Option<PerfLogLayer> as Layer<Registry>>::and_then(
-                        benchmark_log,
-                        crate::perf::profiled_scopes::profiled_scopes_layer(),
-                    )) as BoxedLayer,
-                )
-            }
-            #[cfg(not(feature = "performance-profiler"))]
-            benchmark_log.map(|layer| Box::new(layer) as BoxedLayer)
+            let layer = layer.and_then(crate::perf::profiled_scopes::profiled_scopes_layer());
+            Some(Box::new(layer) as BoxedLayer)
         },
     });
 
@@ -622,12 +645,17 @@ pub fn engine_run(options: JsValue) -> Result<(), JsValue> {
         .ok()
         .and_then(|scope| scope.navigator().user_agent().ok())
         .unwrap_or_default();
-    let text_bindings = if user_agent.contains("Mac") {
+    let macos = user_agent.contains("Mac");
+    let text_bindings = if macos {
         bevy_simple_text_input::TextInputNavigationBindings::macos_default()
     } else {
         bevy_simple_text_input::TextInputNavigationBindings::non_macos_default()
     };
     app.insert_resource(text_bindings);
+    // WebGPU on Metal misreads the GPU frame time (see `GpuFrameTimeUnreliable`)
+    if macos {
+        app.insert_resource(common::gpu_time::GpuFrameTimeUnreliable);
+    }
 
     // The systems that call the page hooks take `JsThread` so the multi-threaded
     // executor keeps them on this thread, off the compute workers (see `JsThread`).
@@ -635,6 +663,10 @@ pub fn engine_run(options: JsValue) -> Result<(), JsValue> {
     app.add_systems(Update, update_winit_fps)
         .add_systems(Update, update_url_params)
         .add_systems(Update, update_text_focus)
+        // in the frame of the Cancel (the sets are chained, `Input` first): the HUD hears of it
+        // apart from the frames and may close the debug panel before the next, and then its
+        // Cancel would leave fullscreen too
+        .add_systems(Update, exit_fullscreen.in_set(SceneSets::PostLoop))
         .add_systems(Last, engine_heartbeat_system);
     if perf_output::stream::started() {
         app.add_systems(Update, perf_stream_drain)
@@ -794,6 +826,8 @@ fn perf_flush() {
 #[derive(Resource)]
 struct PerfStreamEnd;
 
+// R14 exception: dropping the world is the last of the engine's code to run, so the page's perf
+// stream can only be flushed and ended here.
 impl Drop for PerfStreamEnd {
     fn drop(&mut self) {
         if perf_output::stream::mark_ended() {
@@ -806,6 +840,12 @@ impl Drop for PerfStreamEnd {
 /// Pings the JS watchdog each frame so it can detect a stalled engine loop.
 fn engine_heartbeat_system(_js: JsThread) {
     engine_heartbeat();
+}
+
+fn exit_fullscreen(mut requests: EventReader<ExitFullscreenRequest>, _js: JsThread) {
+    if requests.read().count() > 0 {
+        page_exit_fullscreen();
+    }
 }
 
 /// The value `engine_set_page_focus` last stored.
@@ -821,10 +861,7 @@ pub(crate) fn viewport_active() -> bool {
 /// Takes the HUD cost windows the page stored since the last take, summed; `None` when none
 /// arrived.
 pub(crate) fn take_hud_main_thread_cost_window() -> Option<HudMainThreadCostDataPoint> {
-    HUD_MAIN_THREAD_COST_WINDOW
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .take()
+    HUD_MAIN_THREAD_COST_WINDOW.lock_ignore_poison().take()
 }
 
 fn update_text_focus(priorities: Res<InputPriorities>, mut prev: Local<bool>, _js: JsThread) {
@@ -837,11 +874,10 @@ fn update_text_focus(priorities: Res<InputPriorities>, mut prev: Local<bool>, _j
 
 pub fn update_winit_fps(
     config: Res<AppConfig>,
-    session: Res<SessionGraphics>,
     mut winit: ResMut<WinitSettings>,
     mut last_target: Local<Option<usize>>,
 ) {
-    let fps_target = session.fps_target(&config);
+    let fps_target = config.graphics.fps_target;
     let target = if VIEWPORT_ACTIVE.load(Ordering::Relaxed) {
         fps_target.max(1)
     } else {
@@ -895,6 +931,8 @@ fn update_url_params(
             .scenes
             .iter()
             .skip(ui_scene.is_some() as usize)
+            // the flag's portables stay out, so a reload or a shared link follows the flag again
+            .filter(|scene| !scene.flagged)
             .map(|scene| scene.source.clone())
             .collect::<Vec<_>>();
 
@@ -912,8 +950,9 @@ fn update_url_params(
             realm: Some(server.to_owned()),
             position,
             preview: preview.is_preview,
-            // the default set is omitted so the canonical url stays clean (the page doesn't know it)
-            portables: portables.filter(|p| p != system_api_types::web_params::DEFAULT_PORTABLES),
+            portables: launched.launch.url_portables(portables),
+            // the host's call for this load, never a link's
+            bundled_portables: None,
             ..launched.launch
         },
         client: ClientOptions {
@@ -923,6 +962,7 @@ fn update_url_params(
             hold_world: false,
             session_id: None,
             campaign_anon_user_id: None,
+            referrer: None,
             ..launched.client
         },
     };
