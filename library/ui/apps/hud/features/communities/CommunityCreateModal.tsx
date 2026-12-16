@@ -18,6 +18,7 @@ import getANameArt from '../../assets/communities/get-a-name.png'
 import type { CommunitySave, CreateCommunityInput, UpdateCommunityInput } from '../session/useEngineSession'
 import { useSession } from '../session/SessionContext'
 import { siteUrl } from '@hud-host'
+import { useShopLinks } from '../shop/whereShopOpens'
 import { withUtm } from '@explorer-core/lib/utm'
 import styles from './CommunityCreateModal.module.css'
 
@@ -31,7 +32,6 @@ const VISIBILITY = [
   { value: 'unlisted', label: 'Unlisted' }
 ] as const
 
-const NAMES_URL = siteUrl('/marketplace/names/claim')
 /** What the NAME gate's "World" links to: the blog's guide to Worlds. */
 const worldsUrl = (): string => `${withUtm(siteUrl('/blog/about-decentraland/decentraland-worlds-your-own-virtual-space'))}&utm_campaign=communities`
 const CONTENT_POLICY_URL = siteUrl('/content')
@@ -149,6 +149,8 @@ export function CommunityCreateModal({
   /** Announce entered details, so a stray backdrop click can't bin them. */
   onDirtyChange?: (dirty: boolean) => void
 }): React.JSX.Element {
+  // GET A NAME: the in-world Shop's Names where this HUD runs it; otherwise the claim page on the web.
+  const shop = useShopLinks()
   // the values the form opens with: the community's when editing, unity-explorer's defaults otherwise
   const initial = useRef({
     name: editing?.name ?? '',
@@ -325,7 +327,7 @@ export function CommunityCreateModal({
         </p>
         <div className={styles.gateBtns}>
           <button type="button" className={styles.gateCancel} onClick={onClose}>CANCEL</button>
-          <button type="button" className={styles.gateGetName} onClick={() => openLink(NAMES_URL)}>
+          <button type="button" className={styles.gateGetName} onClick={shop.names}>
             <MaskIcon src={verifiedIcon} size={14} />
             GET A NAME
           </button>
