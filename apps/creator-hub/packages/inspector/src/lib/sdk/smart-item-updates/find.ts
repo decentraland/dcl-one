@@ -5,13 +5,13 @@ import type { AssetComposite } from '@dcl/asset-packs';
 import { DIRECTORY, withAssetDir } from '../../data-layer/host/fs-utils';
 import type { DataLayerRpcClient } from '../../data-layer/types';
 import type { Asset, AssetPack } from '../../logic/catalog';
-import { COMPOSITE_PATH, getAssetFolderName } from '../../logic/catalog';
+import { COMPOSITE_PATH, getAssetFolderName, getVersionedCompositePath } from '../../logic/catalog';
 import type { EditorComponents, SdkComponents } from '../components';
 import { CoreComponents, EditorComponentNames } from '../components';
 import { cleanComposite, matchEntities, readEntities, similarity } from './composite';
 
 /** The version of an item placed before items recorded theirs. */
-const UNRECORDED_VERSION = 1;
+export const UNRECORDED_VERSION = 1;
 
 /** A copy of an outdated item in the scene. */
 export type PlacedItem = {
@@ -102,19 +102,19 @@ function parseComposite(content: Uint8Array): AssetComposite | null {
   }
 }
 
-/** The composite each folder was last filled from, through a method every data-layer host has. */
+/** The composite at each path, through a method every data-layer host has. */
 async function readComposites(
   dataLayer: Pick<DataLayerRpcClient, 'getFile'>,
-  folders: Iterable<string>,
+  paths: Iterable<string>,
 ): Promise<Map<string, AssetComposite>> {
   const composites = new Map<string, AssetComposite>();
   await Promise.all(
-    [...folders].map(async folder => {
-      const composite = await dataLayer.getFile({ path: `${folder}/${COMPOSITE_PATH}` }).then(
+    [...new Set(paths)].map(async path => {
+      const composite = await dataLayer.getFile({ path }).then(
         ({ content }) => parseComposite(content),
         () => null,
       );
-      if (composite) composites.set(folder, composite);
+      if (composite) composites.set(path, composite);
     }),
   );
   return composites;
@@ -159,18 +159,35 @@ export async function findOutdatedItems(
     const source = getSource(entity);
     return source ? [{ entity, ...source }] : [];
   });
-  const composites = await readComposites(dataLayer, new Set(sources.map(({ folder }) => folder)));
+  const compositePath = (folder: string) => `${folder}/${COMPOSITE_PATH}`;
+  const composites = await readComposites(
+    dataLayer,
+    sources.map(({ folder }) => compositePath(folder)),
+  );
 
   const SmartItem = engine.getComponent(
     EditorComponentNames.SmartItem,
   ) as EditorComponents['SmartItem'];
   const Transform = engine.getComponent(TransformEngine.componentId) as SdkComponents['Transform'];
+  // A copy placed beside older ones has the composite of its version in a file of its own.
+  const versionedPath = (folder: string, entity: Entity) => {
+    const version = SmartItem.getOrNull(entity)?.version;
+    const isInFolder = version === composites.get(compositePath(folder))?.version;
+    return version === undefined || isInFolder
+      ? null
+      : `${folder}/${getVersionedCompositePath(version)}`;
+  };
+  const versioned = await readComposites(
+    dataLayer,
+    sources.flatMap(({ entity, folder }) => versionedPath(folder, entity) ?? []),
+  );
   const partOfItem = new Set<Entity>();
   const outdated: PlacedItem[] = [];
   for (const { entity, asset, folder, recorded } of sources) {
     // The scene may have changed while the files were read.
     if (partOfItem.has(entity) || !getSource(entity)) continue;
-    const placedFrom = composites.get(folder) ?? null;
+    const inFolder = composites.get(compositePath(folder));
+    const placedFrom = versioned.get(versionedPath(folder, entity) ?? '') ?? inFolder ?? null;
     const composite = placedFrom ?? cleanComposite(asset.composite);
     const [{ components }] = readEntities(composite);
     // A root with nothing of its own is recognised by its parts.
@@ -182,11 +199,10 @@ export async function findOutdatedItems(
     if (!parts.includes(entity)) continue;
     for (const part of parts) partOfItem.add(part);
 
-    const folderVersion = placedFrom?.version ?? UNRECORDED_VERSION;
-    const version = SmartItem.getOrNull(root)?.version ?? folderVersion;
+    const version = SmartItem.getOrNull(root)?.version ?? inFolder?.version ?? UNRECORDED_VERSION;
     if (version >= (asset.version ?? UNRECORDED_VERSION)) continue;
-    // The folder keeps the composite of its older copies, whose defaults are not those of this one.
-    const isPlacedFrom = version === folderVersion;
+    // The defaults of another version are not those of this copy.
+    const isPlacedFrom = version === (placedFrom?.version ?? UNRECORDED_VERSION);
     outdated.push({ root, asset, folder, version, placedFrom: isPlacedFrom ? placedFrom : null });
   }
   return outdated;
@@ -195,7 +211,8 @@ export async function findOutdatedItems(
 /**
  * Whether the scene has copies of `asset` from an older version than the catalog's. Their folder
  * has to keep the composite they came from: it is what says they are outdated, and what their
- * values are compared with when they are updated.
+ * values are compared with when they are updated. That of a new copy goes to a path of its own
+ * (`getVersionedCompositePath`).
  */
 export async function hasOutdatedCopies(
   engine: IEngine,

@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 2,
   "components": [
     {
       "name": "core::Transform",

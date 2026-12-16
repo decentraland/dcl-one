@@ -66,6 +66,24 @@ describe('findOutdatedItems', () => {
     ]);
   });
 
+  it('should compare each copy with the composite of its own version', async () => {
+    const recent = scene.place(NEW_BUTTON, NEW_BUTTON.composite, { recorded: true });
+    const old = scene.place(NEW_BUTTON, OLD_BUTTON);
+    scene.files.set('assets/asset-packs/big_button/composite.v2.json', NEW_BUTTON.composite);
+    const latest = createAsset('Big Button', { ...NEW_BUTTON.composite, version: 3 });
+
+    expect(await scene.find(latest)).toEqual([
+      expect.objectContaining({
+        root: recent,
+        placedFrom: expect.objectContaining({ version: 2 }),
+      }),
+      expect.objectContaining({
+        root: old,
+        placedFrom: expect.objectContaining({ version: OLD_BUTTON.version }),
+      }),
+    ]);
+  });
+
   it('should find every copy of an item once, whatever its parts', async () => {
     const first = scene.place(NEW_SIGN, OLD_SIGN);
     const second = scene.place(NEW_SIGN, OLD_SIGN, { parent: first });

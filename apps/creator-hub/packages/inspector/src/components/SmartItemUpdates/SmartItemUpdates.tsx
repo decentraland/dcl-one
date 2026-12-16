@@ -20,10 +20,18 @@ import {
   type UpdateNotice,
 } from '../../lib/sdk/smart-item-updates';
 import { ROOT } from '../../lib/sdk/tree';
-import { getAssetCatalog, getDataLayerInterface } from '../../redux/data-layer';
+import {
+  getAssetCatalog,
+  getDataLayerInterface,
+  type IDataLayer,
+  refreshUndoRedoState,
+} from '../../redux/data-layer';
 import { useAppDispatch } from '../../redux/hooks';
 import { formatLabel } from '../EntityInspector/ScriptInspector/ScriptParamField/labels';
 import { SmartItemUpdateModal, type Warnings } from './SmartItemUpdateModal';
+
+const UNDO_CHECK_MS = 250;
+const UNDO_CHECKS = 40;
 
 type Pending = { items: PlacedItem[]; warnings: Warnings };
 
@@ -32,6 +40,17 @@ function notify(notice: SmartItemsNotice): void {
   getSceneClient()
     ?.notifySmartItems(notice)
     .catch(error => console.error('Failed to notify about the smart items:', error));
+}
+
+/**
+ * Waits until the host has something to undo. It files a change once the scene is saved, which for
+ * this many items is after the editor asked whether there is one.
+ */
+async function waitForUndo(dataLayer: NonNullable<IDataLayer>): Promise<void> {
+  for (let check = 0; check < UNDO_CHECKS; check++) {
+    if ((await dataLayer.getUndoRedoState({})).canUndo) return;
+    await new Promise(resolve => setTimeout(resolve, UNDO_CHECK_MS));
+  }
 }
 
 async function findItems(sdk: SdkContextValue): Promise<PlacedItem[]> {
@@ -96,6 +115,10 @@ const SmartItemUpdates = withSdk(({ sdk }) => {
       if (!updated) return notify({ status: 'failed', count });
       dispatch(getAssetCatalog());
       notify({ status: 'updated', count: updated, failed: count - updated });
+      if (!dataLayer) return;
+      waitForUndo(dataLayer)
+        .then(() => dispatch(refreshUndoRedoState()))
+        .catch(error => console.error('Failed to look for the undo of the update:', error));
     },
     [dispatch],
   );

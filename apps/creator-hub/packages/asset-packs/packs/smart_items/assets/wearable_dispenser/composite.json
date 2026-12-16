@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 2,
   "components": [
     {
       "name": "core::Transform",
@@ -51,7 +51,7 @@
       "data": {
         "513": {
           "json": {
-            "volume": 0.5,
+            "volume": 0.55,
             "audioClipUrl": "{assetPath}/button-sound.mp3"
           }
         }

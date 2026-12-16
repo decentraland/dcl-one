@@ -1,4 +1,9 @@
-import type { Entity, IEngine, TransformType } from '@dcl/ecs';
+import type {
+  Entity,
+  IEngine,
+  LastWriteWinElementSetComponentDefinition,
+  TransformType,
+} from '@dcl/ecs';
 import type { AssetComposite } from '@dcl/asset-packs';
 import { ActionType, getNextId } from '@dcl/asset-packs';
 
@@ -18,7 +23,7 @@ import {
   readEntities,
   readValues,
 } from './composite';
-import type { PlacedItem } from './find';
+import { type PlacedItem, UNRECORDED_VERSION } from './find';
 import { convertWiring, LEGACY_WIRING } from './legacy';
 import { isEqual, mergeThreeWay } from './merge';
 
@@ -483,7 +488,9 @@ function writeUpdate(engine: IEngine, plans: readonly ItemPlan[], reverts: (() =
     for (const { id, component: name, value } of changes) {
       const entity = entities.get(id);
       if (entity === undefined) continue;
-      const component = engine.getComponent(name) as SdkComponents['GltfContainer'];
+      const component = engine.getComponent(
+        name,
+      ) as LastWriteWinElementSetComponentDefinition<unknown>;
       remember(component, entity);
       if (name === CoreComponents.SYNC_COMPONENTS) remember(NetworkEntity, entity);
       if (value === null) {
@@ -492,7 +499,7 @@ function writeUpdate(engine: IEngine, plans: readonly ItemPlan[], reverts: (() =
       } else if (name === CoreComponents.TRANSFORM) {
         Object.assign(Transform.getMutable(entity), value);
       } else {
-        component.createOrReplace(entity, tokens.write(name, value) as { src: string });
+        component.createOrReplace(entity, tokens.write(name, value));
         if (name === CoreComponents.SYNC_COMPONENTS && !NetworkEntity.has(entity)) {
           NetworkEntity.create(entity, {
             entityId: enumEntity.getNextEnumEntityId(),
@@ -504,7 +511,7 @@ function writeUpdate(engine: IEngine, plans: readonly ItemPlan[], reverts: (() =
     remember(SmartItem, item.root);
     SmartItem.createOrReplace(item.root, {
       assetId: item.asset.id,
-      version: item.asset.version!,
+      version: item.asset.version ?? UNRECORDED_VERSION,
     });
   }
 }

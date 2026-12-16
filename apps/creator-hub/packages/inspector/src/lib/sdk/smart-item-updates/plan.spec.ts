@@ -192,6 +192,22 @@ describe('updating placed smart items', () => {
     expect(scene.get(text, CoreComponents.SYNC_COMPONENTS)).toEqual(sync);
   });
 
+  it('should compare a copy placed beside older ones with the defaults of its version', async () => {
+    const recent = scene.place(NEW_SIGN, NEW_SIGN.composite, { recorded: true });
+    const old = scene.place(NEW_SIGN, OLD_SIGN);
+    scene.files.set('assets/asset-packs/road_sign/composite.v2.json', NEW_SIGN.composite);
+    const latest = structuredClone({ ...NEW_SIGN.composite, version: 3 });
+    const text = latest.components.find(({ name }) => name === CoreComponents.TEXT_SHAPE)!;
+    text.data['513'] = { json: { text: 'Hello', fontSize: 4 } };
+    await scene.update(createAsset('Road Sign', latest));
+
+    for (const root of [recent, old]) {
+      expect(scene.get(childOf(scene.engine, root), CoreComponents.TEXT_SHAPE)).toMatchObject({
+        fontSize: 4,
+      });
+    }
+  });
+
   it('should not add again the part of a copy newer than the composite in its folder', async () => {
     const root = scene.place(NEW_SIGN, NEW_SIGN.composite, { recorded: true });
     const [, ...components] = NEW_SIGN.composite.components;

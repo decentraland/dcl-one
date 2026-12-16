@@ -260,6 +260,12 @@ class PlanTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(pull_request(path)['smart-items'], runs)
 
+    def test_a_push_to_main_runs_the_version_check(self):
+        for event, runs in (('push', 'true'), ('workflow_dispatch', 'false')):
+            with self.subTest(event=event):
+                out = ci.plan(event, '', [], labels_never_read, selection(), ci.e2e_importers())
+                self.assertEqual(out['smart-items'], runs)
+
     def test_labels_the_api_cannot_read_count_as_no_label(self):
         out = pull_request(E2E + 'Transform.spec.ts', action='synchronize', read_labels=unreadable_labels)
         self.assertEqual((out['required'], out['run'], out['state'], out['remove-label']),

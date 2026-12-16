@@ -155,7 +155,9 @@ def plan(event, action, changed, read_labels, selection, importers, event_at=Non
     """
     label = selection['label']
     if event != 'pull_request':
-        return {'creator-hub': 'true', 'smart-items': 'false', 'required': 'true', 'run': 'true', 'inspector': 'true',
+        # On main the version check compares a push with the one before it: two pull requests can each
+        # raise an item to the same version, and only the merge of the second one shows it.
+        return {'creator-hub': 'true', 'smart-items': 'true' if event == 'push' else 'false', 'required': 'true', 'run': 'true', 'inspector': 'true',
                 'inspector-specs': '', 'creator-hub-offline': 'true',
                 'creator-hub-live': 'true' if selection['live'] else 'false',
                 'remove-label': 'false', 'state': 'pending', 'description': 'Running every suite', 'rows': []}

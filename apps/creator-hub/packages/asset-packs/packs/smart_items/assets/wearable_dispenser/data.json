@@ -5,5 +5,5 @@
   "tags": ["wearable", "dispenser", "reward", "collections", "collectible", "clothing"],
   "description": "A wearable dispenser that gifts the player a wearable from a Rewards server campaign when the player clickson it.",
   "author": "Decentraland Foundation",
-  "version": 3
+  "version": 2
 }

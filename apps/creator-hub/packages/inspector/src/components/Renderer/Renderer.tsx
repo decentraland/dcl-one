@@ -21,6 +21,7 @@ import { ROOT } from '../../lib/sdk/tree';
 import type { CustomAsset } from '../../lib/logic/catalog';
 import {
   COMPOSITE_PATH,
+  getVersionedCompositePath,
   getAssetById,
   isFileOnly,
   isGround,
@@ -315,10 +316,12 @@ const Renderer: React.FC = () => {
   };
 
   // See `hasOutdatedCopies`: the composite in the folder belongs to the older copies.
-  const keepsComposite = async (asset: Asset) => {
+  const getCompositeRename = async (asset: Asset) => {
     const dataLayer = getDataLayerInterface();
-    if (!sdk || !dataLayer) return false;
-    return hasOutdatedCopies(sdk.engine, dataLayer, asset);
+    if (!sdk || !dataLayer || asset.version === undefined) return undefined;
+    if (!(await hasOutdatedCopies(sdk.engine, dataLayer, asset))) return undefined;
+    const compositePath = getVersionedCompositePath(asset.version);
+    return (path: string) => (path === COMPOSITE_PATH ? compositePath : path);
   };
 
   const importCustomAsset = async (asset: CustomAsset) => {
@@ -363,9 +366,8 @@ const Renderer: React.FC = () => {
     const position = await getDropPosition();
 
     setIsLoading(true);
-    const keepComposite = await keepsComposite(asset);
     const result = await importCatalogAssetToFilesystem(asset, {
-      skipContent: path => keepComposite && path === COMPOSITE_PATH,
+      renameContent: await getCompositeRename(asset),
     });
     if (!isMounted()) return;
     setIsLoading(false);
@@ -408,10 +410,10 @@ const Renderer: React.FC = () => {
     if (kind === 'image') position.y += 0.5;
 
     setIsLoading(true);
-    const keepComposite = await keepsComposite(template);
+    const renameContent = await getCompositeRename(template);
     const result = await importCatalogAssetToFilesystem(template, {
-      skipContent: path =>
-        isTemplateMedia(kind, path) || (keepComposite && path === COMPOSITE_PATH),
+      skipContent: path => isTemplateMedia(kind, path),
+      renameContent,
     });
     if (!isMounted()) return;
     setIsLoading(false);

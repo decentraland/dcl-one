@@ -11,7 +11,8 @@ layout of the JSON files are no change; a new item may start at any version. An 
 The base is the merge base of HEAD with --base, and the working tree is compared, so the check
 also sees changes that are not committed. CI runs it on the pull request's merge commit with
 --base HEAD^1, the tip of the target branch, so a pull request fails once another one that raised the
-item to the same version is merged. GitHub does not run the check again by itself after that merge.
+item to the same version is merged. GitHub does not run the check again by itself after that merge, so
+CI also runs it on each push to main, against the commit before it.
 
   tooling/smart-item-version-check.py                 check against origin/main
   tooling/smart-item-version-check.py --base <ref>    check against another ref

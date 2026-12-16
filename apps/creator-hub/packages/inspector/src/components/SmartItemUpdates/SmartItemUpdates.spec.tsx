@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   HalfUpdatedError: class extends Error {},
   updateItems: vi.fn(),
   getDataLayerInterface: vi.fn(),
+  getUndoRedoState: vi.fn(),
   notifySmartItems: vi.fn(),
   dispatch: vi.fn(),
   sdk: {
@@ -31,6 +32,7 @@ vi.mock('../../lib/rpc/scene', () => ({
 vi.mock('../../redux/data-layer', () => ({
   getAssetCatalog: () => 'get-asset-catalog',
   getDataLayerInterface: mocks.getDataLayerInterface,
+  refreshUndoRedoState: () => 'refresh-undo-redo-state',
 }));
 vi.mock('../../redux/hooks', () => ({ useAppDispatch: () => mocks.dispatch }));
 vi.mock('../../lib/sdk/smart-item-updates', () => ({
@@ -64,7 +66,8 @@ describe('SmartItemUpdates', () => {
   beforeEach(() => {
     mocks.sdk.components.Scene.has.mockReturnValue(true);
     mocks.notifySmartItems.mockResolvedValue(undefined);
-    mocks.getDataLayerInterface.mockReturnValue({});
+    mocks.getDataLayerInterface.mockReturnValue({ getUndoRedoState: mocks.getUndoRedoState });
+    mocks.getUndoRedoState.mockResolvedValue({ canUndo: true });
     mocks.findUpdatableItems.mockResolvedValue(ITEMS);
     mocks.updateItems.mockImplementation(async (_sdk, _dataLayer, items) => items);
     mocks.findNotices.mockResolvedValue([]);
@@ -150,6 +153,17 @@ describe('SmartItemUpdates', () => {
     confirm();
 
     await waitFor(() => expect(notices().at(-1)).toMatchObject({ status: 'half-updated' }));
+  });
+
+  it('should offer the undo once the host has it', async () => {
+    mocks.getUndoRedoState.mockResolvedValueOnce({ canUndo: false });
+    await askForUpdate();
+    confirm();
+
+    await waitFor(() => expect(mocks.getUndoRedoState).toHaveBeenCalledTimes(1));
+    expect(mocks.dispatch).not.toHaveBeenCalledWith('refresh-undo-redo-state');
+    await waitFor(() => expect(mocks.dispatch).toHaveBeenCalledWith('refresh-undo-redo-state'));
+    expect(mocks.getUndoRedoState).toHaveBeenCalledTimes(2);
   });
 
   it('should say so when no item is outdated anymore', async () => {

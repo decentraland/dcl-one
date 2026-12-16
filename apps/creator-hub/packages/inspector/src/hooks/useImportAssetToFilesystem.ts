@@ -21,6 +21,8 @@ const isAssetFile = (value: string): boolean => value.endsWith('.gltf') || value
 type ImportCatalogAssetOptions = {
   // Leaves matching content files out of the import (the thumbnail is always kept).
   skipContent?: (path: string) => boolean;
+  /** The path a file of the item gets in its folder, when it isn't its own. */
+  renameContent?: (path: string) => string;
 };
 
 export function useImportAssetToFilesystem() {
@@ -37,7 +39,7 @@ export function useImportAssetToFilesystem() {
   );
 
   const importCatalogAssetToFilesystem = useCallback(
-    async (asset: Asset, { skipContent }: ImportCatalogAssetOptions = {}) => {
+    async (asset: Asset, { skipContent, renameContent }: ImportCatalogAssetOptions = {}) => {
       const fileContent: Record<string, Uint8Array> = {};
       const destFolder = DIRECTORY.ASSET_PACKS;
       const assetPackageName = getAssetFolderName(asset);
@@ -63,7 +65,7 @@ export function useImportAssetToFilesystem() {
               } else if (path === ANIMATED_PREVIEW_PATH) {
                 animatedThumbnail = content;
               } else {
-                fileContent[path] = content;
+                fileContent[renameContent?.(path) ?? path] = content;
               }
             } catch (err) {
               console.error('Error fetching an asset import ' + path);
