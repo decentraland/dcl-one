@@ -692,7 +692,7 @@ async fn an_api_replica_without_a_renderer_sweeps_all_realms_on_takeover() {
     assert_eq!(jobs.leases().unwrap().held(), ["imposters-bake-sweep"]);
     assert!(stored(&pool, 1).await.is_none());
 
-    // Both statements from a late pass roll back once a new generation owns the sweep.
+    // A superseded generation cannot commit even its first batch.
     assert!(a.enqueue(REALM, tile(2), false, 9).await.unwrap().queued());
     let claim = a
         .claim(REALM, Duration::from_secs(60))
@@ -711,39 +711,39 @@ async fn an_api_replica_without_a_renderer_sweeps_all_realms_on_takeover() {
     );
     assert_eq!(stored(&pool, 2).await.unwrap().0, "baking");
     assert_eq!(stored(&pool, 3).await.unwrap().0, "queued");
-    // Hold the only deletable row until both DELETE statements are blocked.
-    // This forces overlapping passes even on a single-threaded runtime.
+    // Lock both kinds of work while another realm still has eligible rows.
     let mut blocker = pool.begin().await.unwrap();
-    sqlx::query_scalar::<_, i32>("SELECT x FROM ops.imposter_bakes WHERE realm = $1 AND level = 0 AND x = 3 AND y = 7 FOR UPDATE")
+    sqlx::query("SELECT x FROM ops.imposter_bakes WHERE realm = $1 AND x IN (2,3) FOR UPDATE")
         .bind(REALM)
-        .fetch_one(&mut *blocker)
+        .fetch_all(&mut *blocker)
         .await
         .unwrap();
-    let release = async {
-        loop {
-            let waiting: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM pg_stat_activity
-                 WHERE datname = current_database() AND wait_event_type = 'Lock'
-                   AND query LIKE 'DELETE FROM ops.imposter_bakes %'",
-            )
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            if waiting == 2 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        blocker.commit().await.unwrap();
-    };
-    let (first, second, ()) = tokio::time::timeout(Duration::from_secs(10), async {
-        tokio::join!(a.sweep(None), a.sweep(None), release)
+    sqlx::query(
+        "INSERT INTO ops.imposter_bakes (realm,level,x,y,status,not_before)
+        VALUES ('peer',0,1,7,'resting',now() - interval '2 hours'),
+               ('peer',0,2,7,'baking',now() - interval '2 hours')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (first, second) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(a.sweep(None), a.sweep(None))
     })
     .await
     .unwrap();
     let (first, second) = (first.unwrap(), second.unwrap());
     assert_eq!(first.deleted + second.deleted, 1);
     assert_eq!(first.requeued + second.requeued, 1);
+    assert_eq!(stored(&pool, 2).await.unwrap().0, "baking");
+    assert_eq!(stored(&pool, 3).await.unwrap().0, "queued");
+    blocker.commit().await.unwrap();
+    assert_eq!(
+        a.sweep(None).await.unwrap(),
+        Swept {
+            deleted: 1,
+            requeued: 1
+        }
+    );
     assert!(!a.release(REALM, &claim, Duration::ZERO).await.unwrap());
     for replica in [&jobs, &old] {
         assert!(replica.shutdown(Duration::from_secs(5)).await.is_empty());

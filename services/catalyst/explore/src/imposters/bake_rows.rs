@@ -216,8 +216,8 @@ pub trait BakeRows: Send + Sync + std::fmt::Debug {
     /// older than [`QUEUED_RETENTION`] and queued rows with failures older
     /// than [`FAILURE_RETENTION`], then queues again, as new, the `baking` rows
     /// [`BAKING_RETENTION`] past their expiry. The SQL implementation checks
-    /// the supplied generation at commit. With `None`, concurrent replicas
-    /// rely on PostgreSQL rechecking the updated row's state and deadline.
+    /// the supplied generation before each batch commits. Concurrent passes
+    /// skip locked tiles and revisit them on a later pass.
     async fn sweep(&self, fence: Option<&Fence>) -> Result<Swept>;
     /// The open rows of `realm` and its tiles refused at `max_failures`.
     async fn snapshot(&self, realm: &str, max_failures: u32) -> Result<Snapshot>;
@@ -500,38 +500,71 @@ impl BakeRows for PgBakeRows {
     }
 
     async fn sweep(&self, fence: Option<&Fence>) -> Result<Swept> {
-        let mut tx = self.pool.begin().await?;
-        let deleted = sqlx::query(
-            "DELETE FROM ops.imposter_bakes \
-              WHERE (status = 'resting' AND failures = 0 \
-                     AND not_before <= timezone('UTC', now())) \
-                 OR (status = 'resting' AND failures > 0 \
-                     AND not_before <= timezone('UTC', now()) - make_interval(secs => $1)) \
-                 OR (status = 'queued' AND failures = 0 \
-                     AND queued_at <= timezone('UTC', now()) - make_interval(secs => $2)) \
-                 OR (status = 'queued' AND failures > 0 \
-                     AND queued_at <= timezone('UTC', now()) - make_interval(secs => $1))",
-        )
-        .bind(FAILURE_RETENTION.as_secs_f64())
-        .bind(QUEUED_RETENTION.as_secs_f64())
-        .execute(&mut *tx)
-        .await
-        .context("sweeping the bake rows")?
-        .rows_affected();
-        let requeued = sqlx::query(
-            "UPDATE ops.imposter_bakes \
-                SET status = 'queued', queued_at = timezone('UTC', now()), \
-                    not_before = timezone('UTC', now()), updated_at = timezone('UTC', now()) \
-              WHERE status = 'baking' \
-                AND not_before <= timezone('UTC', now()) - make_interval(secs => $1)",
-        )
-        .bind(BAKING_RETENTION.as_secs_f64())
-        .execute(&mut *tx)
-        .await
-        .context("queueing the bakes without a baker again")?
-        .rows_affected();
-        crate::jobs::check_fence(fence, &mut tx).await?;
-        tx.commit().await?;
+        // Bound both phases independently so a backlog cannot starve reclamation.
+        const BATCH: i64 = 256;
+        const MAX_BATCHES: usize = 16;
+        let mut deleted = 0;
+        for _ in 0..MAX_BATCHES {
+            let mut tx = self.pool.begin().await?;
+            let count = sqlx::query(
+                "WITH victims AS (
+                    SELECT realm, level, x, y FROM ops.imposter_bakes
+                    WHERE (status = 'resting' AND failures = 0
+                     AND not_before <= timezone('UTC', now()))
+                 OR (status = 'resting' AND failures > 0
+                     AND not_before <= timezone('UTC', now()) - make_interval(secs => $1))
+                 OR (status = 'queued' AND failures = 0
+                     AND queued_at <= timezone('UTC', now()) - make_interval(secs => $2))
+                 OR (status = 'queued' AND failures > 0
+                     AND queued_at <= timezone('UTC', now()) - make_interval(secs => $1))
+                    ORDER BY realm, level, x, y LIMIT $3 FOR UPDATE SKIP LOCKED
+                 )
+                 DELETE FROM ops.imposter_bakes b USING victims v
+                 WHERE (b.realm,b.level,b.x,b.y) = (v.realm,v.level,v.x,v.y)",
+            )
+            .bind(FAILURE_RETENTION.as_secs_f64())
+            .bind(QUEUED_RETENTION.as_secs_f64())
+            .bind(BATCH)
+            .execute(&mut *tx)
+            .await
+            .context("sweeping the bake rows")?
+            .rows_affected();
+            crate::jobs::check_fence(fence, &mut tx).await?;
+            tx.commit().await?;
+            deleted += count;
+            if count < BATCH as u64 {
+                break;
+            }
+        }
+        let mut requeued = 0;
+        for _ in 0..MAX_BATCHES {
+            let mut tx = self.pool.begin().await?;
+            let count = sqlx::query(
+                "WITH abandoned AS (
+                    SELECT realm, level, x, y FROM ops.imposter_bakes
+                    WHERE status = 'baking'
+                      AND not_before <= timezone('UTC', now()) - make_interval(secs => $1)
+                    ORDER BY realm, level, x, y LIMIT $2 FOR UPDATE SKIP LOCKED
+                 )
+                 UPDATE ops.imposter_bakes b
+                 SET status = 'queued', queued_at = timezone('UTC', now()),
+                     not_before = timezone('UTC', now()), updated_at = timezone('UTC', now())
+                 FROM abandoned a
+                 WHERE (b.realm,b.level,b.x,b.y) = (a.realm,a.level,a.x,a.y)",
+            )
+            .bind(BAKING_RETENTION.as_secs_f64())
+            .bind(BATCH)
+            .execute(&mut *tx)
+            .await
+            .context("queueing the bakes without a baker again")?
+            .rows_affected();
+            crate::jobs::check_fence(fence, &mut tx).await?;
+            tx.commit().await?;
+            requeued += count;
+            if count < BATCH as u64 {
+                break;
+            }
+        }
         Ok(Swept { deleted, requeued })
     }
 
