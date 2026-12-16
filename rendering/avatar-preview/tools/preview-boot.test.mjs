@@ -91,15 +91,16 @@ async function preview(backend, missingCache = false, files = null, initialise =
   });
   await module.link(() => assert.fail('unexpected static import'));
   await module.evaluate();
+  const message = (data, source = window, origin = location.origin) => listeners.message({ source, origin, data });
   // a host's `update` message; the page's listener is async, so wait for the apply it starts
-  const update = async (options) => {
-    await listeners.message({ data: { type: 'update', payload: { options } } });
+  const update = async (options, source, origin) => {
+    await message({ type: 'update', payload: { options } }, source, origin);
     await new Promise((resolve) => setTimeout(resolve, 0));
   };
   // a host's controller request; the page answers with `controller_response`
   const request = (namespace, method, params = []) => {
     const id = `host${messages.length}`;
-    listeners.message({ data: { type: 'controller_request', payload: { id, namespace, method, params } } });
+    message({ type: 'controller_request', payload: { id, namespace, method, params } });
     return id;
   };
   // a plain copy: the page's objects come from the test's own realm, which deepStrictEqual tells apart
@@ -121,7 +122,8 @@ async function preview(backend, missingCache = false, files = null, initialise =
   const rejection = (reason) => listeners.unhandledrejection({ reason });
   // any other window error, as the browser reports it
   const windowError = (event) => listeners.error(event);
-  return { boot: () => module.namespace.boot({ canvas: '#preview' }), messages, commands, update, request, response, engine: send, fatal, rejection, windowError, click, switcher, stored, imports, trims, fetches, started: () => started };
+  const park = (source, origin) => message({ type: 'park' }, source, origin);
+  return { message, park, boot: () => module.namespace.boot({ canvas: '#preview' }), messages, commands, update, request, response, engine: send, fatal, rejection, windowError, click, switcher, stored, imports, trims, fetches, started: () => started };
 }
 
 test('timings stay in the preview and retain only the last mark of each kind', async () => {
@@ -1239,6 +1241,57 @@ test("disableDefaultWearables leaves a profile's wearables off, keeping its body
 
 // the host messages that tell a start from a failure, in order
 const lifecycle = (page) => page.messages.map((message) => message.type).filter((type) => ['ready', 'started', 'load', 'error'].includes(type));
+
+for (const [op, settings] of Object.entries({
+  effect: {
+    shown: false, rate: 3, lifeMin: 1, lifeMax: 2, velocityMin: [0, 0, 0], velocityMax: [1, 1, 1],
+    sizeMin: 0.1, sizeMax: 0.2, color: [1, 0, 0], intensity: 1,
+  },
+  light: {
+    illuminance: 100, ambient: 1, yaw: 2, pitch: 0, shadow: 1, shadowReach: 2,
+    exposure: 3, glow: 0, platformBase: 1, platformEmission: 2,
+  },
+})) {
+  test(`bevy_${op} forwards only its settings while active and nothing while parked`, async () => {
+    const page = await hatPage('&type=wearable');
+    page.engine({ type: 'load' });
+    const type = `bevy_${op}`;
+    await page.message({ type, payload: { ...settings, op: 'park', extra: 1 } }, {}, 'https://other.invalid');
+    assert.deepEqual(page.commands.at(-1), { op, ...settings });
+    await page.park();
+    const count = page.commands.length;
+    await page.message({ type, payload: settings });
+    await page.message({ type, payload: { op: 'resume' } });
+    assert.equal(page.commands.length, count);
+  });
+}
+
+test('a completed preview advertises suspension and only accepts it from its same-origin parent', async () => {
+  const page = await hatPage('&type=wearable');
+  page.engine({ type: 'load' });
+  assert.equal(page.messages.find(message => message.type === 'load').payload.canPark, true);
+  await page.park({});
+  await page.park(undefined, 'https://other.invalid');
+  assert.equal(page.commands.filter(command => command.op === 'park').length, 0);
+  await page.park();
+  assert.equal(page.commands.at(-1).op, 'park');
+  const count = page.commands.length;
+  await page.park();
+  const id = page.request('scene', 'getMetrics');
+  await page.update(null);
+  await page.update([]);
+  await page.update({}, {});
+  await page.update({}, undefined, 'https://other.invalid');
+  assert.equal(page.response(id), undefined);
+  assert.equal(page.commands.length, count);
+  const update = page.update({ urns: [] });
+  assert.equal(page.commands.at(-1).op, 'resume');
+  await update;
+  const lifecycleOps = () => page.commands.slice(count).map(c => c.op).filter(op => op === 'resume' || op === 'outfit');
+  assert.deepEqual(lifecycleOps(), ['resume', 'outfit']);
+  await page.update({ urns: [] });
+  assert.equal(lifecycleOps().filter(op => op === 'resume').length, 1);
+});
 
 test('started comes once, after ready and before the first load, and never on an update', async () => {
   const page = await hatPage('&type=wearable');

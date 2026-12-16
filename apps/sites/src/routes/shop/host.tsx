@@ -2,6 +2,7 @@
 import { useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useLocation } from "react-router";
 
+import { ItemPreviewSession } from "@dcl/one-ui/apps/shop/preview";
 import { RemoteFlagsProvider } from "@dcl/one-ui/apps/shop/remote-flags";
 import { identitySigner } from "@web-core/auth/shopRequest";
 import { ShopServicesProvider, useShopServices, type ShopServices } from "@/features/shop/checkout/services";
@@ -98,13 +99,20 @@ export function ShopTopBar() {
   );
 }
 
+function BrowseSession({ children }: { children: ReactNode }) {
+  const { account } = useShopWallet();
+  return <ItemPreviewSession account={account ?? null}>{children}</ItemPreviewSession>;
+}
+
 /** The web Shop frame and its document session. */
 export default function SitesShopFrame({ children }: { children: ReactNode }) {
   useState(installSitesShopClient);
   const host = useSitesShopHost();
   return (
     <ShopProviders host={host}>
-      <ShopChrome topbar={<ShopTopBar />}>{children}</ShopChrome>
+      <ShopChrome topbar={<ShopTopBar />}>
+        <BrowseSession>{children}</BrowseSession>
+      </ShopChrome>
     </ShopProviders>
   );
 }
