@@ -199,36 +199,38 @@ impl ManaPayments for MockPayments {
     }
 }
 
-fn lazy_pool() -> PgPool {
+pub(super) fn lazy_pool() -> PgPool {
     sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://nobody:nowhere@127.0.0.1:1/never")
         .expect("lazy pool")
 }
 
-async fn pool() -> Option<PgPool> {
+pub(super) async fn pool() -> Option<PgPool> {
     crate::db::scratch::pool(8).await
 }
 
 pub(super) use crate::test_db::OwnDatabase;
 
-struct StateCfg {
-    mock_card: bool,
-    fulfillment_mode: &'static str,
-    stripe_webhook_secret: Option<&'static str>,
-    stripe_secret_key: Option<&'static str>,
-    onchain_authorize_enabled: bool,
-    admin_token: Option<&'static str>,
-    writes_enabled: bool,
-    daily_studio_deposit_limit_cents: Option<i64>,
-    studio_grant_max_cents: Option<i64>,
-    revenue_events: Option<Arc<dyn super::events::RevenueEvents>>,
-    eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
-    require_bound_body: bool,
+pub(super) struct StateCfg {
+    pub(super) iap: Option<Arc<super::iap::Iap>>,
+    pub(super) mock_card: bool,
+    pub(super) fulfillment_mode: &'static str,
+    pub(super) stripe_webhook_secret: Option<&'static str>,
+    pub(super) stripe_secret_key: Option<&'static str>,
+    pub(super) onchain_authorize_enabled: bool,
+    pub(super) admin_token: Option<&'static str>,
+    pub(super) writes_enabled: bool,
+    pub(super) daily_studio_deposit_limit_cents: Option<i64>,
+    pub(super) studio_grant_max_cents: Option<i64>,
+    pub(super) revenue_events: Option<Arc<dyn super::events::RevenueEvents>>,
+    pub(super) eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
+    pub(super) require_bound_body: bool,
 }
 
 impl Default for StateCfg {
     fn default() -> Self {
         Self {
+            iap: None,
             mock_card: false,
             fulfillment_mode: "secondary",
             stripe_webhook_secret: None,
@@ -251,7 +253,7 @@ fn state_with(
     market: FakeMarket,
     payments: MockPayments,
 ) -> SharedState {
-    let settings = Settings::parse(RawSettings {
+    let mut settings = Settings::parse(RawSettings {
         writes_enabled: cfg.writes_enabled,
         mock_card: cfg.mock_card,
         // The mock card runs only on Amoy (Settings::parse); the HTTP routes under test do not read the chain.
@@ -273,6 +275,7 @@ fn state_with(
         ..RawSettings::default()
     })
     .unwrap();
+    settings.iap = cfg.iap;
     // Card purchases open, as a node with `dapps-shop-credits-card` on: a test of the switch itself sets its own.
     let state = Arc::new(
         State::with_sources(
@@ -294,13 +297,13 @@ fn state_with(
     state
 }
 
-fn test_state(pool: PgPool, cfg: StateCfg) -> SharedState {
+pub(super) fn test_state(pool: PgPool, cfg: StateCfg) -> SharedState {
     state_with(pool, cfg, FakeMarket::default(), MockPayments::default())
 }
 
 #[derive(Clone)]
 pub(super) struct Wallet {
-    signer: PrivateKeySigner,
+    pub(super) signer: PrivateKeySigner,
     pub(super) address: String,
 }
 

@@ -1048,11 +1048,14 @@ pub struct PermanentPermissionItem {
 }
 
 #[derive(Clone, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct PermissionRequest {
     pub ty: PermissionType,
     pub additional: Option<String>,
     pub scene: String,
+    /// A portable experience asks: no realm rule applies to it.
+    pub is_portable: bool,
     pub id: usize,
 }
 
