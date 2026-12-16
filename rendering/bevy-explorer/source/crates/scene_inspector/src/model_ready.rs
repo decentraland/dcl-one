@@ -3,7 +3,7 @@
 //! away at the moment the saved model is there, not after a guessed delay. A model is shown
 //! once its file has loaded and been processed; until then the entity keeps the model it had.
 //! Fails when the model cannot load, or when it is not shown within the timeout (10 s unless
-//! given). It needs a caller that waits for the answer: typed into the console, nothing
+//! given, 30 s at most). At most `MAX_WAITS` are pending at once. It needs a caller that waits for the answer: typed into the console, nothing
 //! comes back.
 
 use bevy::prelude::*;
@@ -18,6 +18,9 @@ use scene_runner::{
 use crate::{active_scene::SceneResolver, read_commands::parse_entity_id};
 
 const DEFAULT_TIMEOUT_MS: u64 = 10_000;
+const MAX_TIMEOUT_MS: u64 = 30_000;
+/// Waits pending at once.
+const MAX_WAITS: usize = 64;
 
 pub struct ModelReadyPlugin;
 
@@ -75,11 +78,19 @@ fn model_ready_cmd(
                 continue;
             }
         };
+        if waits.0.len() >= MAX_WAITS {
+            input.reply_failed(format!("{MAX_WAITS} waits already"));
+            continue;
+        }
         let Some(responder) = input.take_responder() else {
             input.reply_failed("/model_ready needs a caller that waits for its answer");
             continue;
         };
-        let timeout = cmd.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS) as f64 / 1000.0;
+        let timeout = cmd
+            .timeout_ms
+            .unwrap_or(DEFAULT_TIMEOUT_MS)
+            .min(MAX_TIMEOUT_MS) as f64
+            / 1000.0;
         waits.0.push(ModelWait {
             scene,
             entity,

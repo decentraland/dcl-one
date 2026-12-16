@@ -597,6 +597,11 @@ export function editorMeshBase64(bytes: Uint8Array): string {
 // ---------------------------------------------------------------------------
 
 export const EDITOR_INSTANCES_VERSION = 1;
+/**
+ * `/editor_instances version` answers `editor_instances <n>`: 1 polls a set with `state`,
+ * 2 also has `wait <id> [timeout_ms]`, which answers once the set's model has loaded or failed.
+ */
+export const EDITOR_INSTANCES_WAIT_VERSION = 2;
 export const EDITOR_INSTANCES_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
 /** Most copies one set holds. */
 export const EDITOR_INSTANCES_MAX_COUNT = 16_384;

@@ -674,6 +674,38 @@ describe('createBevyToolSurface', () => {
         await vi.advanceTimersByTimeAsync(10_000);
         expect(sent).toHaveLength(asked);
       });
+
+      it('should wait for the model instead of asking on a timer', async () => {
+        vi.useFakeTimers();
+        const sent: string[][] = [];
+        let settle: (reply: string) => void = () => undefined;
+        surface.disconnect();
+        surface = createBevyToolSurface({
+          forward: () => forward,
+          modifiers: () => ({ shift: false, ctrl: false, alt: false }),
+          engineWindow: engineWindow as unknown as Window,
+          channel,
+          console: async (cmd, args) => {
+            if (args[0] === 'version')
+              return cmd === 'editor_instances' ? 'editor_instances 2' : '';
+            sent.push([args[0], args[1], args[2]]);
+            if (args[0] === 'wait') return new Promise<string>(resolve => (settle = resolve));
+            return 'ok';
+          },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(surface.instancing).toBe(true);
+        surface.setInstances!('scatter:0,0:pine', set(1, 2));
+        await vi.advanceTimersByTimeAsync(2_000);
+
+        expect(sent.filter(([op]) => op === 'state')).toEqual([]);
+        expect(sent.filter(([op]) => op === 'wait')).toEqual([
+          ['wait', 'scatter:0,0:pine', '10000'],
+        ]);
+        settle('ready 2');
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(sent.filter(([op]) => op === 'wait')).toHaveLength(1);
+      });
     });
 
     describe('when the engine lacks the command', () => {

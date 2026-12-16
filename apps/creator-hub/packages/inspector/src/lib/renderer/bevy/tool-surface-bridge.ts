@@ -3,6 +3,7 @@ import type { Entity } from '@dcl/ecs';
 import {
   EDITOR_BUS_CHANNEL,
   EDITOR_INSTANCES_VERSION,
+  EDITOR_INSTANCES_WAIT_VERSION,
   EDITOR_MESH_VERSION,
   editorMeshBase64,
   encodeEditorInstancesPatch,
@@ -119,6 +120,8 @@ export type BevyToolSurface = RendererToolSurface & {
 
 /** How soon after a set is put the bridge asks whether its model loaded, and again while it loads. */
 const INSTANCES_CHECK_MS = 250;
+/** How long one `wait` holds before the bridge asks again (the engine caps it at 30 s). */
+const INSTANCES_WAIT_MS = 10_000;
 /** The first wait before a model that failed to load is tried again; it doubles up to the next. */
 const INSTANCES_RETRY_MS = 500;
 const INSTANCES_RETRY_MAX_MS = 4_000;
@@ -251,6 +254,8 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
   // Copies of models: whether the engine draws them, the latest set of each id, what the
   // engine was last sent, and the ids with a command in flight.
   let liveInstances: 'unknown' | 'yes' | 'no' = 'unknown';
+  /** Whether the engine answers `wait` (version 2) instead of being polled with `state`. */
+  let instancesWait = false;
   const instanceSets = new Map<string, ToolInstanceSet>();
   const instancesSent = new Map<string, ToolInstanceSet>();
   const instancesInFlight = new Set<string>();
@@ -263,9 +268,9 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     return options
       .console('editor_instances', ['version'])
       .then(reply => {
-        liveInstances = reply.includes(`editor_instances ${EDITOR_INSTANCES_VERSION}`)
-          ? 'yes'
-          : 'no';
+        const version = Number(/editor_instances (\d+)/.exec(reply)?.[1] ?? 0);
+        liveInstances = version >= EDITOR_INSTANCES_VERSION ? 'yes' : 'no';
+        instancesWait = version >= EDITOR_INSTANCES_WAIT_VERSION;
       })
       .catch(() => {
         liveInstances = 'no';
@@ -296,12 +301,24 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     const id = ids().find(i => instancesSent.get(i)?.src === src);
     let state = '';
     try {
-      if (id) state = await options.console!('editor_instances', ['state', id]);
+      if (id && instancesWait) {
+        // Answered once the model has loaded or failed; a timeout reads as still loading.
+        state = await options.console!('editor_instances', [
+          'wait',
+          id,
+          String(INSTANCES_WAIT_MS),
+        ]).catch((e: unknown) => {
+          if (String(e).includes('not ready in time')) return 'loading';
+          throw e;
+        });
+      } else if (id) {
+        state = await options.console!('editor_instances', ['state', id]);
+      }
     } catch {
       // the set went meanwhile
     }
     if (watchedModels.get(src) !== watch) return;
-    if (state === 'loading') return scheduleCheck(src, INSTANCES_CHECK_MS);
+    if (state === 'loading') return scheduleCheck(src, instancesWait ? 0 : INSTANCES_CHECK_MS);
     if (!state.startsWith('failed') || Date.now() - watch.since > INSTANCES_GIVE_UP_MS) {
       watchedModels.delete(src);
       return;

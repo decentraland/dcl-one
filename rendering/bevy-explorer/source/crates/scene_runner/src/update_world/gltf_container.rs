@@ -871,7 +871,7 @@ pub struct SceneResourceLookup {
 /// The converted meshes of every scene, by the salted hash of their data and whether they are
 /// drawn.
 #[derive(Resource)]
-pub(crate) struct SharedMeshes {
+pub struct SharedMeshes {
     /// random for the process and hashed in first, so a scene cannot choose mesh data whose
     /// hash equals another scene's mesh's. `None` when `getrandom` has no entropy source
     hash_salt: Option<[u8; 16]>,
@@ -902,6 +902,20 @@ impl SharedMeshes {
     /// The number of converted meshes.
     pub(crate) fn meshes(&self) -> usize {
         self.by_hash.len()
+    }
+
+    /// The mesh a scene draws for `source`, a primitive of an unskinned node, as
+    /// [`Self::get_or_convert`] gives it, recorded in `lookup`. `None` when `source` is not
+    /// loaded.
+    pub fn drawn_unskinned(
+        &mut self,
+        source: &Handle<Mesh>,
+        lookup: &mut SceneResourceLookup,
+        meshes: &mut Assets<Mesh>,
+        asset_server: &AssetServer,
+    ) -> Option<Handle<Mesh>> {
+        self.get_or_convert(source, false, true, lookup, true, meshes, asset_server)
+            .map(|(mesh, ..)| mesh.0)
     }
 
     /// The mesh to draw for `source`: a cached mesh with the same data, converted for a part
@@ -1234,6 +1248,54 @@ struct Model<'a> {
 /// A material of the model is not loaded: the model is spawned again.
 struct MissingMaterial;
 
+/// The names that mark a mesh primitive as a collider or a trigger, neither of which is drawn:
+/// the primitive's own name (its mesh's), else its node's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ColliderMarks<'a> {
+    /// the name that marks a collider (`_collider`)
+    pub collider_name: Option<&'a str>,
+    /// a name marks a trigger (`_trigger`)
+    pub is_trigger: bool,
+}
+
+impl<'a> ColliderMarks<'a> {
+    pub fn of(own: Option<&'a str>, node: Option<&'a str>) -> Self {
+        let marked = |mark: &str| {
+            let marked = |name: &&str| name.to_ascii_lowercase().contains(mark);
+            own.filter(marked).or_else(|| node.filter(marked))
+        };
+        Self {
+            collider_name: marked("_collider"),
+            is_trigger: marked("_trigger").is_some(),
+        }
+    }
+
+    /// Whether the primitive is drawn.
+    pub fn drawn(&self) -> bool {
+        self.collider_name.is_none() && !self.is_trigger
+    }
+}
+
+/// The scene material a glTF material draws with in a scene: the one made for the scene
+/// before, else a copy clipped to `bounds`, kept in `lookup`. The flag is whether this call
+/// made it. `None` while the glTF material is not loaded.
+pub fn scene_gltf_material(
+    lookup: &mut SceneResourceLookup,
+    base_materials: &Assets<StandardMaterial>,
+    materials: &mut Assets<SceneMaterial>,
+    material: &Handle<StandardMaterial>,
+    bounds: &SceneBounds,
+    oob: f32,
+) -> Option<(Handle<SceneMaterial>, bool)> {
+    if let Some(made) = lookup.materials.get(material) {
+        return Some((made.clone(), false));
+    }
+    let base = base_materials.get(material)?;
+    let made = materials.add(gltf_scene_material(base, SceneBound::new(bounds, oob)));
+    lookup.materials.insert(material.clone(), made.clone());
+    Some((made, true))
+}
+
 impl NodeProcessing<'_, '_> {
     /// Prepares one node of `model` for the scene: the scene's material instead of bevy's, its
     /// collider, shadows for its light, its name and animation target, and the rotation of a
@@ -1452,46 +1514,37 @@ impl NodeProcessing<'_, '_> {
                         format!("Material{ix}")
                     });
 
-                let h_scene_material =
-                    if let Some(h_scene_material) = resource_lookup.materials.get(&h_material.0) {
-                        h_scene_material.clone()
-                    } else {
-                        let Some(base) = base_mats.get(h_material) else {
-                            warn!("error acquiring gltf material; retrying full gltf next frame");
-                            return Err(MissingMaterial);
-                        };
-
-                        let h_scene_material = bound_mats.add(gltf_scene_material(
-                            base,
-                            SceneBound::new(scene_bounds, config.graphics.oob),
-                        ));
-                        resource_lookup
-                            .materials
-                            .insert(h_material.0.clone(), h_scene_material.clone());
-
-                        *tracker.0.entry("Unique Materials").or_default() += 1;
-                        h_scene_material
-                    };
+                let Some((h_scene_material, made)) = scene_gltf_material(
+                    resource_lookup,
+                    base_mats,
+                    bound_mats,
+                    &h_material.0,
+                    scene_bounds,
+                    config.graphics.oob,
+                ) else {
+                    warn!("error acquiring gltf material; retrying full gltf next frame");
+                    return Err(MissingMaterial);
+                };
+                if made {
+                    *tracker.0.entry("Unique Materials").or_default() += 1;
+                }
                 let mut mesh = commands.entity(spawned_ent);
                 insert_gltf_scene_material(&mut mesh, h_scene_material, bound_mats);
                 mesh.try_insert(GltfMaterialName(material_name));
             }
             *tracker.0.entry("Materials").or_default() += 1;
 
-            // the names that mark a collider or a trigger: the node's own, else its parent's
-            let marked = |mark: &str| {
-                let marked = |name: &&str| name.to_ascii_lowercase().contains(mark);
-                maybe_name.map(Name::as_str).filter(marked).or_else(|| {
-                    gltf_spawned_entities
-                        .get(parent.parent())
-                        .ok()
-                        .and_then(|(name, ..)| name)
-                        .map(Name::as_str)
-                        .filter(marked)
-                })
-            };
-            let collider_name = marked("_collider");
-            let is_trigger = marked("_trigger").is_some();
+            let ColliderMarks {
+                collider_name,
+                is_trigger,
+            } = ColliderMarks::of(
+                maybe_name.map(Name::as_str),
+                gltf_spawned_entities
+                    .get(parent.parent())
+                    .ok()
+                    .and_then(|(name, ..)| name)
+                    .map(Name::as_str),
+            );
 
             if collider_name.is_some() || is_trigger {
                 // make invisible by removing mesh handle; `ColliderSource` keeps it for the
@@ -3067,6 +3120,18 @@ mod tests {
         assert_eq!(clip_of(table.named["Animation3"].0), taken);
         assert_eq!(clip_of(table.named["Run"].0), run_again);
         assert_eq!(clip_of(table.default.unwrap()), unnamed);
+    }
+
+    #[test]
+    fn a_primitive_is_marked_by_its_own_name_then_its_nodes() {
+        let wall = ColliderMarks::of(Some("Wall_Collider"), Some("Cube"));
+        assert_eq!(wall.collider_name, Some("Wall_Collider"));
+        assert!(!wall.drawn());
+        let node = ColliderMarks::of(Some("Mesh"), Some("door_trigger"));
+        assert!(node.is_trigger);
+        assert!(!node.drawn());
+        assert!(ColliderMarks::of(Some("Mesh"), Some("Cube")).drawn());
+        assert!(ColliderMarks::of(None, None).drawn());
     }
 
     #[test]
