@@ -7,7 +7,7 @@ import { ModalTitleBar } from '../../Modal';
 import { Message, MessageType } from '../../ui/Message';
 import { MAX_TEXTURE_SIZE } from '../textures';
 import { isModelAsset, type Asset } from '../types';
-import { determineAssetType, formatFileName } from '../utils';
+import { determineAssetType, formatFileName, importPathKey } from '../utils';
 import { AssetSlides } from './AssetSlides';
 import { useSliderAssets } from './useSliderAssets';
 import type { AssetWithEmote, PropTypes, ReportedThumbnails } from './types';
@@ -93,16 +93,17 @@ export function Slider({
     [startedPreviews],
   );
 
+  // By `importPathKey`: the files that would replace one of the scene, or one another.
   const invalidNames = useMemo(() => {
     const all = new Set<string>();
     const invalid = new Set<string>();
 
     for (const asset of uploadedAssets) {
-      const name = formatFileName(asset);
-      if (all.has(name) || !isNameAvailable(asset, name)) {
-        invalid.add(name);
+      const key = importPathKey(asset);
+      if (all.has(key) || !isNameAvailable(asset, formatFileName(asset))) {
+        invalid.add(key);
       } else {
-        all.add(name);
+        all.add(key);
       }
     }
 
@@ -168,13 +169,13 @@ export function Slider({
   const importText = `Import${manyAssets ? ` all (${uploadedAssets.length})` : ''}`;
 
   const isNameUnique = useCallback(
-    (asset: Asset) => !invalidNames.has(formatFileName(asset)),
+    (asset: Asset) => !invalidNames.has(importPathKey(asset)),
     [invalidNames],
   );
 
   const invalidAssets = useMemo(() => {
     return uploadedAssets
-      .filter(asset => invalidNames.has(formatFileName(asset)))
+      .filter(asset => invalidNames.has(importPathKey(asset)))
       .map(asset => ({
         ...asset,
         error: { type: 'name' },

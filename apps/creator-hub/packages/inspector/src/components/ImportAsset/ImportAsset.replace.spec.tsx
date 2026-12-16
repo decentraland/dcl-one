@@ -45,28 +45,29 @@ vi.mock('./utils', async importOriginal => {
 });
 
 const NAME_ERROR = /already exists/i;
+const IMPORT = /^Import( all \(\d+\))?$/;
 
-describe('ImportAsset over the files of the scene', () => {
-  /** Drops a file on a field that takes any, and waits for the dialog to be ready to import. */
-  const drop = async (fileName: string) => {
+describe('when files are imported into a scene', () => {
+  /** Picks files on the asset panel's importer, and waits for the dialog to be ready to import. */
+  const drop = async (...fileNames: string[]) => {
     const { container } = render(
       <DndProvider backend={HTML5Backend}>
-        <ImportAsset
-          mode="field"
-          showFileExplorer
-        />
+        <ImportAsset>
+          <div />
+        </ImportAsset>
       </DndProvider>,
     );
     const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
-    const file = new File([new Uint8Array([1])], fileName);
+    const files = fileNames.map(name => new File([new Uint8Array([1])], name));
     await act(async () => {
-      fireEvent.change(input, { target: { files: [file] } });
+      fireEvent.change(input, { target: { files } });
     });
-    await waitFor(() => expect(importButton()).toHaveProperty('disabled', false));
+    await screen.findByText(IMPORT);
   };
 
-  const importButton = () => screen.getByRole('button', { name: /^import$/i });
-  const replaceButton = () => screen.queryByRole('button', { name: /^replace$/i });
+  // By text: a named `getByRole` is slow inside a modal (docs/testing-standards.md).
+  const importButton = () => screen.getByText(IMPORT);
+  const replaceButton = () => screen.queryByText('Replace');
   const click = (button: HTMLElement) =>
     act(async () => {
       fireEvent.click(button);
@@ -125,10 +126,51 @@ describe('ImportAsset over the files of the scene', () => {
     });
   });
 
-  it('should ask when the names differ only in case, which are one file on macOS and Windows', async () => {
-    mocks.catalog.assets = [{ path: 'assets/Models/Thing/Thing.glb' }];
-    await drop('thing.glb');
-    expect(screen.queryByText(NAME_ERROR)).not.toBeNull();
+  describe('and a name differs only in case from one in the scene', () => {
+    it('should ask first, since macOS and Windows take both as one file', async () => {
+      mocks.catalog.assets = [{ path: 'assets/Models/Thing/Thing.glb' }];
+      await drop('thing.glb');
+      expect(screen.queryByText(NAME_ERROR)).not.toBeNull();
+
+      await click(importButton());
+      expect(screen.getByRole('button', { name: 'Replace' })).toBeTruthy();
+
+      await click(replaceButton()!);
+      expect(writtenPaths()).toEqual(['assets/Models/thing/thing.glb']);
+    });
+  });
+
+  describe.each([
+    ['Sky.png', 'sky.png'],
+    ['Thing.glb', 'thing.glb'],
+  ])('and %s comes with %s, which differs only in case', (first, second) => {
+    it('should ask first, and name both', async () => {
+      await drop(first, second);
+      expect(screen.queryByText(NAME_ERROR)).not.toBeNull();
+
+      await click(importButton());
+
+      expect(writtenPaths()).toEqual([]);
+      expect(replaceButton()).not.toBeNull();
+      expect(screen.queryByText(first)).not.toBeNull();
+      expect(screen.queryByText(second)).not.toBeNull();
+    });
+  });
+
+  describe('and two files share a name but not a type', () => {
+    it('should import both at once', async () => {
+      await drop('thing.png', 'thing.glb');
+      expect(screen.queryByText(NAME_ERROR)).toBeNull();
+
+      await click(importButton());
+
+      await waitFor(() =>
+        expect(writtenPaths().sort()).toEqual([
+          'assets/Images/thing.png',
+          'assets/Models/thing/thing.glb',
+        ]),
+      );
+    });
   });
 
   it.each([

@@ -11,6 +11,7 @@ import {
   formatFileName,
   convertAssetToBinary,
   buildAssetPath,
+  importPathKey,
 } from '../components/ImportAsset/utils';
 import { isModelAsset } from '../components/ImportAsset/types';
 import type { Asset, ValidationError } from '../components/ImportAsset/types';
@@ -93,9 +94,8 @@ export function useAssetImport(options: UseAssetImportOptions = {}): UseAssetImp
 
   const isNameAvailable = useCallback(
     (asset: Asset, fileName: string) => {
-      // The path the import writes to; macOS and Windows take names differing only in case as one.
-      const importPath = withAssetDir(`${buildAssetPath(asset)}/${fileName}`).toLowerCase();
-      return !assets.some(existingAsset => existingAsset.path.toLowerCase() === importPath);
+      const key = importPathKey(asset, fileName);
+      return !assets.some(existingAsset => existingAsset.path.toLowerCase() === key);
     },
     [assets],
   );
