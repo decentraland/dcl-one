@@ -13,7 +13,7 @@ import { Alert, Button, cardRarity, ShopCreditsAmount, ShopManaAmount, ShopSendO
 import { useProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { EvmAddress } from "@shop/model/address";
-import { chainLabel, isPolygon, nativeGasRequired, type ChainId } from "@shop/model/chain";
+import { chainLabel, isPolygon, nativeGasRequired } from "@shop/model/chain";
 import { formatMana, formatManaPrice, formatUsd, manaUsdCentsCeil, type ManaUsdRate, type ManaWei } from "@shop/model/money";
 import type { CreditCatalogItem } from "@catalyst-api/market/CreditCatalogItem";
 import { ReviewEndedError } from "@shop/model/review";
@@ -29,7 +29,7 @@ import ManaGuidance from "../../wallet/ManaGuidance";
 import { parseManaInput, readManaBalance } from "../lib/mana";
 import { declined } from "../lib/tx";
 import { DEFAULT_BID_DAYS, placeBid, type BidPhase, type BidTarget } from "../purchase/bids";
-import { offerTotal, OfferTermsChangedError, readOfferTerms } from "../purchase/offerAllowance";
+import { offerTotal, OfferTermsChangedError, OfferUnderWayError, readOfferTerms } from "../purchase/offerAllowance";
 import { dateInputMs, dateInputValue, manaNetwork } from "../pages/tokenActionUi";
 import { LoadFailure, NetworkNotice, shortAddr, useShopProvider, useWalletBlock, useWrite, WriteStatus } from "./kit";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -153,13 +153,13 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   const mine = existing.data?.total ?? 0;
   const balanceRead = {
     queryKey: ["mana-balance", chainId, account],
-    queryFn: () => readManaBalance(chainId as ChainId, account!),
+    queryFn: () => readManaBalance(chainId, account!),
   };
   const balance = useQuery({ ...balanceRead, enabled: signs && !!account, staleTime: 30_000 });
   // On Polygon an offer's approval covers the account's other open offers too, so they are read before it can go out.
   const termsRead = {
     queryKey: ["offer-terms", chainId, account],
-    queryFn: () => readOfferTerms(account!, chainId as ChainId),
+    queryFn: () => readOfferTerms(account!, chainId),
   };
   const terms = useQuery({ ...termsRead, enabled: relayed && signs && !isOwner && !!account, staleTime: 30_000 });
   const creator = useProfile(subject.creator ?? null);
@@ -220,7 +220,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
       const trade = await placeBid({ provider: bound, review, target, priceWei: amount, expiresAtMs, terms: shown, onPhase }).catch(async (e: unknown) => {
         // The amounts on screen are read again before the buyer is told they changed.
         if (e instanceof OfferTermsChangedError) await qc.fetchQuery({ ...termsRead, staleTime: 0 }).catch(() => {});
-        else if (relayed) void qc.invalidateQueries({ queryKey: termsRead.queryKey });
+        // One refused for another under way sent nothing, and the other isn't published yet: there is nothing new to read.
+        else if (relayed && !(e instanceof OfferUnderWayError)) void qc.invalidateQueries({ queryKey: termsRead.queryKey });
         if (declined(e) && approves !== null && phases.includes("approving") && phases.at(-1) === "signing") {
           throw new Error(`You declined the offer in your wallet, so it wasn't sent. The approval for ${formatMana(approves, { group: true })} MANA stays.`);
         }

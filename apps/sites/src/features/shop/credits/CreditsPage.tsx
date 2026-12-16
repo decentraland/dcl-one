@@ -7,7 +7,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 
-import { Alert, Button, CreditsCard, EmptyState, GeneralRightArrow, ProgressBar, Skeleton } from "@dcl/one-ui";
+import { Alert, Button, CreditsCard, EmptyState, GeneralRightArrow, ProgressBar, ShopCreditMark, ShopCreditsCardArt, Skeleton } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { CURRENCY, formatAmount } from "@shop/checkout/lib/currency";
@@ -27,8 +27,7 @@ import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { packBonus, recommendedPackId, type CreditPack } from "@shop/credits/packs";
 import { createPackCheckout, pollCreditGrant } from "@dcl/one-ui/apps/shop/credits/payments";
 import { clearTopUpHandoffs, keepHandoffsOf, takeTopUpReturn } from "./returns";
-import { bundledArtFor } from "./packArt";
-import creditCoin from "./assets/credit-coin.webp?url";
+import { bundledArtFor, grantedPackArt } from "./packArt";
 import checkCircle from "./assets/check-circle.svg?url";
 import loaderLogo from "./assets/loader-logo.svg?url";
 import accessibility from "../ShopAccessibility.module.css";
@@ -237,7 +236,6 @@ function CreditsScreen() {
   // Each pack bought here is the buyer's confirmation (`@shop/model/review`), ended when the page goes.
   const packCheckouts = useReviewAttempts();
   const faqRef = useRef<HTMLDivElement>(null);
-  const grantedArt = (granted != null ? packs.find((p) => p.credits === granted)?.artUrl : undefined) ?? creditCoin;
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
@@ -447,7 +445,7 @@ function CreditsScreen() {
         <section className="shop-credits__outcome">
           <div className="shop-credits__success" data-testid="credits-success">
             {/* The only live region: it says the amount too, which is drawn below for the eye. */}
-            <Alert tone="success">
+            <Alert tone="success" size="lg" icon={<img src={checkCircle} alt="" width={44} height={44} />}>
               <strong>Your purchase was successful!</strong>
               {granted != null ? (
                 <span className={accessibility.visuallyHidden}>
@@ -459,7 +457,10 @@ function CreditsScreen() {
             </Alert>
             {granted != null ? (
               <div className="shop-credits__granted" aria-hidden="true">
-                <img src={grantedArt} alt="" width={120} height={120} />
+                <span className="shop-credits__granted-art">
+                  <ShopCreditsCardArt plain image={grantedPackArt(granted, packs)} />
+                </span>
+                <ShopCreditMark size={25} className="shop-credits__granted-mark" />
                 <p>
                   <strong>
                     {granted.toLocaleString("en-US")} {CURRENCY.name}
@@ -469,10 +470,10 @@ function CreditsScreen() {
               </div>
             ) : null}
             <div className="shop-credits__actions">
-              <Button variant="secondary" size="lg" onClick={reset}>
+              <Button variant="secondary" size="xl" onClick={reset}>
                 Buy more {CURRENCY.name}
               </Button>
-              <Button size="lg" onClick={() => navigate("/shop/items")}>
+              <Button size="xl" onClick={() => navigate("/shop/items")}>
                 Start shopping
               </Button>
             </div>
@@ -495,17 +496,15 @@ function CreditsScreen() {
                 ? "Your payment went through. Your balance will update automatically once the Credits are added."
                 : "We couldn’t confirm your payment yet. Check your recent purchases before trying again."
             }
-            actions={
-              <>
-                <Button variant="secondary" size="lg" onClick={() => navigate("/shop/items")}>
-                  Go shopping
-                </Button>
-                <Button size="lg" onClick={reset}>
-                  Got it
-                </Button>
-              </>
-            }
           />
+          <div className="shop-credits__outcome-actions">
+            <Button variant="secondary" size="lg" onClick={() => navigate("/shop/items")}>
+              Go shopping
+            </Button>
+            <Button size="lg" onClick={reset}>
+              Got it
+            </Button>
+          </div>
         </section>
       ) : null}
 
@@ -518,12 +517,12 @@ function CreditsScreen() {
             data-testid="credits-error"
             title="Something went wrong"
             subtitle={error ?? undefined}
-            actions={
-              <Button size="lg" onClick={reset}>
-                Try again
-              </Button>
-            }
           />
+          <div className="shop-credits__outcome-actions">
+            <Button size="lg" onClick={reset}>
+              Try again
+            </Button>
+          </div>
         </section>
       ) : null}
     </main>
