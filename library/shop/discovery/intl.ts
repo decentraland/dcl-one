@@ -271,6 +271,7 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "history.tenant": "Tenant",
   "history.startedAt": "Started at",
   "history.days": "Days",
+  "history.perDay": "/day",
   "history.loadError": "This page could not be loaded.",
   "itemDetail.addToCart": "Add to cart",
   "itemDetail.inCart": "In cart",

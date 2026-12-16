@@ -769,7 +769,7 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     );
     const history = await screen.findByRole("region", { name: "Latest rentals" });
     expect(within(history).getAllByRole("row")).toHaveLength(13);
-    fireEvent.click(within(history).getByRole("button", { name: "Next" }));
+    fireEvent.click(within(history).getByRole("button", { name: "Next page" }));
     await waitFor(() => expect(within(screen.getByRole("region", { name: "Latest rentals" })).getAllByRole("row")).toHaveLength(3));
     const last = reads[reads.length - 1]!;
     expect(last.get("history")).toBe("true");
@@ -795,7 +795,7 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     );
     const history = await screen.findByRole("region", { name: "Latest rentals" });
     expect(within(history).getAllByRole("row")).toHaveLength(13);
-    fireEvent.click(within(history).getByRole("button", { name: "Next" }));
+    fireEvent.click(within(history).getByRole("button", { name: "Next page" }));
     await waitFor(() => expect(firstPageReads).toBe(2));
     await waitFor(() => expect(within(screen.getByRole("region", { name: "Latest rentals" })).getAllByRole("row")).toHaveLength(13));
   });
@@ -818,11 +818,11 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     );
     const history = await screen.findByRole("region", { name: "Latest rentals" });
     expect(within(history).getAllByRole("row")).toHaveLength(13);
-    fireEvent.click(within(history).getByRole("button", { name: "Next" }));
+    fireEvent.click(within(history).getByRole("button", { name: "Next page" }));
     await waitFor(() => expect(reads.filter((offset) => offset === "0")).toHaveLength(2));
     const back = await screen.findByRole("region", { name: "Latest rentals" });
     await waitFor(() => expect(within(back).getAllByRole("row")).toHaveLength(13));
-    expect(within(back).getByRole("button", { name: "Next" })).toBeInTheDocument();
+    expect(within(back).getByRole("button", { name: "Next page" })).toBeInTheDocument();
   });
 
   it("steps back one page from an empty last page, and stops on the page before it once its rows answer", async () => {
@@ -842,14 +842,14 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
       fakeWallet({ account: OWNER, chainId: 1 }),
     );
     let history = await screen.findByRole("region", { name: "Latest rentals" });
-    fireEvent.click(within(history).getByRole("button", { name: "Next" }));
+    fireEvent.click(within(history).getByRole("button", { name: "Next page" }));
     history = await screen.findByRole("region", { name: "Latest rentals" });
     await waitFor(() => expect(reads).toEqual(["0", "12"]));
-    fireEvent.click(within(await screen.findByRole("region", { name: "Latest rentals" })).getByRole("button", { name: "Next" }));
+    fireEvent.click(within(await screen.findByRole("region", { name: "Latest rentals" })).getByRole("button", { name: "Next page" }));
     await waitFor(() => expect(reads).toEqual(["0", "12", "24", "12"]));
     history = await screen.findByRole("region", { name: "Latest rentals" });
     expect(within(history).getAllByRole("row")).toHaveLength(13);
-    expect(within(history).getByRole("button", { name: "Previous" })).toBeEnabled();
+    expect(within(history).getByRole("button", { name: "Previous page" })).toBeEnabled();
     // and it stays there: no second step back to the first page
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50));

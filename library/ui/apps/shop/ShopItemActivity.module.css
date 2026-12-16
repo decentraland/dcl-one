@@ -184,6 +184,11 @@
   gap: var(--dcl-space-12);
 }
 
+.per {
+  color: var(--dcl-text-secondary);
+  font-weight: 400;
+}
+
 /* The sale's accounts: the seller on desktop, "seller → buyer" on a phone. */
 .parties {
   gap: var(--dcl-space-4);

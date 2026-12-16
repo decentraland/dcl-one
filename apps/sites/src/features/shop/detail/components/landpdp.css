@@ -397,6 +397,13 @@
 .shop-landpdp__activity {
   height: 547px;
 }
+/* A phone's rows are taller cards: the block grows with them, so its pager stays in view. */
+@media (max-width: 767.98px) {
+  .shop-landpdp__activity {
+    height: auto;
+    min-height: 547px;
+  }
+}
 .shop-landpdp__activity-panel {
   display: flex;
   flex: 1;

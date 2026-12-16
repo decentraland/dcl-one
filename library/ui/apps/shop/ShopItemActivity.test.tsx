@@ -423,7 +423,7 @@ describe('ShopActivityRentals', () => {
     expect(within(row).getAllByRole('link', { name: 'MAMATRAX' }).length).toBeGreaterThan(0)
     expect(within(row).getAllByRole('link', { name: 'Bob' }).length).toBeGreaterThan(0)
     expect(row).toHaveTextContent('3 days ago · 30 days')
-    expect(row).toHaveTextContent('1 MANA on Ethereum')
+    expect(row).toHaveTextContent('1 MANA on Ethereum/day')
   })
 
   it('should show a dash for an account or a price it was not given', () => {

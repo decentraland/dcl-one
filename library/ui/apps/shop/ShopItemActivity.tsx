@@ -120,7 +120,14 @@ function UserCell({ address, profiles, Link, accountHref }: Routing & { address:
   const name = profile?.name || shortAddress(address)
   return (
     <Link className={styles.user} href={accountHref(address)} title={address}>
-      <ProfilePic size={24} name={name} src={profile?.picture || undefined} alt="" />
+      <ProfilePic
+        size={24}
+        name={name}
+        src={profile?.picture || undefined}
+        alt=""
+        fallback={profile?.name ? 'initial' : 'blockie'}
+        seed={address}
+      />
       <span className={styles.userName}>{name}</span>
     </Link>
   )
@@ -645,6 +652,8 @@ type HistoryRow = {
   to: string | null
   facts: readonly [string, string]
   mana: ManaWei | null
+  /** What the MANA is for, after it: "/day". */
+  per?: string
   network: ShopActivityNetwork
 }
 
@@ -667,6 +676,21 @@ function HistoryTable({
   rows: readonly HistoryRow[]
   rowTestId: string
 }) {
+  const price = (r: HistoryRow, phone: boolean) =>
+    r.mana === null ? (
+      '—'
+    ) : (
+      <>
+        <ShopCatalogueManaAmount
+          wei={r.mana}
+          network={r.network}
+          size={phone ? 'md' : 'sm'}
+          markSize={phone ? undefined : 'lg'}
+          namesNetwork
+        />
+        {r.per ? <span className={styles.per}>{r.per}</span> : null}
+      </>
+    )
   const user = (address: string | null) =>
     address ? <UserCell address={address} profiles={profiles} Link={Link} accountHref={accountHref} /> : '—'
   return (
@@ -696,10 +720,10 @@ function HistoryTable({
               {r.facts[1]}
             </span>
             <span className={`${styles.cell} ${styles.desktopOnly}`} role="cell">
-              {r.mana === null ? '—' : <ShopCatalogueManaAmount wei={r.mana} network={r.network} size="sm" markSize="lg" namesNetwork />}
+              {price(r, false)}
             </span>
             <span className={`${styles.action} ${styles.mobileOnly}`} role="cell">
-              {r.mana === null ? '—' : <ShopCatalogueManaAmount wei={r.mana} network={r.network} size="md" namesNetwork />}
+              {price(r, true)}
             </span>
             <span className={`${styles.meta} ${styles.mobileOnly}`} role="cell">
               {r.facts[0]} · {r.facts[1]}
@@ -784,8 +808,9 @@ export function ShopActivityRentals({
   page,
   total,
   onPage,
+  pageSize,
   ...routing
-}: Routing & Paging & { rows: ShopRentalRow[] }) {
+}: Routing & Paging & { rows: ShopRentalRow[]; pageSize?: number }) {
   return (
     <div className={styles.rentals} data-testid="land-rentals">
       <HistoryTable
@@ -803,12 +828,19 @@ export function ShopActivityRentals({
           to: r.tenant,
           facts: [r.started, r.days],
           mana: r.mana,
+          per: t('history.perDay'),
           network: r.network
         }))}
         rowTestId="rental-row"
         {...routing}
       />
-      <ShopActivityFooter page={page} total={total} onPage={onPage} label={t('history.latestRentals')} />
+      <ShopActivityFooter
+        page={page}
+        total={total}
+        onPage={onPage}
+        pageSize={pageSize}
+        label={t('history.latestRentals')}
+      />
     </div>
   )
 }
