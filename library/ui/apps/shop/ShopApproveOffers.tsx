@@ -7,6 +7,7 @@ import { Modal } from '../../components/Modal/Modal'
 import { ShopEthereumFundsCheck, type ShopEthereumFundsCheckProps } from './ShopEthereumFundsCheck'
 import { shopEthereumChecks } from './shopEthereumFunds'
 import dialog from './ShopBuyManaDialog.module.css'
+import styles from './ShopEthereumPay.module.css'
 
 export type ShopApproveOffersProps = Omit<ShopEthereumFundsCheckProps, 'feeOnly' | 'onBuyMana'> & {
   /** What the open offers add up to, in MANA to show, such as "180". */
@@ -20,6 +21,31 @@ export type ShopApproveOffersProps = Omit<ShopEthereumFundsCheckProps, 'feeOnly'
   returnFocusRef?: RefObject<HTMLElement | null>
 }
 
+export type ShopOffersUnauthorizedProps = {
+  /** What the open offers add up to, in MANA to show, such as "180". */
+  total: string
+  /** The authorization is on its way: the button shows where it stands. */
+  sent?: boolean
+  onOpen(): void
+}
+
+/** Over the account's offers, while the marketplace may take less than they add up to. */
+export function ShopOffersUnauthorized({ total, sent = false, onOpen }: ShopOffersUnauthorizedProps) {
+  return (
+    <Alert
+      tone="warning"
+      title="Some of your offers can't be accepted"
+      control={
+        <Button size="sm" variant="secondary" onClick={onOpen}>
+          {sent ? 'View status' : 'Authorize again'}
+        </Button>
+      }
+    >
+      Your open offers on Ethereum add up to {total} MANA, more than you have authorized now.
+    </Alert>
+  )
+}
+
 /** The last look at the authorization before it is sent. */
 export function ShopApproveOffers({ total, contract, funds, onConfirm, onClose, busy, returnFocusRef, ...check }: ShopApproveOffersProps) {
   const ready = funds !== 'checking' && shopEthereumChecks(funds).eth.state === 'ready'
@@ -29,7 +55,7 @@ export function ShopApproveOffers({ total, contract, funds, onConfirm, onClose, 
         <p className={dialog.lead}>
           Your open offers on Ethereum add up to {total} MANA, more than{' '}
           {contract.href ? (
-            <a href={contract.href} target="_blank" rel="noopener noreferrer" aria-label={`${contract.name} (opens in a new tab)`}>
+            <a className={styles.inlineLink} href={contract.href} target="_blank" rel="noopener noreferrer" aria-label={`${contract.name} (opens in a new tab)`}>
               {contract.name}
             </a>
           ) : (

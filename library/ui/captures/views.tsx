@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import {
   ShopBuyManaDialog,
   ShopApproveOffers,
+  ShopOffersUnauthorized,
   ShopCancelOffer,
   ShopEthereumChecks,
   ShopEthereumNotice,
@@ -677,6 +678,12 @@ const SHOP_OFFERS: readonly CaptureView[] = [
         onClose={noop}
       />
     )
+  },
+  {
+    id: 'shop/offers/ethereum-unauthorized',
+    title: 'Over My items, Bids: the open offers are no longer authorized in full',
+    shows: ["Some of your offers can't be accepted", 'Authorize again'],
+    render: () => <ShopOffersUnauthorized total="180" onOpen={noop} />
   },
   {
     id: 'shop/offers/ethereum-approve-again',

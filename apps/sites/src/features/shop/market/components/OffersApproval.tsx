@@ -3,7 +3,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { Alert, Button, ShopApproveOffers, ShopEthereumSend } from "@dcl/one-ui";
+import { Alert, ShopApproveOffers, ShopEthereumSend, ShopOffersUnauthorized } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
 import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
@@ -63,19 +63,7 @@ export function OffersApproval({ address, env }: { address: string; env?: Ethere
   return (
     <>
       {/* Only once it is known to be short, or while its authorization is being followed. */}
-      {view.review || view.send ? (
-        <Alert
-          tone="warning"
-          title="Some of your offers can't be accepted"
-          control={
-            <Button size="sm" variant="secondary" onClick={() => setShown(true)}>
-              {view.send ? "View status" : "Authorize again"}
-            </Button>
-          }
-        >
-          Your open offers on Ethereum add up to {figure} MANA, more than you have authorized now.
-        </Alert>
-      ) : null}
+      {view.review || view.send ? <ShopOffersUnauthorized total={figure} sent={view.send !== null} onOpen={() => setShown(true)} /> : null}
       {!shown ? null : funding.dialog ? (
         funding.dialog
       ) : view.send ? (
