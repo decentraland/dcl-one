@@ -647,6 +647,9 @@ fn clean_images(
     mut retry: Local<Vec<AssetId<Image>>>,
     asset_server: Res<AssetServer>,
 ) {
+    // This reader sees every image. CPU-only sources such as the sky strips need
+    // their pixels until the last strip loads and the array can be assembled.
+    let shared = RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
     for id in retry.drain(..) {
         if asset_server
             .get_path(id)
@@ -658,7 +661,7 @@ fn clean_images(
         let Some(image) = images.get(id) else {
             continue;
         };
-        if image.asset_usage.intersects(RenderAssetUsages::MAIN_WORLD) {
+        if image.asset_usage.contains(shared) {
             let image = images.get_mut(id).unwrap();
             image.asset_usage = RenderAssetUsages::RENDER_WORLD;
         }
@@ -678,7 +681,7 @@ fn clean_images(
                 retry.push(*id);
                 continue;
             };
-            if image.asset_usage.intersects(RenderAssetUsages::MAIN_WORLD) {
+            if image.asset_usage.contains(shared) {
                 let image = images.get_mut(*id).unwrap();
                 image.asset_usage = RenderAssetUsages::RENDER_WORLD;
             }
@@ -694,8 +697,53 @@ fn screenshot_reference(path: &AssetPath<'_>) -> bool {
 }
 
 #[cfg(test)]
-mod screenshot_reference_tests {
+mod image_cleanup_tests {
     use super::*;
+
+    #[test]
+    fn cleanup_preserves_cpu_only_images_and_releases_shared_images_even_after_retry() {
+        use bevy::asset::{AssetApp, AssetPlugin};
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .add_systems(PostUpdate, clean_images.before(AssetEvents));
+        let cpu = RenderAssetUsages::MAIN_WORLD;
+        let shared = cpu | RenderAssetUsages::RENDER_WORLD;
+        let pairs = [[cpu, shared]; 2].map(|pair| {
+            pair.map(|usage| {
+                let handle = app.world().resource::<Assets<Image>>().reserve_handle();
+                app.world_mut()
+                    .send_event(AssetEvent::LoadedWithDependencies { id: handle.id() });
+                (handle, usage)
+            })
+        });
+        // Two images are available immediately. The others arrive on the retry frame.
+        for pair in &pairs {
+            for (handle, usage) in pair {
+                app.world_mut().resource_mut::<Assets<Image>>().insert(
+                    handle.id(),
+                    Image {
+                        asset_usage: *usage,
+                        ..default()
+                    },
+                );
+            }
+            app.update();
+        }
+
+        let images = app.world().resource::<Assets<Image>>();
+        for [(source, _), (shared, _)] in pairs {
+            assert_eq!(
+                images.get(&source).unwrap().asset_usage,
+                RenderAssetUsages::MAIN_WORLD
+            );
+            assert_eq!(
+                images.get(&shared).unwrap().asset_usage,
+                RenderAssetUsages::RENDER_WORLD
+            );
+        }
+    }
 
     #[test]
     fn preserves_only_embedded_screenshot_references() {

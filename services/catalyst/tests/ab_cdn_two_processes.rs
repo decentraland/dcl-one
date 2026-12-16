@@ -13,6 +13,7 @@ use catalyst::db::scratch::{OwnedDatabase, Schema};
 use catalyst::explore::api::ab_cdn::{Cache, NodeHoldings};
 use catalyst::explore::publication::PgLedger;
 use catalyst::explore::publication::manifests::PgManifests;
+use catalyst::shared::test_wait;
 use parking_lot::Mutex;
 use reqwest::StatusCode;
 use reqwest::header::HeaderMap;
@@ -318,15 +319,18 @@ impl Fleet {
 
     async fn wait_published(&self, key: &str, body: &[u8]) {
         assert!(
-            until(async || self.published(key, body).await).await,
+            test_wait::until(async || self.published(key, body).await).await,
             "{key} published"
         );
     }
 
     async fn wait_stored(&self, key: &str, body: &[u8]) {
         assert!(
-            until(async || self.manifest_row(key).await == Some(Some(body.to_vec()))).await,
-            "{key} stored"
+            test_wait::until(async || {
+                self.manifest_row(key).await.flatten().as_deref() == Some(body)
+            })
+            .await,
+            "{key} was not stored"
         );
         assert_eq!(self.file(key), None, "{key} is not a file");
     }
@@ -499,8 +503,10 @@ async fn a_denial_retires_on_both_processes() {
     for key in [&manifest_key, &source, &lod] {
         assert_eq!(f.a.get(key).await.0, StatusCode::OK, "{key}");
     }
-    assert_eq!(f.b.get(&keeper_key).await.0, StatusCode::OK);
+    // Both manifests publish the same bundle. Finish the first refresh before
+    // the keeper adopts it so setup cannot race two first publications.
     f.wait_stored(&manifest_key, &body).await;
+    assert_eq!(f.b.get(&keeper_key).await.0, StatusCode::OK);
     f.wait_stored(&keeper_key, &keeper_body).await;
     f.wait_published(&source, b"scene").await;
     f.wait_published(&lod, b"lod").await;

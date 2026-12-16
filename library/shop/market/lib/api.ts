@@ -248,17 +248,21 @@ export async function fetchBidsByAddress(client: ShopClient, address: string): P
   return { received: bidsPage(received).results, made: bidsPage(made).results };
 }
 
-/** marketplace FETCH_BIDS_BY_ASSET: open bids on a token, or on any token of an item. */
+/**
+ * marketplace FETCH_BIDS_BY_ASSET: open bids on a token, or on any token of an item. The server answers 100 at most, whatever
+ * `first` asks: `bidder` narrows it to one account's, so theirs are never past that page, and `total` counts them all.
+ */
 export async function fetchBidsByAsset(
   client: ShopClient,
   asset: { contractAddress: string } & ({ tokenId: string } | { itemId: string }),
-  opts: { status?: BidStatus; sortBy?: string; first?: number; skip?: number } = {},
+  opts: { status?: BidStatus; sortBy?: string; first?: number; skip?: number; bidder?: string } = {},
 ): Promise<{ results: Bid[]; total: number }> {
   const target = "tokenId" in asset ? { tokenId: asset.tokenId } : { itemId: asset.itemId };
   return bidsPage(
     await client.market.bids({
       contractAddress: asset.contractAddress.toLowerCase(),
       ...target,
+      bidder: opts.bidder?.toLowerCase(),
       status: opts.status ?? "open",
       sortBy: opts.sortBy,
       limit: opts.first ?? 1000,

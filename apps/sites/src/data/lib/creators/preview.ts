@@ -58,7 +58,12 @@ export function toWearableWithBlobs(contents: Record<string, Blob>, id = 'previe
   }
 }
 
-export function toEmoteWithBlobs(contents: Record<string, Blob>, id = 'preview-item'): EmoteWithBlobs {
+/** `loop`: the preview plays the emote over and over (the thumbnail editor), else once. */
+export function toEmoteWithBlobs(
+  contents: Record<string, Blob>,
+  id = 'preview-item',
+  { loop = false }: { loop?: boolean } = {}
+): EmoteWithBlobs {
   return {
     id,
     name: '',
@@ -76,7 +81,7 @@ export function toEmoteWithBlobs(contents: Record<string, Blob>, id = 'preview-i
           contents: Object.entries(contents).map(([key, blob]) => ({ key, blob }))
         }
       ],
-      loop: false
+      loop
     }
   }
 }
@@ -249,7 +254,10 @@ export function isPrivateDraft(item: Pick<Item, 'isPublished'>): boolean {
   return !item.isPublished
 }
 
-/** The preview's options plus `blobs`, several items as files, which only a recent wearable-preview reads. */
+/**
+ * The preview's options plus `blobs`, several items as files, which the Bevy preview and a recent wearable-preview
+ * read.
+ */
 export type PreviewUpdateOptions = PreviewOptions & { blobs?: (WearableWithBlobs | EmoteWithBlobs)[] }
 
 /**
@@ -314,6 +322,24 @@ export function isPreviewReloading(error: unknown): boolean {
 /** Unity's answer to a metrics read against its boot scene, where Babylon reports all zeros. */
 export function isPreviewEmpty(error: unknown): boolean {
   return error instanceof Error && error.message === PREVIEW_EMPTY_REASON
+}
+
+// The Bevy preview's error for an item whose own model failed to load, naming the item's urn; a draft sent as a
+// definition gets `preview-<its id>` as its urn's last part.
+const MODEL_FAILED = /^the requested (?:item|emote)'s model could not be loaded: (\S+)$/
+
+const failedModelUrn = (error: unknown) => (error instanceof Error ? MODEL_FAILED.exec(error.message)?.[1] : undefined)
+
+/** Whether a Bevy preview error says that an item's model, any item's, cannot be loaded. */
+export function isModelFailure(error: unknown): boolean {
+  return !!failedModelUrn(error)
+}
+
+/** Whether a Bevy preview error says that the draft with this id has a model that cannot be loaded. */
+export function isDraftModelFailure(error: unknown, draftId: string): boolean {
+  const urn = failedModelUrn(error)
+  const last = `:preview-${draftId.replace(/[^a-zA-Z0-9_-]/g, '-')}`
+  return !!urn && urn.toLowerCase().endsWith(last.toLowerCase())
 }
 
 /** Runs a preview query, asking again while the renderer is still reloading, up to `maxWaitMs`. */

@@ -418,6 +418,7 @@ impl CoreState {
                 .send(&mut tx, std::slice::from_ref(&notice))
                 .await?;
             tx.commit().await?;
+            crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
             Ok::<_, sqlx::Error>(Some(created_at))
         };
         let Some(created_at) = write.await.map_err(|e| e.to_string())? else {
@@ -466,6 +467,7 @@ impl CoreState {
                 .await
                 .map_err(|e| e.to_string())?;
             tx.commit().await.map_err(|e| e.to_string())?;
+            crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
             Ok::<_, String>(true)
         }
         .await;
@@ -510,6 +512,9 @@ impl CoreState {
             .collect();
         self.notices.send(&mut tx, &notices).await?;
         tx.commit().await?;
+        if !notices.is_empty() {
+            crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
+        }
         if !rows.is_empty() {
             tracing::info!(lifted = rows.len(), "stale quota blocks lifted");
         }
