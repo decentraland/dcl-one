@@ -11,6 +11,7 @@
     "title": "My collections",
     "search_placeholder": "Search Collection",
     "clear_search": "Clear search",
+    "searching": "Searching collections",
     "new_collection": "New collection",
     "filter": {
       "all": "All ({count})",

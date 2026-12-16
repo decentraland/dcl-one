@@ -17,7 +17,7 @@ export type ItemThumbProps = {
   layout?: 'fill'
   /**
    * The host's own `<img>`, in place of `image`, which takes only https and root-relative URLs: a file the host read
-   * itself, such as a private draft's. `false` leaves the glow bare, while that file loads.
+   * itself, such as a private draft's. `null` or `false` leaves the glow bare, while that file loads.
    */
   children?: ReactNode
   /** The image's text alternative. Empty by default: the thumbnail sits beside the item's name. */
@@ -43,7 +43,7 @@ export function ItemThumb({ image, rarity, size = 56, layout, children, alt = ''
       data-layout={layout}
       style={size === 56 || layout === 'fill' ? undefined : ({ '--item-thumb-size': `${size}px` } as CSSProperties)}
     >
-      {children ?? <CardImage src={image} alt={alt} fit="contain" className={styles.image} />}
+      {children === undefined ? <CardImage src={image} alt={alt} fit="contain" className={styles.image} /> : children}
       {categoryIcon != null ? (
         <span className={styles.flap} aria-hidden="true" data-testid="item-thumb-flap">
           <FlapGlyph />

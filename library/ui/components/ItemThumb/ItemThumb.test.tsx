@@ -48,6 +48,11 @@ describe('ItemThumb', () => {
       expect(screen.getByRole('img', { name: 'Draft hat' })).toBeInTheDocument()
       expect(screen.queryByRole('img', { name: 'Hat' })).not.toBeInTheDocument()
     })
+
+    it.each([null, false])('should leave the glow bare for %s, with no fallback icon', (pending) => {
+      const { container } = render(<ItemThumb rarity="epic">{pending}</ItemThumb>)
+      expect(container.firstElementChild).toBeEmptyDOMElement()
+    })
   })
 
   describe('when it has a category icon', () => {

@@ -7,7 +7,10 @@
   &[data-compact] {
     width: 32px;
     height: 32px;
-    border-radius: var(--dcl-radius-sm);
+
+    &:not([data-tone="dark"]) {
+      border-radius: var(--dcl-radius-sm);
+    }
 
     /* Touch target on small screens. */
     @media (max-width: 900px) {

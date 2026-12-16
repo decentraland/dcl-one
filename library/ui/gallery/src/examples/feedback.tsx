@@ -528,7 +528,15 @@ export const feedbackEntries: GalleryEntry[] = [
         id: 'fill',
         title: "Filling a card's grid",
         render: () => (
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 2, width: 300, height: 86 }}>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr',
+              gap: 2,
+              width: 300,
+              height: 86
+            }}
+          >
             <ItemThumb layout="fill" image={covers.wearable} rarity="legendary" />
             <ItemThumb layout="fill" image={covers.wearable} rarity="epic" />
           </div>

@@ -14,6 +14,7 @@ import {
   Pager,
   SearchBar,
   SegmentedSwitchIcon,
+  Spinner,
   textClasses,
   useMediaQuery
 } from '@dcl/one-ui'
@@ -259,7 +260,7 @@ const CollectionsPage = () => {
             data-testid="collections-search"
             leading={
               isSearching ? (
-                <span className={shared.spinner} data-testid="search-spinner" />
+                <Spinner variant="light" size={20} label={t('collections_page.searching')} data-testid="search-spinner" />
               ) : (
                 <GeneralSearch size={20} />
               )
