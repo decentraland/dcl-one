@@ -4,6 +4,19 @@ use clap::Args;
 
 use crate::storage::StorageConfig;
 
+/// Capabilities an operator can require on every fleet contender.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum FleetRequirement {
+    WorldNames,
+    WorldEns,
+    NotificationMail,
+    PurchaseReceipts,
+    CreditsAlerts,
+    ShopActivity,
+    CreditsRevocation,
+    CreditsUsageFold,
+}
+
 /// The process: its database pool, HTTP listener and public URLs, and which jobs it runs.
 #[derive(Args, Clone)]
 pub struct NodeConfig {
@@ -208,6 +221,11 @@ pub struct NodeConfig {
     /// here runs with this process's configuration.
     #[arg(long, env = "FLEET_JOBS_STANDBY", default_value_t = false, action = clap::ArgAction::Set)]
     pub fleet_jobs_standby: bool,
+    /// Comma-separated capabilities required on each serve that runs fleet jobs.
+    /// Use the same list on primary and standby. Empty preserves optional delivery.
+    #[arg(long, env = "FLEET_JOBS_REQUIRE", value_delimiter = ',')]
+    pub fleet_jobs_require: Vec<FleetRequirement>,
+
     /// Hold the connector role of the primary under a job lease
     /// (`comms-connector-primary`): the process admits /ws and /ws/v4 sockets
     /// and runs the island subscriber only while it holds the lease. When it
@@ -293,6 +311,24 @@ impl NodeConfig {
     /// an API replica that stands by for them.
     pub fn runs_fleet_jobs(&self) -> bool {
         self.fleet_jobs_enabled || self.fleet_jobs_standby
+    }
+
+    /// Check the constructed provider before registering its job. API-only
+    /// replicas never hold these leases and need no provider credentials.
+    pub fn check_fleet_requirement(
+        &self,
+        capability: FleetRequirement,
+        ready: bool,
+    ) -> anyhow::Result<()> {
+        if self.runs_fleet_jobs() && !ready && self.fleet_jobs_require.contains(&capability) {
+            anyhow::bail!(
+                "FLEET_JOBS_REQUIRE requires {} on every fleet job contender",
+                clap::ValueEnum::to_possible_value(&capability)
+                    .unwrap()
+                    .get_name()
+            );
+        }
+        Ok(())
     }
 
     /// Whether this `serve` is the one process that holds the connector
@@ -462,6 +498,35 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Config, clap::Error> {
         Config::parse_for_tests(args)
+    }
+
+    #[test]
+    fn fleet_requirements_apply_to_primaries_and_standbys_only() {
+        use super::FleetRequirement::*;
+        let node = |list: &str| {
+            parse(&[
+                "x",
+                "--database-url",
+                "postgres:///catalyst",
+                "--fleet-jobs-require",
+                list,
+            ])
+        };
+        assert!(node("missing-capability").is_err());
+        let mut cfg = node("credits-usage-fold,notification-mail").unwrap().node;
+        for (primary, standby) in [(true, false), (false, true), (false, false)] {
+            cfg.fleet_jobs_enabled = primary;
+            cfg.fleet_jobs_standby = standby;
+            for requirement in [CreditsUsageFold, NotificationMail] {
+                assert_eq!(
+                    cfg.check_fleet_requirement(requirement, false).is_err(),
+                    primary || standby
+                );
+                cfg.check_fleet_requirement(requirement, true).unwrap();
+            }
+            cfg.check_fleet_requirement(CreditsRevocation, false)
+                .unwrap();
+        }
     }
 
     #[test]

@@ -29,3 +29,32 @@ Both processes run the same build while both can hold leases. To replace the bui
 ## Not decided here
 
 The connector role still belongs to one configured process, and "stop the primary before its successor starts" still holds for it. A standby keeps the jobs running through a primary outage; players lose `/ws` until the primary returns.
+
+## Checking fleet capabilities
+
+Builder validation only contends on creator writers. A Worlds server needs at
+least one owner source to contend for owner reconciliation. A partial source
+can only reconcile its own names. For fleets serving both kinds of names,
+require both on each contender.
+
+Set the same comma-separated `FLEET_JOBS_REQUIRE` list on every primary and
+standby. Before registering the corresponding work, serve rejects a missing
+required local capability. Plain API replicas ignore the requirements. Omit
+the variable to retain collection-only, queue-only or log-only deployments.
+
+| Requirement | Local prerequisite |
+| --- | --- |
+| `world-names` | Authorizing NAME reader |
+| `world-ens` | ENS resolver |
+| `notification-mail` | Configured notification mailer and unsubscribe signing key |
+| `purchase-receipts` | Credits writer with HTML mail |
+| `credits-alerts` | Credits writer with alerts webhook |
+| `shop-activity` | Credits writer with live Shop settings |
+| `credits-revocation` | Credits writer with a constructed revoker |
+| `credits-usage-fold` | Credits writer with the usage index enabled, RPC and contract |
+
+These checks cover local configuration. Verify provider health, matching
+activation epochs, deployment settings and actual progress separately.
+Before relying on a requirement, drain old contenders and verify two eligible
+processes can each run the work. A missing provider can prevent the primary
+from starting, so validate settings before replacing a working process.
