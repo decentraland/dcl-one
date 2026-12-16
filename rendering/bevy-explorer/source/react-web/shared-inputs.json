@@ -19785,7 +19785,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCancelOffer.tsx",
-      "sha256": "d5f5bd56d6e92cbd4d02c4c8a9c1398414068972aa43d26293228d3a81f8f23e"
+      "sha256": "a3f03e54e2cd601937c8adbae32094c2d53f445096e3eec4f924450f39d3dbbd"
     },
     {
       "path": "library/ui/apps/shop/ShopCartDrawer.module.css",
@@ -19885,7 +19885,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "sha256": "415793046073aa1a7ca65f2fdf53a761a6e5a93010d541cbaa06d184f5e245b0"
+      "sha256": "4db1511434e25b0cdd51ad1c8181b512a0d4c823022fb6dd4be8ba0723fa2d1f"
     },
     {
       "path": "library/ui/apps/shop/ShopFavoriteDialogs.module.css",
@@ -20149,7 +20149,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.tsx",
-      "sha256": "602014fe32dc840d8d090493fa750c8e3197c284899eef340aae06d397470267"
+      "sha256": "87245b65a4d5ce3d377807cef725d4e5f95e9fadb7849ffd6ff2cb26d11209b6"
     },
     {
       "path": "library/ui/apps/shop/ShopStoreSettings.module.css",
@@ -20377,7 +20377,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "4a8657062e53a530213615cd427ef43ad9c63d19edf5fd43042d257fc5d3212d"
+      "sha256": "1a6ba5597a34a63459514989dd14a83c1bc773cf0dcb2dffed87ff8e00ccdda2"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -68767,6 +68767,21 @@
     {
       "from": "library/ui/apps/shop/ShopCancelOffer.tsx",
       "to": "library/ui/apps/shop/ShopEthereumFundsCheck.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCancelOffer.tsx",
+      "to": "library/ui/apps/shop/assets/modal/illustration-success.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCancelOffer.tsx",
+      "to": "library/ui/apps/shop/assets/modal/illustration-success.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCancelOffer.tsx",
+      "to": "library/ui/apps/shop/assets/modal/illustration-success.png",
       "kind": "test:runtime"
     },
     {
