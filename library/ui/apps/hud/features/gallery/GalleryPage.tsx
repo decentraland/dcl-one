@@ -1,8 +1,10 @@
-import { Button, EmptyState, Spinner } from '@dcl/one-ui'
+import { Button, EmptyState, MaskIcon, ProgressBar, Spinner, Tooltip } from '@dcl/one-ui'
 import { useEffect, useRef, useState } from 'react'
 import { track } from '@explorer-core/lib/analytics'
 import type { GalleryPhoto } from '@explorer-core/engine/protocol'
-import { Icon, showConfirm } from '../../design'
+import { showConfirm } from '../../design'
+import emptyPicture from '../../assets/camera-reel/empty.png'
+import warningIcon from '../../assets/startup/warning.png'
 import { MainMenuShell } from '../menu/MainMenuShell'
 import { MenuBackdrop } from '../menu/MenuBackdrop'
 import { usePhotoViewer, type PhotoViewerProps } from './usePhotoViewer'
@@ -11,7 +13,7 @@ import { useReelList } from './useReelList'
 import { useOwnReelActions } from './useOwnReelActions'
 import { ZIP_WARN_OVER, deleteReels, dismissDeleteRetry, downloadOneReel, followReelBatches, downloadReels, useReelBatchBusy } from './reelBatch'
 import type { GalleryState, ProfileState, TravelOutcome } from '../session/useEngineSession'
-import { REEL_MESSAGES, confirmReelDelete, reelToast, type PhotoPlace } from './reelActions'
+import { GALLERY_TOAST_PLACE, REEL_MESSAGES, confirmReelDelete, placeReelToasts, reelToast, type PhotoPlace } from './reelActions'
 import type { ChatUser } from '../chat/ProfileCardPresentation'
 import styles from './GalleryPage.module.css'
 
@@ -24,9 +26,13 @@ const GALLERY_LAYOUT: ReelGridLayout = {
   paddingTop: 30,
   paddingBottom: 30,
   paddingLeft: 30,
-  monthSpacing: 20
+  monthSpacing: 20,
+  edgeFade: 50,
+  scrollThumb: true
 }
 const COMPACT_GALLERY_LAYOUT: ReelGridLayout = { ...GALLERY_LAYOUT, columns: 5, tileWidth: 292, tileHeight: 219 }
+
+const storageFullText = (total: number, max: number): string => `Your Gallery is full: ${total}/${max}. Please download/delete some photos to restore Camera access.`
 
 export function GalleryPage({
   gallery,
@@ -52,6 +58,9 @@ export function GalleryPage({
     if (active && !reportedOpen.current) track('open_camera_reel')
     reportedOpen.current = active
   }, [active])
+  // The full page's notices show on its header band; the lobby's compact one leaves them at the top of the screen.
+  const ownsToasts = gallery.open && compact == null
+  useEffect(() => (ownsToasts ? placeReelToasts(GALLERY_TOAST_PLACE) : undefined), [ownsToasts])
   const [index, setIndex] = useState<number | null>(null)
   // The page stays mounted while closed, so each open resets it and reads the reel from the top:
   // photos taken since the last open show up.
@@ -59,6 +68,7 @@ export function GalleryPage({
   const [wasOpen, setWasOpen] = useState(active)
   // null: not selecting. Ids, so the selection survives scrolling (rows unmount) and new pages.
   const [picked, setPicked] = useState<ReadonlySet<string> | null>(null)
+  const selectAllRequest = useRef(0)
   const [selectingAll, setSelectingAll] = useState(false)
   const busy = useReelBatchBusy()
   // A batch outlives a visit: it only touches the selection while it is still the visit that began it.
@@ -102,17 +112,24 @@ export function GalleryPage({
       return next
     })
 
+  const changeSelectionMode = (active: boolean): void => {
+    selectAllRequest.current++
+    setSelectingAll(false)
+    setPicked(active ? new Set() : null)
+  }
+
   const selectAll = async (): Promise<void> => {
     const at = openedRef.current
+    const request = ++selectAllRequest.current
     setSelectingAll(true)
     try {
       const result = await list.loadAll()
       // A reset is the Gallery being left or read again, not a failure: nothing to say.
-      if (result === 'reset' || openedRef.current !== at || !onScreen.current) return
+      if (selectAllRequest.current !== request || result === 'reset' || openedRef.current !== at || !onScreen.current) return
       if (result === 'failed') reelToast(REEL_MESSAGES.loadAllFailed, 'error')
       else setPicked((cur) => (cur == null ? null : new Set(result.ids)))
     } finally {
-      setSelectingAll(false)
+      if (selectAllRequest.current === request) setSelectingAll(false)
     }
   }
 
@@ -209,31 +226,49 @@ export function GalleryPage({
   if (!active) return null
 
   const p = profile.data
-  const pct = list.max > 0 ? Math.min(100, (list.total / list.max) * 100) : 0
+  // Until the service has answered with a limit, the meter reads -/- over an empty bar.
+  const counted = list.loaded && list.max > 0
 
   const body = (
     <>
       <div className={styles.head}>
         <h1 className={styles.title}>Gallery</h1>
-        {list.loaded && list.max > 0 && (
-          <div className={styles.storage} title={`${list.total} of ${list.max} photos used`}>
-            <span className={styles.storageText}>
-              Storage {list.total}/{list.max} photos taken
+        <div className={styles.storage}>
+          <span className={styles.storageText}>
+            Storage {counted ? list.total : '-'}/{counted ? list.max : '-'} photos taken
+          </span>
+          <ProgressBar
+            className={styles.storageBar}
+            aria-label="Storage"
+            aria-valuetext={counted ? `${list.total} of ${list.max} photos` : 'Unknown'}
+            value={counted ? list.total : 0}
+            max={counted ? list.max : 1}
+          />
+        </div>
+        {counted && list.total >= list.max && (
+          // The mark's name is the sentence; the tip repeats it for the eye only.
+          <Tooltip
+            appearance="hud"
+            side="right"
+            multiline
+            content={<span aria-hidden="true">{storageFullText(list.total, list.max)}</span>}
+            className={styles.full}
+            tipClassName={styles.fullTip}
+          >
+            <span className={styles.fullMark} role="img" aria-label={storageFullText(list.total, list.max)}>
+              <MaskIcon src={warningIcon} size={18} />
             </span>
-            <div className={styles.storageBar}>
-              <div className={styles.storageFill} style={{ '--fill': `${pct}%` } as React.CSSProperties} />
-            </div>
-          </div>
+          </Tooltip>
         )}
         {((list.loaded && list.photos.length > 0) || picked != null) && (
           <div className={styles.actions}>
             {picked == null ? (
-              <Button appearance="hud" variant="secondary" size="sm" onClick={() => setPicked(new Set())}>
+              <Button appearance="hud" variant="secondary" size="sm" onClick={() => changeSelectionMode(true)}>
                 SELECT
               </Button>
             ) : (
               <>
-                <span className={styles.storageText} role="status">
+                <span className={styles.selected} role="status">
                   {picked.size} selected
                 </span>
                 <Button appearance="hud" variant="secondary" size="sm" disabled={selectingAll || (busy && !allPicked)} onClick={() => (allPicked ? setPicked(new Set()) : void selectAll())}>
@@ -245,7 +280,7 @@ export function GalleryPage({
                 <Button appearance="hud" variant="primary" size="sm" disabled={picked.size === 0 || busy} onClick={() => void deleteChosen()}>
                   DELETE
                 </Button>
-                <Button appearance="hud" variant="ghost" size="sm" onClick={() => setPicked(null)}>
+                <Button appearance="hud" variant="ghost" size="sm" onClick={() => changeSelectionMode(false)}>
                   CANCEL
                 </Button>
               </>
@@ -256,7 +291,7 @@ export function GalleryPage({
 
       {!list.loaded ? (
         <div className={styles.center}>
-          <Spinner variant="thin" />
+          <Spinner variant="chase" size={60} />
         </div>
       ) : list.error && list.photos.length === 0 ? (
         <EmptyState
@@ -269,8 +304,8 @@ export function GalleryPage({
       ) : list.photos.length === 0 ? (
         <EmptyState
           variant="screen"
-          iconWash
-          icon={<Icon name="gallery" size={56} />}
+          className={styles.empty}
+          icon={<img src={emptyPicture} alt="" width={100} height={100} />}
           title="There are no photos yet"
           subtitle={
             <span className={styles.emptyBody}>

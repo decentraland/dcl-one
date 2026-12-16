@@ -82,7 +82,7 @@ use common::{
     runtime_analytics::{LoadingEvent, LoadingOrigin, RealmLoadResult},
     sets::RealmLifecycle,
     structs::{
-        server_mode, AppConfig, CommsConfig, CurrentRealm, PreviewMode, PrimaryUser,
+        server_mode, AppConfig, CommsConfig, CurrentRealm, PlayerBounds, PreviewMode, PrimaryUser,
         ServerConfiguration, WorldHold,
     },
     util::TaskCompat,
@@ -893,7 +893,7 @@ pub fn change_realm(
     wallet: Option<Res<Wallet>>,
     prompter: Option<Res<WorldPasswordPrompter>>,
     mut world_secret: ResMut<WorldCommsSecret>,
-    platform_ban: Option<Res<PlatformBanStatus>>,
+    (platform_ban, bounds): (Option<Res<PlatformBanStatus>>, Option<Res<PlayerBounds>>),
     (mut commands, players, mut loading, held_content_server): (
         Commands,
         Query<(Entity, &Transform), With<PrimaryUser>>,
@@ -1020,13 +1020,22 @@ pub fn change_realm(
     }
 
     if !change_realm_requests.is_empty() {
-        if preview_mode.is_preview {
-            const DISABLED: &str = "Changing realm is disabled in preview mode.";
+        // a run held to its parcels (`--bounds`) stays in the realm it started in, whatever asks
+        // (a scene, the HUD's bridge scene, the console, a deep link): its parcels are that realm's,
+        // and its walls stand there. The realm it starts in comes with the app, not as a request.
+        let refused = if preview_mode.is_preview {
+            Some("Changing realm is disabled in preview mode.")
+        } else if bounds.is_some() {
+            Some(PlayerBounds::HELD)
+        } else {
+            None
+        };
+        if let Some(refused) = refused {
             print.write(PrintConsoleLine {
-                line: DISABLED.to_owned(),
+                line: refused.to_owned(),
             });
             for request in change_realm_requests.read() {
-                request.response.send(Err(DISABLED.to_owned()));
+                request.response.send(Err(refused.to_owned()));
             }
             // as for a change that failed: the landing asked for is not kept for a later change
             *target = RealmInitialLocation::None;
@@ -2432,18 +2441,11 @@ impl IpfsIo {
             // file realm: a `file://` baseUrl (local static scene export, e.g. `--system-scene <dir>`)
             // reads straight from disk — no cache write, no request slot, no retries.
             #[cfg(not(target_arch = "wasm32"))]
-            if let Some(local) = remote.strip_prefix("file://") {
-                // url normalization writes windows paths as `file:///C:/...`; the path
-                // component's leading slash isn't part of the disk path, so strip it
-                // when a drive letter follows (unix absolute paths keep theirs)
-                let local = match local.as_bytes() {
-                    [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => &local[1..],
-                    _ => local,
-                };
+            if remote.starts_with("file://") {
                 // canonicalize (resolving `..` and symlinks) and require a registered root, so
                 // urn-supplied baseUrls / content hashes can't address arbitrary disk paths
-                let local = std::fs::canonicalize(local)
-                    .ok()
+                let local = file_url_path(&remote)
+                    .and_then(|local| std::fs::canonicalize(local).ok())
                     .filter(|canonical| {
                         self.allowed_file_roots
                             .read_ignore_poison()
@@ -2813,6 +2815,19 @@ fn apply_max_downloads(config: Option<Res<common::structs::AppConfig>>, ipfs: Re
     }
 }
 
+/// The disk path a `file://` url names. `IpfsPath::to_url` serialises urls, so a space or `#` in a
+/// path arrives escaped and is decoded here.
+#[cfg(not(target_arch = "wasm32"))]
+fn file_url_path(remote: &str) -> Option<PathBuf> {
+    // a host would become a network share on Windows, which the reader would connect to before
+    // checking the registered roots
+    url::Url::parse(remote)
+        .ok()
+        .filter(|url| url.scheme() == "file" && url.host().is_none())?
+        .to_file_path()
+        .ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -2968,6 +2983,42 @@ mod tests {
             assert!(!app.world().contains_resource::<WorldHold>());
         }
         server.join().unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_bounded_run_refuses_every_realm_change_that_reaches_the_handler() {
+        use super::*;
+
+        // a change sent straight to the handler, past the scene API's and the teleport's own checks
+        let (mut app, _) = realm_change_test_app();
+        app.insert_resource(PlayerBounds::new(vec![IVec2::ZERO]));
+        *app.world_mut().resource_mut::<RealmInitialLocation>() = RealmInitialLocation::Parcel {
+            parcel: IVec2::new(5, 5),
+            spawn_point: None,
+        };
+        let (response, mut result) = RpcResultSender::channel();
+        app.world_mut().send_event(ChangeRealmEvent {
+            new_realm: "https://realm.example".to_owned(),
+            content_server_override: None,
+            response,
+            report: false,
+        });
+        app.update();
+        assert_eq!(
+            result.poll_once().expect("realm reply channel"),
+            Some(Err(PlayerBounds::HELD.to_owned()))
+        );
+        // the landing asked for is not kept, and the realm never changed
+        assert_eq!(
+            *app.world().resource::<RealmInitialLocation>(),
+            RealmInitialLocation::None
+        );
+        assert!(app
+            .world_mut()
+            .resource_mut::<Events<LoadingEvent>>()
+            .drain()
+            .all(|event| !matches!(event, LoadingEvent::RealmRequested { .. })));
     }
 
     /// Sends a change to `realm` and runs the app until it is answered and resolved.
@@ -3572,6 +3623,76 @@ mod tests {
             ("b/z.png", "hash_bs"),
         ] {
             assert_eq!(map.hash(src).as_deref(), Some(expected), "{src}");
+        }
+    }
+
+    /// A content map of `file://` urls, as `item_render` registers an item's local files.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn local_item(files: &[(&str, &std::path::Path)]) -> IpfsContext {
+        let mut context = IpfsContext::default();
+        super::IpfsIo::insert_collection(
+            &mut context,
+            "item".to_owned(),
+            ContentMap::from_content(files.iter().map(|(key, path)| {
+                let url = url::Url::from_file_path(path).unwrap();
+                ((*key).to_owned(), url.to_string())
+            })),
+            Some(IpfsModifier {
+                base_url: Some(String::new()),
+            }),
+            None,
+        );
+        context
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn target(context: &IpfsContext, file: &str) -> anyhow::Result<String> {
+        use crate::ipfs_path::{IpfsPath, IpfsType};
+        IpfsPath::new(IpfsType::new_content_file(
+            "item".to_owned(),
+            file.to_owned(),
+        ))
+        .to_url(context)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_local_file_url_reads_back_the_path_it_names() {
+        let dir = std::env::temp_dir().join("an item #2? 100%");
+        let path = dir.join("My Shirt #1.glb");
+        let context = local_item(&[("male/shirt.glb", path.as_path())]);
+        let remote = target(&context, "male/shirt.glb").unwrap();
+        assert_eq!(super::file_url_path(&remote), Some(path));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_file_url_that_names_a_host_is_no_local_path() {
+        assert_eq!(super::file_url_path("file://evil.example/share/x"), None);
+        assert_eq!(super::file_url_path("file://10.0.0.1/share/x"), None);
+        // built from a real path: Windows accepts a local file url only with a drive letter
+        let path = std::env::temp_dir().join("x");
+        let local = url::Url::from_file_path(&path).unwrap().to_string();
+        assert_eq!(super::file_url_path(&local), Some(path.clone()));
+        let named = local.replacen("file:///", "file://localhost/", 1);
+        assert_eq!(super::file_url_path(&named), Some(path));
+    }
+
+    // a glTF names its buffers and images by uri: one the item's map lacks must not be fetched as
+    // itself, from the network or from another item's folder
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_pinned_local_item_resolves_only_the_files_it_maps() {
+        let path = std::env::temp_dir().join("item").join("a.glb");
+        let mut context = local_item(&[("male/a.glb", path.as_path())]);
+        context.require_content_map = true;
+        assert!(target(&context, "male/a.glb").is_ok());
+        for uri in [
+            "https://example.com/probe.bin",
+            "file:///etc/passwd",
+            "file:///tmp/other-item/a.png",
+        ] {
+            assert!(target(&context, uri).is_err(), "{uri} resolved");
         }
     }
 }

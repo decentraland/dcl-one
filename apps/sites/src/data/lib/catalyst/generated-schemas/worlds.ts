@@ -124,8 +124,8 @@ export const CommsAdapterResponseSchema = z.object({
 export const CommsStatusSchema = z.object({
   adapterType: z.string(),
   statusUrl: z.string().optional(),
-  rooms: z.number(),
-  users: z.number(),
+  rooms: z.number().nullable(),
+  users: z.number().nullable(),
   timestamp: z.number(),
 });
 

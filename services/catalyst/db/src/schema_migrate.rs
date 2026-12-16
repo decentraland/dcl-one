@@ -2887,6 +2887,11 @@ async fn migrate_in_one(
 /// them, in its one transaction. A unique index, or an `ON ONLY` one, is
 /// never listed ([`concurrent_build`]).
 pub const CONCURRENT_INDEXES: &[&str] = &[
+    "credits.alerts_activity_created_idx",
+    "credits.alerts_activity_sent_idx",
+    "credits.shop_activity_reversal_source_idx",
+    "shop.broker_activity_released_idx",
+    "shop.broker_activity_buy_idx",
     "shop.nft_owner_items_idx",
     "shop.nft_named_owner_idx",
     "shop.trade_listing_legs_offer_item",
@@ -4955,8 +4960,13 @@ mod tests {
             "9101_nothing_to_add",
             "ALTER TABLE ac.t ADD COLUMN IF NOT EXISTS a text;\nALTER TABLE IF EXISTS ac.gone ADD COLUMN IF NOT EXISTS x int, ADD COLUMN IF NOT EXISTS y int;\nALTER TABLE ac.t ADD CONSTRAINT ac_t_id_check CHECK (id > 0);\nALTER TABLE ac.t DROP CONSTRAINT IF EXISTS ac_t_gone_check;",
         );
+        // The reader holds its lock throughout, so a lock this run needed would
+        // fail it, not slow it: the strict run panics on a lock the empty set
+        // misses, and a statement whose targets missed it would wait out its
+        // bounded lock timeout and fail. The timeout only stops a hang, so it
+        // has the same 30 s as the wait below, not a time this run must beat.
         let done = tokio::time::timeout(
-            std::time::Duration::from_secs(3),
+            std::time::Duration::from_secs(30),
             migrate(&pool, &layout(", a text"), &present),
         )
         .await
@@ -5357,6 +5367,54 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
             .fetch_optional(pool)
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn shop_alert_indexes_bootstrap_and_upgrade_populated_sources_once() {
+        let Some(db) =
+            crate::scratch::OwnedDatabase::new("activity-upgrade", crate::scratch::Schema::Full, 4)
+                .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        let names = [
+            "credits.alerts_activity_created_idx",
+            "credits.alerts_activity_sent_idx",
+            "credits.shop_activity_reversal_source_idx",
+            "shop.broker_activity_released_idx",
+            "shop.broker_activity_buy_idx",
+        ];
+        for name in names {
+            assert_eq!(valid_index(pool, name).await, Some(true));
+        }
+        sqlx::raw_sql("INSERT INTO credits.alerts(kind,dedupe_key,payload) VALUES ('pack_credited','test','{}');
+            INSERT INTO credits.stripe_events(event_id,type,payload,processed_at) VALUES ('test','charge.refunded','{}',now());
+            INSERT INTO shop.broker_purchases(collection,escrow_address,price_wei,chain_id,mode) VALUES ('test','test',1,137,'primary');")
+            .execute(pool).await.unwrap();
+        sqlx::query("DROP INDEX credits.alerts_activity_sent_idx,credits.alerts_activity_created_idx,credits.shop_activity_reversal_source_idx,
+          shop.broker_activity_released_idx,shop.broker_activity_buy_idx").execute(pool).await.unwrap();
+        let migrate = || {
+            migrate_in_one(
+                pool,
+                crate::SCHEMA_SQL,
+                crate::MIGRATIONS_SQL,
+                None,
+                CONCURRENT_INDEXES,
+            )
+        };
+        let done = migrate().await.unwrap();
+        assert_eq!(done.built_concurrently.len(), names.len());
+        for name in names {
+            assert!(
+                done.built_concurrently
+                    .contains(&Object::Index(name.into()))
+            );
+            assert_eq!(valid_index(pool, name).await, Some(true));
+        }
+        let again = migrate().await.unwrap();
+        assert!(again.is_empty(), "{again:?}");
+        db.drop().await;
     }
 
     /// A listed index of a table that holds rows is built concurrently after

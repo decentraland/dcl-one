@@ -62,6 +62,9 @@ export type ButtonHudVariant =
   | 'method'
   | 'navigate'
   | 'navigateExit'
+  /** The confirmation dialog's two buttons. */
+  | 'dialogConfirm'
+  | 'dialogCancel'
 /**
  * `bare` takes its size from the caller's class and is not dimmed while disabled. `cardIcon` is a 40px
  * square for one glyph beside a `card` button; name it with `aria-label`.
@@ -99,9 +102,15 @@ type DefaultLook = (
       trailingIcon?: never
       startIcon?: never
       endIcon?: never
+      labelStyle?: never
     }
 ) & {
   appearance?: 'default'
+  /**
+   * `plain` keeps a label someone wrote (a link's title, a name) as written, in body/sm-strong, with 20px icons
+   * at `md`: Figma's `button` with its label overridden, as a profile's link buttons draw it. `caps` by default.
+   */
+  labelStyle?: 'caps' | 'plain'
   size?: 'xl' | 'lg' | 'md' | 'sm'
   /** Responsive uses the mobile dimensions below 768px or with a coarse primary pointer. */
   viewport?: 'desktop' | 'mobile' | 'responsive'
@@ -111,7 +120,12 @@ type DefaultLook = (
   startIcon?: ReactNode
   endIcon?: ReactNode
   forceState?: 'hover' | 'pressed' | 'focus'
-  contentLayout?: 'intrinsic' | 'fill'
+  /**
+   * How the icons and label sit in a button wider than its content: `intrinsic` (the default) shrink-wraps them in the
+   * middle; `fill` spreads them across the button, the label from the start and cut with an ellipsis when it does not
+   * fit; `center` keeps them in the middle and cuts the label the same way.
+   */
+  contentLayout?: 'intrinsic' | 'fill' | 'center'
   /**
    * An icon-only Button's `aria-label`, shown in the dark tooltip on this side on hover and focus. A Button with a
    * text label or named by `aria-labelledby` shows none.
@@ -150,6 +164,20 @@ type DefaultLook = (
         round?: never
         iconOnly: true
         variant: 'translucent'
+        size?: never
+        viewport?: never
+        tone?: never
+      }
+    | {
+        /**
+         * The primary Button as a 40px square holding one glyph, beside a `md` Button in a row of
+         * actions: Figma's `button`, primary at md (its fill, hover, press and 12px corners), with
+         * its 20px icon. Figma's `button-icon` set has no primary fill, so it is the only size.
+         */
+        square: 'md'
+        round?: never
+        iconOnly: true
+        variant: 'primary'
         size?: never
         viewport?: never
         tone?: never
@@ -337,11 +365,13 @@ function DefaultButton(props: DefaultProps) {
     tooltip,
     forceState,
     className,
+    labelStyle,
     contentLayout = 'intrinsic',
     disabled = false,
     ...native
   } = props
-  const layout = contentLayout === 'fill' ? 'fill' : 'intrinsic'
+  const layout =
+    contentLayout === 'fill' || contentLayout === 'center' ? contentLayout : 'intrinsic'
   const compact = iconOnly || variant === 'iconOnly'
   const unavailable =
     disabled || loading || native['aria-disabled'] === true || native['aria-disabled'] === 'true'
@@ -388,6 +418,7 @@ function DefaultButton(props: DefaultProps) {
     'data-round': (compact && round) || undefined,
     'data-square': (compact && square) || undefined,
     'data-icon-size': (compact && iconSize) || undefined,
+    'data-label-style': labelStyle === 'plain' ? 'plain' : undefined,
     'data-force-state': forceState,
     'aria-busy': loading || native['aria-busy'],
     'aria-disabled': unavailable || native['aria-disabled']

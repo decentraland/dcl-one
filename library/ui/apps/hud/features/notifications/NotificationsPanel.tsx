@@ -2,7 +2,7 @@
 // the new ones its poll pushes (`notificationsNew`). Title/body/image come from `summary.ts`.
 // Mark-all-read clears the badge and persists through the bridge's signed PUT.
 
-import { EventEntry, NotificationsPanel as SharedNotificationsPanel, eventEntryBadge } from '@dcl/one-ui'
+import { EventEntry, NotificationsPanel as SharedNotificationsPanel, NotificationsReward, eventEntryBadge } from '@dcl/one-ui'
 import { ControlButton } from '../../design'
 import type { AppNotification } from '@explorer-core/engine/protocol'
 import type { ChatState, EngineSession, FriendsState, NotificationsState, VoiceChatSession } from '../session/useEngineSession'
@@ -10,7 +10,7 @@ import type { OpenExternalUrl } from '../gallery/reelActions'
 import { openCommunityModal } from '../communities/CommunityModal'
 import { trackCommunityProfileClick } from '@explorer-core/features/communities/analytics'
 import emptyArt from '../../../../assets/notifications-empty.webp'
-import { ago, banTarget, communityTarget, friendshipTarget, giftTarget, referralTarget, rewardTarget, tipTarget, streamTarget, summarize } from './summary'
+import { ago, banTarget, communityTarget, friendshipTarget, giftTarget, isCredits, referralTarget, rewardTarget, tipTarget, streamTarget, summarize } from './summary'
 import styles from './NotificationsPanel.module.css'
 
 // The kind badge on the thumbnail's corner, marking each notification: a
@@ -75,7 +75,15 @@ function NotificationRow({
   const { title, body, image, fitImage } = summarize(n)
   const eventBadge = eventEntryBadge(n.type)
   if (eventBadge) {
-    return <EventEntry variant="explorer" badge={eventBadge} title={title} description={body} time={ago(n.timestamp)} image={image} unread={!n.read} />
+    const entry = <EventEntry variant="explorer" badge={eventBadge} title={title} description={body} time={ago(n.timestamp)} image={image} unread={!n.read} />
+    // a community's new event opens that community's card
+    const onOpenCommunity = communityTarget(n)
+    if (onOpenCommunity == null) return entry
+    return (
+      <div className={styles.clickable} role="button" tabIndex={0} onClick={onOpenCommunity} onKeyDown={(e) => { if (e.key === 'Enter') onOpenCommunity() }}>
+        {entry}
+      </div>
+    )
   }
   const onOpen = friendshipTarget(n, friends) ?? tipTarget(n) ?? giftTarget(n) ?? rewardTarget(n) ?? referralTarget(n) ?? streamTarget(n, voiceChat, chat) ?? communityTarget(n) ?? banTarget(n, platformBan, openExternalUrl)
   return (
@@ -87,8 +95,14 @@ function NotificationRow({
       onKeyDown={onOpen ? (e) => { if (e.key === 'Enter') onOpen() } : undefined}
     >
       <div className={styles.thumb}>
-        <span className={styles.thumbFrame}>{image ? <img className={fitImage ? `${styles.img} ${styles.fit}` : styles.img} src={image} alt="" /> : <span className={styles.dot} />}</span>
-        <KindBadge type={n.type} />
+        {!image && isCredits(n) ? (
+          <NotificationsReward className={styles.typeIcon} size={50} aria-hidden="true" />
+        ) : (
+          <>
+            <span className={styles.thumbFrame}>{image ? <img className={fitImage ? `${styles.img} ${styles.fit}` : styles.img} src={image} alt="" /> : <span className={styles.dot} />}</span>
+            <KindBadge type={n.type} />
+          </>
+        )}
       </div>
       <div className={styles.info}>
         <span className={styles.title}>{title}</span>

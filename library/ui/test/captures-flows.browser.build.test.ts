@@ -40,9 +40,12 @@ const inTheGap = async (entry: ManifestEntry) => {
   gap.open()
   await gap.done
 }
-/** The pings of the window a flow opens (test/flow/popup-alive), which stops only once it is closed. */
+/**
+ * The pings of the window a flow opens (test/flow/popup-alive), which stops only once it is closed. It says it is alive
+ * once its first ping was answered, so the flow never ends before one.
+ */
 let pings = 0
-const POPUP = `<script>opener.postMessage('alive', '*'); setInterval(() => fetch('/popup/alive'), 50)</script>`
+const POPUP = `<script>const ping = () => fetch('/popup/alive'); ping().then(() => opener.postMessage('alive', '*')); setInterval(ping, 50)</script>`
 
 /** The request for the page (`/`) that is answered as a download, by its count in the run: the browser loads nothing. */
 let downloadedLoad: number | undefined

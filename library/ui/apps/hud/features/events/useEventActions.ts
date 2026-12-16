@@ -11,14 +11,14 @@ import { eventAnalytics, eventCalendarUrl, eventCopyLink, eventShareUrl, createE
 
 export interface EventActions {
   remind: (event: EventData) => void
-  reminding: (event: EventData) => boolean
   addToCalendar: (event: EventLinkSource, start?: Date) => void
   /** Travel to the event and close the Events page. False when nothing happened: the event names
    *  no world to travel to, or the startup lobby is not taking picks yet. */
   jumpIn: (event: EventData) => boolean
   shareOnX: (event: EventLinkSource) => void
   copyLink: (event: EventLinkSource) => void
-  createEvent: (fromHeader: boolean) => void
+  /** Open the site's new-event form; with `communityId`, for an event that community holds. */
+  createEvent: (fromHeader: boolean, communityId?: string) => void
 }
 
 const openUrl = (url: string): void => {
@@ -30,11 +30,9 @@ export function useEventActions(): EventActions {
   const { data, close } = session.events
   const { changeRealm, teleportToPlace } = session.map
   const referrer = session.profile.data?.address ?? null
-  const pending = data.store.pending
   return useMemo(
     () => ({
       remind: (event) => data.setAttending(event, !event.attending),
-      reminding: (event) => pending.includes(event.id),
       addToCalendar: (event, start) => {
         const url = eventCalendarUrl(event, referrer, start)
         if (url == null) return
@@ -66,11 +64,11 @@ export function useEventActions(): EventActions {
           track('event_link_copied', eventAnalytics(event))
         }, failed)
       },
-      createEvent: (fromHeader) => {
-        openUrl(createEventUrl())
+      createEvent: (fromHeader, communityId) => {
+        openUrl(createEventUrl(communityId))
         track('event_creation_opened', { from_header_button: fromHeader })
       }
     }),
-    [data, pending, referrer, changeRealm, teleportToPlace, close]
+    [data, referrer, changeRealm, teleportToPlace, close]
   )
 }

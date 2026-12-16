@@ -49,10 +49,10 @@ const SEARCH_MAX = 200;
 const CATEGORY_REFRESH_MS = 60_000;
 
 /**
- * Category slugs the static routes `/blog/search` and `/blog/author/*` shadow: a CMS category with
+ * Category slugs the static routes `/blog/search`, `/blog/preview` and `/blog/author/*` shadow: a CMS category with
  * one of these slugs could never be reached, so it is left out of the categories (and logged once).
  */
-export const RESERVED_CATEGORY_SLUGS: ReadonlySet<string> = new Set(["search", "author"]);
+export const RESERVED_CATEGORY_SLUGS: ReadonlySet<string> = new Set(["search", "author", "preview"]);
 const reservedLogged = new Set<string>();
 
 function withoutReserved(categories: BlogCmsCategory[]): BlogCmsCategory[] {
@@ -131,11 +131,12 @@ const authorsMemo = ttlMemo({
       .filter((a): a is BlogCmsAuthor => a !== null),
 });
 
-// A missing or unreadable asset is not retained, so the next request tries again.
+// Missing artwork can be published later. Transport failures still retry on the next read.
 const assetMemo = ttlMemo({
   ttlMs: MEMO_TTL_MS,
   keyOf: (base: string, id: string) => `${base}\n${id}`,
-  keep: (image: BlogImage | null) => image !== null,
+  ttlMsForValue: (image: BlogImage | null) => image === null ? MISS_TTL_MS : MEMO_TTL_MS,
+  maxEntries: MISS_MAX,
   load: async (base: string, id: string) =>
     mapAsset((await cmsGet(cmsUrl(base, `/assets/${encodeURIComponent(id)}`, { locale: LOCALE }), ownSignal(), true)) as CmsEntry | null),
 });
@@ -253,6 +254,9 @@ export function createBlogCms(base: string) {
   return {
     categories: () => categoriesMemo(base),
     authors: () => authorsMemo(base),
+    async shareImage(id: string) {
+      return (await assets([id])).get(id)?.url;
+    },
 
     /** Pages 1..`pages` of a list, in order, without repeats (a post can shift between cached pages). */
     async list(scope: BlogScope, pages: number): Promise<{ posts: BlogCmsPost[]; total: number }> {

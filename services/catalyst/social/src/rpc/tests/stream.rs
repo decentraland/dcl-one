@@ -98,31 +98,6 @@ where
     .expect("the socket never closed")
 }
 
-/// A ready stream socket of `who` whose client receives through a tiny
-/// buffer, so what it does not read soon backs up on the server.
-async fn ready_with_small_buffer(server: &Server, who: &PrivateKeySigner) -> WsStream {
-    let tcp = tokio::net::TcpSocket::new_v4().unwrap();
-    tcp.set_recv_buffer_size(1024).unwrap();
-    let tcp = tcp.connect(server.addr).await.unwrap();
-    let mut request = format!("ws://{}{STREAM}", server.addr)
-        .into_client_request()
-        .unwrap();
-    let frame: serde_json::Map<String, Value> =
-        serde_json::from_str(&signed_frame(who, "/v1/stream").await).unwrap();
-    for (name, value) in frame {
-        request.headers_mut().insert(
-            HeaderName::from_bytes(name.as_bytes()).unwrap(),
-            HeaderValue::from_str(value.as_str().unwrap()).unwrap(),
-        );
-    }
-    let (mut socket, _) =
-        tokio_tungstenite::client_async(request, tokio_tungstenite::MaybeTlsStream::Plain(tcp))
-            .await
-            .unwrap();
-    assert_eq!(next_json(&mut socket).await, json!({ "type": "ready" }));
-    socket
-}
-
 /// Nothing arrives on `socket` for a while.
 async fn silent(socket: &mut WsStream) -> bool {
     tokio::time::timeout(Duration::from_millis(200), socket.next())
@@ -571,17 +546,14 @@ async fn an_unacknowledged_policy_close_cannot_keep_its_global_socket_slot_forev
     server.jobs.shutdown(Duration::from_secs(2)).await;
 }
 
-/// Upstream's per-subscription queue (`src/utils/emitterToGenerator.ts:4`,
-/// `:37-45`, `stream-sessions/component.ts:303-304`): a subscription whose
-/// client stops reading waits for the socket to drain, and once 1,000 of
-/// its events wait the socket closes 1008 "Subscription overflow; reconnect
-/// and resync". Events of streams it does not listen to never fill it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+/// Only matching events count toward the 1,000-event subscription limit.
+#[tokio::test]
 async fn a_full_subscription_queue_closes_subscription_overflow() {
+    const LIMIT: usize = 1_000;
     let server = spawn_server(None, 5).await;
     let me = PrivateKeySigner::random();
     let address = format!("{:#x}", me.address());
-    let mut socket = ready_with_small_buffer(&server, &me).await;
+    let mut socket = ready(&server, &me).await;
     send_json(
         &mut socket,
         json!({ "type": "subscribe", "id": "b", "stream": "block_updates" }),
@@ -591,40 +563,41 @@ async fn a_full_subscription_queue_closes_subscription_overflow() {
         next_json(&mut socket).await,
         json!({ "type": "subscribed", "id": "b" })
     );
-    let pubsub = server.state.ctx.pubsub().clone();
-    let community = || {
-        SocialEvent::CommunityVoice(CommunityVoiceChatUpdate {
-            community_id: "c".into(),
-            ..Default::default()
-        })
-    };
-    for _ in 0..20 {
-        for _ in 0..100 {
-            pubsub.publish(&address, community());
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
+    let ctx = &server.state.ctx;
+    let closing = ctx.admission().newest_socket_close(&address).unwrap();
+    let pubsub = ctx.pubsub();
+    let unrelated = SocialEvent::CommunityVoice(CommunityVoiceChatUpdate {
+        community_id: "c".into(),
+        ..Default::default()
+    });
+    let block = SocialEvent::Block(BlockUpdate {
+        address: addr("blocker"),
+        is_blocked: true,
+        ..Default::default()
+    });
+
+    for _ in 0..=LIMIT {
+        pubsub.publish(&address, unrelated.clone());
     }
+    assert!(!closing.is_ended(), "unrelated events filled the queue");
     assert!(
         silent(&mut socket).await,
-        "another stream's events reach nothing"
+        "unrelated events reached the socket"
     );
-    let (_sink, mut stream) = socket.split();
-    let mut published = 0;
-    while !server.state.ctx.admission().sockets_of(&address).eq(&0) && published < 1_000_000 {
-        pubsub.publish(
-            &address,
-            SocialEvent::Block(BlockUpdate {
-                address: addr("blocker"),
-                is_blocked: true,
-                ..Default::default()
-            }),
-        );
-        published += 1;
-        if published % 64 == 0 {
-            tokio::task::yield_now().await;
-        }
+
+    // On the current-thread runtime the receiver cannot drain the queue
+    // until we await again. Local publication signals overflow synchronously.
+    for _ in 0..LIMIT {
+        pubsub.publish(&address, block.clone());
     }
-    let close = closing_frame(&mut stream).await;
+    assert!(!closing.is_ended(), "a full queue still fits the limit");
+    pubsub.publish(&address, block);
+    assert!(
+        closing.is_ended(),
+        "the next matching event must close the socket"
+    );
+
+    let close = closing_frame(&mut socket).await;
     assert_eq!(
         (u16::from(close.code), close.reason.as_str()),
         (1008, "Subscription overflow; reconnect and resync")

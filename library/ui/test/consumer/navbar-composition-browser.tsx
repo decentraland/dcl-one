@@ -47,6 +47,22 @@ function CompositionExample() {
   const [notificationsOpen, setNotificationsOpen] = useState(false)
   const params = new URLSearchParams(window.location.search)
   const geometry = params.has('geometry')
+  const inbox = params.get('inbox')
+  const panel = notificationsOpen ? (
+    <SitesNotificationsDialog
+      presentation={inbox ? 'popover' : 'modal'}
+      onClose={() => setNotificationsOpen(false)}
+      state="ready"
+      rows={Array.from({ length: inbox === 'long' ? 24 : 0 }, (_, i) => ({
+        id: String(i),
+        title: 'Friend request',
+        description: 'Open your profile',
+        time: 'Now',
+        unread: true
+      }))}
+      Link={({ children, ...props }) => <a {...props}>{children}</a>}
+    />
+  ) : null
   const [chipMode, setChipMode] = useState('none')
   const chipStyle = {
     display: 'inline-flex',
@@ -85,6 +101,7 @@ function CompositionExample() {
         }
       >
         <NavBar
+          theme={params.has('light') ? 'light' : 'dark'}
           className={params.has('class-sticky') ? 'caller-sticky' : undefined}
           surface={
             new URLSearchParams(window.location.search).get('surface') === 'overlay'
@@ -118,12 +135,20 @@ function CompositionExample() {
           balances={{ credits: 8, mana: 2 }}
           accountActions={[{ label: 'Profile', href: '#profile' }]}
           notifications={
-            params.has('portal')
-              ? { count: 1, onSelect: () => setNotificationsOpen(true) }
+            params.has('portal') || inbox
+              ? {
+                  count: 1,
+                  onSelect: () => setNotificationsOpen(true),
+                  panel: inbox ? panel : null
+                }
               : undefined
           }
           balanceAction={
-            geometry ? (
+            params.has('light') ? (
+              <a id="balance-action" href="/credits" style={{ color: 'var(--dcl-text-primary)' }}>
+                Credits
+              </a>
+            ) : geometry ? (
               geometryAction
             ) : (
               <Button id="balance-action" variant="secondary" size="sm">
@@ -132,7 +157,11 @@ function CompositionExample() {
             )
           }
           accountControl={
-            params.has('details') ? (
+            params.has('light') ? (
+              <a id="account-control" href="/account" style={{ color: 'var(--dcl-text-primary)' }}>
+                Account
+              </a>
+            ) : params.has('details') ? (
               <details id="wallet-details">
                 <summary id="wallet-summary">Wallet options</summary>
                 <button id="wallet-inside">Inside wallet</button>
@@ -165,17 +194,7 @@ function CompositionExample() {
           )}
         />
       </header>
-      {notificationsOpen
-        ? createPortal(
-            <SitesNotificationsDialog
-              onClose={() => setNotificationsOpen(false)}
-              state="ready"
-              rows={[]}
-              Link={({ children, ...props }) => <a {...props}>{children}</a>}
-            />,
-            document.body
-          )
-        : null}
+      {!inbox && panel ? createPortal(panel, document.body) : null}
       <main
         style={
           params.has('surface-proof')

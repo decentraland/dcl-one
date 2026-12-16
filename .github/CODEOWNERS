@@ -106,6 +106,7 @@
 /library/ui/ @decentraland/web-applications
 /library/web-core/ @decentraland/web-applications
 /tooling/creators-e2e/ @decentraland/web-applications
+/tooling/ui-control-ceiling.json @decentraland/web-applications
 /tooling/ui-kit-ceiling.json @decentraland/web-applications
 /tooling/ui-token-floor.json @decentraland/web-applications
 
@@ -129,6 +130,11 @@
 /.github/actions/creator-hub-*/ @decentraland/web-applications
 /tooling/creator-hub-ci.py @decentraland/web-applications
 /tooling/tests/test_creator_hub_ci.py @decentraland/web-applications
+
+# wearable-validator
+/library/wearable-validator/ @decentraland/web-applications
+/services/wearable-validator/ @decentraland/web-applications
+/.github/workflows/wearable-validator.yml @decentraland/web-applications
 
 # explorer-client
 /rendering/bevy-explorer/ @decentraland/client

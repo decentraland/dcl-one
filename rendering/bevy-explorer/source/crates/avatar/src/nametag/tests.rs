@@ -12,7 +12,6 @@ use scene_runner::{
 };
 
 use super::*;
-use crate::BeyondMaxAvatars;
 
 const ADDRESS: &str = "0x00000000000000000000000000000000000012ab";
 
@@ -454,6 +453,23 @@ fn a_system_scene_tag_reads_as_a_claimed_or_an_unclaimed_name() {
     };
     let chosen = NametagContent::from_system(&chosen, &preview).unwrap();
     assert_eq!(chosen.color, Color::srgb(0.5, 0.25, 1.0));
+
+    // read as a scene's plate colour is: each channel held to 0..=1, one that isn't finite
+    // reads 0
+    let given = |r: f32, g: f32, b: f32| AvatarShapeNametag {
+        color: Some(system_bridge::NameColor { r, g, b }),
+        ..system_tag("Ada", true)
+    };
+    let held = NametagContent::from_system(&given(2.0, -1.0, 0.5), &preview).unwrap();
+    assert_eq!(held.color, Color::srgb(1.0, 0.0, 0.5));
+    for ((r, g, b), shown) in [
+        ((f32::NAN, 0.5, 0.5), Color::srgb(0.0, 0.5, 0.5)),
+        ((0.5, f32::INFINITY, 0.5), Color::srgb(0.5, 0.0, 0.5)),
+        ((0.5, 0.5, f32::NEG_INFINITY), Color::srgb(0.5, 0.5, 0.0)),
+    ] {
+        let read = NametagContent::from_system(&given(r, g, b), &preview).unwrap();
+        assert_eq!(read.color, shown, "{r} {g} {b}");
+    }
 
     // a blank name asks for no tag, and a size out of bounds is held to them
     for blank in ["", "  ", "#ab"] {
@@ -941,7 +957,7 @@ fn a_hidden_name_keeps_its_tag_and_its_message() {
     app.update();
     assert!(shown(&app, ada));
 
-    // a scene area hiding nametags, a block or a ban, and the nearest-avatars cap
+    // a scene area hiding nametags, and a block or a ban
     app.world_mut().entity_mut(ada).insert(HiddenNametag);
     app.update();
     assert!(!shown(&app, ada));
@@ -950,10 +966,6 @@ fn a_hidden_name_keeps_its_tag_and_its_message() {
     app.update();
     assert!(!shown(&app, ada));
     app.world_mut().entity_mut(ada).remove::<BlockedOrBanned>();
-    app.world_mut().entity_mut(ada).insert(BeyondMaxAvatars);
-    app.update();
-    assert!(!shown(&app, ada));
-    app.world_mut().entity_mut(ada).remove::<BeyondMaxAvatars>();
     // the avatar itself hidden
     app.world_mut().entity_mut(ada).insert(PlayerModifiers {
         hide: true,

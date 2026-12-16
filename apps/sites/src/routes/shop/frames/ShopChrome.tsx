@@ -10,7 +10,7 @@
 import { useMemo, type ReactNode } from "react";
 import { Link, useHref, useLinkClickHandler, useLocation } from "react-router";
 
-import { CreditsButton, ShopChrome, ShopNavigation, ShopCart, ShopCartFilled, GeneralHistory, GeneralFavorites, GeneralFavoritesFilled, HolidayLights, Snowfall, type ShopNavTab, type ShopNavSet, type ShopSection, ChromeLink } from "@dcl/one-ui";
+import { CreditsButton, ShopChrome, ShopNavigation, ShopCart, ShopCartFilled, GeneralHistory, GeneralFavorites, GeneralFavoritesFilled, HolidayLights, HolidaySnowflake, Snowfall, type ShopNavTab, type ShopNavSet, type ShopSection, ChromeLink } from "@dcl/one-ui";
 import { shopCartDrawer } from "@shop/cart/drawer";
 import { useCart, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import CartDrawer from "@/features/shop/checkout/components/CartDrawer";
@@ -18,12 +18,14 @@ import { SHOP_BASE } from "@shop/route-aliases";
 import { LAND_NETWORKS } from "@shop/land/contracts";
 import SearchDropdown from "../search/SearchDropdown";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
+import { REMOTE_FLAG, useRemoteFlag } from "@dcl/one-ui/apps/shop/remote-flags";
 import { t } from "@shop/discovery/intl";
 import { campaignLabel, useActiveCampaign, useCampaignLocale } from "@/features/shop/discovery/campaign";
 import { MarketFooter } from "./MarketChrome";
 import { useMarketplace, useMyStoreAccess } from "@dcl/one-ui/apps/shop/capabilities";
-import { ShopHeldCredits, WhileCardOpen } from "./ShopCreditsChip";
+import { ShopHeldCredits } from "./ShopCreditsChip";
 import ShopFooter from "./ShopFooter";
+import { setHolidayDecorations, useHolidayDecorations } from "./holidayDecorations";
 import "./shoptheme.css";
 import "./shopchrome.css";
 
@@ -112,7 +114,7 @@ export function shopTabs({
   return tabs;
 }
 
-function ShopSubnav({ tabs, active, iap, signedIn, set, decor }: { tabs: ShopNavTab[]; active: ShopSection | undefined; iap: boolean; signedIn: boolean; set: ShopNavSet; decor?: ReactNode }) {
+function ShopSubnav({ tabs, active, iap, signedIn, set, decor, decorSwitch }: { tabs: ShopNavTab[]; active: ShopSection | undefined; iap: boolean; signedIn: boolean; set: ShopNavSet; decor?: ReactNode; decorSwitch?: ReactNode }) {
   const count = useCart((s) => s.lines.reduce((n, l) => n + l.quantity, 0));
   const { pathname } = useLocation();
   const hidesSearch = /^\/shop\/my-items(\/|$)/.test(pathname);
@@ -120,7 +122,8 @@ function ShopSubnav({ tabs, active, iap, signedIn, set, decor }: { tabs: ShopNav
   const market = set === "marketplace";
   const FavoriteIcon = favActive ? GeneralFavoritesFilled : GeneralFavorites;
   const CartIcon = count > 0 ? ShopCartFilled : ShopCart;
-  // The Shop row's Buy Credits link, LAND's included: a way to the Credits page, while LAND itself is paid in MANA.
+  // The Shop row's Buy Credits link, LAND's included: a way to the Credits page, while LAND itself is paid in MANA. It
+  // stays while the node takes no card payment: the Credits page says so.
   const creditsCta = !iap && !market;
   // The design system's credits button, as a link the router follows without reloading the page.
   const creditsHref = useHref(`${SHOP_BASE}/credits`);
@@ -137,10 +140,9 @@ function ShopSubnav({ tabs, active, iap, signedIn, set, decor }: { tabs: ShopNav
     >
       {signedIn ? <ShopHeldCredits /> : null}
       {!creditsCta ? null : (
-        <WhileCardOpen>
-          <CreditsButton className="shop-subnav__credits" href={creditsHref} onClick={openCredits} label={t("nav.getCredits")} />
-        </WhileCardOpen>
+        <CreditsButton className="shop-subnav__credits" href={creditsHref} onClick={openCredits} label={t("nav.getCredits")} />
       )}
+      {decorSwitch}
       <Link className="shop-subnav__icon" data-kind="fav" data-active={favActive || undefined} to={`${SHOP_BASE}/my-favorites`} aria-label={t("nav.myFavorites")}>
         <FavoriteIcon aria-hidden size={28} />
       </Link>
@@ -196,14 +198,33 @@ export default function ShopChromeHost({ children, topbar, footer, decorations =
   // The holiday campaign's decorations: lights under the bar, snow behind and over the page. The store dashboard is a
   // working page, so it keeps a plain field. The Explorer's native Shop turns them off: its snow would animate beside the
   // engine's own rendering.
-  const holidays = decorations && campaign?.theme === "holidays" && !/^\/shop\/my-store(\/|$)/.test(pathname);
+  const holidayCampaign = decorations && campaign?.theme === "holidays" && !/^\/shop\/my-store(\/|$)/.test(pathname);
+  // A visitor who would rather not have them turns them off from the bar (a cookie, so the server renders it too), while
+  // the switch's flag is on. Off, the cookie is ignored too: a visitor who turned them off has no switch to bring them back.
+  const switchOn = useRemoteFlag(REMOTE_FLAG.holidayDecorationsSwitch);
+  const decorationsOn = useHolidayDecorations();
+  const holidays = holidayCampaign && (!switchOn || decorationsOn);
+  const decorSwitch = holidayCampaign && switchOn ? (
+    <button
+      type="button"
+      className="shop-subnav__icon"
+      data-kind="holiday"
+      data-active={decorationsOn || undefined}
+      onClick={() => setHolidayDecorations(!decorationsOn)}
+      aria-label={t(decorationsOn ? "nav.holidayDecorationsOff" : "nav.holidayDecorationsOn")}
+      title={t(decorationsOn ? "nav.holidayDecorationsOff" : "nav.holidayDecorationsOn")}
+      data-testid="subnav-holiday-decorations"
+    >
+      <HolidaySnowflake aria-hidden size={26} off={!decorationsOn} />
+    </button>
+  ) : null;
 
   return (
     <ShopChrome
       topbar={topbar}
       tools={
         <>
-          <ShopSubnav tabs={tabs} active={sectionFor(pathname, signedIn)} iap={iap} signedIn={signedIn} set={set} decor={holidays ? <HolidayLights /> : null} />
+          <ShopSubnav tabs={tabs} active={sectionFor(pathname, signedIn)} iap={iap} signedIn={signedIn} set={set} decor={holidays ? <HolidayLights /> : null} decorSwitch={decorSwitch} />
         </>
       }
       footer={footer === undefined ? set === "marketplace" ? <MarketFooter /> : <ShopFooter /> : footer}
