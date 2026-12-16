@@ -240,6 +240,10 @@ function CartScreen() {
 
   const working = co.running || rails.paying;
   const ctaLabel = working ? "Working…" : "Checkout";
+  // The cart's total in whole Credits, for the red button to show, while it is also what a confirmation would charge: every
+  // line paid in Credits, and none of them bought already by a checkout that stopped halfway. Signed out or short of
+  // Credits the press charges nothing yet (it asks for sign-in, or opens the top-up); the figure is the cart's total.
+  const creditsOnly = co.buysWholeCart && co.partition && co.partition.groups.length > 0 && co.partition.groups.every((g) => g.total.method === "credits") ? creditsFloor(co.partition.totals.credits.charged) : null;
   // A balance that could not be read prices no credits rail; the fallback would only guess, so it waits.
   const balanceUnknown = !signedOut && co.balanceError;
   const shownBlockers = co.blockers.filter((b) => b !== CREDITS_SHORT);
@@ -394,6 +398,7 @@ function CartScreen() {
                 )}
                 <PaymentCtas
                   rails={signedOut ? [] : summaryRails.rails}
+                  creditsPrice={working ? null : creditsOnly}
                   creditsLabel={summaryRails.rails.length > 1 ? (working ? "Working…" : "Buy with Credits") : ctaLabel}
                   // Signed out it asks for sign-in first; otherwise each line goes back on its default way to pay.
                   creditsFallback={balanceUnknown ? null : { label: ctaLabel, onClick: () => (signedOut ? void co.confirm() : rails.fallback()) }}

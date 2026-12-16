@@ -318,11 +318,11 @@
   margin-bottom: var(--dcl-space-16);
 }
 .shop-landtoken__wide {
+  --button-icon-size: 24px;
   width: 100%;
 }
 /* Its label lines up with the text above it. */
 .shop-landtoken__more {
-  align-self: flex-start;
   margin-left: calc(-1 * var(--dcl-space-12));
 }
 .shop-landtoken__price {
@@ -373,67 +373,8 @@
   flex-direction: column;
   gap: 10px;
 }
-.shop-landtoken__primary,
-.shop-landtoken__manage {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  width: 100%;
-  min-height: 40px;
-  padding: 10px 16px;
-  border: 0;
-  border-radius: 6px;
-  background: var(--lt-primary);
-  color: #fff;
-  font: inherit;
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-  text-decoration: none;
-  cursor: pointer;
-}
-.shop-landtoken__primary:hover {
-  background: var(--lt-primary-hover);
-  color: #fff;
-}
-.shop-landtoken__primary svg {
-  color: #fff;
-}
-.shop-landtoken__primary[aria-disabled="true"] {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-.shop-landtoken__primary--builder {
+.shop-landtoken__builder {
   margin-bottom: 15px;
-}
-.shop-landtoken__manage {
-  margin-top: 24px;
-  background: var(--lt-gray);
-}
-.shop-landtoken__manage:hover {
-  background: var(--lt-gray-hover);
-  color: #fff;
-}
-.shop-landtoken__bid {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 40px;
-  padding: 0 5px;
-  color: #fff;
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-  text-decoration: none;
-}
-.shop-landtoken__bid:hover {
-  color: #fff;
-}
-.shop-landtoken__bid img {
-  width: 16px;
 }
 .shop-landtoken__message {
   text-align: center;
