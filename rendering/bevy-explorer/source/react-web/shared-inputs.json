@@ -21737,11 +21737,11 @@
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.module.css",
-      "sha256": "6556bb38580737ba8c730bc78a65f6cd1f7737ca05afadf4e3a9da065b9dc47b"
+      "sha256": "864dc03dd6005874e0c70e8215eb36effe16efad6a4bad7b481ce7557f777f51"
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.tsx",
-      "sha256": "fe17edb4cb3776f84b874cb474ea2bd628d79804cb817c1f588f489ca1eb0408"
+      "sha256": "07bdc3a299305a8d44b0b9457dedcd94cb9bbbc416b408b3d9abc7aaaa5563fd"
     },
     {
       "path": "library/ui/apps/sites/shared/a11y.module.css",
