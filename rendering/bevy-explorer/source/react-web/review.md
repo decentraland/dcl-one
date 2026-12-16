@@ -122,8 +122,9 @@ Connection Error needs its 2 minutes). Their contract is tier-1, in `library/ui/
 
 Not yet baselined: the bug report form (`features/bugReport/BugReportDialog.tsx`, opened by Report Bug in the
 System panel, the lobby's profile menu, the loading screen and the debug panel's Session section). `?mock=1` answers
-every report as sent. Its contract is tier-1:
-`library/ui/apps/hud/test/hosted/bugReport.test.tsx`, `library/explorer-core/lib/bugReport.test.ts`.
+every report as sent; `mockbugreport=failed` or `=refused` answers with that outcome. Its contract is tier-1:
+`library/ui/apps/hud/test/hosted/bugReport.test.tsx`, `library/ui/apps/hud/test/hosted/engineSessionBugReport.test.tsx`,
+`library/explorer-core/lib/bugReport.test.ts`.
 
 Not yet baselined: the integrated-GPU guide (`features/gate/IntegratedGpuGuide.tsx`, opened over the
 lobby or world when the pre-boot probe sees an Intel adapter on Windows; `?mock=1&gpuGuide=1` forces
@@ -1279,7 +1280,7 @@ types (`BugReport`, `BugReportResult`). Expectations:
 - **Send** needs a description and an empty or valid email; while it waits the button reads "Sending…" and a status
   line says so.
 - **Session details and logs** are attached unless the player unticks the box: the wallet, realm, position, flags,
-  changed settings and the newest megabyte of the log (INFO and above, credentials redacted). Without them only the
+  changed settings and the newest megabyte of the log (INFO and above, credentials redacted, the home directory as `~`). Without them only the
   words, the email, the version and the entry go.
 - **Outcomes:** sent → "Report sent"; refused (no `BEVY_SENTRY_DSN` in the build, an engine without the method, a
   report the engine cannot take) → the help page only; failed (no answer within 75 s, Sentry unreachable or answering
@@ -1290,6 +1291,7 @@ types (`BugReport`, `BugReportResult`). Expectations:
 - The engine's debug panel section "Bug reports" shows the destination, the log held and the session's sent and
   failed counts.
 - Tests: `library/ui/apps/hud/test/hosted/bugReport.test.tsx` (the form, the popup and the debug panel and loading
-  entries), `library/ui/apps/hud/test/hosted/lobby.test.tsx` (the lobby entry), `library/explorer-core/lib/bugReport.test.ts`,
+  entries), `library/ui/apps/hud/test/hosted/engineSessionBugReport.test.tsx` (the session's request, its reply routing
+  and the 75 s fallback), `library/ui/apps/hud/test/hosted/lobby.test.tsx` (the lobby entry), `library/explorer-core/lib/bugReport.test.ts`,
   `react-web/src/test/bridgeBugReport.test.ts` (the bridge scene's answers), and the engine's `cargo test -p analytics`
   (`bug_report`, `log_tail`).

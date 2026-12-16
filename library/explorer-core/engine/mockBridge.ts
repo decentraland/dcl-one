@@ -43,7 +43,7 @@ import { LOBBY_STAGE_PRESETS } from './lobbyStage'
 import { mentionName } from './mention'
 import { CHAT_REACTIONS_SETTING } from '../features/chat/reactions'
 import { mockCommunityEvents, mockEventList, mockEventPlaces, setMockReminder } from './mockEvents'
-import type { Color3, PortableInfo, PortableState } from './generated/index'
+import type { BugReportResult, Color3, PortableInfo, PortableState } from './generated/index'
 import { GENESIS_SATELLITE_VIEW } from '../features/map/atlas'
 import { fixMapPublicReads } from '../features/map/mapApi'
 import { MOCK_MAP_PINS, MOCK_NEARBY_PLAYERS, MOCK_PEERS, MOCK_POIS, mockMapReply } from './mockMap'
@@ -629,6 +629,15 @@ export function mockAlone(): boolean {
 export function mockReelFlaky(): boolean {
   const q = new URLSearchParams(location.search)
   return q.get('mock') === '1' && q.get('mockreel') === 'flaky'
+}
+/** `?mock=1&mockbugreport=failed` or `=refused`: the engine's answer to a bug report, to see the form's other
+ *  outcomes; sent otherwise. */
+export function mockBugReportResult(): BugReportResult {
+  const q = new URLSearchParams(location.search)
+  const outcome = q.get('mock') === '1' ? q.get('mockbugreport') : null
+  if (outcome === 'failed') return { status: 'failed', reason: 'Sentry could not be reached: mock' }
+  if (outcome === 'refused') return { status: 'refused', reason: 'this build has no bug report destination (BEVY_SENTRY_DSN)' }
+  return { status: 'sent', id: 'mock-report' }
 }
 /** `?mock=1&mockphotos=<n>`: how many photos the camera reel holds (230 by default, at most 1000). */
 export function mockPhotoCount(): number {
@@ -1692,7 +1701,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'sendBugReport') {
-      setTimeout(() => reply({ kind: 'bugReportResult', requestId: msg.requestId, result: { status: 'sent', id: 'mock-report' } }), 600)
+      setTimeout(() => reply({ kind: 'bugReportResult', requestId: msg.requestId, result: mockBugReportResult() }), 600)
       return
     }
     if (msg.kind === 'getEventPlaces') {

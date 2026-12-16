@@ -6738,6 +6738,10 @@
           "kind": "regular"
         },
         {
+          "name": "engineSessionBugReport.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "eventFixtures.ts",
           "kind": "regular"
         },
@@ -14388,7 +14392,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/sidebar.test.tsx",
-      "sha256": "ec559dd85f01ce437e4f13456cbcaa9d04aa521e61845265b59467e701390cda"
+      "sha256": "6135262e8bd2e50c79ec93e71c9c369f147415e2ac03d136456dc8425caedf21"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/systemScene.test.tsx",
@@ -14607,7 +14611,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "f12ac02220b25b7d26022eb6aee0dd14f0a8ea26175ed6d1415ec510f3c8c6a4"
+      "sha256": "564fe6266d2dc72275f92a42e7f4b80c91619b2be6e8128a4e6f01306617b2af"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -14619,7 +14623,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockSwitches.ts",
-      "sha256": "9a0c49dccb4c73452943a9836a4d6fbba286cf090240c8885986eeea298ea34d"
+      "sha256": "088d847221daefc869f31bf3e2c33f21446abaf6e198bfb8fde940a17e58b466"
     },
     {
       "path": "library/explorer-core/engine/nameColor.test.ts",

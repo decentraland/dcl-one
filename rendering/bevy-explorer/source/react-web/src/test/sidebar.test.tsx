@@ -1,10 +1,12 @@
-// react-web's own Sidebar behaviour: its Shop is the web Shop. The shared Sidebar tests are
-// library/ui/apps/hud/test/hosted/sidebar.test.tsx.
+// react-web's own Sidebar behaviour: its Shop is the web Shop, and native opens the help page through the
+// engine. The shared Sidebar tests are library/ui/apps/hud/test/hosted/sidebar.test.tsx.
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Sidebar } from '@hud/features/sidebar/Sidebar'
 import { renderSettled, fakeSession } from '@hud/test/harness'
+import { openHelpPage } from '@hud/features/bugReport/helpPage'
+import * as boot from '../lib/bootMode'
 
 // Unity parity for the nav rail (unity-explorer DCL/UI/Sidebar/SidebarView.cs).
 afterEach(() => vi.restoreAllMocks())
@@ -21,4 +23,20 @@ describe('Sidebar on react-web', () => {
     expect(screen.getByRole('button', { name: 'Shop' })).toHaveAttribute('aria-pressed', 'false')
   })
 
+})
+
+// The help page goes through this host's own `isNativeHud` (`@hud-host`), not a mocked host.
+it.each([true, false])('opens the help page through the host that can open a browser (native=%s)', (native) => {
+  vi.spyOn(boot, 'isNativeHud').mockReturnValue(native)
+  const open = vi.spyOn(window, 'open').mockReturnValue(null)
+  const session = fakeSession()
+  openHelpPage(session)
+  if (native) {
+    // the fake session is signed out
+    expect(session.nav).toHaveBeenCalledWith('support', { preAuth: true })
+    expect(open).not.toHaveBeenCalled()
+  } else {
+    expect(open).toHaveBeenCalledWith('https://decentraland.org/help/', '_blank', 'noopener')
+    expect(session.nav).not.toHaveBeenCalled()
+  }
 })
