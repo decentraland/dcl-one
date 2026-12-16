@@ -144,6 +144,14 @@ export type Item = {
 /** What decides who reads an item's stored files. */
 export type ItemFileAccess = Pick<Item, 'isPublished' | 'unsentChanges'>
 
+/**
+ * Whether only a read signed by the session gets an item's files: the node keeps a draft's private until it is
+ * published, and an unsent change's until it is sent to review.
+ */
+export function isPrivateDraft(item: ItemFileAccess): boolean {
+  return !item.isPublished || item.unsentChanges === 'visible'
+}
+
 /** All distinct body shapes across an item's representations. */
 function getBodyShapes(item: Item): string[] {
   const bodyShapes = new Set<string>()
