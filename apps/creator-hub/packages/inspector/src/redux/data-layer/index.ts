@@ -10,6 +10,7 @@ import type {
   ImportAssetRequest,
   SaveFileRequest,
 } from '../../lib/data-layer/remote-data-layer';
+import type { ImportedModel } from '../app';
 import type { AssetsTab } from '../ui/types';
 
 export enum ErrorType {
@@ -121,8 +122,8 @@ export const dataLayer = createSlice({
       payload: PayloadAction<
         ImportAssetRequest & {
           reload?: boolean;
-          /** The scene-relative path of a model imported without a picture, to draw one of it. */
-          drawThumbnailOf?: string;
+          /** The model among the files, if any. */
+          model?: ImportedModel;
         }
       >,
     ) => {

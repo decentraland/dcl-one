@@ -1,6 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { modelImportStarted } from '../redux/app';
 import { importAsset } from '../redux/data-layer';
 import type { ModelAsset } from '../components/ImportAsset/types';
 import type * as Textures from '../components/ImportAsset/textures';
@@ -142,6 +143,7 @@ describe('useAssetImport', () => {
     });
 
     describe('and the preview of a model gave no picture', () => {
+      const ROCK = 'assets/Models/rock/rock.glb';
       const importPayload = () =>
         mocks.dispatch.mock.calls
           .map(([action]) => action)
@@ -150,7 +152,7 @@ describe('useAssetImport', () => {
       it('should ask for a thumbnail of the imported file', async () => {
         await submit(model(glb('rock.glb', [1]), 0));
 
-        expect(importPayload().drawThumbnailOf).toBe('assets/Models/rock/rock.glb');
+        expect(importPayload().model).toEqual({ path: ROCK, drawThumbnail: true });
       });
 
       it('should ask for none when the preview did give one', async () => {
@@ -159,7 +161,16 @@ describe('useAssetImport', () => {
           thumbnail: 'data:image/png;base64,iVBORw0KGgo=',
         });
 
-        expect(importPayload().drawThumbnailOf).toBeUndefined();
+        expect(importPayload().model).toEqual({ path: ROCK, drawThumbnail: false });
+      });
+
+      it('should outdate the drawings of the file it replaces before it is written', async () => {
+        await submit(model(glb('rock.glb', [1]), 0));
+
+        const actions = mocks.dispatch.mock.calls.map(([action]) => action);
+        const started = actions.findIndex($ => $.type === modelImportStarted.type);
+        expect(actions[started].payload).toBe(ROCK);
+        expect(started).toBeLessThan(actions.findIndex($ => $.type === importAsset.type));
       });
     });
 

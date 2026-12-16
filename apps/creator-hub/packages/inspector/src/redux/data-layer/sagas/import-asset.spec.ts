@@ -3,11 +3,12 @@ import * as matchers from 'redux-saga-test-plan/matchers';
 import { throwError } from 'redux-saga-test-plan/providers';
 import type { IDataLayer } from '..';
 import { ErrorType, error, getAssetCatalog, getDataLayerInterface, importAsset } from '..';
-import { requestThumbnail } from '../../app';
+import { modelImported } from '../../app';
 import { importAssetSaga } from './import-asset';
 
 describe('importAssetSaga', () => {
   const path = 'assets/Models/rock/rock.glb';
+  const model = { path, drawThumbnail: true };
   const importFile = vi.fn();
   const dataLayer = { importAsset: importFile } as unknown as IDataLayer;
   const request = {
@@ -21,15 +22,15 @@ describe('importAssetSaga', () => {
       [matchers.call.fn(importFile), {}],
     ]);
 
-  describe('when the imported model has no picture', () => {
-    it('should request a thumbnail of it and reload the asset catalog', () =>
+  describe('when the import writes a model', () => {
+    it('should report it as imported and reload the asset catalog', () =>
       saga()
-        .put(requestThumbnail(path))
+        .put(modelImported(model))
         .put(getAssetCatalog())
-        .dispatch(importAsset({ ...request, drawThumbnailOf: path }))
+        .dispatch(importAsset({ ...request, model }))
         .silentRun());
 
-    it('should request none when the import fails, since no new file was written', () => {
+    it('should not when the import fails, since no new file was written', () => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
       return expectSaga(importAssetSaga, importAsset.type)
         .provide([
@@ -37,17 +38,17 @@ describe('importAssetSaga', () => {
           [matchers.call.fn(importFile), throwError(new Error('EACCES'))],
         ])
         .put(error({ error: ErrorType.ImportAsset }))
-        .not.put(requestThumbnail(path))
-        .dispatch(importAsset({ ...request, drawThumbnailOf: path }))
+        .not.put(modelImported(model))
+        .dispatch(importAsset({ ...request, model }))
         .silentRun();
     });
   });
 
-  describe('when the import asks for no thumbnail', () => {
+  describe('when the import writes no model', () => {
     it('should only reload the asset catalog', () =>
       saga()
         .put(getAssetCatalog())
-        .not.put.actionType(requestThumbnail.type)
+        .not.put.actionType(modelImported.type)
         .dispatch(importAsset(request))
         .silentRun());
   });

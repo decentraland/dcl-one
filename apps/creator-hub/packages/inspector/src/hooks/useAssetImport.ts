@@ -4,7 +4,7 @@ import { removeBasePath } from '../lib/logic/remove-base-path';
 import { transformBase64ResourceToBinary, withAssetDir } from '../lib/data-layer/host/fs-utils';
 import { importAsset, saveThumbnail } from '../redux/data-layer';
 import { useAppDispatch, useAppSelector } from '../redux/hooks';
-import { selectAssetCatalog, updateAssetCatalog } from '../redux/app';
+import { modelImportStarted, selectAssetCatalog, updateAssetCatalog } from '../redux/app';
 
 import {
   processAssets,
@@ -164,13 +164,16 @@ export function useAssetImport(options: UseAssetImportOptions = {}): UseAssetImp
           const assetPackageName = buildAssetPath(asset);
           const assetPath = `${importBasePath}/${assetPackageName}/${formatFileName(asset)}`;
 
+          if (isModelAsset(asset)) dispatch(modelImportStarted(assetPath));
           dispatch(
             importAsset({
               content,
               basePath: importBasePath,
               assetPackageName,
               reload: true,
-              drawThumbnailOf: isModelAsset(asset) && !asset.thumbnail ? assetPath : undefined,
+              model: isModelAsset(asset)
+                ? { path: assetPath, drawThumbnail: !asset.thumbnail }
+                : undefined,
             }),
           );
 
