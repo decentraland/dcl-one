@@ -1252,6 +1252,8 @@ export interface PermissionRequestMessage {
   scene: string
   /** Realm url the request was made under — the value for a Realm-level "Always" grant. */
   realm: string
+  /** A portable experience asks: the engine applies no Realm-level rule to it. */
+  isPortable: boolean
   /** Extra context line (e.g. 'Jump to DCL Kickoff Challenge?'). */
   additional?: string
 }

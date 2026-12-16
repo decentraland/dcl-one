@@ -2,14 +2,10 @@
 //! the operator overlays `explore::api` keeps over its mirrors, edited as
 //! module calls.
 //!
-//! - Points of interest: the old places service kept a POI table the
-//!   `dcl-lists` `/pois` route served; v2 serves that list from the mirror
-//!   plus `explore_api.lists_local` (`explore::api::lists`), so a POI create
-//!   or enable adds the parcel (`present = true`), a disable or delete hides it
-//!   (`present = false`), and the served set is the module's own
-//!   `lists::values`. A POI is its parcel (`x,y`): the wire carries nothing
-//!   else, so the old row's title, description and entity id have nowhere to
-//!   be served and are not kept.
+//! - Points of interest: `lists::values` serves stored parcels and applies the
+//!   overrides in `explore_api.lists_local`. Creating or enabling a POI adds
+//!   the parcel and disabling or deleting it hides the parcel. The public
+//!   response contains the parcel coordinate (`x,y`).
 //! - Feature flags: a toggle is an operator override in
 //!   `explore_api.feature_flags_local` (`feature_flags::set_local_flag`) that
 //!   every mirror pass re-applies; `flags-clear` drops it so the upstream value
@@ -197,7 +193,7 @@ pub async fn poi_update(
     .await
 }
 
-/// `POST /admin/api/places/poi-delete` `{position}`: hidden, mirrored or not.
+/// Hides a parcel with `POST /admin/api/places/poi-delete` and `{position}`.
 pub async fn poi_delete(
     session: AdminSession,
     State(state): State<SharedState>,

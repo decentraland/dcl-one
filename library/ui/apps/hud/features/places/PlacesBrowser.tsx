@@ -92,6 +92,7 @@ export function PlacesBrowser({
   account,
   headExtra,
   columns,
+  compact = false,
   analyticsSource,
   isStartup = false,
   onTravel,
@@ -102,6 +103,7 @@ export function PlacesBrowser({
   headExtra?: React.ReactNode
   /** The results grid's column count; unset, the page's five. */
   columns?: number
+  compact?: boolean
   analyticsSource?: PlaceCardOrigin['source']
   isStartup?: boolean
   onTravel?: (place: DiscoverPlace, origin?: PlaceCardOrigin) => boolean
@@ -172,7 +174,7 @@ export function PlacesBrowser({
   }
 
   return (
-    <div className={styles.browser}>
+    <div className={compact ? `${styles.browser} ${styles.compact}` : styles.browser}>
       <header className={styles.header}>
         <h1 className={styles.title}>Places</h1>
         <Tabs variant="section" className={styles.sectionTabs} items={PILLS} value={pill} onChange={pick} aria-label="Places sections" />
