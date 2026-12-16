@@ -36,6 +36,7 @@ import { siteUrl } from '@hud-host'
 import { OptionMenu, SearchField } from '../../design'
 import { releasePointerFocus, useMenuOpener } from '../../lib/pressedWith'
 import { PlaceCard } from './PlaceCard'
+import { LoadMore } from '../communities/LoadMore'
 import { FEED_SEARCH_MIN, usePlaces, type PlacesSection, type PlacesSort } from './usePlaces'
 import { isHiddenPlace, type DiscoverPlace } from '@explorer-core/features/places/placesApi'
 import { placeAnalytics } from '@explorer-core/features/places/placesAnalytics'
@@ -163,18 +164,7 @@ export function PlacesBrowser({
 
   // The next page loads as the end of the grid scrolls into view; a failed page waits for Retry.
   const results = useRef<HTMLDivElement>(null)
-  const end = useRef<HTMLDivElement>(null)
   const canLoadMore = !loading && !loadingMore && !error && hasMore
-  useEffect(() => {
-    const target = end.current
-    if (!canLoadMore || target == null || typeof IntersectionObserver === 'undefined') return
-    // A fresh observer for each page: one whose target stays in view (a short page) would not report it again.
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) loadMore()
-    }, { root: results.current, rootMargin: '0px 0px 400px 0px' })
-    observer.observe(target)
-    return () => observer.disconnect()
-  }, [canLoadMore, loadMore, mainList.length])
 
   const header = searching ? (
     <div className={styles.listHead}>
@@ -296,7 +286,7 @@ export function PlacesBrowser({
               <Spinner variant="light" size={40} label="Loading more places" />
             </div>
           )}
-          {canLoadMore && <div ref={end} className={styles.end} aria-hidden="true" />}
+          {canLoadMore && <LoadMore count={mainList.length} onVisible={loadMore} root={results} rootMargin="0px 0px 400px 0px" />}
         </div>
         <ScrollThumb target={results} className={styles.resultsThumb} />
       </div>
