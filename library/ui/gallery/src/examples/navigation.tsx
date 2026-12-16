@@ -459,7 +459,11 @@ export const navigationEntries: GalleryEntry[] = [
         id: 'overlay',
         title: 'Overlay surface over a cover',
         render: () => (
-          <div style={{ backgroundImage: `url("${covers.plaza}")`, backgroundSize: 'cover' }}>
+          <div
+            data-nav-cover
+            className={layout.navCover}
+            style={{ backgroundImage: `url("${covers.plaza}")` }}
+          >
             <NavBar {...navBarBase} surface="overlay" signIn={{ href: '#sign-in' }} />
           </div>
         )

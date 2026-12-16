@@ -1,4 +1,4 @@
-// The MANA an account's offers on Polygon may take, and the one approval they share. An offer is paid when it is
+// The MANA an account's offers on one network may take, and the one approval they share. An offer is paid when it is
 // accepted, out of the marketplace's allowance, and approving sets that allowance rather than adding to it. So an
 // approval for a new offer alone would leave the account's other open offers short: it has to cover all of them.
 // The dialog shows these terms before the buyer sends the offer; the write asks for exactly what was shown, or stops.
@@ -8,7 +8,7 @@ import { encodeFunctionData } from "viem";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { pageLocks } from "@web-core/web-lock";
 import { shopClient } from "@play/shop/api";
-import type { ChainId } from "@shop/model/chain";
+import { isPolygon, type ChainId } from "@shop/model/chain";
 import { parseManaWei, type ManaWei } from "@shop/model/money";
 import { fetchOpenBidsOf, type Bid } from "@shop/market/lib/api";
 import { ERC20_ABI, latestOffChainMarketplace, manaToken } from "@shop/market/lib/contracts";
@@ -110,7 +110,7 @@ function takes(bid: Bid, { account, chainId, spender }: Pick<OfferTerms, "accoun
 export async function readOpenOffers(scope: Pick<OfferTerms, "account" | "chainId" | "spender">, ms = READ_TIMEOUT_MS): Promise<ManaWei> {
   const stop = new AbortController();
   try {
-    const open = await bounded(fetchOpenBidsOf(shopClient(), scope.account, "MATIC", stop.signal), ms);
+    const open = await bounded(fetchOpenBidsOf(shopClient(), scope.account, isPolygon(scope.chainId) ? "MATIC" : "ETHEREUM", stop.signal), ms);
     const total = open.reduce((sum, bid) => sum + takes(bid, scope), 0n);
     if (total >= MAX_UINT256) throw new Error("More than any approval can carry.");
     return total as ManaWei;
