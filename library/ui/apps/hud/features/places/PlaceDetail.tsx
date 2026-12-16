@@ -17,7 +17,7 @@ import { useProfile } from '../session/profileStore'
 import { compactNumber, creatorFallback, isWorldPlace, likeRateText, updatedText } from './placeDetailFormat'
 import { canJumpToPlace, PlaceActionButtons, PlaceJumpIn, usePlaceActions, type DetailPlace } from './PlaceActions'
 import styles from './PlaceDetail.module.css'
-import { Button, JumpInCTA, MaskIcon, PlaceDetailPanel } from '@dcl/one-ui'
+import { Button, GeneralLocked, GeneralPrivateAllowedUnlocked, JumpInCTA, MaskIcon, PlaceDetailPanel } from '@dcl/one-ui'
 
 export type { DetailPlace }
 
@@ -93,7 +93,14 @@ function PlaceDetail({ place, onJumpIn, onClose }: PlaceDetailOptions & { onClos
       updated={updatedText(signed?.updated_at ?? place.updated_at)}
       creator={<Creator place={place} signed={signed} />}
       friends={<ConnectedFriends friends={friends} />}
-      access={accessText != null && <p className={`${styles.access} ${access === 'invited' ? styles.accessOpen : ''}`.trim()}>{accessText}</p>}
+      access={
+        accessText != null && (
+          <p className={`${styles.access} ${access === 'invited' ? styles.accessOpen : ''}`.trim()}>
+            {access === 'invited' ? <GeneralPrivateAllowedUnlocked size={24} aria-hidden="true" /> : <GeneralLocked size={24} aria-hidden="true" />}
+            {accessText}
+          </p>
+        )
+      }
       actions={<PlaceActionButtons actions={actions} toggle={styles.action} share={styles.action} />}
       travel={
         <>

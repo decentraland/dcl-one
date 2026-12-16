@@ -1,11 +1,14 @@
+/* The design's access notice: a 24px lock and 14px bold capitals, in White 60 (green once invited). */
 .access {
   display: flex;
   align-items: center;
   gap: 4px;
   margin: 0;
   color: var(--place-access-restricted);
-  font-size: var(--type-12);
-  font-weight: 600;
+  font-size: var(--type-14);
+  font-weight: 700;
+  line-height: 24px;
+  text-transform: uppercase;
 }
 .accessOpen {
   color: var(--place-access-open);

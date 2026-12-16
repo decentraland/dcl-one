@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import { GeneralCheck } from '../../foundations/icons/general'
 import styles from './OptionMenu.module.css'
 
@@ -15,7 +15,16 @@ export interface OptionSection<T extends string = string> {
 export interface OptionToggleSection {
   kind: 'toggle'
   label: string
-  options: readonly { id: string; label: string; checked: boolean; onChange: (checked: boolean) => void }[]
+  options: readonly {
+    id: string
+    label: string
+    checked: boolean
+    onChange: (checked: boolean) => void
+    /** Shown but not pressable; `note` says why. */
+    disabled?: boolean
+    /** A line under the option that describes it, read with it. */
+    note?: string
+  }[]
 }
 
 export interface OptionMenuProps {
@@ -34,10 +43,12 @@ export interface OptionMenuProps {
 
 /**
  * A light list of sections: single-choice ones (sort by), each chosen option marked with a check, and toggle ones
- * (view), each option a box of its own.
+ * (view), each option a box of its own. It takes the focus as it opens (the chosen option, else the first), moves
+ * it with the arrows, Home and End, closes on Escape, and gives the focus back to where it was as it leaves.
  */
 export function OptionMenu({ sections, onClose, check, whileOpen, className }: OptionMenuProps) {
   const root = useRef<HTMLDivElement>(null)
+  const noteId = useId()
   const opened = useRef(whileOpen)
   useEffect(() => {
     opened.current = whileOpen
@@ -55,27 +66,70 @@ export function OptionMenu({ sections, onClose, check, whileOpen, className }: O
       off?.()
     }
   }, [onClose])
+  useEffect(() => {
+    const node = root.current
+    const before = document.activeElement
+    const items = node == null ? [] : menuItems(node)
+    ;(items.find((item) => item.getAttribute('aria-checked') === 'true' && item.getAttribute('role') === 'menuitemradio') ?? items[0])?.focus()
+    return () => {
+      // The list leaves with the focus in it (or the focus already fell to the page): back to where it was.
+      const now = document.activeElement
+      const lost = now == null || now === document.body || (node?.contains(now) ?? false)
+      if (lost && before instanceof HTMLElement && before.isConnected) before.focus()
+    }
+  }, [])
+  const keyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      onClose()
+      return
+    }
+    const node = root.current
+    if (node == null) return
+    const items = menuItems(node)
+    if (items.length === 0) return
+    const at = items.indexOf(document.activeElement as HTMLElement)
+    const to =
+      event.key === 'ArrowDown' ? (at + 1) % items.length
+      : event.key === 'ArrowUp' ? (at <= 0 ? items.length : at) - 1
+      : event.key === 'Home' ? 0
+      : event.key === 'End' ? items.length - 1
+      : null
+    if (to == null) return
+    event.preventDefault()
+    items[to]?.focus()
+  }
   return (
-    <div ref={root} className={[styles.menu, className].filter(Boolean).join(' ')} role="menu">
+    <div ref={root} className={[styles.menu, className].filter(Boolean).join(' ')} role="menu" onKeyDown={keyDown}>
       {sections.map((section, index) => (
         <div key={section.label} className={styles.section}>
           {index > 0 && <span className={styles.separator} aria-hidden="true" />}
           <span className={styles.label}>{section.label}</span>
           {section.kind === 'toggle'
             ? section.options.map((option) => (
-                <button
-                  key={option.id}
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={option.checked}
-                  className={`${styles.option} ${styles.toggle}`}
-                  onClick={() => option.onChange(!option.checked)}
-                >
-                  <span className={styles.box} data-checked={option.checked || undefined} aria-hidden="true">
-                    {option.checked && <GeneralCheck size={16} />}
-                  </span>
-                  {option.label}
-                </button>
+                <div key={option.id} className={styles.toggleRow}>
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={option.checked}
+                    aria-disabled={option.disabled || undefined}
+                    aria-describedby={option.note != null ? `${noteId}-${option.id}` : undefined}
+                    className={`${styles.option} ${styles.toggle}`}
+                    onClick={() => {
+                      if (!option.disabled) option.onChange(!option.checked)
+                    }}
+                  >
+                    <span className={styles.box} data-checked={option.checked || undefined} aria-hidden="true">
+                      {option.checked && <GeneralCheck size={16} />}
+                    </span>
+                    {option.label}
+                  </button>
+                  {option.note != null && (
+                    <span id={`${noteId}-${option.id}`} className={styles.note}>
+                      {option.note}
+                    </span>
+                  )}
+                </div>
               ))
             : section.options.map((option) => (
                 <button
@@ -98,6 +152,11 @@ export function OptionMenu({ sections, onClose, check, whileOpen, className }: O
       ))}
     </div>
   )
+}
+
+/** The options the arrows move between; a disabled one keeps the focus, so its note is read. */
+function menuItems(node: HTMLElement): HTMLElement[] {
+  return [...node.querySelectorAll<HTMLElement>('[role^="menuitem"]')]
 }
 
 function CheckMark() {

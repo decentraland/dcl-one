@@ -69,12 +69,25 @@
   font-weight: 600;
   line-height: 40px;
 }
-.results {
+.resultsArea {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
   margin-top: 24px;
+}
+/* The design's handle: 8px from the right edge, from the cards' top to 10px above the bottom. */
+.resultsThumb {
+  top: 0;
+  right: 8px;
+  bottom: 10px;
+}
+.results {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   padding: 0 32px 24px 20px;
   overflow-y: auto;
   /* No platform scrollbar: a classic one (Windows, Linux) takes 15px off the grid, an overlay one

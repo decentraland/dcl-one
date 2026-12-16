@@ -22,7 +22,7 @@ export type PlacesSection = 'all' | 'recent' | 'favourites' | 'my'
 export type PlacesSort = 'like_score' | 'most_active'
 
 /** The destinations feed only matches a search this long; a shorter one reads the places and worlds lists. */
-const FEED_SEARCH_MIN = 3
+export const FEED_SEARCH_MIN = 3
 /** Recent is never empty: before any visit it holds Genesis Plaza. */
 const GENESIS_PLAZA = { x: 0, y: 0 }
 

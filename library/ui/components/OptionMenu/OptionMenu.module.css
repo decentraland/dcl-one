@@ -83,3 +83,26 @@
   background: var(--dcl-neutrals-snow);
   color: var(--dcl-action-primary);
 }
+.toggleRow {
+  display: flex;
+  flex-direction: column;
+}
+/* A toggle that cannot change now: its row stays readable (cloudy sky, 5.2:1), and its note says why. */
+.option[aria-disabled='true'] {
+  color: var(--dcl-neutrals-cloudy-sky);
+  cursor: default;
+}
+.option[aria-disabled='true']:hover,
+.option[aria-disabled='true']:active {
+  background: transparent;
+}
+.option:focus-visible {
+  outline: 2px solid var(--dcl-action-primary);
+  outline-offset: -2px;
+}
+.note {
+  padding: 2px 11px 0 39px;
+  color: var(--dcl-neutrals-cloudy-sky); /* 5.2:1 on the list's snow */
+  font-size: 13px;
+  line-height: 1.3;
+}

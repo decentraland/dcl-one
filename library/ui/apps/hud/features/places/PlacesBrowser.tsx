@@ -27,6 +27,7 @@ import {
   MapShop,
   MapSocial,
   MapSports,
+  ScrollThumb,
   Spinner,
   TitleBar,
   type TitleBarSection
@@ -34,7 +35,7 @@ import {
 import { siteUrl } from '@hud-host'
 import { OptionMenu, SearchField } from '../../design'
 import { PlaceCard } from './PlaceCard'
-import { usePlaces, type PlacesSection, type PlacesSort } from './usePlaces'
+import { FEED_SEARCH_MIN, usePlaces, type PlacesSection, type PlacesSort } from './usePlaces'
 import { isHiddenPlace, type DiscoverPlace } from '@explorer-core/features/places/placesApi'
 import { placeAnalytics } from '@explorer-core/features/places/placesAnalytics'
 import { track } from '@explorer-core/lib/analytics'
@@ -139,6 +140,7 @@ export function PlacesBrowser({
 
   // Recent is the visit history: no sort or filter applies to it.
   const filterable = searching || section !== 'recent'
+  const shortSearch = searching && search.length < FEED_SEARCH_MIN
 
   // A search or a personal section shows everything it returns: hiding is for the unfiltered browse only.
   const filtered = searching || section !== 'all'
@@ -173,7 +175,7 @@ export function PlacesBrowser({
 
   const header = searching ? (
     <div className={styles.listHead}>
-      <Button variant="dark" size="md" iconOnly aria-label="Back" tooltip="bottom" onClick={() => applySearch('')}>
+      <Button square="md" iconOnly variant="translucent" aria-label="Back" tooltip="bottom" onClick={() => applySearch('')}>
         <GeneralLeftArrow size={24} />
       </Button>
       <h2 className={styles.listTitle}>{loading ? `Results for ‘${search}’` : `Results for ‘${search}’ (${total})`}</h2>
@@ -243,7 +245,17 @@ export function PlacesBrowser({
                   onClose={closeFilters}
                   sections={[
                     { label: 'Sort by', options: SORTS, value: sort, onChange: (id) => setSort(id as PlacesSort) },
-                    { kind: 'toggle', label: 'View', options: [{ id: 'compatible', label: 'Compatible Only', checked: compatibleOnly, onChange: setCompatibleOnly }] }
+                    {
+                      kind: 'toggle',
+                      label: 'View',
+                      options: [
+                        // A 1–2 character search reads the place and world lists, which take no SDK filter: the box
+                        // says so rather than claim a filter the results do not follow.
+                        shortSearch
+                          ? { id: 'compatible', label: 'Compatible Only', checked: false, disabled: true, note: 'Search 3 or more characters to use it', onChange: setCompatibleOnly }
+                          : { id: 'compatible', label: 'Compatible Only', checked: compatibleOnly, onChange: setCompatibleOnly }
+                      ]
+                    }
                   ]}
                 />
               )}
@@ -257,6 +269,7 @@ export function PlacesBrowser({
       {header}
 
       {/* the search the hook runs is the trimmed box: the results answer the box once they match */}
+      <div className={styles.resultsArea}>
       <div ref={results} className={styles.results} role="region" aria-label="Places results" aria-busy={loading || loadingMore || draft.trim() !== search}>
         {loading ? (
           <BrowseLoading />
@@ -280,6 +293,8 @@ export function PlacesBrowser({
           </div>
         )}
         {canLoadMore && <div ref={end} className={styles.end} aria-hidden="true" />}
+      </div>
+      <ScrollThumb target={results} className={styles.resultsThumb} />
       </div>
     </div>
   )

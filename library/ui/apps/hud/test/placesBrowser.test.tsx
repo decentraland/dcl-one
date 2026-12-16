@@ -6,6 +6,7 @@ import { PlacesBrowser } from '../features/places/PlacesBrowser'
 import { clearPlacesCache, type DiscoverPlace } from '@explorer-core/features/places/placesApi'
 import { isEditableTarget } from '../lib/bindingLabels'
 import { renderSettled } from './harness'
+import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 
 const place = (id: string, title: string, extra: Partial<DiscoverPlace> = {}): DiscoverPlace => ({
   id,
@@ -102,6 +103,21 @@ describe('when Filter & Sort is opened', () => {
     expect(screen.getByRole('menuitemcheckbox', { name: 'Compatible Only' })).toHaveAttribute('aria-checked', 'true')
   })
 
+  it('should take the keyboard into Filter & Sort, toggle there, and give it back to the button on Cancel', async () => {
+    await renderSettled(<PlacesBrowser onPick={vi.fn()} />)
+    filters().focus()
+    await userEvent.keyboard('{Enter}')
+    expect(screen.getByRole('menuitemradio', { name: 'Trending' })).toHaveFocus()
+    await userEvent.keyboard('{End}')
+    const compatible = screen.getByRole('menuitemcheckbox', { name: 'Compatible Only' })
+    expect(compatible).toHaveFocus()
+    await userEvent.keyboard('{Enter}')
+    expect(compatible).toHaveAttribute('aria-checked', 'false')
+    act(() => void dispatchCancelLayer())
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(filters()).toHaveFocus()
+  })
+
   it('should read the busiest places when Most Active is chosen', async () => {
     render(<PlacesBrowser onPick={vi.fn()} />)
     await userEvent.click(filters())
@@ -180,6 +196,35 @@ describe('when the player searches', () => {
     expect(field).toHaveValue('')
     expect(section('Favorites')).toHaveAttribute('aria-current', 'true')
     expect(await screen.findByRole('heading', { level: 2, name: 'Favorites (0)' })).toBeInTheDocument()
+  })
+
+  it.each([true, false])('says a short search ignores Compatible Only, and a third character applies it again (on: %s)', async (on) => {
+    render(<PlacesBrowser onPick={vi.fn()} />)
+    const field = screen.getByRole('searchbox', { name: 'Search places' })
+    if (!on) {
+      await userEvent.click(filters())
+      await userEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Compatible Only' }))
+      await userEvent.click(filters())
+    }
+    fireEvent.change(field, { target: { value: 'ot' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await waitFor(() => expect(requests().some((url) => url.includes('/worlds?') && url.includes('search=ot'))).toBe(true))
+    await userEvent.click(filters())
+    const short = screen.getByRole('menuitemcheckbox', { name: 'Compatible Only' })
+    expect(short).toHaveAttribute('aria-disabled', 'true')
+    expect(short).toHaveAttribute('aria-checked', 'false')
+    expect(short).toHaveAccessibleDescription('Search 3 or more characters to use it')
+    await userEvent.click(short)
+    await userEvent.click(filters())
+    fireEvent.change(field, { target: { value: 'oth' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await waitFor(() => expect(requests().some((url) => url.includes('search=oth'))).toBe(true))
+    const feed = requests().filter((url) => url.includes('search=oth')).at(-1) ?? ''
+    expect(feed.includes('only_sdk7=true')).toBe(on)
+    await userEvent.click(filters())
+    const full = screen.getByRole('menuitemcheckbox', { name: 'Compatible Only' })
+    expect(full).not.toHaveAttribute('aria-disabled')
+    expect(full).toHaveAttribute('aria-checked', String(on))
   })
 
   it('shows the places a short search finds when the worlds search is down', async () => {

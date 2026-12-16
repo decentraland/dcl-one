@@ -14585,7 +14585,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "052cfc0f53b7e427a8f6f141c008f8a1e72342f4fce027474bf1b986f16edb9c"
+      "sha256": "e782d445b043e7e68d132f9a9b7255e11749e005697d075a1db677620b163037"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -14597,7 +14597,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockSwitches.ts",
-      "sha256": "9a0c49dccb4c73452943a9836a4d6fbba286cf090240c8885986eeea298ea34d"
+      "sha256": "d8c651e63fbd264659b510082c0471459a68550dca77c061db9eaa946bd2c38e"
     },
     {
       "path": "library/explorer-core/engine/nameColor.test.ts",
@@ -18253,7 +18253,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceActions.tsx",
-      "sha256": "d5d2674ddb2b9748891ba8171627b7da4bbfa849f18ba273f54d33198ff9809a"
+      "sha256": "73e73a33d08fe30fa76da92006cca131617a56d725809bc739e9ec3f274bdbbb"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceCard.tsx",
@@ -18261,19 +18261,19 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceDetail.module.css",
-      "sha256": "a5e1af65b63b6481ad3400a7687697eabc2a06526c7decee8ea7349a92aa2788"
+      "sha256": "aca2eaa5553052b9ba99ed18ac6f5c9f467a8fdc1c5b7cfe5c7d36209b7c8515"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceDetail.tsx",
-      "sha256": "8797bcafa543bb7281b75532a32c0172d04cbf2a5b119e7a5e123f09374d3b3a"
+      "sha256": "b173e8bcb62ba2a1fd07d1a34d15eedd712c124f619298b741545120ebc9fbbc"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
-      "sha256": "01f4834f9d3375ed3795a7d556973f44f1567e4c8f2d56458d21332ba4d9a5e4"
+      "sha256": "b41ebf5ee3fb07548d58df7f069dcdcd0069a90585697a8991024bba3c2fcbee"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesPage.module.css",
-      "sha256": "b02f5a64106ce559bebe4b6babab73fbad2b056e8c1d89d17178ea7a2509b17d"
+      "sha256": "191a21d85fc0bc2a8c6cdc0f9798ef8cfd4d7792593e3a8a6448ddfc641de092"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesPage.tsx",
@@ -18301,7 +18301,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/usePlaces.ts",
-      "sha256": "4c76a0234dc820e15939b7c079c49c27e5ba48aeef157a2f4a4209d39ead82f5"
+      "sha256": "8e76888fa4b099e2ea5965c3cad91088748278f866f864d2902eaaa69c81bd80"
     },
     {
       "path": "library/ui/apps/hud/features/pointer/Pointer.module.css",
@@ -18753,7 +18753,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "3603cadeb63ab739e1e3d993e0282385c03a2feb17f004b51f1a6d576e025651"
+      "sha256": "bb82ae0c9f13a48b27ef0d032e220e17e04d0b518bd2a724aa597dcd6b61591d"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -19393,7 +19393,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/placeDetail.test.tsx",
-      "sha256": "65e39f5ef159d3eae33871f6f6430c63ada401ebf733863fe46e97eca58be776"
+      "sha256": "ab660e3be8e4d0317379c4c0f0ce96586aeec8f0677b3eb614e4644a4cc4f4ec"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/placesBrowser.signedIn.test.tsx",
@@ -19589,7 +19589,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/placesBrowser.test.tsx",
-      "sha256": "d3ba2b159e7694f84ff837d76d7b5f3b7312faf50f99ed2ddd5ebc09ca7b646b"
+      "sha256": "d60ffd4fd8cb1823e28f1c6ff1800f761f3359bda72e756f1f3d421ba9838a8e"
     },
     {
       "path": "library/ui/apps/hud/test/popupLayers.test.tsx",
@@ -22497,11 +22497,11 @@
     },
     {
       "path": "library/ui/components/OptionMenu/OptionMenu.module.css",
-      "sha256": "5bd662db15b9743c7ba57710f48971a8348bf3f6643ae38c9e9d1dcbff5b397f"
+      "sha256": "71723605f0db8e5fc1b33b1194251064545749b2a86b5cab02684f3361846005"
     },
     {
       "path": "library/ui/components/OptionMenu/OptionMenu.tsx",
-      "sha256": "2d987d796b3b7ff1903a4d1f4113daa93805802c50c0729c012c588dd735643d"
+      "sha256": "8a566592b3958d39ce426c4c0a36d58df3f7083dc7021558d9ac5050b7c9348f"
     },
     {
       "path": "library/ui/components/PagedRail/PagedRail.module.css",
@@ -22581,11 +22581,11 @@
     },
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.module.css",
-      "sha256": "b734511d66675e3e76af46ad7a3a97194f3916811a373bc0f37cba13af88153d"
+      "sha256": "be4381891787dbf540f5760e3a9275e9f02f3cd13db4e945c74eb009bd83b8f1"
     },
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.tsx",
-      "sha256": "dca228bdea033f41ffe70bddf1e05507eea7bad94ed0d2906035001c47d30031"
+      "sha256": "d34bb7cb479e94efac1d07256f40f88145da77b13766567826d502f5f7952c37"
     },
     {
       "path": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.module.css",
@@ -22961,7 +22961,7 @@
     },
     {
       "path": "library/ui/foundations/icon-additions.tsx",
-      "sha256": "89b0f78f3b8d8ec10df15bb808d45b51b4c32d8d1969e6274f522349190e3c0a"
+      "sha256": "61d6ad1d07b0c5ae2e2c6abff9ccf762c8f2e8a8841e743a9f04272b1d987610"
     },
     {
       "path": "library/ui/foundations/icons/backpack.tsx",
@@ -23029,7 +23029,7 @@
     },
     {
       "path": "library/ui/foundations/index.ts",
-      "sha256": "5288efc21802af7136b7a816709c9c03a215d8f3f361e6ee4303b7209474eb72"
+      "sha256": "962ed88c735d6caf597bf9c3df2e704e55cb40abe4e64d0a333acbc95b442893"
     },
     {
       "path": "library/ui/foundations/layout/layout.css",
@@ -66942,6 +66942,21 @@
     {
       "from": "library/ui/apps/hud/test/placesBrowser.test.tsx",
       "to": "library/explorer-core/features/places/placesApi.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/placesBrowser.test.tsx",
+      "to": "library/explorer-core/lib/cancelLayers.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/placesBrowser.test.tsx",
+      "to": "library/explorer-core/lib/cancelLayers.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/placesBrowser.test.tsx",
+      "to": "library/explorer-core/lib/cancelLayers.ts",
       "kind": "test:runtime"
     },
     {

@@ -1,5 +1,6 @@
 import '@testing-library/jest-dom/vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
+import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { OptionMenu, type OptionSection } from './OptionMenu'
 
@@ -113,5 +114,89 @@ describe('OptionMenu', () => {
     view.unmount()
     fireEvent.mouseDown(document.body)
     expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('takes the focus as it opens, on the chosen option, and moves it with the arrows, Home and End', () => {
+    render(<OptionMenu sections={sections()} onClose={() => {}} />)
+    const newest = screen.getByRole('menuitemradio', { name: 'Newest' })
+    const oldest = screen.getByRole('menuitemradio', { name: 'Oldest' })
+    const all = screen.getByRole('menuitemradio', { name: 'All Items' })
+    expect(newest).toHaveFocus()
+    fireEvent.keyDown(newest, { key: 'ArrowDown' })
+    expect(oldest).toHaveFocus()
+    fireEvent.keyDown(oldest, { key: 'End' })
+    expect(all).toHaveFocus()
+    fireEvent.keyDown(all, { key: 'ArrowDown' })
+    expect(newest).toHaveFocus()
+    fireEvent.keyDown(newest, { key: 'ArrowUp' })
+    expect(all).toHaveFocus()
+    fireEvent.keyDown(all, { key: 'Home' })
+    expect(newest).toHaveFocus()
+  })
+
+  it('opens from the keyboard, toggles with Enter, closes on Escape and gives the focus back to its button', () => {
+    function Holder() {
+      const [open, setOpen] = useState(false)
+      const [on, setOn] = useState(true)
+      return (
+        <div>
+          <button type="button" aria-haspopup="menu" onClick={() => setOpen((o) => !o)}>
+            Filter
+          </button>
+          {open && (
+            <OptionMenu
+              sections={[{ kind: 'toggle', label: 'View', options: [{ id: 'c', label: 'Compatible Only', checked: on, onChange: setOn }] }]}
+              onClose={() => setOpen(false)}
+            />
+          )}
+        </div>
+      )
+    }
+    render(<Holder />)
+    const button = screen.getByRole('button', { name: 'Filter' })
+    button.focus()
+    fireEvent.click(button)
+    const toggle = screen.getByRole('menuitemcheckbox', { name: 'Compatible Only' })
+    expect(toggle).toHaveFocus()
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    expect(toggle).toHaveFocus()
+    fireEvent.keyDown(toggle, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(button).toHaveFocus()
+  })
+
+  it('gives the focus back when the host closes it, as a Cancel does', () => {
+    const button = document.createElement('button')
+    document.body.append(button)
+    button.focus()
+    let closer: (() => void) | undefined
+    const view = render(<OptionMenu sections={sections()} onClose={() => view.unmount()} whileOpen={(close) => ((closer = close), () => {})} />)
+    expect(screen.getByRole('menuitemradio', { name: 'Newest' })).toHaveFocus()
+    act(() => closer?.())
+    expect(button).toHaveFocus()
+    button.remove()
+  })
+
+  it('keeps a disabled toggle reachable, with its note read, and does not change it', () => {
+    const onChange = vi.fn()
+    render(
+      <OptionMenu
+        sections={[
+          {
+            kind: 'toggle',
+            label: 'View',
+            options: [{ id: 'c', label: 'Compatible Only', checked: false, disabled: true, note: 'Search 3 or more characters', onChange }]
+          }
+        ]}
+        onClose={() => {}}
+      />
+    )
+    const toggle = screen.getByRole('menuitemcheckbox', { name: 'Compatible Only' })
+    expect(toggle).toHaveFocus()
+    expect(toggle).toHaveAttribute('aria-disabled', 'true')
+    expect(toggle).toHaveAccessibleDescription('Search 3 or more characters')
+    fireEvent.click(toggle)
+    expect(onChange).not.toHaveBeenCalled()
   })
 })
