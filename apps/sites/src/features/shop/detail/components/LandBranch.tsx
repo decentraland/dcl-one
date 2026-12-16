@@ -1307,9 +1307,9 @@ function BidList({
                     </Link>
                   ) : null}
                   {cancels ? (
-                    <button type="button" className="shop-landtoken__small" onClick={() => setCancelling(bid)}>
+                    <Button size="sm" variant="secondary" onClick={() => setCancelling(bid)}>
                       Cancel
-                    </button>
+                    </Button>
                   ) : null}
                 </div>
               ) : null}
