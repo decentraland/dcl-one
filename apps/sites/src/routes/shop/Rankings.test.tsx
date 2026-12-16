@@ -80,6 +80,41 @@ describe("Rankings (upstream marketplace home RankingsTable)", () => {
     expect(router.state.location.hash).toBe("#rankings-wearables-week-most_volume");
   });
 
+  it("says the items could not be loaded when the catalog fails, and loads them again with the same filters", async () => {
+    let down = true;
+    const flaky: FakeRoute = { ...catalog, reply: (req) => (down ? { status: 500, body: { error: "Internal Server Error" } } : catalog.reply(req)) };
+    const { shop } = mountShop({ path: "/shop/rankings#rankings-wearables-month-most_sales", who: "signedOut", routes: [{ method: "GET", path: /^\/v1\/rankings\//, reply: () => ({ body: { data: ITEM_RANKS } }) }, flaky] });
+    expect(await screen.findByTestId("shop-error")).toHaveTextContent("We could not load rankings.");
+    expect(screen.queryByText("No results found for these filters")).toBeNull();
+    down = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Item 7")).toBeInTheDocument();
+    expect(screen.queryByTestId("shop-error")).toBeNull();
+    const asked = shop.requests.filter((r) => r.url.pathname.includes("/v1/rankings/")).map((r) => r.url.pathname + r.url.search);
+    expect(asked.at(-1)).toMatch(/\/wearables\/month\?.*sortBy=most_sales/);
+    expect(asked.at(-1)).toBe(asked.at(-2));
+  });
+
+  it("keeps the empty state for items the catalog answers without", async () => {
+    const none: FakeRoute = { ...catalog, reply: () => ({ body: { data: [], total: 0 } }) };
+    mountShop({ path: "/shop/rankings", who: "signedOut", routes: [{ method: "GET", path: /^\/v1\/rankings\//, reply: () => ({ body: { data: ITEM_RANKS } }) }, none] });
+    expect(await screen.findByText("No results found for these filters")).toBeInTheDocument();
+    expect(screen.queryByTestId("shop-error")).toBeNull();
+  });
+
+  it("keeps a ranking already on the page when reading it again fails", async () => {
+    let down = false;
+    const flaky: FakeRoute = { ...catalog, reply: (req) => (down ? { status: 500, body: { error: "Internal Server Error" } } : catalog.reply(req)) };
+    const { client } = mountShop({ path: "/shop/rankings", who: "signedOut", routes: [{ method: "GET", path: /^\/v1\/rankings\//, reply: () => ({ body: { data: ITEM_RANKS } }) }, flaky] });
+    await screen.findByText("Item 7");
+    down = true;
+    await act(() => client.refetchQueries({ queryKey: ["rankings"] }));
+    expect(client.getQueriesData({ queryKey: ["rankings"] })).toHaveLength(1);
+    expect(client.getQueryCache().find({ queryKey: ["rankings"], exact: false })?.state.status).toBe("error");
+    expect(screen.getByText("Item 7")).toBeInTheDocument();
+    expect(screen.queryByTestId("shop-error")).toBeNull();
+  });
+
   it("filters the items by category and rarity, and sorts them", async () => {
     const { shop } = mountShop({
       path: "/shop/rankings",

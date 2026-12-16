@@ -209,7 +209,7 @@ async function loadRankings(entity: RankingEntity, timeframe: AnalyticsTimeframe
   if (entity === "creators") return { kind: "creators", rows: rows as CreatorRank[] };
   if (entity === "collectors") return { kind: "collectors", rows: rows as CollectorRank[] };
   const items = (rows as ItemRank[]).filter((r) => /^\d+$/.test(r.id.split("-")[1] ?? ""));
-  const catalog = await fetchRankedItems(items.map((r) => r.id)).catch(() => [] as RankedItem[]);
+  const catalog = await fetchRankedItems(items.map((r) => r.id));
   const byKey = new Map(catalog.map((c) => [c.key, c]));
   return { kind: "items", rows: items.flatMap((rank) => { const item = byKey.get(rank.id.toLowerCase()); return item ? [{ rank, item }] : []; }) };
 }
@@ -280,7 +280,7 @@ export default function RankingsTable() {
 
   const rows = () => {
     if (query.isPending) return <Loading label="Loading rankings…" />;
-    if (query.isError) return <LoadFailure error={query.error} what="Rankings" onRetry={() => void query.refetch()} />;
+    if (query.isError && !query.data) return <LoadFailure error={query.error} what="Rankings" onRetry={() => void query.refetch()} />;
     const data = query.data;
     const label = `Top ${RANKINGS.find((r) => r.value === entity)!.label}`;
     const empty = (
