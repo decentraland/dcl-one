@@ -4,7 +4,7 @@
 // Polygon flow and one Ethereum flow, walked again from a fresh page, draw the same files in the same order. A flow that
 // sends one thing elsewhere, or loses one press (flows.tsx's controls), fails on its effects, or at the step whose
 // picked row it lost. The page states the shared cascade layer order before the first stylesheet its build links. Apart
-// from the flows (`?kit`), the checkout kit's eight states draw at both widths, each showing what only it draws.
+// from the flows (`?kit`), the checkout kit's states draw at both widths, each showing what only it draws.
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -42,6 +42,8 @@ const KIT = [
   "shop/kit/head-zero",
   "shop/kit/head-unavailable",
   "shop/kit/head-mana-ethereum",
+  "shop/kit/head-mana-polygon",
+  "shop/kit/head-mana-unavailable",
   "shop/kit/asset-credits",
   "shop/kit/asset-quantity",
   "shop/kit/asset-mana-ethereum",

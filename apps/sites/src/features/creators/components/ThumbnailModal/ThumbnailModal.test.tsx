@@ -21,6 +21,9 @@ type PreviewProps = {
   id: string
   renderer?: string
   dev?: boolean
+  shadow?: string
+  glow?: string
+  blob?: { emoteDataADR74?: { loop: boolean } }
   onLoad?: () => void
   onError?: (error: Error) => void
   onRendererFailed?: (fatal?: Error, detail?: { started: boolean }) => void
@@ -47,9 +50,9 @@ vi.mock('@/data/lib/creators/media', async importOriginal => ({
   blobToDataURL: vi.fn().mockResolvedValue('data:image/png;base64,iVBORw0KGgo=')
 }))
 
-function renderModal(contents: Record<string, Blob> | null = null, onSave = vi.fn()) {
+function renderModal(contents: Record<string, Blob> | null = null, onSave = vi.fn(), type = ItemType.WEARABLE) {
   const wrapper = ({ children }: { children: ReactNode }) => <TranslationProvider>{children}</TranslationProvider>
-  const modal = () => <ThumbnailModal type={ItemType.WEARABLE} contents={contents} onSave={onSave} onClose={vi.fn()} />
+  const modal = () => <ThumbnailModal type={type} contents={contents} onSave={onSave} onClose={vi.fn()} />
   const { rerender } = render(modal(), { wrapper })
   return { onSave, rerender: () => rerender(modal()) }
 }
@@ -76,6 +79,25 @@ describe('ThumbnailModal', () => {
     renderModal({ 'hat.glb': new Blob(['glb']) })
     expect(previewProps?.dev).toBe(false)
     isEnv.mockRestore()
+  })
+
+  it('leaves the floor shadow and glow out of the live view, as they are out of the capture', () => {
+    for (const drawer of ['bevy', 'unity'] as const) {
+      renderer = drawer
+      const { unmount } = render(
+        <TranslationProvider>
+          <ThumbnailModal type={ItemType.WEARABLE} contents={{ 'hat.glb': new Blob(['glb']) }} onSave={vi.fn()} onClose={vi.fn()} />
+        </TranslationProvider>
+      )
+      expect(previewProps).toMatchObject({ renderer: drawer, shadow: 'off', glow: 'off' })
+      unmount()
+    }
+  })
+
+  it('plays an emote over and over while the creator picks the frame', () => {
+    renderer = 'bevy'
+    renderModal({ 'dance.glb': new Blob(['glb']) }, vi.fn(), ItemType.EMOTE)
+    expect(previewProps?.blob?.emoteDataADR74?.loop).toBe(true)
   })
 
   it('lets a picture be uploaded while the item files and preview are still loading', async () => {

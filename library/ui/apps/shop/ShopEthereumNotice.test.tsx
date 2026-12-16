@@ -1,0 +1,28 @@
+import { fireEvent, render, screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { ShopEthereumNotice, type ShopEthereumNoticeReason } from './ShopEthereumNotice'
+
+describe('ShopEthereumNotice', () => {
+  it.each([
+    ['history', 'Allow site data for this page'],
+    ['listing-unread', 'It may have been sold or cancelled.'],
+    ['estate-unread', "We couldn't read this Estate's parcels"],
+    ['not-in-mana', "isn't priced in MANA"],
+    ['unsupported', "can't be bought with an email account"],
+    ['off', "isn't available right now"]
+  ] satisfies [ShopEthereumNoticeReason, string][])('should say why when the reason is %s', (reason, text) => {
+    const onClose = vi.fn()
+    render(<ShopEthereumNotice reason={reason} onClose={onClose} />)
+    expect(screen.getByRole('status')).toHaveTextContent(text)
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('should offer to try again when it can be read again', () => {
+    const onRetry = vi.fn()
+    render(<ShopEthereumNotice reason="listing-unread" onRetry={onRetry} onClose={() => undefined} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(onRetry).toHaveBeenCalledOnce()
+  })
+})

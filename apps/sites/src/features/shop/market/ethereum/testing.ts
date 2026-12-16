@@ -1,0 +1,152 @@
+// A scripted Ethereum for the purchase tests: answers the JSON-RPC methods the sender, the resolver and the store use,
+// from state a test sets, and records what was asked. Installed through `../lib/rpc`'s transport, so nothing reaches a
+// network. The account signs with a key made per test run.
+import { encodeFunctionResult, keccak256, parseAbi, toFunctionSelector, type Abi, type Hex } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+
+import type { EthereumChainId } from "@shop/market/lib/sendIntent";
+import { RpcError, setRpcTransport } from "../lib/rpc";
+import type { RecordStore, SendRecord } from "./records";
+import type { SignableTransaction, TransactionSigner } from "./thirdweb";
+
+export type ChainCall = { to: string; data: Hex };
+
+export type FakeChain = {
+  block: bigint;
+  pendingNonce: number;
+  minedNonce: bigint;
+  baseFee: bigint;
+  tip: bigint;
+  ethBalance: bigint;
+  /** eth_call answers by `${to}:${selector}`; a function gets the call. Missing ones fail. */
+  calls: Map<string, Hex | ((call: ChainCall) => Hex)>;
+  /** eth_estimateGas: a number, or a function that may throw (a revert). */
+  estimate: (call: ChainCall) => bigint;
+  receipts: Map<string, { status: 0 | 1; gasUsed: bigint; price: bigint; block: bigint }>;
+  /** What eth_sendRawTransaction does with a raw transaction: answer its hash, or throw. */
+  broadcast: (raw: Hex) => Hex;
+  /** Every method asked, in order. */
+  asked: string[];
+  sent: Hex[];
+  headAnswers?: bigint[];
+  /** The transactions eth_getTransactionByHash knows, besides those it was sent and took. */
+  known: Set<string>;
+  /** The account's mined count at a block, instead of `minedNonce` at any. */
+  minedNonceAt?: (block: bigint) => bigint;
+};
+
+export function fakeChain(): FakeChain {
+  return {
+    block: 100n,
+    pendingNonce: 4,
+    minedNonce: 4n,
+    baseFee: 10_000_000_000n,
+    tip: 1_000_000_000n,
+    ethBalance: 10n ** 18n,
+    calls: new Map(),
+    estimate: () => 50_000n,
+    receipts: new Map(),
+    broadcast: (raw) => keccak256(raw),
+    asked: [],
+    sent: [],
+    known: new Set(),
+  };
+}
+
+const hex = (value: bigint | number) => `0x${value.toString(16)}`;
+
+/** Installs `chain` as the RPC; the returned function restores the previous transport. */
+export function installChain(chain: FakeChain): () => void {
+  return setRpcTransport(async (_chainId, method, params) => {
+    chain.asked.push(method);
+    switch (method) {
+      case "eth_blockNumber":
+        return hex(chain.headAnswers?.length ? chain.headAnswers.shift()! : chain.block);
+      case "eth_call": {
+        const call = params[0] as ChainCall;
+        const answer = chain.calls.get(`${call.to.toLowerCase()}:${call.data.slice(0, 10)}`);
+        if (answer === undefined) throw new RpcError(`no call scripted for ${call.to} ${call.data.slice(0, 10)}`, -32000);
+        return typeof answer === "function" ? answer(call) : answer;
+      }
+      case "eth_estimateGas":
+        return hex(chain.estimate(params[0] as ChainCall));
+      case "eth_getBalance":
+        return hex(chain.ethBalance);
+      case "eth_feeHistory":
+        return { baseFeePerGas: [hex(chain.baseFee), hex(chain.baseFee)] };
+      case "eth_maxPriorityFeePerGas":
+        return hex(chain.tip);
+      case "eth_getTransactionCount":
+        return params[1] === "pending" ? hex(chain.pendingNonce) : hex(chain.minedNonceAt?.(BigInt(params[1] as string)) ?? chain.minedNonce);
+      case "eth_getTransactionByHash":
+        return chain.known.has((params[0] as string).toLowerCase()) ? { hash: params[0] } : null;
+      case "eth_getTransactionReceipt": {
+        const receipt = chain.receipts.get((params[0] as string).toLowerCase());
+        return receipt
+          ? { transactionHash: params[0], status: hex(receipt.status), blockNumber: hex(receipt.block), gasUsed: hex(receipt.gasUsed), effectiveGasPrice: hex(receipt.price) }
+          : null;
+      }
+      case "eth_sendRawTransaction": {
+        const raw = params[0] as Hex;
+        chain.sent.push(raw);
+        const hash = await chain.broadcast(raw);
+        chain.known.add(hash);
+        return hash;
+      }
+      default:
+        throw new RpcError(`unscripted ${method}`, -32601);
+    }
+  });
+}
+
+/** Scripts `functionName` of `abi` at `to` to answer `result`. */
+export function scriptCall<const abi extends Abi>(chain: FakeChain, to: string, abi: abi, functionName: string, result: unknown): void {
+  const item = (abi as readonly { type: string; name?: string }[]).find((i) => i.type === "function" && i.name === functionName)!;
+  const selector = toFunctionSelector(item as never);
+  chain.calls.set(`${to.toLowerCase()}:${selector}`, encodeFunctionResult({ abi, functionName, result } as never));
+}
+
+export const ERC20_READS = parseAbi(["function balanceOf(address) view returns (uint256)", "function allowance(address,address) view returns (uint256)"]);
+
+/** A signer for a key made now, as the in-app wallet would sign. `tamper` changes what it signs. */
+export function testSigner(tamper?: (tx: SignableTransaction) => SignableTransaction): TransactionSigner & { signed: SignableTransaction[] } {
+  const key = privateKeyToAccount(generatePrivateKey());
+  const signed: SignableTransaction[] = [];
+  return {
+    address: key.address.toLowerCase(),
+    signed,
+    async signTransaction(tx) {
+      signed.push(tx);
+      const t = tamper ? tamper(tx) : tx;
+      return key.signTransaction({ type: "eip1559", chainId: t.chainId, nonce: t.nonce, to: t.to, data: t.data, value: t.value, gas: t.gas, maxFeePerGas: t.maxFeePerGas, maxPriorityFeePerGas: t.maxPriorityFeePerGas });
+    },
+  };
+}
+
+/** Records in memory, and every write kept. */
+export function memoryRecords(initial: Record<string, SendRecord[]> = {}): RecordStore & { writes: SendRecord[][]; data: Map<string, SendRecord[]> } {
+  const data = new Map(Object.entries(initial).map(([k, v]) => [k.toLowerCase(), v]));
+  const writes: SendRecord[][] = [];
+  return {
+    data,
+    writes,
+    read: (account) => [...(data.get(account.toLowerCase()) ?? [])],
+    show: (account) => [...(data.get(account.toLowerCase()) ?? [])],
+    write(account, records) {
+      writes.push([...records]);
+      data.set(account.toLowerCase(), [...records]);
+    },
+  };
+}
+
+/** A lock that runs one holder at a time, like Web Locks within one origin. */
+export function queueLock() {
+  let tail: Promise<unknown> = Promise.resolve();
+  return <T>(_account: string, run: () => Promise<T>): Promise<T> => {
+    const next = tail.then(run, run);
+    tail = next.catch(() => undefined);
+    return next;
+  };
+}
+
+export const TEST_CHAIN: EthereumChainId = 1;
