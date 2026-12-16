@@ -9,7 +9,7 @@ createRoot(document.getElementById('root')!).render(
       preview={{
         ready: true,
         // The avatar renderers apply this style to their canvases.
-        content: <canvas style={{ width: '100%', height: '100%', touchAction: 'none' }} />
+        content: <canvas style={{ width: '100%', height: '100%', touchAction: 'pan-y' }} />
       }}
     />
   </main>

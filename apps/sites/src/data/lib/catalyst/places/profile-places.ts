@@ -1,7 +1,6 @@
 import type { AuthIdentity } from "../../auth/types";
 import type { GetOptions } from "../client";
-import type { Place } from "../schema";
-import { fetchDestinations } from "./destinations";
+import { fetchDestinations, type Destination } from "./destinations";
 
 /** A place or world as a profile's Places tab shows it. */
 export type ProfilePlace = {
@@ -15,6 +14,19 @@ export type ProfilePlace = {
   /** `x,y` for a Genesis City place. */
   basePosition: string;
   worldName?: string;
+  contactName?: string;
+  users?: number;
+  details: {
+    description: string;
+    live: boolean;
+    liveName: string | null;
+    approval: number | null;
+    visits: number;
+    favorites: number;
+    categories: string[];
+    parcels: number;
+    updatedAt: string | null;
+  };
 };
 
 function httpImage(value: string | null): string | undefined {
@@ -22,7 +34,7 @@ function httpImage(value: string | null): string | undefined {
   return /^https?:\/\//i.test(url) ? url : undefined;
 }
 
-function toProfilePlace(place: Place): ProfilePlace {
+function toProfilePlace(place: Destination): ProfilePlace {
   return {
     id: place.id,
     title: place.title?.trim() ?? "",
@@ -31,6 +43,19 @@ function toProfilePlace(place: Place): ProfilePlace {
     world: place.world,
     basePosition: place.base_position,
     worldName: place.world_name ?? undefined,
+    contactName: place.contact_name ?? undefined,
+    users: place.user_count ?? undefined,
+    details: {
+      description: place.description ?? "",
+      live: place.live,
+      liveName: place.live_event_name,
+      approval: place.like_rate == null ? null : Math.round(place.like_rate * 100),
+      visits: place.user_visits,
+      favorites: place.favorites,
+      categories: place.categories,
+      parcels: place.positions.length,
+      updatedAt: place.updated_at,
+    },
   };
 }
 

@@ -50,12 +50,14 @@ import { formatPhotoDate, type ProfilePhoto } from "@/data/lib/catalyst/social/p
 import { emptyProfile, type ProfileVM } from "@/data/lib/catalyst/social/profile";
 import { PROFILE_COLLECTIBLES_PAGE, profileKeys } from "@/data/lib/profile/queries";
 
+import { ProfileDialogNavigation } from "./profile-dialog";
+import { ProfileShell } from "./ProfileShell";
 import { ProfilePhotosScreen } from "./ProfilePhotosScreen";
 
 const A = "0xe5104e449950180c459447f2971c8a760456b635";
 const FRIEND = "0x09bc69a986e1b37fb01ef36124f4c2e14fa0ab6b";
 let identity: { signer: string; ephemeral: { address: string; privateKey: string }; expiration: string; authChain: never[] };
-let tabs: ComponentProps<typeof ProfilePhotosScreen>["tabs"];
+let tabs: ComponentProps<typeof ProfileShell>["tabs"];
 const DATE = "1794327859";
 const date = formatPhotoDate(DATE);
 
@@ -81,10 +83,12 @@ function profile(over: Partial<ProfileVM> = {}): ProfileVM {
   return { ...emptyProfile(A), name: "kurd", ...over };
 }
 
-function show({ own = false, path = `/profile/${A}/photos`, strict = false } = {}) {
+function show({ own = false, path = `/profile/${A}/photos`, strict = false, inDialog = false } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter(
-    [{ path: "*", element: <ProfilePhotosScreen profile={profile()} own={own} tabs={tabs} onTab={vi.fn()} /> }],
+    [{ path: "*", element: <ProfileShell profile={profile()} own={own} tabs={tabs} active="photos" onTab={vi.fn()}>
+      <ProfilePhotosScreen profile={profile()} own={own} />
+    </ProfileShell> }],
     { initialEntries: [path] },
   );
   const tree = (
@@ -92,7 +96,12 @@ function show({ own = false, path = `/profile/${A}/photos`, strict = false } = {
       <RouterProvider router={router} />
     </QueryClientProvider>
   );
-  render(strict ? <StrictMode>{tree}</StrictMode> : tree);
+  const navigation = inDialog ? { selectTab: vi.fn(), showMutual: vi.fn() } : null;
+  render(
+    <ProfileDialogNavigation.Provider value={navigation}>
+      {strict ? <StrictMode>{tree}</StrictMode> : tree}
+    </ProfileDialogNavigation.Provider>,
+  );
   return { client, router };
 }
 
@@ -122,6 +131,18 @@ afterEach(() => {
 });
 
 describe("ProfilePhotosScreen", () => {
+  it("keeps the outer profile URL intact when viewing a friend's photos", async () => {
+    net.fetchUserPhotos.mockResolvedValue(page([photo(0), photo(1)]));
+    const { router } = show({ path: `/profile/${FRIEND}/photos?photo=p-1`, inDialog: true });
+    const outer = router.state.location;
+    await user.click(await tile(0));
+    expect(await screen.findByRole("dialog", { name: `${tileName(0)}, 1 of 2` })).toBeTruthy();
+    expect(router.state.location).toBe(outer);
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(router.state.location).toBe(outer);
+  });
+
   describe("when a visitor views a member's grid", () => {
     describe("and the member has more photos than one page", () => {
       beforeEach(() => {

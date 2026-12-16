@@ -34,6 +34,8 @@ type PlaceDetailProps = {
   place?: PlaceDetailData
   creator?: PlaceDetailCreator
   notFound?: boolean
+  /** Open over the current list and share the destination URL instead of the list URL. */
+  overlayShareUrl?: string
   /** Players in the scene now; with none (or on a phone) the page is the jump-in card. */
   livePlayers?: number
   mobile?: boolean
@@ -316,6 +318,7 @@ function PlaceDetail({
   place,
   creator,
   notFound = false,
+  overlayShareUrl,
   livePlayers = 0,
   mobile = false,
   jumpHref,
@@ -356,31 +359,33 @@ function PlaceDetail({
   }
   const location = place.world ? place.worldName || '' : place.coords
   const showPicker = scenePicker !== undefined && scenePicker.options.length > 1
-  if (!showsLiveScene(mobile, livePlayers, place.live))
-    return (
-      <div className={styles.page}>
-        <JumpInModal
-          pageContent
-          labels={detailLabels}
-          place={{
-            ...place,
-            image: place.image ?? null,
-            creator,
-            coords: location,
-            jumpHref,
-            users: livePlayers
-          }}
-          onCreator={creatorAddress && onCreator ? () => onCreator(creatorAddress) : undefined}
-          onClose={onClose ?? noop}
-          onJumpIn={onJumpIn}
-          retryTravel={onJumpIn}
-          rating={rating}
-        >
-          {detailSlot}
-          {showPicker && <ScenePicker {...scenePicker} />}
-        </JumpInModal>
-      </div>
+  if (overlayShareUrl || !showsLiveScene(mobile, livePlayers, place.live)) {
+    const dialog = (
+      <JumpInModal
+        pageContent={!overlayShareUrl}
+        overList={Boolean(overlayShareUrl)}
+        labels={detailLabels}
+        place={{
+          ...place,
+          shareUrl: overlayShareUrl,
+          image: place.image ?? null,
+          creator,
+          coords: location,
+          jumpHref,
+          users: livePlayers
+        }}
+        onCreator={creatorAddress && onCreator ? () => onCreator(creatorAddress) : undefined}
+        onClose={onClose ?? noop}
+        onJumpIn={onJumpIn}
+        retryTravel={onJumpIn}
+        rating={rating}
+      >
+        {detailSlot}
+        {showPicker && <ScenePicker {...scenePicker} />}
+      </JumpInModal>
     )
+    return overlayShareUrl ? dialog : <div className={styles.page}>{dialog}</div>
+  }
   return (
     <div className={styles.page}>
       <div className={styles.content}>

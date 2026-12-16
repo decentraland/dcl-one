@@ -2,6 +2,7 @@
 import { act } from "@testing-library/react";
 import { hydrateRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
+import { webScrollbarClassName } from "@dcl/one-ui";
 import { createRoutesStub } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
@@ -16,6 +17,16 @@ vi.hoisted(() => {
 const EMBED_BOOT = '(function(){try{if(self!==top)document.documentElement.setAttribute("data-embed","1")}catch(e){}})()';
 
 describe("root document head", () => {
+  it.each(["/profile/me", "/profile/me/places", "/profile/0xabc/photos", "/profiles", "/account"])(
+    "applies the shared document scrollbar only to Profile at %s",
+    (path) => {
+      const Stub = createRoutesStub([{ id: "root", path: "*", Component: () => <Layout>{null}</Layout> }]);
+      const html = renderToString(<Stub initialEntries={[path]} />);
+      const element = new DOMParser().parseFromString(html, "text/html").documentElement;
+      expect(element.classList.contains(webScrollbarClassName)).toBe(path.startsWith("/profile/"));
+    },
+  );
+
   it("runs the embed boot script inline in <head>, before the page renders", () => {
     const Stub = createRoutesStub([{ id: "root", path: "/", Component: () => <Layout>{null}</Layout> }]);
     const html = renderToString(<Stub initialEntries={["/"]} />);

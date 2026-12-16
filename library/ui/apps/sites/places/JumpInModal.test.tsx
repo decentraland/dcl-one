@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vite
 import { fireEvent, render, screen, within } from '@testing-library/react'
 
 import { JumpInModal, type JumpInModalPlace } from './JumpInModal'
+import styles from './JumpInModal.module.css'
 
 const labels = {
   close: 'Close',
@@ -36,6 +37,10 @@ describe('JumpInModal', () => {
     beforeEach(() => {
       render(<JumpInModal place={place} labels={labels} onClose={onClose} onJumpIn={onJumpIn} />)
       dialog = screen.getByRole('dialog', { name: 'Quiet' })
+    })
+
+    it('keeps the full mobile area when opened directly from Places', () => {
+      expect(dialog).not.toHaveClass(styles.overList)
     })
 
     it('should link Jump in to the scene', () => {

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider, useParams } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -51,8 +52,7 @@ function open(path: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } });
   const router = createMemoryRouter(
     [
-      { path: "/profile/:address", Component: Page },
-      { path: "/profile/:address/:tab", Component: Page },
+      { path: "/profile/:address/:tab?", Component: Page },
     ],
     { initialEntries: [path] },
   );
@@ -76,6 +76,19 @@ afterEach(() => {
 });
 
 describe("the profile page's Referral Rewards tab", () => {
+  it("keeps both tab elements mounted across Overview and a routed panel", async () => {
+    const router = open(`/profile/${A}`);
+    const overview = await screen.findByRole("tab", { name: "Overview" });
+    const rewards = await screen.findByRole("tab", { name: "Referral Rewards" });
+    await userEvent.click(rewards);
+    await waitFor(() => expect(rewards.getAttribute("aria-selected")).toBe("true"));
+    expect(router.state.location.pathname).toBe(`/profile/${A}/referral-rewards`);
+    expect(screen.getByRole("tab", { name: "Overview" })).toBe(overview);
+    await userEvent.click(overview);
+    await waitFor(() => expect(overview.getAttribute("aria-selected")).toBe("true"));
+    expect(screen.getByRole("tab", { name: "Referral Rewards" })).toBe(rewards);
+  });
+
   it("shows the tab on the member's own profile once the flag is read on", async () => {
     open(`/profile/${A}`);
 

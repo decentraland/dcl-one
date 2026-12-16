@@ -42,7 +42,7 @@ export interface AvatarSceneOptions {
   onStatus?: (status: AvatarStatus) => void;
   background?: string;
   fov?: number;
-  controls?: boolean;
+  controls?: boolean | "rotate";
   pan?: boolean;
   platform?: boolean;
   spin?: boolean;
@@ -212,7 +212,8 @@ export function createAvatarScene(
   controls.enableDamping = true;
   controls.dampingFactor = 0.08;
   controls.enabled = interactive;
-  controls.enableZoom = interactive;
+  controls.enableZoom = interactive && opts.controls !== "rotate";
+  if (opts.controls === "rotate") renderer.domElement.style.touchAction = "pan-y";
   controls.enableRotate = interactive;
   controls.minDistance = 0.6;
   controls.maxDistance = 8;

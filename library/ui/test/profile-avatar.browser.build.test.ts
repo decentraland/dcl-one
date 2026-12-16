@@ -19,6 +19,16 @@ describe('when swiping over the ready Profile portrait on mobile', () => {
     await browser.session.navigate(browser.origin)
   })
 
+  it('should let the canvas receive a drag', async () => {
+    expect(
+      await browser.evaluate<boolean>(`(() => {
+      const canvas = document.querySelector('canvas');
+      const box = canvas.getBoundingClientRect();
+      return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === canvas;
+    })()`)
+    ).toBe(true)
+  })
+
   it('should scroll the page', async () => {
     const start = await browser.evaluate<{ x: number; y: number; top: number }>(`(async () => {
       const frame = () => new Promise(requestAnimationFrame);

@@ -30,16 +30,12 @@ import type { ProfileVM } from "@/data/lib/catalyst/social/profile";
 
 import { catalogueTotal, loadedRows, loadMore, unreadyState, useRouterClick, ShopCardRouterLink } from "./collectibles";
 import { useProfileAssetCategories, useProfileAssets } from "./hooks";
-import { ProfileShell, type ProfileShellTab } from "./ProfileShell";
 
 /** Where the owner's empty Assets sends them: the Shop. */
 export const SHOP_HREF = SHOP_BASE;
 
 export type ProfileAssetsScreenProps = {
   profile: ProfileVM;
-  own: boolean;
-  tabs: ProfileShellTab[];
-  onTab: (id: string) => void;
 };
 
 const ICON = { size: 20, "aria-hidden": true } as const;
@@ -70,7 +66,7 @@ function tokenHref(asset: ProfileAsset): string {
 }
 
 /** The owner's Assets tab: every token they hold, or one category, a page at a time. */
-export function ProfileAssetsScreen({ profile, own, tabs, onTab }: ProfileAssetsScreenProps) {
+export function ProfileAssetsScreen({ profile }: ProfileAssetsScreenProps) {
   const [selectedCategory, setCategory] = useState<AssetCategory | null>(null);
   const optional = useProfileAssetCategories(profile.address);
   const categories = CATEGORY_TABS.filter(({ value }) =>
@@ -147,8 +143,6 @@ export function ProfileAssetsScreen({ profile, own, tabs, onTab }: ProfileAssets
         });
 
   return (
-    <ProfileShell profile={profile} own={own} tabs={tabs} active="assets" onTab={onTab}>
-      <CollectiblesPanel filters={filters} panel={panel} state={state} panelRef={focus.panelRef} />
-    </ProfileShell>
+    <CollectiblesPanel filters={filters} panel={panel} state={state} panelRef={focus.panelRef} />
   );
 }

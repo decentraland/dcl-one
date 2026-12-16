@@ -27,6 +27,7 @@ import {
   type SitesLocale,
   type SitesLocaleHandle,
   ThumbnailPublicBase,
+  webScrollbarClassName,
 } from "@dcl/one-ui";
 
 import { QUERY_CLIENT_CONFIG } from "@/core/lib/query/defaults";
@@ -257,7 +258,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
   return (
     // The docs theme boot script sets data-docs-theme* on <html> before hydration.
-    <html lang={localized ? locale : "en"} suppressHydrationWarning>
+    <html
+      lang={localized ? locale : "en"}
+      className={/^\/profile(?:\/|$)/.test(path) ? webScrollbarClassName : undefined}
+      suppressHydrationWarning
+    >
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />

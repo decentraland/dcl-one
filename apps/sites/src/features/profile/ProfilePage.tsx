@@ -11,7 +11,8 @@ import { ProfileRouteError } from "./errors";
 import { ProfileAssetsScreen } from "./ProfileAssetsScreen";
 import { ProfileCommunitiesScreen } from "./ProfileCommunitiesScreen";
 import { ProfileCreationsScreen } from "./ProfileCreationsScreen";
-import { ProfileOverviewScreen } from "./ProfileOverviewScreen";
+import { ProfileShell } from "./ProfileShell";
+import { ProfileOverviewScreen, ProfilePortrait } from "./ProfileOverviewScreen";
 import { ProfilePhotosScreen } from "./ProfilePhotosScreen";
 import { ProfilePlacesScreen } from "./ProfilePlacesScreen";
 import { ProfileReferralsScreen } from "./ProfileReferralsScreen";
@@ -70,59 +71,54 @@ export function ProfilePage({ address: rawAddress, tabSegment, ownOnServer, sid 
   const profile = query.data ?? emptyProfile(address);
   useProfileViewed(sid, address, own, query.isSuccess ? (query.data ? "live" : "fallback") : null, profile);
 
-  const activeTab: ProfileTab = tab ?? "overview";
-  const tabs = profileTabs(own, { referral }).map((entry) => ({ id: entry.id, label: entry.label }));
+  return (
+    <ProfileContent
+      profile={profile}
+      hasProfile={Boolean(query.data)}
+      profileReady={query.data !== undefined}
+      activeTab={tab ?? "overview"}
+      own={own}
+      referral={referral}
+      sid={sid}
+    />
+  );
+}
+
+export function ProfileContent({
+  profile, hasProfile, profileReady, activeTab, own, referral, sid,
+}: {
+  profile: ProfileVM;
+  hasProfile: boolean;
+  profileReady: boolean;
+  activeTab: ProfileTab;
+  own: boolean;
+  referral: boolean;
+  sid: string;
+}) {
+  const address = profile.address;
+  const tabs = profileTabs(own, { referral }).map(({ id, label }) => ({ id, label, href: profileHref(address, id) }));
   const onTab = (next: string) => track("profile_tab_changed", { tab: next as ProfileTab }, { sid, story: STORY });
 
-  const navigation = { tabs: tabs.map((entry) => ({ ...entry, href: profileHref(address, entry.id) })) };
-
-  // Every tab has the profile site's layout: its own tab bar (scrollable on narrow screens) and no
-  // section side panel.
-  if (activeTab === "overview") {
-    return (
-      <ProfileOverviewScreen
-        profile={profile}
-        hasProfile={Boolean(query.data)}
-        own={own}
-        tabs={navigation.tabs}
-        onTab={onTab}
-      />
-    );
-  }
-
-  if (activeTab === "creations") {
-    // Keyed by address: another profile starts on its default category with no pending focus.
-    return <ProfileCreationsScreen key={profile.address} profile={profile} own={own} tabs={navigation.tabs} onTab={onTab} />;
-  }
-
-  if (activeTab === "assets") {
-    return <ProfileAssetsScreen key={profile.address} profile={profile} own={own} tabs={navigation.tabs} onTab={onTab} />;
-  }
-
-  if (activeTab === "photos") {
-    return <ProfilePhotosScreen profile={profile} own={own} tabs={navigation.tabs} onTab={onTab} />;
-  }
-
-  if (activeTab === "places") {
-    return (
-      <ProfilePlacesScreen
-        profile={profile}
-        // A failed background re-read keeps the profile; only a first read still running is unknown.
-        profileReady={query.data !== undefined}
-        own={own}
-        tabs={navigation.tabs}
-        onTab={onTab}
-        sid={sid}
-      />
-    );
-  }
-
-  if (activeTab === "referral-rewards") {
-    return <ProfileReferralsScreen profile={profile} own={own} tabs={navigation.tabs} onTab={onTab} />;
-  }
-
-  // Keyed by address: another profile reports its own failed read.
-  return <ProfileCommunitiesScreen key={profile.address} profile={profile} own={own} tabs={navigation.tabs} onTab={onTab} sid={sid} />;
+  // The same tab nodes must survive selection for the outgoing and incoming underlines to animate together.
+  return (
+    <ProfileShell
+      key={address}
+      profile={profile}
+      own={own}
+      tabs={tabs}
+      active={activeTab}
+      onTab={onTab}
+      aside={activeTab === "overview" ? <ProfilePortrait profile={profile} hasProfile={hasProfile} /> : undefined}
+    >
+      {activeTab === "overview" && <ProfileOverviewScreen profile={profile} hasProfile={hasProfile} own={own} />}
+      {activeTab === "creations" && <ProfileCreationsScreen profile={profile} own={own} />}
+      {activeTab === "assets" && <ProfileAssetsScreen profile={profile} />}
+      {activeTab === "photos" && <ProfilePhotosScreen profile={profile} own={own} />}
+      {activeTab === "places" && <ProfilePlacesScreen profile={profile} profileReady={profileReady} own={own} sid={sid} />}
+      {activeTab === "referral-rewards" && <ProfileReferralsScreen profile={profile} own={own} />}
+      {activeTab === "communities" && <ProfileCommunitiesScreen profile={profile} own={own} sid={sid} />}
+    </ProfileShell>
+  );
 }
 
 function useProfileViewed(

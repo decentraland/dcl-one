@@ -57,6 +57,20 @@ afterEach(() => {
 })
 
 describe('ProfileFriendsDialog', () => {
+  it.each([false, true])('returns via an icon-only chevron (mutual=%s)', async (mutual) => {
+    const user = userEvent.setup()
+    const onBack = vi.fn()
+    show({ mutual, profileView: { title: 'Sam', content: 'Profile content', onBack } })
+    const back = screen.getByRole('button', {
+      name: mutual ? 'Back to mutual friends' : 'Back to friends'
+    })
+    expect(back.textContent).toBe('')
+    expect(back.querySelector('svg')).not.toBeNull()
+    expect(back.dataset.appearance).toBe('none')
+    await user.click(back)
+    expect(onBack).toHaveBeenCalledOnce()
+  })
+
   it('shows the verified mark only beside a claimed name, in the member’s name colour', () => {
     show()
 

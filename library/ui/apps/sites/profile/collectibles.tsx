@@ -451,6 +451,22 @@ function creationPrice(item: CreationCardItem) {
   )
 }
 
+export function ViewItemAction({
+  href,
+  onNavigate,
+  name
+}: {
+  href: string
+  onNavigate: (event: MouseEvent<HTMLAnchorElement>) => void
+  name: string
+}) {
+  return (
+    <Button href={href} onClick={onNavigate} size="md" aria-label={`View ${name}`}>
+      View
+    </Button>
+  )
+}
+
 /**
  * A catalogue item as the public ShopCard: its price by the Shop's rule and, unless `actions` is
  * off, Buy when it is for sale, or View in Shop when it is not or its resales are unknown.
@@ -465,7 +481,7 @@ export function CreationCard({
 }: {
   item: CreationCardItem
   creator?: ShopCardCreator
-  actions?: boolean
+  actions?: boolean | 'view'
   href: string
   onNavigate: (event: MouseEvent<HTMLAnchorElement>) => void
   linkComponent: ComponentType<ShopCardLinkProps>
@@ -484,7 +500,9 @@ export function CreationCard({
       variant="catalogue"
       headingLevel={3}
       actions={
-        !actions ? undefined : item.payment.kind !== 'none' &&
+        actions === 'view' ? (
+          <ViewItemAction href={href} onNavigate={onNavigate} name={item.name} />
+        ) : !actions ? undefined : item.payment.kind !== 'none' &&
           item.payment.kind !== 'resalesUnknown' ? (
           <Button href={href} onClick={onNavigate} size="md" aria-label={`Buy ${item.name}`}>
             Buy
