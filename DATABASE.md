@@ -248,8 +248,8 @@ old and an exclusive lock held through removal. Live writers keep that lock.
 The CID collector walks each registered content or item-files tree in bounded
 chunks and probes that tree's reference catalog by CID. Public content references,
 embedded scene content lists and configured global scene pins keep only content
-copies. Builder's `items.local_content_hash` and `uploaded_contents.hash` keep only
-item-file copies. Identical CIDs in both trees therefore have independent
+copies. Builder's `items.local_content_hash`, `uploaded_contents.hash` and
+`validation_pictures.hash` keep only item-file copies. Identical CIDs in both trees therefore have independent
 lifetimes. Before a scheduled or operator-triggered pass unlinks anything, every
 bound tree must have a declared catalog and every required source column must
 exist; an unknown tree or missing source refuses deletion. Immediate reclaim
@@ -409,7 +409,10 @@ a read. The `catalyst-jobs` crate is its only writer.
   their cursor (`land_authz.index_cursor`, `credits.usage_index_cursor`) only
   from the block the range was read on top of, so a range read before a
   replay or a reorg rewound the cursor is refused with or without a second
-  process. A LAND fold takes
+  process. LAND rejects a malformed or out-of-range `blockNumber` even on
+  discarded parcel documents. This is an RPC failure with backoff. Check
+  the provider response against the reported prefix before retrying.
+  A LAND fold takes
   `pg_advisory_xact_lock(hashtextextended('land-authz-fold:' || network, 0))`:
   one fold of a network at a time.
 - Explore's catalogue mirrors make it in every write of a pass.
@@ -1105,12 +1108,15 @@ that cannot be published is served without being kept.
   and the holding sweep (both under "What the bundle store keeps").
 - **Staging.** A writer renames its staged file within 15 minutes of staging
   it, the waits for a writer permit and for the row included; past that it
-  renames nothing and removes the file. Each store removes regular files
-  directly under `.staging/` older than 24 hours when it opens, and an hourly
-  job on each pod runs the same sweep (`ab-cdn-staging-sweep`, which also
-  deletes old manifest tombstones, and `imposters-staging-sweep`,
-  `PublishedStore::spawn_staging_sweep`), so a dead writer's file stays at
-  most about 25 hours.
+  renames nothing and removes the file. In `serve`, `file-maintenance`
+  takes separate `ab-cdn-staging-sweep` and `imposters-staging-sweep`
+  leases for the shared stores. Each holder removes regular files directly
+  under `.staging/` older than 24 hours on acquisition and hourly thereafter.
+  Standalone opens sweep immediately. With leases enabled, serving nodes
+  defer shared cleanup until an eligible process holds the lease. With
+  `JOB_LEASES_ENABLED=false`, each fleet-enabled server runs staging and
+  tombstone cleanup at startup and then hourly without a fence. Overlap is
+  safe because staging checks age and tombstone deletion skips locked rows.
   Since no live writer's file is older than 15 minutes, a sweep from any pod
   never removes one. It never touches `.quarantined/`. Keys never name a
   dot-prefixed segment, so neither directory is read or served.
@@ -1503,8 +1509,10 @@ whatever a mount's attribute cache says.
   memory copy does, whatever its age. A read that takes longer than 5 s
   counts as unreadable.
 - **Tombstones** are kept 7 days, a bound far past any manifest fetch and
-  publication. The hourly `ab-cdn-staging-sweep` job on each pod deletes the
-  older ones, 1,000 per statement until fewer remain, skipping locked rows
+  publication. The `ab-cdn-tombstones` lease holder in `file-maintenance`
+  deletes older rows on acquisition and hourly thereafter. It checks the
+  lease generation before committing each batch of up to 1,000 rows and
+  repeats until fewer remain, skipping locked rows
   (`FOR UPDATE SKIP LOCKED`), through the partial index
   `asset_bundle_manifests_retired_at_idx` (`retired_at`, tombstones only). A
   writer still holding a generation read before the retirement when the
@@ -2890,11 +2898,23 @@ reads `presence.snapshots` (`id`, `taken_at`) and `presence.scene_occupancy`
 neither; the presence collector owns them.
 
 - Input: one occupancy row per hot scene (at most 100) per collector pass,
-  every `PRESENCE_SNAPSHOT_INTERVAL_SECS` (300 s by default), a few wallets
+  every `PRESENCE_SNAPSHOT_INTERVAL_SECS` (60 s by default), a few wallets
   each; the archive keeps every pass unless `PRESENCE_RETENTION_DAYS` is set.
-  At the default interval thirty days is 8,640 passes, about 864,000
-  occupancy rows and 4.3 million (pointer, wallet) pairs on a busy node with
+  At the default interval thirty days is 43,200 passes, about 4.3 million
+  occupancy rows and 21.6 million (pointer, wallet) pairs on a busy node with
   100 occupied scenes of five wallets; a shorter interval scales all three.
+  The cost figures below were measured at the former 300 s interval, a
+  fifth of these volumes. `presence.peer_snapshots`, the largest table,
+  gets one row per Genesis member per pass: members times 1,440 a day, so
+  about 1.44 million rows a day at 1,000 members.
+- Series continuity: the presence archive's inputs changed meaning at the
+  deploy that moved it onto the population view. `peers_count`,
+  `daily_stats.peak_peers` and `avg_peers` used to count every archipelago
+  peer and now count the Genesis members Pulse reports; occupancy and
+  `peak_scene_users` used to come from LiveKit rooms and now come from the
+  same view; the snapshot interval fell from 300 s to 60 s. Compare a series
+  across that date with care. The `scene_occupancy.realm` label is the node's
+  `REALM_NAME` (default `main`); `PRESENCE_GENESIS_REALM` is no longer read.
 - Update rule: the leased `place-visits` job runs hourly, in one transaction
   that sets its own `statement_timeout` (300 s, instead of the serve pool's
   60 s) and `work_mem` (64 MB). One statement finds the window's first and
@@ -2923,8 +2943,11 @@ neither; the presence collector owns them.
   took up to 27 s, nearly all of it reading occupancy pages. The previous
   form of the statement, a full join on the window's snapshots with a
   sequential scan of the archive, took 29.4 s on the worst case at 4 MB. The
-  300 s bound leaves about ten times the cold worst case; a failure leaves
-  the previous table in place and shows in the job's `last_error`.
+  figures are from the former 300 s interval. At 60 s the volumes are five
+  times larger, so the cold worst case scales to about 135 s against the
+  300 s bound (about two times of headroom) and the 64 MB `work_mem`
+  deduplication spills; measure it on a node with a full window. A failure
+  leaves the previous table in place and shows in the job's `last_error`.
 - Invariants: `place_id` is the primary key, and a row exists only for a
   count above zero (`CHECK`). There is no FK to `explore.place`, because the
   mirror's sweep and the derive delete places. A deleted, disabled or
@@ -4826,7 +4849,7 @@ Writers and readers:
   window has passed (`validator_seen_signatures_expires_idx`).
 - Each validator call whose signature verifies inserts its signature
   (`ON CONFLICT DO NOTHING` on the primary key) on the call's own
-  transaction, which also carries its claim, lease or verdict; a call that
+  transaction, which also carries its claim, lease, picture or verdict; a call that
   inserts nothing is a replay, and a call the node refuses rolls the row
   back with the rest of its work.
 
@@ -4868,6 +4891,60 @@ retention selects up to 1,000 due requests per pass in settlement-time order
 using `validation_requests_settled_idx` and skips rows held by another writer; the
 seen-signature sweep an index scan of
 `validator_seen_signatures_expires_idx`.
+
+### Validation pictures
+
+`builder.validation_pictures` holds the pictures the validator renders of a
+claim's items (`services/catalyst/builder/src/validator/pictures.rs`): one
+row per (request, claim, item, hash), with the picture's size and sides. The
+object pass creates it.
+
+- `POST /v1/validator/claims/{validationId}/pictures` first reads, on a
+  connection it gives back, whether its signature is in
+  `builder.validator_seen_signatures` (by primary key) and whether the
+  `builder` flag is on; only then does it store the PNG in the item-files
+  tree, before its transaction. Then, in the call's transaction, it admits
+  the call again (the seen-signature insert and the flag) and
+  locks the request row (`FOR UPDATE`, by primary key, with `claim_id`,
+  `settled_at IS NULL` and `lease_until` in the predicate), counts the
+  claim's pictures over the primary key's `(validation_id, claim_id)`
+  prefix, takes the store lock's shared side, checks the blob is still
+  stored and inserts the row. A replay or a call while the flag is off
+  stores nothing; a call its transaction refuses after the bytes were
+  stored leaves bytes no row names, which the collector takes after its age
+  floor.
+- A verdict from the current claim reads, over the primary key, that every
+  picture it names is a row of its claim and item.
+- `GET /v1/collections/{id}/pictures/{hash}` reads whether a row with that
+  hash (`validation_pictures_hash_idx`) belongs to a request of the
+  collection (`validation_requests` by primary key).
+- The collector probes `hash` (`validation_pictures_hash_idx`) as a source
+  of the item-files tree.
+- Rows go with their request (`ON DELETE CASCADE`), when the
+  `builder-validation-requests` job deletes it 30 days after it settled, or
+  with its collection. The import's start-over empties the table with the
+  requests. The review timeline (`builder.collection_events`) keeps the
+  hashes of the pictures a verdict named, so its links to pictures of a
+  deleted request answer 404.
+
+`item_id` has no foreign key to `builder.items`: a picture belongs to its
+request, which names its items in `item_ids` (an array, which no foreign
+key can reference), and outlives an item deleted while its request is kept,
+so curators still see what the verdict named. The invariant that `item_id`
+is one of its request's `item_ids` holds at the one write path,
+`pictures.rs::record`, which reads `$3 = ANY(item_ids)` from the request row
+it locks and refuses the picture (400) otherwise. Deleting an item deletes
+none of its pictures; they go with their request as above.
+
+Invariants: a picture is a PNG by its header (signature and IHDR) of 1
+byte to 2 MiB with sides of 1 to 2,048 pixels (checks on `size`, `width`
+and `height`); a claim keeps at most 8 pictures of an item, 400 in all and
+128 MiB together, counted under the request's row lock; only the open
+request's current claim, within its lease, adds one.
+
+Size: one review a day of a median of one item, a few pictures an item, kept
+30 days past settlement: hundreds of rows and, at the bounds, at most 128
+MiB a claim in the item-files tree.
 
 ## Builder review timeline workload
 
@@ -6379,13 +6456,19 @@ admin, `POST /credits/admin/flags {addresses, source, ip}` (the shape the
 events-notifier posted to the credits server's `/flag`): one row per flagged
 wallet, keyed by address, with the source that raised it, the IP it reported
 and the wallets it was linked with (`linked_addresses`, the body's list). The
-node runs no detector: it keeps the flags it is told of. The listener retries
+node stores flags supplied by producers. When enabled, the writer retries
 connection-pool acquisition timeouts and known rolled-back transactions in arrival
 order while it holds the lease. Producers that require acknowledgement across
 listener restarts can submit flags through the admin HTTP endpoint.
 
+With `CREDITS_WALLET_FLAGS_API_ONLY=true` on every serving replica, only
+the admin API accepts flag commands. Writers require an admin bearer.
+The shared listener counts ignored messages without applying them or
+logging their contents. A writer left in the default mode can still
+acquire the lease and apply notifications.
+
 Writers are the leased `credits-wallet-flags` listener (where
-`OPS_WRITES_ENABLED` is on) and the admin's `POST /credits/admin/flags`, the
+`OPS_WRITES_ENABLED` is on and `CREDITS_WALLET_FLAGS_API_ONLY` is off) and the admin's `POST /credits/admin/flags`, the
 same upsert per address with one `ops.admin_audit` row per wallet in the same
 transaction (the listener's actor is `pg:credits.wallet_flags`), the notified
 or admin unflag (`DELETE /credits/admin/flags/{address}`) and the credits
@@ -6400,8 +6483,8 @@ studio's own checks) and the admin list
 (`GET /credits/admin/flags`, by address or paged by `flagged_at`). Rows are
 small and few: a flag per wallet reported.
 
-The listener checks its lease's fence ("Fleet job leases") in each flag and
-unflag transaction. A listener whose lease another process took stays
+When enabled, the writer checks its lease's fence ("Fleet job leases") in
+each flag and unflag transaction. A listener whose lease another process took stays
 subscribed until it notices, and both would apply each notification: two audit
 rows, and a flag possibly committed after the unflag that followed it. The
 stale listener rolls back the refused write and drops its subscription. The job
@@ -6410,11 +6493,11 @@ listener applies a notification that commits between the new holder's claim
 and its `LISTEN`, as happens when no listener is up. The admin routes take no
 lease and make no check. Workload: one keyed `FOR SHARE` read per notification.
 
-The channel's writers are whoever can connect: Postgres grants no privilege on
-`NOTIFY`, so every role of the database can raise or release a flag, and the
-listener applies it as an audited admin action. The roles are the node's own
+When a leased writer is enabled, every database role can raise or release
+a flag because Postgres has no per-channel `NOTIFY` privilege. The writer
+applies it as an audited admin action. The roles are the node's own
 and the flagging service's; a role granted to anyone else can flag wallets, and
-a flag raised while no listener is connected is lost. A queue table under `GRANT
+a notification sent without a subscribed writer is lost. A queue table under `GRANT
 INSERT` to one role, or a `SECURITY DEFINER` function, would name the writer
 and keep the flags raised while no listener is up: the next step if the
 database gains other roles.
@@ -8133,7 +8216,11 @@ every page, returns `mirroredTrades` and `localTrades`: the rows of
   row another transaction holds, so writers neither wait on each other nor
   fail to serialize under a REPEATABLE READ default, and an import batch
   holds only its own rows until it commits.
-- Fold: the `trades-count-fold` leased job, every 60 s in the index process.
+- The leased `trades-count-fold` job checks for a second visible journal row
+  every 60 seconds in the index process. An idle pass registers a zero
+  increment on the folded-delta counter and ends after this probe.
+  A concurrent commit is included in exact reads and the next probe.
+  When at least two rows are visible, the fold rechecks under its usual lock.
   One transaction pins READ COMMITTED, takes the advisory transaction lock
   keyed `hashtextextended('shop.trades_count_deltas', 0)`, then in one
   statement deletes the rows its snapshot sees, when there are two or more,
@@ -12489,7 +12576,11 @@ Socket.IO sessions hold the requests they create on the replica that owns
 the connection. The gateway consistently routes Engine.IO polling and
 upgrades by client address. While the replica has bound requests, it checks
 their live validation and outcome state through one primary-key batch query
-per 500 ms pass. The socket and HTTP poll share a row-locked outcome claim.
+per 500 ms pass. With no bindings, the worker checks the local registry
+once a minute without querying PostgreSQL. An insertion wakes it early.
+Idle time falls outside the measured pass, so the job reports completed
+checks without recording an idle minute as work.
+The socket and HTTP poll share a row-locked outcome claim.
 If the socket cannot queue the event, the claim rolls back for HTTP pickup.
 
 Workload: a sign-in is one create, one or two recover reads, a validation mark

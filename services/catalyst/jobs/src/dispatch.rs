@@ -1,4 +1,4 @@
-//! One notification dispatcher per eligible server. Modules register a
+//! Separate dispatchers for notifications and file maintenance. Modules register a
 //! bounded pass over durable work, never a task or a private scheduling loop.
 //! Queues keep their own lease names for upgrades and unequal replica capabilities.
 
@@ -17,21 +17,39 @@ use super::{
 
 const NAME: &str = "notification-dispatch";
 
+// Both groups share scheduling machinery but have independent registries.
+pub(super) type Deliveries = Routes;
+pub(super) type FileOperations = Routes;
+
 #[derive(Default)]
-pub(super) struct Deliveries {
+pub(super) struct Routes {
     handlers: Vec<Handler>,
 
     pending: Vec<Route>,
     started: bool,
 }
 
+impl Routes {
+    /// Publish operation progress and any outstanding failures on the parent.
+    pub(super) fn report_operations(&mut self) {
+        let handlers: Arc<[Handler]> = self.handlers.clone().into();
+        for route in &mut self.pending {
+            route.operations = Some(handlers.clone());
+        }
+    }
+}
+
+#[derive(Clone)]
 struct Handler {
+    fleet_wide: bool,
     name: String,
     registered: std::time::Instant,
     trace: Arc<parking_lot::Mutex<super::Trace>>,
 }
 
 struct Route {
+    operations: Option<Arc<[Handler]>>,
+    fleet_wide: bool,
     trace: Arc<parking_lot::Mutex<super::Trace>>,
     name: String,
     cfg: PeriodicCfg,
@@ -51,7 +69,7 @@ impl Jobs {
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
         let pass = fixed_periodic_body(cfg.interval, body);
-        self.register_route(name.into(), cfg, pass);
+        self.register_route(&self.deliveries, true, name.into(), cfg, pass);
     }
 
     /// A source may have a separate deadline for remote reconciliation.
@@ -64,29 +82,39 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
     {
-        self.register_route(name.into(), cfg, boxed_body(body));
+        self.register_route(&self.deliveries, true, name.into(), cfg, boxed_body(body));
     }
 
-    fn register_route(&self, name: String, cfg: PeriodicCfg, body: JobBody<Duration>) {
-        let eligible = self.eligible_for_lease(&name);
-        let mut routes = self.deliveries.lock();
-        assert!(!routes.started, "notification dispatcher already started");
+    pub(super) fn register_route(
+        &self,
+        group: &parking_lot::Mutex<Routes>,
+        fleet_wide: bool,
+        name: String,
+        cfg: PeriodicCfg,
+        body: JobBody<Duration>,
+    ) {
+        let eligible = !fleet_wide || self.eligible_for_lease(&name);
+        let leased = fleet_wide && self.leases.is_some();
+        let mut routes = group.lock();
+        assert!(!routes.started, "dispatcher already started");
         assert!(
             !routes.handlers.iter().any(|h| h.name == name),
-            "duplicate notification route {name}"
+            "duplicate route {name}"
         );
         let trace = Arc::new(parking_lot::Mutex::new(super::Trace {
             state: if !eligible {
                 Some(super::JobState::StoodDown)
-            } else if self.leases.is_some() {
+            } else if leased {
                 Some(super::JobState::Standby)
             } else {
                 None
             },
-            fleet_wide: true,
+            fleet_wide,
+            awaiting_first_pass: leased,
             ..Default::default()
         }));
         routes.handlers.push(Handler {
+            fleet_wide,
             name: name.clone(),
             registered: std::time::Instant::now(),
             trace: trace.clone(),
@@ -94,16 +122,18 @@ impl Jobs {
         if !eligible {
             return;
         }
-        if self.leases.is_some() {
+        if leased {
             self.leased.lock().push(name.clone());
         }
         let cfg = self.periodic_cfg(cfg);
         routes.pending.push(Route {
+            operations: None,
+            fleet_wide,
             trace,
             wake: self.subscribe(&cfg),
             guard: None,
             due: Instant::now()
-                + if self.leases.is_some() {
+                + if leased {
                     Duration::ZERO
                 } else {
                     cfg.first_delay(&name)
@@ -128,7 +158,15 @@ impl Jobs {
 
     /// Handler observations are separate from running task registrations.
     pub fn delivery_reports(&self) -> Vec<super::JobReport> {
-        self.deliveries
+        Self::reports(&self.deliveries)
+    }
+
+    pub fn file_maintenance_reports(&self) -> Vec<super::JobReport> {
+        Self::reports(&self.files)
+    }
+
+    fn reports(group: &parking_lot::Mutex<Routes>) -> Vec<super::JobReport> {
+        group
             .lock()
             .handlers
             .iter()
@@ -141,7 +179,7 @@ impl Jobs {
                     progress: t.progress.clone(),
                     last_error: t.lease_error.clone().or_else(|| t.last_error.clone()),
                     passes: t.passes,
-                    fleet_wide: true,
+                    fleet_wide: h.fleet_wide,
                 }
             })
             .collect()
@@ -149,8 +187,12 @@ impl Jobs {
 
     /// Start after all modules register. A plain API replica has no routes.
     pub fn start_notification_dispatcher(&self) {
+        self.start_dispatcher(NAME, &self.deliveries);
+    }
+
+    pub(super) fn start_dispatcher(&self, name: &'static str, group: &parking_lot::Mutex<Routes>) {
         let routes = {
-            let mut routes = self.deliveries.lock();
+            let mut routes = group.lock();
             if routes.started {
                 return;
             }
@@ -170,7 +212,7 @@ impl Jobs {
         // have theirs, even if several different topics arrived together.
         let signal = self.subscribe(&topics).unwrap_or_default();
         let leases = self.leases.clone();
-        self.spawn(NAME, move |ctx| dispatch(ctx, routes, signal, leases));
+        self.spawn(name, move |ctx| dispatch(ctx, routes, signal, leases));
     }
 }
 
@@ -198,7 +240,7 @@ async fn dispatch(
                 .is_some_and(|g| g.lost().is_cancelled())
             {
                 route.guard = None;
-                route.trace.lock().state = Some(super::JobState::Standby);
+                route.enter_standby(&ctx);
                 route.earliest_wake = None;
                 // A lost session must not shorten an outstanding retry delay.
                 if route.failures == 0 {
@@ -266,9 +308,37 @@ impl Route {
         )
     }
 
+    fn enter_standby(&self, ctx: &JobContext) {
+        {
+            let mut trace = self.trace.lock();
+            trace.state = Some(super::JobState::Standby);
+            trace.awaiting_first_pass = true;
+        }
+        self.refresh_parent_error(ctx);
+    }
+
+    fn refresh_parent_error(&self, ctx: &JobContext) {
+        let Some(operations) = &self.operations else {
+            return;
+        };
+        let outstanding = operations.iter().find_map(|handler| {
+            let trace = handler.trace.lock();
+            // The old error remains historical during startup jitter and
+            // while the first pass of a new lease is in flight.
+            let error = if trace.awaiting_first_pass {
+                trace.lease_error.as_ref()
+            } else {
+                trace.last_error.as_ref()
+            };
+            error.map(|error| format!("{}: {error}", handler.name))
+        });
+        ctx.trace.lock().last_error = outstanding;
+    }
+
     async fn run(mut self, ctx: JobContext, leases: Option<Arc<Leases>>) -> Self {
         self.earliest_wake = None;
-        if let Some(leases) = leases
+        if self.fleet_wide
+            && let Some(leases) = leases
             && self.guard.is_none()
         {
             match leases.try_acquire(&self.name).await {
@@ -277,15 +347,17 @@ impl Route {
                     self.guard = guard;
                 }
                 Err(error) => {
-                    tracing::warn!(route = %self.name, %error, "notification lease unavailable");
+                    tracing::warn!(route = %self.name, %error, "handler lease unavailable");
                     self.trace.lock().lease_error = Some(format!("lease unavailable: {error}"));
                 }
             }
             if self.guard.is_none() {
+                self.enter_standby(&ctx);
                 self.due = Instant::now() + leases.settings.standby_wait(&self.name);
                 return self;
             }
             self.trace.lock().state = None;
+            self.refresh_parent_error(&ctx);
             // Apply startup jitter on every acquisition, including takeover.
             let delay = self.cfg.first_delay(&self.name);
             if !delay.is_zero() {
@@ -322,6 +394,17 @@ impl Route {
             }
         };
         cancel.cancel();
+        // A cooperative cancellation is not a completed pass. The dispatcher
+        // releases the guard during shutdown or observes its loss on the next poll.
+        if ctx.is_cancelled()
+            && let Ok(Err(error)) = &result
+            && error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::Interrupted)
+        {
+            measure.finish("interrupted", started.elapsed());
+            return self;
+        }
         // Panics always count as failures, even during a takeover.
         if let Ok(outcome) = &result
             && self.interrupted(outcome)
@@ -330,10 +413,10 @@ impl Route {
             // details visible without changing the handler's retry history.
             if let Err(error) = outcome {
                 tracing::warn!(route = %self.name, error = %format_args!("{error:#}"),
-                    "notification handler returned an error during lease loss");
+                    "handler returned an error during lease loss");
             }
             measure.finish("interrupted", started.elapsed());
-            self.trace.lock().state = Some(super::JobState::Standby);
+            self.enter_standby(&ctx);
             if let Some(guard) = self.guard.take()
                 && !guard.lost().is_cancelled()
             {
@@ -357,17 +440,24 @@ impl Route {
         if let Some(error) = error {
             self.failures = self.failures.saturating_add(1);
             self.due = now + self.cfg.wait_after_failure(self.failures);
-            tracing::warn!(route = %self.name, %error, "notification handler failed");
+            tracing::warn!(route = %self.name, %error, "handler failed");
             self.trace.lock().last_error = Some(error);
         }
         {
             let mut trace = self.trace.lock();
             trace.passes += 1;
+            trace.awaiting_first_pass = false;
             if trace.progress_version == version {
                 trace.progress = Some(outcome.to_owned());
             }
         }
-        ctx.progress(format!("{}: {outcome}", self.name));
+        let detail = if self.operations.is_some() {
+            self.refresh_parent_error(&ctx);
+            self.trace.lock().progress.clone().unwrap_or_default()
+        } else {
+            outcome.to_owned()
+        };
+        ctx.progress(format!("{}: {detail}", self.name));
         ctx.pass_done();
         self
     }
@@ -378,6 +468,155 @@ mod tests {
     use super::*;
     use crate::LeaseSettings;
     use tokio::sync::mpsc::unbounded_channel;
+
+    #[tokio::test]
+    async fn a_returning_maintenance_owner_reports_only_its_new_lease_failures() {
+        use crate::file_maintenance::{FileMaintenance, NAME as MAINTENANCE};
+        let Some(pool) = catalyst_db::scratch::pool(5).await else {
+            return;
+        };
+        let settings = LeaseSettings {
+            namespace: format!("maintenance-{}", uuid::Uuid::new_v4()),
+            poll: Duration::from_millis(50),
+            // Drive the keeper only after the peer has acquired the lease.
+            keepalive: Duration::from_secs(60),
+        };
+        let owner = Jobs::with_leases(pool.clone(), settings.clone());
+        let peer = Jobs::with_leases(pool.clone(), settings);
+        let parent = || {
+            owner
+                .report()
+                .into_iter()
+                .find(|r| r.name == MAINTENANCE)
+                .unwrap()
+        };
+        let (tx, mut started) = unbounded_channel();
+        let mut files = FileMaintenance::default();
+        files.register_shared("shared", Duration::from_millis(50), move |ctx| {
+            let (finish, outcome) = tokio::sync::oneshot::channel::<anyhow::Result<String>>();
+            tx.send((ctx.fence().unwrap().generation(), finish)).unwrap();
+            async move {
+                tokio::select! {
+                    _ = ctx.cancel.cancelled() => Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into()),
+                    result = outcome => result?,
+                }
+            }
+        });
+        files.spawn(&owner);
+        // Before the current-thread runtime polls the dispatcher, registration
+        // must already distinguish a leased operation from a local one.
+        let trace = owner.files.lock().handlers[0].trace.clone();
+        assert!(trace.lock().awaiting_first_pass);
+
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let (first, fail) = started.recv().await.unwrap();
+            fail.send(Err(anyhow::anyhow!("old error"))).unwrap();
+            // Keep the retry in flight until the keeper detects session loss.
+            let (retry, _pending) = started.recv().await.unwrap();
+            assert_eq!(retry, first);
+            assert_eq!(parent().last_error.as_deref(), Some("shared: old error"));
+            let leases = owner.leases().unwrap();
+            sqlx::query("SELECT pg_terminate_backend($1,3000)")
+                .bind(leases.backend_pid().await.unwrap())
+                .execute(&pool)
+                .await
+                .unwrap();
+
+            let (tx, mut acquired) = unbounded_channel();
+            let mut files = FileMaintenance::default();
+            files.register_shared("shared", Duration::from_secs(60), move |ctx| {
+                tx.send(ctx.fence().unwrap().generation()).unwrap();
+                async { Ok("clean".into()) }
+            });
+            files.spawn(&peer);
+            let second = acquired.recv().await.unwrap();
+            assert!(second > first);
+            while peer.file_maintenance_reports()[0].passes == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(peer.file_maintenance_reports()[0].last_error.is_none());
+            leases.keepalive_once().await;
+            while owner.file_maintenance_reports()[0].state != crate::JobState::Standby {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(parent().last_error.is_none());
+            assert!(peer.shutdown(Duration::from_secs(3)).await.is_empty());
+
+            let (third, finish) = started.recv().await.unwrap();
+            assert!(third > second);
+            let operation = &owner.file_maintenance_reports()[0];
+            assert_eq!(operation.state, crate::JobState::Running);
+            assert_eq!(operation.last_error.as_deref(), Some("old error"));
+            assert_eq!(parent().passes, 1);
+            assert!(parent().last_error.is_none());
+            finish.send(Err(anyhow::anyhow!("new error"))).unwrap();
+            while parent().passes < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(parent().last_error.as_deref(), Some("shared: new error"));
+            assert!(owner.shutdown(Duration::from_secs(3)).await.is_empty());
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn standby_keeps_pass_history_without_reporting_it_as_a_parent_failure() {
+        let jobs = Jobs::new();
+        let cfg = PeriodicCfg::every(Duration::from_secs(60));
+        jobs.register_delivery("shared", cfg.clone(), |_| async {
+            anyhow::bail!("new failure")
+        });
+        jobs.register_delivery("local", cfg, |_| async { Ok(()) });
+        let (shared, local) = {
+            let mut routes = jobs.deliveries.lock();
+            routes.report_operations();
+            let local = routes.pending.pop().unwrap();
+            (routes.pending.pop().unwrap(), local)
+        };
+        let ctx = JobContext {
+            cancel: jobs.root_token().child_token(),
+            trace: Arc::default(),
+            name: Arc::from("parent"),
+            lease: None,
+        };
+        shared.trace.lock().last_error = Some("failed".into());
+        local.trace.lock().last_error = Some("busy".into());
+        shared.refresh_parent_error(&ctx);
+        assert_eq!(
+            ctx.trace.lock().last_error.as_deref(),
+            Some("shared: failed")
+        );
+        shared.enter_standby(&ctx);
+        assert_eq!(ctx.trace.lock().last_error.as_deref(), Some("local: busy"));
+        local.trace.lock().last_error = None;
+        local.refresh_parent_error(&ctx);
+        assert!(ctx.trace.lock().last_error.is_none());
+        assert_eq!(shared.trace.lock().last_error.as_deref(), Some("failed"));
+        shared.trace.lock().lease_error = Some("offline".into());
+        shared.enter_standby(&ctx);
+        assert_eq!(
+            ctx.trace.lock().last_error.as_deref(),
+            Some("shared: offline")
+        );
+        shared.trace.lock().lease_error = None;
+        shared.enter_standby(&ctx);
+        assert!(ctx.trace.lock().last_error.is_none());
+
+        // A sibling may finish between acquisition and the next shared pass.
+        shared.trace.lock().state = None;
+        shared.refresh_parent_error(&ctx);
+        assert!(ctx.trace.lock().last_error.is_none());
+        local.refresh_parent_error(&ctx);
+        assert!(ctx.trace.lock().last_error.is_none());
+        assert_eq!(shared.trace.lock().last_error.as_deref(), Some("failed"));
+
+        shared.run(ctx.clone(), None).await;
+        assert_eq!(
+            ctx.trace.lock().last_error.as_deref(),
+            Some("shared: new failure")
+        );
+    }
 
     #[tokio::test(start_paused = true)]
     async fn one_dispatcher_handles_slow_and_failing_channels_independently() {
