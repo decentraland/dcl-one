@@ -2,6 +2,7 @@ import type {
   CreatorFundCycles,
   CreatorFundPlace,
   Cycle,
+  CycleMetrics,
   Leaderboard,
   MyPlaces,
 } from '/shared/types/creator-fund';
@@ -82,6 +83,18 @@ export const place = (id: string, overrides: Partial<CreatorFundPlace> = {}): Cr
   status: 'in_program',
   reasons: [],
   payout: null,
+  ...overrides,
+});
+
+/** A closed cycle's stored totals: `OLDEST_CLOSED`'s days, final unless overridden. */
+export const cycleMetrics = (overrides: Partial<CycleMetrics> = {}): CycleMetrics => ({
+  from: '2026-10-01',
+  to: '2026-10-15',
+  new_decentraland_players: 321,
+  active_playtime_seconds: 61_200,
+  d3_retention_rate: 0.25,
+  exported_at: '2026-10-20T06:00:00Z',
+  final: true,
   ...overrides,
 });
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 
-import type { CreatorFundPlace } from '/shared/types/creator-fund';
+import type { CreatorFundPlace, CycleMetrics } from '/shared/types/creator-fund';
 
 import { analytics } from '#preload';
 import { useDispatch, useSelector } from '#store';
@@ -13,6 +13,7 @@ import { MapPinIcon, NewPlayersIcon, PlaytimeIcon, RetentionIcon } from '../icon
 
 import {
   formatCount,
+  formatDate,
   formatRatio,
   formatTime,
   metricValue,
@@ -49,16 +50,61 @@ const chipsInProgram = (place: CreatorFundPlace) => chipOf(place).status === 'in
 const inProgramFirst = (places: CreatorFundPlace[]) =>
   [...places].sort((a, b) => Number(chipsInProgram(b)) - Number(chipsInProgram(a)));
 
-type PlaceMetricsReading =
-  | { status: 'loading' }
-  | { status: 'ready'; metrics: LocationMetrics | undefined };
+/** A place's three stats over the shown cycle; `null` is "No data". */
+type PlaceStatValues = {
+  newPlayers: number | null;
+  d3Retention: number | null;
+  playtimeSeconds: number | null;
+};
 
-/** Each stat is summed over the running cycle's days; absent until the export carries them. */
-function PlaceStats({ reading, locale }: { reading: PlaceMetricsReading; locale: string }) {
-  const stat = (name: string, format: (value: number) => string): MetricReading => {
+type PlaceMetricsReading = { status: 'loading' } | { status: 'ready'; values: PlaceStatValues };
+
+/** The running cycle's totals, summed live by the analytics API over the cycle's days. */
+const rangeValues = (location: LocationMetrics | undefined): PlaceStatValues => ({
+  newPlayers: metricValue(location, 'new_decentraland_players_range'),
+  d3Retention: metricValue(location, 'd3_retention_rate_range'),
+  playtimeSeconds: metricValue(location, 'active_playtime_seconds_range'),
+});
+
+/** A closed cycle's totals, as the Creator Fund service stored them. */
+const storedValues = (metrics: CycleMetrics | null | undefined): PlaceStatValues => ({
+  newPlayers: metrics?.new_decentraland_players ?? null,
+  d3Retention: metrics?.d3_retention_rate ?? null,
+  playtimeSeconds: metrics?.active_playtime_seconds ?? null,
+});
+
+/**
+ * When a closed cycle's stored totals were last summed, while any can still change; `null` once
+ * every one is final, or when none is stored.
+ */
+const latestUnsettled = (places: CreatorFundPlace[]) =>
+  places
+    .map(place => place.cycle_metrics)
+    .filter((metrics): metrics is CycleMetrics => !!metrics && !metrics.final)
+    .map(metrics => metrics.exported_at)
+    .sort()
+    .at(-1) ?? null;
+
+/**
+ * Each stat is the shown cycle's total: so far for the running cycle, the whole cycle for a closed
+ * one. Absent until the export carries it.
+ */
+function PlaceStats({
+  reading,
+  closed,
+  locale,
+}: {
+  reading: PlaceMetricsReading;
+  closed: boolean;
+  locale: string;
+}) {
+  const stat = (
+    value: (values: PlaceStatValues) => number | null,
+    format: (value: number) => string,
+  ): MetricReading => {
     if (reading.status === 'loading') return reading;
-    const value = metricValue(reading.metrics, name);
-    return { status: 'ready', value: value === null ? null : format(value) };
+    const read = value(reading.values);
+    return { status: 'ready', value: read === null ? null : format(read) };
   };
   return (
     <div className={styles.stats}>
@@ -68,9 +114,14 @@ function PlaceStats({ reading, locale }: { reading: PlaceMetricsReading; locale:
           label={t('earn.joined.my_places.metrics.new_players')}
           info={{
             name: t('earn.joined.my_places.metrics.new_players_info_label'),
-            tooltip: t('earn.joined.my_places.metrics.new_players_info'),
+            tooltip: closed
+              ? t('earn.joined.my_places.metrics.new_players_info_closed')
+              : t('earn.joined.my_places.metrics.new_players_info'),
           }}
-          reading={stat('new_decentraland_players_range', value => formatCount(value, locale))}
+          reading={stat(
+            values => values.newPlayers,
+            value => formatCount(value, locale),
+          )}
         />
         <MetricStat
           icon={<RetentionIcon />}
@@ -79,22 +130,30 @@ function PlaceStats({ reading, locale }: { reading: PlaceMetricsReading; locale:
             name: t('earn.joined.my_places.metrics.d3_retention_info_label'),
             tooltip: t('analytics.metrics.day_3_retention.tooltip'),
           }}
-          reading={stat('d3_retention_rate_range', value => formatRatio(value, locale))}
+          reading={stat(
+            values => values.d3Retention,
+            value => formatRatio(value, locale),
+          )}
         />
         <MetricStat
           icon={<PlaytimeIcon />}
           label={t('earn.joined.my_places.metrics.playtime')}
           info={{
             name: t('earn.joined.my_places.metrics.playtime_info_label'),
-            tooltip: t('earn.joined.my_places.metrics.playtime_info'),
+            tooltip: closed
+              ? t('earn.joined.my_places.metrics.playtime_info_closed')
+              : t('earn.joined.my_places.metrics.playtime_info'),
           }}
-          reading={stat('active_playtime_seconds_range', seconds => {
-            const minutes = Math.round(seconds / SECONDS_PER_MINUTE);
-            return t('earn.joined.my_places.metrics.minutes', {
-              minutes,
-              value: formatCount(minutes, locale),
-            });
-          })}
+          reading={stat(
+            values => values.playtimeSeconds,
+            seconds => {
+              const minutes = Math.round(seconds / SECONDS_PER_MINUTE);
+              return t('earn.joined.my_places.metrics.minutes', {
+                minutes,
+                value: formatCount(minutes, locale),
+              });
+            },
+          )}
         />
       </dl>
     </div>
@@ -213,6 +272,8 @@ export function MyPlacesTab() {
 
   const runningCycle = shown?.cycle?.status === 'running' ? shown.cycle : null;
   const running = !!runningCycle;
+  const closed = shown?.cycle?.status === 'closed';
+  const storedUpdate = closed && shown ? latestUnsettled(shown.places) : null;
   const cycleDays = useMemo(() => runningCycle && cycleDayRange(runningCycle), [runningCycle]);
 
   useEffect(() => {
@@ -291,13 +352,16 @@ export function MyPlacesTab() {
             place={place}
             scenesInWorld={sceneCounts[place.world_name ?? '']}
           >
-            {running && hasStats(place) && (
+            {(running || closed) && hasStats(place) && (
               <PlaceStats
                 reading={
-                  metricsPending
-                    ? { status: 'loading' }
-                    : { status: 'ready', metrics: metrics?.byPlaceId[place.id] }
+                  closed
+                    ? { status: 'ready', values: storedValues(place.cycle_metrics) }
+                    : metricsPending
+                      ? { status: 'loading' }
+                      : { status: 'ready', values: rangeValues(metrics?.byPlaceId[place.id]) }
                 }
+                closed={closed}
                 locale={locale}
               />
             )}
@@ -327,6 +391,11 @@ export function MyPlacesTab() {
                 {t('earn.joined.my_places.last_update', {
                   time: formatTime(metrics.exported_at, locale),
                 })}
+              </span>
+            )}
+            {storedUpdate && (
+              <span className={parts.filterNote}>
+                {t('earn.joined.my_places.last_update', { time: formatDate(storedUpdate, locale) })}
               </span>
             )}
             {cycles.status === 'succeeded' && (
