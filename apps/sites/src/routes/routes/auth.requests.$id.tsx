@@ -846,8 +846,10 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
                   // Named to the node's relay, which claims the request for this call before sending it: of the
                   // posts for one request, from any device, at most one is sent.
                   requestId: loaded.id,
-                  onRelayed: ({ deduplicated, sameCall }) => {
-                    submission.ownCall = !deduplicated || sameCall;
+                  // A page posts its signed call once: a deduplicated answer is another post's, even for the same
+                  // signed bytes (two devices reading one nonce sign alike), and isn't this page's to count.
+                  onRelayed: ({ deduplicated }) => {
+                    submission.ownCall = !deduplicated;
                   },
                   // The relay reads the nonce and the account's code before it asks for the signature: the review, its
                   // lifetime and the wallet's account are checked again at that moment. An account the page signs for

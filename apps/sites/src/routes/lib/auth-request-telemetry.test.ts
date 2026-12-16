@@ -163,6 +163,27 @@ describe("describeRequest: typed data", () => {
     expect(await signTyped(metaTransaction(POLYGON_MANA, "0xdeadbeef"))).toBeNull();
   });
 
+  it("describes nothing for a known contract's MetaTransaction no wallet would sign as declared", async () => {
+    const valid = metaTransaction(POLYGON_MANA, manaTransfer);
+    // An empty or mistyped domain declaration, and a nonce that can't be hashed.
+    expect(await signTyped({ ...valid, types: { ...valid.types, EIP712Domain: [] } })).toBeNull();
+    const mistyped = valid.types.EIP712Domain.map((field) => (field.name === "salt" ? { ...field, type: "uint256" } : field));
+    expect(await signTyped({ ...valid, types: { ...valid.types, EIP712Domain: mistyped } })).toBeNull();
+    expect(await signTyped({ ...valid, message: { ...valid.message, nonce: { n: 1 } } })).toBeNull();
+  });
+
+  it("names malformed typed data for a contract Decentraland doesn't know as typed data, not a MetaTransaction", async () => {
+    const valid = metaTransaction(TO, manaTransfer);
+    expect(await signTyped({ ...valid, types: { ...valid.types, EIP712Domain: [] } })).toEqual({ kind: "unknown_typed_data" });
+    expect(await signTyped({ ...valid, message: { ...valid.message, nonce: { n: 1 } } })).toEqual({ kind: "unknown_typed_data" });
+  });
+
+  it("describes nothing for a MetaTransaction to a registry contract that doesn't execute them", async () => {
+    // The Polygon Forwarder: in the registry, but marked as executing no meta-transactions.
+    const forwarder = "0xbf6755a83c0dcdbb2933a96ea778e00b717d7004";
+    expect(await signTyped(metaTransaction(forwarder, manaTransfer, { name: "Forwarder", version: "2" }))).toBeNull();
+  });
+
   it("names a MetaTransaction for a factory collection by the collection template", async () => {
     const collection = "0x00000000000000000000000000000000000c011e";
     const ctx = context({ isCollection: async (address) => address.toLowerCase() === collection });

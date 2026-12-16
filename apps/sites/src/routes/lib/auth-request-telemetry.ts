@@ -7,7 +7,7 @@
 // purchase whose charge couldn't be checked), so the same request is described the same way on both sites. Kinds,
 // registry contract names, function names, statuses and reasons only, never a payload or an address. Analytics only:
 // nothing here decides what the page shows, signs or sends.
-import type { Abi } from "viem";
+import { hashTypedData, type Abi } from "viem";
 
 import type { RequestSummary } from "@/features/auth/telemetry";
 import { ContractName, getContract, replacedCreditsManager } from "@/data/lib/creators/chain/contracts";
@@ -20,6 +20,7 @@ import { buildTransactionParams, isRecord } from "./auth-request-params";
 import { RefusedDecentralandCall, type TransactionRoute } from "./auth-request-route";
 
 const ETHEREUM = 1;
+const RELAY_CHAINS: ReadonlySet<number> = new Set([POLYGON, AMOY]);
 const SEPOLIA = 11155111;
 /** The chains upstream reviews a call on, and so the only ones a Decentraland contract is looked up on. */
 const SUPPORTED_CHAINS: readonly number[] = [ETHEREUM, SEPOLIA, POLYGON, AMOY];
@@ -82,7 +83,10 @@ function registryContract(address: string, chainId: number): KnownContract | nul
         return {
           name,
           abi: contract.abi as Abi,
-          domain: { name: contract.name, version: contract.version, calldataField: contract.metaTransaction ?? "functionSignature" },
+          // Only a deployment the registry marks as executing meta-transactions, on a chain that relays them, has one.
+          ...(contract.metaTransaction && RELAY_CHAINS.has(chainId)
+            ? { domain: { name: contract.name, version: contract.version, calldataField: contract.metaTransaction } }
+            : {}),
         };
       }
     } catch {
@@ -135,10 +139,20 @@ const META_TRANSACTION_SCHEMAS = ["functionSignature", "functionData"].map((call
   ],
 }));
 
+/** The fields EIP-712 defines for a domain, with their standard types. */
+const EIP712_DOMAIN_FIELD_TYPES: ReadonlyMap<string, string> = new Map([
+  ["name", "string"],
+  ["version", "string"],
+  ["chainId", "uint256"],
+  ["verifyingContract", "address"],
+  ["salt", "bytes32"],
+]);
+
 /**
  * The call a well-formed MetaTransaction carries: its calldata, sender, contract and chain; null when it isn't shaped as
- * a Decentraland contract signs one. Lighter than upstream's check, which also hashes the payload: telling a
- * MetaTransaction from other typed data is all the description needs.
+ * a Decentraland contract signs one. As upstream checks it: the struct, a message of exactly its fields, a domain of
+ * standard fields declared exactly, and the payload hashing as viem would sign it, the same as one rebuilt from the
+ * resolved fields alone.
  */
 function readMetaTransaction(typedData: Record<string, unknown>) {
   const { types, domain, message } = typedData;
@@ -164,6 +178,33 @@ function readMetaTransaction(typedData: Record<string, unknown>) {
   if (fromSalt !== undefined && fromChainId !== undefined && fromSalt !== fromChainId) return null;
   const chainId = fromSalt ?? fromChainId;
   if (chainId === undefined) return null;
+  const domainKeys = Object.keys(domain);
+  if (domainKeys.some((key) => !EIP712_DOMAIN_FIELD_TYPES.has(key))) return null;
+  const domainType = types.EIP712Domain;
+  const declaresDomainExactly =
+    Array.isArray(domainType) &&
+    domainType.length === domainKeys.length &&
+    new Set(domainType.map((field) => (isRecord(field) ? field.name : undefined))).size === domainKeys.length &&
+    domainType.every(
+      (field) =>
+        isRecord(field) &&
+        typeof field.name === "string" &&
+        domainKeys.includes(field.name) &&
+        field.type === EIP712_DOMAIN_FIELD_TYPES.get(field.name),
+    );
+  if (!declaresDomainExactly) return null;
+  const canonical = {
+    domain,
+    primaryType: "MetaTransaction",
+    types: { EIP712Domain: domainType, MetaTransaction: schema.fields },
+    message: { nonce: message.nonce, from, [schema.calldataField]: calldata },
+  };
+  try {
+    if (hashTypedData(typedData as never) !== hashTypedData(canonical as never)) return null;
+  } catch {
+    // A value viem can't hash (an object nonce, say): no wallet would sign it either.
+    return null;
+  }
   return { calldataField: schema.calldataField, calldata, from, verifyingContract, chainId };
 }
 

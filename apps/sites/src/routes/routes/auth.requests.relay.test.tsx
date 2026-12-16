@@ -774,7 +774,7 @@ describe("a relayed call's outcome in the page's analytics", () => {
     expect(tracker.outcomeSent).not.toHaveBeenCalled();
   });
 
-  it("counts this post's own call the relayer already held, a retry of the same signed call", async () => {
+  it("counts nothing for a deduplicated answer, even for the same signed bytes: two devices may sign alike", async () => {
     browserWallet();
     serve(tipRequest, undefined, {
       answer: () => ({ status: 200, body: { ok: true, txHash: TX_HASH, deduplicated: true, same_call: true } }),
@@ -782,8 +782,9 @@ describe("a relayed call's outcome in the page's analytics", () => {
     });
     open();
     await confirmTransfer();
-    await waitFor(() => expect(tracker.outcomeSent).toHaveBeenCalledTimes(1));
-    expect(tracker.outcomeSent).toHaveBeenCalledWith({ sender: ACCOUNT, result: TX_HASH });
+    expect(await screen.findByText("Success! 10 MANA tip sent to")).toBeTruthy();
+    await waitFor(() => expect(readRelayedSubmission(REQUEST_ID)?.delivered).toBe(true));
+    expect(tracker.outcomeSent).not.toHaveBeenCalled();
   });
 
   it("counts nothing for a call another device sent, which the page only shows", async () => {
