@@ -280,6 +280,20 @@ mod tests {
         assert!(writer.try_lock().is_ok());
         blocker.rollback().await.unwrap();
 
+        // Reusing the worker could flush a pending rollback. First check
+        // from the other session that the initial UPDATE released its lock
+        // without another query on the worker connection.
+        let tags = tokio::time::timeout(
+            Duration::from_secs(5),
+            sqlx::query_scalar::<_, Vec<String>>(
+                "SELECT categories FROM explore.place WHERE id = 'added' FOR UPDATE",
+            )
+            .fetch_one(&mut *connection),
+        )
+        .await
+        .expect("the idle repair connection retained the row lock")
+        .unwrap();
+        assert_eq!(tags, ["art"]);
         assert_eq!(backend().await.unwrap(), worker);
         assert_eq!(categories(&pool, "added").await, ["art"]);
         assert_eq!(categories(&pool, "stale").await, ["poi"]);
