@@ -38,6 +38,13 @@ pub enum Event {
     Starting {
         address: Option<String>,
     },
+    /// Bounded labels only. The engine emits this once after starting in on/require mode.
+    Sandbox {
+        mode: &'static str,
+        landlock: &'static str,
+        seccomp: bool,
+        no_new_privs: bool,
+    },
     SceneLive {
         scene: String,
     },
@@ -86,6 +93,29 @@ impl Event {
             "starting" => Event::Starting {
                 address: text("address").and_then(|a| normalize_address(&a)),
             },
+            "scene-host-sandbox" => {
+                let mode = match object.get("mode")?.as_str()? {
+                    "on" => "on",
+                    "require" => "require",
+                    _ => return None,
+                };
+                let reported = object.get("landlock")?.as_str()?;
+                let landlock = [
+                    "fullyEnforced",
+                    "partiallyEnforced",
+                    "notEnforced",
+                    "unsupported",
+                    "belowRequiredAbi",
+                ]
+                .into_iter()
+                .find(|status| reported == *status)?;
+                Event::Sandbox {
+                    mode,
+                    landlock,
+                    seccomp: object.get("seccomp")?.as_bool()?,
+                    no_new_privs: object.get("noNewPrivs")?.as_bool()?,
+                }
+            }
             "scene-live" => Event::SceneLive { scene: scene()? },
             "scene-broken" => Event::SceneBroken { scene: scene()? },
             "scene-failed" => Event::SceneFailed {
@@ -228,6 +258,28 @@ impl Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sandbox_reports_accept_only_bounded_fields() {
+        let mut report = serde_json::json!({"type":"scene-host-sandbox", "mode":"on",
+            "landlock":"notEnforced", "seccomp":false, "noNewPrivs":true});
+        assert_eq!(
+            Event::parse(&report.to_string()),
+            Some(Event::Sandbox {
+                mode: "on",
+                landlock: "notEnforced",
+                seccomp: false,
+                no_new_privs: true,
+            })
+        );
+        for key in ["mode", "landlock", "seccomp", "noNewPrivs"] {
+            let old = report[key].take();
+            assert_eq!(Event::parse(&report.to_string()), None);
+            report[key] = Value::String("unexpected".into());
+            assert_eq!(Event::parse(&report.to_string()), None);
+            report[key] = old;
+        }
+    }
 
     #[test]
     fn a_log_gate_lets_a_bounded_number_through() {

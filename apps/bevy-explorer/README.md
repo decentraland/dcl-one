@@ -222,8 +222,12 @@ the [multiplayer controller](../../services/catalyst/multiplayer/src/pods.rs). T
 to false. It adds `--scene-host-sandbox require` to new engine pods. Wait for the controller
 rollout to finish, then verify the arguments and readiness of a newly hosted scene. The pod
 annotation `multiplayer.decentraland.org/scene-host-sandbox=require` records the requested mode.
-Check the engine's sandbox report to verify enforcement. Existing pods keep their original
-arguments even across container restarts.
+Check the supervisor's `scene host sandbox report` log for the current engine start. Expect
+`mode=require`, `seccomp=true`, `no_new_privs=true` and `landlock` equal to `fullyEnforced` or
+`partiallyEnforced`. The supervisor's `/metrics` endpoint also counts reports in
+`scene_supervisor_sandbox_reports_total`. This counter includes previous engine starts.
+A missing report leaves the status unknown. Existing pods keep their original arguments
+even across container restarts.
 
 Repeat the preflight before changing the image digest, kernel, node image or runtime profile.
 Before rolling back to an engine without `--scene-host-sandbox`, set
