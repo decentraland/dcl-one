@@ -9,7 +9,7 @@ import { LINK_TYPES, type LinkType } from "@shop/market/creatorStore";
 import { fetchStore } from "../../../seller/lib/store";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
-import { CopyAddress, useShopQuery } from "@dcl/one-ui";
+import { CopyAddress, ProfilePic, useShopQuery } from "@dcl/one-ui";
 import { getAvatarBackgroundColor, getDisplayName } from "@web-core/profile/avatarColor";
 import defaultCover from "./default-cover.jpeg?url";
 import discordIcon from "./icon-discord.svg?url";
@@ -65,7 +65,7 @@ export default function CreatorHero({ address, showAddress = false }: { address:
         {face ? (
           <img className="shop-creatorhero__ava" src={face} alt="" loading="eager" style={{ backgroundColor: avatarBg }} />
         ) : (
-          <span className="shop-creatorhero__ava" aria-hidden style={{ backgroundColor: avatarBg }} />
+          <ProfilePic className="shop-creatorhero__ava" name={name} alt="" fallback="blockie" seed={address} ring={false} />
         )}
         <div>
           <h1 className="shop-creatorhero__name" data-testid="creator-hero-name">
@@ -73,7 +73,7 @@ export default function CreatorHero({ address, showAddress = false }: { address:
           </h1>
           {showAddress ? (
             <p className="shop-creatorhero__address">
-              <span title={address}>{shortAddress(address)}</span> <CopyAddress address={address} />
+              {profile?.name ? <span title={address}>{shortAddress(address)}</span> : null} <CopyAddress address={address} />
             </p>
           ) : null}
           {description ? <p className="shop-creatorhero__desc">{description}</p> : null}

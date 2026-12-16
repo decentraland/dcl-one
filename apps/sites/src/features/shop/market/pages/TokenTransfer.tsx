@@ -7,7 +7,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 
-import { Button, InputWebCreatorTools } from "@dcl/one-ui";
+import { Alert, Button, InputWebCreatorTools } from "@dcl/one-ui";
 import { relayedTransfer } from "@shop/market/access-rule";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { shopPath } from "@shop/route-pages";
@@ -88,11 +88,7 @@ export function TransferForm({ token, blocked = null }: { token: TokenRecord; bl
         />
       </div>
       {canTransfer ? (
-        <p className="shop-ta-warning">
-          Remember that transferring is an irreversible operation.
-          <br />
-          Please check the address carefully.
-        </p>
+        <Alert tone="warning">Remember that transferring is an irreversible operation. Please check the address carefully.</Alert>
       ) : null}
       <div className="shop-ta-buttons">
         <Button variant="secondary" size="lg" viewport="responsive" disabled={write.busy} onClick={() => navigate(tokenHref)}>

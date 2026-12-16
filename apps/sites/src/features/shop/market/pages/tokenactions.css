@@ -75,13 +75,6 @@
   margin-bottom: 24px;
 }
 
-.shop-ta .shop-ta-warning {
-  margin: 0 0 24px;
-  color: var(--ta-danger);
-  font-size: 15px;
-  line-height: 24px;
-}
-
 .shop-ta .shop-ta-buttons {
   display: flex;
   flex-wrap: wrap;
@@ -118,6 +111,9 @@
   .shop-ta .shop-ta-form {
     width: 100%;
     max-width: none;
+  }
+  .shop-ta .shop-ta-buttons > * {
+    flex: 1 1 0;
   }
 }
 

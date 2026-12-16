@@ -104,7 +104,7 @@ describe("Account (upstream Marketplace AccountPage)", () => {
     const none: FakeRoute = { method: "GET", path: /^\/v1\/nfts$/, reply: ({ url }) => { seen.push(url.searchParams); return { body: { data: [], total: 0 } }; } };
     mountShop({ path: `/shop/accounts/${BOOK.creator}`, who: "signedOut", routes: [none, catalog] });
     expect(await screen.findByTestId("shop-empty")).toHaveTextContent("This account doesn't hold any items of this kind.");
-    const field = screen.getByRole("searchbox", { name: "Search this account's items" });
+    const field = screen.getByRole("searchbox", { name: "Search items" });
     fireEvent.change(field, { target: { value: "visor" } });
     await waitFor(() => expect(seen.at(-1)!.get("search")).toBe("visor"));
     expect(seen.filter((q) => q.get("search"))).toHaveLength(1);

@@ -285,7 +285,7 @@ export function AccountView({ address }: { address: string }) {
             onOpenFilters={() => setFiltersOpen(true)}
             chips={chips}
             onClearChips={() => update(clearChips)}
-            search={<ShopInventorySearch label="Search this account's items" value={search} onChange={setSearch} />}
+            search={<ShopInventorySearch label="Search items" value={search} onChange={setSearch} />}
           />
           {grid()}
         </BrowseLayout>
