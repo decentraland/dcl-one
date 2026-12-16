@@ -19,6 +19,8 @@ const NAME: &str = "notification-dispatch";
 
 /// Local work runs on every process. Shared work takes a lease, either
 /// on fleet workers alone or on any replica with the resource configured.
+/// Both shared scopes report `fleet_wide`, even with leases disabled. In
+/// that case every eligible process runs independently without a fence.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scope {
     Local,
@@ -38,6 +40,17 @@ pub(super) struct Routes {
     started: bool,
 }
 
+impl Routes {
+    /// Publish operation progress and any outstanding failures on the parent.
+    pub(super) fn report_operations(&mut self) {
+        let handlers: Arc<[Handler]> = self.handlers.clone().into();
+        for route in &mut self.pending {
+            route.operations = Some(handlers.clone());
+        }
+    }
+}
+
+#[derive(Clone)]
 struct Handler {
     fleet_wide: bool,
     name: String,
@@ -46,6 +59,7 @@ struct Handler {
 }
 
 struct Route {
+    operations: Option<Arc<[Handler]>>,
     fleet_wide: bool,
     trace: Arc<parking_lot::Mutex<super::Trace>>,
     name: String,
@@ -130,6 +144,7 @@ impl Jobs {
         }
         let cfg = self.periodic_cfg(cfg);
         routes.pending.push(Route {
+            operations: None,
             fleet_wide,
             trace,
             wake: self.subscribe(&cfg),
@@ -367,6 +382,17 @@ impl Route {
             }
         };
         cancel.cancel();
+        // A cooperative cancellation is not a completed pass. The dispatcher
+        // releases the guard during shutdown or observes its loss on the next poll.
+        if ctx.is_cancelled()
+            && let Ok(Err(error)) = &result
+            && error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::Interrupted)
+        {
+            measure.finish("interrupted", started.elapsed());
+            return self;
+        }
         // Panics always count as failures, even during a takeover.
         if let Ok(outcome) = &result
             && self.interrupted(outcome)
@@ -403,9 +429,6 @@ impl Route {
             self.failures = self.failures.saturating_add(1);
             self.due = now + self.cfg.wait_after_failure(self.failures);
             tracing::warn!(route = %self.name, %error, "handler failed");
-            if ctx.name.as_ref() == super::file_maintenance::NAME {
-                ctx.error(format!("{}: {error}", self.name));
-            }
             self.trace.lock().last_error = Some(error);
         }
         {
@@ -415,7 +438,15 @@ impl Route {
                 trace.progress = Some(outcome.to_owned());
             }
         }
-        let detail = if ctx.name.as_ref() == super::file_maintenance::NAME {
+        let detail = if let Some(operations) = &self.operations {
+            let outstanding = operations.iter().find_map(|handler| {
+                let trace = handler.trace.lock();
+                trace
+                    .last_error
+                    .as_ref()
+                    .map(|error| format!("{}: {error}", handler.name))
+            });
+            ctx.trace.lock().last_error = outstanding;
             self.trace.lock().progress.clone().unwrap_or_default()
         } else {
             outcome.to_owned()

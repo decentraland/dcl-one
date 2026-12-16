@@ -71,6 +71,28 @@ struct ScanState {
     last_success: Option<Instant>,
 }
 
+#[derive(Default)]
+struct Scan {
+    entries: Vec<(PathBuf, SystemTime, u64)>,
+    skipped: usize,
+}
+
+impl Scan {
+    fn readable<T>(&mut self, item: std::io::Result<T>, dir: &Path) -> Option<T> {
+        match item {
+            Ok(value) => Some(value),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                if self.skipped == 0 {
+                    tracing::warn!(path = %dir.display(), %error, "skipping unreadable cache entry");
+                }
+                self.skipped += 1;
+                None
+            }
+        }
+    }
+}
+
 #[derive(Default, Debug, Clone, Copy)]
 pub struct Usage {
     pub bytes: u64,
@@ -332,40 +354,58 @@ impl FileCache {
     pub fn evict_file(&self, path: &Path) -> std::io::Result<()> {
         let target = self.evicted_dir().join(uuid::Uuid::new_v4().to_string());
         std::fs::rename(path, &target)?;
-        std::fs::remove_file(target)
+        // Once renamed, this entry no longer consumes the store budget.
+        // A later transient sweep retries any failed unlink.
+        if let Err(error) = std::fs::remove_file(&target)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %target.display(), %error, "cache eviction unlink deferred");
+        }
+        Ok(())
     }
 
     #[cfg(test)]
     fn usage(&self) -> Usage {
         let mut usage = Usage::default();
-        for (_, _, len) in self.scan().unwrap() {
+        for (_, _, len) in self.scan().unwrap().entries {
             usage.bytes += len;
             usage.entries += 1;
         }
         usage
     }
 
-    fn scan(&self) -> Result<Vec<(PathBuf, SystemTime, u64)>> {
-        let mut entries = Vec::new();
-        let mut stack = vec![(self.store_dir(), 0usize)];
+    fn scan(&self) -> Result<Scan> {
+        let mut scan = Scan::default();
+        let root = self.store_dir();
+        // Keep paths on the stack so wide trees do not exhaust file descriptors.
+        let mut stack = vec![(root, 0usize)];
         while let Some((dir, depth)) = stack.pop() {
-            let rd =
-                std::fs::read_dir(&dir).with_context(|| format!("listing {}", dir.display()))?;
-            for entry in rd {
-                let entry = entry?;
-                let Some(md) = metadata_if_present(&entry)? else {
+            let listing = std::fs::read_dir(&dir);
+            let rd = if depth == 0 {
+                listing.with_context(|| format!("listing {}", dir.display()))?
+            } else if let Some(rd) = scan.readable(listing, &dir) {
+                rd
+            } else {
+                continue;
+            };
+            for item in rd {
+                let Some(entry) = scan.readable(item, &dir) else {
                     continue;
                 };
-                if md.is_dir() {
-                    if depth < MAX_DEPTH {
-                        stack.push((entry.path(), depth + 1));
-                    }
-                } else if md.is_file() {
-                    entries.push((entry.path(), md.modified()?, md.len()));
+                let path = entry.path();
+                let Some(md) = scan.readable(entry.metadata(), &path) else {
+                    continue;
+                };
+                if md.is_dir() && depth < MAX_DEPTH {
+                    stack.push((path, depth + 1));
+                } else if md.is_file()
+                    && let Some(modified) = scan.readable(md.modified(), &path)
+                {
+                    scan.entries.push((path, modified, md.len()));
                 }
             }
         }
-        Ok(entries)
+        Ok(scan)
     }
 
     /// An entry already quarantined counts toward the budget reduction, but
@@ -474,30 +514,37 @@ impl FileCache {
         } else {
             Ok(0)
         };
-        self.flush_touches()?;
+        let touches = self.flush_touches();
         let before = self.usage_snapshot();
         let pressure = before.bytes > self.max_bytes;
         let reconcile = periodic
             && state
                 .last_success
                 .is_none_or(|t| t.elapsed() >= RECONCILE_INTERVAL);
-        let (reason, freed) = if pressure || reconcile {
+        let (reason, freed, skipped) = if pressure || reconcile {
             if pressure {
                 state.last_pressure_attempt = Some(Instant::now());
             }
-            let freed = self.evict_scanned(self.scan()?, before)?;
-            state.last_success = Some(Instant::now());
-            (if pressure { "over_budget" } else { "reconcile" }, freed)
+            let scan = self.scan()?;
+            let freed = self.evict_scanned(scan.entries, before)?;
+            // An incomplete inventory must be retried on the next timer.
+            state.last_success = (scan.skipped == 0).then(Instant::now);
+            (
+                if pressure { "over_budget" } else { "reconcile" },
+                freed,
+                scan.skipped,
+            )
         } else {
-            ("under_budget", Usage::default())
+            ("under_budget", Usage::default(), 0)
         };
         let usage = self.usage_snapshot();
         let transient = transient?;
-        tracing::info!(root = %self.root.display(), reason, transient, files_evicted = freed.entries,
+        touches?;
+        tracing::info!(root = %self.root.display(), reason, transient, skipped, files_evicted = freed.entries,
             bytes_freed = freed.bytes, bytes = usage.bytes, budget = self.max_bytes,
             duration_ms = start.elapsed().as_millis(), "cache maintenance");
         Ok(format!(
-            "{reason} transient={transient} files_evicted={} bytes_freed={} bytes={} budget={}",
+            "{reason} transient={transient} skipped={skipped} files_evicted={} bytes_freed={} bytes={} budget={}",
             freed.entries, freed.bytes, usage.bytes, self.max_bytes
         ))
     }
@@ -1231,6 +1278,63 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn touch_errors_do_not_prevent_eviction() {
+        let dir = tempdir("touch-error");
+        let store = cache(&dir, 4);
+        let old = put(&store, "old", 10, EVICT_MIN_AGE * 2);
+        put(&store, "file", 1, Duration::ZERO);
+        store.note_access("file/child");
+        let error = store.maintenance_pass().await.unwrap_err();
+        assert!(error.to_string().contains("touching"));
+        assert!(!old.exists());
+        assert_eq!(store.usage_snapshot().bytes, 1);
+    }
+
+    #[test]
+    fn a_failed_unlink_does_not_evict_an_extra_entry() {
+        let dir = tempdir("deferred-unlink");
+        let store = cache(&dir, 10);
+        let old = put(&store, "old", 10, EVICT_MIN_AGE * 3);
+        let keep = put(&store, "keep", 10, EVICT_MIN_AGE * 2);
+        let scan = store.scan().unwrap();
+        // A directory in place of the file makes the unlink fail after rename.
+        std::fs::remove_file(&old).unwrap();
+        std::fs::create_dir(&old).unwrap();
+        let freed = store.evict_scanned(scan.entries, Usage::default()).unwrap();
+        assert_eq!((freed.entries, freed.bytes), (1, 10));
+        assert_eq!(store.usage_snapshot().bytes, 10);
+        assert!(keep.exists());
+        assert_eq!(store.sweep_transient().unwrap(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unreadable_subtree_is_skipped_while_visible_entries_are_evicted() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir("scan-unreadable");
+        let store = cache(&dir, 4);
+        let old = put(&store, "old", 10, EVICT_MIN_AGE * 2);
+        let blocked = store.store_dir().join("blocked");
+        std::fs::create_dir(&blocked).unwrap();
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0)).unwrap();
+        let readable = std::fs::read_dir(&blocked).is_ok();
+        let pass = store.maintenance_pass().await.unwrap();
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!old.exists());
+        if !readable {
+            assert!(pass.contains("skipped=1"));
+            assert!(store.maintenance.try_lock().unwrap().last_success.is_none());
+            assert!(
+                store
+                    .maintenance_pass()
+                    .await
+                    .unwrap()
+                    .contains("skipped=0")
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn evicts_oldest_first_until_under_budget() {
         let dir = tempdir("evict");
         let store = cache(&dir, 250);
@@ -1253,7 +1357,7 @@ pub(crate) mod tests {
         let gone = put(&store, "0/a", 100, Duration::from_secs(4 * 3600));
         let kept = put(&store, "0/b", 100, Duration::from_secs(3 * 3600));
         put(&store, "1/c", 100, Duration::from_secs(2 * 3600));
-        let scanned = store.scan().unwrap();
+        let scanned = store.scan().unwrap().entries;
         std::fs::remove_file(&gone).unwrap();
         let freed = store.evict_scanned(scanned, Usage::default()).unwrap();
         assert_eq!(freed.bytes, 0);

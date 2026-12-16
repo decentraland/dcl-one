@@ -670,14 +670,20 @@ async fn an_api_replica_without_a_renderer_sweeps_all_realms_on_takeover() {
     backdate(&pool, 1, QUEUED_RETENTION.as_secs_f64() + 1.0).await;
     assert!(jobs.leases().unwrap().held().is_empty());
     guard.release().await;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while jobs.file_maintenance_reports()[0].passes == 0 {
+    let report = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(report) = jobs
+                .file_maintenance_reports()
+                .into_iter()
+                .find(|r| r.name == "imposters-bake-sweep" && r.passes > 0)
+            {
+                break report;
+            }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
     .unwrap();
-    let report = &jobs.file_maintenance_reports()[0];
     assert_eq!(report.last_error, None);
     assert_eq!(
         report.progress.as_deref(),
@@ -705,8 +711,36 @@ async fn an_api_replica_without_a_renderer_sweeps_all_realms_on_takeover() {
     );
     assert_eq!(stored(&pool, 2).await.unwrap().0, "baking");
     assert_eq!(stored(&pool, 3).await.unwrap().0, "queued");
-    // A pre-upgrade unleased pass can overlap. Only one pass changes each row.
-    let (first, second) = tokio::join!(a.sweep(None), a.sweep(None));
+    // Hold the only deletable row until both DELETE statements are blocked.
+    // This forces overlapping passes even on a single-threaded runtime.
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query_scalar::<_, i32>("SELECT x FROM ops.imposter_bakes WHERE realm = $1 AND level = 0 AND x = 3 AND y = 7 FOR UPDATE")
+        .bind(REALM)
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+    let release = async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'
+                   AND query LIKE 'DELETE FROM ops.imposter_bakes %'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if waiting == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        blocker.commit().await.unwrap();
+    };
+    let (first, second, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(a.sweep(None), a.sweep(None), release)
+    })
+    .await
+    .unwrap();
     let (first, second) = (first.unwrap(), second.unwrap());
     assert_eq!(first.deleted + second.deleted, 1);
     assert_eq!(first.requeued + second.requeued, 1);
