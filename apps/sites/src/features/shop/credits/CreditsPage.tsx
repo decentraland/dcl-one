@@ -193,9 +193,7 @@ function RecentOrders({ address }: { address: string }) {
           return (
             <li key={o.id} data-testid="credit-order">
               <span>{new Date(o.createdAt).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}</span>
-              <span>
-                {formatAmount(o.credits)} · ${(o.usdCents / 100).toFixed(2)}
-              </span>
+              <span>{formatAmount(o.credits)}</span>
               <span className="shop-credits__pill" data-status={pill}>
                 {pill === "SETTLED" ? "Completed" : pill === "FAILED" ? "Failed" : pill === "UNFINISHED" ? "Not paid yet" : "Processing"}
               </span>

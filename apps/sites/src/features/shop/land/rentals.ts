@@ -16,6 +16,7 @@ import {
   type RentalStatus,
 } from "@shop/land/rentalTerms";
 import { unwrapRentalResponse } from "@shop/land/rentalListings";
+import { parseTypedMana, typedManaProblem } from "@shop/model/money";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { parseAbi, parseUnits, type Hex } from "viem";
 
@@ -155,12 +156,10 @@ export class RentalInputError extends Error {
 
 /** The periods a listing publishes: one fixed-length period per chosen option, all at one price. */
 export function listingPeriods(pricePerDay: string, periods: readonly PeriodOption[]): RentalListingCreation["periods"] {
-  let wei: bigint;
-  try {
-    wei = parseUnits(pricePerDay.trim(), 18);
-  } catch {
-    throw new RentalInputError("Invalid price");
-  }
+  const problem = typedManaProblem(pricePerDay);
+  if (problem) throw new RentalInputError(problem);
+  // Zero is no amount yet: it falls under the minimum.
+  const wei = parseTypedMana(pricePerDay) ?? 0n;
   if (wei < parseUnits(String(RENTAL_MIN_PRICE_MANA), 18)) throw new RentalInputError("The price per day cannot be less than 1 MANA");
   if (periods.length === 0) throw new RentalInputError("Choose at least one rent period");
   return [...periods]

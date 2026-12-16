@@ -26,7 +26,7 @@ import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
 import { useManaRate } from "../../credits/hooks";
 import ManaGuidance from "../../wallet/ManaGuidance";
-import { parseManaInput, readManaBalance } from "../lib/mana";
+import { parseTypedMana, readManaBalance, typedManaProblem } from "../lib/mana";
 import { declined } from "../lib/tx";
 import { DEFAULT_BID_DAYS, placeBid, type BidPhase, type BidTarget } from "../purchase/bids";
 import { offerTotal, OfferTermsChangedError, OfferUnderWayError, readOfferTerms } from "../purchase/offerAllowance";
@@ -73,19 +73,6 @@ export type OfferPrice = { kind: "credits"; credits: number } | { kind: "mana"; 
  */
 export function itemPrice(item: Pick<CreditCatalogItem, "isOnSale"> & Partial<Pick<CreditCatalogItem, "priceCredits">>): OfferPrice | null {
   return item.isOnSale && item.priceCredits && item.priceCredits > 0 ? { kind: "credits", credits: item.priceCredits } : null;
-}
-
-/** What is typed, as exact MANA. "2." and ".5" are amounts too, on the way to "2.5" or whole; anything else is not. */
-export function typedMana(text: string): ManaWei | null {
-  return parseManaInput(text.trim().replace(/^(\d+)\.$/, "$1").replace(/^\.(?=\d)/, "0."));
-}
-
-/** What is wrong with a price that isn't an amount; nothing while it is still zero, as "0." on the way to "0.5". */
-export function priceProblem(text: string): string | undefined {
-  const typed = text.trim();
-  if (/^0*\.?0*$/.test(typed)) return undefined;
-  if (/^\d*\.\d{19,}$/.test(typed)) return "MANA has up to 18 decimals.";
-  return "Enter a MANA amount, with a point for decimals, such as 2.5.";
 }
 
 /**
@@ -168,7 +155,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_BID_DAYS * DAY));
   // An account that can't make this offer any more (it owns the item now, or its wallet changed) stops the one under way.
   const write = useWrite(isOwner || !signs || !!block);
-  const amount = useMemo(() => typedMana(price), [price]);
+  const amount = useMemo(() => parseTypedMana(price), [price]);
   const expiresAtMs = dateInputMs(expiresAt);
   const invalidDate = !(expiresAtMs > now());
   const short = amount !== null && balance.isSuccess && balance.data < amount;
@@ -262,9 +249,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                 network: manaNetwork(chainId),
                 price,
                 priceInUsd: manaInUsd(amount, rate),
-                // Kept as typed: dropping a character could turn one amount into another ("2,5" into 25).
                 onPrice: setPrice,
-                priceError: short ? "You don't have enough MANA." : amount === null ? priceProblem(price) : undefined,
+                priceError: short ? "You don't have enough MANA." : amount === null ? typedManaProblem(price) : undefined,
                 expiresAt,
                 minExpiresAt: dateInputValue(tomorrow(now())),
                 onExpiresAt: setExpiresAt,

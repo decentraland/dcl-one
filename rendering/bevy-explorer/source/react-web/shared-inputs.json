@@ -15433,7 +15433,7 @@
     },
     {
       "path": "library/shop/model/money.ts",
-      "sha256": "1007a95576330c2a48e96293cb7c681bfa0f1fc401c3ad8dc2ec99477b64abd9"
+      "sha256": "c5c3858f1219aa74f25d740f98e31731e22360a1b0f152275c3ab6b1a0d2914e"
     },
     {
       "path": "library/shop/model/payment.ts",
@@ -20141,7 +20141,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopSellForm.tsx",
-      "sha256": "63353ee414dde4a420b4c5156dc9c5a166079cc18f097d8b9bd696f58cb72d8e"
+      "sha256": "b516e00e8707ce26714cadb11cd27b134256cd6fe8e1c7b73826800e097743db"
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.module.css",
@@ -21913,7 +21913,7 @@
     },
     {
       "path": "library/ui/components/Alert/Alert.module.css",
-      "sha256": "6d716ebebf1042b3f68c27b25540a9d9e1bd923e869358099d814e1241f80764"
+      "sha256": "da9270d0cd48a3caa4ceb2e796fee4f0edae563aada4194957e9b5651bbe3f96"
     },
     {
       "path": "library/ui/components/Alert/Alert.tsx",
@@ -22201,7 +22201,7 @@
     },
     {
       "path": "library/ui/components/CoverUploader/CoverUploader.module.css",
-      "sha256": "4e52f6b11a47b016346e0b2da208fca1274b73ee9f91796fd720684c74ff4d90"
+      "sha256": "14a314e1b80fbfe12c8635c7f9b29f6af5a85cfde9409d551ae0b81927749211"
     },
     {
       "path": "library/ui/components/CoverUploader/CoverUploader.tsx",
@@ -73402,6 +73402,21 @@
     {
       "from": "library/ui/apps/shop/ShopSearch.tsx",
       "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSellForm.tsx",
+      "to": "library/shop/model/money.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSellForm.tsx",
+      "to": "library/shop/model/money.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSellForm.tsx",
+      "to": "library/shop/model/money.ts",
       "kind": "test:runtime"
     },
     {
