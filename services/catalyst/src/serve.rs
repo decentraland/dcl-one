@@ -1408,8 +1408,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     shop::coupons::favorites::spawn_job(&market, config.shop.shop_base_url.clone(), &jobs);
     explore
         .live
-        .set_participants(Arc::new(adapters::CommsParticipants(
-            comms_stage.gatekeeper.clone(),
+        .set_population(Arc::new(adapters::CommsPopulation::new(
+            comms_stage.archipelago.statistics.population(),
         )));
     social
         .communities
@@ -1514,15 +1514,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     ));
     presence.spawn_jobs(&jobs);
     social.notifications.spawn_jobs(&jobs);
-    let catalog = social.badges.clone();
-    jobs.spawn("badges-catalog-check", move |ctx| async move {
-        tokio::select! {
-            _ = ctx.cancel.cancelled() => Ok(()),
-            checked = catalog.badges.warn_ahead_of_code() => {
-                checked.map(drop).context("badge catalog check failed")
-            }
-        }
-    });
     comms_stage.gatekeeper.spawn_jobs(&jobs);
     authority::spawn(
         &jobs,
@@ -1642,14 +1633,14 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                  development only, never a readiness signal"
             );
             worker::serve_unsynced(&config, &sync_status);
-            worker::spawn_deleter_drain(&jobs, pool.clone());
+            worker::spawn_deleter_drain(&jobs, pool.clone()).await;
             None
         }
         None => {
             tracing::info!(
                 "SYNC_ENABLED=false: no sync worker; the node reports the sync leader's state from the database, Bootstrapping until one has written it"
             );
-            worker::spawn_deleter_drain(&jobs, pool.clone());
+            worker::spawn_deleter_drain(&jobs, pool.clone()).await;
             None
         }
     };
@@ -1778,7 +1769,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     );
     jobs.verify_lease_names().await?;
     jobs.start_notification_dispatcher();
-    run_http(addr, app, connector_lifecycle, &jobs).await
+    run_http(addr, app, connector_lifecycle, &jobs, social.badges.clone()).await
 }
 
 /// Shared rate limit buckets that are full again, deleted by one process.

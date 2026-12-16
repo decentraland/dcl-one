@@ -76,7 +76,8 @@ export type JumpCard = {
   description?: string;
   coordinates: [number, number];
   realm?: string;
-  userCount: number;
+  /** The players there now; `null` when the server could not count (never shown as 0). */
+  userCount: number | null;
   /** Event only. */
   event?: {
     id: string;
@@ -121,13 +122,13 @@ export function toPlaceCard(place: JumpPlaceRecord): JumpCard {
     description: place.description || undefined,
     coordinates,
     realm: place.world && isEnsRealm(worldName) ? worldName : undefined,
-    userCount: place.user_count ?? 0,
+    userCount: place.user_count,
   };
 }
 
 /** A parcel or World with no catalogue entry still gets a card to jump from. */
 export function genericPlaceCard(coordinates: [number, number], realm: string | undefined): JumpCard {
-  return { kind: "place", title: realm ?? "", creatorName: "Unknown", coordinates, realm, userCount: 0 };
+  return { kind: "place", title: realm ?? "", creatorName: "Unknown", coordinates, realm, userCount: null };
 }
 
 export type JumpEventRecord = {
@@ -169,7 +170,8 @@ export function toEventCard(event: JumpEventRecord): JumpCard {
     description: event.description || undefined,
     coordinates: event.coordinates,
     realm: eventRealm(event),
-    userCount: 0,
+    // The event record carries no count: a live event reads its scene's.
+    userCount: null,
     event: {
       id: event.id,
       startAt: event.next_start_at,
