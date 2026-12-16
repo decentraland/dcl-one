@@ -5,7 +5,7 @@
 // Copyright 2020 Metaverse Holdings Ltd. Licensed under the Apache License, Version 2.0.
 import { useEffect, useMemo, useState } from "react";
 
-import { Button } from "@dcl/one-ui";
+import { Button, Table, type TableColumn } from "@dcl/one-ui";
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import { shortAddress } from "@shop/model/address";
 import type { ShopClient } from "@shop/api/shop";
@@ -153,6 +153,25 @@ export function EstateUpgradeWarning({ result, listingCreatedAt, isOwnListing }:
 
 const HISTORY_PAGE = 12;
 
+const RENTAL_COLUMNS: TableColumn<RentalListing>[] = [
+  { id: "lessor", header: "Lessor", cell: (r) => (r.lessor ? shortAddress(r.lessor) : "-") },
+  { id: "tenant", header: "Tenant", cell: (r) => (r.tenant ? shortAddress(r.tenant) : "-") },
+  { id: "started", header: "Started at", cell: (r) => (r.startedAt ? dateText(r.startedAt) : "-") },
+  {
+    id: "price",
+    header: "Price",
+    cell: (r) => {
+      const period = r.periods.find((p) => p.maxDays === r.rentedDays) ?? r.periods[0];
+      if (!period) return "-";
+      return (
+        <>
+          {r.rentedDays ?? period.maxDays} days at <Mana wei={period.pricePerDay} suffix="/day" />
+        </>
+      );
+    },
+  },
+];
+
 export function RentalHistory({ contractAddress, tokenId, client }: { contractAddress: string; tokenId: string; client?: ShopClient }) {
   const [page, setPage] = useState(1);
   const history = useResource(
@@ -181,37 +200,7 @@ export function RentalHistory({ contractAddress, tokenId, client }: { contractAd
   return (
     <section className="shop-land-box" aria-labelledby="shop-land-rentals">
       <h3 id="shop-land-rentals">Latest rentals</h3>
-      <table className="shop-land-table">
-        <thead>
-          <tr>
-            <th scope="col">Lessor</th>
-            <th scope="col">Tenant</th>
-            <th scope="col">Started at</th>
-            <th scope="col">Price</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => {
-            const period = r.periods.find((p) => p.maxDays === r.rentedDays) ?? r.periods[0];
-            return (
-              <tr key={r.id}>
-                <td>{r.lessor ? shortAddress(r.lessor) : "-"}</td>
-                <td>{r.tenant ? shortAddress(r.tenant) : "-"}</td>
-                <td>{r.startedAt ? dateText(r.startedAt) : "-"}</td>
-                <td>
-                  {period ? (
-                    <>
-                      {r.rentedDays ?? period.maxDays} days at <Mana wei={period.pricePerDay} suffix="/day" />
-                    </>
-                  ) : (
-                    "-"
-                  )}
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+      <Table labelledBy="shop-land-rentals" columns={RENTAL_COLUMNS} rows={rows} rowKey={(r) => r.id} empty={null} minWidth={480} />
       {pages > 1 ? (
         <div className="shop-land-actions">
           <Button size="sm" variant="secondary" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>

@@ -208,7 +208,7 @@ describe("the LAND page", () => {
       await screen.findByText("There are no offers yet");
       fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
       expect(await screen.findByText(/Showing 1-5\s+of 6/)).toBeInTheDocument();
-      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals pages" })).getByRole("button", { name: "2" }));
+      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals" })).getByRole("button", { name: "2" }));
       await waitFor(() => expect(firstPageReads).toBe(2));
       await waitFor(() => expect(within(screen.getByTestId("land-rentals")).getAllByRole("row")).toHaveLength(6));
       expect(screen.queryByText("No rentals yet")).toBeNull();
@@ -217,7 +217,7 @@ describe("the LAND page", () => {
       fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
       await waitFor(() => expect(within(screen.getByTestId("land-rentals")).getAllByRole("row")).toHaveLength(6));
       expect(screen.queryByText(/of 6/)).toBeNull();
-      expect(screen.queryByRole("navigation", { name: "Latest rentals pages" })).toBeNull();
+      expect(screen.queryByRole("navigation", { name: "Latest rentals" })).toBeNull();
     });
 
     it("goes back to the first page when the whole rental history empties, and keeps saying so after Offers", async () => {
@@ -236,7 +236,7 @@ describe("the LAND page", () => {
       await screen.findByText("There are no offers yet");
       fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
       expect(await screen.findByText(/Showing 1-5\s+of 6/)).toBeInTheDocument();
-      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals pages" })).getByRole("button", { name: "2" }));
+      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals" })).getByRole("button", { name: "2" }));
       expect(await screen.findByText("No rentals yet")).toBeInTheDocument();
       await waitFor(() => expect(firstPageReads).toBe(2));
       fireEvent.click(screen.getByRole("tab", { name: "Offers" }));
@@ -263,7 +263,7 @@ describe("the LAND page", () => {
       await screen.findByText("There are no offers yet");
       fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
       expect(await screen.findByText(/Showing 1-5\s+of 11/)).toBeInTheDocument();
-      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals pages" })).getByRole("button", { name: "3" }));
+      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals" })).getByRole("button", { name: "3" }));
       expect(await screen.findByText(/Showing 6-10\s+of 10/)).toBeInTheDocument();
       expect(offsets).toEqual(["0", "10", "5"]);
     });
@@ -292,7 +292,7 @@ describe("the LAND page", () => {
       expect(await screen.findByText(/Showing 1-5\s+of 14/)).toBeInTheDocument();
       expect(tenantLink(13)).not.toBeNull();
       expect(tenantLink(0)).toBeNull();
-      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals pages" })).getByRole("button", { name: "3" }));
+      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals" })).getByRole("button", { name: "3" }));
       expect(await screen.findByText(/Showing 11-14\s+of 14/)).toBeInTheDocument();
       expect(tenantLink(0)).not.toBeNull();
       expect(tenantLink(13)).toBeNull();
@@ -381,7 +381,7 @@ describe("the LAND page", () => {
     await screen.findByText("There are no offers yet");
     fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
     expect(await screen.findByText(/Showing 1-5\s+of 14/)).toBeInTheDocument();
-    fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals pages" })).getByRole("button", { name: "2" }));
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals" })).getByRole("button", { name: "2" }));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(screen.getByText(/Showing 1-5\s+of 14/)).toBeInTheDocument();
     expect(screen.queryByText(/Showing 6-10/)).toBeNull();
@@ -398,7 +398,7 @@ describe("the LAND page", () => {
     await screen.findByText("There are no offers yet");
     fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
     expect(await screen.findByText(/Showing 1-5\s+of 14/)).toBeInTheDocument();
-    fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals pages" })).getByRole("button", { name: "2" }));
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals" })).getByRole("button", { name: "2" }));
     expect(await screen.findByText("The rentals could not be loaded")).toBeInTheDocument();
     expect(screen.queryByText(/Showing 1-5/)).toBeNull();
   });
@@ -600,7 +600,7 @@ describe("the LAND page", () => {
       });
       const sales = await screen.findByTestId("land-sales");
       expect(await within(sales).findByText(/Showing 1-5\s+of 6/)).toBeInTheDocument();
-      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest Sales pages" })).getByRole("button", { name: "2" }));
+      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest Sales" })).getByRole("button", { name: "2" }));
       await waitFor(() => expect(firstPageReads).toBe(2));
       const again = await screen.findByTestId("land-sales");
       await waitFor(() => expect(within(again).getAllByRole("row")).toHaveLength(6));

@@ -176,6 +176,14 @@
   grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 
+/* A LAND's rentals, inside a panel that is already the block. */
+.rentals {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--dcl-space-12);
+}
+
 /* The sale's accounts: the seller on desktop, "seller → buyer" on a phone. */
 .parties {
   gap: var(--dcl-space-4);

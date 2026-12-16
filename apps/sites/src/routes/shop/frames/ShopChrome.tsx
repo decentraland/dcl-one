@@ -8,9 +8,9 @@
 // upstream Marketplace has.
 
 import { useMemo, type ReactNode } from "react";
-import { Link, useHref, useLinkClickHandler, useLocation } from "react-router";
+import { useHref, useLinkClickHandler, useLocation } from "react-router";
 
-import { CreditsButton, ShopChrome, ShopNavigation, ShopCart, ShopCartFilled, GeneralHistory, GeneralFavorites, GeneralFavoritesFilled, HolidayLights, HolidaySnowflake, Snowfall, type ShopNavTab, type ShopNavSet, type ShopSection, ChromeLink } from "@dcl/one-ui";
+import { Button, CreditsButton, ShopChrome, ShopNavigation, ShopCart, ShopCartFilled, GeneralHistory, GeneralFavorites, GeneralFavoritesFilled, HolidayLights, HolidaySnowflake, Snowfall, type ShopNavTab, type ShopNavSet, type ShopSection, ChromeLink } from "@dcl/one-ui";
 import { shopCartDrawer } from "@shop/cart/drawer";
 import { useCart, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import CartDrawer from "@/features/shop/checkout/components/CartDrawer";
@@ -114,6 +114,28 @@ export function shopTabs({
   return tabs;
 }
 
+type SubnavIconProps = { kind: "fav" | "activity" | "cart" | "holiday"; label: string; active?: boolean; testId?: string; children: ReactNode };
+
+/** One of the bar's icons, the design system's icon button in the bar's 40px box. */
+function SubnavIcon({ kind, label, active, testId, children, ...button }: SubnavIconProps & { onClick: () => void; title?: string; "aria-haspopup"?: "dialog" }) {
+  return (
+    <Button {...button} variant="iconOnly" iconOnly className="shop-subnav__icon" data-kind={kind} data-active={active || undefined} aria-label={label} data-testid={testId}>
+      {children}
+    </Button>
+  );
+}
+
+/** The same one as a link the router follows without reloading the page. */
+function SubnavIconLink({ kind, label, active, testId, to, children }: SubnavIconProps & { to: string }) {
+  const href = useHref(to);
+  const follow = useLinkClickHandler<HTMLAnchorElement>(to);
+  return (
+    <Button href={href} onClick={follow} variant="iconOnly" iconOnly className="shop-subnav__icon" data-kind={kind} data-active={active || undefined} aria-label={label} data-testid={testId}>
+      {children}
+    </Button>
+  );
+}
+
 function ShopSubnav({ tabs, active, iap, signedIn, set, decor, decorSwitch }: { tabs: ShopNavTab[]; active: ShopSection | undefined; iap: boolean; signedIn: boolean; set: ShopNavSet; decor?: ReactNode; decorSwitch?: ReactNode }) {
   const count = useCart((s) => s.lines.reduce((n, l) => n + l.quantity, 0));
   const { pathname } = useLocation();
@@ -143,33 +165,25 @@ function ShopSubnav({ tabs, active, iap, signedIn, set, decor, decorSwitch }: { 
         <CreditsButton className="shop-subnav__credits" href={creditsHref} onClick={openCredits} label={t("nav.getCredits")} />
       )}
       {decorSwitch}
-      <Link className="shop-subnav__icon" data-kind="fav" data-active={favActive || undefined} to={`${SHOP_BASE}/my-favorites`} aria-label={t("nav.myFavorites")}>
+      <SubnavIconLink kind="fav" active={favActive} to={`${SHOP_BASE}/my-favorites`} label={t("nav.myFavorites")}>
         <FavoriteIcon aria-hidden size={28} />
-      </Link>
+      </SubnavIconLink>
       {signedIn && !market ? (
-        <Link className="shop-subnav__icon" data-kind="activity" to={`${SHOP_BASE}/activity`} aria-label={t("nav.activity")} data-testid="subnav-activity">
+        <SubnavIconLink kind="activity" to={`${SHOP_BASE}/activity`} label={t("nav.activity")} testId="subnav-activity">
           <GeneralHistory aria-hidden size={28} />
-        </Link>
+        </SubnavIconLink>
       ) : null}
       {market ? null : (
         // As upstream's NavBar: the cart icon opens the cart drawer over the page (no banner); the
         // drawer's Go to cart is the way to the cart page.
-        <button
-          type="button"
-          className="shop-subnav__icon"
-          data-kind="cart"
-          onClick={() => shopCartDrawer.open()}
-          aria-label={count > 0 ? t("nav.cartCount", { count }) : t("nav.cart")}
-          aria-haspopup="dialog"
-          data-testid="subnav-cart"
-        >
+        <SubnavIcon kind="cart" onClick={() => shopCartDrawer.open()} label={count > 0 ? t("nav.cartCount", { count }) : t("nav.cart")} aria-haspopup="dialog" testId="subnav-cart">
           <CartIcon aria-hidden size={28} />
           {count > 0 ? (
             <span className="shop-subnav__badge" data-testid="subnav-cart-badge">
               {count}
             </span>
           ) : null}
-        </button>
+        </SubnavIcon>
       )}
       {/* Mounted for every nav set: a card adds to the cart (and opens it) on a marketplace page too. */}
       <CartDrawer />
@@ -205,18 +219,16 @@ export default function ShopChromeHost({ children, topbar, footer, decorations =
   const decorationsOn = useHolidayDecorations();
   const holidays = holidayCampaign && (!switchOn || decorationsOn);
   const decorSwitch = holidayCampaign && switchOn ? (
-    <button
-      type="button"
-      className="shop-subnav__icon"
-      data-kind="holiday"
-      data-active={decorationsOn || undefined}
+    <SubnavIcon
+      kind="holiday"
+      active={decorationsOn}
       onClick={() => setHolidayDecorations(!decorationsOn)}
-      aria-label={t(decorationsOn ? "nav.holidayDecorationsOff" : "nav.holidayDecorationsOn")}
+      label={t(decorationsOn ? "nav.holidayDecorationsOff" : "nav.holidayDecorationsOn")}
       title={t(decorationsOn ? "nav.holidayDecorationsOff" : "nav.holidayDecorationsOn")}
-      data-testid="subnav-holiday-decorations"
+      testId="subnav-holiday-decorations"
     >
       <HolidaySnowflake aria-hidden size={26} off={!decorationsOn} />
-    </button>
+    </SubnavIcon>
   ) : null;
 
   return (

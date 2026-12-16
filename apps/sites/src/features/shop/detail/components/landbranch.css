@@ -550,62 +550,6 @@
   background: var(--lt-primary);
 }
 
-.shop-landtoken__table {
-  display: flex;
-  flex-direction: column;
-  margin-top: 24px;
-  border-radius: 12px;
-  background: rgba(0, 0, 0, 0.4);
-}
-.shop-landtoken__table-tabs {
-  display: flex;
-  align-items: center;
-  height: 69px;
-  padding-left: 20px;
-  border-bottom: 1px solid var(--lt-divider);
-}
-.shop-landtoken__table-title {
-  display: flex;
-  align-items: center;
-  height: 46px;
-  margin-top: 22px;
-  font-size: 22px;
-  font-weight: 700;
-  border-bottom: 2px solid var(--lt-primary);
-}
-.shop-landtoken__table-grid {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 14px;
-  line-height: 24px;
-  color: #fff;
-}
-.shop-landtoken__table-grid th {
-  padding: 18px;
-  border: 1px solid var(--lt-divider);
-  font-size: 16px;
-  font-weight: 700;
-  text-align: left;
-}
-.shop-landtoken__table-grid td {
-  height: 65px;
-  padding: 15.5px;
-  border: 1px solid var(--lt-divider);
-}
-.shop-landtoken__table-grid tr > :first-child {
-  padding: 18px;
-  border-left: 0;
-}
-.shop-landtoken__table-grid tr > :last-child {
-  border-right: 0;
-}
-.shop-landtoken__table-grid tr:last-child td {
-  border-bottom: 0;
-}
-.shop-landtoken__table-grid a {
-  color: var(--lt-text);
-}
-
 @media (max-width: 768px) {
   .shop-landtoken {
     --lt-header-height: 400px;
@@ -638,16 +582,6 @@
   .shop-landtoken__bid-actions {
     grid-column: 1 / -1;
     justify-content: stretch;
-  }
-  .shop-landtoken__table {
-    margin-top: 16px;
-  }
-  .shop-landtoken__table-grid [data-wide] {
-    display: none;
-  }
-  .shop-landtoken__table-grid th,
-  .shop-landtoken__table-grid td {
-    padding: 12px 10px;
   }
 }
 
