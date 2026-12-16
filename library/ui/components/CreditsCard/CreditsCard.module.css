@@ -37,6 +37,10 @@
     padding: var(--credits-card-border-width);
     border-radius: inherit;
     background: var(--credits-card-border);
+    -webkit-mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
     mask:
       linear-gradient(#000 0 0) content-box exclude,
       linear-gradient(#000 0 0);

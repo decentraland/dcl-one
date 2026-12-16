@@ -68,6 +68,7 @@ export function GalleryPage({
   const [wasOpen, setWasOpen] = useState(active)
   // null: not selecting. Ids, so the selection survives scrolling (rows unmount) and new pages.
   const [picked, setPicked] = useState<ReadonlySet<string> | null>(null)
+  const selectAllRequest = useRef(0)
   const [selectingAll, setSelectingAll] = useState(false)
   const busy = useReelBatchBusy()
   // A batch outlives a visit: it only touches the selection while it is still the visit that began it.
@@ -111,17 +112,24 @@ export function GalleryPage({
       return next
     })
 
+  const changeSelectionMode = (active: boolean): void => {
+    selectAllRequest.current++
+    setSelectingAll(false)
+    setPicked(active ? new Set() : null)
+  }
+
   const selectAll = async (): Promise<void> => {
     const at = openedRef.current
+    const request = ++selectAllRequest.current
     setSelectingAll(true)
     try {
       const result = await list.loadAll()
       // A reset is the Gallery being left or read again, not a failure: nothing to say.
-      if (result === 'reset' || openedRef.current !== at || !onScreen.current) return
+      if (selectAllRequest.current !== request || result === 'reset' || openedRef.current !== at || !onScreen.current) return
       if (result === 'failed') reelToast(REEL_MESSAGES.loadAllFailed, 'error')
       else setPicked((cur) => (cur == null ? null : new Set(result.ids)))
     } finally {
-      setSelectingAll(false)
+      if (selectAllRequest.current === request) setSelectingAll(false)
     }
   }
 
@@ -255,7 +263,7 @@ export function GalleryPage({
         {((list.loaded && list.photos.length > 0) || picked != null) && (
           <div className={styles.actions}>
             {picked == null ? (
-              <Button appearance="hud" variant="secondary" size="sm" onClick={() => setPicked(new Set())}>
+              <Button appearance="hud" variant="secondary" size="sm" onClick={() => changeSelectionMode(true)}>
                 SELECT
               </Button>
             ) : (
@@ -272,7 +280,7 @@ export function GalleryPage({
                 <Button appearance="hud" variant="primary" size="sm" disabled={picked.size === 0 || busy} onClick={() => void deleteChosen()}>
                   DELETE
                 </Button>
-                <Button appearance="hud" variant="ghost" size="sm" onClick={() => setPicked(null)}>
+                <Button appearance="hud" variant="ghost" size="sm" onClick={() => changeSelectionMode(false)}>
                   CANCEL
                 </Button>
               </>

@@ -297,7 +297,7 @@ The name deny list: `isWorldValid` asks `checkNameDenyList` before the row
 | other event or room | 200 `{"message":"Skipping event"}` | 200 empty body | intended (WC-16) |
 | join/leave applied | 200, body = the request body echoed | 200 empty body | intended (WC-16) |
 | effect: NATS | `peer.<identity>.world.join` / `.leave` | `comms.room_events.v1` only | intended (worlds-compatibility.md "Room events"; WC-17) |
-| effect: presence | the in-process `peersRegistry` (feeds `connected-world`) | invalidates the presence generation, which triggers a LiveKit re-read (~5 s), and every `serve` applies the published World join or leave to social online status; voice, streaming, room metadata and the access log run too | intended (worlds-compatibility.md "Presence from LiveKit"; WC-21) |
+| effect: presence | the in-process `peersRegistry` (feeds `connected-world`) | invalidates the presence generation, which triggers a LiveKit re-read (~5 s) that feeds admission and capacity, not the public presence answers (`/live-data`, `connected-world`: the population view, WC-20, WC-21); every `serve` applies the published World join or leave to social online status; voice, streaming, room metadata and the access log run too | intended (worlds-compatibility.md "Presence from Pulse"; WC-21) |
 
 LiveKit only looks at the status, so the body differences reach no client. A status other than
 2xx on a bad signature (500 here, 401 in dcl-one) is a failure either way.
@@ -313,23 +313,23 @@ LiveKit only looks at the status, so the body differences reach no client. A sta
   - `data.perWorld` is `[{worldName: room minus prefix, users}]` in LiveKit's order.
   - `lastUpdated` is the ISO time of the status fill.
   - On a LiveKit failure it answers zeros with `lastUpdated` = now (`comms-adapter.ts:165-175`).
-- dcl-one `presence/mod.rs` `live_data` reads the recovered view (`recovery.rs`), polled every
-  30 s, or 5–6 s after a webhook hint (`recovery.rs` `spawn_recovery`):
-  - Lobby rooms only (`Presence::counts_of`), counting identities other than
-    `authoritative-server`.
+- dcl-one `presence/mod.rs` `live_data` reads the population view (`comms/src/population`), the
+  wallets with a native Pulse session, kept current by Pulse's member stream:
+  - A World's players are the members whose realm is that World; a member in Genesis, in an
+    "other" realm or in none is no World player. A wallet counts once, matched without case;
+    `authoritative-server`, Cast, bots and voice-only participants are not members.
   - `perWorld` is sorted by name.
-  - `lastUpdated` is the time of the last complete observation.
-  - Before the first complete observation and after 90 s without one, the route answers 503
-    with `Retry-After: 1`. A fresh empty observation answers zero.
+  - `lastUpdated` is the time Pulse took the members (`as_of`).
+  - While the view is unavailable (nothing applied for more than 30 s, or Pulse has not yet taken a
+    member pass) the route answers 503 with `Retry-After: 1`. A known empty view answers zero.
 
 | field | upstream | dcl-one | verdict |
 |---|---|---|---|
 | shape | `{data:{totalUsers, perWorld:[{worldName, users}]}, lastUpdated}` | the same | MATCH |
-| lobby-only count | yes | yes | MATCH |
-| LiveKit source unavailable | 200 with zero participants and a new `lastUpdated` | serves the last complete observation until it expires, then 503 | divergent (WC-20) |
+| lobby-only count | yes | players in a World realm, whatever room they are in | intended (WC-20) |
+| source unavailable | 200 with zero participants and a new `lastUpdated` | 503 once the view is unavailable | divergent (WC-20) |
 | `perWorld` order | LiveKit list order | name order | intended (WC-20, harmless) |
-| freshness | ≤60 s | nominally 30 s, ~5 s after a local webhook hint | intended (WC-20) |
-| one refused room in LiveKit | counted or ignored | left out; the observation publishes (`recovery_tests.rs` `a_refused_room_is_left_out_and_keeps_only_its_own_world_undetermined`) | MATCH (WC-19) |
+| freshness | ≤60 s | the member stream's currency: fresh within 10 s, answered while stale up to 30 s | intended (WC-20) |
 | CORS | server CORS | `cors_middleware` | MATCH |
 
 ---
@@ -343,23 +343,23 @@ LiveKit only looks at the status, so the body differences reach no client. A sta
   - The wallet is matched case-insensitively and echoed as given.
   - 200 `{"wallet": <as given>, "world": <lowercase world>}`.
   - 404 `{"error":"Not Found","message":"Wallet <w> is not connected to any world"}`.
-- dcl-one `presence/mod.rs` `connected_world`, `get_peer_world`:
-  - Each replica recovers the view from the same LiveKit source.
-  - Scene rooms, including legacy spellings that resolve to a unique catalogue scene, and ENS worlds count.
-  - Case-insensitive, `authoritative-server` excluded.
-  - A wallet in rooms of two different worlds is in the one it joined last (LiveKit's
-    `joinedAtMs`, else `joinedAt`). Equal or missing join times select the first world in name order.
-  - Before the first complete observation and after 90 s without one, the route answers 503
-    with `Retry-After: 1`. A fresh observation with no matching wallet answers 404.
+- dcl-one `presence/mod.rs` `connected_world`, `get_peer_world` read the population view:
+  - The world is the wallet's realm when it is a World, from its native Pulse session, so scene
+    rooms, ENS worlds and every replica agree; the wallet has one realm at a time.
+  - Case-insensitive, echoed as given. `authoritative-server`, Cast, bots and voice-only
+    participants are not members. A member in Genesis, an "other" realm or none is in no World.
+  - While the view is unavailable (nothing applied for more than 30 s, or no member pass yet) the
+    route answers 503 with `Retry-After: 1`. A fresh view with no matching wallet answers 404.
 
 | case | upstream | dcl-one | verdict |
 |---|---|---|---|
 | connected | 200 `{wallet, world}` | 200 the same shape | MATCH |
 | not connected | 404 `{"error":"Not Found","message":"Wallet 0x… is not connected to any world"}` | the same | MATCH |
 | `/wallet//connected-world` | 404 (router, `@dcl/http-server` body not read) | 404 (no route) | MATCH (body unread) |
-| only in a scene room / an ENS world | 404 | 200 | intended (worlds-compatibility.md "Presence from LiveKit"; WC-21) |
-| in two worlds at once | 200, the last joined | 200, the last joined, with ties settled by world name | MATCH for distinct join times (WC-21) |
-| right after a join | immediate (on this replica) | after the next observation (~5–35 s) | intended (WC-21) |
+| in a scene or an ENS world | 404 | 200 (the realm is the World) | intended (worlds-compatibility.md "Presence from Pulse"; WC-21) |
+| in two worlds at once | 200, the last joined | not possible: a session has one realm | intended (WC-21) |
+| right after a join | immediate (on this replica) | on the next member change (about a second) | intended (WC-21) |
+| view unavailable | n/a | 503 with `Retry-After: 1` | intended (WC-21) |
 
 ---
 
@@ -591,7 +591,7 @@ Both trees advertise
       reaches the same handler. No test builds the whole `serve` router.
     - Severity: none (closed).
 
-19. **WC-19 · presence (routes 1–3, 5, 6) · a refused LiveKit room.** Status: MATCH, no work.
+19. **WC-19 · presence (routes 1–3) · a refused LiveKit room.** Status: MATCH, no work. Routes 5 and 6 no longer read the LiveKit inventory (WC-20, WC-21).
     - Upstream: `/live-data` and the capacity read take whatever LiveKit lists, prefix-filtered
       (`comms-adapter.ts:144-176`).
     - dcl-one: `inventory` leaves unresolved, malformed and ambiguous names out of public
@@ -601,41 +601,38 @@ Both trees advertise
       room, a `w1:` room decoding to the world, or a `world-`, `scene-` or
       `world-scene-room-` name naming the world. `comms_presence_refused_rooms` counts
       names the public inventory cannot resolve. The recovery tests cover both kinds.
-    - Intended (worlds-compatibility.md "Presence from LiveKit"): while such a room could belong to
+    - Intended (worlds-compatibility.md "Presence from Pulse"): while such a room could belong to
       a world, that world's mints answer 503.
     - Severity: none (closed).
 
-20. **WC-20 · `/live-data` · freshness and `lastUpdated`.** Status: intended (worlds-compatibility.md "Presence from LiveKit").
+20. **WC-20 · `/live-data` · source, freshness and `lastUpdated`.** Status: intended (worlds-compatibility.md "Presence from Pulse").
     - Upstream:
       - `lastUpdated` is the cache fill time: now on a LiveKit failure, so never epoch;
       - 60 s cache;
       - LiveKit list order;
-      - counts every participant.
+      - counts every participant of a lobby room.
     - dcl-one (`live_data`):
-      - 503 before the first complete observation or when the last one is 90 s old;
-      - 30 s polling interval, with local webhook hints advancing a read;
-      - name order;
-      - `authoritative-server` excluded.
-    - A 503 response lets a client distinguish unavailable counts from a confirmed empty world.
+      - the population view's World members, one per wallet, matched without case; no LiveKit
+        roster is read, so `authoritative-server`, Cast and voice-only participants never count;
+      - `lastUpdated` is Pulse's member time;
+      - 503 with `Retry-After: 1` while the view is unavailable (older than 30 s, or no member pass
+        yet), so a client tells an unknown count from a confirmed empty world;
+      - name order.
     - Severity: P2.
 
-21. **WC-21 · `/wallet/:wallet/connected-world` · source and rules.** Status: MATCH, no work, for the winner; the rest intended (worlds-compatibility.md "Presence from LiveKit").
+21. **WC-21 · `/wallet/:wallet/connected-world` · source and rules.** Status: intended (worlds-compatibility.md "Presence from Pulse").
     - Upstream: the webhook-fed per-replica map (`peers-registry.ts:69-128`):
       - `.dcl.eth` lobby rooms only (the webhook's suffix filter);
       - the last join wins;
       - updated at once on the replica that got the webhook.
-    - dcl-one: the recovered LiveKit view (`get_peer_world`):
-      - the world of the latest join, from LiveKit's `joinedAtMs`, else `joinedAt`
-        (`shared/src/livekit.rs`); equal join times settle by world name;
-      - scene rooms, including uniquely resolved legacy names, and ENS worlds included;
-      - updated on the next observation (~5–35 s after the event);
-      - 503 when a complete observation is unavailable or expired.
-
-      The winner is pinned by `recovery_tests.rs` `a_wallet_in_two_worlds_is_in_the_one_it_joined_last`
-      and `shared/src/livekit.rs` `complete_empty_is_distinct_from_invalid_and_duplicate_inventory`.
-    - Decision: keep counting scene rooms. It answers "which world" better, and a wallet in a scene
-      is in that world.
-    - Severity: P2 (the intended part).
+    - dcl-one: the population view (`get_peer_world`):
+      - the realm of the wallet's native Pulse session when it is a World; a wallet has one realm,
+        so there is no tie to settle;
+      - scene rooms and ENS worlds included, since only the realm counts;
+      - every replica reads the same Pulse member stream;
+      - 503 while the view is unavailable.
+    - Decision: a wallet in a scene is in that world.
+    - Severity: P2.
 
 22. **WC-22 · routes 1–3 · the external deny list.** Status: MATCH, no work, under `NODE_POSTURE=mirror`; without a posture the list is off, intended (worlds-compatibility.md "Wallet deny list").
     - Upstream: `DENYLIST_JSON_URL` is required, default `https://config.decentraland.org/denylist.json`

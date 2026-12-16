@@ -4,6 +4,7 @@ import { Suspense, useRef, useState, type ReactNode } from "react";
 
 import type { ShopEthereumItem } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { isNameRegistrar } from "@shop/land/contracts";
 import type { ManaWei } from "@shop/model/money";
 import { landChainId } from "@/data/lib/shop/land-chain";
 import { useEthereumByEmail } from "../../market/ethereum/capability";
@@ -14,9 +15,14 @@ import { useReadOnClose } from "./useReadOnClose";
 
 const EthereumPay = preloadable(() => import("../components/EthereumPay"));
 
-/** Whether this page may pay on Ethereum, from the account's own address, for a token of `chainId`. */
-export function useSendsOnEthereum(chainId: number | null | undefined): boolean {
-  return useEthereumByEmail() && chainId === landChainId();
+/**
+ * Whether this page may pay on Ethereum, from the account's own address, for `sold`: the token or the item on the page, or
+ * null until it is read. Not for a used NAME: its new owner has to reclaim its ENS record in another transaction, which the
+ * Shop doesn't send yet, and an email account has no other way to.
+ */
+export function useSendsOnEthereum(sold: { chainId: number; contractAddress: string } | null | undefined): boolean {
+  const capable = useEthereumByEmail();
+  return capable && !!sold && sold.chainId === landChainId() && !isNameRegistrar(sold.contractAddress);
 }
 
 type Token = { chainId: number; contractAddress: string; tokenId: string };
@@ -36,7 +42,7 @@ type Options = {
 
 /** `offered`: the page has something to open, a purchase to make or (`underWay`) one this browser already sent. */
 export function useEthereumPay({ token, listing, item, subject, manaQuote, onRead, onMyItems }: Options): { offered: boolean; underWay: boolean; open(): void; dialog: ReactNode } {
-  const capable = useSendsOnEthereum(token?.chainId);
+  const capable = useSendsOnEthereum(token);
   const { account } = useShopWallet();
   const [open, setOpen] = useState(false);
   // The last listing the page had: an open dialog stays on it when the page loses its own, or the switch goes off.

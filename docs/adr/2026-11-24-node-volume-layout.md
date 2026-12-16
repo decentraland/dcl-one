@@ -325,10 +325,42 @@ the same three attempts as a changed generation. A route keeps at most 16 fetche
 512 MiB in all at once; a body fetched past either bound is served and not
 kept.
 
-Each pod removes regular files directly under `.staging/` that are older than
-24 hours, when it opens the store and every hour (`ab-cdn-staging-sweep`,
-`imposters-staging-sweep`). A live writer's staged file is never older than 15
-minutes.
+One `file-maintenance` dispatcher runs on each pod with eligible work. It
+uses the same scheduler as notification delivery, with independent operations,
+deadlines and reports. A slow mount delays only its own next pass.
+
+- **Local caches.** Every serving pod, including an API-only pod, maintains
+  its own asset bundle, satellite map and imposter caches where configured.
+  Every ten minutes it clears abandoned temporary files, flushes access times
+  and retries over-budget caches. A full walk reconciles usage on the first
+  check and after an hour without a successful scan. An over-budget landing
+  or bake harvest can trigger an earlier walk, throttled to one pressure
+  attempt per minute. One guard per cache serializes these scans. Entries
+  younger than an hour remain protected.
+- **Shared publications.** The fleet runs one staging sweep per publication
+  namespace (`ab-cdn-staging-sweep`, `imposters-staging-sweep`) and one
+  manifest cleanup (`ab-cdn-tombstones`). Each has a separate PostgreSQL
+  lease. The holder runs on acquisition and hourly after completion.
+  When job leases are disabled, each fleet-enabled server sweeps at
+  startup and hourly without a fence. Standalone tools still sweep on open.
+  Staging cleanup removes only regular files directly under `.staging/` older than 24 hours. A live writer's staged file is
+  never older than 15 minutes.
+
+All servers sharing a publication namespace must use the same underlying
+store, database and `JOB_LEASE_NAMESPACE`, even when mount paths differ.
+Enable leases for multiple replicas. At least one fleet-enabled server
+must have the store configured. Two such servers allow takeover. A missing
+owner delays cleanup until an eligible server acquires the lease. During
+a mixed rollout older replicas still sweep independently. The age check,
+missing-file handling and locked tombstone batches keep overlap safe.
+
+The admin fleet report shows the dispatcher and each operation separately.
+Cache reports include the scan reason, transient entries removed, files
+evicted, skipped entries, bytes removed from the store and estimated usage
+against budget. A scan retries skipped subtrees on the next timer. A failed
+unlink after eviction leaves the file in the transient area for cleanup.
+Periodic metrics record duration, outcome and last success and failure
+times per operation. Holding and baking retain their existing leases.
 
 #### Manifests
 
@@ -395,7 +427,7 @@ timed out.
 A retirement turns a live row into a tombstone (no body, `retired_at` set,
 a new generation) and leaves a tombstone or a missing row alone. A key with no
 row gets no tombstone. Tombstones are deleted 7 days after their retirement by
-the hourly `ab-cdn-staging-sweep` job on each pod.
+the leased hourly manifest cleanup in `file-maintenance`.
 
 One pod runs at most 4 manifest completions at once. Past that bound, and
 whenever the row's generation cannot be read within 5 s, the manifest is
@@ -830,7 +862,7 @@ and the manifest rows fail instead of skipping under `GITHUB_ACTIONS`. Sub-rules
 | A stale cached miss neither refills over nor hides a file | `a_stale_missing_view_never_refills_over_a_committed_publication`, `a_retirement_under_a_stale_miss_removes_the_listed_file`, `a_retirement_reaches_the_ledger_when_this_pod_misses_the_file` |
 | Admission bounds and writer permits | `a_full_store_refuses_or_queues_publications`, `a_body_at_the_byte_bound_is_admitted_and_one_past_it_waits`, `a_retirement_waits_for_a_writer_permit` |
 | A caller that goes away does not end a publication or retirement | `a_dropped_caller_does_not_abandon_its_publication`, `a_dropped_caller_does_not_abandon_its_retirement` |
-| Staging exposes nothing and is swept | `an_interrupted_publication_exposes_nothing`, `the_staging_sweep_runs_as_a_named_periodic_job`, `the_periodic_sweep_removes_stale_files_whatever_the_ledger`, `a_staging_link_refuses_publications_and_the_store_still_opens` |
+| Staging exposes nothing and is swept | `an_interrupted_publication_exposes_nothing`, `the_staging_sweep_runs_under_file_maintenance`, `the_periodic_sweep_removes_stale_files_whatever_the_ledger`, `a_staging_link_refuses_publications_and_the_store_still_opens` |
 | A read changes nothing | `reads_never_change_the_store_and_a_repair_replaces_corrupt_bytes` |
 | A file that could not be read is no miss: one more open on `ESTALE`, then 503, nothing remembered, no bake | `a_stale_read_is_tried_once_more_and_is_never_a_miss`, `a_read_that_fails_part_way_yields_no_bytes_and_no_digest`, `an_unreadable_published_file_is_no_miss_and_fails_its_publication`, `an_unreadable_published_file_with_no_source_answers_503_not_a_miss`, `an_unreadable_published_tile_answers_503_and_queues_no_bake` |
 | A fetched body never stands in for recorded bytes that could not be read | `a_conflicting_fetched_body_never_stands_in_for_an_unreadable_published_one`, `a_conflicting_upstream_archive_never_stands_in_for_an_unreadable_publication` |

@@ -4,14 +4,16 @@
 import { MaskIcon, RailButton, type RailButtonProps } from '@dcl/one-ui'
 import { Avatar } from './Avatar'
 import { Icon, type IconName } from './icons'
+import styles from './IconButton.module.css'
 
 interface IconButtonProps extends Omit<RailButtonProps, 'icon' | 'portrait'> {
   icon: IconName
   /** Render this profile picture in place of the icon. */
   avatar?: { src?: string; name: string; color?: string }
   /** Art drawn at `size` in place of the icon: white-on-transparent takes the icon colour, `color`
-   *  art is drawn as-is. */
-  art?: { src: string; size: number; color?: boolean }
+   *  art is drawn as-is. `color` art may name a `hover` picture, drawn in its place while the pointer is over
+   *  the button. */
+  art?: { src: string; size: number; color?: boolean; hover?: string }
 }
 
 export function IconButton({ icon, avatar, art, ...rest }: IconButtonProps): React.JSX.Element {
@@ -22,6 +24,11 @@ export function IconButton({ icon, avatar, art, ...rest }: IconButtonProps): Rea
       icon={
         avatar ? (
           <Avatar src={avatar.src} name={avatar.name} color={avatar.color} size={42} framed />
+        ) : art?.color === true && art.hover != null ? (
+          <span className={styles.swap}>
+            <img className={styles.rest} src={art.src} alt="" width={art.size} height={art.size} draggable={false} />
+            <img className={styles.hover} src={art.hover} alt="" width={art.size} height={art.size} draggable={false} />
+          </span>
         ) : art?.color === true ? (
           <img src={art.src} alt="" width={art.size} height={art.size} draggable={false} />
         ) : art ? (

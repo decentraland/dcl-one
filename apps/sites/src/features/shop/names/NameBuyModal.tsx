@@ -538,7 +538,6 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
             ? optionStateText("credits", creditsState)
             : null;
   const manaRowNote = manaOpt?.state.kind === "insufficientMana" ? "Not enough MANA" : manaOpt ? optionStateText("mana", manaOpt.state) : null;
-  const rate = manaQuote !== null && priceCredits ? formatMana((manaQuote / BigInt(priceCredits)) as ManaWei, { group: true, decimals: 2 }) : null;
 
   // Why the chosen rail can't pay yet, or what changed, when its row doesn't say it all (one rail, or a step to take).
   const notes = [
@@ -653,7 +652,6 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
                   balanceLabel="MANA Balance:"
                   balance={ethMana.status === "ready" && ethMana.data != null ? formatMana(ethMana.data as ManaWei, { group: true, decimals: 2 }) : "—"}
                   price={manaQuote !== null ? formatMana(manaQuote, { group: true }) : "—"}
-                  rate={rate !== null ? `1 Credit = ${rate} MANA` : undefined}
                 />
               ) : null}
             </fieldset>

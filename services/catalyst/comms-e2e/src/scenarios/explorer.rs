@@ -1230,11 +1230,12 @@ fn far_spot(ctx: &Ctx, from: [f32; 3], distance: f32) -> Result<[f32; 3]> {
     .ok_or_else(|| anyhow!("no spot inside the grid is {distance} m from {from:?} along an axis"))
 }
 
-/// What the statistics route lists for `wallet`: each entry's island and position, or why it could
-/// not be asked.
+/// What the published statistics list for `wallet`: each entry's island and position, or why it
+/// could not be asked. The public `/islands` route lists Genesis members only, and a run's
+/// wallets stand in a realm of their own, so it is the broker's stream that is read.
 async fn listed(ctx: &Ctx, wallet: &str) -> Value {
-    let peers = match api(ctx) {
-        Ok(api) => crate::oracle::peers(api).await,
+    let peers = match crate::scenarios::connections_support::statistics(ctx) {
+        Ok(statistics) => statistics.peers(),
         Err(error) => Err(error),
     };
     match peers {

@@ -8,10 +8,11 @@ import { NAME_PRICE_WEI, registrarAbi } from "@shop/names/name";
 import { parseAbi } from "viem";
 import { RpcError } from "../lib/rpc";
 import { EthereumPurchaseStore, UNCONFIRMED_AFTER_MS } from "./purchase";
+import type { Turn } from "./lock";
 import { localRecordStore, type RecordStore, type SendRecord } from "./records";
 import { LOST_AFTER_MS } from "./resolve";
 import { createEthereumSender, SendRefusedError } from "./sender";
-import { ERC20_READS, fakeChain, installChain, memoryRecords, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
+import { ERC20_READS, fakeChain, installChain, memoryRecords, pageTurn, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
 import { pairedCause, purchaseKey, venueOf, type EthereumPurchase } from "./venue";
 
 const net = landNetwork(TEST_CHAIN);
@@ -30,6 +31,7 @@ describe("an email account's Ethereum purchase", () => {
   let signedIn: boolean;
   /** The account's send lock: one for the store and the sender, as a page has. */
   let lock: ReturnType<typeof queueLock>;
+  let turn: Turn;
 
   function store(purchase: EthereumPurchase = NAME, wait?: (ms: number) => Promise<void>) {
     const send = createEthereumSender({ buildChainId: () => TEST_CHAIN, now: () => clock, sleep: async () => {}, lock, records, signer: async () => signer, capable: () => true });
@@ -41,6 +43,7 @@ describe("an email account's Ethereum purchase", () => {
       provider: () => provider,
       records,
       lock,
+      turn,
       signedIn: () => signedIn,
       now: () => clock,
       sleep:
@@ -67,6 +70,7 @@ describe("an email account's Ethereum purchase", () => {
     sleeps = 0;
     signedIn = true;
     lock = queueLock();
+    turn = pageTurn();
     scriptCall(chain, MANA, ERC20_READS, "balanceOf", 200n * 10n ** 18n);
     scriptCall(chain, MANA, ERC20_READS, "allowance", 0n);
     scriptCall(chain, net.nameRegistrar, registrarAbi, "available", true);
@@ -93,6 +97,7 @@ describe("an email account's Ethereum purchase", () => {
         approve: NAME_PRICE_WEI,
         fee: { likely: (46_000n + 400_000n) * 11_000_000_000n, max: (55_200n + 400_000n) * 21_000_000_000n },
         steps: ["approve", "register"],
+        allowanceLeft: null,
       });
       expect(s.snapshot().funds).toEqual({
         mana: { needed: NAME_PRICE_WEI, balance: 200n * 10n ** 18n },
@@ -532,6 +537,106 @@ describe("an email account's Ethereum purchase", () => {
     });
   });
 
+  describe("when another purchase of the account is on its way", () => {
+    const another = (over: Partial<SendRecord> = {}): SendRecord => ({ purchase: `${TEST_CHAIN}:name:another`, step: "buy", attempt: "a0", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock, ...over });
+    /** The node has it, and the allowance it is about to spend covers this purchase too. */
+    const pending = () => {
+      records.write(signer.address, [another()]);
+      chain.known.add(another().hash);
+      chain.pendingNonce = 5;
+      scriptCall(chain, MANA, ERC20_READS, "allowance", NAME_PRICE_WEI);
+    };
+
+    it("should review nothing until it ends, then what it left", async () => {
+      pending();
+      const s = store();
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: { hash: another().hash }, review: null, send: null, busy: false });
+      await s.confirm();
+      expect(chain.sent).toEqual([]);
+      // Mined: the allowance is spent, so this one takes an approve of its own.
+      chain.receipts.set(another().hash, { status: 1, gasUsed: 1n, price: 1n, block: chain.block });
+      chain.minedNonce = 5n;
+      scriptCall(chain, MANA, ERC20_READS, "allowance", 0n);
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: null, review: { approve: NAME_PRICE_WEI, steps: ["approve", "register"] } });
+      await s.confirm();
+      await settle(s);
+      expect(s.snapshot().send).toMatchObject({ kind: "complete" });
+    });
+
+    it("should send nothing when it was sent after the review", async () => {
+      const s = store();
+      await s.refresh();
+      pending();
+      await s.confirm();
+      expect(chain.sent).toEqual([]);
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: { hash: another().hash }, send: { kind: "failed", reason: "rejected" }, busy: false, mustStayOpen: false });
+    });
+
+    it("should tell which one it waits for, beside one the network never got", async () => {
+      pending();
+      const lost = another({ purchase: `${TEST_CHAIN}:name:lost`, hash: `0x${"ef".repeat(32)}`, nonce: 5, sentAt: clock - LOST_AFTER_MS });
+      for (const kept of [[another(), lost], [lost, another()]]) {
+        records.write(signer.address, kept);
+        const s = store();
+        await s.refresh();
+        expect(s.snapshot().waitsForAnother).toEqual({ hash: another().hash });
+      }
+    });
+
+    it("should wait for one that may still be reaching the network", async () => {
+      records.write(signer.address, [another()]);
+      const s = store();
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: { hash: another().hash }, review: null });
+    });
+
+    it("should not wait for one the network never got, and take its nonce", async () => {
+      records.write(signer.address, [another({ sentAt: clock - LOST_AFTER_MS })]);
+      const s = store();
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: null, review: { steps: ["approve", "register"] } });
+      await s.confirm();
+      await settle(s);
+      expect(s.snapshot().send).toMatchObject({ kind: "complete" });
+      expect(signer.signed[0]!.nonce).toBe(4);
+    });
+
+    it("should not wait for one on another chain", async () => {
+      records.write(signer.address, [another({ purchase: "11155111:name:another" })]);
+      const s = store();
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: null, review: { steps: ["approve", "register"] } });
+    });
+
+    it("should know nothing, rather than review, when it can't tell whether it ended", async () => {
+      pending();
+      Object.defineProperty(chain, "pendingNonce", {
+        get: () => {
+          throw new RpcError("no answer", -32000);
+        },
+      });
+      const s = store();
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: null, review: null, funds: { mana: { balance: null }, eth: null }, busy: false });
+    });
+
+    it("should read what it left where it shows, when the node that answers is behind", async () => {
+      // Another chain's blocks say nothing of this one's.
+      const elsewhere = another({ purchase: "11155111:name:another", hash: `0x${"cd".repeat(32)}`, outcome: "success", block: "9000", settledAt: clock });
+      records.write(signer.address, [another({ outcome: "success", block: "101", settledAt: clock }), elsewhere]);
+      chain.headAnswers = [100n, 101n];
+      const read: bigint[] = [];
+      chain.ethBalanceAt = (block) => {
+        read.push(block);
+        return 10n ** 18n;
+      };
+      await store().refresh();
+      expect(read).toEqual([101n]);
+    });
+  });
+
   describe("when another tab is sending the same purchase", () => {
     const other = (over: Partial<SendRecord> = {}): SendRecord => ({ purchase: purchaseKey(NAME, TEST_CHAIN), step: "buy", attempt: "other-tab", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock, ...over });
 
@@ -569,7 +674,7 @@ describe("an email account's Ethereum purchase", () => {
     it("should stop as rejected, closable, when the records say nothing", async () => {
       const provider = { request: async () => Promise.reject(new Error("plain request")) };
       registerBoundSender(provider, async () => Promise.reject(new SendRefusedError("pending")), () => TEST_CHAIN);
-      const s = new EthereumPurchaseStore(NAME, { chainId: TEST_CHAIN, account: signer.address, provider: () => provider, records, lock: queueLock(), signedIn: () => true, now: () => clock, sleep: async () => {} });
+      const s = new EthereumPurchaseStore(NAME, { chainId: TEST_CHAIN, account: signer.address, provider: () => provider, records, lock: queueLock(), turn, signedIn: () => true, now: () => clock, sleep: async () => {} });
       await s.refresh();
       await s.confirm();
       expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected" }, busy: false, mustStayOpen: false });
@@ -998,7 +1103,7 @@ describe("an email account's Ethereum purchase", () => {
       const s = store();
       s.start();
       for (let i = 0; i < 20 && s.snapshot().send === null; i++) await new Promise((r) => setTimeout(r, 0));
-      expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", steps: [{ step: "approve", state: "waiting", fee: 8n }, { step: "register", state: "waiting" }] });
+      expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", steps: [{ step: "approve", state: "waiting", fee: 8n, cleared: true }, { step: "register", state: "waiting" }] });
     });
   });
 
