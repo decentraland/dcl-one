@@ -112,7 +112,8 @@ function sameMetadata(item: Item, metadata: CatalystItemMetadata, deployed: Item
     sameList(data.replaces, deployed.replaces) &&
     sameList(data.removesDefaultHiding, deployed.removesDefaultHiding) &&
     data.blockVrmExport === deployed.blockVrmExport &&
-    data.outlineCompatible === deployed.outlineCompatible
+    data.outlineCompatible === deployed.outlineCompatible &&
+    data.useVertexColor === deployed.useVertexColor
   )
 }
 

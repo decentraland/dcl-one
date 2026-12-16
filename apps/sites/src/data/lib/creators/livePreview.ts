@@ -149,6 +149,9 @@ export type DefinitionOverrides = {
  * toggle change the id: the iframe deep-equals successive updates (two Blobs compare equal) and the
  * Unity renderer caches models and emote clips by id, so a constant id would keep the first GLB forever.
  */
+/** What a new wearable gets; spread in because this @dcl/schemas type has no such key. */
+const NEW_WEARABLE_FLAGS = { useVertexColor: true }
+
 export function buildDefinition(
   state: BridgeState,
   glb: Blob,
@@ -195,7 +198,8 @@ export function buildDefinition(
       replaces: [],
       removesDefaultHiding,
       tags: [],
-      representations: [{ bodyShapes, mainFile: MODEL_KEY, contents, overrideHides: hides, overrideReplaces: [] }]
+      representations: [{ bodyShapes, mainFile: MODEL_KEY, contents, overrideHides: hides, overrideReplaces: [] }],
+      ...NEW_WEARABLE_FLAGS
     }
   }
 }

@@ -60,6 +60,7 @@ fn wearable_data(data: &JsJson) -> JsJson {
         "representations",
         "blockVrmExport",
         "outlineCompatible",
+        "useVertexColor",
     ] {
         field(&mut out, key, data.get(key));
     }
@@ -260,6 +261,70 @@ mod tests {
         assert_eq!(
             standard(&POLYGON, &item, contract, "0"),
             "bafkreihav73zvqoxx32g2v7q4alu5o6q25ilgb4l34umist5mpifk3xole"
+        );
+    }
+
+    /// The item editor's `catalystEntity.test.ts` pins the same two CIDs.
+    #[test]
+    fn a_wearables_vertex_colour_flag_is_part_of_its_hash() {
+        let hash = |flags: &str| {
+            let data: JsJson = serde_json::from_str(&format!(
+                r#"{{"replaces":["earring"],"hides":["eyewear"],"tags":[],"category":"earring",
+                "representations":[{{"bodyShapes":["urn:decentraland:off-chain:base-avatars:BaseMale"],
+                "mainFile":"male/F_3LAU_Hat_Blue.glb","contents":["male/F_3LAU_Hat_Blue.glb"],
+                "overrideHides":["eyewear"],"overrideReplaces":["earring"]}}]{flags}}}"#
+            ))
+            .unwrap();
+            let metrics: JsJson = serde_json::from_str(
+                r#"{"triangles":468,"materials":2,"textures":2,"meshes":1,"bodies":2,"entities":1}"#,
+            )
+            .unwrap();
+            let contents = [
+                (
+                    "thumbnail.png",
+                    "QmeSfHFqSk73esyE5ZsW4yRqWsr5eJ8vXLx7v7L2dsXTmM",
+                ),
+                (
+                    "male/F_3LAU_Hat_Blue.glb",
+                    "Qmf7dnGi5fyF9AwdJGzVnFCUUGBB8w2mW1v6AZAWh7rJVd",
+                ),
+                (
+                    "image.png",
+                    "QmXga5BnDE16XR6UH5Tgw3rDNLgA1RN8PkGZWpw7aQsUyN",
+                ),
+            ]
+            .map(|(file, hash)| (file.to_string(), hash.to_string()));
+            let item = Hashed {
+                name: "F 3LAU Hat Blue",
+                description: Some(""),
+                rarity: Some(Some("unique")),
+                item_type: ItemType::Wearable,
+                data: &data,
+                metrics: &metrics,
+                contents: &contents,
+                mappings: None,
+            };
+            standard(
+                &AMOY,
+                &item,
+                "0x6319d66715faf411f8c37a2f5858e0bce90da5ae",
+                "0",
+            )
+        };
+        assert_eq!(
+            hash(""),
+            "bafkreigblh3xd4r57xvpvokhyhzydmmb5wt6ri7tyf25hpm7flknjkyqma"
+        );
+        // Stored in another order, the flag still hashes in the list's.
+        let flagged =
+            hash(r#","useVertexColor":true,"outlineCompatible":true,"blockVrmExport":false"#);
+        assert_eq!(
+            flagged,
+            "bafkreig6aq6ztsjoitcsmy6owshd6zvpy5cvyl3uak7ijud4jnvbbu56bq"
+        );
+        assert_ne!(
+            hash(r#","useVertexColor":false,"outlineCompatible":true,"blockVrmExport":false"#),
+            flagged
         );
     }
 }

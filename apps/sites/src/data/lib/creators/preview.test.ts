@@ -11,6 +11,7 @@ import {
   isModelFailure,
   retryWhilePreviewReloads,
   toEmoteWithBlobs,
+  toWearableWithBlobs,
   type UnsavedFiles
 } from './preview'
 import { ItemType, type Item } from './items'
@@ -65,6 +66,14 @@ describe('toEmoteWithBlobs', () => {
     expect(toEmoteWithBlobs(contents).emoteDataADR74.loop).toBe(false)
     expect(toEmoteWithBlobs(contents, 'draft', { loop: true }).emoteDataADR74.loop).toBe(true)
     expect(toEmoteWithBlobs(contents, 'draft', { loop: true }).id).toBe('draft')
+  })
+})
+
+describe('toWearableWithBlobs', () => {
+  it('tells the renderer whether the item draws its vertex colours, off unless asked', () => {
+    const contents = { 'hat.glb': new Blob(['glb']) }
+    expect(toWearableWithBlobs(contents).data).toMatchObject({ useVertexColor: false })
+    expect(toWearableWithBlobs(contents, 'draft', { useVertexColor: true }).data).toMatchObject({ useVertexColor: true })
   })
 })
 

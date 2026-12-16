@@ -84,7 +84,8 @@ function makeDraft(file: LoadedItemModel, item: Item): PreviewDraft {
     thumbnail: null,
     isAutoThumbnail: false,
     autoThumbnailCategory: null,
-    validationIssues: file.validationIssues
+    validationIssues: file.validationIssues,
+    useVertexColor: item.data.useVertexColor ?? false
   }
 }
 
@@ -294,7 +295,13 @@ export function ChangeFileModal({ item, lockedBodyShape, linked = false, onSave,
                 <DraftPreviewPane
                   draft={draft}
                   onOpenThumbnail={() =>
-                    thumbnailEditor.edit({ kind: 'files', id: draft.id, type: draft.type, contents: draft.contents })
+                    thumbnailEditor.edit({
+                      kind: 'files',
+                      id: draft.id,
+                      type: draft.type,
+                      contents: draft.contents,
+                      useVertexColor: draft.useVertexColor
+                    })
                   }
                 >
                   <div className={styles.thumbnailToggle}>

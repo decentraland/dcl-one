@@ -132,6 +132,7 @@ const WEARABLE_DATA_KEYS: &[&str] = &[
     "requiredPermissions",
     "blockVrmExport",
     "outlineCompatible",
+    "useVertexColor",
     "springBones",
 ];
 const EMOTE_DATA_KEYS: &[&str] = &[
@@ -585,7 +586,7 @@ fn wearable_data(value: &mut JsJson) -> bool {
             }
             "replaces" | "hides" | "removesDefaultHiding" => array_of(value, HIDDEN_MAX, hideable),
             "tags" | "requiredPermissions" => array_of(value, LIST_MAX, short),
-            "blockVrmExport" | "outlineCompatible" => null_or(value, boolean),
+            "blockVrmExport" | "outlineCompatible" | "useVertexColor" => null_or(value, boolean),
             _ => matches!(value, JsJson::Null) || spring_bones(value),
         };
     }
@@ -971,6 +972,35 @@ mod tests {
         }})
         .to_string()
         .into_bytes()
+    }
+
+    fn with_data_key(key: &str, value: serde_json::Value) -> Vec<u8> {
+        let mut body: serde_json::Value = serde_json::from_slice(&with_mappings(vec![])).unwrap();
+        body["item"]["data"][key] = value;
+        body.to_string().into_bytes()
+    }
+
+    #[test]
+    fn a_wearables_vertex_colour_flag_is_kept_when_boolean_or_null() {
+        for value in [
+            serde_json::json!(true),
+            serde_json::json!(false),
+            serde_json::Value::Null,
+        ] {
+            let input = parse(&with_data_key("useVertexColor", value.clone())).unwrap();
+            let kept: serde_json::Value = serde_json::from_str(&js_stringify(&input.data)).unwrap();
+            assert_eq!(kept.get("useVertexColor"), Some(&value));
+        }
+        for value in [
+            serde_json::json!("true"),
+            serde_json::json!(1),
+            serde_json::json!([]),
+        ] {
+            let refused = parse(&with_data_key("useVertexColor", value.clone()));
+            assert!(matches!(&refused, Err(e) if e.status() == 400), "{value}");
+        }
+        let input = parse(&with_data_key("useVertexColours", serde_json::json!(true))).unwrap();
+        assert!(input.data.get("useVertexColours").is_none());
     }
 
     fn ids(from: usize, to: usize) -> Vec<String> {

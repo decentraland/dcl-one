@@ -188,6 +188,15 @@ describe('PropertiesPanel', () => {
     expect(screen.getByTestId('properties-panel-save')).toBeEnabled()
   })
 
+  it('offers the vertex colours switch, off for an item saved without the flag', async () => {
+    render(<Harness />, { wrapper: Providers })
+    const vertexColors = await screen.findByTestId('properties-panel-vertex-colors')
+    expect(vertexColors).toHaveAttribute('aria-checked', 'false')
+    await userEvent.click(vertexColors)
+    expect(vertexColors).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByTestId('properties-panel-save')).toBeEnabled()
+  })
+
   it('drops the utility field and the VRM switch while their feature flags are off', async () => {
     setFeatureFlags()
     render(<Harness />, { wrapper: Providers })

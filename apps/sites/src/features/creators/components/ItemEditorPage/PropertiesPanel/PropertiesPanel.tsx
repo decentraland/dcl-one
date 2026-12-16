@@ -677,6 +677,22 @@ export function PropertiesPanel({
               onChange={checked => dispatch({ type: 'setFlag', field: 'outlineCompatible', value: checked })}
             />
           </div>
+          <div className={styles.toggle}>
+            <span className={styles.labelText}>
+              {t('item_editor.options.vertex_colors')}
+              <InfoTooltip
+                content={t('item_editor.options.vertex_colors_hint')}
+                testId={`${testId}-vertex-colors-hint`}
+              />
+            </span>
+            <Switch
+              checked={draft.useVertexColor}
+              disabled={disabled}
+              label={t('item_editor.options.vertex_colors')}
+              testId={`${testId}-vertex-colors`}
+              onChange={checked => dispatch({ type: 'setFlag', field: 'useVertexColor', value: checked })}
+            />
+          </div>
         </EditorSection>
       )}
 
