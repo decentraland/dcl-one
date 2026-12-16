@@ -926,7 +926,7 @@ async fn the_periodic_sweep_removes_stale_files_whatever_the_ledger() {
         let (report, left) = run(ledger, label).await;
         let progress = report.progress.unwrap_or_default();
         assert!(
-            progress.ends_with("removed 1 stale staged files"),
+            progress.ends_with("removed 1 stale staged files, bytes_freed=4"),
             "{progress}"
         );
         assert!(!left);

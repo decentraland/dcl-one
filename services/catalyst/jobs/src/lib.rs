@@ -334,7 +334,8 @@ pub struct Jobs {
     standby_jobs: &'static [&'static str],
     first_pass_now: bool,
     wakes: wake::Wakes,
-    deliveries: Mutex<dispatch::Deliveries>,
+    deliveries: Mutex<dispatch::Routes>,
+    files: Mutex<dispatch::Routes>,
 }
 
 impl Default for Jobs {
@@ -356,6 +357,7 @@ impl Jobs {
             first_pass_now: false,
             wakes: wake::Wakes::default(),
             deliveries: Mutex::default(),
+            files: Mutex::default(),
         }
     }
 
@@ -374,6 +376,7 @@ impl Jobs {
             first_pass_now: false,
             wakes: wake::Wakes::default(),
             deliveries: Mutex::default(),
+            files: Mutex::default(),
         }
         .with_wake_pool(pool);
         let keepalive = leases.settings.keepalive;

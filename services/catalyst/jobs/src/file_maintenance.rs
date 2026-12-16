@@ -1,12 +1,10 @@
-//! One local job for Explore's cache and publication stores. Each operation
-//! owns its deadline while idle and leaves the schedule while it runs.
-//! A slow mount cannot queue a second pass or delay a different store.
+//! One dispatcher per server for local caches and leased shared stores.
+//! Each operation retains its own deadline, failure history and lease.
 use std::time::Duration;
 
-use futures::stream::{FuturesUnordered, StreamExt};
-use tokio::time::Instant;
+use crate::{JobBody, JobContext, Jobs, PeriodicCfg, boxed_body};
 
-use crate::{JobContext, Jobs, catch_panic, instrumentation::PeriodicJob};
+pub(super) const NAME: &str = "file-maintenance";
 
 #[derive(Default)]
 pub struct FileMaintenance {
@@ -15,13 +13,13 @@ pub struct FileMaintenance {
 
 struct Operation {
     name: &'static str,
-    every: Duration,
-    run: Box<dyn FnMut() -> crate::JobFuture<String> + Send>,
-    metrics: PeriodicJob,
+    cfg: PeriodicCfg,
+    fleet_wide: bool,
+    run: JobBody<String>,
 }
 
 impl FileMaintenance {
-    /// Register only configured stores. Names also identify the per-operation metrics.
+    /// Disposable caches belong to the serving process, including API-only nodes.
     pub fn register<F, Fut>(&mut self, name: &'static str, every: Duration, mut run: F)
     where
         F: FnMut() -> Fut + Send + 'static,
@@ -29,9 +27,23 @@ impl FileMaintenance {
     {
         self.work.push(Operation {
             name,
-            every,
-            run: Box::new(move || Box::pin(run())),
-            metrics: PeriodicJob::new(name),
+            cfg: PeriodicCfg::every(every).after_first_interval(),
+            fleet_wide: false,
+            run: boxed_body(move |_| run()),
+        });
+    }
+
+    /// The operation name identifies one shared resource in the lease namespace.
+    pub fn register_shared<F, Fut>(&mut self, name: &'static str, every: Duration, run: F)
+    where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<String>> + Send + 'static,
+    {
+        self.work.push(Operation {
+            name,
+            cfg: PeriodicCfg::every(every),
+            fleet_wide: true,
+            run: boxed_body(run),
         });
     }
 
@@ -39,64 +51,24 @@ impl FileMaintenance {
         if self.work.is_empty() {
             return;
         }
-        let start = Instant::now();
-        let immediate = jobs.first_pass_now();
-        jobs.spawn("file-maintenance", move |ctx| async move {
-            let mut waiting: Vec<_> = self
-                .work
-                .into_iter()
-                .map(|op| {
-                    let due = if immediate { start } else { start + op.every };
-                    (due, op)
-                })
-                .collect();
-            let mut running = FuturesUnordered::new();
-            loop {
-                let (index, deadline) = waiting
-                    .iter()
-                    .enumerate()
-                    .min_by_key(|(_, (due, _))| *due)
-                    .map(|(i, (due, _))| (i, *due))
-                    .unwrap_or((0, start));
-                tokio::select! {
-                    biased;
-                    _ = ctx.cancel.cancelled() => break,
-                    Some(op) = running.next(), if !running.is_empty() => {
-                        let op: Operation = op;
-                        waiting.push((Instant::now() + op.every, op));
-                    }
-                    _ = tokio::time::sleep_until(deadline), if !waiting.is_empty() => {
-                        let (_, op) = waiting.swap_remove(index);
-                        running.push(op.pass(ctx.clone()));
-                    }
+        for Operation {
+            name,
+            cfg,
+            fleet_wide,
+            mut run,
+        } in self.work
+        {
+            let interval = cfg.interval;
+            let body = boxed_body(move |ctx: JobContext| {
+                let fut = run(ctx.clone());
+                async move {
+                    ctx.progress(fut.await?);
+                    Ok(interval)
                 }
-            }
-            // The registry's shutdown deadline still bounds outstanding work.
-            while running.next().await.is_some() {}
-            Ok(())
-        });
-    }
-}
-
-impl Operation {
-    async fn pass(mut self, ctx: JobContext) -> Self {
-        let started = Instant::now();
-        let observation = self.metrics.begin();
-        let outcome = catch_panic(async { (self.run)().await }).await;
-        let (status, detail) = match outcome {
-            Ok(Ok(detail)) => ("success", detail),
-            Ok(Err(error)) => ("error", format!("{error:#}")),
-            Err(message) => ("panic", message),
-        };
-        observation.finish(status, started.elapsed());
-        let report = format!("{} {status}: {detail}", self.name);
-        if status != "success" {
-            tracing::warn!(operation = self.name, %status, %detail, "file maintenance failed");
-            ctx.error(&report);
+            });
+            jobs.register_route(&jobs.files, fleet_wide, name.into(), cfg, body);
         }
-        ctx.progress(report);
-        ctx.pass_done();
-        self
+        jobs.start_dispatcher(NAME, &jobs.files);
     }
 }
 
@@ -115,6 +87,86 @@ mod tests {
     async fn tick(duration: Duration) {
         advance(duration).await;
         tokio::task::yield_now().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn api_only_keeps_local_work_and_stands_shared_operations_down() {
+        let jobs = Jobs::new().with_fleet_jobs(false).with_first_pass_now(true);
+        let mut files = FileMaintenance::default();
+        files.register("cache", CACHE, || async { Ok("local".into()) });
+        files.register_shared("staging", HOUR, |_| async { panic!("ineligible") });
+        files.spawn(&jobs);
+        tick(Duration::ZERO).await;
+        let reports = jobs.file_maintenance_reports();
+        assert_eq!(reports[0].progress.as_deref(), Some("local"));
+        assert!(!reports[0].fleet_wide);
+        assert_eq!(reports[1].state, crate::JobState::StoodDown);
+        assert!(reports[1].fleet_wide);
+        assert_eq!(jobs.report()[0].passes, 1);
+        assert!(jobs.shutdown(CACHE).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn two_replicas_maintain_both_local_caches_and_transfer_each_shared_lease() {
+        let Some(pool) = catalyst_db::scratch::pool(4).await else {
+            return;
+        };
+        let settings = crate::LeaseSettings {
+            namespace: format!("files-{}", uuid::Uuid::new_v4()),
+            poll: Duration::from_millis(50),
+            ..Default::default()
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let start = |replica| {
+            let jobs = Jobs::with_leases(pool.clone(), settings.clone()).with_first_pass_now(true);
+            let mut files = FileMaintenance::default();
+            let local = tx.clone();
+            files.register("cache", CACHE, move || {
+                local.send((replica, "cache")).unwrap();
+                async { Ok("local".into()) }
+            });
+            for name in ["bundles", "imposters", "tombstones"] {
+                let tx = tx.clone();
+                files.register_shared(name, HOUR, move |ctx| {
+                    assert!(ctx.fence().is_some());
+                    tx.send((replica, name)).unwrap();
+                    async { Ok("shared".into()) }
+                });
+            }
+            files.spawn(&jobs);
+            jobs
+        };
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let owner = start(1);
+            for _ in 0..4 {
+                assert_eq!(rx.recv().await.unwrap().0, 1);
+            }
+            let standby = start(2);
+            assert_eq!(rx.recv().await.unwrap(), (2, "cache"));
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            assert!(rx.try_recv().is_err());
+            assert_eq!(
+                standby
+                    .file_maintenance_reports()
+                    .iter()
+                    .filter(|r| r.state == crate::JobState::Standby)
+                    .count(),
+                3
+            );
+            assert!(owner.shutdown(Duration::from_secs(3)).await.is_empty());
+            let mut acquired = Vec::new();
+            for _ in 0..3 {
+                acquired.push(rx.recv().await.unwrap());
+            }
+            acquired.sort();
+            assert_eq!(
+                acquired,
+                [(2, "bundles"), (2, "imposters"), (2, "tombstones")]
+            );
+            assert!(standby.shutdown(Duration::from_secs(3)).await.is_empty());
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test(start_paused = true)]

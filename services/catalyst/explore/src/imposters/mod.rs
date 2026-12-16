@@ -470,9 +470,10 @@ impl State {
             .publication_dir
             .clone()
             .map(|root| {
-                PublishedStore::open(root.clone(), IMPOSTERS, ledger.clone()).with_context(|| {
-                    format!("opening the imposter publications at {}", root.display())
-                })
+                PublishedStore::open_for_serve(root.clone(), IMPOSTERS, ledger.clone())
+                    .with_context(|| {
+                        format!("opening the imposter publications at {}", root.display())
+                    })
             })
             .transpose()?;
         let store = match &published {
@@ -495,10 +496,9 @@ impl State {
                         settings.store_root.display()
                     )
                 })?;
-                let sweep = store.clone();
-                tokio::task::spawn_blocking(move || sweep.maintenance_pass())
-                    .await
-                    .context("imposter store boot sweep")?;
+                if let Err(error) = store.maintenance_pass().await {
+                    tracing::warn!(error = %format!("{error:#}"), "imposter store boot sweep failed");
+                }
                 Some(store)
             }
         };

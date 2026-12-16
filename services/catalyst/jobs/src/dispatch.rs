@@ -1,4 +1,4 @@
-//! One notification dispatcher per eligible server. Modules register a
+//! Separate dispatchers for notifications and file maintenance. Modules register a
 //! bounded pass over durable work, never a task or a private scheduling loop.
 //! Queues keep their own lease names for upgrades and unequal replica capabilities.
 
@@ -18,7 +18,7 @@ use super::{
 const NAME: &str = "notification-dispatch";
 
 #[derive(Default)]
-pub(super) struct Deliveries {
+pub(super) struct Routes {
     handlers: Vec<Handler>,
 
     pending: Vec<Route>,
@@ -26,12 +26,14 @@ pub(super) struct Deliveries {
 }
 
 struct Handler {
+    fleet_wide: bool,
     name: String,
     registered: std::time::Instant,
     trace: Arc<parking_lot::Mutex<super::Trace>>,
 }
 
 struct Route {
+    fleet_wide: bool,
     trace: Arc<parking_lot::Mutex<super::Trace>>,
     name: String,
     cfg: PeriodicCfg,
@@ -51,7 +53,7 @@ impl Jobs {
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
         let pass = fixed_periodic_body(cfg.interval, body);
-        self.register_route(name.into(), cfg, pass);
+        self.register_route(&self.deliveries, true, name.into(), cfg, pass);
     }
 
     /// A source may have a separate deadline for remote reconciliation.
@@ -64,29 +66,38 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
     {
-        self.register_route(name.into(), cfg, boxed_body(body));
+        self.register_route(&self.deliveries, true, name.into(), cfg, boxed_body(body));
     }
 
-    fn register_route(&self, name: String, cfg: PeriodicCfg, body: JobBody<Duration>) {
-        let eligible = self.eligible_for_lease(&name);
-        let mut routes = self.deliveries.lock();
-        assert!(!routes.started, "notification dispatcher already started");
+    pub(super) fn register_route(
+        &self,
+        group: &parking_lot::Mutex<Routes>,
+        fleet_wide: bool,
+        name: String,
+        cfg: PeriodicCfg,
+        body: JobBody<Duration>,
+    ) {
+        let eligible = !fleet_wide || self.eligible_for_lease(&name);
+        let leased = fleet_wide && self.leases.is_some();
+        let mut routes = group.lock();
+        assert!(!routes.started, "dispatcher already started");
         assert!(
             !routes.handlers.iter().any(|h| h.name == name),
-            "duplicate notification route {name}"
+            "duplicate route {name}"
         );
         let trace = Arc::new(parking_lot::Mutex::new(super::Trace {
             state: if !eligible {
                 Some(super::JobState::StoodDown)
-            } else if self.leases.is_some() {
+            } else if leased {
                 Some(super::JobState::Standby)
             } else {
                 None
             },
-            fleet_wide: true,
+            fleet_wide,
             ..Default::default()
         }));
         routes.handlers.push(Handler {
+            fleet_wide,
             name: name.clone(),
             registered: std::time::Instant::now(),
             trace: trace.clone(),
@@ -94,16 +105,17 @@ impl Jobs {
         if !eligible {
             return;
         }
-        if self.leases.is_some() {
+        if leased {
             self.leased.lock().push(name.clone());
         }
         let cfg = self.periodic_cfg(cfg);
         routes.pending.push(Route {
+            fleet_wide,
             trace,
             wake: self.subscribe(&cfg),
             guard: None,
             due: Instant::now()
-                + if self.leases.is_some() {
+                + if leased {
                     Duration::ZERO
                 } else {
                     cfg.first_delay(&name)
@@ -128,7 +140,21 @@ impl Jobs {
 
     /// Handler observations are separate from running task registrations.
     pub fn delivery_reports(&self) -> Vec<super::JobReport> {
-        self.deliveries
+        Self::reports(&self.deliveries)
+    }
+
+    pub fn file_maintenance_reports(&self) -> Vec<super::JobReport> {
+        Self::reports(&self.files)
+    }
+
+    pub fn handler_names(&self) -> Vec<String> {
+        let mut names = self.delivery_names();
+        names.extend(self.files.lock().handlers.iter().map(|h| h.name.clone()));
+        names
+    }
+
+    fn reports(group: &parking_lot::Mutex<Routes>) -> Vec<super::JobReport> {
+        group
             .lock()
             .handlers
             .iter()
@@ -141,7 +167,7 @@ impl Jobs {
                     progress: t.progress.clone(),
                     last_error: t.lease_error.clone().or_else(|| t.last_error.clone()),
                     passes: t.passes,
-                    fleet_wide: true,
+                    fleet_wide: h.fleet_wide,
                 }
             })
             .collect()
@@ -149,8 +175,12 @@ impl Jobs {
 
     /// Start after all modules register. A plain API replica has no routes.
     pub fn start_notification_dispatcher(&self) {
+        self.start_dispatcher(NAME, &self.deliveries);
+    }
+
+    pub(super) fn start_dispatcher(&self, name: &'static str, group: &parking_lot::Mutex<Routes>) {
         let routes = {
-            let mut routes = self.deliveries.lock();
+            let mut routes = group.lock();
             if routes.started {
                 return;
             }
@@ -170,7 +200,7 @@ impl Jobs {
         // have theirs, even if several different topics arrived together.
         let signal = self.subscribe(&topics).unwrap_or_default();
         let leases = self.leases.clone();
-        self.spawn(NAME, move |ctx| dispatch(ctx, routes, signal, leases));
+        self.spawn(name, move |ctx| dispatch(ctx, routes, signal, leases));
     }
 }
 
@@ -268,7 +298,8 @@ impl Route {
 
     async fn run(mut self, ctx: JobContext, leases: Option<Arc<Leases>>) -> Self {
         self.earliest_wake = None;
-        if let Some(leases) = leases
+        if self.fleet_wide
+            && let Some(leases) = leases
             && self.guard.is_none()
         {
             match leases.try_acquire(&self.name).await {
@@ -277,7 +308,7 @@ impl Route {
                     self.guard = guard;
                 }
                 Err(error) => {
-                    tracing::warn!(route = %self.name, %error, "notification lease unavailable");
+                    tracing::warn!(route = %self.name, %error, "handler lease unavailable");
                     self.trace.lock().lease_error = Some(format!("lease unavailable: {error}"));
                 }
             }
@@ -330,7 +361,7 @@ impl Route {
             // details visible without changing the handler's retry history.
             if let Err(error) = outcome {
                 tracing::warn!(route = %self.name, error = %format_args!("{error:#}"),
-                    "notification handler returned an error during lease loss");
+                    "handler returned an error during lease loss");
             }
             measure.finish("interrupted", started.elapsed());
             self.trace.lock().state = Some(super::JobState::Standby);
@@ -357,7 +388,10 @@ impl Route {
         if let Some(error) = error {
             self.failures = self.failures.saturating_add(1);
             self.due = now + self.cfg.wait_after_failure(self.failures);
-            tracing::warn!(route = %self.name, %error, "notification handler failed");
+            tracing::warn!(route = %self.name, %error, "handler failed");
+            if ctx.name.as_ref() == super::file_maintenance::NAME {
+                ctx.error(format!("{}: {error}", self.name));
+            }
             self.trace.lock().last_error = Some(error);
         }
         {
@@ -367,7 +401,12 @@ impl Route {
                 trace.progress = Some(outcome.to_owned());
             }
         }
-        ctx.progress(format!("{}: {outcome}", self.name));
+        let detail = if ctx.name.as_ref() == super::file_maintenance::NAME {
+            self.trace.lock().progress.clone().unwrap_or_default()
+        } else {
+            outcome.to_owned()
+        };
+        ctx.progress(format!("{}: {detail}", self.name));
         ctx.pass_done();
         self
     }

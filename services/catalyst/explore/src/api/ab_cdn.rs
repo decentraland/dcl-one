@@ -978,13 +978,14 @@ impl Cache {
         let (supply, store, published) = match published {
             Some(root) => {
                 crate::publication::warn_left_behind("AB_CDN_CACHE_DIR", &dir, "ASSET_BUNDLES_DIR");
-                let published = PublishedStore::open(root.clone(), ASSET_BUNDLES, ledger.clone())
-                    .with_context(|| {
-                    format!(
-                        "opening the asset-bundle publications at {}",
-                        root.display()
-                    )
-                })?;
+                let published =
+                    PublishedStore::open_for_serve(root.clone(), ASSET_BUNDLES, ledger.clone())
+                        .with_context(|| {
+                            format!(
+                                "opening the asset-bundle publications at {}",
+                                root.display()
+                            )
+                        })?;
                 (
                     Supply::shared(published.clone(), MEM_CACHE_BYTES),
                     None,
@@ -2283,13 +2284,16 @@ impl Cache {
         published.register_staging_sweep(files, "ab-cdn-staging-sweep");
         // The row sweep is independent of the mount and can run even if staging fails.
         if let Some(manifests) = self.manifests.clone() {
-            files.register(
+            files.register_shared(
                 "ab-cdn-tombstones",
                 crate::publication::STAGING_SWEEP_INTERVAL,
-                move || {
+                move |ctx| {
                     let manifests = manifests.clone();
                     async move {
-                        let swept = manifests.sweep_tombstones(TOMBSTONE_RETENTION).await?;
+                        let swept = tokio::select! {
+                            result = manifests.sweep_tombstones(TOMBSTONE_RETENTION, ctx.fence()) => result?,
+                            _ = ctx.cancel.cancelled() => return Ok("cancelled".into()),
+                        };
                         Ok(format!("removed {swept} old manifest tombstones"))
                     }
                 },
@@ -3003,9 +3007,7 @@ mod tests {
         }
         std::fs::write(&staging, b"not a directory").unwrap();
 
-        let jobs = crate::jobs::Jobs::new()
-            .with_fleet_jobs(false)
-            .with_first_pass_now(true);
+        let jobs = crate::jobs::Jobs::new().with_first_pass_now(true);
         let mut files = crate::jobs::file_maintenance::FileMaintenance::default();
         cache.register_cleanup(&mut files);
         files.spawn(&jobs);

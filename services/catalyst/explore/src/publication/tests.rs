@@ -907,6 +907,12 @@ async fn the_staging_sweep_spares_young_files_and_quarantine() {
         &staging.join("young"),
         STAGING_MAX_AGE + Duration::from_secs(60),
     );
+    let serving =
+        PublishedStore::open_for_serve(root.clone(), ASSET_BUNDLES, MemoryLedger::shared())
+            .unwrap();
+    assert_eq!(names(&staging), vec!["dir", "young"]);
+    assert_eq!(serving.sweep_staging_until(|| true).unwrap(), (0, 0));
+    assert_eq!(names(&staging), vec!["dir", "young"]);
     store_at(&root);
     assert_eq!(names(&staging), vec!["dir"]);
     assert_eq!(names(&quarantined), vec!["k.abc"]);

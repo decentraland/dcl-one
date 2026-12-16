@@ -27,8 +27,7 @@ use std::future::Future;
 use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result};
 use bytes::Bytes;
@@ -40,6 +39,7 @@ use crate::publication::Outcome;
 const EVICT_MIN_AGE: Duration = Duration::from_secs(3600);
 const SWEEP_MAX_AGE: Duration = Duration::from_secs(86400);
 const EVICT_MIN_INTERVAL: Duration = Duration::from_secs(60);
+const RECONCILE_INTERVAL: Duration = Duration::from_secs(3600);
 const MAX_DEPTH: usize = 8;
 /// Failed reads in a row after which an entry is taken for unreadable for good.
 const READ_FAILURES_BEFORE_EVICTION: u32 = 3;
@@ -58,13 +58,17 @@ const LANDING_SHED_LOG_INTERVAL: Duration = Duration::from_secs(60);
 pub struct FileCache {
     root: PathBuf,
     max_bytes: u64,
-    bytes: AtomicU64,
-    entries: AtomicU64,
+    usage: Mutex<Usage>,
     touched: Mutex<HashSet<String>>,
-    evicting: AtomicBool,
-    last_evict: Mutex<Option<Instant>>,
+    maintenance: Arc<tokio::sync::Mutex<ScanState>>,
     /// Consecutive failed reads per entry, bounded by [`MAX_TRACKED_READ_FAILURES`].
     read_failures: Mutex<HashMap<String, u32>>,
+}
+
+#[derive(Default)]
+struct ScanState {
+    last_pressure_attempt: Option<Instant>,
+    last_success: Option<Instant>,
 }
 
 #[derive(Default, Debug, Clone, Copy)]
@@ -90,11 +94,9 @@ impl FileCache {
         Self {
             root,
             max_bytes,
-            bytes: AtomicU64::new(0),
-            entries: AtomicU64::new(0),
+            usage: Mutex::default(),
             touched: Mutex::new(HashSet::new()),
-            evicting: AtomicBool::new(false),
-            last_evict: Mutex::new(None),
+            maintenance: Arc::default(),
             read_failures: Mutex::new(HashMap::new()),
         }
     }
@@ -109,10 +111,13 @@ impl FileCache {
 
     /// Counters maintained by eviction passes and landings; no filesystem work.
     pub fn usage_snapshot(&self) -> Usage {
-        Usage {
-            bytes: self.bytes.load(Ordering::Relaxed),
-            entries: self.entries.load(Ordering::Relaxed),
-        }
+        *self.usage.lock()
+    }
+
+    fn record_landing(&self, len: usize) {
+        let mut usage = self.usage.lock();
+        usage.bytes += len as u64;
+        usage.entries += 1;
     }
 
     pub fn store_dir(&self) -> PathBuf {
@@ -147,15 +152,20 @@ impl FileCache {
         self.touched.lock().insert(rel.to_string());
     }
 
-    pub fn flush_touches(&self) {
-        let keys: Vec<String> = std::mem::take(&mut *self.touched.lock())
-            .into_iter()
-            .collect();
+    fn flush_touches(&self) -> Result<()> {
+        let keys = std::mem::take(&mut *self.touched.lock());
+        let mut failure = None;
         for rel in keys {
-            if let Some(path) = self.path(&rel) {
-                touch(&path);
+            if let Some(path) = self.path(&rel)
+                && let Err(e) = std::fs::File::open(&path).and_then(|file| {
+                    file.set_times(std::fs::FileTimes::new().set_modified(SystemTime::now()))
+                })
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                failure.get_or_insert_with(|| anyhow::anyhow!("touching {}: {e}", path.display()));
             }
         }
+        failure.map_or(Ok(()), Err)
     }
 
     /// Moves `store/<rel>` to `quarantined/<rel>`; `Ok(false)` when absent.
@@ -260,16 +270,15 @@ impl FileCache {
         tokio::fs::rename(&tmp, &target)
             .await
             .with_context(|| format!("landing {}", target.display()))?;
-        self.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
-        self.entries.fetch_add(1, Ordering::Relaxed);
-        self.spawn_evict_if_over_budget();
+        self.record_landing(bytes.len());
+        drop(self.spawn_evict_if_over_budget());
         Ok(())
     }
 
     /// [`Self::land`] for blocking callers (a bake harvest): the bytes are
     /// written to the store's own `tmp/`, so the final rename never crosses
-    /// a filesystem whatever the source of the bytes. The caller runs an
-    /// eviction pass when it is done.
+    /// a filesystem whatever the source of the bytes. The caller runs a
+    /// budget check when it is done.
     pub fn land_blocking(&self, rel: &str, bytes: &[u8]) -> Result<()> {
         use std::io::Write as _;
         let target = self
@@ -293,93 +302,83 @@ impl FileCache {
             let _ = std::fs::remove_file(&tmp);
         }
         written?;
-        self.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
-        self.entries.fetch_add(1, Ordering::Relaxed);
+        self.record_landing(bytes.len());
         Ok(())
     }
 
-    pub fn spawn_evict_if_over_budget(self: &Arc<Self>) {
-        if self.bytes.load(Ordering::Relaxed) <= self.max_bytes {
-            return;
+    /// Reserve the scan before submitting blocking work so a burst of landings
+    /// (including a bake harvest) cannot fill the blocking pool with waiters.
+    pub(crate) fn spawn_evict_if_over_budget(
+        self: &Arc<Self>,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        if self.usage_snapshot().bytes <= self.max_bytes {
+            return None;
         }
-        if self
-            .last_evict
-            .lock()
+        let mut state = self.maintenance.clone().try_lock_owned().ok()?;
+        if state
+            .last_pressure_attempt
             .is_some_and(|at| at.elapsed() < EVICT_MIN_INTERVAL)
         {
-            return;
-        }
-        if self
-            .evicting
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return;
+            return None;
         }
         let store = self.clone();
-        tokio::task::spawn_blocking(move || {
-            let _ = store.evict_pass();
-            store.evicting.store(false, Ordering::Release);
-        });
+        Some(tokio::task::spawn_blocking(move || {
+            if let Err(error) = store.run_maintenance(&mut state, false) {
+                tracing::warn!(root = %store.root.display(), error = %format!("{error:#}"), "cache eviction failed");
+            }
+        }))
     }
 
     pub fn evict_file(&self, path: &Path) -> std::io::Result<()> {
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let target = self
-            .evicted_dir()
-            .join(format!("{}-{}", uuid::Uuid::new_v4(), name));
+        let target = self.evicted_dir().join(uuid::Uuid::new_v4().to_string());
         std::fs::rename(path, &target)?;
-        let _ = std::fs::remove_file(&target);
-        Ok(())
+        std::fs::remove_file(target)
     }
 
-    /// A full scan of the store (for tests and the status route's cold start).
-    pub fn usage(&self) -> Usage {
+    #[cfg(test)]
+    fn usage(&self) -> Usage {
         let mut usage = Usage::default();
-        for (_, _, len) in self.scan() {
+        for (_, _, len) in self.scan().unwrap() {
             usage.bytes += len;
             usage.entries += 1;
         }
         usage
     }
 
-    pub(crate) fn scan(&self) -> Vec<(PathBuf, SystemTime, u64)> {
+    fn scan(&self) -> Result<Vec<(PathBuf, SystemTime, u64)>> {
         let mut entries = Vec::new();
         let mut stack = vec![(self.store_dir(), 0usize)];
         while let Some((dir, depth)) = stack.pop() {
-            let Ok(rd) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in rd.flatten() {
-                let Ok(md) = entry.metadata() else { continue };
+            let rd =
+                std::fs::read_dir(&dir).with_context(|| format!("listing {}", dir.display()))?;
+            for entry in rd {
+                let entry = entry?;
+                let Some(md) = metadata_if_present(&entry)? else {
+                    continue;
+                };
                 if md.is_dir() {
                     if depth < MAX_DEPTH {
                         stack.push((entry.path(), depth + 1));
                     }
                 } else if md.is_file() {
-                    entries.push((entry.path(), md.modified().unwrap_or(UNIX_EPOCH), md.len()));
+                    entries.push((entry.path(), md.modified()?, md.len()));
                 }
             }
         }
-        entries
+        Ok(entries)
     }
 
-    /// Oldest-first eviction down to the budget, entries younger than an
-    /// hour protected; answers the total bytes left.
-    pub fn evict_pass(&self) -> Result<u64> {
-        self.flush_touches();
-        Ok(self.evict_scanned(self.scan()))
-    }
-
-    /// An entry gone since the scan (removed by a concurrent pass or a
-    /// quarantine) counts as freed, so the pass does not evict further
-    /// entries for bytes that are already gone.
-    fn evict_scanned(&self, mut entries: Vec<(PathBuf, SystemTime, u64)>) -> u64 {
+    /// An entry already quarantined counts toward the budget reduction, but
+    /// only files removed by this pass count toward the reported savings.
+    fn evict_scanned(
+        &self,
+        mut entries: Vec<(PathBuf, SystemTime, u64)>,
+        before: Usage,
+    ) -> Result<Usage> {
         let mut total: u64 = entries.iter().map(|e| e.2).sum();
         let mut remaining = entries.len() as u64;
+        let mut freed = Usage::default();
+        let mut failure = None;
         if total > self.max_bytes {
             entries.sort_by_key(|e| e.1);
             let now = SystemTime::now();
@@ -388,15 +387,18 @@ impl FileCache {
                     break;
                 }
                 if now.duration_since(mtime).unwrap_or_default() < EVICT_MIN_AGE {
-                    continue;
+                    break;
                 }
                 match self.evict_file(&path) {
-                    Ok(()) => tracing::info!(path = %path.display(), len, "evicted"),
-                    // NotFound also answers a missing `evicted` directory:
-                    // only an entry no longer in the store is freed.
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.exists() => {}
+                    Ok(()) => {
+                        freed.bytes += len;
+                        freed.entries += 1;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.try_exists()? => {}
                     Err(e) => {
-                        tracing::warn!(path = %path.display(), error = %e, "eviction failed");
+                        failure.get_or_insert_with(|| {
+                            anyhow::anyhow!("evicting {}: {e}", path.display())
+                        });
                         continue;
                     }
                 }
@@ -404,46 +406,44 @@ impl FileCache {
                 remaining -= 1;
             }
         }
-        self.drain_evicted();
-        self.bytes.store(total, Ordering::Relaxed);
-        self.entries.store(remaining, Ordering::Relaxed);
-        *self.last_evict.lock() = Some(Instant::now());
-        total
+        // Preserve landings concurrent with the walk. As with replacements,
+        // over-counting is conservative and corrected by the next scan.
+        let mut usage = self.usage.lock();
+        usage.bytes = total + (usage.bytes - before.bytes);
+        usage.entries = remaining + (usage.entries - before.entries);
+        failure.map_or(Ok(freed), Err)
     }
 
-    fn drain_evicted(&self) {
-        let Ok(rd) = std::fs::read_dir(self.evicted_dir()) else {
-            return;
-        };
-        for entry in rd.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                let _ = std::fs::remove_dir_all(&path);
-            } else {
-                let _ = std::fs::remove_file(&path);
-            }
-        }
-    }
-
-    /// Drops leftovers of interrupted landings older than a day.
-    pub fn sweep_transient(&self) {
-        self.drain_evicted();
+    fn sweep_transient(&self) -> Result<usize> {
+        let mut removed = 0;
         let cutoff = SystemTime::now() - SWEEP_MAX_AGE;
-        let Ok(rd) = std::fs::read_dir(self.tmp_dir()) else {
-            return;
-        };
-        for entry in rd.flatten() {
-            let Ok(md) = entry.metadata() else { continue };
-            if md.modified().map(|m| m > cutoff).unwrap_or(false) {
-                continue;
-            }
-            let path = entry.path();
-            if md.is_dir() {
-                let _ = std::fs::remove_dir_all(&path);
-            } else {
-                let _ = std::fs::remove_file(&path);
+        for (dir, stale_only) in [(self.evicted_dir(), false), (self.tmp_dir(), true)] {
+            for entry in
+                std::fs::read_dir(&dir).with_context(|| format!("listing {}", dir.display()))?
+            {
+                let entry = entry?;
+                let Some(md) = metadata_if_present(&entry)? else {
+                    continue;
+                };
+                if stale_only && md.modified()? > cutoff {
+                    continue;
+                }
+                let result = if md.is_dir() {
+                    std::fs::remove_dir_all(entry.path())
+                } else {
+                    std::fs::remove_file(entry.path())
+                };
+                match result {
+                    Ok(()) => removed += 1,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(e)
+                            .with_context(|| format!("removing {}", entry.path().display()));
+                    }
+                }
             }
         }
+        Ok(removed)
     }
 
     pub(crate) fn register_maintenance(
@@ -454,25 +454,60 @@ impl FileCache {
         let store = self.clone();
         files.register(name, Duration::from_secs(600), move || {
             let store = store.clone();
-            async move {
-                tokio::task::spawn_blocking(move || store.maintenance_pass())
-                    .await
-                    .context("cache maintenance")?;
-                Ok("checked transient files and cache budget".into())
-            }
+            async move { store.maintenance_pass().await }
         });
     }
 
-    /// The periodic pass: sweep, then evict if over budget (blocking work).
-    pub fn maintenance_pass(&self) {
-        self.sweep_transient();
-        let _ = self.evict_pass();
+    pub(crate) async fn maintenance_pass(self: &Arc<Self>) -> Result<String> {
+        let mut state = self.maintenance.clone().lock_owned().await;
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || store.run_maintenance(&mut state, true))
+            .await
+            .context("cache maintenance")?
+    }
+
+    fn run_maintenance(&self, state: &mut ScanState, periodic: bool) -> Result<String> {
+        let start = Instant::now();
+        // A broken temporary directory must not prevent budget enforcement.
+        let transient = if periodic {
+            self.sweep_transient()
+        } else {
+            Ok(0)
+        };
+        self.flush_touches()?;
+        let before = self.usage_snapshot();
+        let pressure = before.bytes > self.max_bytes;
+        let reconcile = periodic
+            && state
+                .last_success
+                .is_none_or(|t| t.elapsed() >= RECONCILE_INTERVAL);
+        let (reason, freed) = if pressure || reconcile {
+            if pressure {
+                state.last_pressure_attempt = Some(Instant::now());
+            }
+            let freed = self.evict_scanned(self.scan()?, before)?;
+            state.last_success = Some(Instant::now());
+            (if pressure { "over_budget" } else { "reconcile" }, freed)
+        } else {
+            ("under_budget", Usage::default())
+        };
+        let usage = self.usage_snapshot();
+        let transient = transient?;
+        tracing::info!(root = %self.root.display(), reason, transient, files_evicted = freed.entries,
+            bytes_freed = freed.bytes, bytes = usage.bytes, budget = self.max_bytes,
+            duration_ms = start.elapsed().as_millis(), "cache maintenance");
+        Ok(format!(
+            "{reason} transient={transient} files_evicted={} bytes_freed={} bytes={} budget={}",
+            freed.entries, freed.bytes, usage.bytes, self.max_bytes
+        ))
     }
 }
 
-fn touch(path: &Path) {
-    if let Ok(f) = std::fs::File::open(path) {
-        let _ = f.set_times(std::fs::FileTimes::new().set_modified(SystemTime::now()));
+fn metadata_if_present(entry: &std::fs::DirEntry) -> Result<Option<std::fs::Metadata>> {
+    match entry.metadata() {
+        Ok(md) => Ok(Some(md)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("inspecting {}", entry.path().display())),
     }
 }
 
@@ -1026,7 +1061,7 @@ impl<K: Clone + Hash + Eq> Supply<K> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     pub(crate) struct TempDir(pub PathBuf);
 
@@ -1096,14 +1131,114 @@ pub(crate) mod tests {
         assert_eq!(c.path("a/b").unwrap(), dir.0.join("root/store/a/b"));
     }
 
-    #[test]
-    fn evicts_oldest_first_until_under_budget() {
+    #[tokio::test]
+    async fn under_budget_skips_full_walks_but_still_sweeps_and_reconciles_hourly() {
+        let dir = tempdir("cache-reconcile");
+        let store = cache(&dir, 100);
+        put(&store, "a", 20, Duration::ZERO);
+        assert!(
+            store
+                .maintenance_pass()
+                .await
+                .unwrap()
+                .starts_with("reconcile")
+        );
+        put(&store, "untracked", 10, Duration::ZERO);
+        let stale = store.tmp_dir().join("old");
+        std::fs::write(&stale, b"x").unwrap();
+        set_mtime(&stale, SWEEP_MAX_AGE * 2);
+        let report = store.maintenance_pass().await.unwrap();
+        assert!(report.contains("under_budget transient=1"));
+        assert!(!stale.exists());
+        assert_eq!(store.usage_snapshot().bytes, 20);
+        store.maintenance.lock().await.last_success = Some(Instant::now() - RECONCILE_INTERVAL);
+        assert!(
+            store
+                .maintenance_pass()
+                .await
+                .unwrap()
+                .contains("bytes=30 budget=100")
+        );
+    }
+
+    #[tokio::test]
+    async fn protected_entries_retry_on_the_timer_without_new_landings() {
+        let dir = tempdir("cache-retry");
+        let store = cache(&dir, 10);
+        let young = put(&store, "young", 20, Duration::ZERO);
+        store.maintenance_pass().await.unwrap();
+        assert!(young.exists());
+        set_mtime(&young, EVICT_MIN_AGE * 2);
+        let report = store.maintenance_pass().await.unwrap();
+        assert!(
+            report.contains("files_evicted=1 bytes_freed=20 bytes=0 budget=10"),
+            "{report}"
+        );
+        assert!(!young.exists());
+    }
+
+    #[tokio::test]
+    async fn landings_bakes_and_periodic_work_share_one_guard() {
+        let dir = tempdir("cache-guard");
+        let store = cache(&dir, 10);
+        let lock = store.maintenance.lock().await;
+        store.land("a", &[0; 20]).await.unwrap();
+        store.land_blocking("b", &[0; 10]).unwrap();
+        assert!(store.spawn_evict_if_over_budget().is_none());
+        let scheduled = store.maintenance_pass();
+        tokio::pin!(scheduled);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut scheduled)
+                .await
+                .is_err()
+        );
+        drop(lock);
+        assert!(scheduled.await.unwrap().contains("bytes=30 budget=10"));
+        assert!(
+            store.spawn_evict_if_over_budget().is_none(),
+            "pressure scans are throttled"
+        );
+        store.maintenance.lock().await.last_pressure_attempt = None;
+        set_mtime(&store.path("a").unwrap(), EVICT_MIN_AGE * 2);
+        store.spawn_evict_if_over_budget().unwrap().await.unwrap();
+        assert_eq!(store.usage_snapshot().bytes, 10);
+    }
+
+    #[tokio::test]
+    async fn failed_scan_preserves_counters_and_releases_the_guard() {
+        let dir = tempdir("cache-failure");
+        let store = cache(&dir, 10);
+        store.land_blocking("a", &[0; 20]).unwrap();
+        let saved = store.root().join("saved");
+        std::fs::rename(store.store_dir(), &saved).unwrap();
+        assert!(
+            store
+                .maintenance_pass()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("listing")
+        );
+        assert_eq!(store.usage_snapshot().bytes, 20);
+        assert!(store.maintenance.try_lock().unwrap().last_success.is_none());
+        std::fs::rename(saved, store.store_dir()).unwrap();
+        set_mtime(&store.path("a").unwrap(), EVICT_MIN_AGE * 2);
+        std::fs::remove_dir(store.tmp_dir()).unwrap();
+        assert!(store.maintenance_pass().await.is_err());
+        assert_eq!(store.usage_snapshot().bytes, 0, "eviction still ran");
+        store.init().unwrap();
+        store.maintenance_pass().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn evicts_oldest_first_until_under_budget() {
         let dir = tempdir("evict");
         let store = cache(&dir, 250);
         let oldest = put(&store, "0/a", 100, Duration::from_secs(4 * 3600));
         let middle = put(&store, "0/b", 100, Duration::from_secs(3 * 3600));
         let newest = put(&store, "1/c", 100, Duration::from_secs(2 * 3600));
-        let total = store.evict_pass().unwrap();
+        store.maintenance_pass().await.unwrap();
+        let total = store.usage_snapshot().bytes;
         assert!(total <= 250);
         assert!(!oldest.exists());
         assert!(middle.exists());
@@ -1118,21 +1253,22 @@ pub(crate) mod tests {
         let gone = put(&store, "0/a", 100, Duration::from_secs(4 * 3600));
         let kept = put(&store, "0/b", 100, Duration::from_secs(3 * 3600));
         put(&store, "1/c", 100, Duration::from_secs(2 * 3600));
-        let scanned = store.scan();
+        let scanned = store.scan().unwrap();
         std::fs::remove_file(&gone).unwrap();
-        assert_eq!(store.evict_scanned(scanned), 200);
+        let freed = store.evict_scanned(scanned, Usage::default()).unwrap();
+        assert_eq!(freed.bytes, 0);
         assert!(kept.exists());
         let usage = store.usage_snapshot();
         assert_eq!((usage.entries, usage.bytes), (2, 200));
     }
 
-    #[test]
-    fn young_entries_are_protected() {
+    #[tokio::test]
+    async fn young_entries_are_protected() {
         let dir = tempdir("young");
         let store = cache(&dir, 50);
         let young = put(&store, "0/y", 100, Duration::ZERO);
         let old = put(&store, "0/o", 100, Duration::from_secs(2 * 3600));
-        store.evict_pass().unwrap();
+        store.maintenance_pass().await.unwrap();
         assert!(young.exists());
         assert!(!old.exists());
     }
@@ -1144,7 +1280,7 @@ pub(crate) mod tests {
         let path_a = put(&store, "0/a", 100, Duration::from_secs(4 * 3600));
         let path_b = put(&store, "0/b", 100, Duration::from_secs(2 * 3600));
         assert!(store.read_hit("0/a").await.is_some());
-        store.evict_pass().unwrap();
+        store.maintenance_pass().await.unwrap();
         assert!(path_a.exists());
         assert!(!path_b.exists());
     }
@@ -1156,7 +1292,7 @@ pub(crate) mod tests {
         assert_eq!(store.usage_snapshot().entries, 0);
         put(&store, "0/a", 10, Duration::ZERO);
         put(&store, "3/deep/b", 20, Duration::ZERO);
-        store.evict_pass().unwrap();
+        store.maintenance_pass().await.unwrap();
         let usage = store.usage_snapshot();
         assert_eq!((usage.entries, usage.bytes), (2, 30));
         store.land("1/c", &[0u8; 20]).await.unwrap();
@@ -1176,7 +1312,7 @@ pub(crate) mod tests {
         set_mtime(&stale, Duration::from_secs(2 * 86400));
         let fresh = store.tmp_dir().join("fresh");
         std::fs::write(&fresh, b"x").unwrap();
-        store.sweep_transient();
+        store.sweep_transient().unwrap();
         assert!(!stale.exists());
         assert!(fresh.exists());
         let present = put(&store, "0/p", 8, Duration::ZERO);
