@@ -168,8 +168,9 @@ function checkLegacy(venue: Extract<EthereumVenue, { kind: "legacy" }>, chainId:
   if (!ADDRESS.test(venue.nft)) mismatch("contract");
   const land = landNetwork(chainId);
   const nft = venue.nft.toLowerCase();
-  // The token is the reviewed one: never MANA, a venue, the controller or the account itself.
-  const notTokens = [manaToken(chainId).address, book.address, land.nameController, land.nameRegistrar, account, ZERO_ADDRESS];
+  // The token is the reviewed one: never MANA, a venue, the controller or the account itself. The registrar is the NAMEs'
+  // own contract, so it is one.
+  const notTokens = [manaToken(chainId).address, book.address, land.nameController, account, ZERO_ADDRESS];
   if (notTokens.some((address) => address.toLowerCase() === nft)) mismatch("contract");
   if (venue.tokenId < 0n || venue.price <= 0n) mismatch("intent");
   // An Estate is bought only against the composition the account reviewed; nothing else carries a fingerprint.

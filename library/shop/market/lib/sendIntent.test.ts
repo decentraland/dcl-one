@@ -213,8 +213,18 @@ describe("checkEthereumPurchaseIntent", () => {
       expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.legacy, marketplace: OTHER } as EthereumVenue), CHAIN_ID, NOW))).toBe("venue");
     });
 
-    it("should refuse MANA as the token", () => {
-      expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.legacy, nft: MANA } as EthereumVenue), CHAIN_ID, NOW))).toBe("contract");
+    it.each([
+      ["MANA", MANA],
+      ["the marketplace", LEGACY],
+      ["the NAMEs' controller", CONTROLLER],
+      ["the account", ACCOUNT],
+    ])("should refuse %s as the token", (_, nft) => {
+      expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.legacy, nft } as EthereumVenue), CHAIN_ID, NOW))).toBe("contract");
+    });
+
+    it("should take a NAME, which its owner sells like any other token", () => {
+      const nft = landNetwork(CHAIN_ID).nameRegistrar.toLowerCase();
+      expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.legacy, nft } as EthereumVenue), CHAIN_ID, NOW))).toBe("passed");
     });
 
     it("should refuse an Estate without the fingerprint read on open", () => {
