@@ -1059,7 +1059,7 @@ async fn an_empty_recap_needs_both_trade_and_sale_publications_and_polygon_compl
 }
 
 #[tokio::test]
-async fn shadow_seeds_missing_lanes_once_before_publication() {
+async fn shadow_seeds_missing_lanes_once_and_resumes_from_each_cursor() {
     let Some(db) = OwnDatabase::create("activity_seed").await else {
         return;
     };
@@ -1077,22 +1077,31 @@ async fn shadow_seeds_missing_lanes_once_before_publication() {
             .await
             .unwrap();
     }
-    let rows = sqlx::query_as::<_, (bool, String, i64)>(
-        "SELECT live,source,position FROM credits.shop_activity_progress
-         WHERE source LIKE 'matic:%' ORDER BY live,source",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        rows,
+    let positions = async || {
+        sqlx::query_as::<_, (bool, String, i64)>(
+            "SELECT live,source,position FROM credits.shop_activity_progress
+             WHERE source LIKE 'matic:%' ORDER BY live,source",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    };
+    let expected = |raw: i64, sale: i64| {
         vec![
-            (false, "matic:collection".into(), 40),
-            (false, "matic:raw".into(), 12),
-            (false, "matic:sale".into(), 40),
-            (true, "matic:sale".into(), 8),
+            (false, String::from("matic:collection"), 40),
+            (false, String::from("matic:raw"), raw),
+            (false, String::from("matic:sale"), sale),
+            (true, String::from("matic:sale"), 8),
         ]
-    );
+    };
+    assert_eq!(positions().await, expected(12, 40));
+
+    // Once the indexes publish, each ready lane can advance one 512-block page.
+    test_support::publish(pool, ChainNet::Matic, 1024).await;
+    chain::observe(pool, &s, ChainNet::Matic, 0, 1024, 100)
+        .await
+        .unwrap();
+    assert_eq!(positions().await, expected(12 + 512, 40 + 512));
     db.drop().await;
 }
 
