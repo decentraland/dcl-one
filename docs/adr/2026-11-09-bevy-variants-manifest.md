@@ -120,8 +120,9 @@ Classes:
   beside it at `{path}.br`, stored with `Content-Encoding: br`. A CDN does not
   pick the copy by `Accept-Encoding`, so a reader asks for `{path}.br` by name.
 - `a`, an audio clip: Ogg Vorbis with one channel, the average of the original's
-  channels, at the original's sample rate. Only `.mp3` and `.ogg` originals
-  with more than one channel get one: a `.wav` or `.flac` original is
+  channels, at the original's sample rate. abgen keeps a variant only for a
+  multichannel `.mp3` or `.ogg` when the encoded copy is smaller than the
+  original. A `.wav` or `.flac` original is
   sample-exact, and the Explorer's decoder returns an Ogg stream with the
   encoder's padding after its last sample (see the Explorer rules), which would
   put a gap in a seamless loop. It has no Brotli copy.
@@ -211,12 +212,12 @@ Excluded from variants: source maps, video and scene code.
   affecting the scene. Only a deployment's own service may be configured on web
   (the launch gate refuses other hosts); a native launch option is the
   operator's choice.
-- On web a clip with a variant is decoded as one channel at load, which is what
-  the web audio host plays; the measured size of the saving belongs in the PR.
-  It is also longer at its end than the variant's stream: 384 to 704 frames
-  (8 to 15 ms) on measured clips of 44,100 to 120,000 frames, beyond the
-  padding an `.mp3` or `.ogg` original already decodes with. A looping lossy
-  clip's gap grows by that much on web.
+- On web the Explorer decodes the mono variant at load. The audio host plays
+  one channel. The decoder retains Ogg padding, but abgen trims MP3 encoder
+  delay and padding before encoding. A loop can therefore become shorter or
+  longer. Across Genesis Plaza and `skychaser.dcl.eth`, decoded durations
+  changed by −49 to +22 ms compared with the originals. Of 137 variants,
+  116 were shorter and 21 were longer.
 - The manifest names classes the Explorer does not take yet; adding one is a
   row in the client's table and the decoder it needs, not a schema change.
 - Measured savings and render-parity evidence belong in the task reports and the
