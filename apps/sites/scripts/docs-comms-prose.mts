@@ -40,7 +40,59 @@ const catalystOwner: readonly (readonly [RegExp, string])[] = [
   [/^(> \.\/init\.sh)\n[\s\S]*?(?=^```)/m, "$1\n"],
 ];
 
+const sceneInsights = "creator/sdk7/debugging/scene-insights.md";
+
 const updates: Record<string, readonly (readonly [string | RegExp, string])[]> = {
+  // The hosted pod gauges and query semantics are specific to Scene Insights on ONE.
+  [sceneInsights]: [
+    [
+      "npx sdk-commands scene-insights metrics mem.heap_used --from 2h --step 60 --json",
+      [
+        "npx sdk-commands scene-insights metrics mem.heap_used --from 2h --step 60 --json",
+        "npx sdk-commands scene-insights metrics pod.cpu_percent --from 2h --step 60 --json",
+        "npx sdk-commands scene-insights metrics pod.memory_bytes --from 2h --step 60 --json",
+      ].join("\n"),
+    ],
+    [
+      "`--step` sets the bucket size in seconds. Available metrics depend on the engine version and scene activity. Metric discovery and `executions` default to the last 24 hours. Use `--execution EXECUTION_ID` on a metric series to isolate a run.",
+      [
+        "`--step` sets the bucket size in seconds. Available metrics depend on the engine version and scene activity. Check `metrics --json` first because some deployments omit `pod.*`. Metric discovery and `executions` default to the last 24 hours. Use `--execution EXECUTION_ID` on a metric series to isolate a run.",
+        "",
+        "A pod is the group of containers that runs your scene's engine and its supervisor together. The supervisor manages the engine and forwards logs and metrics.",
+      ].join("\n"),
+    ],
+    [
+      "| `mem.heap_used`, `mem.heap_limit`, `mem.external_bytes` | JavaScript heap use, heap ceiling, and V8 external memory |",
+      [
+        "| `mem.heap_used`, `mem.heap_limit`, `mem.external_bytes` | JavaScript heap use, heap ceiling, and V8 external memory |",
+        "| `pod.cpu_percent` | Average CPU usage across the pod over the previous two minutes, as a percentage of one core |",
+        "| `pod.memory_bytes` | Estimated active memory across the pod in bytes (the working set), including memory outside the JavaScript heap |",
+      ].join("\n"),
+    ],
+    [/^\| `comms.msgs_out`.*$/m, "$&\n| `comms.msgs_dropped` | Messages not sent: binary messages over the size limit, and binary messages or topic publishes past the per-tick send budget or with the tick's RPC queue full |"],
+    [
+      "CPU metrics do not measure the entire server, and memory metrics are not the process's total memory or container limit. Compare the same execution, time window, and workload before diagnosing a leak or performance problem.\n\nGauges return `avg` and `max` per bucket. Sums return `sum` and a per-second `rate`. A `null` point means no stored sample, not zero usage; idle scenes, delays, and collection failures can all cause gaps.",
+      [
+        "Use `cpu.*` for the scene execution thread and `mem.*` for JavaScript memory. Use `pod.*` for total usage across both containers. None of these metrics reports a container's memory limit. Compare the same execution, time window, and workload before diagnosing a leak or performance problem.",
+        "",
+        "Gauges return `avg` and `max` per bucket. Sums return `sum` and a per-second `rate`. A `null` point means no sample was stored. Only a measured zero indicates zero usage. Idle scenes, delays, and collection failures can cause gaps.",
+        "",
+        "### Reading pod metrics",
+        "",
+        "- Use `--step 60` or higher. For a two-hour range, the default step is about 24 seconds. A bucket that short can fall between samples and appear empty.",
+        "- The first CPU point needs two samples and can take a minute or more to appear. Short executions can end before any `pod.*` sample arrives.",
+        "- Even `max` for `pod.cpu_percent` is the highest two-minute average in the bucket. It can hide short spikes and include activity before the selected range.",
+        "",
+        "### How buckets combine samples",
+        "",
+        "Metric queries include samples at the start of the time range and exclude samples exactly at the end. If executions overlap during a deployment, each execution with samples contributes equally to the gauge average. The maximum is the highest sample across those executions.",
+        "",
+        "Each delta reports a whole sampling window at its end. Rates divide the bucket sum by the full step, including at the edges. With `--step 60`, 30 log lines give 0.5 lines per second even if the range covers only 15 seconds of the bucket.",
+        "",
+        "Log and execution searches include records at the end time. An execution seen only at that instant can therefore have an empty metric series. The metric catalog and series omit cumulative sums. A cumulative-only metric returns `type: null` and no points.",
+      ].join("\n"),
+    ],
+  ],
   "apis/README.md": [
     [/^\| Archipelago Workers.*$/m, `| ${apiLink} | Room signaling and statistics | Catalyst WebSocket sessions, peer and island reads, and hot scenes |`],
   ],
@@ -150,8 +202,24 @@ const updates: Record<string, readonly (readonly [string | RegExp, string])[]> =
   "player/decentraland-in-world/overview.md": [["and it's archipelago of off-map Worlds", "and its off-map Worlds"]],
 };
 
+// A metric name still identifies the same row or example if its description or options change.
+function metricLineKey(line: string): string {
+  return line.match(/^(?:\| `[a-z_.]+` \||npx sdk-commands scene-insights metrics [a-z_.]+)/)?.[0] ?? line;
+}
+
 export function updateCommsDocs(source: string, markdown: string): string {
+  // An upstream addition can leave the insertion anchor intact. Check the original lines
+  // before inserting commands, metric rows or explanatory paragraphs a second time.
+  const original = source === sceneInsights ? new Set(markdown.split("\n").map(metricLineKey)) : undefined;
   for (const [before, after] of updates[source] ?? []) {
+    if (original) {
+      const retained = typeof before === "string" ? before.split("\n") : [];
+      for (const line of after.split("\n")) {
+        if (line && line !== "$&" && !retained.includes(line) && original.has(metricLineKey(line))) {
+          throw new Error(`[docs-content] upstream already contains this line in ${source}: ${line}`);
+        }
+      }
+    }
     const revised = typeof before === "string" ? markdown.replaceAll(before, after) : markdown.replace(before, after);
     if (revised === markdown) {
       throw new Error(`[docs-content] comms prose rule did not match in ${source}: ${before}`);
