@@ -147,13 +147,13 @@ const SHOP_ETHEREUM: CaptureView[] = [
   {
     id: 'shop/ethereum/review-price-moved',
     title: 'Review: the price is not the one the page showed',
-    shows: ['It was 12,000 MANA and it is now 13,500 MANA.', 'Buy at the new price'],
+    shows: ['It was 13,500 MANA and it is now 14,000 MANA.', 'Buy at the new price'],
     render: () => (
       <ShopEthereumReview
         item={ITEM}
         spender="the Marketplace"
-        price={PRICE}
-        quoted={12_000n * MANA}
+        price={14_000n * MANA}
+        quoted={PRICE}
         fee={{ likely: micro(1200), max: micro(3800) }}
         steps={['approve', 'buy']}
         usd={USD}
