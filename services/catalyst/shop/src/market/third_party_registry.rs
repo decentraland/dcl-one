@@ -308,9 +308,10 @@ fn decode(contract: &str, log: &RpcLog) -> anyhow::Result<Event> {
     })
 }
 
-/// An id holding a NUL is skipped rather than stripped: stripped, it would overwrite the provider it imitates.
+/// An id holding a NUL or U+FFFD is skipped: with the NUL stripped it would overwrite the provider
+/// it imitates, and different ids with invalid UTF-8 decode to the same U+FFFD.
 fn valid_id(id: &str) -> bool {
-    if id.contains('\0') {
+    if id.contains(['\0', char::REPLACEMENT_CHARACTER]) {
         return false;
     }
     let parts = id.split(':').collect::<Vec<_>>();
@@ -1435,9 +1436,23 @@ mod tests {
         invalid_utf8.data = invalid_utf8
             .data
             .replace(&hex::encode("Bad:#"), &hex::encode(b"Bad:\xff"));
+        let invalid_id = |byte: u8, index: i32| {
+            let mut log = added(format!("{ID}#"), "tp:1:Collision:Merged", true, index);
+            log.data = log.data.replace(
+                &hex::encode(format!("{ID}#")),
+                &hex::encode([ID.as_bytes(), &[byte]].concat()),
+            );
+            assert_eq!(
+                decode(POLYGON.contract, &log).unwrap().id,
+                format!("{ID}\u{fffd}")
+            );
+            log
+        };
         let logs = [
             added(ID.into(), "tp:1:Real:Kept", true, 0),
             added(format!("{ID}\0"), "tp:1:Imitation:Taken", false, 1),
+            invalid_id(0xff, 2),
+            invalid_id(0xfe, 3),
             updated("tp:1:Nul\0:Name", 0),
             invalid_utf8,
         ];
