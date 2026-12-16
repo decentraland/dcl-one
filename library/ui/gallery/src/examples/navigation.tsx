@@ -27,6 +27,7 @@ import {
   NavCreditsBalance,
   NavMenuItem,
   NavArrow,
+  CalendarDate,
   TextArrow,
   NavMenuTab,
   NavNotificationsButton,
@@ -85,6 +86,29 @@ function AnchoredMenuExample() {
         onClose={() => setAnchor(null)}
         items={[{ label: 'Share' }, { label: 'Download' }, { label: 'Delete', danger: true }]}
       />
+    </div>
+  )
+}
+
+/** The Explorer calendar's day bar: its gradient belongs to the HUD, which draws the bar. */
+function DayBarExample() {
+  return (
+    <div
+      className={layout.row}
+      style={{
+        justifyContent: 'space-between',
+        width: 760,
+        maxWidth: '100%',
+        padding: 5,
+        borderRadius: 100,
+        background: 'linear-gradient(to bottom, rgb(255 161 90), rgb(255 95 87))'
+      }}
+    >
+      <NavArrow direction="left" appearance="gold" aria-label="Previous days" />
+      <CalendarDate label="Today" today />
+      <CalendarDate label="Tomorrow" />
+      <CalendarDate label="Thu, Sep 10" />
+      <NavArrow direction="right" appearance="gold" aria-label="Next days" />
     </div>
   )
 }
@@ -1045,6 +1069,25 @@ export const navigationEntries: GalleryEntry[] = [
         title: 'Filled and transparent, on desktop, on mobile and responsive',
         note: 'The rail decides when an arrow shows and where it sits; disabled keeps the native button behavior. The responsive row is the mobile arrow below 768px and the desktop one from 768px up: change the canvas width to see it.',
         render: () => <NavArrowExample />
+      },
+      {
+        id: 'gold',
+        title: 'Gold, on the Explorer calendar day bar',
+        render: () => <DayBarExample />
+      }
+    ]
+  },
+  {
+    name: 'CalendarDate',
+    group: 'Navigation',
+    summary:
+      'A day of the Explorer calendar day bar: today in gold, the other days as their label.',
+    components: ['CalendarDate'],
+    examples: [
+      {
+        id: 'day-bar',
+        title: 'Today, then the next days, between the gold arrows',
+        render: () => <DayBarExample />
       }
     ]
   },
