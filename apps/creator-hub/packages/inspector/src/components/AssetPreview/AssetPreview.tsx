@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, useRef } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState, useRef } from 'react';
 import { AiOutlineSound as AudioIcon } from 'react-icons/ai';
 import { IoVideocamOutline as VideoIcon } from 'react-icons/io5';
 import { FaFile as OtherIcon } from 'react-icons/fa';
@@ -65,7 +65,7 @@ function usePreviewOutcome(onScreenshot: (thumbnail?: string) => void) {
 
 export function AssetPreview({ value, resources, onScreenshot, onLoad, isEmote, queued }: Props) {
   const preview = useMemo(() => {
-    const ext = value.name.split('.').pop();
+    const ext = value.name.split('.').pop()?.toLowerCase();
     switch (ext) {
       case 'gltf':
       case 'glb':
@@ -119,6 +119,8 @@ async function isPlaceholderSceneLoad(wp: PreviewController) {
 
 function GltfPreview({ value, resources, onScreenshot, onLoad, isEmote }: Props) {
   const { state, thumbnail, finish } = usePreviewOutcome(onScreenshot);
+  // Not the file's name: two files of one import can share it, and each must reach its own frame.
+  const frameId = useId();
   const blob = useMemo(
     () => (isEmote ? toEmoteWithBlobs(value, resources) : toWearableWithBlobs(value, resources)),
     [value, resources, isEmote],
@@ -128,7 +130,7 @@ function GltfPreview({ value, resources, onScreenshot, onLoad, isEmote }: Props)
 
   const handleLoad = useCallback(async () => {
     if (!modelSent.current) return;
-    const wp = WearablePreview.createController(value.name);
+    const wp = WearablePreview.createController(frameId);
     try {
       if (isEmote) {
         const middleOfEmote = (await wp.emote.getLength()) * 0.5;
@@ -143,7 +145,7 @@ function GltfPreview({ value, resources, onScreenshot, onLoad, isEmote }: Props)
       if (isSupersededRender(error)) return;
       finish(undefined, error);
     }
-  }, [onLoad, value, isEmote, finish, modelSent]);
+  }, [onLoad, frameId, isEmote, finish, modelSent]);
 
   const wearablePreviewExtraOptions = isEmote
     ? {
@@ -174,7 +176,7 @@ function GltfPreview({ value, resources, onScreenshot, onLoad, isEmote }: Props)
       <div>{state === 'loading' && <Loading dimmer={false} />}</div>
       <div className={cx('GltfPreview', { hidden: state === 'loading' })}>
         <WearablePreview
-          id={value.name}
+          id={frameId}
           blob={blob}
           disableAutoRotate
           disableBackground

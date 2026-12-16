@@ -116,7 +116,16 @@ export const dataLayer = createSlice({
     undo: () => {},
     redo: () => {},
     refreshUndoRedoState: () => {},
-    importAsset: (state, payload: PayloadAction<ImportAssetRequest & { reload?: boolean }>) => {
+    importAsset: (
+      state,
+      payload: PayloadAction<
+        ImportAssetRequest & {
+          reload?: boolean;
+          /** The scene-relative path of a model imported without a picture, to draw one of it. */
+          drawThumbnailOf?: string;
+        }
+      >,
+    ) => {
       const { reload, ...importAssetRequest } = payload.payload;
       state.reloadAssets = reload ? Array.from(importAssetRequest.content.keys()) : [];
     },

@@ -102,6 +102,7 @@ import { Filter } from './Filters/types';
 import { ThumbnailGenerator } from './ThumbnailGenerator';
 import { useAssetOperations } from './useAssetOperations';
 import { useAssetExplorerActive } from './useAssetExplorerActive';
+import { useThumbnailQueue } from './useThumbnailQueue';
 import {
   collectAssetReferences,
   createPathMapper,
@@ -114,8 +115,6 @@ import {
 } from './file-ops';
 
 export { TreeNode };
-
-const MAX_QUEUED_THUMBNAILS = 60;
 
 /** Adds the folders that only exist in the explorer (still empty) to a generated tree. */
 function withVirtualFolders(tree: Map<string, TreeNode>, virtualFolders: string[]) {
@@ -229,7 +228,6 @@ function ProjectView({ nodes, thumbnails }: Props) {
   const [search, setSearch] = useState<string>('');
   const [activeFilter, setActiveFilter] = useState(Filter.All);
   const [virtualFolders, setVirtualFolders] = useState<string[]>([]);
-  const [processedThumbnails, setProcessedThumbnails] = useState<Set<string>>(new Set());
   const [thumbnailLookup, setThumbnailLookup] = useState<{
     key: string;
     loaded: boolean;
@@ -1026,18 +1024,10 @@ function ProjectView({ nodes, thumbnails }: Props) {
     thumbnailLookup?.key === modelKey && (thumbnailLookup.loaded || !thumbnailsLoaded)
       ? thumbnailLookup.map
       : undefined;
-  const thumbnailQueue = useMemo(
-    () =>
-      thumbnailsLoaded && thumbnailMap
-        ? modelSources
-            .filter(src => !thumbnailMap.has(src) && !processedThumbnails.has(src))
-            .slice(0, MAX_QUEUED_THUMBNAILS)
-        : [],
-    [thumbnailsLoaded, thumbnailMap, modelSources, processedThumbnails],
+  const { queue: thumbnailQueue, handleProcessed: handleThumbnailProcessed } = useThumbnailQueue(
+    modelSources,
+    thumbnailsLoaded ? thumbnailMap : undefined,
   );
-  const handleThumbnailProcessed = useCallback((path: string) => {
-    setProcessedThumbnails(current => new Set(current).add(path));
-  }, []);
 
   /**
    * Toolbar, breadcrumb and folder tree chrome

@@ -170,6 +170,7 @@ export function useAssetImport(options: UseAssetImportOptions = {}): UseAssetImp
               basePath: importBasePath,
               assetPackageName,
               reload: true,
+              drawThumbnailOf: isModelAsset(asset) && !asset.thumbnail ? assetPath : undefined,
             }),
           );
 

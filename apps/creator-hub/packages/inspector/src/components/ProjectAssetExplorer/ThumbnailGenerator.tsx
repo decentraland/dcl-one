@@ -34,6 +34,8 @@ const MAX_CONTEXT_RECOVERIES = 3;
 /** Renders models one at a time into a canvas and hands back each one as a PNG data URL. */
 type ThumbnailRenderer = {
   render: (path: string) => Promise<string | undefined>;
+  /** Whether this model is being loaded or drawn now, rather than waiting for its turn. */
+  isDrawing: (path: string) => boolean;
   dispose: () => void;
 };
 
@@ -81,6 +83,7 @@ function createThumbnailRenderer(canvas: HTMLCanvasElement): ThumbnailRenderer {
   const { scene, camera } = createPreviewScene(engine);
   let chain: Promise<unknown> = Promise.resolve();
   const running = new Set<Promise<unknown>>();
+  let drawingPath: string | undefined;
   let disposed = false;
 
   // A timed-out job keeps running in the background, and the next job may already own the scene by
@@ -125,17 +128,19 @@ function createThumbnailRenderer(canvas: HTMLCanvasElement): ThumbnailRenderer {
     render: path => {
       const job: Job = { abandoned: false };
       const result = chain.then(() => {
+        drawingPath = path;
         const drawing = draw(path, job);
         running.add(drawing);
         void drawing.catch(() => {}).finally(() => running.delete(drawing));
         return withTimeout(drawing, () => {
           job.abandoned = true;
           detach(job);
-        });
+        }).finally(() => (drawingPath = undefined));
       });
       chain = result.catch(() => {});
       return result;
     },
+    isDrawing: path => drawingPath === path,
     dispose: () => {
       disposed = true;
       // A job whose context was taken away may never end, so the wait for the running ones is
@@ -160,9 +165,9 @@ function createThumbnailRenderer(canvas: HTMLCanvasElement): ThumbnailRenderer {
  * `MAX_ATTEMPTS` times in all, before it is reported as processed without a thumbnail; one that
  * loads and has nothing to draw (an avatar animation, colliders only) is reported so at once. When
  * the browser takes the canvas's WebGL context away, the generator starts over on a new canvas and
- * the model in hand has failed one try, so a model that takes the context down every time is given
- * up on like any other. When no context can be had at all, or it keeps going whatever is drawn,
- * every queued model is reported as processed at once rather than one timeout at a time.
+ * the model being drawn, if any, has failed one try, so a model that takes the context down every
+ * time is given up on like any other. When no context can be had at all, or it keeps going whatever
+ * is drawn, every queued model is reported as processed at once rather than one timeout at a time.
  */
 export function ThumbnailGenerator({ queue, onProcessed }: Props) {
   const dispatch = useAppDispatch();
@@ -242,20 +247,28 @@ export function ThumbnailGenerator({ queue, onProcessed }: Props) {
       return;
     }
     const handleContextLost = () => {
+      const renderer = rendererRef.current;
+      const inHand = currentRef.current;
+      // A context also goes when others on the page evict it: only a model being drawn may be the
+      // cause, not one that waits for its retry.
+      const wasDrawing = inHand !== undefined && !!renderer?.isDrawing(inHand);
+      // The renderer ends here, not when the new canvas is committed: what its drawing still
+      // answers until then is ignored, so one try never counts twice.
+      rendererRef.current = null;
+      renderer?.dispose();
       if (recoveriesRef.current >= MAX_CONTEXT_RECOVERIES) {
         console.error('Model thumbnails are off for this session: the WebGL context keeps going.');
         setUnavailable(true);
       } else {
         console.warn('The thumbnail canvas lost its WebGL context; starting over on a new one.');
         recoveriesRef.current++;
-        const inHand = currentRef.current;
-        if (inHand !== undefined) {
+        if (wasDrawing) {
           handlersRef.current.fail(inHand, new Error('the WebGL context was lost'));
         }
         setCanvasGeneration(canvasGeneration + 1);
       }
     };
-    canvas.addEventListener('webglcontextlost', handleContextLost);
+    canvas.addEventListener('webglcontextlost', handleContextLost, { once: true });
     return () => {
       canvas.removeEventListener('webglcontextlost', handleContextLost);
       rendererRef.current?.dispose();
@@ -300,12 +313,13 @@ export function ThumbnailGenerator({ queue, onProcessed }: Props) {
         drawing.then(forget, forget);
         drawings.set(current, drawing);
       }
+      const isOver = () => cancelled || rendererRef.current !== renderer;
       drawing.then(
         thumbnail => {
-          if (!cancelled) settle(current, !!thumbnail);
+          if (!isOver()) settle(current, !!thumbnail);
         },
         error => {
-          if (!cancelled) fail(current, error);
+          if (!isOver()) fail(current, error);
         },
       );
     };

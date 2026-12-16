@@ -295,6 +295,42 @@ describe('ThumbnailGenerator', () => {
       expect(onProcessed).toHaveBeenCalledWith('assets/Models/tree.glb', true);
     });
 
+    it('should not count a loss against a model that only waits for its retry', async () => {
+      mocks.loadModelContainer
+        .mockRejectedValueOnce(new Error('the data layer is busy'))
+        .mockResolvedValue(fakeContainer());
+      const { container } = renderQueue(['assets/Models/tree.glb']);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(mocks.loadModelContainer).toHaveBeenCalledTimes(1);
+
+      for (let lost = 0; lost < 2; lost++) loseContext(container);
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+
+      expect(onProcessed).toHaveBeenCalledTimes(1);
+      expect(onProcessed).toHaveBeenCalledWith('assets/Models/tree.glb', true);
+    });
+
+    it('should count one failed try when the drawing also fails before the new canvas is in place', async () => {
+      let failDrawing: (error: Error) => void = () => {};
+      mocks.loadModelContainer
+        .mockRejectedValueOnce(new Error('the data layer is busy'))
+        .mockRejectedValueOnce(new Error('the data layer is busy'))
+        .mockImplementationOnce(() => new Promise((_, reject) => (failDrawing = reject)));
+      const { container } = renderQueue(['assets/Models/tree.glb']);
+      for (const wait of [0, 3_000, 6_000]) await act(() => vi.advanceTimersByTimeAsync(wait));
+      expect(mocks.loadModelContainer).toHaveBeenCalledTimes(3);
+
+      // `act` commits the new canvas only once this callback ends, after the rejection is handled.
+      await act(async () => {
+        container.querySelector('canvas')!.dispatchEvent(new Event('webglcontextlost'));
+        failDrawing(new Error('the context is gone'));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      expect(onProcessed).toHaveBeenCalledTimes(1);
+      expect(onProcessed).toHaveBeenCalledWith('assets/Models/tree.glb', false);
+    });
+
     it('should stop for the session once the context keeps going with nothing drawn in between', async () => {
       mocks.loadModelContainer.mockImplementation(() => new Promise(() => {}));
       const queue = ['assets/Models/a.glb', 'assets/Models/b.glb'];

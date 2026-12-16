@@ -24,6 +24,8 @@ export interface AppState {
   thumbnails: GetFilesResponse['files'];
   /** True once the thumbnails list has been fetched from the data layer at least once. */
   thumbnailsLoaded: boolean;
+  /** Models imported without a picture (scene-relative paths) whose thumbnail is still to be drawn. */
+  thumbnailRequests: string[];
   customAssets: CustomAsset[];
   projectFiles: ProjectFiles | undefined;
 }
@@ -35,6 +37,7 @@ export const initialState: AppState = {
   assetsCatalog: undefined,
   thumbnails: [],
   thumbnailsLoaded: false,
+  thumbnailRequests: [],
   customAssets: [],
   projectFiles: undefined,
 };
@@ -78,6 +81,13 @@ export const appState = createSlice({
       if (index === -1) state.thumbnails.push(payload);
       else state.thumbnails[index] = payload;
     },
+    requestThumbnail: (state, { payload }: PayloadAction<string>) => {
+      if (!state.thumbnailRequests.includes(payload)) state.thumbnailRequests.push(payload);
+    },
+    clearThumbnailRequest: (state, { payload }: PayloadAction<string>) => {
+      const index = state.thumbnailRequests.indexOf(payload);
+      if (index !== -1) state.thumbnailRequests.splice(index, 1);
+    },
   },
 });
 
@@ -90,6 +100,8 @@ export const {
   updatePublishRules,
   updateThumbnails,
   upsertThumbnail,
+  requestThumbnail,
+  clearThumbnailRequest,
 } = appState.actions;
 
 // Selectors
@@ -100,6 +112,7 @@ export const selectInspectorPreferences = (state: RootState): InspectorPreferenc
 export const selectAssetCatalog = (state: RootState) => state.app.assetsCatalog;
 export const selectThumbnails = (state: RootState) => state.app.thumbnails;
 export const selectThumbnailsLoaded = (state: RootState) => state.app.thumbnailsLoaded;
+export const selectThumbnailRequests = (state: RootState) => state.app.thumbnailRequests;
 export const selectCustomAssets = (state: RootState) => state.app.customAssets;
 export const selectProjectFiles = (state: RootState) => state.app.projectFiles;
 /** Whether a publish leaves out a path relative to the scene folder (a folder ends in `/`). */

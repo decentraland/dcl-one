@@ -141,6 +141,28 @@ describe('useAssetImport', () => {
       });
     });
 
+    describe('and the preview of a model gave no picture', () => {
+      const importPayload = () =>
+        mocks.dispatch.mock.calls
+          .map(([action]) => action)
+          .find(action => action.type === importAsset.type)?.payload;
+
+      it('should ask for a thumbnail of the imported file', async () => {
+        await submit(model(glb('rock.glb', [1]), 0));
+
+        expect(importPayload().drawThumbnailOf).toBe('assets/Models/rock/rock.glb');
+      });
+
+      it('should ask for none when the preview did give one', async () => {
+        await submit({
+          ...model(glb('rock.glb', [1]), 0),
+          thumbnail: 'data:image/png;base64,iVBORw0KGgo=',
+        });
+
+        expect(importPayload().drawThumbnailOf).toBeUndefined();
+      });
+    });
+
     describe('and the textures of a model all fit', () => {
       it('should import the model untouched', async () => {
         await submit(model(glb('rock.glb', [1, 2, 3]), 0));
