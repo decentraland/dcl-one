@@ -1103,7 +1103,7 @@ describe("an email account's Ethereum purchase", () => {
       const s = store();
       s.start();
       for (let i = 0; i < 20 && s.snapshot().send === null; i++) await new Promise((r) => setTimeout(r, 0));
-      expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", steps: [{ step: "approve", state: "waiting", fee: 8n }, { step: "register", state: "waiting" }] });
+      expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", steps: [{ step: "approve", state: "waiting", fee: 8n, cleared: true }, { step: "register", state: "waiting" }] });
     });
   });
 

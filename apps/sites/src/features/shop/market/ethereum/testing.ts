@@ -25,7 +25,8 @@ export type FakeChain = {
   calls: Map<string, Hex | ((call: ChainCall) => Hex)>;
   /** eth_estimateGas: a number, or a function that may throw (a revert). */
   estimate: (call: ChainCall) => bigint;
-  receipts: Map<string, { status: 0 | 1; gasUsed: bigint; price: bigint; block: bigint }>;
+  /** `price`: null when the node leaves it out of the receipt. */
+  receipts: Map<string, { status: 0 | 1; gasUsed: bigint; price: bigint | null; block: bigint }>;
   /** What eth_sendRawTransaction does with a raw transaction: answer its hash, or throw. */
   broadcast: (raw: Hex) => Hex;
   /** Every method asked, in order. */
@@ -86,7 +87,7 @@ export function installChain(chain: FakeChain): () => void {
       case "eth_getTransactionReceipt": {
         const receipt = chain.receipts.get((params[0] as string).toLowerCase());
         return receipt
-          ? { transactionHash: params[0], status: hex(receipt.status), blockNumber: hex(receipt.block), gasUsed: hex(receipt.gasUsed), effectiveGasPrice: hex(receipt.price) }
+          ? { transactionHash: params[0], status: hex(receipt.status), blockNumber: hex(receipt.block), gasUsed: hex(receipt.gasUsed), ...(receipt.price !== null ? { effectiveGasPrice: hex(receipt.price) } : {}) }
           : null;
       }
       case "eth_sendRawTransaction": {

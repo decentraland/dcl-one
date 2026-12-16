@@ -148,6 +148,79 @@ describe("an account's offers on Ethereum", () => {
       expect(s.snapshot().done).toEqual({ kind: "approved", steps: [{ step: "approve", state: "confirmed", fee: 80_000n }] });
     });
 
+    describe("and the reset was mined, but the approve can't be sent", () => {
+      /** The reset lands, with or without its price in the receipt; then `then`. */
+      const afterReset = async (price: bigint | null, then: () => void) => {
+        allowance = 20n * M;
+        const take = chain.broadcast;
+        chain.broadcast = (raw) => {
+          const hash = take(raw);
+          if (chain.sent.length === 1) {
+            if (price === null) chain.receipts.set(hash, { ...chain.receipts.get(hash)!, price });
+            then();
+          }
+          return hash;
+        };
+        const s = store(offer(5n * M, 20n * M));
+        await s.refresh();
+        expect(await s.confirm()).toBe(false);
+        expect(mined).toEqual(["approve 0"]);
+        expect(s.snapshot()).toMatchObject({ mustStayOpen: false, busy: false, done: null });
+        return s.snapshot().send;
+      };
+      const unreachable = () => {
+        chain.estimate = () => {
+          throw new Error("no answer");
+        };
+      };
+      const dearer = () => void (chain.baseFee = 50_000_000_000n);
+
+      it.each<[string, bigint | null, { fee?: bigint }]>([
+        ["what it cost", 1n, { fee: 40_000n }],
+        ["that it was sent, when its receipt doesn't say what it cost", null, {}],
+      ])("should stop with the approve waiting, the old one cleared, and %s", async (_, price, cost) => {
+        expect(await afterReset(price, unreachable)).toEqual({ kind: "failed", reason: "rejected", steps: [{ step: "approve", state: "waiting", ...cost, cleared: true }] });
+      });
+
+      it.each<[string, bigint | null, { fee?: bigint }]>([
+        ["what it cost", 1n, { fee: 40_000n }],
+        ["that it was sent, when its receipt doesn't say what it cost", null, {}],
+      ])("should ask for a fee that moved with the old one cleared, and %s", async (_, price, cost) => {
+        expect(await afterReset(price, dearer)).toMatchObject({ kind: "fee-moved", steps: [{ step: "approve", state: "waiting", ...cost, cleared: true }] });
+      });
+
+      it("should say that none is in place when the approve is turned down", async () => {
+        allowance = 20n * M;
+        const take = chain.broadcast;
+        chain.broadcast = (raw) => {
+          if (chain.sent.length === 2) status = 0;
+          return take(raw);
+        };
+        const s = store(offer(5n * M, 20n * M));
+        await s.refresh();
+        expect(await s.confirm()).toBe(false);
+        expect(s.snapshot().send).toEqual({ kind: "failed", reason: "reverted", steps: [{ step: "approve", state: "failed", fee: 80_000n, cleared: true }] });
+      });
+
+      it("should not say so when the reset itself is turned down: the old one stands", async () => {
+        allowance = 20n * M;
+        status = 0;
+        const s = store(offer(5n * M, 20n * M));
+        await s.refresh();
+        expect(await s.confirm()).toBe(false);
+        expect(s.snapshot().send).toEqual({ kind: "failed", reason: "reverted", steps: [{ step: "approve", state: "failed", fee: 40_000n }] });
+      });
+
+      it("should say so after a reload too", async () => {
+        const reset: SendRecord = { purchase: `${TEST_CHAIN}:name:juanito`, step: "reset", attempt: "a1", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock, outcome: "success", block: "90", settledAt: clock };
+        records.write(account, [reset]);
+        const s = store({ kind: "name", name: "juanito", item: { name: "juanito", kind: "NAME" } });
+        s.start();
+        await until(() => s.snapshot().send !== null);
+        expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", steps: [{ step: "approve", state: "waiting", cleared: true }, { step: "register", state: "waiting" }] });
+      });
+    });
+
     it("should cover the open ones alone when there is no new one", async () => {
       const s = store(offer(0n, 20n * M));
       await s.refresh();

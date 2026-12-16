@@ -22,12 +22,13 @@ import styles from './ShopEthereumPay.module.css'
 /**
  * A step as it stands. `waiting`: not sent yet. `sent`: on its way. `confirmed` and `failed` (it reached Ethereum and was
  * turned down) cost their fee, given in `fee` (ETH wei) when it is known. An `approve` that is `waiting` with a `fee` is half
- * done: what was authorized before was cleared and paid for, and the new authorization wasn't sent.
+ * done: what was authorized before was cleared and paid for, and the new authorization wasn't sent. `cleared` says so
+ * whether or not the fee is known, and for a new authorization that was turned down too: none is in place.
  */
-export type ShopEthereumSentStep = { step: ShopEthereumStep; state: 'waiting' | 'sent' | 'confirmed' | 'failed'; fee?: bigint }
+export type ShopEthereumSentStep = { step: ShopEthereumStep; state: 'waiting' | 'sent' | 'confirmed' | 'failed'; fee?: bigint; cleared?: true }
 
 /** A step when the fee moved: it went through (and cost its fee), or it wasn't sent. None is on its way. */
-export type ShopEthereumFeeMovedStep = { step: ShopEthereumStep; state: 'confirmed' | 'waiting'; fee?: bigint }
+export type ShopEthereumFeeMovedStep = { step: ShopEthereumStep; state: 'confirmed' | 'waiting'; fee?: bigint; cleared?: true }
 
 /** A step that went through, with its fee when it is known. */
 export type ShopEthereumDoneStep<S extends ShopEthereumStep = ShopEthereumStep> = { step: S; state: 'confirmed'; fee?: bigint }

@@ -477,8 +477,9 @@ export class EthereumPurchaseStore {
   /**
    * The steps as the screens show them: a reset and its approve are one approve step, on its way from the reset's
    * broadcast until the approve is mined (a reset that landed with nothing sent after it is waiting), at their two fees.
+   * `cleared`: the reset landed and no approve has replaced what it took away. `goesOn`: the steps left are still being sent.
    */
-  private screenSteps(): ShopEthereumSentStep[] {
+  private screenSteps(goesOn = this.view.mustStayOpen): ShopEthereumSentStep[] {
     const reset = this.steps.find((s) => s.step === "reset");
     const shown: ShopEthereumSentStep[] = [];
     for (const s of this.steps) {
@@ -486,8 +487,9 @@ export class EthereumPurchaseStore {
       if (s.step === "approve" && reset) {
         const fees = [reset.fee, s.fee].filter((fee): fee is bigint => fee !== undefined);
         const state: ShopEthereumSentStep["state"] =
-          s.state !== "waiting" ? s.state : reset.state === "failed" ? "failed" : reset.state === "sent" || (reset.state === "confirmed" && this.view.mustStayOpen) ? "sent" : "waiting";
-        shown.push({ step: "approve", state, ...(fees.length > 0 ? { fee: fees.reduce((a, b) => a + b, 0n) } : {}) });
+          s.state !== "waiting" ? s.state : reset.state === "failed" ? "failed" : reset.state === "sent" || (reset.state === "confirmed" && goesOn) ? "sent" : "waiting";
+        const cleared = reset.state === "confirmed" && (state === "waiting" || state === "failed");
+        shown.push({ step: "approve", state, ...(fees.length > 0 ? { fee: fees.reduce((a, b) => a + b, 0n) } : {}), ...(cleared ? { cleared } : {}) });
         continue;
       }
       shown.push({ step: screenStep(this.purchase, s.step), state: s.state, ...(s.fee !== undefined ? { fee: s.fee } : {}) });
@@ -496,7 +498,7 @@ export class EthereumPurchaseStore {
   }
 
   private fail(reason: "rejected" | "reverted" | "dropped", cause: ShopEthereumRefusal | null): void {
-    const steps = this.screenSteps();
+    const steps = this.screenSteps(false);
     this.set({
       send: reason === "rejected" ? { kind: "failed", reason, ...(cause ? { cause } : {}), steps } : { kind: "failed", reason, steps },
       mustStayOpen: false,
@@ -631,7 +633,7 @@ export class EthereumPurchaseStore {
     const max = left.reduce((sum, s) => sum + gasOf(s, next.gas), 0n) * next.terms.maxFeePerGas;
     const likely = left.reduce((sum, s) => sum + gasOf(s, next.gas), 0n) * (next.terms.baseFeePerGas + next.terms.maxPriorityFeePerGas);
     this.pendingFee = next;
-    const steps = this.screenSteps().map((s) => ({ ...s, state: s.state === "confirmed" ? ("confirmed" as const) : ("waiting" as const) }));
+    const steps = this.screenSteps(false).map((s) => ({ ...s, state: s.state === "confirmed" ? ("confirmed" as const) : ("waiting" as const) }));
     this.set({
       send: { kind: "fee-moved", steps, confirmedMax, fee: { likely, max }, ethBalance: next.ethBalance ?? 0n },
       mustStayOpen: false,
