@@ -1,20 +1,14 @@
 // A token page's way into a purchase on Ethereum by an email account (EthereumPay), for the LAND page and the item
 // page: whether the page offers it, whether one of this token is already on its way, and the dialog.
-import { useQuery } from "@tanstack/react-query";
 import { Suspense, useRef, useState, type ReactNode } from "react";
 
 import type { ShopEthereumItem } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import type { ManaWei } from "@shop/model/money";
 import { landChainId } from "@/data/lib/shop/land-chain";
 import { useEthereumByEmail } from "../../market/ethereum/capability";
-import { persistedEthereumSend } from "../../market/ethereum/persisted";
-import { onChain, pageRecords, unresolved } from "../../market/ethereum/records";
-import type { EthereumPurchase } from "../../market/ethereum/venue";
-import { fetchTrade } from "../../market/lib/trades";
-import type { EthereumPayListing } from "../components/EthereumPay";
-import { tradeFault } from "./ethereumPay";
+import { keptPurchase } from "../../market/ethereum/persisted";
+import type { EthereumPayListing, KeptPurchase } from "../components/EthereumPay";
 import { DialogBoundary, preloadable } from "./preloadable";
 import { useReadOnClose } from "./useReadOnClose";
 
@@ -25,7 +19,11 @@ export function useSendsOnEthereum(chainId: number | null | undefined): boolean 
   return useEthereumByEmail() && chainId === landChainId();
 }
 
+type Token = { chainId: number; contractAddress: string; tokenId: string };
+
 type Options = {
+  /** The page's token, also while nothing of it is on sale; null until the page has read it. */
+  token: Token | null;
   /** What is on sale on the page, or null when nothing is. */
   listing: EthereumPayListing | null;
   item: ShopEthereumItem;
@@ -36,41 +34,46 @@ type Options = {
   onMyItems?(): void;
 };
 
-export function useEthereumPay({ listing, item, subject, manaQuote, onRead, onMyItems }: Options): { offered: boolean; underWay: boolean; open(): void; dialog: ReactNode } {
-  const offered = useSendsOnEthereum(listing?.chainId);
+/** `offered`: the page has something to open, a purchase to make or (`underWay`) one this browser already sent. */
+export function useEthereumPay({ token, listing, item, subject, manaQuote, onRead, onMyItems }: Options): { offered: boolean; underWay: boolean; open(): void; dialog: ReactNode } {
+  const capable = useSendsOnEthereum(token?.chainId);
   const { account } = useShopWallet();
   const [open, setOpen] = useState(false);
   // The last listing the page had: an open dialog stays on it when the page loses its own, or the switch goes off.
   const last = useRef(listing);
   if (listing !== null) last.current = listing;
   const { arm, fire } = useReadOnClose(onRead);
-  const active = offered && listing !== null && account !== null;
-  const underWay = useUnderWay(active ? listing : null, item, account);
+  const [kept, forget] = useKeptPurchase(capable ? token : null, item, account);
+  const offered = capable && account !== null && (listing !== null || kept !== null);
   const close = () => {
     setOpen(false);
+    forget();
     fire();
   };
   return {
-    offered: active,
-    underWay,
+    offered,
+    underWay: kept !== null,
     open: () => setOpen(true),
     // Mounted closed only to follow a purchase on its way: nothing of the sender loads for anyone else.
     dialog:
-      last.current !== null && (open || (active && underWay)) ? (
+      token !== null && (last.current !== null || kept !== null) && (open || (offered && kept !== null)) ? (
         <DialogBoundary onClose={close}>
           <Suspense fallback={null}>
             <EthereumPay
               open={open}
               subject={subject}
               item={item}
+              token={token}
               listing={last.current}
               gone={listing === null}
               manaQuote={manaQuote}
-              underWay={underWay}
+              kept={kept}
               onClose={close}
               onBought={() => {
                 arm();
-                if (!open) fire();
+                if (open) return;
+                forget();
+                fire();
               }}
               onMyItems={onMyItems}
             />
@@ -80,21 +83,16 @@ export function useEthereumPay({ listing, item, subject, manaQuote, onRead, onMy
   };
 }
 
-/** Whether this browser holds a purchase of the listing that hasn't ended. From storage, read on every render. */
-function useUnderWay(listing: EthereumPayListing | null, item: ShopEthereumItem, account: string | null): boolean {
-  const chain = landChainId() as EthereumChainId;
-  const pending = listing !== null && account !== null && pageRecords.show(account).some((record) => unresolved(record) && onChain(record, chain));
-  const tradeId = listing?.tradeId ?? null;
-  // A trade's purchase is kept under its signature, which the page doesn't hold: read only when something is pending.
-  const trade = useQuery({ queryKey: ["ethereum-pay-trade", tradeId], queryFn: () => fetchTrade(tradeId!), enabled: pending && tradeId !== null, retry: false, refetchOnWindowFocus: false });
-  if (!pending || listing === null || account === null) return false;
-  let purchase: EthereumPurchase;
-  if (tradeId === null) {
-    const { contractAddress, tokenId, price, chainId, marketplaceAddress } = listing;
-    purchase = { kind: "legacy", order: { contractAddress, tokenId, price: price.toString(), chainId, marketplaceAddress }, item };
-  } else {
-    if (!trade.data || tradeFault(trade.data, listing, true) !== null) return false;
-    purchase = { kind: "trade", trade: trade.data, item };
-  }
-  return persistedEthereumSend(account, purchase, chain)?.some(unresolved) ?? false;
+/**
+ * The purchase of `token` this browser sent and hasn't seen end, whatever the page has on sale now. Found in storage on
+ * every render, and then held: storage stops naming it once it ends, and one that failed with the dialog closed still
+ * has to be told. `forget` lets go of it when the buyer has seen how it stands, unless it is still on its way.
+ */
+function useKeptPurchase(token: Token | null, item: ShopEthereumItem, account: string | null): [KeptPurchase | null, () => void] {
+  const of = token && account ? [account.toLowerCase(), token.chainId, token.contractAddress.toLowerCase(), token.tokenId].join("|") : null;
+  const [held, setHeld] = useState<{ of: string; purchase: KeptPurchase } | null>(null);
+  const found = token && account ? keptPurchase(account, token, item) : null;
+  const current = held !== null && held.of === of ? held.purchase : null;
+  if (of !== null && found !== null && found.key !== current?.key) setHeld({ of, purchase: found });
+  return [current ?? found, () => setHeld(null)];
 }

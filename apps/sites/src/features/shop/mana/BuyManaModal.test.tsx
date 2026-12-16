@@ -632,4 +632,71 @@ describe("BuyManaModal", () => {
       expect(sent).toEqual([]);
     });
   });
+
+  describe("when it sells ETH", () => {
+    const buyEth = (props: { resume?: BuyManaResume; unpaidToIntro?: boolean; onClose?: () => void } = {}) => {
+      const queryClient = new QueryClient();
+      const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+      render(
+        <QueryClientProvider client={queryClient}>
+          <BuyManaModal account={ACCOUNT} currency="ETH" network="ethereum" pollMs={10} onClose={props.onClose ?? (() => undefined)} {...props} />
+        </QueryClientProvider>,
+      );
+      return { invalidate };
+    };
+    const ended = (order: Record<string, unknown>) => ({ orders: [{ status: 200, body: nodeOrder({ id: "e-1", status: "COMPLETED", ...order }) }] });
+
+    it("asks for ETH on Ethereum, keeps its order apart, and says it arrived once the node says it is ETH", async () => {
+      const { client, sent } = opened(ended({ cryptoAmount: 0.0123459, cryptoCurrency: "ETH", network: "ethereum" }));
+      clients.signed = client;
+      const { invalidate } = buyEth();
+      await openWidget();
+      expect(sent[0]).toMatchObject({ path: "/shop-api/v1/transak/widget-url", body: { walletAddress: ACCOUNT, defaultNetwork: "ethereum", productsAvailed: "BUY", cryptoCurrencyCode: "ETH" } });
+      widgetSays("TRANSAK_ORDER_SUCCESSFUL", { id: "e-1" });
+      expect(readPendingManaOrder(ACCOUNT)).toBeNull();
+      expect(await screen.findByText("Your ETH has been added to your account and is ready to use.")).toBeInTheDocument();
+      expect(screen.getByText("+0.012345")).toBeInTheDocument();
+      expect(readPendingManaOrder(ACCOUNT, "ETH")).toBeNull();
+      expect(invalidate).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["says it was MANA", { cryptoAmount: 50, cryptoCurrency: "MANA", network: "ethereum" }],
+      ["doesn't say what it bought", { cryptoAmount: 50, network: "ethereum" }],
+    ])("says neither ETH nor an amount when the node %s", async (_when, order) => {
+      const { client } = opened(ended(order));
+      clients.signed = client;
+      buyEth();
+      await openWidget();
+      widgetSays("TRANSAK_ORDER_SUCCESSFUL", { id: "e-1" });
+      const dialog = await screen.findByRole("dialog", { name: "This purchase is complete" });
+      expect(dialog).not.toHaveTextContent(/50|ETH|MANA/);
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    });
+
+    it("keeps an order still on its way under ETH, with no amount until it says it is ETH", async () => {
+      const { client } = opened({ orders: [{ status: 200, body: nodeOrder({ id: "e-1", status: "PROCESSING", cryptoAmount: 50 }) }] });
+      clients.signed = client;
+      buyEth();
+      await openWidget();
+      widgetSays("TRANSAK_ORDER_SUCCESSFUL", { id: "e-1" });
+      await screen.findByRole("heading", { name: "Your ETH is on its way!" });
+      await waitFor(() => expect(readPendingManaOrder(ACCOUNT, "ETH")?.orderId).toBe("e-1"));
+      expect(screen.queryByText("Amount")).toBeNull();
+      expect(readPendingManaOrder(ACCOUNT)).toBeNull();
+    });
+
+    it.each([
+      [true, "leads to the introduction"],
+      [false, "closes"],
+    ])("with unpaidToIntro %s, a resumed order that was never paid %s", async (unpaidToIntro) => {
+      const { client } = opened({ orders: [{ status: 200, body: nodeOrder({ id: "e-2", status: "AWAITING_PAYMENT_FROM_USER" }) }] });
+      clients.signed = client;
+      const onClose = vi.fn();
+      buyEth({ resume: { orderId: "e-2", network: "ethereum", startedAt: Date.now(), hint: "closed" }, unpaidToIntro, onClose });
+      if (unpaidToIntro) expect(await screen.findByRole("button", { name: "Continue to Transak" })).toBeInTheDocument();
+      else await waitFor(() => expect(onClose).toHaveBeenCalled());
+      expect(onClose).toHaveBeenCalledTimes(unpaidToIntro ? 0 : 1);
+    });
+  });
 });

@@ -63,8 +63,11 @@ export type ShopEthereumSendState =
   | { kind: 'failed'; reason: 'rejected'; cause?: ShopEthereumRefusal; steps: readonly ShopEthereumSentStep[] }
   /** Ethereum hasn't confirmed it yet, and it can still go through. */
   | { kind: 'unconfirmed' }
-  /** Every step went through: the item, bought at `price` (MANA wei), is the account's now. The steps say what each cost. */
-  | { kind: 'complete'; item: ShopEthereumItem; price: bigint; steps: ShopEthereumCompleteSteps }
+  /**
+   * Every step went through: the item, bought at `price` (MANA wei), is the account's now. The steps say what each cost.
+   * Without `price` (this browser didn't keep it) the item shows none.
+   */
+  | { kind: 'complete'; item: ShopEthereumItem; price?: bigint; steps: ShopEthereumCompleteSteps }
 
 export type ShopEthereumSendProps = {
   state: ShopEthereumSendState
@@ -79,6 +82,8 @@ export type ShopEthereumSendProps = {
   busy?: boolean
   /** `fee-moved` only, when the ETH doesn't cover the new fee: get more (Buy ETH). Without it the warning offers nothing. */
   onBuyEth?: () => void
+  /** ETH bought by card is on its way: that button says View status. */
+  ethOnItsWay?: boolean
   /** `fee-moved` only: the listing isn't the one that was confirmed, so the new fee can't be. The screen says so. */
   changed?: boolean
   /**
@@ -196,6 +201,7 @@ function Body({
   onConfirmFee,
   busy,
   onBuyEth,
+  ethOnItsWay,
   changed,
   onTryAgain,
   onCheckAgain,
@@ -270,7 +276,7 @@ function Body({
             control={
               onBuyEth ? (
                 <Button size="sm" variant="secondary" onClick={onBuyEth}>
-                  Buy ETH
+                  {ethOnItsWay ? 'View status' : 'Buy ETH'}
                 </Button>
               ) : undefined
             }
@@ -279,7 +285,8 @@ function Body({
           </Alert>
         ) : null}
         <div className={dialog.action}>
-          <Button size="lg" className={dialog.wide} onClick={onConfirmFee} loading={busy} disabled={!onConfirmFee || short || changed}>
+          {/* Guarded, not disabled: it can turn so while it has the keyboard focus, which would fall out of the dialog. */}
+          <Button size="lg" className={dialog.wide} onClick={onConfirmFee} loading={busy} aria-disabled={!onConfirmFee || short || changed || undefined}>
             Confirm the new fee
           </Button>
           <Button size="lg" variant="secondary" className={dialog.wide} onClick={onClose}>
@@ -320,7 +327,7 @@ function Body({
               art={<ItemThumb image={state.item.image} rarity={state.item.rarity} size={137} />}
               title={state.item.name}
               creator={{ name: state.item.kind }}
-              price={<ShopCatalogueManaAmount wei={state.price as ManaWei} network="ethereum" size="lg" />}
+              price={state.price !== undefined ? <ShopCatalogueManaAmount wei={state.price as ManaWei} network="ethereum" size="lg" /> : null}
             />
           }
         >
