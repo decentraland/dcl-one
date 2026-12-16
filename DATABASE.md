@@ -2792,6 +2792,13 @@ psql -X -f tooling/migration/content-deleters.sql
   reports whether the older function is installed. Check callers and
   rollback binaries before the schema owner retires a function. A clean
   scan only describes rows still present at the time of the scan.
+- `pending_rows` is NULL if the queue is absent. An empty queue can still
+  grow. `enabled_queue_triggers` counts the two named producers unless
+  disabled, including replica-only triggers. Check both values before and
+  after draining.
+- `stale_pointers` counts active pointers to missing deployments or rows
+  already marked superseded. Investigate these separately. Recovery only
+  clears pointers to deployments it supersedes in this run.
 
 For recovery when the drain is unavailable, stop writers including sync,
 pruning, snapshot generation and any drain. Repeat the audit and review
