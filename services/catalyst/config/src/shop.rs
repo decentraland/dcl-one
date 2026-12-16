@@ -557,6 +557,12 @@ pub struct ShopConfig {
     #[arg(long, env = "CATALYRST_CREDITS_ADMIN_TOKEN", hide_env_values = true)]
     pub catalyrst_credits_admin_token: Option<String>,
 
+    /// Accept wallet flags only through the audited admin API. Enable on every
+    /// serving replica after all producers have stopped sending PostgreSQL
+    /// notifications. Any remaining writer with this disabled can take the lease.
+    #[arg(long, env = "CREDITS_WALLET_FLAGS_API_ONLY", default_value_t = false, action = clap::ArgAction::Set)]
+    pub credits_wallet_flags_api_only: bool,
+
     /// Wallets whose signed requests may read the credits reports (the
     /// cross-wallet credits list and its grant reasons), comma-separated: the
     /// old credits server's `READ_ONLY_ADMIN_ADDRESSES` and

@@ -13,7 +13,7 @@ import { ERC721_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, manaToken, m
 import { registrarAbi } from "@shop/names/name";
 import { OFFERS_CEILING, type EthereumChainId, type EthereumPurchaseIntent, type EthereumVenue, type OnChainTrade } from "@shop/market/lib/sendIntent";
 import { OFFCHAIN_MARKETPLACE_TYPES, onChainTrade, TRADE_ASSET, tradeDomain, type Trade } from "../lib/trades";
-import { callAt, onceBlockIsThere, type Sleep } from "./chain";
+import { blockTime, callAt, onceBlockIsThere, type Sleep } from "./chain";
 import { onChain, type SendRecord } from "./records";
 
 /** A legacy order as the item page holds it. */
@@ -336,14 +336,16 @@ export async function venueState(venue: EthereumVenue, chainId: EthereumChainId,
         const read = (functionName: "contractSignatureIndex" | "signerSignatureIndex", args: readonly unknown[] = []) => at({ address: marketplace, abi: TRADES_STATE_ABI, functionName, args });
         const slot = (functionName: "cancelledSignatures" | "signatureUses") =>
           Promise.all(tradeSignatureKeys(trade, marketplace, chainId).map((key) => at({ address: marketplace, abi: TRADES_STATE_ABI, functionName, args: [key] })));
-        const [cancelled, uses, contractIndex, signerIndex] = (await Promise.all([
+        // By the chain's clock, never this device's: one that runs ahead would call over an offer that can still be accepted.
+        const [cancelled, uses, contractIndex, signerIndex, time] = (await Promise.all([
           slot("cancelledSignatures"),
           slot("signatureUses"),
           read("contractSignatureIndex"),
           read("signerSignatureIndex", [trade.signer]),
-        ])) as readonly [readonly boolean[], readonly bigint[], bigint, bigint];
+          onceBlockIsThere(() => blockTime(chainId, block), sleep),
+        ])) as readonly [readonly boolean[], readonly bigint[], bigint, bigint, bigint];
         if (uses.some((used) => used >= trade.checks.uses)) return { kind: "ended", cause: "accepted" };
-        const gone = cancelled.some(Boolean) || contractIndex !== trade.checks.contractSignatureIndex || signerIndex !== trade.checks.signerSignatureIndex || trade.checks.expiration <= nowSeconds;
+        const gone = cancelled.some(Boolean) || contractIndex !== trade.checks.contractSignatureIndex || signerIndex !== trade.checks.signerSignatureIndex || trade.checks.expiration < time;
         return gone ? { kind: "over" } : { kind: "live" };
       }
     }

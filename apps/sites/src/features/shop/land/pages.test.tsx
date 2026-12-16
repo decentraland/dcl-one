@@ -982,15 +982,38 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     const dialog = await screen.findByRole("dialog", { name: "List for Rent" });
     await within(dialog).findByLabelText(/Price per day/);
     expect(within(dialog).getByRole("button", { name: "List for rent" })).toBeDisabled();
-    fireEvent.change(within(dialog).getByLabelText(/Price per day/), { target: { value: "25" } });
     fireEvent.click(within(dialog).getByRole("checkbox", { name: "30 days" }));
+    // A price with a comma stays as it was typed and lists nothing: it never becomes 15, or 1.0005.
+    for (const typed of ["1,5", "1.000,50"]) {
+      fireEvent.change(within(dialog).getByLabelText(/Price per day/), { target: { value: typed } });
+      expect(within(dialog).getByLabelText(/Price per day/)).toHaveValue(typed);
+      expect(within(dialog).getByText(/with a point for decimals, such as 2\.5/)).toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: "List for rent" })).toBeDisabled();
+    }
+    // Pasted as a person does, so a limit on the field's length would cut it: neither one may lose its end.
+    const user = userEvent.setup();
+    const paste = async (text: string) => {
+      const field = within(dialog).getByLabelText(/Price per day/);
+      await user.clear(field);
+      await user.click(field);
+      await user.paste(text);
+      expect(field).toHaveValue(text);
+    };
+    await paste("1.000000000000000000,50");
+    expect(within(dialog).getByRole("button", { name: "List for rent" })).toBeDisabled();
+    await paste(`1${"0".repeat(58)}`);
+    expect(within(dialog).getByText("This amount is too large.")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "List for rent" })).toBeDisabled();
+    await paste("12.123456789123456789");
+    expect(within(dialog).queryByText(/with a point for decimals/)).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "List for rent" }));
     const confirmation = await screen.findByRole("dialog", { name: "Confirm Listing" });
     fireEvent.click(within(confirmation).getByRole("button", { name: "Confirm" }));
     expect(await screen.findByText("Parcel 12,-4 is listed for rent.")).toBeInTheDocument();
     const post = client.requests.find((r) => r.method === "POST")!;
-    expect(JSON.parse(post.body!).periods).toEqual([{ minDays: 30, maxDays: 30, pricePerDay: (25n * MANA).toString() }]);
+    expect(JSON.parse(post.body!).periods).toEqual([{ minDays: 30, maxDays: 30, pricePerDay: "12123456789123456789" }]);
     expect(wallet.signed).toHaveLength(1);
+    expect(JSON.stringify(wallet.signed[0])).toContain('"pricePerDay":["12123456789123456789"]');
   });
 
   it("asks for the Rentals operator approval before the listing form", async () => {
@@ -1068,10 +1091,30 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     renderRent("web3", renting(), { wallet });
     fireEvent.click(await screen.findByRole("radio", { name: "7 days" }));
     fireEvent.click(await enabledButton("Rent"));
-    fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: "13" } });
-    expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
-    fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: "14" } });
-    expect(screen.getByRole("button", { name: "Confirm" })).toBeEnabled();
+    for (const other of ["13", "14.000000000000000001", "14,0", "0x0e"]) {
+      fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: other } });
+      expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
+    }
+    expect(screen.getByLabelText("Price (MANA)")).toHaveValue("0x0e");
+    expect(screen.getByText(/with a point for decimals, such as 2\.5/)).toBeInTheDocument();
+    for (const same of ["14.", "14"]) {
+      fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: same } });
+      expect(screen.getByRole("button", { name: "Confirm" })).toBeEnabled();
+    }
+  });
+
+  it("shows a listing whose total no contract can take, and doesn't offer to rent it", async () => {
+    // A balance no price it can name is over: what holds the button is the total, not the MANA.
+    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "balanceOf", answer: () => 2n ** 256n - 1n }] });
+    const result = renting();
+    const periods = [{ minDays: 7, maxDays: 7, pricePerDay: MANA.toString() }, { minDays: 30, maxDays: 30, pricePerDay: (10n ** 76n).toString() }];
+    renderRent("web3", { ...result, rental: { ...result.rental!, periods } }, { wallet });
+    fireEvent.click(await screen.findByRole("radio", { name: "7 days" }));
+    await enabledButton("Rent");
+    fireEvent.click(screen.getByRole("radio", { name: "30 days" }));
+    expect(screen.getByRole("button", { name: "Rent" })).toBeDisabled();
+    expect(screen.getByText("This LAND can't be rented: its price is too large.")).toBeInTheDocument();
+    expect(screen.queryByText(/Try again in a moment/)).toBeNull();
   });
 
   it("says a web3 wallet does not hold enough MANA", async () => {

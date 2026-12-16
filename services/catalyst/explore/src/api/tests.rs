@@ -5608,12 +5608,15 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
     let node = node_without_db(settings).await;
     let jobs = Jobs::new();
     node.state.spawn_jobs(&jobs);
+    let mut files = crate::jobs::file_maintenance::FileMaintenance::default();
+    node.state.register_file_maintenance(&mut files);
+    files.spawn(&jobs);
     flag_plan(&node.state).spawn(&node.state, &jobs);
     let names: BTreeSet<String> = jobs.report().into_iter().map(|r| r.name).collect();
     assert_eq!(
         names,
         [
-            "ab-cdn-maintenance",
+            "file-maintenance",
             "auth-api-identity-sweep",
             "auth-api-socket-push",
             "feature-flags-publish",

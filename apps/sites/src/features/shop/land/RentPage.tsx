@@ -13,7 +13,7 @@ import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { tokenAsset } from "@shop/model/asset";
 import { evmAddress } from "@shop/model/address";
 import { chainLabel } from "@shop/model/chain";
-import { manaWei, type ManaWei } from "@shop/model/money";
+import { parseManaWei, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
 import { present, restrictions } from "@shop/payment/rule";
 import { presentPayment, presentUnpriced } from "@shop/payment/present";
@@ -46,6 +46,7 @@ export function rentalOffer(rental: RentalListing, periodIndex: number | null, s
   const asset = tokenAsset(rental.chainId, evmAddress(rental.contractAddress), rental.tokenId);
   const eligibility = present(restrictions("rental", "secondary", rental.chainId, false), session, rental.chainId);
   const period = periodIndex === null ? null : rental.periods[periodIndex];
+  const total = period ? parseManaWei(pricePerRent(period)) : null;
   const venue = evmAddress(landNetwork(rental.chainId).rentals);
   return {
     asset,
@@ -53,7 +54,8 @@ export function rentalOffer(rental: RentalListing, periodIndex: number | null, s
     sale: "secondary",
     bundle: false,
     eligibility,
-    quotes: period ? [{ method: "mana", amount: manaWei(pricePerRent(period)) }] : [],
+    // No quote for a total no contract can take, which a listing posted elsewhere may carry: it can't be rented.
+    quotes: total === null ? [] : [{ method: "mana", amount: total }],
     unavailable: [],
     settlement: [{ method: "mana", key: { method: "mana", chainId: rental.chainId, contract: venue, call: { kind: "one", asset } } }],
     available: null,
@@ -211,13 +213,15 @@ export default function RentPage(props: RentPageProps) {
   const partOfEstate = d.kind === "parcel" && !!d.estate;
   const isOwner = !!wallet.account && isOwnedBy({ chainId, contractAddress, tokenId, owner: result.nft.owner }, wallet.account, rental);
   const offer = rental ? rentalOffer(rental, periodIndex, wallet.session, now) : null;
+  const total = rental && periodIndex !== null ? pricePerRent(rental.periods[periodIndex]!) : null;
+  // What the contract can take of it: null for a total over uint256, which a listing posted elsewhere may carry.
+  const payable = parseManaWei(total);
   const view = !offer
     ? null
-    : periodIndex === null
+    : payable === null
       ? presentUnpriced(offer.eligibility)
       : presentPayment(offer, wallet.session, { manaBalance: balance.data != null ? (balance.data as ManaWei) : null });
   const manaOption = view?.options.find((o) => o.method === "mana") ?? null;
-  const total = rental && periodIndex !== null ? pricePerRent(rental.periods[periodIndex]!) : null;
   const wrongNetwork = !!wallet.provider && !wallet.onChain(chainId);
   const canRent =
     open && !partOfEstate && !isOwner && periodIndex !== null && wallet.session.kind === "web3" && !!wallet.signer && !wrongNetwork && manaOption?.state.kind === "ready" && revalidation !== "checking";
@@ -283,7 +287,7 @@ export default function RentPage(props: RentPageProps) {
               wallet.session.kind !== "web3" ? (
                 <ManaGuidance
                   guidance={view.guidance!}
-                  required={total !== null ? (total as ManaWei) : null}
+                  required={payable}
                   reasons={view.reasons}
                   item={{ name: result.nft.name, href: tokenHref }}
                   returnTo={here}
@@ -338,7 +342,9 @@ export default function RentPage(props: RentPageProps) {
                   ) : (
                     <p className="shop-land-page__sub">Select a period to see the total.</p>
                   )}
-                  {manaOption && manaOption.state.kind !== "ready" && total !== null ? (
+                  {total !== null && payable === null ? (
+                    <p role="status">This LAND can&apos;t be rented: its price is too large.</p>
+                  ) : manaOption && manaOption.state.kind !== "ready" && total !== null ? (
                     <p role="status">{manaOption.state.kind === "insufficientMana" ? "You don't have enough MANA to rent this LAND for that period." : optionStateText("mana", manaOption.state)}</p>
                   ) : null}
                   {phase.kind === "select" ? (
@@ -453,7 +459,7 @@ function ConfirmRent({
     const frac = (total % 10n ** 18n).toString().padStart(18, "0").replace(/0+$/, "");
     return frac ? `${whole}.${frac}` : whole.toString();
   })();
-  const priceMatches = price.trim() !== "" && Number(price) === Number(totalText);
+  const priceMatches = parseTypedMana(price) === total;
   const operatorValid = /^0x[0-9a-fA-F]{40}$/.test(operator) && !/^0x0{40}$/.test(operator);
   return (
     <form
@@ -468,7 +474,7 @@ function ConfirmRent({
         <Mana wei={total} />.
       </p>
       <p>Please re-enter the price and the address who will have the operator permission to operate the LAND:</p>
-      <InputWebCreatorTools label="Price (MANA)" inputMode="decimal" placeholder={totalText} value={price} onChange={(e) => setPrice(e.target.value.replace(/[^0-9.]/g, ""))} />
+      <InputWebCreatorTools label="Price (MANA)" inputMode="decimal" placeholder={totalText} value={price} error={typedManaProblem(price)} onChange={(e) => setPrice(e.target.value)} />
       <InputWebCreatorTools
         label="Operator address"
         value={operator}

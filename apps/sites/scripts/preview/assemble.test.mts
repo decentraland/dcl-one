@@ -18,6 +18,16 @@ function app(): { dir: string; write: (rel: string, body?: string | Buffer) => v
 }
 
 describe("previewData", () => {
+  it("uses the Pulse host and dedicated ABGen base for the default dcl.dev backend", () => {
+    const { dir, write } = app();
+    write("src/routes/routes/index.ts");
+    write("public/favicon.ico");
+    write("content/docs/manifest.json", "{}");
+    const data = previewData(dir);
+    expect(data.pulseServer).toBe("dcl-one-poc-rt.decentraland.zone");
+    expect(data.abgenCdn).toBe("https://abgen-cdn.decentraland.org/dcl-dev");
+  });
+
   it("lists the client files, the site's /api routes and the docs text without its media", () => {
     const { dir, write } = app();
     write("src/routes/routes/api.site-thing.ts");
@@ -27,6 +37,8 @@ describe("previewData", () => {
     write("content/docs/creator/image.png");
     const data = previewData(dir, "https://backend.example");
     expect(data.backend).toBe("https://backend.example");
+    expect(data.pulseServer).toBe("");
+    expect(data.abgenCdn).toBe("");
     expect(data.files).toEqual(["/assets/app.js", "/favicon.ico"]);
     expect(data.copied).toEqual(["/assets/event-default.webp"]);
     expect(data.apiRoutes).toEqual(["/api/site-thing"]);

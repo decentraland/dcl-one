@@ -28,7 +28,7 @@ const defaults: Required<DateRangeLabels> = {
   apply: 'Apply',
   cancel: 'Cancel',
   keyboardHint:
-    'Arrow keys move between days, Home and End to the start and end of the week, Page Up and Page Down between months.',
+    'Arrow keys move between days, Home and End to the start and end of the week, Page Up and Page Down between months, or between years with Shift.',
   month: 'Month',
   year: 'Year'
 }
@@ -351,6 +351,7 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
   const nextButton = useRef<HTMLButtonElement>(null)
   const focusActive = useRef(false)
   const footer = useRef<HTMLDivElement>(null)
+  const presetList = useRef<HTMLDivElement>(null)
   const customButton = useRef<HTMLButtonElement>(null)
   const isFirst = (visible: string) => Boolean(min && visible <= moveMonth(min, 0))
   const isLast = (visible: string) => Boolean(max && visible >= moveMonth(max, 0))
@@ -366,6 +367,7 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
       setActive(day)
       focusActive.current = true
     }
+    if (compact && presetList.current?.contains(focused)) setCustom(false)
     let shown = month
     if (compact && (inCalendar || footer.current?.contains(focused))) {
       // The calendar stays, as if Custom were chosen: on its second month when the active day is there, unless the focus
@@ -414,6 +416,7 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
     if (!single) props.onCancel()
   }
   const moveFocus = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return
     const from = (event.target as HTMLElement).dataset.date
     const to = from && keyTarget(from, event.key, event.shiftKey)
     if (!from || !to) return
@@ -457,7 +460,7 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
   return (
     <div className={styles.picker} data-theme={theme} data-variant={props.variant === 'shop' ? 'shop' : undefined} data-compact={compact || undefined} data-month-select={Boolean(selects) || undefined}>
       {presets.length > 0 && (!compact || !showCalendar) && (
-        <div className={styles.presets}>
+        <div ref={presetList} className={styles.presets}>
           {presets.filter(({ range }) => usable(range)).map((preset) => (
             <DatePresetItem key={preset.id} selected={preset.id === marked} onClick={() => choosePreset(preset)}>{preset.label}</DatePresetItem>
           ))}

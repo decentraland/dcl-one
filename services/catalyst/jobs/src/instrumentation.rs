@@ -43,6 +43,13 @@ const SUCCESS: GaugeFamily<1> = GaugeFamily::new(
     &["worker"],
 );
 
+const FAILURE: GaugeFamily<1> = GaugeFamily::new(
+    "dcl_job_last_failure_timestamp_seconds",
+    "Unix timestamp of the last error or panic in a periodic pass.",
+    Some(Unit::Seconds),
+    &["worker"],
+);
+
 pub const FAMILIES: &[Descriptor] = &[
     LEASES.descriptor,
     SESSION_FAULTS.descriptor,
@@ -50,6 +57,7 @@ pub const FAMILIES: &[Descriptor] = &[
     DURATION.descriptor,
     ACTIVE.descriptor,
     SUCCESS.descriptor,
+    FAILURE.descriptor,
 ];
 
 /// `reason`: `backend_changed` or `lock_missing`.
@@ -105,10 +113,14 @@ impl Pass<'_> {
         self.0.duration.record(elapsed.as_secs_f64());
         RUNS.handle_owned([self.0.name.clone(), outcome.into()])
             .increment(1);
-        if outcome == "success"
-            && let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH)
-        {
-            self.0.success.set(now.as_secs_f64());
+        if let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) {
+            match outcome {
+                "success" => self.0.success.set(now.as_secs_f64()),
+                "error" | "panic" => FAILURE
+                    .handle_owned([self.0.name.clone()])
+                    .set(now.as_secs_f64()),
+                _ => {}
+            }
         }
     }
 }
@@ -152,6 +164,7 @@ mod tests {
         assert!(body.contains("dcl_job_runs_total{worker=\"mirror\",outcome=\"success\"} 1"));
         assert!(body.contains("dcl_job_runs_total{worker=\"mirror\",outcome=\"error\"} 1"));
         assert!(body.contains("dcl_job_duration_seconds_sum{worker=\"mirror\"} 3"));
+        assert!(body.contains(r#"dcl_job_last_failure_timestamp_seconds{worker="mirror"}"#));
         assert!(body.contains("dcl_job_last_success_timestamp_seconds{worker=\"mirror\"}"));
     }
 }

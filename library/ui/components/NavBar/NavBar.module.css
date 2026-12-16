@@ -23,6 +23,11 @@
   /* A host whose chrome must keep another bar's metrics sets the --dcl-navbar-* properties; each falls back to
      the component's own value. */
   .root {
+    --nav-logo-size: 40px;
+    --nav-ink: var(--dcl-text-primary);
+    --nav-label: var(--dcl-neutrals-pearl);
+    --nav-hover: var(--dcl-bg-hover);
+    --nav-pressed: var(--dcl-bg-pressed);
     box-sizing: border-box;
     position: relative;
     isolation: isolate;
@@ -31,12 +36,25 @@
     justify-content: space-between;
     gap: var(--dcl-space-16);
     min-height: var(--dcl-navbar-block-size, var(--dcl-space-64));
-    block-size: var(--dcl-navbar-block-size, 64px);
+    block-size: var(--dcl-navbar-block-size, var(--dcl-space-64));
     padding: var(--dcl-navbar-padding-block, var(--dcl-space-12))
       var(--dcl-navbar-padding-inline, var(--dcl-layout-margin-x));
     background: transparent;
     box-shadow: var(--dcl-navbar-shadow, none);
     color: var(--dcl-text-primary);
+  }
+
+  .root[data-signed-out] {
+    --nav-logo-size: var(--dcl-navbar-signed-out-logo-size, var(--dcl-space-48));
+    block-size: var(--dcl-navbar-block-size, calc(var(--dcl-space-48) + 2 * var(--dcl-space-12)));
+  }
+
+  .root[data-theme='light'] {
+    --nav-ink: var(--dcl-neutrals-shadow);
+    --nav-label: var(--nav-ink);
+    --nav-hover: var(--dcl-transparencies-black-10);
+    --nav-pressed: var(--dcl-transparencies-black-20);
+    --dcl-navbar-background: var(--dcl-neutrals-snow);
   }
 
   /* Filtering a decoration preserves the fixed drawer's viewport containing block. */
@@ -65,7 +83,8 @@
   }
 
   .start {
-    gap: var(--dcl-navbar-start-gap, var(--dcl-space-24));
+    flex: none;
+    gap: var(--dcl-navbar-start-gap, var(--dcl-space-32));
   }
 
   .end {
@@ -78,14 +97,15 @@
     border-radius: var(--dcl-radius-full);
   }
 
-  .logoMark {
-    width: 40px;
-    height: 40px;
+  .logoMark,
+  .logo > img {
+    width: var(--nav-logo-size);
+    height: var(--nav-logo-size);
   }
 
   .sections {
     display: none;
-    gap: var(--dcl-space-24);
+    gap: var(--dcl-space-12);
     margin: 0;
     padding: 0;
     list-style: none;
@@ -100,24 +120,25 @@
     display: inline-flex;
     align-items: center;
     gap: var(--dcl-space-4);
-    padding: var(--dcl-space-8) var(--dcl-space-16);
+    padding: var(--dcl-space-8);
     border: 0;
     border-radius: var(--dcl-radius-md);
     background: transparent;
-    color: var(--dcl-text-primary);
+    color: var(--nav-label);
     text-decoration: none;
     white-space: nowrap;
     cursor: pointer;
   }
 
   .tab[aria-expanded='true'] {
-    background: var(--dcl-bg-hover);
+    background: var(--nav-hover);
+    color: var(--nav-ink);
   }
 
   .tab[aria-current='page'],
   .tab[data-active] {
-    background: var(--dcl-bg-pressed);
-    color: var(--dcl-text-primary);
+    background: var(--nav-pressed);
+    color: var(--nav-ink);
   }
 
   .chevron {
@@ -144,9 +165,9 @@
 
   .dropdown {
     left: 0;
-  }
-
-  .dropdown[data-compact] {
+    top: calc(100% + var(--dcl-space-12));
+    padding: var(--dcl-space-12);
+    border: 0.5px solid var(--dcl-border-strong);
     min-width: 100%;
     width: max-content;
     background: var(--dcl-bg-surface-overlay);
@@ -159,7 +180,7 @@
   .dropdown::before {
     content: '';
     position: absolute;
-    inset: calc(-1 * var(--dcl-space-8) - 1px) 0 100%;
+    inset: calc(-1 * var(--dcl-space-12) - 1px) 0 100%;
   }
 
   .accountMenu {
@@ -187,11 +208,14 @@
     cursor: pointer;
   }
 
-  .dropdown[data-compact] .dropdownLink {
-    color: var(--dcl-text-secondary);
+  .dropdownLink {
+    padding-inline: var(--dcl-space-16);
+    border-radius: var(--dcl-radius-md);
+    font-size: var(--dcl-font-size-body-md);
+    color: var(--dcl-neutrals-gray);
   }
 
-  .dropdown[data-compact] .dropdownLink[aria-current='page'] {
+  .dropdownLink[aria-current='page'] {
     color: var(--dcl-text-primary);
   }
 
@@ -206,21 +230,41 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    padding: var(--dcl-navbar-sign-in-padding, var(--dcl-space-8) var(--dcl-space-24));
-    border: var(--dcl-navbar-sign-in-border, 0);
-    border-radius: var(--dcl-radius-xs);
+    min-height: var(--dcl-space-48);
+    padding-inline: var(--dcl-space-24);
+    font-size: var(--dcl-font-size-button-lg);
+    border: 1.5px solid var(--dcl-transparencies-white-40);
+    border-radius: var(--dcl-radius-md);
     background: transparent;
-    box-shadow: var(--dcl-navbar-sign-in-ring, inset 0 0 0 1px currentColor);
-    color: var(--dcl-text-primary);
-    font-weight: var(--dcl-navbar-sign-in-font-weight, 700);
-    line-height: var(--dcl-navbar-sign-in-line-height, 1.25);
-    letter-spacing: var(--dcl-navbar-sign-in-letter-spacing, 0.5px);
+    color: var(--nav-ink);
     text-decoration: none;
     white-space: nowrap;
     cursor: pointer;
   }
 
-  .barBalances,
+  .root[data-theme='light'] .signIn {
+    border-color: currentColor;
+  }
+
+  .root[data-theme='light'] :is(.barAccountControl, .barBalances) {
+    --dcl-text-primary: var(--nav-ink);
+    color: var(--nav-ink);
+  }
+
+  .root[data-theme='light']
+    :is(
+      .barAccountControl *,
+      .barBalances *,
+      .logo,
+      .tab,
+      .signIn,
+      .menuButton,
+      .accountTrigger,
+      .notificationControl > .iconButton
+    ):focus-visible {
+    outline-color: var(--nav-ink);
+  }
+
   .barAccountControl {
     display: none;
     align-items: center;
@@ -228,7 +272,16 @@
   }
 
   .barBalances {
-    display: var(--dcl-navbar-balances-display, none);
+    display: var(--dcl-navbar-balances-display, flex);
+    min-width: 0;
+  }
+
+  .balanceRow {
+    display: flex;
+    align-items: center;
+    flex: none;
+    gap: var(--dcl-space-16);
+    width: max-content;
   }
 
   .compositionControl {
@@ -260,9 +313,38 @@
     white-space: nowrap;
   }
 
-  .balance + .balance {
+  .barBalances .balance {
+    color: var(--nav-ink);
+  }
+
+  .barBalances .balance:not([data-balance='credits']) {
+    font-weight: 400;
+  }
+
+  .barBalances .balance:not([data-balance='credits']) .balanceIcon {
+    width: var(--dcl-space-16);
+    height: var(--dcl-space-16);
+  }
+
+  .barBalances .balance[data-balance='credits'] {
+    padding: var(--dcl-space-4);
+  }
+
+  .drawerBalances .balance + .balance {
     padding-left: var(--dcl-space-16);
     border-left: 1px solid var(--dcl-border-strong);
+  }
+
+  @media (min-width: 768px) {
+    .barBalances .balances {
+      gap: var(--dcl-space-4);
+    }
+
+    .barBalances .balance[data-balance='credits'] + .balance {
+      margin-left: var(--dcl-space-12);
+      padding-left: var(--dcl-space-16);
+      border-left: 1px solid var(--dcl-border-strong);
+    }
   }
 
   .balanceIcon {
@@ -287,6 +369,14 @@
     cursor: pointer;
   }
 
+  .notificationControl .iconButton {
+    color: var(--nav-ink);
+  }
+
+  .notificationControl .iconButton[aria-expanded='true'] {
+    background: var(--nav-pressed);
+  }
+
   .notificationControl {
     position: relative;
     display: flex;
@@ -302,8 +392,8 @@
   .badge {
     composes: text6c6162656c2f746167 from '../../foundations/typography/text-styles.module.css';
     position: absolute;
-    top: var(--dcl-space-0);
-    left: 50%;
+    top: calc(-1 * var(--dcl-space-4));
+    left: var(--dcl-space-24);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -320,6 +410,14 @@
     border-radius: var(--dcl-radius-full);
   }
 
+  .accountTrigger .status {
+    position: absolute;
+    top: 0;
+    right: 0;
+    box-sizing: content-box;
+    --connection-status-size: var(--dcl-space-8);
+  }
+
   .account {
     position: relative;
     display: flex;
@@ -331,9 +429,9 @@
     overflow: hidden;
     width: var(--dcl-navbar-avatar-size, 40px);
     height: var(--dcl-navbar-avatar-size, 40px);
-    border: var(--dcl-navbar-avatar-border, 0);
+    border: var(--dcl-navbar-avatar-border, 3px solid var(--dcl-transparencies-white-60));
     border-radius: var(--dcl-radius-full);
-    background: var(--dcl-navbar-avatar-background, var(--dcl-bg-surface-raised));
+    background: var(--dcl-navbar-avatar-background, var(--dcl-rarities-mythic));
   }
 
   .avatarImage {
@@ -384,7 +482,12 @@
     height: 40px;
     padding: 0;
     border-radius: var(--dcl-radius-md);
-    background: var(--dcl-bg-hover);
+    background: var(--nav-hover);
+    color: var(--nav-ink);
+  }
+
+  .menuButton[hidden] {
+    display: none;
   }
 
   .drawerLayer {
@@ -597,39 +700,115 @@
 
   /* Hover only where a pointer hovers, so touch does not leave a stuck state. */
   @media (hover: hover) {
+    .menuButton:hover {
+      background: var(--nav-pressed);
+    }
+
+    .tab:hover {
+      color: var(--nav-ink);
+    }
+
     .tab:hover,
+    .signIn:hover,
+    .notificationControl .iconButton:hover {
+      background: var(--nav-hover);
+    }
+
     .dropdownLink:hover,
     .menuItem:hover,
     .drawerLink:hover,
     .drawerToggle:hover,
     .drawerItemLink:hover,
-    .signIn:hover,
-    .iconButton:hover,
-    .menuButton:hover {
+    .iconButton:hover {
       background: var(--dcl-bg-hover);
     }
   }
 
-  .tab:active,
+  .root .tab:active,
+  .menuButton[aria-expanded='true'] {
+    background: var(--nav-pressed);
+  }
+
   .dropdownLink:active,
   .drawerToggle:active {
     background: var(--dcl-bg-pressed);
   }
 
-  @media (min-width: 768px) {
+  @media (max-width: 1023px) {
+    .root[data-theme='dark'] .signIn {
+      min-height: 40px;
+      padding-inline: var(--dcl-space-16);
+      font-size: var(--dcl-font-size-button-md);
+    }
+
+    .barBalances[data-overflow] {
+      overflow: clip;
+      visibility: hidden;
+    }
+  }
+
+  @media (max-width: 767px) {
+    .root[data-theme='light'][data-signed-out] {
+      --nav-logo-size: 40px;
+    }
+
+    .root[data-theme='light'] .end {
+      gap: var(--dcl-space-24);
+    }
+
+    .root {
+      gap: var(--dcl-space-8);
+    }
+
     .barBalances {
-      display: var(--dcl-navbar-balances-display, flex);
+      --dcl-navbar-balance-icon-size: 14px;
+      --dcl-navbar-balance-font-size: var(--dcl-font-size-body-xs);
+      --dcl-navbar-mana-gap: calc(var(--dcl-space-4) / 2);
+    }
+
+    .barBalances:has(.balance + .balance, [data-network]) {
+      margin-right: calc(-1 * var(--dcl-space-8));
+    }
+
+    .barBalances .balances {
+      gap: calc(var(--dcl-space-8) + var(--dcl-navbar-mana-gap));
+    }
+
+    .barBalances .balances .balance {
+      padding: 0;
+      font-size: var(--dcl-navbar-balance-font-size);
+    }
+
+    .barBalances .balance:not([data-balance='credits']) {
+      gap: var(--dcl-navbar-mana-gap);
+    }
+
+    .barBalances .balances .balance .balanceIcon {
+      width: var(--dcl-navbar-balance-icon-size);
+      height: var(--dcl-navbar-balance-icon-size);
     }
   }
 
   @media (min-width: 1024px) {
-    .root {
-      min-height: var(--dcl-navbar-block-size, 80px);
-      block-size: var(--dcl-navbar-block-size, 80px);
+    .root,
+    .root[data-signed-out] {
+      --nav-logo-size: 60px;
+      block-size: var(--dcl-navbar-block-size, 92px);
       padding-block: var(--dcl-navbar-padding-block, var(--dcl-space-16));
     }
 
+    /* Without a drawer the balances can use a second line beside long translated tabs. */
+    .balanceRow,
+    .barBalances .balances {
+      flex-shrink: 1;
+      flex-wrap: wrap;
+      min-width: 0;
+      justify-content: flex-end;
+    }
+
     .root[data-density='compact'] {
+      --nav-logo-size: 40px;
+      block-size: var(--dcl-navbar-block-size, 80px);
       padding-inline: var(--dcl-space-24);
     }
 
@@ -643,6 +822,10 @@
 
     .root[data-density='compact'] .tab {
       padding-inline: var(--dcl-space-8);
+    }
+
+    .end {
+      gap: var(--dcl-navbar-end-gap, var(--dcl-space-24));
     }
 
     .root::before {
@@ -660,10 +843,6 @@
       display: flex;
     }
 
-    .end {
-      gap: var(--dcl-navbar-end-gap, var(--dcl-space-24));
-    }
-
     .menuButton,
     .drawerLayer {
       display: none;
@@ -676,6 +855,14 @@
   }
 
   @media (min-width: 1536px) {
+    .sections {
+      gap: var(--dcl-space-24);
+    }
+
+    .tab {
+      padding-inline: var(--dcl-space-24) var(--dcl-space-16);
+    }
+
     .start {
       gap: var(--dcl-navbar-start-gap, var(--dcl-space-48));
     }
