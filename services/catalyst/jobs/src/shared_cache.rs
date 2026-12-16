@@ -538,10 +538,16 @@ mod tests {
 
     #[tokio::test]
     async fn cache_hints_are_bounded_while_the_pool_is_busy() {
-        let Some(pool) = catalyst_db::scratch::pool(1).await else {
+        let all = u32::try_from(MAX_ACTIVE_SENDS).unwrap();
+        let Some(pool) = catalyst_db::scratch::pool(all).await else {
             return;
         };
-        let held = pool.acquire().await.unwrap();
+        // Saturate the pool under paused time, then release one warmed
+        // connection per active send so their deadlines do not stack.
+        let mut held = Vec::with_capacity(MAX_ACTIVE_SENDS);
+        for _ in 0..MAX_ACTIVE_SENDS {
+            held.push(pool.acquire().await.unwrap());
+        }
         let listening = catalyst_db::scratch::pool(1).await.unwrap();
         let mut listener = sqlx::postgres::PgListener::connect_with(&listening)
             .await
@@ -557,8 +563,7 @@ mod tests {
             .await
             .expect("senders should start before the paused send deadline");
         }
-        let all = u32::try_from(MAX_ACTIVE_SENDS).unwrap();
-        // The only pool slot stays occupied until the one-second send times out.
+        // All pool slots stay occupied until the one-second send times out.
         tokio::time::pause();
         hint(&pool, "cache-test-timeout");
         wait_for_active_sends(1).await;
