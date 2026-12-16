@@ -9,9 +9,11 @@
 }
 #import bevy_render::globals::Globals;
 
+#ifdef SCENE_MAY_DISCARD
 #import "embedded://shaders/simplex.wgsl"::simplex_noise_3d
 #import "embedded://shaders/bound_material_effect.wgsl"::{camera_dither, reveal_discard}
 #import "embedded://shaders/scene_bounds.wgsl"::{scene_bounds, scene_outside_amount, SCENE_DITHER_CAPSULE}
+#endif
 
 @group(0) @binding(1) var<uniform> globals: Globals;
 
@@ -27,6 +29,7 @@ fn fragment(
 #else
 {
 #endif
+#ifdef SCENE_MAY_DISCARD
     // Lookup the tag for the given mesh
     let mesh_tag = mesh_functions::get_tag(in.instance_index);
 
@@ -34,13 +37,8 @@ fn fragment(
         discard;
     }
 
-#ifdef INVERTED_SCALE
-    let is_front_m = !is_front;
-#else
-    let is_front_m = is_front;
-#endif
-
     camera_dither(mesh_tag, in.position.xy, in.world_position.xyz, in.instance_index, scene_bounds.base_opacity, (scene_bounds.flags & SCENE_DITHER_CAPSULE) != 0u);
+#endif
 
 #ifdef NORMAL_PREPASS
     out.normal = vec4(in.world_normal * 0.5 + vec3(0.5), 1.0);
@@ -73,6 +71,7 @@ fn fragment(
     out.deferred_lighting_pass_id = 1u;
 #endif
 
+#ifdef SCENE_MAY_DISCARD
     let world_position = in.world_position.xyz;
     // check bounds
     let outside_amt = scene_outside_amount(world_position);
@@ -88,6 +87,7 @@ fn fragment(
             discard;
         }
     }
+#endif
 
     prepass_alpha_discard(in);
 

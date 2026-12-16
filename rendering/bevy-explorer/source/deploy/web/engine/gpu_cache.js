@@ -315,6 +315,7 @@ function patchWebgpuAdapter(fakeAsync) {
 
       globalThis.pendingAsyncPipelineCount = 0;
       globalThis.lastPipelineWasValidFlag = false;
+      globalThis.lastAsyncPipelinePromise = null;
       globalThis.wgpuResolveIdle = [];
       const itemType = "pipeline";
       const placeholderPipeline = getPlaceholder(device);
@@ -326,6 +327,7 @@ function patchWebgpuAdapter(fakeAsync) {
         if (cachedItem !== undefined) {
           globalThis.nextPipelineCanFail = false;
           globalThis.lastPipelineWasValidFlag = true;
+          globalThis.lastAsyncPipelinePromise = null;
           return cachedItem;
         }
 
@@ -339,7 +341,7 @@ function patchWebgpuAdapter(fakeAsync) {
         globalThis.lastPipelineWasValidFlag = false;
         globalThis.pendingAsyncPipelineCount++;
 
-        device.createRenderPipelineAsync(args[0]).then((item) => {
+        globalThis.lastAsyncPipelinePromise = device.createRenderPipelineAsync(args[0]).then((item) => {
           item.__gpu_item_type = itemType;
           item.__gpu_hash = hash;
           gpuSessionState[itemType].set(hash, item);
@@ -491,6 +493,11 @@ globalThis.lastPipelineWasValid = function() {
 }
 
 globalThis.waitForPipelines = function() {
+    if (globalThis.lastAsyncPipelinePromise) {
+        const promise = globalThis.lastAsyncPipelinePromise;
+        globalThis.lastAsyncPipelinePromise = null;
+        return promise;
+    }
     if (globalThis.pendingAsyncPipelineCount === 0) {
         return Promise.resolve();
     }

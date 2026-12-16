@@ -1,17 +1,21 @@
 #![forbid(unsafe_code)]
 
-use std::marker::PhantomData;
+use std::{marker::PhantomData, sync::Arc};
 
 use bevy::{
-    asset::{weak_handle, RenderAssetUsages},
+    asset::{weak_handle, AssetEvent, RenderAssetUsages},
+    math::Mat3A,
     pbr::{ExtendedMaterial, MaterialExtension, NotShadowCaster},
-    platform::collections::{hash_map::Entry, HashMap},
+    platform::collections::{HashMap, HashSet},
     prelude::*,
     render::{
-        mesh::MeshTag,
+        mesh::{morph::MeshMorphWeights, skinning::SkinnedMesh, MeshTag},
+        primitives::Aabb,
         render_resource::{AsBindGroup, Face, ShaderDefVal, ShaderRef},
         storage::ShaderStorageBuffer,
+        view::{ViewUserValue, VisibilitySystems},
     },
+    transform::TransformSystem,
 };
 use boimp::bake::{
     ImposterBakeMaterial, ImposterBakeMaterialExtension, ImposterBakeMaterialPlugin,
@@ -177,17 +181,27 @@ pub fn insert_gltf_scene_material(
     mesh.try_insert(MeshMaterial3d(material));
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct SceneBoundKey {
     inverted_scale: bool,
+    discard_free: bool,
 }
 
 impl From<&SceneBound> for SceneBoundKey {
     fn from(value: &SceneBound) -> Self {
         Self {
             inverted_scale: value.inverted_scale,
+            discard_free: value.discard_free,
         }
     }
+}
+
+/// CPU-side copy of an irregular scene's parcel-cell table, shared across the scene's materials
+/// for world-space AABB containment checks (the GPU storage buffer uses `RENDER_WORLD` usage).
+#[derive(Debug, PartialEq)]
+struct SceneCellGrid {
+    heights: Vec<f32>,
+    cells: Vec<u16>,
 }
 
 #[derive(Asset, TypePath, Clone, AsBindGroup)]
@@ -204,6 +218,10 @@ pub struct SceneBound {
     /// Meshes that have 1 or 3 negative scale axis require special handling
     /// of the face culling
     pub inverted_scale: bool,
+    /// True when the mesh cannot discard via parcel bounds, camera dither or avatar reveal,
+    /// allowing an opaque base material to stay in `AlphaMode::Opaque` with a discard-free shader.
+    pub discard_free: bool,
+    cell_grid: Option<Arc<SceneCellGrid>>,
 }
 
 impl SceneBound {
@@ -216,11 +234,18 @@ impl SceneBound {
             cells: bounds.cells.clone(),
             alpha_texture: None,
             inverted_scale: false,
+            discard_free: false,
+            cell_grid: bounds.cell_grid.clone(),
         }
     }
 
     pub fn new_unbounded() -> Self {
         Self::new(&SceneBounds::unbounded(), 0.0)
+    }
+
+    pub fn with_discard_free(mut self) -> Self {
+        self.discard_free = true;
+        self
     }
 
     pub fn with_base_opacity(mut self, base_opacity: f32) -> Self {
@@ -253,6 +278,54 @@ impl SceneBound {
             ..bounds.data
         };
         self.cells = bounds.cells.clone();
+        self.cell_grid = bounds.cell_grid.clone();
+    }
+
+    /// True when `[world_min, world_max]` is guaranteed to have `scene_outside_amount == 0.0`.
+    pub fn contains_world_aabb(&self, world_min: Vec3, world_max: Vec3) -> bool {
+        if !world_min.is_finite() || !world_max.is_finite() {
+            return false;
+        }
+        if (self.data.flags & SCENE_BOUNDED) == 0 {
+            return true;
+        }
+        // Margin avoids floating-point boundary drift skipping out-of-bounds fade/highlight.
+        const MARGIN: f32 = 0.05;
+        if (self.data.flags & SCENE_FULL_RECT) != 0 {
+            let min_wp = self.data.origin.as_vec2() * 16.0;
+            let max_wp = min_wp + self.data.size.as_vec2() * 16.0;
+            return world_min.x >= min_wp.x + MARGIN
+                && world_max.x <= max_wp.x - MARGIN
+                && world_min.z >= min_wp.y + MARGIN
+                && world_max.z <= max_wp.y - MARGIN
+                && world_max.y <= self.data.rect_height - MARGIN;
+        }
+        let Some(grid) = &self.cell_grid else {
+            return false;
+        };
+        let c_min = ((world_min.xz() - MARGIN) / 16.0).floor().as_ivec2();
+        let c_max = ((world_max.xz() + MARGIN) / 16.0).floor().as_ivec2();
+        let bound_max = self.data.origin + self.data.size.as_ivec2() - IVec2::ONE;
+        if c_min.cmplt(self.data.origin).any() || c_max.cmpgt(bound_max).any() {
+            return false;
+        }
+        let span = (c_max - c_min + IVec2::ONE).as_u64vec2();
+        if span.x.saturating_mul(span.y) > 1024 {
+            return false;
+        }
+        for cz in c_min.y..=c_max.y {
+            let row = ((cz - self.data.origin.y) as u32 * self.data.size.x) as usize;
+            for cx in c_min.x..=c_max.x {
+                let r = *grid
+                    .cells
+                    .get(row + (cx - self.data.origin.x) as usize)
+                    .unwrap_or(&0);
+                if r == 0 || world_max.y > grid.heights[r as usize - 1] - MARGIN {
+                    return false;
+                }
+            }
+        }
+        true
     }
 }
 
@@ -276,6 +349,7 @@ pub const EMPTY_SCENE_CELLS: Handle<ShaderStorageBuffer> =
 pub struct SceneBounds {
     data: SceneBoundData,
     cells: Handle<ShaderStorageBuffer>,
+    cell_grid: Option<Arc<SceneCellGrid>>,
 }
 
 impl Default for SceneBounds {
@@ -298,6 +372,7 @@ impl SceneBounds {
         Self {
             data: SceneBoundData::default(),
             cells: EMPTY_SCENE_CELLS,
+            cell_grid: None,
         }
     }
 
@@ -317,6 +392,7 @@ impl SceneBounds {
                 ..default()
             },
             cells: EMPTY_SCENE_CELLS,
+            cell_grid: None,
         }
     }
 
@@ -383,6 +459,7 @@ impl SceneBounds {
                 &bytes,
                 RenderAssetUsages::RENDER_WORLD,
             )),
+            cell_grid: Some(Arc::new(SceneCellGrid { heights, cells })),
         }
     }
 
@@ -531,8 +608,9 @@ impl MaterialExtension for SceneBound {
         ShaderRef::Path("embedded://shaders/bound_material.wgsl".into())
     }
 
-    fn alpha_mode(base_mode: AlphaMode) -> Option<AlphaMode> {
+    fn alpha_mode(&self, base_mode: AlphaMode) -> Option<AlphaMode> {
         Some(match base_mode {
+            AlphaMode::Opaque if self.discard_free => AlphaMode::Opaque,
             AlphaMode::Opaque => AlphaMode::Mask(0.0),
             other => other,
         })
@@ -592,6 +670,10 @@ impl MaterialExtension for SceneBound {
                 fragment.shader_defs.push("INVERTED_SCALE".into());
             }
 
+            if !data.discard_free {
+                fragment.shader_defs.push("SCENE_MAY_DISCARD".into());
+            }
+
             // a texture on the second UV set of a mesh without one reads the first, as bevy's
             // main pass does; bevy's prepass alpha test and our normal map read would otherwise
             // read the missing set
@@ -624,16 +706,20 @@ impl Plugin for SceneBoundPlugin {
             HighlightPlugin,
         ));
 
-        app.init_resource::<InvertedMaterials>();
+        app.init_resource::<SceneMaterialVariants>();
         // Default false; the app entry overrides it.
         app.init_resource::<ShowOutOfBounds>();
 
-        app.add_observer(new_material);
         app.add_systems(
             PostUpdate,
-            (new_materials, clear_old_materials)
+            (
+                sync_modified_materials,
+                update_scene_material_variants,
+                clear_old_materials,
+            )
                 .chain()
-                .after(TransformSystem::TransformPropagate),
+                .after(TransformSystem::TransformPropagate)
+                .after(VisibilitySystems::CalculateBounds),
         );
     }
 
@@ -703,81 +789,455 @@ fn update_show_outside_bounds<T: Material>(
     mesh_tag.0 |= SCENE_MATERIAL_SHOW_OUTSIDE_BOUNDS_MESH_TAG;
 }
 
-#[derive(Debug, Default, Resource, Deref, DerefMut)]
-pub struct InvertedMaterials {
-    pub mapping: HashMap<Handle<SceneMaterial>, Handle<SceneMaterial>>,
+/// Hysteresis around the camera-to-player dither cone (`bound_material_effect.wgsl`).
+/// `DITHER_ENTER_PAD` exceeds the camera rescan threshold so meshes switch before entering the cone.
+const DITHER_ENTER_PAD: f32 = 1.0;
+const DITHER_EXIT_PAD: f32 = 1.5;
+const CAMERA_RESCAN_DISTANCE_SQ: f32 = 0.5 * 0.5;
+const CAMERA_RESCAN_DIR_DOT: f32 = 0.996;
+const CAMERA_RESCAN_DEPTH_DELTA: f32 = 0.5;
+
+/// Keeps the canonical source `SceneMaterial` handle alive while `MeshMaterial3d` uses a variant.
+#[derive(Component, Clone)]
+struct SceneMaterialBase(Handle<SceneMaterial>);
+
+#[derive(Clone, Copy, Debug)]
+struct CameraDitherCone {
+    origin: Vec3,
+    dir: Vec3,
+    depth: f32,
 }
 
-#[derive(Debug, Default, Component)]
-#[component(storage = "SparseSet")]
-pub struct AddedSceneMaterial;
+impl CameraDitherCone {
+    fn from_camera(gt: &GlobalTransform, uv: Vec4) -> Option<Self> {
+        let origin = gt.translation();
+        let to_focus = uv.truncate() - origin;
+        let depth = to_focus.length();
+        (uv.w > 0.0 && origin.is_finite() && depth.is_finite() && depth > 0.01).then_some(Self {
+            origin,
+            dir: to_focus / depth,
+            depth,
+        })
+    }
 
-fn new_material(trigger: Trigger<OnInsert, MeshMaterial3d<SceneMaterial>>, mut commands: Commands) {
-    commands.entity(trigger.target()).insert(AddedSceneMaterial);
+    fn moved_beyond_threshold(&self, other: &Self) -> bool {
+        self.origin.distance_squared(other.origin) > CAMERA_RESCAN_DISTANCE_SQ
+            || self.dir.dot(other.dir) < CAMERA_RESCAN_DIR_DOT
+            || (self.depth - other.depth).abs() > CAMERA_RESCAN_DEPTH_DELTA
+    }
+
+    /// Conservative cone test matching `bound_material_effect.wgsl::discard_dither`.
+    fn intersects_aabb(&self, world_min: Vec3, world_max: Vec3, pad: f32) -> bool {
+        let center = (world_min + world_max) * 0.5;
+        let radius = ((world_max - world_min) * 0.5).length() + pad;
+        let v = center - self.origin;
+        let proj = v.dot(self.dir);
+        if proj + radius <= 0.0 || proj - radius >= self.depth + 0.35 {
+            return false;
+        }
+        let perp = (v - self.dir * proj).length();
+        let proj_hi = (proj + radius).clamp(0.0, self.depth + 0.35);
+        let max_radial =
+            1.5 * (proj_hi / self.depth) * (1.0 + (proj_hi - self.depth).max(0.0) * 0.1);
+        perp - radius <= max_radial
+    }
+
+    /// Fast upper-bound rejection: true if a sphere at `pos` with `radius` can intersect the cone.
+    fn near_sphere(&self, pos: Vec3, radius: f32) -> bool {
+        let reach = self.depth + 0.35 + DITHER_EXIT_PAD + 1.6 + radius;
+        pos.distance_squared(self.origin) <= reach * reach
+    }
+
+    fn intersects_capsule(&self, root: Vec3, pad: f32) -> bool {
+        !root.is_finite()
+            || self.intersects_aabb(
+                root + Vec3::new(-0.35, 0.0, -0.35),
+                root + Vec3::new(0.35, 2.0, 0.35),
+                pad,
+            )
+    }
 }
 
-fn new_materials(
-    mut commands: Commands,
-    materials: Populated<
-        (Entity, &GlobalTransform, &MeshMaterial3d<SceneMaterial>),
-        With<AddedSceneMaterial>,
-    >,
-    mut inverted_materials: ResMut<InvertedMaterials>,
-    mut scene_material_assets: ResMut<Assets<SceneMaterial>>,
+fn world_aabb(aabb: &Aabb, gt: &GlobalTransform) -> Option<(Vec3, Vec3)> {
+    let affine = gt.affine();
+    let center = affine.transform_point3a(aabb.center);
+    let abs_mat = Mat3A::from_cols(
+        affine.matrix3.x_axis.abs(),
+        affine.matrix3.y_axis.abs(),
+        affine.matrix3.z_axis.abs(),
+    );
+    let half = abs_mat * aabb.half_extents;
+    let (min, max) = (Vec3::from(center - half), Vec3::from(center + half));
+    (min.is_finite() && max.is_finite()).then_some((min, max))
+}
+
+type VariantMeta = (bool, u32, IVec2, UVec2, u32, usize);
+
+fn variant_meta(m: &SceneMaterial) -> VariantMeta {
+    let e = &m.extension;
+    (
+        m.base.alpha_mode == AlphaMode::Opaque,
+        e.data.flags,
+        e.data.origin,
+        e.data.size,
+        e.data.rect_height.to_bits(),
+        e.cell_grid.as_ref().map_or(0, |g| Arc::as_ptr(g) as usize),
+    )
+}
+
+fn sync_variant(
+    dst: &mut SceneMaterial,
+    src: &SceneMaterial,
+    key: SceneBoundKey,
+    base_opaque: bool,
 ) {
-    for (entity, gt, mesh_material) in materials.into_inner() {
-        commands.entity(entity).try_remove::<AddedSceneMaterial>();
+    dst.base = src.base.clone();
+    dst.extension.data = src.extension.data;
+    dst.extension.cells = src.extension.cells.clone();
+    dst.extension.cell_grid = src.extension.cell_grid.clone();
+    dst.extension.alpha_texture = src.extension.alpha_texture.clone();
+    dst.extension.inverted_scale = key.inverted_scale;
+    dst.extension.discard_free = key.discard_free && base_opaque;
+}
 
-        if gt.is_inverted() {
-            match inverted_materials.entry(mesh_material.clone_weak()) {
-                Entry::Vacant(vacant) => {
-                    let Some(scene_material_asset) =
-                        scene_material_assets.get(mesh_material.id()).filter(
-                            |scene_material_asset| !scene_material_asset.extension.inverted_scale,
-                        )
-                    else {
-                        debug!("{entity}'s material was invalid");
-                        continue;
-                    };
+#[derive(Default, Resource)]
+struct SceneMaterialVariants {
+    by_source: HashMap<AssetId<SceneMaterial>, Vec<(SceneBoundKey, Handle<SceneMaterial>)>>,
+    source_of: HashMap<AssetId<SceneMaterial>, AssetId<SceneMaterial>>,
+    source_meta: HashMap<AssetId<SceneMaterial>, VariantMeta>,
+    synced_ids: HashSet<AssetId<SceneMaterial>>,
+    dirty_sources: HashSet<AssetId<SceneMaterial>>,
+    last_cones: Vec<CameraDitherCone>,
+}
 
-                    let mut inverted_material = scene_material_asset.clone();
-                    inverted_material.extension.inverted_scale = true;
-                    let new_handle = scene_material_assets.add(inverted_material);
+impl SceneMaterialVariants {
+    fn variant_for(
+        &mut self,
+        source_id: AssetId<SceneMaterial>,
+        key: SceneBoundKey,
+        current_id: AssetId<SceneMaterial>,
+        assets: &mut Assets<SceneMaterial>,
+    ) -> Option<Handle<SceneMaterial>> {
+        if let Some((_, h)) = self
+            .by_source
+            .get(&source_id)
+            .and_then(|v| v.iter().find(|(k, _)| *k == key))
+        {
+            return (h.id() != current_id).then(|| h.clone());
+        }
+        let source = assets.get(source_id)?;
+        self.source_meta
+            .entry(source_id)
+            .or_insert_with(|| variant_meta(source));
+        let mut derived = source.clone();
+        derived.extension.inverted_scale = key.inverted_scale;
+        derived.extension.discard_free = key.discard_free;
+        let handle = assets.add(derived);
+        self.source_of.insert(handle.id(), source_id);
+        self.by_source
+            .entry(source_id)
+            .or_default()
+            .push((key, handle.clone()));
+        Some(handle)
+    }
+}
 
-                    vacant.insert(new_handle.clone());
-                    commands
-                        .entity(entity)
-                        .try_insert(MeshMaterial3d(new_handle));
-                }
-                Entry::Occupied(occupied) => {
-                    commands
-                        .entity(entity)
-                        .try_insert(MeshMaterial3d(occupied.get().clone()));
+fn sync_modified_materials(
+    mut events: EventReader<AssetEvent<SceneMaterial>>,
+    mut variants: ResMut<SceneMaterialVariants>,
+    mut assets: ResMut<Assets<SceneMaterial>>,
+) {
+    variants.dirty_sources.clear();
+    let modified: Vec<_> = events
+        .read()
+        .filter_map(|ev| match *ev {
+            AssetEvent::Modified { id } if !variants.synced_ids.remove(&id) => Some(id),
+            _ => None,
+        })
+        .collect();
+
+    for id in modified {
+        let source_id = variants.source_of.get(&id).copied().unwrap_or(id);
+        let Some(meta) = assets.get(id).map(variant_meta) else {
+            continue;
+        };
+        if variants.source_meta.insert(source_id, meta) != Some(meta) {
+            variants.dirty_sources.insert(source_id);
+        }
+        let Some(children) = variants.by_source.get(&source_id).cloned() else {
+            continue;
+        };
+        let Some(updated) = assets.get(id).cloned() else {
+            continue;
+        };
+        if id != source_id {
+            if let Some(source) = assets.get_mut(source_id) {
+                let key = SceneBoundKey::from(&source.extension);
+                sync_variant(source, &updated, key, meta.0);
+                variants.synced_ids.insert(source_id);
+            }
+        }
+        for (key, handle) in children {
+            let cid = handle.id();
+            if cid != id {
+                if let Some(child) = assets.get_mut(cid) {
+                    sync_variant(child, &updated, key, meta.0);
+                    variants.synced_ids.insert(cid);
                 }
             }
         }
     }
 }
 
-fn clear_old_materials(
-    mut inverted_materials: ResMut<InvertedMaterials>,
-    scene_material_assets: Res<Assets<SceneMaterial>>,
-) {
-    let len = inverted_materials.len();
-    inverted_materials.retain(|k, _| scene_material_assets.contains(k.id()));
-    if inverted_materials.len() != len {
-        debug!(
-            "Cleared {} inverted materials.",
-            len - inverted_materials.len()
-        );
+#[allow(clippy::too_many_arguments)]
+fn can_be_discard_free(
+    source: &SceneMaterial,
+    gt: &GlobalTransform,
+    aabb: Option<&Aabb>,
+    tag: u32,
+    skinned: bool,
+    morphed: bool,
+    cones: &[CameraDitherCone],
+    currently_discard_free: bool,
+) -> bool {
+    if source.base.alpha_mode != AlphaMode::Opaque
+        || (tag & SCENE_MATERIAL_REVEAL_MESH_TAG_MASK) != 0
+    {
+        return false;
     }
+    let bounded = (source.extension.data.flags & SCENE_BOUNDED) != 0;
+    if bounded && (skinned || morphed) {
+        return false;
+    }
+    let Some(aabb) = aabb else {
+        return !bounded && cones.is_empty();
+    };
+    let Some((world_min, world_max)) = world_aabb(aabb, gt) else {
+        return false;
+    };
+    if bounded && !source.extension.contains_world_aabb(world_min, world_max) {
+        return false;
+    }
+    if cones.is_empty()
+        || (tag & (SCENE_MATERIAL_NO_DITHERING_MESH_TAG | SCENE_MATERIAL_CAMERA_OBSTACLE_MESH_TAG))
+            != 0
+    {
+        return true;
+    }
+    let pad = if currently_discard_free {
+        DITHER_ENTER_PAD
+    } else {
+        DITHER_EXIT_PAD
+    };
+    if (source.extension.data.flags & SCENE_DITHER_CAPSULE) != 0 {
+        !cones
+            .iter()
+            .any(|c| c.intersects_capsule(gt.translation(), pad))
+    } else {
+        !cones
+            .iter()
+            .any(|c| c.intersects_aabb(world_min, world_max, pad))
+    }
+}
+
+type VariantEntityItem<'w> = (
+    Entity,
+    &'w GlobalTransform,
+    Option<&'w Aabb>,
+    &'w MeshTag,
+    &'w mut MeshMaterial3d<SceneMaterial>,
+    Has<SkinnedMesh>,
+    Has<MeshMorphWeights>,
+    Option<&'w mut SceneMaterialBase>,
+);
+
+type VariantChangedFilter = Or<(
+    Added<MeshMaterial3d<SceneMaterial>>,
+    Changed<MeshMaterial3d<SceneMaterial>>,
+    Changed<Aabb>,
+    Changed<MeshTag>,
+    Changed<Mesh3d>,
+    Added<SkinnedMesh>,
+    Added<MeshMorphWeights>,
+    (
+        Changed<GlobalTransform>,
+        Without<SkinnedMesh>,
+        Without<MeshMorphWeights>,
+    ),
+)>;
+
+fn update_scene_material_variants(
+    mut commands: Commands,
+    cameras: Query<(&Camera, &GlobalTransform, &ViewUserValue)>,
+    mut entities: ParamSet<(
+        Query<VariantEntityItem<'_>, VariantChangedFilter>,
+        Query<VariantEntityItem<'_>>,
+    )>,
+    mut variants: ResMut<SceneMaterialVariants>,
+    mut assets: ResMut<Assets<SceneMaterial>>,
+) {
+    let cones: Vec<_> = cameras
+        .iter()
+        .filter(|(cam, ..)| cam.is_active)
+        .filter_map(|(_, gt, uv)| CameraDitherCone::from_camera(gt, uv.0))
+        .collect();
+    let cones_moved = cones.len() != variants.last_cones.len()
+        || cones
+            .iter()
+            .zip(&variants.last_cones)
+            .any(|(a, b)| a.moved_beyond_threshold(b));
+    let dirty_sources = !variants.dirty_sources.is_empty();
+    let prev_cones = if cones_moved {
+        std::mem::replace(&mut variants.last_cones, cones.clone())
+    } else {
+        Vec::new()
+    };
+
+    let mut apply = |item: (
+        Entity,
+        &GlobalTransform,
+        Option<&Aabb>,
+        &MeshTag,
+        Mut<MeshMaterial3d<SceneMaterial>>,
+        bool,
+        bool,
+        Option<Mut<SceneMaterialBase>>,
+    )| {
+        let (entity, gt, aabb, mesh_tag, mut mesh_mat, skinned, morphed, base_opt) = item;
+        let current_id = mesh_mat.0.id();
+        let (source_id, base_ref) = match base_opt {
+            Some(mut base) => {
+                if !variants.source_of.contains_key(&current_id) && current_id != base.0.id() {
+                    base.0 = mesh_mat.0.clone();
+                }
+                (base.0.id(), Some(base))
+            }
+            None => (
+                variants
+                    .source_of
+                    .get(&current_id)
+                    .copied()
+                    .unwrap_or(current_id),
+                None,
+            ),
+        };
+
+        let Some(source_asset) = assets.get(source_id) else {
+            return;
+        };
+        variants
+            .source_meta
+            .entry(source_id)
+            .or_insert_with(|| variant_meta(source_asset));
+
+        let currently_discard_free = assets
+            .get(current_id)
+            .is_some_and(|m| m.extension.discard_free);
+        let desired = SceneBoundKey {
+            inverted_scale: gt.is_inverted(),
+            discard_free: can_be_discard_free(
+                source_asset,
+                gt,
+                aabb,
+                mesh_tag.0,
+                skinned,
+                morphed,
+                &cones,
+                currently_discard_free,
+            ),
+        };
+
+        if SceneBoundKey::from(&source_asset.extension) == desired {
+            if current_id != source_id {
+                if let Some(base) = base_ref {
+                    mesh_mat.0 = base.0.clone();
+                } else if let Some(h) = assets.get_strong_handle(source_id) {
+                    mesh_mat.0 = h;
+                }
+            }
+        } else if let Some(target) =
+            variants.variant_for(source_id, desired, current_id, &mut assets)
+        {
+            if base_ref.is_none() {
+                let source = if current_id == source_id {
+                    mesh_mat.0.clone()
+                } else {
+                    assets
+                        .get_strong_handle(source_id)
+                        .unwrap_or_else(|| mesh_mat.0.clone())
+                };
+                commands
+                    .entity(entity)
+                    .try_insert(SceneMaterialBase(source));
+            }
+            mesh_mat.0 = target;
+        }
+    };
+
+    if dirty_sources {
+        entities.p1().iter_mut().for_each(&mut apply);
+    } else if cones_moved {
+        entities.p0().iter_mut().for_each(&mut apply);
+        let near_any_cone = |gt: &GlobalTransform, aabb: Option<&Aabb>| {
+            let Some(aabb) = aabb else {
+                return true;
+            };
+            let pos = gt.translation();
+            let scale = gt
+                .affine()
+                .matrix3
+                .x_axis
+                .length_squared()
+                .max(gt.affine().matrix3.y_axis.length_squared())
+                .max(gt.affine().matrix3.z_axis.length_squared())
+                .sqrt();
+            let radius = (aabb.center.length() + aabb.half_extents.length()) * scale + 2.0;
+            !pos.is_finite()
+                || !radius.is_finite()
+                || cones
+                    .iter()
+                    .chain(&prev_cones)
+                    .any(|c| c.near_sphere(pos, radius))
+        };
+        for item in entities.p1().iter_mut() {
+            if near_any_cone(item.1, item.2) {
+                apply(item);
+            }
+        }
+    } else {
+        entities.p0().iter_mut().for_each(&mut apply);
+    }
+}
+
+fn clear_old_materials(
+    mut variants: ResMut<SceneMaterialVariants>,
+    assets: Res<Assets<SceneMaterial>>,
+) {
+    let SceneMaterialVariants {
+        by_source,
+        source_of,
+        source_meta,
+        ..
+    } = &mut *variants;
+    by_source.retain(|&src, list| {
+        if assets.contains(src) {
+            return true;
+        }
+        source_meta.remove(&src);
+        for (_, h) in list {
+            source_of.remove(&h.id());
+        }
+        false
+    });
 }
 
 fn scene_material_removed<T: Material>(
     trigger: Trigger<OnRemove, MeshMaterial3d<T>>,
     mut commands: Commands,
 ) {
-    commands.entity(trigger.target()).try_remove::<MeshTag>();
+    commands
+        .entity(trigger.target())
+        .try_remove::<(MeshTag, SceneMaterialBase)>();
 }
 
 #[cfg(test)]
@@ -1609,5 +2069,333 @@ mod test {
 
         assert!(world.get::<NotShadowCaster>(lit).is_none());
         assert!(world.get::<NotShadowCaster>(unlit).is_some());
+    }
+
+    #[test]
+    fn contains_world_aabb_matches_rect_irregular_and_unbounded_bounds() {
+        use bevy::render::storage::ShaderStorageBuffer;
+        use common::bounds_calc::scene_regions;
+
+        use crate::{SceneBound, SceneBounds};
+
+        let unbounded = SceneBound::new_unbounded();
+        assert!(unbounded.contains_world_aabb(Vec3::splat(-1000.0), Vec3::splat(1000.0)));
+        assert!(!unbounded.contains_world_aabb(Vec3::new(f32::NAN, 0.0, 0.0), Vec3::ONE));
+
+        // Parcel (0, 0): x in [0, 16], z in [-16, 0], height = 20.
+        let rect = SceneBound::new(
+            &SceneBounds::rect(&BoundRegion::new(IVec2::ZERO, IVec2::ZERO, 1)),
+            2.0,
+        );
+        assert!(rect.contains_world_aabb(Vec3::new(1.0, 0.0, -15.0), Vec3::new(15.0, 19.0, -1.0)));
+        assert!(!rect.contains_world_aabb(Vec3::new(0.01, 0.0, -15.0), Vec3::new(15.0, 10.0, -1.0)));
+        assert!(!rect.contains_world_aabb(Vec3::new(1.0, 0.0, -15.0), Vec3::new(16.5, 10.0, -1.0)));
+        assert!(!rect.contains_world_aabb(Vec3::new(1.0, 0.0, -15.0), Vec3::new(15.0, 20.0, -1.0)));
+
+        // L-shape: (0,0), (1,0), (0,1); missing corner (1,1) at x in [16,32], z in [-32,-16].
+        let regions: Vec<_> = scene_regions([IVec2::ZERO, IVec2::X, IVec2::Y].into_iter())
+            .into_iter()
+            .map(|r| BoundRegion::new(r.min, r.max, r.count))
+            .collect();
+        let mut buffers = bevy::asset::Assets::<ShaderStorageBuffer>::default();
+        let irreg = SceneBound::new(&SceneBounds::new(&regions, Some(&mut buffers)), 2.0);
+        assert!(irreg.contains_world_aabb(Vec3::new(1.0, 0.0, -15.0), Vec3::new(15.0, 10.0, -1.0)));
+        assert!(irreg.contains_world_aabb(Vec3::new(2.0, 0.0, -14.0), Vec3::new(30.0, 10.0, -2.0)));
+        assert!(
+            !irreg.contains_world_aabb(Vec3::new(10.0, 0.0, -20.0), Vec3::new(20.0, 10.0, -10.0))
+        );
+    }
+
+    #[test]
+    fn camera_dither_cone_separates_in_front_of_focus_from_between_camera_and_player() {
+        use bevy::prelude::{GlobalTransform, Transform, Vec4};
+
+        use crate::CameraDitherCone;
+
+        let cam_gt = GlobalTransform::from(Transform::from_xyz(0.0, 2.0, 5.0));
+        let cone = CameraDitherCone::from_camera(&cam_gt, Vec4::new(0.0, 2.0, 0.0, 1.0)).unwrap();
+        assert!(cone.intersects_aabb(Vec3::new(-0.5, 1.5, 2.0), Vec3::new(0.5, 2.5, 3.0), 0.75));
+        assert!(!cone.intersects_aabb(Vec3::new(-1.0, 1.0, -6.0), Vec3::new(1.0, 3.0, -4.0), 0.75));
+        assert!(!cone.intersects_aabb(Vec3::new(-1.0, 1.0, 9.0), Vec3::new(1.0, 3.0, 11.0), 0.75));
+        assert!(!cone.intersects_aabb(Vec3::new(19.0, 1.0, 2.0), Vec3::new(21.0, 3.0, 3.0), 0.75));
+        assert!(CameraDitherCone::from_camera(&cam_gt, Vec4::ZERO).is_none());
+    }
+
+    #[test]
+    fn scene_bound_variants_promote_demote_sync_and_clean_up() {
+        use bevy::{
+            asset::AssetPlugin,
+            pbr::Material,
+            prelude::*,
+            render::{mesh::MeshTag, primitives::Aabb, view::ViewUserValue},
+        };
+
+        use crate::{
+            clear_old_materials, sync_modified_materials, update_scene_material_variants,
+            SceneBound, SceneBounds, SceneMaterial, SceneMaterialVariants,
+            SCENE_MATERIAL_CAMERA_OBSTACLE_MESH_TAG,
+        };
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<SceneMaterial>()
+            .init_resource::<SceneMaterialVariants>()
+            .add_systems(
+                PostUpdate,
+                (
+                    sync_modified_materials,
+                    update_scene_material_variants,
+                    clear_old_materials,
+                )
+                    .chain(),
+            );
+
+        let bounds = SceneBounds::rect(&BoundRegion::new(IVec2::ZERO, IVec2::ZERO, 1));
+        let source = app
+            .world_mut()
+            .resource_mut::<Assets<SceneMaterial>>()
+            .add(SceneMaterial {
+                base: StandardMaterial {
+                    base_color: Color::WHITE,
+                    alpha_mode: AlphaMode::Opaque,
+                    ..default()
+                },
+                extension: SceneBound::new(&bounds, 2.0),
+            });
+        let cam = app
+            .world_mut()
+            .spawn((
+                Camera::default(),
+                GlobalTransform::from(Transform::from_xyz(8.0, 2.0, -2.0)),
+                ViewUserValue(Vec4::new(8.0, 2.0, -5.0, 1.0)),
+            ))
+            .id();
+        let mesh = app
+            .world_mut()
+            .spawn((
+                Mesh3d::default(),
+                MeshMaterial3d(source.clone()),
+                MeshTag(0),
+                Aabb::from_min_max(Vec3::splat(-0.5), Vec3::splat(0.5)),
+                GlobalTransform::from(Transform::from_xyz(8.0, 2.0, -10.0)),
+            ))
+            .id();
+        let mat = |app: &App| {
+            let h = app
+                .world()
+                .get::<MeshMaterial3d<SceneMaterial>>(mesh)
+                .unwrap();
+            app.world()
+                .resource::<Assets<SceneMaterial>>()
+                .get(&h.0)
+                .unwrap()
+                .clone()
+        };
+
+        // In-bounds and beyond focus -> promoted to discard-free opaque.
+        app.update();
+        let m = mat(&app);
+        assert!(m.extension.discard_free && m.alpha_mode() == AlphaMode::Opaque);
+
+        // Straddling parcel edge -> demoted to Mask(0.0), then promoted back in-bounds.
+        *app.world_mut().get_mut::<GlobalTransform>(mesh).unwrap() =
+            GlobalTransform::from(Transform::from_xyz(16.0, 2.0, -10.0));
+        app.update();
+        let m = mat(&app);
+        assert!(!m.extension.discard_free && m.alpha_mode() == AlphaMode::Mask(0.0));
+
+        *app.world_mut().get_mut::<GlobalTransform>(mesh).unwrap() =
+            GlobalTransform::from(Transform::from_xyz(8.0, 2.0, -10.0));
+        app.update();
+        assert!(mat(&app).extension.discard_free);
+
+        // Reveal tag demotes; clearing it restores opaque.
+        app.world_mut().get_mut::<MeshTag>(mesh).unwrap().0 = reveal_mesh_tag(0, 1.0);
+        app.update();
+        assert!(!mat(&app).extension.discard_free);
+        app.world_mut().get_mut::<MeshTag>(mesh).unwrap().0 =
+            unrevealed_mesh_tag(reveal_mesh_tag(0, 1.0));
+        app.update();
+        assert!(mat(&app).extension.discard_free);
+
+        // Moving camera cone onto mesh demotes; obstacle tag restores opaque.
+        *app.world_mut().get_mut::<GlobalTransform>(cam).unwrap() =
+            GlobalTransform::from(Transform::from_xyz(8.0, 2.0, -7.0));
+        *app.world_mut().get_mut::<ViewUserValue>(cam).unwrap() =
+            ViewUserValue(Vec4::new(8.0, 2.0, -12.0, 1.0));
+        app.update();
+        assert!(!mat(&app).extension.discard_free);
+        app.world_mut().get_mut::<MeshTag>(mesh).unwrap().0 =
+            SCENE_MATERIAL_CAMERA_OBSTACLE_MESH_TAG;
+        app.update();
+        assert!(mat(&app).extension.discard_free);
+
+        // Source edits sync to derived variant; switching to Blend reverts to non-opaque.
+        let mut assets = app.world_mut().resource_mut::<Assets<SceneMaterial>>();
+        assets.get_mut(&source).unwrap().base.base_color = Color::srgb(0.2, 0.4, 0.6);
+        app.update();
+        assert_eq!(mat(&app).base.base_color, Color::srgb(0.2, 0.4, 0.6));
+
+        app.world_mut()
+            .resource_mut::<Assets<SceneMaterial>>()
+            .get_mut(&source)
+            .unwrap()
+            .base
+            .alpha_mode = AlphaMode::Blend;
+        app.update();
+        let m = mat(&app);
+        assert!(!m.extension.discard_free && m.alpha_mode() == AlphaMode::Blend);
+
+        // Despawn + drop source cleans up derived variants.
+        app.world_mut().despawn(mesh);
+        drop(source);
+        app.update();
+        app.update();
+        let v = app.world().resource::<SceneMaterialVariants>();
+        assert!(v.by_source.is_empty() && v.source_of.is_empty());
+    }
+
+    /// Needs a GPU; run with `cargo test -p scene_material discard_free_opaque_pipelines_compile -- --ignored`.
+    #[test]
+    #[ignore = "needs a GPU; run with --ignored"]
+    fn discard_free_opaque_pipelines_compile() {
+        use bevy::{
+            asset::RenderAssetUsages,
+            core_pipeline::prepass::{DepthPrepass, NormalPrepass},
+            prelude::*,
+            render::{
+                camera::RenderTarget,
+                render_resource::{
+                    CachedPipelineState, PipelineCache, PipelineDescriptor, ShaderDefVal,
+                },
+                storage::ShaderStorageBuffer,
+                RenderApp,
+            },
+        };
+        use pipeline_test::{compile_pipelines, gpu_errors, headless_app, render_target};
+
+        use crate::{SceneBound, SceneMaterial, EMPTY_SCENE_CELLS};
+
+        let mut app = headless_app();
+        app.add_plugins(MaterialPlugin::<SceneMaterial>::default());
+        app.finish();
+        app.cleanup();
+
+        let errors = gpu_errors(&app);
+        let target = render_target(&mut app);
+        let world = app.world_mut();
+        world.resource_mut::<Assets<ShaderStorageBuffer>>().insert(
+            EMPTY_SCENE_CELLS.id(),
+            ShaderStorageBuffer::new(&[0; 8], RenderAssetUsages::RENDER_WORLD),
+        );
+        let cube = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(Mesh::from(Cuboid::new(0.5, 0.5, 0.5)));
+        let material = world
+            .resource_mut::<Assets<SceneMaterial>>()
+            .add(SceneMaterial {
+                base: StandardMaterial {
+                    alpha_mode: AlphaMode::Opaque,
+                    ..Default::default()
+                },
+                extension: SceneBound::new_unbounded().with_discard_free(),
+            });
+        let cam_tf = Transform::from_xyz(0.0, 0.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y);
+        world.spawn((
+            Camera3d::default(),
+            Camera {
+                target: RenderTarget::Image(target.clone().into()),
+                ..default()
+            },
+            Msaa::Off,
+            DepthPrepass,
+            NormalPrepass,
+            cam_tf,
+        ));
+        world.spawn((
+            Camera3d::default(),
+            Camera {
+                target: RenderTarget::Image(target.into()),
+                order: 1,
+                ..default()
+            },
+            Msaa::Off,
+            DepthPrepass,
+            cam_tf,
+        ));
+        world.spawn((
+            DirectionalLight {
+                shadows_enabled: true,
+                ..default()
+            },
+            Transform::from_xyz(1.0, 3.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+        world.spawn((
+            SpotLight {
+                shadows_enabled: true,
+                range: 20.0,
+                ..default()
+            },
+            Transform::from_xyz(-1.0, 3.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+        world.spawn((Mesh3d(cube), MeshMaterial3d(material)));
+        compile_pipelines(&mut app);
+
+        let srv = app.world().resource::<AssetServer>();
+        let main_shader = srv
+            .get_handle::<Shader>("embedded://shaders/bound_material.wgsl")
+            .unwrap()
+            .id();
+        let prepass_shader = srv
+            .get_handle::<Shader>("embedded://shaders/bound_prepass.wgsl")
+            .unwrap()
+            .id();
+
+        let (mut depth_only, mut normal_clean, mut main_clean) = (0usize, false, false);
+        for p in app
+            .sub_app(RenderApp)
+            .world()
+            .resource::<PipelineCache>()
+            .pipelines()
+        {
+            let CachedPipelineState::Ok(_) = p.state else {
+                continue;
+            };
+            let PipelineDescriptor::RenderPipelineDescriptor(desc) = &p.descriptor else {
+                continue;
+            };
+            match &desc.fragment {
+                None if desc.label.as_deref() == Some("pbr_prepass_pipeline") => depth_only += 1,
+                Some(frag) => {
+                    let has = |d: &str| {
+                        frag.shader_defs
+                            .iter()
+                            .any(|v| *v == ShaderDefVal::Bool(d.into(), true))
+                    };
+                    let clean = !has("MAY_DISCARD") && !has("SCENE_MAY_DISCARD");
+                    normal_clean |=
+                        frag.shader.id() == prepass_shader && has("NORMAL_PREPASS") && clean;
+                    main_clean |= frag.shader.id() == main_shader && clean;
+                }
+                None => {}
+            }
+        }
+        assert!(
+            depth_only >= 1,
+            "expected depth-only prepass/shadow pipelines"
+        );
+        assert!(
+            normal_clean,
+            "expected discard-free bound_prepass.wgsl NormalPrepass pipeline"
+        );
+        assert!(
+            main_clean,
+            "expected discard-free bound_material.wgsl main-pass pipeline"
+        );
+        assert!(
+            errors.lock().unwrap().is_empty(),
+            "GPU errors: {:?}",
+            errors.lock().unwrap()
+        );
     }
 }
