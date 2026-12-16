@@ -233,7 +233,7 @@ mod wallet_flags_tests {
     use super::*;
 
     #[tokio::test]
-    async fn api_only_serve_observes_wallet_flag_notifications_on_an_api_replica() {
+    async fn serve_jobs_counts_wallet_flag_notifications_on_an_api_only_replica() {
         let Some(pool) = db::scratch::isolated_pool(1).await else {
             return;
         };
