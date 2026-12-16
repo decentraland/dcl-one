@@ -789,7 +789,7 @@ fn update_repair_deadline(
 }
 
 /// One full pass as the job runs it: the derive pass, then the
-/// points-of-interest list applied ([`super::poi::sync`]), since a newly
+/// points-of-interest list applied ([`super::poi::sync_after_derive`]), since a newly
 /// derived row carries no `poi` until then. The sync's outcome is returned
 /// beside the pass: its failure leaves the pass's result standing.
 async fn run_full_pass(
@@ -1264,10 +1264,7 @@ pub fn spawn_job(
             let poi_writer = tokio::sync::Mutex::new(());
             let (next_repair, updates) = tokio::sync::watch::channel(tokio::time::Instant::now() + super::poi::INTERVAL);
             let repairs = repair_schedule(updates, &ctx.cancel, || async {
-                let Ok(_writer) = poi_writer.try_lock() else {
-                    return super::poi::BUSY_RETRY;
-                };
-                match super::poi::daily_repair(&pool, leases.as_ref()).await {
+                match super::poi::daily_repair(&pool, leases.as_ref(), &poi_writer).await {
                     Ok(Some(out)) => {
                         tracing::info!(added = out.added, removed = out.removed, "daily poi repair completed");
                         super::poi::INTERVAL
