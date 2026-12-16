@@ -709,7 +709,9 @@ async fn prune(ctx: &JobContext, pool: PgPool, ttl_days: i64) {
             }
             Err(e) => {
                 ctx.error(e.to_string());
-                let last = last_success.as_deref().unwrap_or("none on this lease");
+                let last = last_success
+                    .as_deref()
+                    .unwrap_or("none since this job started");
                 ctx.progress(format!("prune failed, retry pending, last success: {last}"));
             }
         }

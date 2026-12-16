@@ -495,6 +495,10 @@ pub struct RetryStats {
     pub pages: u64,
 }
 
+/// Prune immediately after startup or the sync bootstrap wait, then daily.
+/// Failures retry after one minute, doubling to a one-hour maximum.
+/// Unlike a periodic job that drains an in-flight pass, lease loss must
+/// interrupt even a pending pool acquisition so the next owner can proceed.
 pub async fn run_prune_loop(
     pool: sqlx::PgPool,
     ttl_days: i64,
