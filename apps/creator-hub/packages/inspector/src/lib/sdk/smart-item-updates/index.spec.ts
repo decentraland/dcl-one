@@ -217,6 +217,7 @@ describe('smart item updates', () => {
 
     it('should put the files back when no item is left', async () => {
       const deleted = scene.place(NEW_BUTTON, OLD_BUTTON);
+      disk.set('assets/asset-packs/big_button/composite.v2.json', new Uint8Array([2]));
       const diskBefore = new Map(disk);
       changeDuringWrite(() => scene.engine.removeEntity(deleted));
 

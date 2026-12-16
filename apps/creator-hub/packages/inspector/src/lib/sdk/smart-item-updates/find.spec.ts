@@ -41,6 +41,16 @@ describe('findOutdatedItems', () => {
     expect(await scene.find(asset)).toEqual([]);
   });
 
+  it.each([1001, 1e7, 2.5])(
+    'should leave alone an item whose version in the catalog is %s',
+    async version => {
+      const asset = createAsset('Big Button', { ...NEW_BUTTON.composite, version });
+      scene.place(asset, OLD_BUTTON);
+
+      expect(await scene.find(asset)).toEqual([]);
+    },
+  );
+
   it('should take as version 1 an item that says nothing about its version', async () => {
     scene.place(NEW_BUTTON, OLD_BUTTON);
     scene.files.clear();

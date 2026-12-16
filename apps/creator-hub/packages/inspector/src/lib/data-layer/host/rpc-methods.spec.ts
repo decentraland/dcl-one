@@ -281,6 +281,32 @@ describe('Init RPC Methods', () => {
       expect(await mocked.fs.existFile('assets/Batch/a.glb')).toBe(true);
     });
 
+    it('should undo and redo an import and the removal of one file as a single step', async () => {
+      const mocked = await mockedRpcInit();
+      const methods = await initRpcMethods(mocked.fs, mocked.engine, mocked.addEngineListener);
+      await importBatch(methods);
+      await settle();
+
+      const content = new Map<string, Uint8Array>([['Batch/a.glb', new Uint8Array([9])]]);
+      await methods.importAsset({ content, basePath: 'assets', assetPackageName: '' });
+      await methods.removeAsset({ path: 'assets/Batch/sub/b.glb' });
+      await settle();
+      const state = async () => ({
+        a: [...(await mocked.fs.readFile('assets/Batch/a.glb'))],
+        hasB: await mocked.fs.existFile('assets/Batch/sub/b.glb'),
+      });
+      const updated = await state();
+      expect(updated).toEqual({ a: [9], hasB: false });
+
+      await methods.undo({});
+      const undone = await state();
+      expect(undone.a).not.toEqual([9]);
+      expect(undone.hasB).toBe(true);
+
+      await methods.redo({});
+      expect(await state()).toEqual(updated);
+    });
+
     it('should undo a move (import followed by removal) as a single step', async () => {
       const mocked = await mockedRpcInit();
       const methods = await initRpcMethods(mocked.fs, mocked.engine, mocked.addEngineListener);

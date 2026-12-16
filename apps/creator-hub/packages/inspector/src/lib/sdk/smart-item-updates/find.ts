@@ -13,6 +13,9 @@ import { cleanComposite, matchEntities, readEntities, similarity } from './compo
 /** The version of an item placed before items recorded theirs. */
 export const UNRECORDED_VERSION = 1;
 
+/** Above any real version. An update goes through the versions before it, so a wrong one stalls it. */
+const MAX_VERSION = 1000;
+
 /** A copy of an outdated item in the scene. */
 export type PlacedItem = {
   root: Entity;
@@ -33,7 +36,10 @@ const ASSET_PACKS_DIR = `${withAssetDir(DIRECTORY.ASSET_PACKS)}/`;
 function getUpdatableAssets(catalog: readonly Pick<AssetPack, 'assets'>[]): Asset[] {
   return catalog
     .flatMap(pack => pack.assets)
-    .filter(asset => (asset.version ?? UNRECORDED_VERSION) > UNRECORDED_VERSION);
+    .filter(
+      ({ version = UNRECORDED_VERSION }) =>
+        Number.isInteger(version) && version > UNRECORDED_VERSION && version <= MAX_VERSION,
+    );
 }
 
 /** The catalog files an entity uses, with the ones that say most about what it is first. */
