@@ -49,7 +49,9 @@ impl FileMaintenance {
     }
 
     /// A database-only operation that API replicas can also own.
-    /// In a single-process deployment without leases it still runs locally.
+    /// With leases disabled every configured process, including an API-only
+    /// replica, runs on startup and after each interval. The operation must
+    /// tolerate concurrent passes without fencing.
     pub fn register_shared_on_any_replica<F, Fut>(
         &mut self,
         name: &'static str,
@@ -88,6 +90,7 @@ impl FileMaintenance {
             });
             jobs.register_route(&jobs.files, scope, name.into(), cfg, body);
         }
+        jobs.files.lock().report_operations();
         jobs.start_dispatcher(NAME, &jobs.files);
     }
 }
@@ -122,14 +125,46 @@ mod tests {
         files.spawn(&jobs);
         tick(Duration::ZERO).await;
         let reports = jobs.file_maintenance_reports();
-        assert_eq!(reports[0].progress.as_deref(), Some("local"));
-        assert!(!reports[0].fleet_wide);
-        assert_eq!(reports[1].state, crate::JobState::StoodDown);
-        assert!(reports[1].fleet_wide);
-        assert!(reports[2].fleet_wide);
-        assert_eq!(reports[2].progress.as_deref(), Some("swept"));
+        let report = |name: &str| reports.iter().find(|r| r.name == name).unwrap();
+        assert_eq!(report("cache").progress.as_deref(), Some("local"));
+        assert!(!report("cache").fleet_wide);
+        assert_eq!(report("staging").state, crate::JobState::StoodDown);
+        assert!(report("staging").fleet_wide);
+        assert!(report("rows").fleet_wide);
+        assert_eq!(report("rows").progress.as_deref(), Some("swept"));
         assert_eq!(jobs.report()[0].passes, 2);
         assert!(jobs.shutdown(CACHE).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn row_only_api_replicas_without_leases_each_sweep_on_start_and_hourly() {
+        let replicas = [
+            Jobs::new().with_fleet_jobs(false),
+            Jobs::new().with_fleet_jobs(false),
+        ];
+        for jobs in &replicas {
+            let mut files = FileMaintenance::default();
+            files.register_shared_on_any_replica("rows", HOUR, |ctx| async move {
+                assert!(ctx.fence().is_none());
+                Ok("done".into())
+            });
+            files.spawn(jobs);
+        }
+        for (elapsed, expected) in [(Duration::ZERO, 1), (HOUR - CACHE, 1), (CACHE, 2)] {
+            tick(elapsed).await;
+            for jobs in &replicas {
+                let report = jobs
+                    .file_maintenance_reports()
+                    .into_iter()
+                    .find(|r| r.name == "rows")
+                    .unwrap();
+                assert_eq!(report.passes, expected);
+                assert!(report.fleet_wide);
+            }
+        }
+        for jobs in replicas {
+            assert!(jobs.shutdown(CACHE).await.is_empty());
+        }
     }
 
     #[tokio::test]
@@ -226,6 +261,50 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn unleased_shared_cleanup_runs_on_start_and_then_hourly() {
+        let jobs = Jobs::new();
+        let mut files = FileMaintenance::default();
+        files.register_shared("staging", HOUR, |ctx| async move {
+            assert!(ctx.fence().is_none());
+            Ok("swept".into())
+        });
+        files.spawn(&jobs);
+        tick(Duration::ZERO).await;
+        assert_eq!(jobs.report()[0].passes, 1);
+        tick(HOUR - CACHE).await;
+        assert_eq!(jobs.report()[0].passes, 1);
+        tick(CACHE).await;
+        assert_eq!(jobs.report()[0].passes, 2);
+        assert!(jobs.shutdown(CACHE).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_a_shared_sweep_does_not_report_a_completed_pass() {
+        let jobs = Jobs::new();
+        let mut files = FileMaintenance::default();
+        let started = Arc::new(Notify::new());
+        let signal = started.clone();
+        files.register_shared("tombstones", HOUR, move |ctx| {
+            let signal = signal.clone();
+            async move {
+                signal.notify_one();
+                ctx.cancel.cancelled().await;
+                Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into())
+            }
+        });
+        files.spawn(&jobs);
+        started.notified().await;
+        assert!(jobs.shutdown(CACHE).await.is_empty());
+        let report = jobs
+            .file_maintenance_reports()
+            .into_iter()
+            .find(|r| r.name == "tombstones")
+            .unwrap();
+        assert_eq!(report.passes, 0);
+        assert!(report.last_error.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_slow_mount_does_not_overlap_or_block_peers_and_drains_at_shutdown() {
         let jobs = Jobs::new().with_first_pass_now(true);
         let mut files = FileMaintenance::default();
@@ -291,6 +370,7 @@ mod tests {
         );
         tick(CACHE).await;
         assert_eq!(jobs.report()[0].passes, 6);
+        assert!(jobs.report()[0].last_error.is_none());
         assert!(jobs.shutdown(CACHE).await.is_empty());
     }
 }

@@ -215,7 +215,9 @@ pub trait BakeRows: Send + Sync + std::fmt::Debug {
     /// [`FAILURE_RETENTION`] past their time, queued rows without failures
     /// older than [`QUEUED_RETENTION`] and queued rows with failures older
     /// than [`FAILURE_RETENTION`], then queues again, as new, the `baking` rows
-    /// [`BAKING_RETENTION`] past their expiry.
+    /// [`BAKING_RETENTION`] past their expiry. The SQL implementation checks
+    /// the supplied generation at commit. With `None`, concurrent replicas
+    /// rely on PostgreSQL rechecking the updated row's state and deadline.
     async fn sweep(&self, fence: Option<&Fence>) -> Result<Swept>;
     /// The open rows of `realm` and its tiles refused at `max_failures`.
     async fn snapshot(&self, realm: &str, max_failures: u32) -> Result<Snapshot>;

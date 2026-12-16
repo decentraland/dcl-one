@@ -17526,7 +17526,9 @@ CREATE TABLE shop.fed_seen_nonces (
     expires_at bigint NOT NULL,
     PRIMARY KEY (signer, nonce)
 );
--- The `market-fed-nonce-sweep` job: DELETE ... WHERE expires_at < $1.
+-- The `market-fed-nonce-sweep` handler uses this index every five minutes to
+-- select expires_at < $1 oldest first, skipping locked rows. Each pass
+-- deletes up to 100 batches of 1,000. The primary key serves replay checks.
 CREATE INDEX fed_seen_nonces_expires_idx ON shop.fed_seen_nonces (expires_at);
 
 -- ── checkout: the settlement ledgers (src/shop/checkout; from `economy`) ────
