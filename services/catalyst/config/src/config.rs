@@ -462,7 +462,7 @@ impl Config {
         Ok(())
     }
 
-    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 95] {
+    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 96] {
         [
             ("SEGMENT_SIGNING_KEY", &mut self.social.segment_signing_key),
             ("ETH_RPC_URL", &mut self.content.eth_rpc_url),
@@ -504,6 +504,10 @@ impl Config {
                 &mut self.social.catalyrst_badges_admin_token,
             ),
             ("SENDGRID_API_KEY", &mut self.social.sendgrid_api_key),
+            (
+                "SENDGRID_ACCOUNT_API_KEY",
+                &mut self.social.sendgrid_account_api_key,
+            ),
             ("SIGNING_KEY", &mut self.social.signing_key),
             ("SLACK_WEBHOOK", &mut self.explore.events_slack_webhook),
             (
@@ -1264,6 +1268,7 @@ mod tests {
         "ANALYTICS_API_TOKEN",
         "OPEN_AI_API_KEY",
         "SENDGRID_API_KEY",
+        "SENDGRID_ACCOUNT_API_KEY",
         "MAGIC_SECRET_KEY",
         "SIGNING_KEY",
         "SLACK_WEBHOOK",

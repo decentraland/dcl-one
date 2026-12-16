@@ -1614,6 +1614,11 @@ const THIRD_PARTY_SECRETS: &[(&str, Option<&str>, &str)] = &[
         Some("SENDGRID_API_URL"),
         "SendGrid's mail API",
     ),
+    (
+        "SENDGRID_ACCOUNT_API_KEY",
+        Some("SENDGRID_API_URL"),
+        "SendGrid's Account confirmation API",
+    ),
     ("SLACK_BOT_TOKEN", None, "Slack Web API"),
     ("SHOP_SLACK_BOT_TOKEN", None, "Shop Slack Web API"),
     ("MAGIC_SECRET_KEY", None, "Magic account deletion API"),
