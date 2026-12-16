@@ -85,6 +85,7 @@ interface IRenderer {
 |---|---|---|
 | `ready` | once your renderer is up | — |
 | `pick` | user clicks the viewport | selects the entity / deselects on empty |
+| `areaSelect` | user dragged a rectangle over the viewport (optional; only Bevy has it) | replaces, extends or reduces the selection |
 | `gizmoCommit` | a gizmo drag produced new transform(s) | writes Transform to ECS |
 | `gizmoCommitEnd` | the drag finished | flushes the batch as one undo step |
 | `cameraChange` | the user moved the camera | mirrors framing/minimap |
@@ -93,6 +94,10 @@ interface IRenderer {
 `pick` payload: `{ target: { kind: 'entity', entity } | { kind: 'empty' } | { kind: 'spawnPoint', selected }, modifiers: { multi } }`.
 Raycast on click; if you hit an entity's geometry emit `kind: 'entity'`, else
 `kind: 'empty'`. `multi` = shift/ctrl held.
+
+`areaSelect` payload: `{ entities, mode: 'replace' | 'add' | 'remove' }`. Send every
+entity the rectangle touches; the inspector leaves out the ones that can't be
+selected (locked, hidden, created by the scene's code).
 
 `gizmoCommit` carries `{ transforms: Array<{ entity, position?, rotation?, scale? }> }`
 — the *final* values (emit on drag-end, then `gizmoCommitEnd`). Do **not** stream

@@ -19,7 +19,13 @@ const ICON_SIZE = 18;
 const isMac = /Mac|iPhone|iPod|iPad/.test(navigator.userAgent);
 const prefixKey = isMac ? '⌘' : 'ctrl';
 
-const Shortcuts: React.FC<Props> = ({ viewport, onResetCamera, onZoomIn, onZoomOut }) => {
+const Shortcuts: React.FC<Props> = ({
+  viewport,
+  areaSelect,
+  onResetCamera,
+  onZoomIn,
+  onZoomOut,
+}) => {
   const [showShortcuts, setShowShortcuts] = React.useState(false);
   // Measure the viewport container, never the shared canvas: Bevy hides that canvas
   // (display:none) while its iframe renders, so observing it reports height 0 and the
@@ -123,6 +129,28 @@ const Shortcuts: React.FC<Props> = ({ viewport, onResetCamera, onZoomIn, onZoomO
                 Hold<span className="Key">{prefixKey}</span>and click
               </div>
             </div>
+            {areaSelect && (
+              <>
+                <div className="Item">
+                  <div className="Title">Select an Area</div>
+                  <div className="Description">
+                    <span className="Key">Click & Drag</span>
+                  </div>
+                </div>
+                <div className="Item">
+                  <div className="Title">Add an Area</div>
+                  <div className="Description">
+                    Hold<span className="Key">shift</span>and drag
+                  </div>
+                </div>
+                <div className="Item">
+                  <div className="Title">Deselect an Area</div>
+                  <div className="Description">
+                    Hold<span className="Key">{prefixKey}</span>and drag
+                  </div>
+                </div>
+              </>
+            )}
             <div className="Item">
               <div className="Title">Save</div>
               <div className="Description">

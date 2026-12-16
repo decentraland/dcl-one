@@ -1,5 +1,6 @@
 const GLB_MAGIC = 0x46546c67;
 const GLB_CHUNK_JSON = 0x4e4f534a;
+const GLB_CHUNK_BIN = 0x004e4942;
 const GLB_HEADER_BYTES = 12;
 const GLB_CHUNK_HEADER_BYTES = 8;
 
@@ -15,6 +16,16 @@ function readGlbJsonChunk(bytes: Uint8Array): string | null {
   const start = GLB_HEADER_BYTES + GLB_CHUNK_HEADER_BYTES;
   const end = Math.min(start + chunkLength, bytes.byteLength);
   return new TextDecoder().decode(bytes.subarray(start, end));
+}
+
+/** The binary chunk of a GLB, which holds its first buffer; null when the file has none. */
+export function getGlbBinaryChunk(bytes: Uint8Array): Uint8Array | null {
+  const start = getGlbJsonChunkEnd(bytes);
+  if (start === null || bytes.byteLength < start + GLB_CHUNK_HEADER_BYTES) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint32(start + 4, true) !== GLB_CHUNK_BIN) return null;
+  const dataStart = start + GLB_CHUNK_HEADER_BYTES;
+  return bytes.subarray(dataStart, dataStart + view.getUint32(start, true));
 }
 
 /**

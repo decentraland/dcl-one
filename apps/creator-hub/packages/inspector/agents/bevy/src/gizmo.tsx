@@ -424,8 +424,13 @@ interface DragState {
   entities: { entity: Entity; startPos: Vector3; startRot: Quaternion; offset: Vector3 }[];
 }
 let drag: DragState | null = null;
-// A pointer-down sets this; the next raycast result decides drag-vs-pick.
+// A pointer-down sets this until its pick raycast resolves.
 let grabPending = false;
+// A press that grabbed no handle is held until the button is up, and only then picks:
+// until then it can still become an area selection, which must not select what it
+// started on.
+let pressHeld = false;
+let pressResult: { hits: readonly SceneHit[] } | null = null;
 let pendingModifiers = { shift: false, ctrl: false };
 // Viewport EDITING: when false, a pointer-down does NOT pick or grab, so the click
 // reaches the running scene instead (test a mechanic, e.g. a button — #1458), and
@@ -441,6 +446,8 @@ let editingEnabled = true;
 export function setEditingEnabled(enabled: boolean): void {
   editingEnabled = enabled;
   if (!enabled) {
+    pressHeld = false;
+    pressResult = null;
     hideGizmo();
     setHover(null);
   }
@@ -1381,6 +1388,9 @@ function gizmoSystemInner(): void {
           direction: { $case: 'globalDirection', globalDirection: { ...ray.dir } },
         });
         grabPending = true;
+        pressHeld = true;
+        pressResult = null;
+        bus.postToPage({ kind: 'area-press' });
         pendingModifiers = readModifiers();
       }
     }
@@ -1391,8 +1401,16 @@ function gizmoSystemInner(): void {
     const result = RaycastResult.getOrNull(picker);
     if (result !== null && result.timestamp === rayTs) {
       grabPending = false;
-      emitPick(result, pendingModifiers);
+      if (editingEnabled) pressResult = result;
     }
+  }
+  if (pressHeld && up) {
+    pressHeld = false;
+    postAreaRelease();
+  }
+  if (!pressHeld && pressResult !== null) {
+    emitPick(pressResult, pendingModifiers);
+    pressResult = null;
   }
 
   // Hover hint (#1476): with editing OFF (Interact toggled ON), report the scene
@@ -1456,6 +1474,22 @@ function gizmoSystemInner(): void {
     if (up) endDrag();
     else updateDrag();
   }
+}
+
+/** Report the end of a press that grabbed no handle, with the camera it ended on. */
+function postAreaRelease(): void {
+  const camT = Transform.getOrNull(engine.CameraEntity);
+  if (camT === null) return;
+  const position = Vector3.subtract(camT.position, sceneOffset);
+  const { x, y, z, w } = camT.rotation;
+  bus.postToPage({
+    kind: 'area-release',
+    camera: {
+      position: { x: position.x, y: position.y, z: position.z },
+      rotation: { x, y, z, w },
+      fovY: engineFovY,
+    },
+  });
 }
 
 function readModifiers(): { shift: boolean; ctrl: boolean } {
