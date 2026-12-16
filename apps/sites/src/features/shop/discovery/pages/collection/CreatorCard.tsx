@@ -23,11 +23,12 @@ export default function CreatorCard({ address }: { address?: string | null }) {
       <h2 className="shop-ccard__name" title={name}>
         {name}
       </h2>
-      <CopyFeedback value={address} showTooltip={false}>
+      <CopyFeedback key={address} value={address} showTooltip={false}>
         {(copy, state) => (
           <Button
             variant="text"
             size="sm"
+            labelStyle="plain"
             endIcon={<Icon name={state === "copied" ? "check" : "copy"} size={16} />}
             aria-label={state === "copied" ? "Copied" : "Copy account"}
             data-testid="creator-card-copy"

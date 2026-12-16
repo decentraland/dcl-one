@@ -200,8 +200,8 @@
     width: 32px;
     height: 32px;
     border-radius: var(--dcl-radius-sm);
-    background: var(--dcl-transparencies-white-10);
-    color: var(--dcl-text-primary);
+    background: var(--dcl-transparencies-black-40);
+    color: var(--dcl-icon-default);
     text-decoration: none;
   }
 }

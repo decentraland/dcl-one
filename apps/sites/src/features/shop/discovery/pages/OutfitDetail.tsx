@@ -120,7 +120,7 @@ export default function OutfitDetail() {
           <Icon name="warning-fill" size={16} />
           {COPY.generic}
         </p>
-        <Button variant="secondary" onClick={outfitQ.refetch}>
+        <Button variant="secondary" size="md" onClick={outfitQ.refetch}>
           {COPY.retry}
         </Button>
       </div>

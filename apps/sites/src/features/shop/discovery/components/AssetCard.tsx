@@ -318,9 +318,9 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
           buyable ? (
             <Button
               className={styles.addround}
-              variant="secondary"
-              size="sm"
+              variant="translucent"
               iconOnly
+              square="sm"
               data-testid="card-add-round"
               onClick={add}
               disabled={cartFull}
