@@ -12,6 +12,8 @@ use sqlx::Row;
 use super::errors::ApiError;
 use super::store::{Credits, SYSTEM_ACTOR};
 
+pub(super) const PACKS_RELOAD_TOPIC: &str = "credits-packs-reload";
+
 pub(crate) fn validate_sku(raw: &str) -> Result<String, ApiError> {
     let s = raw.trim();
     if s.is_empty() || s.len() > 100 {
@@ -311,7 +313,7 @@ impl Credits {
         self.packs_revision.watch(
             jobs,
             &self.pool,
-            "credits-packs-reload",
+            PACKS_RELOAD_TOPIC,
             "COALESCE((SELECT revision FROM credits.packs_revision WHERE singleton), 0)",
         );
     }
@@ -1207,6 +1209,14 @@ mod order_tests {
         })
         .await
         .unwrap();
+        // Observe the writer independently so recovery cannot mask a missing hint.
+        let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
+            .await
+            .unwrap();
+        listener.listen("catalyst_jobs").await.unwrap();
+        // Bound the reader assertion by the first probe's earliest possible
+        // recovery deadline. Only a signal can refresh the display before it.
+        let recovery_at = tokio::time::Instant::now() + crate::jobs::shared_cache::RECOVERY;
         assert_eq!(
             replica.list_active_packs_display().await.unwrap()[0].title,
             "First"
@@ -1220,11 +1230,6 @@ mod order_tests {
         .expect("cached display must not acquire SQL")
         .unwrap();
         drop(held);
-        // Observe the writer independently so recovery cannot mask a missing hint.
-        let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
-            .await
-            .unwrap();
-        listener.listen("catalyst_jobs").await.unwrap();
         Credits::new(db.pool.clone())
             .admin_update_pack(
                 crate::credits::admin_store::PackSpec {
@@ -1245,24 +1250,18 @@ mod order_tests {
             .await
             .expect("pack edits should notify peer displays")
             .unwrap();
-        assert_eq!(hint.payload(), "credits-packs-reload");
+        assert_eq!(hint.payload(), PACKS_RELOAD_TOPIC);
         drop(listener);
-        // Notifications alone leave the stored display untouched. Give the
-        // request loop a full recovery window if the replica listener reconnects.
+        // Notifications alone leave the stored display untouched.
         assert_eq!(replica.packs.get_stale(&()).unwrap().1[0].title, "First");
-        tokio::time::timeout(
-            crate::jobs::shared_cache::RECOVERY + Duration::from_secs(2),
-            async {
-                loop {
-                    if replica.list_active_packs_display().await.unwrap()[0].title == "Second" {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            },
-        )
+        tokio::time::timeout_at(recovery_at, async {
+            while replica.list_active_packs_display().await.unwrap()[0].title != "Second" {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
         .await
-        .unwrap();
+        .expect("the pack listener must invalidate the display before recovery");
+        assert!(tokio::time::Instant::now() < recovery_at);
         assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
         // A direct SQL edit has no hint. A later read must check the revision.
         sqlx::query("UPDATE credits.packs SET title='Third' WHERE sku='fleet'")
