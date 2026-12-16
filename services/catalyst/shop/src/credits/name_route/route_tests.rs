@@ -232,6 +232,26 @@ fn a_non_canonical_or_foreign_call_is_refused() {
 }
 
 #[test]
+fn a_truncated_call_is_refused() {
+    let data = recorded_data();
+    // Cut inside the head: the selector and the first words only.
+    assert!(
+        run(&terms(), &data[..4 + 32 * 3]).is_err(),
+        "cut inside the head"
+    );
+    // Cut inside the deposit message.
+    let message = decoded().depositData.message.to_vec();
+    let at = data
+        .windows(message.len())
+        .position(|w| w == message.as_slice())
+        .expect("the message is in the call");
+    assert!(
+        run(&terms(), &data[..at + message.len() / 2]).is_err(),
+        "cut inside the message"
+    );
+}
+
+#[test]
 fn each_deposit_field_is_held() {
     let other = address!("0x00000000000000000000000000000000000000aa");
     let cases: Vec<(&str, Vec<u8>)> = vec![
@@ -589,4 +609,34 @@ fn the_selectors_are_the_deployed_ones() {
     assert_eq!(makeCallWithBalanceCall::SELECTOR, [0xc4, 0x1e, 0x82, 0x95]);
     assert_eq!(approveCall::SELECTOR, [0x09, 0x5e, 0xa7, 0xb3]);
     assert_eq!(transferCall::SELECTOR, [0xa9, 0x05, 0x9c, 0xbb]);
+}
+
+#[test]
+fn an_executed_log_names_the_data_hash_of_the_call_it_ran() {
+    let fee = uint!(12_505_475_327_361_825_191_U256);
+    let data = execute_data(POLYGON_TO_ETHEREUM.periphery, &recorded_data(), fee);
+    // The executor's log is `abi.encode(ExternalCall)`: the same struct.
+    let log = ExecutorCall {
+        target: POLYGON_TO_ETHEREUM.periphery,
+        data: recorded_data().into(),
+        extra: fee.abi_encode().into(),
+    }
+    .abi_encode();
+    assert_eq!(executed_call(&log), Some((data_hash(&data), fee)));
+    // Another fee is another call.
+    let other = ExecutorCall {
+        target: POLYGON_TO_ETHEREUM.periphery,
+        data: recorded_data().into(),
+        extra: (fee + U256::from(1)).abi_encode().into(),
+    }
+    .abi_encode();
+    assert_ne!(executed_call(&other).unwrap().0, data_hash(&data));
+    let short = ExecutorCall {
+        target: POLYGON_TO_ETHEREUM.periphery,
+        data: recorded_data().into(),
+        extra: vec![1u8; 31].into(),
+    }
+    .abi_encode();
+    assert_eq!(executed_call(&short), None, "an extra shorter than a word");
+    assert_eq!(executed_call(&log[..log.len() - 1]), None, "a cut log");
 }

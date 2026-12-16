@@ -110,6 +110,7 @@ columns = [
 
 [[step]]
 name = "profile_subscription"
+whole = true
 targets = ["explore.event_profile_subscriptions"]
 extract = "profile_subscription.extract.sql"
 load = "profile_subscription.load.sql"
