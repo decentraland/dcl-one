@@ -7,6 +7,7 @@ import { fakeProfileState, fakeSession } from '../harness'
 import { PopupHost, resetPopups } from '../../design'
 import type { EngineSession } from '../../features/session/useEngineSession'
 import type { Profile } from '@explorer-core/engine/protocol'
+import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 
 // COMPONENT: the name editor. A NAME is a different kind of choice from the rest of the profile —
 // a claimed one is picked from what the wallet owns, anything else is free text that the protocol
@@ -37,10 +38,25 @@ describe('with claimed NAMEs', () => {
 
   it('saves a NAME picked from the wallet', async () => {
     const s = renderModal(CLAIMED, ['Mojito', 'MojitoDCL'])
-    await userEvent.click(screen.getByRole('button', { name: 'Claimed name' }))
+    await userEvent.click(screen.getByRole('combobox', { name: 'Claimed name' }))
     await userEvent.click(screen.getByRole('option', { name: 'MojitoDCL' }))
     await userEvent.click(screen.getByRole('button', { name: 'SAVE' }))
     expect(s.profile.save).toHaveBeenCalledWith({ name: 'MojitoDCL' })
+  })
+
+  it("draws the picker as the white dropdown's panel, and closes its open list on the engine's Cancel before the popup", async () => {
+    renderModal(CLAIMED, ['Mojito', 'MojitoDCL'])
+    const picker = screen.getByRole('combobox', { name: 'Claimed name' })
+    await userEvent.click(picker)
+    expect(picker).toHaveAttribute('aria-expanded', 'true')
+    // the White panel: the options scroll in the listbox inside the box that opens
+    expect(screen.getByRole('listbox').parentElement).not.toHaveAttribute('hidden')
+    act(() => {
+      expect(dispatchCancelLayer()).toBe(true)
+    })
+    expect(picker).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByRole('tab', { name: 'UNIQUE NAME' })).toBeInTheDocument()
+    expect(dispatchCancelLayer()).toBe(false)
   })
 
   it('still shows the address suffix on the free-text tab — a claimed name carries none', async () => {
@@ -78,7 +94,7 @@ describe('when the NAME list lands after the popup opened', () => {
       </SessionProvider>
     )
     expect(screen.getByRole('tab', { name: 'UNIQUE NAME' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByRole('button', { name: 'Claimed name' })).toHaveTextContent('Mojito')
+    expect(screen.getByRole('combobox', { name: 'Claimed name' })).toHaveTextContent('Mojito')
 
     await userEvent.click(screen.getByRole('tab', { name: 'NON-UNIQUE NAME' }))
     s.profile = { ...s.profile, ownedNames: ['Mojito', 'MojitoDCL', 'MojitoTwo'] }

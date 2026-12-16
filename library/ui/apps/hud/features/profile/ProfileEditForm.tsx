@@ -7,6 +7,7 @@ import { Button, CharCounter, DateField, Dropdown, FieldLabel, GeneralAdd, Gener
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Close, ControlButton, TextArea, TextInput } from '../../design'
 import type { Profile, ProfileEdit, ProfileInfo } from '@explorer-core/engine/protocol'
+import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { FIELD_OPTIONS } from '@explorer-core/features/profile/profileFieldOptions'
 import {
   DESCRIPTION_MAX,
@@ -172,6 +173,8 @@ function InfoCell({
         />
       ) : kind === 'select' && typed === false ? (
         <Dropdown
+          variant="white"
+          size="compact"
           className={styles.control}
           controlId={id}
           label={label}
@@ -185,6 +188,7 @@ function InfoCell({
             onChange('')
           }}
           disabled={disabled}
+          whileOpen={registerCancelLayer}
         />
       ) : (
         <TextInput

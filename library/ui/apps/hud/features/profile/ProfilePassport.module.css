@@ -180,18 +180,6 @@
   opacity: 0;
 }
 /* The pencil on each section: the shared square control, at the passport's size and fills. */
-.squareBtn {
-  flex: none;
-  width: 36px;
-  height: 36px;
-  background: var(--black-40);
-}
-.squareBtn:hover:not(:disabled) {
-  background: var(--white-5);
-}
-.squareBtn:active:not(:disabled) {
-  background: var(--black);
-}
 /* The pencil beside the name: the shared 40px square button, 16px after the copy button with the row's gap. */
 .nameBtn {
   flex: none;
@@ -310,6 +298,10 @@
   right: 8px;
   bottom: 37px;
 }
+/* The Photos tab: its grid scrolls by itself and runs to the panel's bottom edge, which clips it. */
+.contentToEdge {
+  padding-bottom: 0;
+}
 
 .card {
   position: relative;
@@ -325,7 +317,7 @@
   align-items: center;
   justify-content: center;
 }
-/* About and Links: the title in a 36px row, the height of the pencil at its right edge, 10px over the
+/* About and Links: the title in a 36px row, the pencil at its right edge, 10px over the
    intro and, for Links (32px under the fields), 16px over the buttons. */
 .cardHead {
   position: relative;
@@ -338,11 +330,14 @@
   margin-top: 32px;
   margin-bottom: 16px;
 }
-/* The section's own edit affordance, in its title's row at the right edge. */
+/* The section's own edit affordance, the shared 40px square button, at the right edge of its title's row and
+   centred on it. */
 .cardEdit {
   position: absolute;
-  right: 0;
   top: 0;
+  right: 0;
+  bottom: 0;
+  margin-block: auto;
 }
 .cardTitle {
   margin: 0 0 16px;

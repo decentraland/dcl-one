@@ -8,12 +8,8 @@ import type { GalleryPhoto } from '@explorer-core/engine/protocol'
 import { copyReelLink, downloadReel, shareReelToX } from './reelActions'
 import { track } from '@explorer-core/lib/analytics'
 import { releasePointerFocus, useMenuOpener, type PressedWith } from '../../lib/pressedWith'
-import shareIcon from '../../assets/camera-reel/share-x.png'
-import linkIcon from '../../assets/camera-reel/copy-link.png'
-import downloadIcon from '../../assets/camera-reel/download.png'
-import deleteIcon from '../../assets/camera-reel/delete.png'
 import styles from './ReelGrid.module.css'
-import { Button, Checkbox, MaskIcon, Photo, ScrollThumb } from '@dcl/one-ui'
+import { Button, Checkbox, MenusDelete, MenusDownload, MenusLink, MenusX, Photo, ScrollThumb } from '@dcl/one-ui'
 
 export interface ReelGridLayout {
   columns: number
@@ -311,7 +307,6 @@ function ReelMenu({
   const [choice, setChoice] = useState<{ isPublic: boolean; turn: number } | null>(null)
   const choiceTurn = useRef(0)
   const openExternalUrl = useOptionalSession()?.openExternalUrl
-  const icon = (src: string): React.JSX.Element => <MaskIcon src={src} size={MENU_ICON} />
   const items: ContextMenuItem[] = [
     {
       kind: 'toggle',
@@ -326,16 +321,16 @@ function ReelMenu({
     { kind: 'separator' },
     {
       label: 'Share on X',
-      icon: icon(shareIcon),
+      icon: <MenusX size={MENU_ICON} />,
       onClick: () => {
         shareReelToX(photo.id, openExternalUrl)
         track('share_photo')
       }
     },
-    { label: 'Copy link', icon: icon(linkIcon), onClick: () => copyReelLink(photo.id) },
+    { label: 'Copy link', icon: <MenusLink size={MENU_ICON} />, onClick: () => copyReelLink(photo.id) },
     {
       label: 'Download',
-      icon: icon(downloadIcon),
+      icon: <MenusDownload size={MENU_ICON} />,
       onClick: () => void downloadReel(photo.url).then((saved) => {
         if (saved) track('download_photo')
       })
@@ -343,7 +338,7 @@ function ReelMenu({
   ]
   if (menu.showDelete && menu.onDelete != null) {
     const onDelete = menu.onDelete
-    items.push({ label: 'Delete', icon: icon(deleteIcon), onClick: () => onDelete(photo) })
+    items.push({ label: 'Delete', icon: <MenusDelete size={MENU_ICON} />, onClick: () => onDelete(photo) })
   }
   return <AnchoredMenu anchor={anchor} items={items} onClose={onClose} ignore={trigger} openedWith={openedWith} width={MENU_WIDTH} aria-label="Photo options" />
 }

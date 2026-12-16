@@ -146,6 +146,28 @@ describe('passport creations', () => {
       expect(screen.getByRole('button', { name: 'Next Wearables' })).toBeInTheDocument()
     })
 
+    it('wraps its row round: neither arrow is ever off, and Previous on the first page goes to the last', async () => {
+      stubCatalog({ wearable: hats, emote: [DANCE] })
+      await openCreations()
+      await screen.findByText('Hat 0')
+      const previous = screen.getByRole('button', { name: 'Previous Wearables' })
+      expect(previous).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Next Wearables' })).toBeEnabled()
+      const pages = screen.getAllByRole('button', { name: /^Wearables page / })
+      expect(pages[0]).toHaveAttribute('aria-current', 'true')
+      // The press scrolls its row: with no wrap, a press at the first page's end would scroll nothing.
+      const scrollTo = vi.fn()
+      const row = HTMLElement.prototype.scrollTo
+      HTMLElement.prototype.scrollTo = scrollTo
+      try {
+        await userEvent.click(previous)
+      } finally {
+        HTMLElement.prototype.scrollTo = row
+      }
+      expect(scrollTo).toHaveBeenCalledTimes(1)
+      expect(previous).toBeEnabled()
+    })
+
     it('opens the category in full from View all, and returns to the rows from Back', async () => {
       stubCatalog({ wearable: hats, emote: [DANCE] })
       await openCreations()

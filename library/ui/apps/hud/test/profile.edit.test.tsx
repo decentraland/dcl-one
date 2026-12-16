@@ -9,6 +9,7 @@ import { applyProfileEdit } from '@explorer-core/engine/profileEdit'
 import { FIELD_OPTIONS } from '@explorer-core/features/profile/profileFieldOptions'
 import type { Profile, ProfileEdit } from '@explorer-core/engine/protocol'
 import { resetPopups, PopupHost } from '../design'
+import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 
 const profile: Profile = {
   address: '0xme',
@@ -62,6 +63,14 @@ describe('editing About and the info fields', () => {
     const { unmount } = render(<ProfilePassport profile={profile} isSelf editing={editing()} onClose={vi.fn()} />)
     expect(screen.getByRole('button', { name: 'Edit profile' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Edit links' })).toBeInTheDocument()
+
+    // Each is the shared square button with the outlined edit icon, as the name's pencil is.
+    for (const name of ['Edit profile', 'Edit links', 'Edit name']) {
+      const pencil = screen.getByRole('button', { name })
+      expect(pencil).toHaveAttribute('data-variant', 'translucent')
+      expect(pencil).toHaveAttribute('data-square', 'md')
+      expect(pencil.querySelector('svg')).toHaveAttribute('fill', 'none')
+    }
     unmount()
 
     // Someone else's passport: same profile, isSelf false.
@@ -162,6 +171,20 @@ describe('editing About and the info fields', () => {
     await userEvent.click(screen.getByRole('option', { name: 'They / Them' }))
     await userEvent.click(save(infoEditor()))
     expect(edit.save).toHaveBeenCalledWith({ infoPatch: { pronouns: 'They / Them' } })
+  })
+
+  it("draws each choice as the compact white dropdown, and closes its open list on the engine's Cancel", async () => {
+    await openEditor(editing())
+    const pronouns = screen.getByRole('combobox', { name: 'Pronouns' })
+    expect(pronouns.closest('[data-size]')).toHaveAttribute('data-size', 'compact')
+    await userEvent.click(pronouns)
+    expect(pronouns).toHaveAttribute('aria-expanded', 'true')
+    act(() => {
+      expect(dispatchCancelLayer()).toBe(true)
+    })
+    expect(pronouns).toHaveAttribute('aria-expanded', 'false')
+    expect(infoEditor()).toBeInTheDocument()
+    expect(dispatchCancelLayer()).toBe(false)
   })
 
   it('shows Select an option for a choice not made, with nothing to clear', async () => {

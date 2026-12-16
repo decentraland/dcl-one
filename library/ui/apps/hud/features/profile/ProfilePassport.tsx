@@ -35,8 +35,8 @@ import {
   Tooltip,
   type FriendCTALabels
 } from '@dcl/one-ui'
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { Avatar, Check, Chip, ColorPicker, ContextMenu, ControlButton, GetNameButton, Icon, Kebab, Pencil, Tabs, VerifiedBadge, showConfirm, type ContextMenuItem, type TabItem } from '../../design'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Avatar, Check, Chip, ColorPicker, ContextMenu, ControlButton, GetNameButton, Icon, Kebab, Tabs, VerifiedBadge, showConfirm, type ContextMenuItem, type TabItem } from '../../design'
 import { USER_MENU_ICON } from '../profileCard/userMenu'
 import jumpInIcon from '../../assets/friends/jump-in.png'
 import callIcon from '../../assets/voice/call.png'
@@ -544,6 +544,7 @@ function CreationsRow({ title, tiles, returned, onViewAll }: { title: CreationCa
       <PagedRail
         pagination="reveal"
         perPage={CREATIONS_PER_ROW}
+        loop
         gap={24}
         bleed={CREATION_HOVER_ROOM}
         previousLabel={`Previous ${title}`}
@@ -867,6 +868,10 @@ export function ProfilePassport({
   }
   const menuRef = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
+  // The tabs share one scroller: each opens at its top, wherever the last one was left.
+  useLayoutEffect(() => {
+    if (scroller.current != null) scroller.current.scrollTop = 0
+  }, [tab])
   useEffect(() => {
     if (!menuOpen) return
     const onDown = (e: MouseEvent): void => {
@@ -1121,7 +1126,7 @@ export function ProfilePassport({
 
           {/* --- right: tab content --- */}
           <div className={styles.scrollWrap}>
-          <div ref={scroller} className={styles.content}>
+          <div ref={scroller} className={tab === 'photos' ? `${styles.content} ${styles.contentToEdge}` : styles.content}>
             {tab === 'overview' && (
               <>
                 {/* Always drawn: an empty profile says so under each title, and on your own passport the
@@ -1130,9 +1135,9 @@ export function ProfilePassport({
                   <div className={styles.cardHead}>
                     <h2 className={styles.cardTitle}>About</h2>
                     {canEdit && !editOpen.info && (
-                      <ControlButton className={`${styles.squareBtn} ${styles.cardEdit}`} aria-label="Edit profile" aria-pressed={undefined} ref={(el: HTMLButtonElement | null) => { pencils.current.info = el }} onClick={() => setEditOpen((o) => ({ ...o, info: true }))}>
-                        <Pencil size={22} />
-                      </ControlButton>
+                      <Button square="md" iconOnly variant="translucent" className={styles.cardEdit} aria-label="Edit profile" ref={(el: HTMLButtonElement | null) => { pencils.current.info = el }} onClick={() => setEditOpen((o) => ({ ...o, info: true }))}>
+                        <GeneralEdit />
+                      </Button>
                     )}
                   </div>
                   {canEdit && editOpen.info ? (
@@ -1170,9 +1175,9 @@ export function ProfilePassport({
                       <div className={styles.cardHead}>
                         <h2 className={styles.cardTitle}>Links</h2>
                         {canEdit && !editOpen.links && (
-                          <ControlButton className={`${styles.squareBtn} ${styles.cardEdit}`} aria-label="Edit links" aria-pressed={undefined} ref={(el: HTMLButtonElement | null) => { pencils.current.links = el }} onClick={() => setEditOpen((o) => ({ ...o, links: true }))}>
-                            <Pencil size={22} />
-                          </ControlButton>
+                          <Button square="md" iconOnly variant="translucent" className={styles.cardEdit} aria-label="Edit links" ref={(el: HTMLButtonElement | null) => { pencils.current.links = el }} onClick={() => setEditOpen((o) => ({ ...o, links: true }))}>
+                            <GeneralEdit />
+                          </Button>
                         )}
                       </div>
                       {canEdit && editOpen.links ? (

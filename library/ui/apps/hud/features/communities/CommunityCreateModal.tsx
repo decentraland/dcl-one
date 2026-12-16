@@ -180,8 +180,8 @@ export function CommunityCreateModal({
   // it at its edges: on opening, the scroller moves just enough to hold the whole list, and the CSS drops the
   // fade while a list is open. The list stays with its field when the form scrolls.
   // While a list is open it is also a cancel layer, as `@hud/design`'s Dropdown makes its own: the engine's
-  // Cancel (key or gamepad) closes the list and not the form. This form's dropdowns take no `whileOpen`, so the
-  // layer follows the list's `hidden`, and closes it through its own trigger.
+  // Cancel (key or gamepad) closes the list and not the form. Both follow the `hidden` of the list's panel, and
+  // the layer closes the list through its own trigger.
   useEffect(() => {
     const area = scroller.current
     if (area == null) return
@@ -211,11 +211,14 @@ export function CommunityCreateModal({
     }
     const watch = new MutationObserver((changes) => {
       for (const { target } of changes) {
-        if (!(target instanceof HTMLElement) || target.getAttribute('role') !== 'listbox') continue
-        if (target.hidden) release(target)
+        if (!(target instanceof HTMLElement)) continue
+        // The white panel is what opens and closes; its options scroll in the listbox inside it.
+        const list = target.querySelector<HTMLElement>(':scope > [role="listbox"]')
+        if (list == null) continue
+        if (target.hidden) release(list)
         else {
           reveal(target)
-          track(target)
+          track(list)
         }
       }
     })

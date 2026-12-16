@@ -6,17 +6,18 @@
 // The card is the design system's Explorer modal with no close button: CANCEL and Escape dismiss it.
 
 import { useEffect, useRef, useState } from 'react'
-import { GetNameButton, Modal, ModalActions, ModalTitle, Select, Tabs, openPopup, type TabItem } from '../../design'
+import { GetNameButton, Modal, ModalActions, ModalTitle, Tabs, openPopup, type TabItem } from '../../design'
 import { useSession } from '../session/SessionContext'
 import { splitName } from '@explorer-core/lib/identity'
 import { track } from '@explorer-core/lib/analytics'
+import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { NAME_MAX, isValidName } from '@explorer-core/features/profile/profileFields'
 import { addressSuffix } from '@explorer-core/engine/profileEdit'
 import dialog from '../../design/ExplorerDialog.module.css'
 import styles from './NameEditModal.module.css'
 import nameArt from '../../assets/backpack/outfits-name-banner.webp'
 import { siteUrl } from '@hud-host'
-import { Button, InputExplorerNames } from '@dcl/one-ui'
+import { Button, Dropdown, InputExplorerNames } from '@dcl/one-ui'
 
 /** Where a NAME is bought. Same destination as the communities modal's "Get a NAME". */
 const NAMES_URL = siteUrl('/marketplace/names/claim')
@@ -125,12 +126,14 @@ export function NameEditModal({ onClose }: { onClose: () => void }): React.JSX.E
 
       <div className={styles.fields}>
         {tab === 'unique' ? (
-          <Select
-            aria-label="Claimed name"
-            variant="light"
+          <Dropdown
+            variant="white"
+            label="Claimed name"
+            labelHidden
             value={picked}
             options={ownedNames.map((n) => ({ value: n, label: n }))}
             onChange={setPicked}
+            whileOpen={registerCancelLayer}
           />
         ) : (
           // The protocol appends the suffix to any non-claimed name: it stands inside the field, after the name.

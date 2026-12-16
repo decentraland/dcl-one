@@ -132,6 +132,18 @@ describe('the tiles, the edge fade and the menu width', () => {
 describe('the photo menu', () => {
   afterEach(() => vi.restoreAllMocks())
 
+  it("draws each action with the design system's menu icon", async () => {
+    render(<ReelGrid photos={reel(1)} layout={LAYOUT} menu={{ showDelete: true, onDelete: vi.fn(), onSetPublic: vi.fn(async () => true) }} onOpen={vi.fn()} onVisibleIndex={vi.fn()} />)
+    fireEvent.load(screen.getByRole('button', { name: 'Open photo' }).querySelector('img') as HTMLImageElement)
+    await userEvent.click(screen.getByRole('button', { name: 'Photo options' }))
+    for (const name of ['Share on X', 'Copy link', 'Download', 'Delete']) {
+      const row = screen.getByRole('menuitem', { name })
+      // an outlined mark drawn in the row's ink, hidden from the row's name; no picture masked into shape
+      expect(row.querySelector('[aria-hidden="true"] > svg')).toHaveAttribute('fill', 'none')
+      expect(row.querySelector('[style*="mask"]')).toBeNull()
+    }
+  })
+
   it('opened from the keyboard, the photo menu focuses the Make public row, and the arrows leave it and come back', async () => {
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(800)
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1900)

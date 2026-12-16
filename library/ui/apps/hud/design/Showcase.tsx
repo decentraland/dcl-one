@@ -867,7 +867,7 @@ function FormControlsShowcase(): React.JSX.Element {
         <span style={{ fontSize: 14 }}>Display name</span>
         <TextInput value={name} onChange={setName} placeholder="Your name" maxLength={15} />
         <TextInput value={name} onChange={setName} variant="light" placeholder="light variant" maxLength={15} />
-        <TextInput value={name} onChange={setName} variant="light" size="control" placeholder="Write here" aria-label="At the Dropdown control's size" />
+        <TextInput value={name} onChange={setName} variant="light" size="control" placeholder="Write here" aria-label="At the compact white Dropdown's size" />
         <TextInput value="not-a-url" onChange={() => {}} invalid aria-label="Invalid example" />
         <TextInput value={name} onChange={setName} maxLength={15} aria-label="With an action" action={{ icon: 'dice', label: 'Random name', onClick: () => setName('RuneStarfall') }} />
       </div>

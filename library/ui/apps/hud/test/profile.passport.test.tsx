@@ -703,6 +703,26 @@ describe('profile passport', () => {
     expect(screen.queryByRole('button', { name: 'Edit links' })).toBeNull()
   })
 
+  it('opens each tab at its top, wherever the last one was scrolled to', async () => {
+    render(<ProfilePassport profile={profile} onClose={vi.fn()} />)
+    const scroller = screen.getByRole('heading', { name: 'About' }).closest(`.${passportStyles.content}`) as HTMLElement
+    scroller.scrollTop = 500
+    await userEvent.click(screen.getByRole('tab', { name: 'BADGES' }))
+    expect(scroller.isConnected).toBe(true)
+    expect(scroller.scrollTop).toBe(0)
+  })
+
+  it("runs the Photos tab to the panel's bottom edge, and no other tab", async () => {
+    setPublicReelFetcher(async () => ({ ok: true, photos: [], total: 0, max: 500 }))
+    render(<ProfilePassport profile={profile} onClose={vi.fn()} />)
+    const scroller = screen.getByRole('heading', { name: 'About' }).closest(`.${passportStyles.content}`) as HTMLElement
+    expect(scroller.classList.contains(passportStyles.contentToEdge)).toBe(false)
+    await userEvent.click(screen.getByRole('tab', { name: 'PHOTOS' }))
+    expect(scroller.classList.contains(passportStyles.contentToEdge)).toBe(true)
+    await userEvent.click(screen.getByRole('tab', { name: 'BADGES' }))
+    expect(scroller.classList.contains(passportStyles.contentToEdge)).toBe(false)
+  })
+
   it('switches tabs (Photos shows its empty state)', async () => {
     setPublicReelFetcher(async () => ({ ok: true, photos: [], total: 0, max: 500 }))
     render(<ProfilePassport profile={profile} onClose={vi.fn()} />)

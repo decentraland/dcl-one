@@ -21,7 +21,8 @@ const PASSPORT_LAYOUT: ReelGridLayout = {
   fitWidth: true,
   groupByMonth: false,
   paddingTop: 2,
-  paddingBottom: 12,
+  // The grid runs to the panel's bottom edge; its last row scrolls as far clear of it as the other tabs' cards.
+  paddingBottom: 37,
   paddingLeft: 0,
   monthSpacing: 20,
   scrollThumb: 'dark',

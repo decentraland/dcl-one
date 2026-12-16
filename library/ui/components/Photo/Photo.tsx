@@ -12,8 +12,8 @@ export type PhotoProps = {
   className?: string
   style?: CSSProperties
   /**
-   * `hud` (not in Figma) is the Explorer HUD's tile: the photo fills its frame, and pointer hover, keyboard focus or
-   * an open menu draw a 4px orange outline over its edge and show a narrow options trigger.
+   * `hud` is the Explorer HUD's tile, Figma's photo-entry: the photo fills its frame, and pointer hover, keyboard
+   * focus or an open menu draw a 3px Cerise outline over its edge and show the options trigger on a darker square.
    */
   appearance?: 'default' | 'hud'
   /** Viewer activation stays with the host. */
@@ -117,15 +117,7 @@ function PhotoContent({
             aria-expanded={menu.expanded ?? false}
             onClick={menu.onClick}
           >
-            {hud ? (
-              <svg className={styles.dots} viewBox="0 0 13 48" aria-hidden="true" focusable="false">
-                <circle cx="6.5" cy="5.5" r="5.5" />
-                <circle cx="6.5" cy="24" r="5.5" />
-                <circle cx="6.5" cy="42.5" r="5.5" />
-              </svg>
-            ) : (
-              <GeneralMenu size={22} aria-hidden="true" />
-            )}
+            <GeneralMenu size={22} aria-hidden="true" />
           </button>
         )}
       </div>

@@ -990,8 +990,8 @@ export const navigationEntries: GalleryEntry[] = [
       },
       {
         id: 'carrousel',
-        title: "Figma's pagination-carrousel: dots, controls, then reveal",
-        note: 'With dots, a NavArrow sits over each edge of the cards from 768px up and hides at its end. With controls, the NavArrows sit beside the dots in one pill and turn disabled at their ends. Reveal, the in-world Shop’s, draws the dots alone and turns them into the controls while the row is hovered or holds focus, and always on a screen with no hover. All page as many cards as fit.',
+        title: "Figma's pagination-carrousel: dots, controls, reveal, then reveal that wraps round",
+        note: 'With dots, a NavArrow sits over each edge of the cards from 768px up and hides at its end. With controls, the NavArrows sit beside the dots in one pill and turn disabled at their ends. Reveal, the in-world Shop’s, draws the dots alone and turns them into the controls while the row is hovered or holds focus, and always on a screen with no hover. With loop, as the passport’s Creations rows have it, neither arrow turns disabled: next on the last page goes to the first, and previous on the first to the last. All page as many cards as fit.',
         render: () => (
           <div className={`${layout.railRoom} ${layout.rows}`}>
             <PagedRail pagination="dots" perPage="fit" gap={8}>
@@ -1001,6 +1001,9 @@ export const navigationEntries: GalleryEntry[] = [
               {railCards(8)}
             </PagedRail>
             <PagedRail pagination="reveal" perPage="fit" gap={8}>
+              {railCards(8)}
+            </PagedRail>
+            <PagedRail pagination="reveal" perPage="fit" gap={8} loop>
               {railCards(8)}
             </PagedRail>
           </div>
