@@ -1220,7 +1220,7 @@ async fn repair_schedule<F, Fut>(
                 deadline = *updates.borrow_and_update();
             }
             _ = tokio::time::sleep_until(deadline) => {
-                tracing::debug!(late_ms = deadline.elapsed().as_millis() as u64, "daily POI repair due");
+                tracing::debug!(late_ms = %deadline.elapsed().as_millis(), "daily POI repair due");
                 let wait = repair().await;
                 deadline = tokio::time::Instant::now() + wait;
             }
