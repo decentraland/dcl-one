@@ -12,6 +12,8 @@ import { createDemo, DemoShell } from "../../checkout/demo";
 import { APPROVAL_REVERTED, APPROVAL_STILL_PENDING, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
 import { executeLegacyOrder } from "../../market/purchase/executeOrder";
 import type { ManaWei } from "@shop/model/money";
+import { landNetwork } from "@shop/land/contracts";
+import { readEstateAsShown, type EstateAsShown } from "@shop/land/estate";
 import { BOOK } from "@shop/payment/fixtures";
 import LegacyOrderBuy from "./LegacyOrderBuy";
 import { ReviewEndedError } from "@shop/model/review";
@@ -20,6 +22,8 @@ import { ReviewEndedError } from "@shop/model/review";
 vi.mock("../../market/purchase/executeOrder", () => ({
   executeLegacyOrder: vi.fn(async () => `0x${"f".repeat(64)}`),
 }));
+
+vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
 
 /** The page's query client, as the dialog's own page holds it. */
 let pageQueries: QueryClient | null = null;
@@ -408,5 +412,58 @@ describe("LegacyOrderBuy on an order that changes", () => {
     await user.click(screen.getByTestId("order-buy"));
     await screen.findByTestId("order-complete");
     expect(executeLegacyOrder).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("LegacyOrderBuy of an Estate", () => {
+  const FINGERPRINT = `0x${"ab".repeat(32)}` as const;
+  const PARCELS = [
+    { x: 12, y: -4 },
+    { x: 13, y: -4 },
+  ];
+  const estate = landNetwork(1).estate;
+
+  async function open(now: Promise<EstateAsShown>) {
+    vi.mocked(executeLegacyOrder).mockClear();
+    vi.mocked(readEstateAsShown).mockReset().mockReturnValue(now);
+    render(
+      <DemoShell demo={createDemo({ session: "web3" })} path={`/shop/token/${estate}/7`}>
+        <LegacyOrderBuy
+          name="Riverside"
+          contractAddress={estate}
+          tokenId="7"
+          order={{ id: "order-1", marketplaceAddress: `0x${"1".repeat(40)}`, price: "1000000000000000000", chainId: 137 }}
+          quoted={null}
+          parcels={PARCELS}
+          onClose={() => {}}
+        />
+      </DemoShell>,
+    );
+    await act(async () => {});
+  }
+
+  it("buys it bound to the fingerprint read with the parcels the page shows", async () => {
+    await open(Promise.resolve({ fingerprint: FINGERPRINT, asShown: true }));
+    expect(readEstateAsShown).toHaveBeenCalledExactlyOnceWith(expect.anything(), estate, "7", PARCELS, expect.anything());
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    expect(executeLegacyOrder).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fingerprint: FINGERPRINT }));
+  });
+
+  it.each([
+    ["holds other parcels than the page shows", Promise.resolve({ fingerprint: FINGERPRINT, asShown: false }), "This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see what is on sale now."],
+    ["is still being read", new Promise<EstateAsShown>(() => {}), "Reading this Estate's parcels…"],
+  ])("doesn't sell it while it %s", async (_when, now, message) => {
+    await open(now);
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+    fireEvent.click(screen.getByTestId("order-buy"));
+    expect(executeLegacyOrder).not.toHaveBeenCalled();
+  });
+
+  it("doesn't sell it when it can't be read", async () => {
+    await open(Promise.reject(new Error("down")));
+    expect(await screen.findByText(/We couldn't read this Estate's parcels/)).toBeInTheDocument();
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
   });
 });

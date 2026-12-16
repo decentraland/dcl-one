@@ -872,6 +872,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
           tokenId={nft.tokenId}
           order={{ id: order.id, marketplaceAddress: order.marketplaceAddress, price: order.price, chainId: order.chainId }}
           quoted={priceWei as ManaWei}
+          parcels={land.kind === "estate" ? land.parcels : undefined}
           changed={buyChanged}
           onClose={closeBuy}
           onDone={readAgainOnClose}

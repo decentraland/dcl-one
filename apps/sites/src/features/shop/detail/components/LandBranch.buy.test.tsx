@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 
 import { BOOK } from "@shop/payment/fixtures";
 import { landNetwork } from "@shop/land/contracts";
+import { readEstateAsShown } from "@shop/land/estate";
 import type { EvmAddress } from "@shop/model/address";
 import { catalogClient, fixtureHost, RESELLER, ShopHarness } from "../../discovery/fixtures";
 import { invalidateShopQueries, peekShopQuery } from "@shop/discovery/queryCache";
@@ -23,6 +24,8 @@ vi.mock("@/features/shop/market/purchase/executeOrder", async (importOriginal) =
   buyTradeWithMana: vi.fn(async () => `0x${"e".repeat(64)}`),
   executeLegacyOrder: vi.fn(async () => `0x${"e".repeat(64)}`),
 }));
+
+vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
 
 const capability = vi.hoisted(() => ({ on: false }));
 vi.mock("@/features/shop/market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on, ethereumByEmailNow: () => capability.on }));
@@ -120,6 +123,44 @@ function purchaseEnds(how: (opts: { onSubmitted?: (hash: string) => void }) => P
   if (listing === "trade") vi.mocked(buyTradeWithMana).mockImplementationOnce(how);
   else vi.mocked(executeLegacyOrder).mockImplementationOnce(how);
 }
+
+describe("an Estate bought from its page with a wallet", () => {
+  const estate = landNetwork(1).estate;
+  const parcels = [{ x: 12, y: -4 }, { x: 13, y: -4 }];
+
+  it.each([
+    ["is sold with the parcels the page shows", true],
+    ["isn't sold when the registry holds others", false],
+  ])("%s", async (_what, asShown) => {
+    listing = "legacy order";
+    vi.mocked(executeLegacyOrder).mockClear();
+    const fingerprint = `0x${"ab".repeat(32)}` as const;
+    vi.mocked(readEstateAsShown).mockReset().mockResolvedValue({ fingerprint, asShown });
+    const { nft, order } = parcel(BOUGHT);
+    const row = { nft: { ...nft, category: "estate", contractAddress: estate, name: "Dragon City", data: { estate: { size: 2, parcels, description: null } } }, order: { ...order, contractAddress: estate }, rental: null };
+    const wallet = fakeWallet({ chainId: 1 });
+    const client = catalogClient("ok", { "/v1/nfts": { data: [row], total: 1 }, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 } });
+    render(
+      <ShopHarness session="web3" host={fixtureHost("web3", wallet.address as EvmAddress, { provider: () => wallet })} client={client}>
+        <QueryClientProvider client={new QueryClient()}>
+          <LandBranch contractAddress={estate} tokenId={BOUGHT} viewer={wallet.address} />
+        </QueryClientProvider>
+      </ShopHarness>,
+    );
+    fireEvent.click(await screen.findByTestId("land-buy"));
+    const confirm = await screen.findByTestId("order-buy");
+    await waitFor(() => expect(readEstateAsShown).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ chainId: 1 }), estate, BOUGHT, parcels, expect.anything()));
+    if (asShown) {
+      await waitFor(() => expect(confirm).toBeEnabled());
+      await act(async () => fireEvent.click(confirm));
+      expect(executeLegacyOrder).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fingerprint }));
+    } else {
+      expect(await screen.findByText(/This Estate's parcels changed/)).toBeInTheDocument();
+      expect(confirm).toBeDisabled();
+      expect(executeLegacyOrder).not.toHaveBeenCalled();
+    }
+  });
+});
 
 describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page through a %s", (kind) => {
   beforeEach(() => {
