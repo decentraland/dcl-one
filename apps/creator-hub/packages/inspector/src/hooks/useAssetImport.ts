@@ -1,6 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
 
-import { removeBasePath } from '../lib/logic/remove-base-path';
 import { transformBase64ResourceToBinary, withAssetDir } from '../lib/data-layer/host/fs-utils';
 import { importAsset, saveThumbnail } from '../redux/data-layer';
 import { useAppDispatch, useAppSelector } from '../redux/hooks';
@@ -82,7 +81,7 @@ export function useAssetImport(options: UseAssetImportOptions = {}): UseAssetImp
 
   const dispatch = useAppDispatch();
   const catalog = useAppSelector(selectAssetCatalog) ?? { basePath: '', assets: [] };
-  const { basePath, assets } = catalog;
+  const { assets } = catalog;
 
   const [pendingAssets, setPendingAssets] = useState<Asset[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -94,16 +93,11 @@ export function useAssetImport(options: UseAssetImportOptions = {}): UseAssetImp
 
   const isNameAvailable = useCallback(
     (asset: Asset, fileName: string) => {
-      return !assets.find(existingAsset => {
-        const [packageName, ...otherAssetName] = removeBasePath(basePath, existingAsset.path).split(
-          '/',
-        );
-        if (packageName === 'builder') return false;
-        const assetPath = buildAssetPath(asset);
-        return otherAssetName.join('/') === `${assetPath}/${fileName}`;
-      });
+      // The path the import writes to; macOS and Windows take names differing only in case as one.
+      const importPath = withAssetDir(`${buildAssetPath(asset)}/${fileName}`).toLowerCase();
+      return !assets.some(existingAsset => existingAsset.path.toLowerCase() === importPath);
     },
-    [assets, basePath],
+    [assets],
   );
 
   const startImport = useCallback(
