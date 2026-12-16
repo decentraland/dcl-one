@@ -120,7 +120,10 @@ pub async fn deploy_scene_with(
     completion: Option<&PartialCompletion<'_>>,
 ) -> Result<Deployed, ApiError> {
     let mut conn = pool.acquire().await?;
-    deploy_scene_with_on(&mut conn, storage, deployment, completion).await
+    let deployed = deploy_scene_with_on(&mut conn, storage, deployment, completion).await?;
+    drop(conn);
+    crate::jobs::notify(pool, "world-index-reload").await;
+    Ok(deployed)
 }
 
 pub async fn deploy_scene_with_on(
@@ -431,7 +434,6 @@ pub async fn deploy_scene_with_on(
 
     crate::explore::places::derive::mark_world_dirty(&mut tx, world.key()).await?;
     tx.commit().await?;
-    crate::jobs::notify(pool, "world-index-reload").await;
     Ok(Deployed {
         created_at_ms: created_ms,
         previous_owner: previous_owner
