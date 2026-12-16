@@ -556,13 +556,12 @@ describe("the cart page", () => {
           }
         : undefined,
     });
-    const button = await waitFor(() => {
-      const b = screen.getByTestId("pay-with-credits");
-      expect(b).toBeEnabled();
-      return b;
+    const button = () => screen.getByTestId("pay-with-credits");
+    await waitFor(() => {
+      expect(button()).toBeEnabled();
+      expect(button()).toHaveAccessibleName(bought ? "Checkout" : "Checkout 22 Credits");
     });
-    expect(button).toHaveAccessibleName(bought ? "Checkout" : "Checkout 22 Credits");
-    await act(async () => fireEvent.click(button));
+    await clickWhenEnabled(button);
     await waitFor(() => expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(true));
     const asked = demo.shop.log.filter((r) => r.name === "authorizeCreditBatch").map((r) => JSON.stringify(r.body));
     expect(asked.some((b) => /"itemId":"?8"?/.test(b))).toBe(true);
