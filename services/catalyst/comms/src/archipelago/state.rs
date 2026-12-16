@@ -13,6 +13,7 @@ crate::shared::send_sync_once! {
         #[cfg(feature = "test-support")]
         pub ws_ping_gate: super::ws::assignment_test_support::PingGate,
         pub settings: Settings,
+        pub(super) primary: bool,
         pub sockets: Arc<tokio::sync::Semaphore>,
         /// Sockets that have not completed the handshake; released at the welcome.
         pub pending_handshakes: Arc<PendingHandshakes>,

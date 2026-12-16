@@ -6,7 +6,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 
-import { Button, ShopRemoveListingActions } from "@dcl/one-ui";
+import { Alert, Button, ShopRemoveListingActions } from "@dcl/one-ui";
 import { shopPath } from "@shop/route-pages";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { markListingCancelled } from "../../market/lib/dead-listings";
@@ -70,13 +70,19 @@ export function RemoveListing({ token }: { token: TokenRecord }) {
         onConfirm={() => void cancel(tradeId ? "gasless-only" : "direct")}/>
       <WriteStatus state={write.state} />
       {gaslessFailed ? (
-        <div className="mk-note mk-note--warning" role="alert" data-testid="shop-gasless-failed">
-          <p>The free cancellation did not go through. You can cancel with a regular transaction; your wallet pays the network fee.</p>
+        <>
+          {/* The paid way out goes under the message, not in the Alert's control slot: beside the text it squeezed the
+              message into a narrow column on a phone. */}
+          <Alert tone="error" data-testid="shop-gasless-failed">
+            The free cancellation did not go through. You can cancel with a regular transaction; your wallet pays the network fee.
+          </Alert>
           <NetworkNotice chainId={token.chainId} />
-          <Button size="sm" variant="secondary" disabled={write.busy} onClick={() => void cancel("direct")}>
-            Cancel and pay the gas
-          </Button>
-        </div>
+          <div className="mk-actions">
+            <Button size="sm" variant="secondary" disabled={write.busy} onClick={() => void cancel("direct")}>
+              Cancel and pay the gas
+            </Button>
+          </div>
+        </>
       ) : null}
     </div>
   );

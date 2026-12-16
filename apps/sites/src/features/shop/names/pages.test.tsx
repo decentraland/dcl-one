@@ -31,6 +31,25 @@ import { createFakeChain, createFakeRelay } from "@dcl/one-ui/apps/shop/checkout
 import { setShopChainReader } from "@/data/lib/shop/checkout/chain/rpc";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
+import { NAME_ROUTE_SELECTOR, nameRouteBinding } from "@shop/market/lib/purchaseIntent";
+
+// The book lists no NAME executor while the registry lists none: here one is paired with the Shop's Polygon CreditsManager,
+// for the routes an in-app wallet signs.
+const NAME_EXECUTOR = "0x000000000000000000000000000000000000e0e0";
+vi.mock("@shop/checkout/chain/contracts", async (original) => {
+  const real = await original<typeof import("@shop/checkout/chain/contracts")>();
+  const { evmAddress } = await import("@shop/model/address");
+  return {
+    ...real,
+    createShopContracts: (configured: Parameters<typeof real.createShopContracts>[0]) => {
+      const book = real.createShopContracts(configured);
+      return real.createShopContracts(configured, (chainId) => {
+        const manager = chainId === 137 ? book.chainContracts(chainId)?.creditsManager : null;
+        return manager ? { executor: evmAddress("0x000000000000000000000000000000000000e0e0"), creditsManager: manager.address } : null;
+      });
+    },
+  };
+});
 
 const MANA = 10n ** 18n;
 const BUYER = "0x0000000000000000000000000000000000000b0b";
@@ -436,7 +455,7 @@ describe("the NAME buy dialog", () => {
     const radios = await rows(dialog);
     expect(radios.map((r) => r.getAttribute("aria-labelledby") && document.getElementById(r.getAttribute("aria-labelledby")!)!.textContent)).toEqual(["Credits", "Ethereum MANA"]);
     expect(radios.map((r) => (r as HTMLInputElement).checked)).toEqual([true, false]);
-    expect(radios[1]).toHaveAccessibleDescription(/1 Credit = 0\.2 MANA$/);
+    expect(radios[1]).toHaveAccessibleDescription(expect.stringMatching(/^MANA Balance:[^=]*MANA$/));
   });
 
   it("Escape returns focus to Claim without sending a NAME purchase", async () => {
@@ -1086,12 +1105,14 @@ describe("the NAME buy dialog", () => {
 
   const creditRoute = (answer?: Answer) => {
     const credit = { id: `0x${"ab".repeat(32)}`, amount: "102000000000000000000", availableAmount: "102000000000000000000", expiresAt: 1, signature: "0x5151", contract: "0x000000000000000000000000000000000000c0de" };
-    const route = { body: { externalCall: { target: "0x000000000000000000000000000000000000e0e0", selector: "0x11223344", data: "0x", expiresAt: 1, salt: "0x01" }, customExternalCallSignature: "0x", quoteId: "q", estimatedRouteDuration: 1, fromChainId: "137", toChainId: "1" } };
+    // As the node answers: the authorization's credit unsigned, and the route carrying it signed.
+    const route = { body: { externalCall: { target: "0x000000000000000000000000000000000000e0e0", selector: "0x11223344", data: "0x", expiresAt: 1, salt: "0x01" }, customExternalCallSignature: "0x", quoteId: "q", estimatedRouteDuration: 1, fromChainId: "137", toChainId: "1", credit } };
+    const { signature: _withheld, ...unsigned } = credit;
     return {
       credit,
       extra: {
         "GET /shop-api/v1/names/credit-route": answer ?? route,
-        "POST /shop-api/v1/credit-authorizations": { body: { credit, maxCreditedValue: credit.amount, usdCents: 5000, oracleRate: "1" } },
+        "POST /shop-api/v1/credit-authorizations": { body: { credit: unsigned, maxCreditedValue: credit.amount, usdCents: 5000, oracleRate: "1" } },
         "POST /shop-api/v1/credit-authorizations/submitted": { body: { recorded: 1 } },
       } satisfies Record<string, Answer>,
       route,
@@ -1136,9 +1157,13 @@ describe("the NAME buy dialog", () => {
     expect(unexpected).toEqual([]);
   });
 
-  it("a web2 account's Credits registration is signed through the in-app wallet's bound entry, held to the NAME it confirmed", async () => {
-    // The in-app wallet signs only a useCredits that credits this NAME's price through the chain's CreditsManager and takes
-    // no MANA a Credits purchase never showed: the dialog hands the relay a provider bound to what it confirmed.
+  it.each([
+    ["signed", "Nacho"],
+    ["refused", "Nach0"],
+  ] as const)("a web2 account's Credits registration is signed through the in-app wallet's bound entry, held to the NAME it confirmed: a route for it %s, one for another refused", async (outcome, routed) => {
+    // The in-app wallet signs only a useCredits that credits this NAME's price through the chain's CreditsManager, takes
+    // no MANA a Credits purchase never showed, and runs a route the node bound to this NAME and account: the dialog hands
+    // the relay a provider bound to what it confirmed.
     const chain = createFakeChain();
     setShopChainReader(chain);
     onTestFinished(() => setShopChainReader(null));
@@ -1153,8 +1178,10 @@ describe("the NAME buy dialog", () => {
     const { credit, route, extra } = creditRoute();
     const price = NAME_PRICE_WEI.toString();
     const issued = { ...credit, amount: price, availableAmount: price, contract: requireContracts(CHAIN.POLYGON).creditsManager!.address };
-    const authorized = { body: { credit: issued, maxCreditedValue: price, usdCents: 5000, oracleRate: "1" } };
-    const signed = { body: { ...route.body, customExternalCallSignature: `0x${"66".repeat(65)}` } };
+    const { signature: _withheld, ...unsignedIssued } = issued;
+    const authorized = { body: { credit: unsignedIssued, maxCreditedValue: price, usdCents: 5000, oracleRate: "1" } };
+    const externalCall = { ...route.body.externalCall, target: NAME_EXECUTOR, selector: NAME_ROUTE_SELECTOR, salt: `${nameRouteBinding(routed, BUYER)}${"02".repeat(16)}` };
+    const signed = { body: { ...route.body, externalCall, customExternalCallSignature: `0x${"66".repeat(65)}`, credit: issued } };
     const { wallet } = setup({
       session: "web2",
       chainId: 137,
@@ -1166,9 +1193,15 @@ describe("the NAME buy dialog", () => {
     const dialog = await open();
     reenter(dialog, "Nacho");
     fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
-    await screen.findByRole("dialog", { name: "Purchase complete!" });
-    expect(signBound).toHaveBeenCalledTimes(1);
-    expect(relay.posts).toHaveLength(1);
+    if (outcome === "signed") {
+      await screen.findByRole("dialog", { name: "Purchase complete!" });
+      expect(signBound).toHaveBeenCalledTimes(1);
+      expect(relay.posts).toHaveLength(1);
+    } else {
+      await within(dialog).findByText(/nothing was signed/);
+      expect(signBound).not.toHaveBeenCalled();
+      expect(relay.posts).toHaveLength(0);
+    }
     expect(wallet.sent).toHaveLength(0);
   });
 
@@ -1437,7 +1470,8 @@ describe("the NAME buy dialog", () => {
   });
 
   it("shows NAME credits being closed with the reason, and offers a web3 buyer MANA", async () => {
-    setup({ session: "web3", chainId: 137, extra: { "GET /shop-api/v1/names/credit-route": { status: 404, body: { error: "Name registration is not enabled", code: "NAMES_DISABLED" } } } });
+    const closed = creditRoute({ status: 404, body: { error: "Name registration is not enabled", code: "NAMES_DISABLED" } });
+    setup({ session: "web3", chainId: 137, extra: { ...closed.extra, "POST /shop-api/v1/credit-authorizations/cancel": { body: { released: 1, retired: 0, spendableAtSeconds: null } } } });
     const dialog = await open();
     reenter(dialog, "Nacho");
     fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));

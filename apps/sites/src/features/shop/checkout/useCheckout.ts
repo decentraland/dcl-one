@@ -133,6 +133,8 @@ export type CheckoutView = {
   offers: Record<string, PurchaseOffer | null>;
   views: Record<string, PaymentPresentation | null>;
   partition: CartPartition | null;
+  /** No line still in the cart was already sent or paid, so a confirmation buys all of what `partition` prices. */
+  buysWholeCart: boolean;
   refusedByLine: Record<string, LineRefusal>;
   review: ReviewState;
   /** The lines (with their quantities and methods) the last finished price check priced (`revalidationIdentity`). */
@@ -888,6 +890,7 @@ export function useCheckout(
     offers,
     views,
     partition,
+    buysWholeCart: buyPartition === partition,
     refusedByLine,
     review,
     changesByLine,

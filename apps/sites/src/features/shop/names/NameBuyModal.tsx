@@ -407,7 +407,8 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         const managed = wallet.session.kind !== "web3";
         const creditsChain = creditsChainFor(landChainId());
         const manager = chainContracts(creditsChain)?.creditsManager?.address ?? null;
-        // The NAME's useCredits is signed only as confirmed here: its price credited, and no more MANA than this rail shows.
+        // The NAME's useCredits is signed only as confirmed here: its price credited, no more MANA than this rail shows, and
+        // a route for this NAME and this account.
         const confirmed =
           manager &&
           confirmIntent({
@@ -417,6 +418,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
             manager,
             priceWei: NAME_PRICE_WEI,
             manaWei: rail === "mixed" && mixed ? mixed.manaWei : 0n,
+            name,
           });
         const unbound = wallet.provider ?? wallet.host?.provider?.() ?? null;
         const signerProvider = unbound && confirmed ? intentProvider(unbound, confirmed, () => review.live()) : unbound;
@@ -536,7 +538,6 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
             ? optionStateText("credits", creditsState)
             : null;
   const manaRowNote = manaOpt?.state.kind === "insufficientMana" ? "Not enough MANA" : manaOpt ? optionStateText("mana", manaOpt.state) : null;
-  const rate = manaQuote !== null && priceCredits ? formatMana((manaQuote / BigInt(priceCredits)) as ManaWei, { group: true, decimals: 2 }) : null;
 
   // Why the chosen rail can't pay yet, or what changed, when its row doesn't say it all (one rail, or a step to take).
   const notes = [
@@ -651,7 +652,6 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
                   balanceLabel="MANA Balance:"
                   balance={ethMana.status === "ready" && ethMana.data != null ? formatMana(ethMana.data as ManaWei, { group: true, decimals: 2 }) : "—"}
                   price={manaQuote !== null ? formatMana(manaQuote, { group: true }) : "—"}
-                  rate={rate !== null ? `1 Credit = ${rate} MANA` : undefined}
                 />
               ) : null}
             </fieldset>

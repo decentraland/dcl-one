@@ -153,6 +153,13 @@ export async function holdNetwork(
       inFlight++
       paused(request)
         .catch(async (error: unknown) => {
+          // A request of a window being closed here dies with it: there is nothing left to answer.
+          if (
+            request.frameId &&
+            opened.has(request.frameId) &&
+            (closing.has(request.frameId) || !open.has(request.frameId))
+          )
+            return
           // Recorded with the request it was for, and the request failed rather than left paused, so the step that made
           // it fails on what went wrong, not on a page that never settles.
           failures.push(
@@ -173,8 +180,7 @@ export async function holdNetwork(
     }
   })
   await send('Target.setDiscoverTargets', { discover: true })
-  // The browser opens a tab of its own as it starts (its new-tab page, which asks Google's servers for its bar). It is
-  // closed before anything is held, so every request held is the capture page's or a window's it opened.
+  // Close the blank startup tab before intercepting the capture page and its popups.
   const { targetInfos } = await send<{ targetInfos: TargetInfo[] }>('Target.getTargets')
   for (const info of targetInfos)
     if (info.type === 'page' && info.targetId !== page && info.openerId !== page)

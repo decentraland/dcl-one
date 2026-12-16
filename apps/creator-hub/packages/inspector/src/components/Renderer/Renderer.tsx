@@ -4,7 +4,6 @@ import { NativeTypes } from 'react-dnd-html5-backend';
 import { cx } from '../../lib/utils/cx';
 import type { Entity, Vector3Type } from '@dcl/ecs';
 
-import { DIRECTORY, withAssetDir } from '../../lib/data-layer/host/fs-utils';
 import { useAppSelector } from '../../redux/hooks';
 import type {
   CatalogAssetDrop,
@@ -23,6 +22,7 @@ import type { CustomAsset } from '../../lib/logic/catalog';
 import { getAssetById, isFileOnly, isGround, isSmart, type Asset } from '../../lib/logic/catalog';
 import { useImportAssetToFilesystem } from '../../hooks/useImportAssetToFilesystem';
 import { useSnackbar } from '../../hooks/useSnackbar';
+import { useUnpublishedAssetNotice } from '../../hooks/useUnpublishedAssetNotice';
 import {
   areGizmosDisabled,
   getHiddenPanels,
@@ -108,6 +108,7 @@ const Renderer: React.FC = () => {
   const [isLoading, setIsLoading] = useState(false);
   const isMounted = useIsMounted();
   const { pushNotification } = useSnackbar();
+  const noticeIfUnpublished = useUnpublishedAssetNotice();
   const { importCatalogAssetToFilesystem, importCustomAssetToFilesystem } =
     useImportAssetToFilesystem();
   const gizmosDisabled = useAppSelector(areGizmosDisabled);
@@ -414,7 +415,8 @@ const Renderer: React.FC = () => {
       template.id,
       false,
     );
-    operations.setQuickItemSource(entity, kind, withAssetDir(asset.asset.src), name);
+    operations.setQuickItemSource(entity, kind, asset.asset.src, name);
+    noticeIfUnpublished(asset.asset.src);
     await operations.dispatch();
     analytics.track(Event.ADD_ITEM, {
       itemId: template.id,
@@ -451,7 +453,9 @@ const Renderer: React.FC = () => {
             // promise, so run the async placement without awaiting it here.
             void (async () => {
               const position = await getDropPosition();
-              await addAsset(model, position, DIRECTORY.ASSETS, false);
+              // A local asset's path is relative to the scene folder already.
+              await addAsset(model, position, '', false);
+              noticeIfUnpublished(model.asset.src);
             })();
             return;
           }

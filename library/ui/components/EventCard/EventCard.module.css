@@ -736,6 +736,10 @@
       vertical-align: top;
     }
 
+    .day.hasActions .decor {
+      opacity: 0;
+    }
+
     /* Without hover the actions row is always open, so the text block keeps the design's open height,
        the hover state's 160px below; centred in it, the row sits 13.5px above the card's lower edge. */
     .day.hasActions .body {

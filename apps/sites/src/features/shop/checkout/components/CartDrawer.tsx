@@ -83,7 +83,7 @@ export default function CartDrawer({ cart = shopCart, drawer = shopCartDrawer }:
       justAdded={justAdded}
       getContents={getContents}
       credits={(amount, className, coinClassName, testId) => (
-        <ShopCatalogueCreditsAmount credits={amount} className={className} coinClassName={coinClassName} testId={testId} />
+        <ShopCatalogueCreditsAmount credits={amount} colour className={className} coinClassName={coinClassName} testId={testId} />
       )}
       cartHref={`${SHOP_BASE}/cart`}
       itemsHref={`${SHOP_BASE}/items`}

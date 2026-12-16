@@ -9,12 +9,13 @@ import { CartItem } from '../../components/CartItem/CartItem'
 import { ItemThumb } from '../../components/ItemThumb/ItemThumb'
 import { Modal } from '../../components/Modal/Modal'
 import { Spinner } from '../../components/Spinner/Spinner'
-import { GeneralCheck, GeneralExternalLink, GeneralTime, GeneralWarning } from '../../foundations/icons/general'
+import { GeneralCheck, GeneralTime, GeneralWarning } from '../../foundations/icons/general'
 import type { ManaWei } from '../../../shop/model/money'
 import { formatEth, formatEthFee, formatUsdAbout, type ShopEthereumUsd } from './shopEthereumFunds'
+import { ShopEthereumExplorer } from './ShopEthereumExplorer'
 import type { ShopEthereumItem, ShopEthereumStep } from './ShopEthereumReview'
 import { ShopCatalogueManaAmount } from './ShopCataloguePrice'
-import illustrationError from './assets/modal/illustration-error.png'
+import illustrationError from './assets/modal/illustration-error-cross.png'
 import dialog from './ShopBuyManaDialog.module.css'
 import styles from './ShopEthereumPay.module.css'
 
@@ -35,6 +36,12 @@ export type ShopEthereumCompleteSteps =
   | readonly [ShopEthereumDoneStep<'buy' | 'register'>]
   | readonly [ShopEthereumDoneStep<'approve'>, ShopEthereumDoneStep<'buy' | 'register'>]
 
+/**
+ * Why a purchase was stopped before it was sent, as the check before sending found it: the item was `sold`, its listing
+ * ended (`listing-ended`: cancelled or expired) or the NAME was registered first (`name-taken`).
+ */
+export type ShopEthereumRefusal = 'sold' | 'listing-ended' | 'name-taken'
+
 export type ShopEthereumSendState =
   | { kind: 'sending'; steps: readonly ShopEthereumSentStep[] }
   /**
@@ -49,14 +56,19 @@ export type ShopEthereumSendState =
       ethBalance: bigint
     }
   /**
-   * `reverted`: a step reached Ethereum and was turned down; its fee is spent, the MANA isn't. `rejected`: stopped before
-   * anything was sent. `dropped`: another transaction from the account took its place; nothing was charged for it.
+   * `reverted`: a step reached Ethereum and was turned down; its fee is spent, the MANA isn't. `dropped`: another
+   * transaction from the account took its place; nothing was charged for it.
    */
-  | { kind: 'failed'; reason: 'reverted' | 'rejected' | 'dropped'; steps: readonly ShopEthereumSentStep[] }
+  | { kind: 'failed'; reason: 'reverted' | 'dropped'; steps: readonly ShopEthereumSentStep[] }
+  /** Stopped before it was sent: `cause` says why when the check before sending could tell, and nothing more is guessed. */
+  | { kind: 'failed'; reason: 'rejected'; cause?: ShopEthereumRefusal; steps: readonly ShopEthereumSentStep[] }
   /** Ethereum hasn't confirmed it yet, and it can still go through. */
   | { kind: 'unconfirmed' }
-  /** Every step went through: the item, bought at `price` (MANA wei), is the account's now. The steps say what each cost. */
-  | { kind: 'complete'; item: ShopEthereumItem; price: bigint; steps: ShopEthereumCompleteSteps }
+  /**
+   * Every step went through: the item, bought at `price` (MANA wei), is the account's now. The steps say what each cost.
+   * Without `price` (this browser didn't keep it) the item shows none.
+   */
+  | { kind: 'complete'; item: ShopEthereumItem; price?: bigint; steps: ShopEthereumCompleteSteps }
 
 export type ShopEthereumSendProps = {
   state: ShopEthereumSendState
@@ -71,6 +83,24 @@ export type ShopEthereumSendProps = {
   busy?: boolean
   /** `fee-moved` only, when the ETH doesn't cover the new fee: get more (Buy ETH). Without it the warning offers nothing. */
   onBuyEth?: () => void
+  /** ETH bought by card is on its way: that button says View status. */
+  ethOnItsWay?: boolean
+  /** `fee-moved` only: the listing isn't the one that was confirmed, so the new fee can't be. The screen says so. */
+  changed?: boolean
+  /**
+   * `unconfirmed` only, once Ethereum no longer knows the transaction: review the purchase again. The new one takes the
+   * place of the lost one, so at most one of the two goes through.
+   */
+  onTryAgain?: () => void
+  /** `unconfirmed` only, while there is no `onTryAgain`: look for the transaction again, and for what is on sale. */
+  onCheckAgain?: () => void
+  /**
+   * `unconfirmed` only, once Ethereum no longer knows the transaction and there is nothing to try again with: stop showing
+   * the purchase. With `onCheckAgain` too, what is on sale couldn't be read: both are offered.
+   */
+  onDismiss?: () => void
+  /** The purchase couldn't be put away: the browser didn't keep it. */
+  dismissFailed?: boolean
   /** `complete` only: open My Items. Without it the purchase complete offers only Continue shopping. */
   onMyItems?: () => void
   /** ETH/USD: the new fee shows about what it is in USD. */
@@ -125,20 +155,21 @@ function Steps({ steps }: { steps: readonly ShopEthereumSentStep[] }) {
   )
 }
 
-function Explorer({ txUrl }: { txUrl?: string | null }) {
-  if (!txUrl) return null
-  return (
-    <a className={styles.link} href={txUrl} target="_blank" rel="noopener noreferrer">
-      View on Etherscan <GeneralExternalLink size={16} aria-hidden="true" focusable="false" />
-    </a>
-  )
+const REFUSED: Record<ShopEthereumRefusal, string> = {
+  sold: 'Someone else bought it first',
+  'listing-ended': 'The listing is no longer available',
+  'name-taken': 'Someone else registered this NAME first'
 }
 
 /** `charged`: a step before it went through, or reached Ethereum, and cost its fee (the steps list says which). */
-function failedLead(reason: 'reverted' | 'rejected' | 'dropped', charged: boolean): string {
-  if (reason === 'reverted') return "The network turned the purchase down (someone may have bought it first). Your MANA wasn't spent."
-  // "for it": the transaction that was dropped. A step before it may have cost its fee.
-  if (reason === 'dropped') return 'Another transaction from your account took its place. Nothing was charged for it.'
+function failedLead(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, charged: boolean): string {
+  if (state.reason !== 'rejected')
+    return state.reason === 'reverted'
+      ? "The network turned the purchase down (someone may have bought it first). Your MANA wasn't spent."
+      : // "for it": the transaction that was dropped. A step before it may have cost its fee.
+        'Another transaction from your account took its place. Nothing was charged for it.'
+  if (state.cause)
+    return charged ? `${REFUSED[state.cause]}, so the rest of your purchase wasn't sent.` : `${REFUSED[state.cause]}, so nothing was sent. Nothing was charged.`
   return charged ? 'The rest of your purchase was stopped before it was sent.' : 'It was stopped before anything was sent. Nothing was charged.'
 }
 
@@ -163,7 +194,22 @@ function Illustration({ src }: { src: string }) {
   return <img className={dialog.illustration} src={src} alt="" width={60} height={60} />
 }
 
-function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, onMyItems, usd, onClose }: Omit<ShopEthereumSendProps, 'returnFocusRef'>): ReactNode {
+function Body({
+  state,
+  txUrl,
+  onConfirmFee,
+  busy,
+  onBuyEth,
+  ethOnItsWay,
+  changed,
+  onTryAgain,
+  onCheckAgain,
+  onDismiss,
+  dismissFailed,
+  onMyItems,
+  usd,
+  onClose
+}: Omit<ShopEthereumSendProps, 'returnFocusRef'>): ReactNode {
   // "Done", not "Close": the title bar's close already has that name, and two controls named alike can't be told apart.
   const done = (
     <Button size="lg" variant="secondary" className={dialog.wide} onClick={onClose}>
@@ -181,7 +227,7 @@ function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, onMyItems, usd, onCl
         </Status>
         <Steps steps={state.steps} />
         <div className={dialog.action}>
-          <Explorer txUrl={txUrl} />
+          <ShopEthereumExplorer txUrl={txUrl} />
         </div>
       </>
     )
@@ -211,7 +257,7 @@ function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, onMyItems, usd, onCl
           <div className={dialog.row}>
             <dt className={dialog.rowLabel}>Network fee now</dt>
             <dd className={styles.value}>
-              <span className={dialog.figure}>
+              <span className={`${dialog.figure} ${styles.wraps}`}>
                 about {shown.likely} ETH
                 {feeUsd ? <span className={styles.usd}>{feeUsd}</span> : null}
               </span>
@@ -221,13 +267,17 @@ function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, onMyItems, usd, onCl
             </dd>
           </div>
         </dl>
-        {short ? (
+        {changed ? (
+          <Alert tone="warning" role="alert" title="This listing changed">
+            Close this and review it again.
+          </Alert>
+        ) : short ? (
           <Alert
             tone="warning"
             control={
               onBuyEth ? (
                 <Button size="sm" variant="secondary" onClick={onBuyEth}>
-                  Buy ETH
+                  {ethOnItsWay ? 'View status' : 'Buy ETH'}
                 </Button>
               ) : undefined
             }
@@ -236,7 +286,8 @@ function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, onMyItems, usd, onCl
           </Alert>
         ) : null}
         <div className={dialog.action}>
-          <Button size="lg" className={dialog.wide} onClick={onConfirmFee} loading={busy} disabled={!onConfirmFee || short}>
+          {/* Guarded, not disabled: it can turn so while it has the keyboard focus, which would fall out of the dialog. */}
+          <Button size="lg" className={dialog.wide} onClick={onConfirmFee} loading={busy} aria-disabled={!onConfirmFee || short || changed || undefined}>
             Confirm the new fee
           </Button>
           <Button size="lg" variant="secondary" className={dialog.wide} onClick={onClose}>
@@ -256,11 +307,11 @@ function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, onMyItems, usd, onCl
       .join(' ')
     return (
       <>
-        <Status art={<Illustration src={illustrationError} />}>{failedLead(state.reason, charged)}</Status>
+        <Status art={<Illustration src={illustrationError} />}>{failedLead(state, charged)}</Status>
         {state.steps.length > 0 ? <Steps steps={state.steps} /> : null}
         <div className={dialog.action}>
           {note ? <p className={dialog.footnote}>{note}</p> : null}
-          <Explorer txUrl={txUrl} />
+          <ShopEthereumExplorer txUrl={txUrl} />
           {done}
         </div>
       </>
@@ -277,7 +328,7 @@ function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, onMyItems, usd, onCl
               art={<ItemThumb image={state.item.image} rarity={state.item.rarity} size={137} />}
               title={state.item.name}
               creator={{ name: state.item.kind }}
-              price={<ShopCatalogueManaAmount wei={state.price as ManaWei} network="ethereum" size="lg" />}
+              price={state.price !== undefined ? <ShopCatalogueManaAmount wei={state.price as ManaWei} network="ethereum" size="lg" /> : null}
             />
           }
         >
@@ -286,7 +337,7 @@ function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, onMyItems, usd, onCl
         <Steps steps={state.steps} />
         {txUrl ? (
           <div className={dialog.action}>
-            <Explorer txUrl={txUrl} />
+            <ShopEthereumExplorer txUrl={txUrl} />
           </div>
         ) : null}
       </>
@@ -295,10 +346,35 @@ function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, onMyItems, usd, onCl
   return (
     <>
       <Status art={<GeneralTime size={40} aria-hidden="true" focusable="false" />}>
-        Ethereum hasn&apos;t confirmed your purchase yet. It can still go through: check Etherscan before trying again.
+        {onTryAgain
+          ? "Ethereum doesn't have your purchase anymore, so it probably won't go through. If you try again, the new purchase takes its place: you can't be charged for both."
+          : onDismiss
+            ? `Ethereum doesn't have your purchase anymore, so it probably won't go through. ${onCheckAgain ? "We couldn't read what is on sale here now: check again, or stop showing this purchase." : 'There is nothing on sale here to try again with.'}`
+            : "Ethereum hasn't confirmed your purchase yet. It can still go through: check Etherscan before trying again."}
       </Status>
+      {dismissFailed ? (
+        <Alert tone="error">This browser couldn&apos;t save that. Try again, or allow site data for this page.</Alert>
+      ) : null}
       <div className={dialog.action}>
-        <Explorer txUrl={txUrl} />
+        <ShopEthereumExplorer txUrl={txUrl} />
+        {onTryAgain ? (
+          <Button size="lg" className={dialog.wide} onClick={onTryAgain}>
+            Try again
+          </Button>
+        ) : (
+          <>
+            {onCheckAgain ? (
+              <Button size="lg" className={dialog.wide} onClick={onCheckAgain}>
+                Check again
+              </Button>
+            ) : null}
+            {onDismiss ? (
+              <Button size="lg" variant={onCheckAgain ? 'secondary' : 'primary'} className={dialog.wide} onClick={onDismiss}>
+                Dismiss
+              </Button>
+            ) : null}
+          </>
+        )}
         {done}
       </div>
     </>
@@ -306,7 +382,8 @@ function Body({ state, txUrl, onConfirmFee, busy, onBuyEth, onMyItems, usd, onCl
 }
 
 /** Where a purchase on Ethereum stands once it was confirmed. */
-export function ShopEthereumSend({ state, txUrl, onConfirmFee, busy, onBuyEth, onMyItems, usd, onClose, returnFocusRef }: ShopEthereumSendProps) {
+export function ShopEthereumSend({ state, onClose, returnFocusRef, ...body }: ShopEthereumSendProps) {
+  const { onMyItems } = body
   // The purchase complete ends as the others do, its two buttons side by side under the rest.
   const actions =
     state.kind === 'complete' ? (
@@ -324,7 +401,7 @@ export function ShopEthereumSend({ state, txUrl, onConfirmFee, busy, onBuyEth, o
   return (
     <Modal layout="titled" title={TITLE[state.kind]} onClose={onClose} returnFocusRef={returnFocusRef} actions={actions}>
       <div className={dialog.column} data-testid="ethereum-send" data-state={state.kind}>
-        <Body state={state} txUrl={txUrl} onConfirmFee={onConfirmFee} busy={busy} onBuyEth={onBuyEth} onMyItems={onMyItems} usd={usd} onClose={onClose} />
+        <Body state={state} onClose={onClose} {...body} />
       </div>
     </Modal>
   )

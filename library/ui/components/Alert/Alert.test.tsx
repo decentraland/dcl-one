@@ -21,6 +21,15 @@ describe('Alert', () => {
     })
   })
 
+  describe('when it is a success', () => {
+    it('should show a decorative check', () => {
+      render(<Alert tone="success">Your purchase was successful!</Alert>)
+      const icon = screen.getByRole('status').firstElementChild
+      expect(icon?.tagName.toLowerCase()).toBe('svg')
+      expect(icon).toHaveAttribute('aria-hidden', 'true')
+    })
+  })
+
   describe('when it has a title and an action', () => {
     it('should put the title above the message and end the message with the action', () => {
       render(
@@ -52,6 +61,29 @@ describe('Alert', () => {
     it('should mark nothing without one', () => {
       render(<Alert tone="warning">You need more ETH for the new fee.</Alert>)
       expect(screen.getByRole('status')).not.toHaveAttribute('data-control')
+    })
+  })
+
+  describe('when its role is given apart from its tone', () => {
+    it('should interrupt as an alert in the warning colour', () => {
+      render(
+        <Alert tone="warning" role="alert">
+          The price changed. Buy at the new price.
+        </Alert>
+      )
+      const alert = screen.getByRole('alert')
+      expect(alert).toHaveAttribute('data-tone', 'warning')
+      expect(screen.queryByRole('status')).toBeNull()
+    })
+
+    it('should wait its turn as a status in the error colour', () => {
+      render(
+        <Alert tone="error" role="status">
+          Nothing was bought.
+        </Alert>
+      )
+      expect(screen.getByRole('status')).toHaveAttribute('data-tone', 'error')
+      expect(screen.queryByRole('alert')).toBeNull()
     })
   })
 

@@ -9,13 +9,14 @@
 
 import type { ReviewToken } from "@shop/model/review";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
-import type { ChainId } from "@shop/model/chain";
+import { isPolygon, type ChainId } from "@shop/model/chain";
 import { parseManaWei } from "@shop/model/money";
 import { LEGACY_ACCEPT_BID_ABI, LEGACY_BID, LEGACY_BID_ABI, latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import type { Bid } from "@shop/market/lib/api";
 import { ensureManaAllowance } from "../lib/mana";
 import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, postTrade, type CancelMode, type Trade } from "../lib/trades";
 import { sendCall, waitForReceipt, walletAccount, type WaitOptions } from "../lib/tx";
+import { approvingOnly, offerTotal, OfferTermsChangedError, oneOfferAtATime, readOpenOffers, type OfferTerms } from "./offerAllowance";
 
 export type BidTarget = { contractAddress: string; chainId: ChainId } & ({ tokenId: string } | { itemId: string });
 
@@ -30,8 +31,11 @@ export function isBidTrade(bid: Bid): boolean {
 }
 
 /**
- * PLACE_BID: allow the marketplace to take the bid's MANA when it is accepted, sign the bid trade, post it.
- * Returns the stored trade.
+ * PLACE_BID: allow the marketplace to take the MANA when the bid is accepted, sign the bid trade, post it. Returns the
+ * stored trade. On Polygon the approval covers the bidder's other open bids too, and is exactly what `terms` showed:
+ * when the open bids, or whether an approval is needed, are no longer as shown, it throws with nothing asked of the
+ * wallet (`offerAllowance.ts`), as it does while another bid on that allowance is going out. Elsewhere it is this bid's
+ * MANA alone.
  */
 export async function placeBid(opts: {
   provider: Eip1193Provider;
@@ -40,24 +44,54 @@ export async function placeBid(opts: {
   target: BidTarget;
   priceWei: bigint;
   expiresAtMs: number;
+  /** What the bidder was shown of the approval before sending this; on Polygon no bid goes out without it. */
+  terms: OfferTerms | null;
   fingerprint?: string;
   onPhase?: (phase: BidPhase) => void;
   wait?: WaitOptions;
 }): Promise<Trade> {
-  const marketplace = latestOffChainMarketplace(opts.target.chainId);
-  opts.onPhase?.("approving");
-  await ensureManaAllowance({ provider: opts.provider, review: opts.review, chainId: opts.target.chainId, spender: marketplace.address, amount: opts.priceWei, wait: opts.wait });
-  opts.onPhase?.("signing");
-  const trade = await createBidTrade({
-    provider: opts.provider,
-    review: opts.review,
-    asset: opts.target,
-    priceWei: opts.priceWei,
-    expiresAtMs: opts.expiresAtMs,
-    fingerprint: opts.fingerprint,
+  const { chainId } = opts.target;
+  const spender = latestOffChainMarketplace(chainId).address;
+  const approval = { review: opts.review, chainId, spender, wait: opts.wait };
+  const publish = async () => {
+    opts.onPhase?.("signing");
+    const trade = await createBidTrade({
+      provider: opts.provider,
+      review: opts.review,
+      asset: opts.target,
+      priceWei: opts.priceWei,
+      expiresAtMs: opts.expiresAtMs,
+      fingerprint: opts.fingerprint,
+    });
+    opts.onPhase?.("publishing");
+    return postTrade(trade, { review: opts.review });
+  };
+  if (!isPolygon(chainId)) {
+    opts.onPhase?.("approving");
+    await ensureManaAllowance({ ...approval, provider: opts.provider, amount: opts.priceWei });
+    return publish();
+  }
+  const { terms } = opts;
+  const amount = terms && offerTotal(terms, opts.priceWei);
+  if (!terms || amount === null || terms.chainId !== chainId || terms.spender !== spender) throw new OfferTermsChangedError();
+  // Alone from the read of the open bids until this one is among them.
+  return oneOfferAtATime(terms, async () => {
+    await ensureManaAllowance({
+      ...approval,
+      provider: approvingOnly(opts.provider, terms, amount),
+      owner: terms.account,
+      amount,
+      before: async () => {
+        if ((await readOpenOffers(terms, opts.wait?.readTimeoutMs)) !== terms.open) throw new OfferTermsChangedError();
+      },
+      onShort: () => {
+        // It covered them all when it was shown, so no approval was announced.
+        if (terms.allowance >= amount) throw new OfferTermsChangedError();
+        opts.onPhase?.("approving");
+      },
+    });
+    return publish();
   });
-  opts.onPhase?.("publishing");
-  return postTrade(trade, { review: opts.review });
 }
 
 /**

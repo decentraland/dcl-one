@@ -86,7 +86,7 @@
   pointer-events: auto;
 }
 /* In the lobby's modal (BackpackModal, `wide`): the page stacks on its own, so the modal's Close draws and takes
-   the pointer over the header, which leaves room for it (42px, 20px in). Under the header, the avatar's window fills
+   the pointer over the header, which leaves room for it (46px, 20px in). Under the header, the avatar's window fills
    the frame's height, as the stage does. */
 .inModal {
   isolation: isolate;

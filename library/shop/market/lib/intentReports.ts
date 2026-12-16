@@ -1,11 +1,16 @@
-// Where a browser wallet's signing-intent mismatches are counted (`intentProvider.ts`). Its own module, with no
-// runtime imports, so a host can set the reporter at start-up without loading the checks.
+// Where a browser wallet's signing-intent mismatches are counted (`intentProvider.ts`), and the in-app wallet's refused
+// Ethereum sends. Its own module, with no runtime imports, so a host can set the reporter at start-up without loading
+// the checks.
+import type { EthereumPurchaseIntent } from "./sendIntent";
 import type { BoundKind, MismatchReason, SigningIntent } from "./signingIntent";
 
-/** A browser wallet's mismatch, as it is reported: which operation, which typed data, which part. Never a value. */
+/**
+ * A mismatch, as it is reported: which operation, which request (typed data, or `send` for an Ethereum purchase's
+ * transaction), which part. Never a value, an address, a token or a transaction.
+ */
 export interface IntentMismatchReport {
-  readonly intent: SigningIntent["kind"] | "unknown";
-  readonly kind: BoundKind;
+  readonly intent: SigningIntent["kind"] | EthereumPurchaseIntent["kind"] | "unknown";
+  readonly kind: BoundKind | "send";
   readonly reason: MismatchReason | "unconfirmed" | "spent" | "account";
 }
 

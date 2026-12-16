@@ -54,7 +54,7 @@ const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
 
   return (
     <div className="FormContainer ExperimentalTab">
-      <div className="ExperimentalField">
+      <div className="SettingsToggleField">
         <ToggleRow
           checked={!!settings.useDclOneEnv}
           label={t('modal.app_settings.fields.dcl_one_env.toggle')}
@@ -62,25 +62,23 @@ const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
         />
         <Text
           variant="body2"
-          tone="secondary"
-          className="ExperimentalHint"
+          className="SettingsHint"
         >
           {t('modal.app_settings.fields.dcl_one_env.help')}
         </Text>
         {envFromArgument && (
           <Text
             variant="body2"
-            tone="secondary"
-            className="ExperimentalHint"
+            className="SettingsHint"
           >
             {t('modal.app_settings.fields.dcl_one_env.argument_in_use')}
           </Text>
         )}
         {restartPending && (
-          <div className="ExperimentalHint ExperimentalRestart">
+          <div className="ExperimentalRestart">
             <Text
               variant="body2"
-              tone="secondary"
+              className="SettingsHint"
             >
               {t('modal.app_settings.fields.dcl_one_env.restart_pending')}
             </Text>
@@ -99,7 +97,7 @@ const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
       {/* Dev/QA only: shown solely in non-production builds so unreleased smart items can be tested
           from the dev CDN. */}
       {IS_NON_PRODUCTION_BUILD && (
-        <div className="ExperimentalField">
+        <div className="SettingsToggleField">
           <ToggleRow
             checked={!!settings.useDevAssetCatalog}
             label={t('modal.app_settings.fields.dev_asset_catalog.toggle')}
@@ -107,8 +105,7 @@ const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
           />
           <Text
             variant="body2"
-            tone="secondary"
-            className="ExperimentalHint"
+            className="SettingsHint"
           >
             {t('modal.app_settings.fields.dev_asset_catalog.help')}
           </Text>

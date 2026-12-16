@@ -214,6 +214,7 @@ export type PageToScene =
   | DmHistoryRequest
   | DmDeleteRequest
   | GetMutualFriendsRequest
+  | GetFriendCountRequest
   | GetSettingsRequest
   | SetSettingRequest
   | GetBindingsRequest
@@ -622,6 +623,20 @@ export interface MutualFriendsMessage {
   kind: 'mutualFriends'
   address: string
   friends: { address: string; name: string; picture?: string }[]
+}
+
+/** How many friends `address` has (page → scene), answered by FriendCountMessage when the social
+ *  service tells: a service without the count answers nothing. */
+export interface GetFriendCountRequest {
+  kind: 'getFriendCount'
+  address: string
+}
+
+/** The friend count of `address` (scene → page): a whole number, zero or more. */
+export interface FriendCountMessage {
+  kind: 'friendCount'
+  address: string
+  total: number
 }
 
 /** A friend came online after startup (scene → page), for the "is online" toast. */
@@ -1237,6 +1252,8 @@ export interface PermissionRequestMessage {
   scene: string
   /** Realm url the request was made under — the value for a Realm-level "Always" grant. */
   realm: string
+  /** A portable experience asks: the engine applies no Realm-level rule to it. */
+  isPortable: boolean
   /** Extra context line (e.g. 'Jump to DCL Kickoff Challenge?'). */
   additional?: string
 }
@@ -3101,6 +3118,7 @@ export type SceneToPage =
   | FriendActionFailedMessage
   | FriendActionDoneMessage
   | MutualFriendsMessage
+  | FriendCountMessage
   | FriendOnlineMessage
   | DmUserStateMessage
   | DmHistoryMessage
