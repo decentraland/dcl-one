@@ -13,5 +13,6 @@ export {
   GeneralLocked,
   GeneralPaste,
   GeneralPrivateAllowedUnlocked,
+  GeneralShareOutline,
   GeneralUser
 } from './icon-additions'

@@ -726,7 +726,7 @@ async fn denylist_reload_timeout_retains_last_snapshot_and_recovers_after_sql_un
     .await
     .expect("the real snapshot query must reach PostgreSQL and wait for the table lock");
     let report = || {
-        jobs.report()
+        jobs.cache_reports()
             .into_iter()
             .find(|job| job.name == "explorer-denylist-reload")
             .unwrap()
@@ -2192,7 +2192,7 @@ async fn denylist_refresh_reaches_every_replica_without_mirrors_or_fleet_jobs() 
     second.state.spawn_jobs(&second_jobs);
     for jobs in [&first_jobs, &second_jobs] {
         assert!(
-            jobs.report()
+            jobs.cache_reports()
                 .iter()
                 .any(|j| j.name == "explorer-denylist-reload")
         );
@@ -2209,7 +2209,7 @@ async fn denylist_refresh_reaches_every_replica_without_mirrors_or_fleet_jobs() 
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if jobs.iter().all(|jobs| {
-                    jobs.report().iter().any(|job| {
+                    jobs.cache_reports().iter().any(|job| {
                         job.name == "explorer-denylist-reload"
                             && job.passes >= expected_passes
                             && job.last_error.is_none()
@@ -5608,23 +5608,24 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
     let node = node_without_db(settings).await;
     let jobs = Jobs::new();
     node.state.spawn_jobs(&jobs);
+    let mut files = crate::jobs::file_maintenance::FileMaintenance::default();
+    node.state.register_file_maintenance(&mut files);
+    files.spawn(&jobs);
     flag_plan(&node.state).spawn(&node.state, &jobs);
     let names: BTreeSet<String> = jobs.report().into_iter().map(|r| r.name).collect();
     assert_eq!(
         names,
         [
-            "ab-cdn-maintenance",
+            "file-maintenance",
             "auth-api-identity-sweep",
             "auth-api-socket-push",
             "feature-flags-publish",
             "explorer-denylist-mirror",
-            "explorer-denylist-reload",
+            "job-wakes",
             "explorer-lists-mirror",
-            "explorer-manifest-reload",
             "explorer-map-grid",
             "explorer-map-grid-reload",
             "explorer-satellite-mirror",
-            "explorer-satellite-reload",
             "explorer-world-manifest",
             "explorer-world-manifest-mirror",
             "opensea-cache-expiry",

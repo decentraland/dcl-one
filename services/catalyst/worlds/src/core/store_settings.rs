@@ -292,6 +292,7 @@ pub async fn update_world_settings(
 
     crate::explore::places::derive::mark_world_dirty(&mut tx, world.key()).await?;
     tx.commit().await?;
+    crate::jobs::shared_cache::hint(pool, "world-index-reload");
     Ok((settings_from_row(&row), old_spawn))
 }
 
