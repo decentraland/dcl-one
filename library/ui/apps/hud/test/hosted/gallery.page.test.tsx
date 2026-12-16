@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { GalleryPage } from '../../features/gallery/GalleryPage'
+import { reelToastPlace } from '../../features/gallery/reelActions'
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { pending } from '@explorer-core/lib/analytics'
 import type { GalleryState, ProfileState, ReelPage } from '../../features/session/useEngineSession'
@@ -26,6 +27,7 @@ function gallery(reel: GalleryPhoto[], over: Partial<GalleryState> = {}): Galler
   return {
     open: true,
     toggle: vi.fn(),
+    show: vi.fn(),
     fetchPage: vi.fn(
       async (offset: number, limit: number): Promise<ReelPage> => ({ ok: true, photos: reel.slice(offset, offset + limit), total: reel.length, max: 500 })
     ),
@@ -84,6 +86,22 @@ describe('GalleryPage', () => {
     const { container } = renderPage(g)
     expect(container.querySelector('h1')).toBeNull()
     expect(g.fetchPage).not.toHaveBeenCalled()
+  })
+
+  it("places the camera reel's notices on its header band while it is open, and not as the lobby's compact page", async () => {
+    expect(reelToastPlace()).toBeUndefined()
+    const closed = renderPage(gallery(photos, { open: false }))
+    expect(reelToastPlace()).toBeUndefined()
+    closed.unmount()
+    const open = renderPage(gallery(photos))
+    await screen.findAllByRole('button', { name: 'Open photo' })
+    expect(reelToastPlace()).toEqual({ y: 104 })
+    open.unmount()
+    expect(reelToastPlace()).toBeUndefined()
+    const compact = render(<GalleryPage gallery={gallery(photos)} profile={profile} onNavigate={vi.fn()} onJumpIn={vi.fn()} compact={{ onTravel: vi.fn() }} />)
+    await screen.findAllByRole('button', { name: 'Open photo' })
+    expect(reelToastPlace()).toBeUndefined()
+    compact.unmount()
   })
 
   it('shows the empty state when the reel is empty', async () => {
@@ -328,6 +346,23 @@ describe('GalleryPage', () => {
     expect(screen.getByRole('button', { name: 'Previous photo' })).toBeInTheDocument()
   })
 
+  it("places the camera reel's notices over the opened photo, and at the top of the screen while a popup is over it", async () => {
+    renderPage(gallery(photos))
+    const [first] = await loadThumbnails()
+    expect(reelToastPlace()).toEqual({ y: 104 })
+    await userEvent.click(first)
+    expect(reelToastPlace()).toEqual({ y: 44, dx: -240 })
+    let close = (): void => undefined
+    act(() => {
+      close = openPopup(() => <div />)
+    })
+    expect(reelToastPlace()).toBeUndefined()
+    act(() => close())
+    expect(reelToastPlace()).toEqual({ y: 44, dx: -240 })
+    act(() => closeTopPopup())
+    expect(reelToastPlace()).toEqual({ y: 104 })
+  })
+
   it('Jump In travels to where the photo was taken, from its metadata', async () => {
     const onJumpIn = vi.fn(() => 'sent' as const)
     renderPage(gallery(photos, { metas: { 'p-feb': { sceneName: 'Genesis Plaza', x: -9, y: 14, realm: 'main' } } }), { onJumpIn })
@@ -348,25 +383,25 @@ describe('GalleryPage', () => {
     it('lists the options in order, the toggle showing the photo\'s visibility', async () => {
       renderPage(gallery(photos))
       const menu = await openMenu()
-      expect(within(menu).getByRole('menuitemcheckbox', { name: 'Set as Public' })).toHaveAttribute('aria-checked', 'false')
-      expect(within(menu).getAllByRole('menuitem').map((b) => b.textContent)).toEqual(['Share on X', 'Copy Link', 'Download', 'Delete'])
+      expect(within(menu).getByRole('menuitemcheckbox', { name: 'Make public' })).toHaveAttribute('aria-checked', 'false')
+      expect(within(menu).getAllByRole('menuitem').map((b) => b.textContent)).toEqual(['Share on X', 'Copy link', 'Download', 'Delete'])
       expect(within(menu).getByRole('separator')).toBeInTheDocument()
     })
 
-    it('Set as Public writes the visibility, keeps the menu open and toasts', async () => {
+    it('Make public writes the visibility, keeps the menu open and toasts', async () => {
       const g = gallery(photos)
       renderPage(g)
       const menu = await openMenu()
-      await userEvent.click(within(menu).getByRole('menuitemcheckbox', { name: 'Set as Public' }))
+      await userEvent.click(within(menu).getByRole('menuitemcheckbox', { name: 'Make public' }))
       expect(g.setPublic).toHaveBeenCalledWith('p-feb', true)
       expect(screen.getByRole('menu', { name: 'Photo options' })).toBeInTheDocument()
-      expect(within(menu).getByRole('menuitemcheckbox', { name: 'Set as Public' })).toHaveAttribute('aria-checked', 'true')
+      expect(within(menu).getByRole('menuitemcheckbox', { name: 'Make public' })).toHaveAttribute('aria-checked', 'true')
     })
 
-    it('Copy Link copies the reel page and closes the menu', async () => {
+    it('Copy link copies the reel page and closes the menu', async () => {
       renderPage(gallery(photos))
       const menu = await openMenu()
-      await userEvent.click(within(menu).getByRole('menuitem', { name: 'Copy Link' }))
+      await userEvent.click(within(menu).getByRole('menuitem', { name: 'Copy link' }))
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expect.stringMatching(/\/reels\/p-feb$/))
       expect(screen.queryByRole('menu', { name: 'Photo options' })).toBeNull()
     })
@@ -414,10 +449,10 @@ describe('GalleryPage', () => {
       expect(pending().slice(first).map((event) => event.event)).toEqual(['open_camera_reel', 'delete_photo'])
     })
 
-    it('a failed Set as Public flips the switch back', async () => {
+    it('a failed Make public flips the switch back', async () => {
       renderPage(gallery(photos, { setPublic: vi.fn(async () => ({ ok: false })) }))
       const menu = await openMenu()
-      const toggle = within(menu).getByRole('menuitemcheckbox', { name: 'Set as Public' })
+      const toggle = within(menu).getByRole('menuitemcheckbox', { name: 'Make public' })
       await userEvent.click(toggle)
       await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'))
     })
@@ -425,10 +460,10 @@ describe('GalleryPage', () => {
     it('opening another photo\'s menu without a press outside shows that photo\'s visibility', async () => {
       renderPage(gallery(photos))
       await openMenu(0)
-      expect(screen.getByRole('menuitemcheckbox', { name: 'Set as Public' })).toHaveAttribute('aria-checked', 'false')
+      expect(screen.getByRole('menuitemcheckbox', { name: 'Make public' })).toHaveAttribute('aria-checked', 'false')
       // A keyboard activation is a click with no mousedown, so the open menu isn't closed first.
       fireEvent.click(screen.getAllByRole('button', { name: 'Photo options' })[1])
-      expect(screen.getByRole('menuitemcheckbox', { name: 'Set as Public' })).toHaveAttribute('aria-checked', 'true')
+      expect(screen.getByRole('menuitemcheckbox', { name: 'Make public' })).toHaveAttribute('aria-checked', 'true')
     })
 
     it('scrolling the grid closes the menu', async () => {

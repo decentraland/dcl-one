@@ -4,7 +4,8 @@ import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { PaymentOption, type PaymentOptionProps } from './PaymentOption'
 
-type Row = Omit<PaymentOptionProps, 'name' | 'checked' | 'onSelect'>
+// A radio row (the default): what each option of one choice gives besides the group's name and state.
+type Row = Omit<Extract<PaymentOptionProps, { name: string }>, 'name' | 'checked' | 'onSelect'>
 
 const CREDITS: Row = {
   value: 'credits',
@@ -121,6 +122,77 @@ describe('PaymentOption', () => {
       render(<Choice rows={[CREDITS, MANA]} initial="credits" />)
       await user.click(screen.getByText('1,000'))
       expect(screen.getByRole('radio', { name: 'Ethereum MANA' })).toBeChecked()
+    })
+  })
+
+  describe('when the buyer can tick several rows (multiple)', () => {
+    function Ticks({ refused, onChange }: { refused?: boolean; onChange?: (row: string, next: boolean) => void }) {
+      const [ticked, setTicked] = useState<Record<string, boolean>>({ credits: true, polygon: false })
+      const row = (value: 'credits' | 'polygon', props: Omit<Row, 'value'>) => (
+        <PaymentOption
+          {...props}
+          multiple
+          testId={`row-${value}`}
+          checked={ticked[value]!}
+          disabled={value === 'polygon' && refused}
+          unavailableText={value === 'polygon' && refused ? 'Not enough MANA' : undefined}
+          onCheckedChange={(next) => {
+            onChange?.(value, next)
+            setTicked((all) => ({ ...all, [value]: next }))
+          }}
+        />
+      )
+      // A row's own fields, without the radio's value: a checkbox row is named by its testId.
+      const fields = ({ currency, label, balanceLabel, balance, price }: Row) => ({ currency, label, balanceLabel, balance, price })
+      return (
+        <div role="group" aria-label="Payment method">
+          {row('credits', fields(CREDITS))}
+          {row('polygon', { ...fields(POLYGON), network: 'polygon' })}
+        </div>
+      )
+    }
+
+    it('should be independent checkboxes, each its own Tab stop, ticked together', async () => {
+      render(<Ticks />)
+      const credits = screen.getByRole('checkbox', { name: 'Credits' })
+      const polygon = screen.getByRole('checkbox', { name: 'Polygon MANA' })
+      expect(screen.queryByRole('radio')).toBeNull()
+      credits.focus()
+      await user.keyboard('{ArrowDown}')
+      expect(credits).toHaveFocus()
+      await user.tab()
+      expect(polygon).toHaveFocus()
+      await user.keyboard(' ')
+      expect(credits).toBeChecked()
+      expect(polygon).toBeChecked()
+      await user.click(screen.getByText('Credits', { selector: '.label' }))
+      expect(credits).not.toBeChecked()
+      expect(polygon).toBeChecked()
+    })
+
+    it('should keep a refused row reachable with its reason, and report no press or Space on it', async () => {
+      const onChange = vi.fn()
+      render(<Ticks refused onChange={onChange} />)
+      const polygon = screen.getByRole('checkbox', { name: 'Polygon MANA' })
+      expect(polygon).toHaveAttribute('aria-disabled', 'true')
+      expect(polygon).not.toBeDisabled()
+      expect(polygon).toHaveAccessibleDescription(/Not enough MANA$/)
+      await user.click(screen.getByText('Polygon MANA', { selector: '.label' }))
+      polygon.focus()
+      await user.keyboard(' ')
+      expect(onChange).not.toHaveBeenCalled()
+      expect(polygon).not.toBeChecked()
+    })
+
+    it("should draw Polygon's MANA marks for a Polygon row, read once with the unit", () => {
+      render(<Ticks />)
+      const polygon = screen.getByRole('checkbox', { name: 'Polygon MANA' })
+      // jsdom's computation drops the spaces between inline parts that a browser keeps.
+      expect(polygon).toHaveAccessibleDescription(/^MANA Balance:\s*2,000\s*MANA\s*970\s*MANA$/)
+      expect(screen.getByTestId('row-polygon')).toBe(polygon)
+      // The row's three MANA marks (the large one, the balance's and the price's) are Polygon's.
+      const marks = polygon.closest('label')!.querySelectorAll('[data-network]')
+      expect([...marks].map((mark) => mark.getAttribute('data-network'))).toEqual(['polygon', 'polygon', 'polygon'])
     })
   })
 })

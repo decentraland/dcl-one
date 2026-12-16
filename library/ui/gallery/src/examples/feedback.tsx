@@ -1,5 +1,6 @@
-import { useContext, useRef, useState, type ComponentProps } from 'react'
+import { useContext, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import {
+  GeneralCheck,
   GeneralEthereum,
   GeneralVerified,
   Alert,
@@ -53,8 +54,21 @@ import { EmbeddedCanvas } from '../embedded'
 import type { GalleryEntry } from '../registry'
 import { covers, people } from './data'
 import layout from './layout.module.css'
+import bare from './bareModal.module.css'
+import modalNoConnection from './assets/modal-no-connection.webp'
+import modalReview from './assets/modal-review.webp'
+import modalSuccess from './assets/modal-success.webp'
 
 const picSizes: ProfilePicSize[] = [76, 72, 60, 48, 40, 32, 28, 24, 20]
+/** Made-up wallet addresses, each drawn at a few sizes. */
+const blockieExamples: { seed: string; size: ProfilePicSize }[] = [
+  { seed: '0xabcdef0123456789abcdef0123456789abcdef01', size: 72 },
+  { seed: '0xabcdef0123456789abcdef0123456789abcdef01', size: 48 },
+  { seed: '0x0000000000000000000000000000000000000001', size: 40 },
+  { seed: '0x1111111111111111111111111111111111111111', size: 32 },
+  { seed: '0x2222222222222222222222222222222222222222', size: 24 },
+  { seed: '0x3333333333333333333333333333333333333333', size: 20 }
+]
 const rarityTagRarities: RarityTagRarity[] = [
   'base',
   'common',
@@ -83,11 +97,17 @@ const tagVariants: TagVariant[] = [
 const toastVariants: ToastVariant[] = ['text', 'confirmation', 'error']
 const alertTones: AlertTone[] = ['warning', 'error', 'info', 'success']
 
-type ModalDemoProps = Omit<ModalProps, 'onClose' | 'actions'> & {
+type ModalDemoProps = Omit<ModalProps, 'onClose' | 'actions' | 'actionsLayout' | 'layout'> & {
+  layout?: Exclude<ModalProps['layout'], 'bare'>
   open?: boolean
   trigger: string
   /** Action labels, the main one last; each closes the dialog. */
   actions?: readonly string[]
+  /** The actions' Button size and the secondary one's variant. Defaults to `md` and `dark`. */
+  actionSize?: 'md' | 'lg'
+  secondaryVariant?: 'secondary' | 'dark'
+  /** An icon after the main action's label. */
+  mainEndIcon?: ReactNode
 }
 
 type TableSale = { id: string; buyer: string; type: string; price: string }
@@ -132,7 +152,15 @@ function TableExample() {
 
 // A dialog is rendered only while it is open; the trigger opens it again after it closes. Inside the Showcase it
 // starts closed: opening on load would take the reviewer's focus partway down the page.
-function ModalDemo({ open: initiallyOpen = false, trigger, actions, ...props }: ModalDemoProps) {
+function ModalDemo({
+  open: initiallyOpen = false,
+  trigger,
+  actions,
+  actionSize = 'md',
+  secondaryVariant = 'dark',
+  mainEndIcon,
+  ...props
+}: ModalDemoProps) {
   const embedded = useContext(EmbeddedCanvas)
   const [open, setOpen] = useState(initiallyOpen && !embedded)
   const close = () => setOpen(false)
@@ -148,14 +176,92 @@ function ModalDemo({ open: initiallyOpen = false, trigger, actions, ...props }: 
           actions={actions?.map((label, index) => (
             <Button
               key={label}
-              size="md"
-              variant={index === actions.length - 1 ? 'primary' : 'secondary'}
+              size={actionSize}
+              variant={index === actions.length - 1 ? 'primary' : secondaryVariant}
+              endIcon={index === actions.length - 1 ? mainEndIcon : undefined}
               onClick={close}
             >
               {label}
             </Button>
           ))}
         />
+      ) : null}
+    </>
+  )
+}
+
+/** The purchase layout with a pair that stacks on a phone: the shop's "Offer sent!". */
+function StackedPurchaseDemo() {
+  const [open, setOpen] = useState(false)
+  const close = () => setOpen(false)
+  return (
+    <>
+      <Button size="md" variant="secondary" onClick={() => setOpen(true)}>
+        Open stacked purchase dialog
+      </Button>
+      {open ? (
+        <Modal
+          layout="purchase"
+          title="Offer sent!"
+          titleIcon={<GeneralVerified size={32} />}
+          onClose={close}
+          actionsLayout="stack-on-phone"
+          actions={[
+            <Button
+              key="offers"
+              size="lg"
+              viewport="responsive"
+              variant="secondary"
+              onClick={close}
+            >
+              My offers
+            </Button>,
+            <Button key="continue" size="lg" viewport="responsive" onClick={close}>
+              Continue shopping
+            </Button>
+          ]}
+        >
+          <p className={textClasses.bodyMd} style={{ margin: 0 }}>
+            Your offer has been sent successfully! You can find your bid in your offers.
+          </p>
+        </Modal>
+      ) : null}
+    </>
+  )
+}
+
+// A bare dialog draws nothing of its own: the caller's scrim and card, as the Play host's shell dialogs draw theirs.
+// Here the card is the Explorer modal (ModalCard's `explorer` look), dismissed by its buttons or Escape.
+function BareModalDemo() {
+  const [open, setOpen] = useState(false)
+  const close = () => setOpen(false)
+  return (
+    <>
+      <Button size="md" variant="secondary" onClick={() => setOpen(true)}>
+        Open bare dialog
+      </Button>
+      {open ? (
+        <Modal layout="bare" title="Leave this scene?" onClose={close} closeOnBackdrop={false}>
+          <div aria-hidden="true" className={bare.scrim} />
+          <div className={bare.stage}>
+            <ModalCard look="explorer" ariaLabel="Leave this scene?">
+              <div className={bare.content}>
+                <p className={bare.title}>Leave this scene?</p>
+                <p className={`${textClasses.bodyMd} ${bare.text}`}>
+                  You will return to Genesis Plaza.
+                </p>
+                <div className={bare.buttons}>
+                  <Button size="lg" variant="dark" onClick={close}>
+                    Stay
+                  </Button>
+                  <Button size="lg" className={bare.main} onClick={close}>
+                    Leave
+                  </Button>
+                </div>
+              </div>
+            </ModalCard>
+          </div>
+        </Modal>
       ) : null}
     </>
   )
@@ -598,6 +704,43 @@ export const feedbackEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'confirmation',
+        title:
+          "ModalCard `confirmation`: the confirmation dialog's card, with Button's two dialog fills",
+        render: () => (
+          <div className={layout.hudHost}>
+            <ModalCard
+              look="confirmation"
+              ariaLabel="Are you sure you want to delete this Outfit?"
+              modal={false}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 51 }}>
+                <p
+                  style={{
+                    margin: 0,
+                    minHeight: 48,
+                    fontSize: 20,
+                    fontWeight: 600,
+                    lineHeight: 1.21,
+                    textAlign: 'center'
+                  }}
+                >
+                  Are you sure you want to delete this Outfit?
+                </p>
+                <div style={{ display: 'flex', gap: 16 }}>
+                  <Button appearance="hud" variant="dialogCancel" size="modal" style={{ flex: 1 }}>
+                    Cancel
+                  </Button>
+                  <Button appearance="hud" variant="dialogConfirm" size="modal" style={{ flex: 1 }}>
+                    Yes
+                  </Button>
+                </div>
+              </div>
+            </ModalCard>
+          </div>
+        )
+      },
+      {
         id: 'card',
         title: 'ModalCard with its own layout: a title and a column of actions',
         render: () => (
@@ -654,6 +797,73 @@ export const feedbackEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'web-single',
+        title: 'Web variant, one action, illustration (Figma web-modal, image=false)',
+        render: () => (
+          <ModalDemo
+            trigger="Open web dialog"
+            variant="web"
+            closeButton={false}
+            title="Your collection is being reviewed for approval"
+            description="This may take up to 5 minutes. We’ll notify you once the review is complete."
+            image={<img src={modalSuccess} alt="" width={48} height={48} style={{ margin: 6 }} />}
+            actionSize="lg"
+            mainEndIcon={<GeneralCheck aria-hidden="true" />}
+            actions={['Done']}
+          />
+        )
+      },
+      {
+        id: 'web-single-image',
+        title: 'Web variant, one action, image (Figma web-modal, image=true)',
+        render: () => (
+          <ModalDemo
+            trigger="Open web dialog with an image"
+            variant="web"
+            closeButton={false}
+            title="Your collection is being reviewed for approval"
+            description="This may take up to 5 minutes. We’ll notify you once the review is complete."
+            image={
+              <img
+                src={modalReview}
+                alt=""
+                width={262}
+                height={156}
+                style={{ objectFit: 'contain' }}
+              />
+            }
+            actionSize="lg"
+            mainEndIcon={<GeneralCheck aria-hidden="true" />}
+            actions={['Done']}
+          />
+        )
+      },
+      {
+        id: 'explorer-two',
+        title: 'Explorer variant, two actions (Figma explorer-modal)',
+        render: () => (
+          <ModalDemo
+            trigger="Open Explorer dialog"
+            variant="explorer"
+            closeButton={false}
+            title="Unable to Connect to Decentraland"
+            description="Please check your internet connection and try again."
+            image={
+              <img
+                src={modalNoConnection}
+                alt=""
+                width={57}
+                height={60}
+                style={{ objectFit: 'fill' }}
+              />
+            }
+            actionSize="lg"
+            secondaryVariant="dark"
+            actions={['Exit application', 'Retry']}
+          />
+        )
+      },
+      {
         id: 'gallery',
         title: 'Gallery layout',
         render: () => (
@@ -681,6 +891,12 @@ export const feedbackEntries: GalleryEntry[] = [
             </p>
           </ModalDemo>
         )
+      },
+      {
+        id: 'bare',
+        title:
+          'Bare layout: no parts of its own, the caller draws the scrim and the panel (the Play shell dialogs)',
+        render: () => <BareModalDemo />
       },
       {
         id: 'titled',
@@ -734,6 +950,13 @@ export const feedbackEntries: GalleryEntry[] = [
             </p>
           </ModalDemo>
         )
+      },
+      {
+        id: 'purchase-stacked',
+        title:
+          'Purchase layout with actionsLayout="stack-on-phone": long labels stack on a phone, the main one on top',
+        note: 'The two actions are a pair, [secondary, main]. Under 768px they take a row each at full width, and the main one comes first in the document too, so Tab follows the order on screen.',
+        render: () => <StackedPurchaseDemo />
       },
       {
         id: 'purchase-busy',
@@ -1268,11 +1491,13 @@ export const feedbackEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'tones',
-        title: 'Outline, dark, solid and web, beside a list that scrolls',
+        title: 'Outline, dark (16px, 12px and 10px), solid and web, beside a list that scrolls',
         render: () => (
           <div className={layout.row}>
             <ScrollThumbExample tone="outline" />
             <ScrollThumbExample tone="dark" />
+            <ScrollThumbExample tone="dark" size="md" />
+            <ScrollThumbExample tone="dark" size="sm" />
             <ScrollThumbExample tone="solid" />
             <ScrollThumbExample tone="web" />
           </div>
@@ -1568,6 +1793,15 @@ export const feedbackEntries: GalleryEntry[] = [
             />
           </div>
         )
+      },
+      {
+        id: 'indeterminate',
+        title: 'Indeterminate: work of unknown duration',
+        render: () => (
+          <div className={`${layout.stack} ${layout.field}`}>
+            <ProgressBar aria-label="Completing transaction..." indeterminate />
+          </div>
+        )
       }
     ]
   },
@@ -1586,13 +1820,24 @@ export const feedbackEntries: GalleryEntry[] = [
             <ConnectionStatus status="away" />
           </div>
         )
+      },
+      {
+        id: 'name',
+        title: 'Before a name: 12px with a Snow rim',
+        render: () => (
+          <div className={layout.row}>
+            <ConnectionStatus status="online" variant="name" />
+            <ConnectionStatus status="away" variant="name" />
+          </div>
+        )
       }
     ]
   },
   {
     name: 'ProfilePic',
     group: 'Feedback',
-    summary: 'A member picture, with the initial as fallback.',
+    summary:
+      "A member picture, with the initial, the brand gradient or the member's blockie as fallback.",
     components: ['ProfilePic'],
     examples: [
       {
@@ -1684,6 +1929,31 @@ export const feedbackEntries: GalleryEntry[] = [
             <ProfilePic name="Ada" alt="" src={people.ada.picture} size={28} fallback="gradient" />
           </div>
         )
+      },
+      {
+        id: 'blockie',
+        title: "The member's blockie, from the wallet address",
+        note: 'Not in Figma: the identicon decentraland-ui drew for an address without a face. The same address draws the same blockie in any letter case.',
+        render: () => (
+          <div className={layout.row}>
+            {blockieExamples.map(({ seed, size }) => (
+              <ProfilePic
+                key={`${seed}-${size}`}
+                name={`${seed.slice(0, 6)}…${seed.slice(-4)}`}
+                size={size}
+                fallback="blockie"
+                seed={seed}
+              />
+            ))}
+            <ProfilePic
+              name="0xabcd…ef01"
+              size={48}
+              ring={false}
+              fallback="blockie"
+              seed="0xABCDEF0123456789AbCdEf0123456789aBcDeF01"
+            />
+          </div>
+        )
       }
     ]
   }
@@ -1693,7 +1963,13 @@ export const feedbackEntries: GalleryEntry[] = [
 const MASK_EXAMPLE =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23fff' d='M12 2l3 7 7 .6-5.3 4.6 1.6 7L12 17.5 5.7 21.2l1.6-7L2 9.6l7-.6z'/%3E%3C/svg%3E"
 
-function ScrollThumbExample({ tone }: { tone: NonNullable<ScrollThumbProps['tone']> }) {
+function ScrollThumbExample({
+  tone,
+  size
+}: {
+  tone: NonNullable<ScrollThumbProps['tone']>
+  size?: ScrollThumbProps['size']
+}) {
   const scroller = useRef<HTMLDivElement>(null)
   return (
     <div style={{ position: 'relative', width: 140, height: 120 }}>
@@ -1701,7 +1977,7 @@ function ScrollThumbExample({ tone }: { tone: NonNullable<ScrollThumbProps['tone
         ref={scroller}
         tabIndex={0}
         role="group"
-        aria-label={`A list that scrolls, ${tone} handle`}
+        aria-label={`A list that scrolls, ${size ? `${tone} ${size}` : tone} handle`}
         style={{ height: '100%', overflowY: 'auto', scrollbarWidth: 'none', paddingRight: 24 }}
       >
         {Array.from({ length: 12 }, (_, index) => (
@@ -1710,7 +1986,13 @@ function ScrollThumbExample({ tone }: { tone: NonNullable<ScrollThumbProps['tone
           </p>
         ))}
       </div>
-      <ScrollThumb target={scroller} tone={tone} length={40} className={layout.thumbRight} />
+      <ScrollThumb
+        target={scroller}
+        tone={tone}
+        size={size}
+        length={40}
+        className={layout.thumbRight}
+      />
     </div>
   )
 }

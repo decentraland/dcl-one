@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PROJECT_ASSETS_CHANGED_EVENT, PROJECT_SCENE_SAVED_EVENT } from '/shared/types/ipc';
 
 import {
-  isCatalogAsset,
+  isListedChange,
   isSceneSaveFile,
   startProjectWatcher,
   stopProjectWatcher,
@@ -27,53 +27,92 @@ vi.mock('electron-log/main', () => ({ default: { info: vi.fn(), warn: vi.fn() } 
 const ROOT = '/scenes/demo';
 const under = (rel: string) => `${ROOT}/${rel}`;
 
-describe('project-watcher isCatalogAsset', () => {
-  it('accepts a model dropped anywhere under assets/', () => {
-    expect(isCatalogAsset(ROOT, under('assets/tree.glb'))).toBe(true);
-    expect(isCatalogAsset(ROOT, under('assets/models/nested/tree.glb'))).toBe(true);
-  });
+describe('project-watcher isListedChange', () => {
+  const added = (rel: string) => isListedChange(ROOT, under(rel), 'add');
+  const edited = (rel: string) => isListedChange(ROOT, under(rel), 'change');
 
-  it('accepts the other catalog extensions under assets/', () => {
+  it('accepts a file added or removed anywhere the panel lists', () => {
     for (const rel of [
-      'assets/a.gltf',
-      'assets/b.png',
-      'assets/c.jpg',
-      'assets/d.jpeg',
-      'assets/e.mp3',
-      'assets/f.ogg',
-      'assets/g.wav',
-      'assets/h.mp4',
-      'assets/i.json',
+      'assets/tree.glb',
+      'assets/models/nested/tree.glb',
+      'design/gdd.md',
+      'promote/index.html',
+      'prototypes/rock.glb',
+      'src/index.ts',
+      'package.json',
+      'notes.txt',
+      '.dclignore',
+      'src/.gitignore',
     ]) {
-      expect(isCatalogAsset(ROOT, under(rel))).toBe(true);
+      expect(added(rel)).toBe(true);
+      expect(isListedChange(ROOT, under(rel), 'unlink')).toBe(true);
     }
   });
 
-  it('ignores files outside the assets/ tree', () => {
-    expect(isCatalogAsset(ROOT, under('src/index.ts'))).toBe(false);
-    expect(isCatalogAsset(ROOT, under('scene.json'))).toBe(false);
-    expect(isCatalogAsset(ROOT, under('package.json'))).toBe(false);
+  it('ignores the files the panel hides', () => {
+    for (const rel of [
+      '.env',
+      '.claude/skills/x/SKILL.md',
+      'assets/.DS_Store',
+      'design/.cache/gdd.md',
+      'node_modules/pkg/model.glb',
+      'bin/index.js',
+    ]) {
+      expect(added(rel)).toBe(false);
+    }
+  });
+
+  it('accepts a folder named bin below the top level', () => {
+    expect(added('assets/bin/rock.glb')).toBe(true);
+  });
+
+  it('accepts an edit to a file whose contents the inspector reads', () => {
+    for (const rel of [
+      'assets/tree.glb',
+      'prototypes/rock.glb',
+      'design/cover.png',
+      'assets/sound.mp3',
+      'assets/data.json',
+      'assets/script.ts',
+      '.dclignore',
+    ]) {
+      expect(edited(rel)).toBe(true);
+    }
+  });
+
+  it('ignores an edit that does not change what the panel shows', () => {
+    for (const rel of [
+      'src/index.ts',
+      'scene.json',
+      'package.json',
+      'design/gdd.md',
+      'promote/index.html',
+      '.gitignore',
+      'assets/notes.txt',
+    ]) {
+      expect(edited(rel)).toBe(false);
+    }
   });
 
   it('ignores the scene-graph autosave the editor writes itself', () => {
     // These are the feedback-loop guards: without them the inspector's own ~100ms
-    // main.composite autosave (a `.composite`, a catalog extension) would loop the refresh.
-    expect(isCatalogAsset(ROOT, under('assets/scene/main.composite'))).toBe(false);
-    expect(isCatalogAsset(ROOT, under('assets/scene/main.crdt'))).toBe(false);
-    expect(isCatalogAsset(ROOT, under('assets/scene/entity-names.ts'))).toBe(false);
-  });
-
-  it('ignores a non-catalog extension even under assets/', () => {
-    expect(isCatalogAsset(ROOT, under('assets/notes.txt'))).toBe(false);
-    expect(isCatalogAsset(ROOT, under('assets/model.blend'))).toBe(false);
+    // main.composite autosave (a `.composite`) would loop the refresh.
+    for (const rel of [
+      'assets/scene/main.composite',
+      'assets/scene/main.crdt',
+      'assets/scene/entity-names.ts',
+    ]) {
+      expect(added(rel)).toBe(false);
+      expect(edited(rel)).toBe(false);
+    }
   });
 
   it('ignores a path outside the project root', () => {
-    expect(isCatalogAsset(ROOT, '/elsewhere/assets/tree.glb')).toBe(false);
+    expect(isListedChange(ROOT, '/elsewhere/assets/tree.glb', 'add')).toBe(false);
   });
 
   it('ignores the project root itself', () => {
-    expect(isCatalogAsset(ROOT, ROOT)).toBe(false);
+    expect(isListedChange(ROOT, ROOT, 'add')).toBe(false);
   });
 });
 

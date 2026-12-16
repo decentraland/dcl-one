@@ -143,12 +143,12 @@ Never blind-update. A baseline refresh in a PR must be reviewed image-by-image.
   - Enrich mock `getEmotes` with an OWNED collection (some with `slot`, varied `rarity`/`count`) so
     the new owned-grid + assign-to-slot are exercised, not just the 10 base emotes.
 - **Captures are viewport-sized, hover-free.** A scrolling panel is pinned only above the fold: the
-  `passport` baseline shows About Me + the Equipped Wearables grid; Equipped Emotes, Badges, the
-  About → Equipped → Badges order, the VIEW and BUY rule and the sale lookup are tier-1
-  (`profile.passport.test.tsx`); a lifted card's panel shows on hover or keyboard focus, neither of
-  which a capture holds, so it is looked at by hand. The equipped items' sale state is a request to
-  the catalogue (`/v3/catalog/items?urn=…`), which a capture stubs so that a ribbon cannot come and go
-  between runs.
+  `passport` baseline shows About, Links and the first row of Equipped Items; the other rows, the
+  About → Links → Equipped order (badges are on their tab alone), the VIEW and BUY rule and the sale lookup are tier-1
+  (`profile.passport.test.tsx`); a card's actions take the place of its rarity and price on hover or
+  keyboard focus, neither of which a capture holds, so they are looked at by hand. The equipped items'
+  sale state is a request to the catalogue (`/v3/catalog/items?urn=…`), which a capture stubs so that
+  a price cannot come and go between runs.
 
 ---
 
@@ -458,6 +458,20 @@ from HUD-side key matching. The rules:
   arrow in the HUD's other arrow-key widgets (`lib/arrowKeys.ts`: the lobby's profile menu, radio
   groups) already does; it still resolves no HUD action twice. Menu code adds no
   other key, and a host with cancel layers never handles Escape in the DOM.
+- **A pointer press keeps no focus; a keyboard press keeps it** (`library/ui/apps/hud/lib/pressedWith.ts`).
+  The HUD sits over the game, so the key after a click is the game's: a tab, a menu button or a
+  switch row the pointer pressed lets the focus go (`releasePointerFocus`), or Chrome would ring it
+  and Space or Enter would press it again. A keyboard press, or a screen reader's (a click with no
+  click count, `detail` 0), keeps the focus and moves it into what it opens: a menu's first row,
+  which gives it back to its button when the menu closes with the focus inside. Tell the two apart
+  with `pressedWith`, never a `detail` check of your own. A new tab, menu or popover follows this
+  rule: the HUD's `Tabs`, `KebabMenu` and `ContextMenu` (with its `Submenu` and switch rows) already
+  do, as do the Gallery's and the passport's photo options (§ Gallery) and the map's Share menu
+  (§ Map), which take the focus only when the keyboard opened them, and the passport's Creations:
+  VIEW ALL pressed from the keyboard puts the focus on Back, and Back pressed from the keyboard
+  returns it to that VIEW ALL. A focus that falls to the page
+  this way inside a popup is still the popup's: Tab from there enters the top popup
+  (`lib/useFocusTrap.ts`).
 - **What counts as a text field is one rule in two places**: `isEditableTarget` (the HUD's
   `text` focus, stated in `library/ui/apps/hud/lib/bindingLabels.ts`) and the engine page's key
   forwarding (`isTextField` in `../deploy/web/engine/boot.js`). A slider (a range input) keeps
@@ -749,16 +763,21 @@ The passport's VIEW (an equipped item's, a creation's) opens the in-world Shop o
 HUD); its BUY opens the purchase dialog over the passport (`session.shop.buyItem`), and the Shop on the item only
 where that dialog won't open. Expectations:
 
-- **BUY or VIEW by sale state.** An item on primary sale wears the ON SALE ribbon and its lifted card shows its
-  Credits price (when it has one), BUY and a square link to its web page; any other listed item shows VIEW. A
-  creation's state comes with the catalogue row; the equipped items' comes from one catalogue request for the listed
-  urns (`fetchCatalogItemsByUrn`), and while it loads or when it fails every card stays on VIEW. An item with no
-  listing has no action and does not lift.
+- **BUY or VIEW by sale state.** An item on primary sale shows its Credits price (when it has one) under its rarity,
+  and on hover or keyboard focus BUY and a square link to its web page take their place inside the card; any other
+  listed item shows VIEW there. A creation's state comes with the catalogue row; the equipped items' comes from one
+  catalogue request for the listed urns (`fetchCatalogItemsByUrn`), and while it loads or when it fails every card
+  stays on VIEW. An item with no listing has no action and does not answer the pointer.
 
 - **The item travels with the Shop's state** (`session.shop.item`, a new object per ask, so the same item asked again
   is a new ask) and is cleared when the Shop closes. `openItem` opens the Shop outright (`showShop`), never as a toggle.
 - **The passport goes first.** Unsaved profile edits ask "Discard changes?" before the Shop opens; Keep editing opens
   nothing.
+- **EXPLORE THE SHOP and GO TO GALLERY open outright too.** An empty Creations tab's button opens the Shop on its
+  first page (`session.shop.show`, offered where the navigation bar's Shop button opens the Shop in place and the
+  scene editor does not hold the HUD) and otherwise the web Shop in a new tab, the passport staying; your own empty
+  Photos tab's opens the Gallery page (`session.gallery.show`). Neither is a toggle, and both go through the same
+  "Discard changes?" question.
 - **BUY buys over the passport**, which stays until the purchase's Go to backpack (asked first with unsaved edits,
   as the Shop is), and the Backpack opens. Another purchase holding the dialog opens nothing. An earlier purchase
   holding the item (alone, or as one of a cart's lines) and still settling opens nothing new: the shell shows its
@@ -872,23 +891,23 @@ Expectations:
   sentence. The first read shows the 60px `chase` `Spinner`. An empty reel shows the shared
   `EmptyState` with the picture on the page's centre and the title and the line under it.
 - **The grid** (`ReelGrid`) mounts only the rows near the viewport; it reports what is on screen only
-  once it has measured it. Gallery: 6 x 306x230 with month headers; passport: 4 columns at 272:201,
-  no headers. A thumbnail is disabled until its image has loaded. Each is the shared `Photo` with
+  once it has measured it. Gallery: 6 x 306x230 with month headers; passport: 4 columns at 272:155
+  (16:9), no headers. A thumbnail is disabled until its image has loaded. Each is the shared `Photo` with
   `appearance="hud"`: the photo fills its cell, so photos are 4px apart, and hover, keyboard focus or
-  an open menu draw a 4px orange outline over the cell's edge and show the 16x41 options button; keyboard
+  an open menu draw a 3px Cerise outline over the cell's edge and show the 32px options button; keyboard
   focus adds a white ring inside the outline. In
   selection mode a picked tile keeps that outline. The Gallery, full page and compact, fades the
   scroller's top and bottom 50px and draws the shared `ScrollThumb` 8px from the right edge in place
-  of the browser's scrollbar (`edgeFade`, `scrollThumb` of the grid's layout); the passport does
-  neither.
-- **The options menu** (`design/AnchoredMenu` around `ContextMenu`): Set as Public, Share on X, Copy
-  Link, Download, Delete, in that order (`reelActions.ts`, `useOwnReelActions.ts`), 186 wide with 20px
+  of the browser's scrollbar (`edgeFade`, `scrollThumb` of the grid's layout); the passport fades
+  nothing and draws the thumb in its dark 12px look (`scrollThumb: 'dark'`), as its other tabs do.
+- **The options menu** (`design/AnchoredMenu` around `ContextMenu`): Make public, Share on X, Copy
+  link, Download, Delete, in that order (`reelActions.ts`, `useOwnReelActions.ts`), 186 wide with 20px
   icons. The passport offers
   it only on your own passport, and making a photo private there drops it at once (back in place if
   the write fails). It is portaled with `--ui-scale`, opens below-right of the ⋮ and flips or clamps
   at the screen edges: check it visually near the edges. From the keyboard (Enter or Space on the ⋮,
-  or a screen reader's press), the focus moves to Set as Public; Up, Down, Home and End move between
-  rows, Space toggles Set as Public, Cancel gives the focus back to the ⋮ and Tab closes the menu and
+  or a screen reader's press), the focus moves to Make public; Up, Down, Home and End move between
+  rows, Space toggles Make public, Cancel gives the focus back to the ⋮ and Tab closes the menu and
   moves on from it (§7). A pointer click leaves no focus. On native, Download needs the engine's CEF
   download handler (`crates/cef_offscreen`): it saves to `Downloads` under the home folder and
   reports how each save ended, and the toast waits for that report. That toast shows the folder,
@@ -922,8 +941,22 @@ Expectations:
   deleted on another device shows as a failed delete until the Gallery is reopened. `?mock=1`
   accepts `mockreel=flaky` (every fifth photo's delete is refused) and `mockphotos=<n>` (the reel's
   size, up to 1000).
+- **Notices** (`reelToast`, and the batch's own delete and download notices): each replaced in place.
+  While the full Gallery page is open a notice's centre sits on the middle of the header band (104px
+  down); while a photo is open, 44px under the top of the photo and on the photo's middle, which is
+  240px left of the screen's while the info panel is shown. The surface on top says where
+  (`placeReelToasts`, read against the popup order when the notice shows): the lobby's compact Gallery
+  and the passport's Photos tab name none, and a passport or a dialog over the Gallery or over an
+  opened photo hides the place under it, so those notices join the stack at the top of the screen
+  (`ToastOptions.at`, `design/Toast.tsx`). Notices placed on one row stack under its first, 8px apart,
+  as the stack at the top does. A notice already up stays where it was shown, and one that changes
+  place keeps its element, so it is not announced again.
+- **The opened photo's info panel** opens as it was last left, shown or hidden, until the page
+  reloads (`photoInfoPanel.ts`).
 - Tests: in `library/ui/apps/hud/test/`, `hosted/gallery.test.tsx` (the session calls),
   `hosted/gallery.page.test.tsx` (paging, failures, the menu and its actions, selecting),
+  `photoDetail.test.tsx` (the opened photo), `toastHost.test.tsx` (placed notices and their rows),
+  `reelActions.test.ts` (whose place a notice takes),
   `profile.passport.test.tsx` (passport photos), `reelGrid.test.tsx` (rows, virtualization, menu
   placement, selection mode), `reelList.test.tsx` (batch removal and Select all), `reelBatch.test.ts`
   (the batch delete and zip download) and `zipStore.test.ts` (the zip writer);
@@ -955,6 +988,35 @@ translation set aside show only while the message is hovered or the icon is focu
 state but a waiting one on the local user's message and in a conversation that translates by itself.
 Tests: `library/ui/apps/hud/test/hosted/chatTranslation.test.tsx` ("message options"). The menu's
 placement needs a look in `?mock=1`.
+
+## User menu
+
+The menu on another player: the profile card (`features/chat/ProfileCardPresentation.tsx`, opened by
+`openProfileCard` from chat names and mentions, the chat's member list, nametags and the Friends
+panel's rows), the community member menu (`features/communities/MemberMenu.tsx`) and the passport's
+options (`features/profile/ProfilePassport.tsx`). Each is the shared `ContextMenu` on its `user`
+surface with the `profile` header: the picture (none in the member menu), the name and the wallet,
+each a row that copies itself, and the friendship button, the shared `FriendCTA` built by
+`features/profileCard/userMenu.tsx` (none in the passport's options, whose header row has its own).
+The card stays a `dialog` named "Profile" around a `menu` named "Options for <name>"; its rows are
+`menuitem`s, the friendship button a `button`.
+
+- The card's rows keep this order: Mention, View Profile, Chat, Call, Hush or Hear, Gift, Jump to
+  Location, Invite to Community, a separator, Report, Block. A request's menu is View Profile, a
+  separator, Block, Report; a blocked user's is View Profile; the user's own card is the header alone.
+- The friendship button reads Add Friend, Accept Friend, Request Sent (Cancel Request under the
+  pointer or the focus) or Friend (Remove Friend), and a blocked user gets none. Pressing it closes
+  the card.
+- Up, Down, Home and End move between the rows and the header's copy rows; Right opens the Invite to
+  Community list; Cancel closes that list first, then the card. The engine hears none of these keys.
+- A change to a row's icon uses the shared `Menus*` set at `USER_MENU_ICON` (22px).
+
+Tests: `library/ui/apps/hud/test/profileCard.test.tsx` (order, friendship, keys),
+`hosted/profileCardContainer.test.tsx`, `hosted/communities.memberMenu.test.tsx`,
+`hosted/communities.requestMenu.test.tsx`, `profile.passport.test.tsx`, and the shared
+`library/ui/components/ContextMenu/*.test.tsx`. jsdom has no layout: after a change to the surface or
+the header, open each of the three in `?mock=1` at two window sizes, near the right and bottom edges,
+and check the Invite to Community list beside its row.
 
 ## UI sounds
 
@@ -1117,6 +1179,12 @@ Expectations:
   `library/ui/apps/hud/test/hosted/map.page.test.tsx`,
   `hosted/home.session.test.tsx`, `hosted/placeDetail.test.tsx`, `mapEventInfo.test.tsx`, `mapPins.test.tsx`; here,
   `src/test/bridgePlaces.test.ts` and `bridgeEvents.test.ts`. Visual baseline: `panel-map`.
+- **Share menu** (`features/map/panel/ShareMenu.tsx`, the place panel, its event rows and the event
+  panel): Share on X and Copy Link. While open it is a cancel layer, so Cancel closes it wherever the
+  focus is, and it handles no DOM key of its own (§7). From the keyboard (Enter or Space on Share,
+  also while it is open) the focus moves to Share on X; closing it with the focus inside, by Cancel
+  or a row, gives the focus back to Share. A pointer click leaves no focus. Tests:
+  `library/ui/apps/hud/test/hosted/map.page.test.tsx`.
 
 ## Donate
 
@@ -1158,7 +1226,7 @@ draws the picker and names a token and a recipient (`features/gifting`); the she
 confirm them in its own overlay, draws the transfer and signs (`apps/bevy-explorer/src/play/shell/gift`, [ADR](../../../../docs/adr/2026-11-16-play-shell-signs-gifts.md)).
 Expectations:
 
-- **Where it shows:** the profile card of chat names, nametags and the friend row (after View Profile), the
+- **Where it shows:** the profile card of chat names, nametags and the friend row (after Hush or Hear), the
   community card's member menu (after Call; greyed for a blocked member, either way), and another player's
   passport options (before Block). Not in the voice-stream panel's menu, not on your own card, not for a guest sender. A guest recipient is offered it, as in unity-explorer.
   Whether the session may gift is asked as each of those surfaces opens, as Donate's host is asked (`useGiftingAvailable`); nothing is cached.

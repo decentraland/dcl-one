@@ -123,14 +123,15 @@ export function useMyStoreAccess(address: string | null, resolving: boolean): My
  */
 export const ShopManaHeldContext = createContext<boolean | null>(false);
 
-export function useMarketplaceAccess(audience: MarketplaceAudience): MarketplaceAccess {
+/** `sendsOnEthereum`: only the page of one token on Ethereum passes it (market/access-rule.ts). */
+export function useMarketplaceAccess(audience: MarketplaceAudience, { sendsOnEthereum = false }: { sendsOnEthereum?: boolean } = {}): MarketplaceAccess {
   // A host (the native shop, a journey) may declare the switch itself.
   const flag = hostOr("marketplaceFeatures", useRemoteFlagState(REMOTE_FLAG.marketplaceFeatures));
   const wallet = useShopWallet();
   const caps = useShopCapabilities();
   const manaHeld = useContext(ShopManaHeldContext);
   const session = marketplaceSession(wallet.session, wallet.host?.web3Usable !== false);
-  return marketplaceAccess(flag, { session, resolving: wallet.resolving, manaHeld }, caps.secondarySales, audience);
+  return marketplaceAccess(flag, { session, resolving: wallet.resolving, manaHeld, sendsOnEthereum }, caps.secondarySales, audience);
 }
 
 /** Whether to draw a Marketplace feature for `audience` now. Fails closed while the answer is pending. */

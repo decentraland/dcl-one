@@ -162,15 +162,12 @@ pub struct SocialConfig {
     #[arg(long, env = "COMMUNITIES_GLOBAL_MODERATORS", default_value = "")]
     pub communities_global_moderators: String,
 
-    /// Feature service base; `dapps.json` is fetched with SERVICE_BASE_URL as Referer.
+    /// Feature service base for the shared `dapps.json` publication.
     #[arg(long, env = "FF_URL", default_value = "")]
     pub social_feature_flags_url: String,
 
-    #[arg(
-        long,
-        env = "SERVICE_BASE_URL",
-        default_value = "https://social-service-ea.decentraland.zone"
-    )]
+    /// Optional Social flag audience. With FF_URL, this must match the shared site origin.
+    #[arg(long, env = "SERVICE_BASE_URL", default_value = "")]
     pub social_service_base_url: String,
 
     #[arg(
@@ -260,11 +257,6 @@ pub struct SocialConfig {
     /// The social API the listing mirrors from (the mirror posture's).
     #[arg(long, env = "COMMUNITIES_UPSTREAM_URL", default_value = "")]
     pub communities_upstream_url: String,
-
-    /// The base the upstream serves community thumbnails under (the mirror
-    /// posture's).
-    #[arg(long, env = "COMMUNITIES_MIRROR_THUMBNAIL_URL", default_value = "")]
-    pub communities_mirror_thumbnail_url: String,
 
     #[arg(long, env = "COMMUNITIES_MIRROR_INTERVAL_SECS", default_value_t = 3600)]
     pub communities_mirror_interval_secs: u64,
@@ -735,7 +727,7 @@ pub struct SocialConfig {
     #[arg(long, env = "FIRST_WEAR_IMAGE_BASE")]
     pub first_wear_image_base: Option<String>,
 
-    /// Credits, referral and streaming icons. Empty uses PUBLIC_URL/notifications/assets.
+    /// Referral and streaming icons. Empty uses PUBLIC_URL/notifications/assets.
     #[arg(long, env = "NOTIFICATIONS_CDN_URL", default_value = "")]
     pub notifications_cdn_url: String,
 
@@ -1010,7 +1002,7 @@ pub struct SocialConfig {
 }
 
 /// The Pulse room authority (`comms::gatekeeper`).
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct RoomAuthorityConfig {
     // comms::gatekeeper: the Pulse room authority (the application relay's
     // admission check, POST /internal/pulse/room-authority/v1).
@@ -1140,12 +1132,6 @@ fn first_set<'a>(primary: &'a Option<String>, alias: &'a Option<String>) -> Opti
         .into_iter()
         .filter_map(|v| v.as_deref())
         .find(|v| !v.is_empty())
-}
-
-impl std::fmt::Debug for SocialConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SocialConfig").finish_non_exhaustive()
-    }
 }
 
 #[allow(

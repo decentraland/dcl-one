@@ -10,11 +10,10 @@
     --credits-icon-size: 20px;
     --credits-unit-size: 12px;
     --credits-button-height: 40px;
-    --credits-card-fill: var(--dcl-neutrals-onix);
+    --credits-card-radius: var(--dcl-radius-lg);
+    --credits-card-fill: var(--dcl-transparencies-black-20);
     --credits-card-border: var(--dcl-gradient-light-rainbow);
-    /* How much wider the border is than the default 1px; the badge sits against the
-       padding box, so it moves back by this much to stay put. */
-    --credits-border-extra: 0px;
+    --credits-card-border-width: 2px;
     position: relative;
     isolation: isolate;
     box-sizing: border-box;
@@ -24,24 +23,39 @@
     inline-size: min(100%, var(--credits-card-width));
     min-block-size: var(--credits-card-height);
     padding: var(--credits-card-padding);
-    border: 1px solid transparent;
-    border-radius: var(--dcl-radius-lg);
+    border-radius: var(--credits-card-radius);
     color: var(--dcl-text-primary);
-    background:
-      linear-gradient(var(--credits-card-fill), var(--credits-card-fill)) padding-box,
-      var(--credits-card-border) border-box;
+    background: var(--credits-card-fill);
+    backdrop-filter: blur(12.5px);
     text-align: center;
   }
 
+  /* The gradient border. The fill lets the page through, so the gradient is cut to a ring rather than laid under it. */
+  .root::before {
+    position: absolute;
+    inset: 0;
+    padding: var(--credits-card-border-width);
+    border-radius: inherit;
+    background: var(--credits-card-border);
+    mask:
+      linear-gradient(#000 0 0) content-box exclude,
+      linear-gradient(#000 0 0);
+    pointer-events: none;
+    content: '';
+  }
+
   .root[data-platform='explorer'] {
+    --credits-card-fill: var(--dcl-neutrals-onix);
     --credits-card-border: transparent;
+    backdrop-filter: none;
   }
 
   .root[data-size='lg'] {
     --credits-art: 240px;
     --credits-card-padding: 16px;
+    --credits-card-radius: var(--dcl-radius-xl);
     --credits-card-width: 352px;
-    --credits-card-height: 454px;
+    --credits-card-height: 436px;
     --credits-amount-size: 32px;
     --credits-icon-size: 28px;
     --credits-unit-size: 20px;
@@ -50,6 +64,10 @@
 
   @media (hover: hover) {
     .root:hover:has(.input:not(:checked, :disabled)) {
+      --credits-card-fill: var(--dcl-transparencies-white-10);
+    }
+
+    .root[data-platform='explorer']:hover:has(.input:not(:checked, :disabled)) {
       --credits-card-fill: color-mix(
         in srgb,
         var(--dcl-neutrals-onix),
@@ -61,9 +79,7 @@
   .root:has(.input:checked) {
     --credits-card-fill: var(--dcl-brand-purple);
     --credits-card-border: linear-gradient(var(--dcl-brand-orange), var(--dcl-brand-ruby));
-    --credits-border-extra: 3px;
-    border-width: calc(1px + var(--credits-border-extra));
-    padding: calc(var(--credits-card-padding) - var(--credits-border-extra));
+    --credits-card-border-width: 4px;
   }
 
   .root:has(.input:focus-visible) {
@@ -87,7 +103,7 @@
 
   .recommended {
     position: absolute;
-    inset-block-start: calc(-1 * var(--credits-border-extra));
+    inset-block-start: 0;
     inset-inline-start: 50%;
     translate: -50% -50%;
     pointer-events: none;
@@ -169,9 +185,10 @@
 
   .root[data-viewport='mobile'] {
     --credits-art: 64px;
-    --credits-card-padding: 8px;
+    --credits-card-padding: 12px;
+    --credits-card-radius: var(--dcl-radius-lg);
     --credits-card-width: 358px;
-    --credits-card-height: 101px;
+    --credits-card-height: 88px;
     container: credits-mobile / inline-size;
     grid-template: 1fr / minmax(0, 1fr) auto;
   }
@@ -194,7 +211,7 @@
   }
 
   .root[data-viewport='mobile'] .recommended {
-    inset-inline-start: calc(12px - var(--credits-border-extra));
+    inset-inline-start: 12px;
     translate: 0 -50%;
     height: 24px;
     border-radius: var(--dcl-radius-xs);
@@ -203,9 +220,10 @@
   @media (max-width: 767px), (pointer: coarse) {
     .root[data-viewport='responsive'] {
       --credits-art: 64px;
-      --credits-card-padding: 8px;
+      --credits-card-padding: 12px;
+      --credits-card-radius: var(--dcl-radius-lg);
       --credits-card-width: 358px;
-      --credits-card-height: 101px;
+      --credits-card-height: 88px;
       container: credits-mobile / inline-size;
       grid-template: 1fr / minmax(0, 1fr) auto;
     }
@@ -228,7 +246,7 @@
     }
 
     .root[data-viewport='responsive'] .recommended {
-      inset-inline-start: calc(12px - var(--credits-border-extra));
+      inset-inline-start: 12px;
       translate: 0 -50%;
       height: 24px;
       border-radius: var(--dcl-radius-xs);
@@ -252,6 +270,10 @@
   }
 
   @media (forced-colors: active) {
+    .root {
+      border: 1px solid CanvasText;
+    }
+
     .root:has(.input:checked) {
       border-color: Highlight;
     }
