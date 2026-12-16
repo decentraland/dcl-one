@@ -199,3 +199,10 @@ export {
   type ShopStoreLinkField,
   type ShopStoreLinkType
 } from './ShopStoreSettings'
+export {
+  ShopSendOffer,
+  type ShopSendOfferItem,
+  type ShopSendOfferNetwork,
+  type ShopSendOfferProps,
+  type ShopSendOfferStep
+} from './ShopSendOffer'
