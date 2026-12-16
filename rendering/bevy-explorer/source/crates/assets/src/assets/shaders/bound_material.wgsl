@@ -12,11 +12,16 @@
     view_transformations,
 }
 
+#ifdef SCENE_MAY_DISCARD
 #import "embedded://shaders/simplex.wgsl"::simplex_noise_3d
 #import "embedded://shaders/bound_material_effect.wgsl"::{camera_dither, reveal_discard, toon_outline}
+#import "embedded://shaders/scene_bounds.wgsl"::{scene_bounds, scene_outside_amount, SCENE_DITHER_CAPSULE, SCENE_PLAIN_EMISSIVE, SCENE_ALPHA_TEXTURE}
+#else
+#import "embedded://shaders/bound_material_effect.wgsl"::toon_outline
+#import "embedded://shaders/scene_bounds.wgsl"::{scene_bounds, SCENE_PLAIN_EMISSIVE, SCENE_ALPHA_TEXTURE}
+#endif
 #import "embedded://shaders/toon.wgsl"::{facial_feature_lighting, toon_emission, toon_lighting}
 #import "embedded://shaders/shadow_softening.wgsl"::soften_directional_shadow
-#import "embedded://shaders/scene_bounds.wgsl"::{scene_bounds, scene_outside_amount, SCENE_DITHER_CAPSULE, SCENE_PLAIN_EMISSIVE, SCENE_ALPHA_TEXTURE}
 
 override fn shadows::fetch_directional_shadow(light_id: u32, frag_position: vec4<f32>, surface_normal: vec3<f32>, view_z: f32) -> f32 {
     let base = shadows::fetch_directional_shadow(light_id, frag_position, surface_normal, view_z);
@@ -77,9 +82,11 @@ fn fragment(
     // Lookup the tag for the given mesh
     let mesh_tag = mesh_functions::get_tag(in.instance_index);
 
+#ifdef SCENE_MAY_DISCARD
     if reveal_discard(mesh_tag, in.world_position.y, in.instance_index) {
         discard;
     }
+#endif
 
 #ifdef INVERTED_SCALE
     let is_front_m = !is_front;
@@ -87,9 +94,13 @@ fn fragment(
     let is_front_m = is_front;
 #endif
 
+#ifdef SCENE_MAY_DISCARD
     let dither = camera_dither(mesh_tag, in.position.xy, in.world_position.xyz, in.instance_index, scene_bounds.base_opacity, (scene_bounds.flags & SCENE_DITHER_CAPSULE) != 0u);
     let cap_brightness = dither.transparency;
     let dither_opacity = dither.opacity;
+#else
+    let dither_opacity = 1.0;
+#endif
 
     // generate a PbrInput struct from the StandardMaterial bindings
     var pbr_input = pbr_input_from_standard_material(in, is_front_m);
@@ -179,6 +190,7 @@ fn fragment(
     // intensity 1; use 0 for auto-exposure weight (alpha channel)
     pbr_input.material.emissive = vec4(emissive * 5.0, 0.0);
 
+#ifdef SCENE_MAY_DISCARD
     let world_position = pbr_input.world_position.xyz;
     // check bounds
     let outside_amt = scene_outside_amount(world_position);
@@ -199,6 +211,7 @@ fn fragment(
     if should_discard && ((mesh_tag & #{SHOW_OUTSIDE_BOUNDS_MESH_TAG}) == 0) {
         discard;
     }
+#endif
 
     // alpha discard
     pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
@@ -270,6 +283,7 @@ fn fragment(
     // edge pixels, keeps its glow instead of turning into line
     out.color = vec4<f32>(out.color.rgb + toon_emitted, out.color.a);
 
+#ifdef SCENE_MAY_DISCARD
     if should_discard {
         out.color.a = out.color.a * 0.5;
         out.color.r = 4.0;
@@ -278,20 +292,22 @@ fn fragment(
             out.color = mix(out.color, vec4(10.0, 1.0, 0.0, 1.0), (outside_amt / 2.0 - noise) / 0.125);
         }
     }
+#endif
 
     // apply in-shader post processing (fog, alpha-premultiply, and also tonemapping, debanding if the camera is non-hdr)
     // note this does not include fullscreen postprocessing effects like bloom.
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
 
+#ifdef SCENE_MAY_DISCARD
     let cap_factor = max(max(out.color.r, out.color.g), max(out.color.b, 1.0));
     out.color = mix(out.color, vec4<f32>(out.color.rgb / cap_factor, out.color.a), saturate(cap_brightness * 2.0));
+#endif
 
+#ifdef TRANSPARENT_FOCUS_OUTPUT
     if out.color.a < 0.001 {
-        // avoid writing to the depth buffer for alpha-blend materials with low alpha
         discard;
     }
 
-#ifdef TRANSPARENT_FOCUS_OUTPUT
     // accumulate alpha-weighted view depth + coverage for depth of field
     out.focus = vec4(
         view_z,

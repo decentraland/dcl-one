@@ -114,4 +114,31 @@ test('a burst persists one complete GPU index and the original descriptors', asy
     '[GPU Cache] failed to store pipeline',
     '[GPU Cache] failed to store requiredItems',
   ]);
+
+  // Overlapping async pipelines resolve independently instead of waiting for all pending ones.
+  let resolveFirst;
+  let resolveSecond;
+  const origAsync = device.createRenderPipelineAsync;
+  let call = 0;
+  device.createRenderPipelineAsync = () =>
+    new Promise(r => {
+      if (call++ === 0) resolveFirst = () => r({});
+      else resolveSecond = () => r({});
+    });
+  globalThis.allowADummyPipeline();
+  device.createRenderPipeline({ label: 'overlap-a' });
+  let firstDone = false;
+  globalThis.waitForPipelines().then(() => { firstDone = true; });
+  globalThis.allowADummyPipeline();
+  device.createRenderPipeline({ label: 'overlap-b' });
+  let secondDone = false;
+  globalThis.waitForPipelines().then(() => { secondDone = true; });
+  resolveFirst();
+  await setImmediate();
+  assert.equal(firstDone, true);
+  assert.equal(secondDone, false);
+  resolveSecond();
+  await setImmediate();
+  assert.equal(secondDone, true);
+  device.createRenderPipelineAsync = origAsync;
 });

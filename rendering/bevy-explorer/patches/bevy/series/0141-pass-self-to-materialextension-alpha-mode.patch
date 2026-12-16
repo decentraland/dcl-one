@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000
+Subject: pass &self to MaterialExtension::alpha_mode
+Date: 2026-12-15T05:13:06+00:00
+
+---
+diff --git a/crates/bevy_pbr/src/decal/forward.rs b/crates/bevy_pbr/src/decal/forward.rs
+index 6d7829f2c18b096b7fd5c379792c8b96611d2b00..0a9e099e9848f7171503941dfe331ceb64c54c4b 100644
+--- a/crates/bevy_pbr/src/decal/forward.rs
++++ b/crates/bevy_pbr/src/decal/forward.rs
+@@ -125,7 +125,7 @@ impl<B: Material> AsBindGroupShaderType<ForwardDecalMaterialExtUniform> for Forw
+ impl<B: Material> MaterialExtension for ForwardDecalMaterialExt<B> {
+     type Base = B;
+ 
+-    fn alpha_mode(_: AlphaMode) -> Option<AlphaMode> {
++    fn alpha_mode(&self, _: AlphaMode) -> Option<AlphaMode> {
+         Some(AlphaMode::Blend)
+     }
+ 
+diff --git a/crates/bevy_pbr/src/extended_material.rs b/crates/bevy_pbr/src/extended_material.rs
+index 51ff2badf66da9e5597a7b07558956540c0f5849..5ae63438d44509d963ab21b4fbf00aa23d1d79b6 100644
+--- a/crates/bevy_pbr/src/extended_material.rs
++++ b/crates/bevy_pbr/src/extended_material.rs
+@@ -49,7 +49,7 @@ pub trait MaterialExtension: Asset + AsBindGroup + Clone + Sized {
+     }
+ 
+     // Returns this material’s AlphaMode. If None is returned, the base material alpha mode will be used.
+-    fn alpha_mode(_base_mode: AlphaMode) -> Option<AlphaMode> {
++    fn alpha_mode(&self, _base_mode: AlphaMode) -> Option<AlphaMode> {
+         None
+     }
+ 
+@@ -314,7 +314,7 @@ impl<E: MaterialExtension> Material for ExtendedMaterial<E> {
+ 
+     fn alpha_mode(&self) -> AlphaMode {
+         let base_mode = E::Base::alpha_mode(&self.base);
+-        match E::alpha_mode(base_mode) {
++        match self.extension.alpha_mode(base_mode) {
+             Some(specified) => specified,
+             None => base_mode,
+         }

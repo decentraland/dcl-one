@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000
+Subject: pace single-threaded async pipeline compilation
+Date: 2026-12-15T19:53:25+00:00
+
+---
+diff --git a/crates/bevy_render/src/render_resource/pipeline_cache.rs b/crates/bevy_render/src/render_resource/pipeline_cache.rs
+index e1149216eedb465f12a44f2865750cd2b18ea59f..a04d9ff511975d0c1cf059701060bd1b88efea38 100644
+--- a/crates/bevy_render/src/render_resource/pipeline_cache.rs
++++ b/crates/bevy_render/src/render_resource/pipeline_cache.rs
+@@ -435,6 +435,17 @@ impl ShaderCache {
+         Ok(module.clone())
+     }
+ 
++    #[cfg(any(target_arch = "wasm32", not(feature = "multi_threaded")))]
++    fn needs_compile(&self, id: AssetId<Shader>, shader_defs: &[ShaderDefVal]) -> bool {
++        if !self.shaders.contains_key(&id) {
++            return false;
++        }
++        !self
++            .data
++            .get(&id)
++            .is_some_and(|data| data.processed_shaders.contains_key(shader_defs))
++    }
++
+     fn clear(&mut self, id: AssetId<Shader>) -> Vec<CachedPipelineId> {
+         let mut shaders_to_clear = vec![id];
+         let mut pipelines_to_queue = Vec::new();
+@@ -727,6 +738,21 @@ impl PipelineCache {
+             self.process_queue();
+         }
+ 
++        #[cfg(any(target_arch = "wasm32", not(feature = "multi_threaded")))]
++        if matches!(self.pipelines[id.0].state, CachedPipelineState::Queued) {
++            let descriptor = match &self.pipelines[id.0].descriptor {
++                PipelineDescriptor::RenderPipelineDescriptor(descriptor) => *descriptor.clone(),
++                PipelineDescriptor::ComputePipelineDescriptor(_) => unreachable!(),
++            };
++            self.pipelines[id.0].state = self.start_create_render_pipeline_internal(
++                id.0,
++                descriptor,
++                PipelineCompilationMode::Sync,
++            );
++            self.waiting_pipelines.remove(&id.0);
++            return;
++        }
++
+         let state = &mut self.pipelines[id.0].state;
+ 
+         #[cfg(all(not(target_arch = "wasm32"), feature = "multi_threaded"))]
+@@ -1066,6 +1092,53 @@ impl PipelineCache {
+         )
+     }
+ 
++    #[cfg(any(target_arch = "wasm32", not(feature = "multi_threaded")))]
++    fn count_uncached_shaders(
++        &self,
++        descriptor: &PipelineDescriptor,
++        batch_shaders: &HashSet<(AssetId<Shader>, Vec<ShaderDefVal>)>,
++    ) -> usize {
++        let shader_cache = self.shader_cache.lock().unwrap();
++        let mut count = 0;
++        let mut check = |id: AssetId<Shader>, defs: &[ShaderDefVal]| {
++            if shader_cache.needs_compile(id, defs)
++                && !batch_shaders.contains(&(id, defs.to_vec()))
++            {
++                count += 1;
++            }
++        };
++        match descriptor {
++            PipelineDescriptor::RenderPipelineDescriptor(desc) => {
++                check(desc.vertex.shader.id(), &desc.vertex.shader_defs);
++                if let Some(frag) = &desc.fragment {
++                    check(frag.shader.id(), &frag.shader_defs);
++                }
++            }
++            PipelineDescriptor::ComputePipelineDescriptor(desc) => {
++                check(desc.shader.id(), &desc.shader_defs);
++            }
++        }
++        count
++    }
++
++    #[cfg(any(target_arch = "wasm32", not(feature = "multi_threaded")))]
++    fn record_batch_shaders(
++        descriptor: &PipelineDescriptor,
++        batch_shaders: &mut HashSet<(AssetId<Shader>, Vec<ShaderDefVal>)>,
++    ) {
++        match descriptor {
++            PipelineDescriptor::RenderPipelineDescriptor(desc) => {
++                batch_shaders.insert((desc.vertex.shader.id(), desc.vertex.shader_defs.clone()));
++                if let Some(frag) = &desc.fragment {
++                    batch_shaders.insert((frag.shader.id(), frag.shader_defs.clone()));
++                }
++            }
++            PipelineDescriptor::ComputePipelineDescriptor(desc) => {
++                batch_shaders.insert((desc.shader.id(), desc.shader_defs.clone()));
++            }
++        }
++    }
++
+     /// Process the pipeline queue and create all pending pipelines if possible.
+     ///
+     /// This is generally called automatically during the [`RenderSet::Render`] step, but can
+@@ -1088,7 +1161,32 @@ impl PipelineCache {
+             }
+         }
+ 
++        #[cfg(any(target_arch = "wasm32", not(feature = "multi_threaded")))]
++        let pace = !matches!(self.pipeline_compilation_mode, PipelineCompilationMode::Sync);
++        #[cfg(any(target_arch = "wasm32", not(feature = "multi_threaded")))]
++        let (mut started_pipelines, mut started_shaders) = (0usize, 0usize);
++        #[cfg(any(target_arch = "wasm32", not(feature = "multi_threaded")))]
++        let mut batch_shaders: HashSet<(AssetId<Shader>, Vec<ShaderDefVal>)> = Default::default();
++
+         for id in waiting_pipelines {
++            #[cfg(any(target_arch = "wasm32", not(feature = "multi_threaded")))]
++            if pace && matches!(pipelines[id].state, CachedPipelineState::Queued) {
++                const MAX_PIPELINES_PER_FRAME: usize = 4;
++                const MAX_NEW_SHADERS_PER_FRAME: usize = 1;
++                if started_pipelines >= MAX_PIPELINES_PER_FRAME {
++                    self.waiting_pipelines.insert(id);
++                    continue;
++                }
++                let new_shaders =
++                    self.count_uncached_shaders(&pipelines[id].descriptor, &batch_shaders);
++                if new_shaders > 0 && started_shaders >= MAX_NEW_SHADERS_PER_FRAME {
++                    self.waiting_pipelines.insert(id);
++                    continue;
++                }
++                Self::record_batch_shaders(&pipelines[id].descriptor, &mut batch_shaders);
++                started_shaders += new_shaders;
++                started_pipelines += 1;
++            }
+             self.process_pipeline(&mut pipelines[id], id);
+         }
+ 
