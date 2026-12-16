@@ -460,10 +460,13 @@ Records use source `engine`, a fresh event UUID and a fixed `[scene controller]`
 They contain no Kubernetes status messages or credentials. The prefix is a search aid.
 
 Each replica queues up to 128 records and sends each once with a three-second HTTP timeout.
-Restart claims stop entering the queue when it is half full. If token preparation fails,
-that replica waits ten seconds before retrying a restart for the pod. A refusal other than a
-conflict or missing pod backs off for a minute on that replica. At shutdown, exports may
-drain for up to ten seconds while in-flight mints finish.
+Each replica tracks up to 128 restart claims, including claims in backoff. It stops
+accepting new restart claims when the record queue is at least half full.
+If token preparation fails, the replica waits ten seconds before retrying a restart
+for that pod. A missing pod (404) or a conflict (409) releases the claim immediately.
+For any other refusal or an unconfirmed claim after a timeout, transport error or 5xx
+response, the replica waits one minute before retrying for that pod.
+At shutdown, exports may drain for up to ten seconds while in-flight mints finish.
 If the token is unavailable, start, stop and failure records are dropped without retry.
 Missing observations, queue saturation, interruptions after claiming a report, collector
 failures and the shared per-scene daily log quota can leave gaps. Hosting continues if export
