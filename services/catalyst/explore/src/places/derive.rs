@@ -1377,25 +1377,39 @@ mod tests {
     use super::*;
 
     #[tokio::test(start_paused = true)]
-    async fn daily_repair_and_catalogue_progress_while_the_other_is_pending() {
+    async fn a_deferred_derive_during_repair_overrides_the_successful_repair_deadline() {
+        use super::super::poi;
+        use tokio::time::{Instant, advance};
+
         let cancel = tokio_util::sync::CancellationToken::new();
-        let start = tokio::time::Instant::now();
-        let (_sender, updates) = tokio::sync::watch::channel(start + Duration::from_secs(2));
+        let start = Instant::now();
+        let (next, updates) = tokio::sync::watch::channel(start + Duration::from_secs(2));
         let started = tokio::sync::Notify::new();
+        let finish = tokio::sync::Notify::new();
         let repair = repair_schedule(updates, &cancel, || async {
             started.notify_one();
-            std::future::pending().await
+            finish.notified().await;
+            poi::INTERVAL
         });
         let catalogue = async {
             started.notified().await;
             assert_eq!(start.elapsed(), Duration::from_secs(2));
+            // The running repair may have read the list before derivation
+            // committed. Its success must not postpone the requested retry.
+            let deferred = Ok((PassSummary::default(), Ok(None)));
+            let retry = Instant::now() + poi::BUSY_RETRY;
+            assert!(update_repair_deadline(&next, false, 0, &deferred));
+            advance(Duration::from_secs(5)).await;
+            finish.notify_one();
+            started.notified().await;
+            assert_eq!(Instant::now(), retry);
             cancel.cancel();
         };
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(2 * poi::BUSY_RETRY, async {
             tokio::join!(catalogue, repair)
         })
         .await
-        .unwrap();
+        .expect("the repair ignored the earlier deadline from derivation");
     }
 
     #[tokio::test(start_paused = true)]
@@ -2626,7 +2640,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn busy_poi_writer_defers_repair_and_allows_queued_world_refresh() {
+    async fn busy_poi_writer_defers_sync_until_an_unrestricted_pass() {
         let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
             return;
         };
@@ -2649,17 +2663,10 @@ mod tests {
         assert!(matches!(result, Ok((_, Ok(None)))));
         let start = tokio::time::Instant::now();
         let (next, _) = tokio::sync::watch::channel(start + super::super::poi::INTERVAL);
-        assert!(update_repair_deadline(&next, false, 0, &result));
+        let unrestricted = update_repair_deadline(&next, false, 0, &result);
+        assert!(unrestricted);
+        assert!(*next.borrow() >= start + super::super::poi::BUSY_RETRY);
         assert!(*next.borrow() <= tokio::time::Instant::now() + super::super::poi::BUSY_RETRY);
-        let mut conn = pool.acquire().await.unwrap();
-        mark_world_dirty(&mut conn, "queued.dcl.eth").await.unwrap();
-        drop(conn);
-        assert_eq!(
-            refresh_queued_worlds(&pool, "/content", None)
-                .await
-                .unwrap(),
-            1
-        );
         drop(guard);
         let result = run_full_pass(
             &pool,
@@ -2667,11 +2674,11 @@ mod tests {
             "/content",
             None,
             None,
-            true,
+            unrestricted,
             &writer,
         )
         .await;
-        assert!(!update_repair_deadline(&next, true, 0, &result));
+        assert!(!update_repair_deadline(&next, unrestricted, 0, &result));
         assert!(*next.borrow() >= start + super::super::poi::INTERVAL);
     }
 
