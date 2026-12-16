@@ -424,15 +424,23 @@ fn changing_the_genesis_realm_reclassifies() {
 }
 
 #[test]
-fn same_members_holds_until_a_member_or_the_genesis_realm_changes() {
+fn same_members_holds_until_a_placement_or_the_genesis_realm_changes() {
     let view = hand_built();
     let before = view.read();
     view.touch(Instant::now());
     view.open_gap();
     assert!(!Arc::ptr_eq(&before, &view.read()));
     assert!(before.same_members(&view.read()));
+    // A repeated checkpoint, with every member in the same place, builds a new state but keeps
+    // the placements.
+    view.replace(
+        &snapshot(before.members().cloned().collect(), 2),
+        Instant::now(),
+    );
+    assert!(!Arc::ptr_eq(&before, &view.read()));
+    assert!(before.same_members(&view.read()));
     view.apply_members(
-        2,
+        3,
         &[member(9, Some("main"), Some((2, 2)))],
         &[],
         Instant::now(),

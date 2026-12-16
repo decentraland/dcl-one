@@ -10,6 +10,7 @@
 // quote is shown and must be accepted; a broadcast that has not confirmed is pending, never re-sent.
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
+import { CheckboxLabel, GeneralVerified } from "@dcl/one-ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -180,7 +181,8 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   if (typeof document === "undefined") return null;
   return createPortal(
     <DialogShell
-      title={phase.kind === "success" ? "Purchase complete!" : "Buy Item"}
+      title={phase.kind === "success" ? "Purchase complete!" : phase.kind === "error" ? "Oops! Something went wrong" : "Buy Item"}
+      titleIcon={phase.kind === "success" ? <GeneralVerified size={32} /> : undefined}
       subject={name}
       balance={balance}
       testId="legacy-order-buy"
@@ -195,10 +197,15 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
         <DialogBody>
           {moved ? (
             <DialogWarning alert testId="order-price-moved">
-              <label>
-                <input type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} />{" "}
-                The price changed from <b>{formatMana(quoted!, { group: true })} MANA</b> to <b>{amount}</b>. Buy at the new price.
-              </label>
+              <CheckboxLabel
+                checked={accepted}
+                onCheckedChange={setAccepted}
+                label={
+                  <>
+                    The price changed from <b>{formatMana(quoted!, { group: true })} MANA</b> to <b>{amount}</b>. Buy at the new price.
+                  </>
+                }
+              />
             </DialogWarning>
           ) : null}
           <DialogAsset display={shown} priceCredits={0} priceMana={{ network: manaNetwork, wei: price }} testId="order-asset" priceTestId="order-price" />
@@ -206,23 +213,26 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
             Paid with MANA from your wallet on <b>{network}</b>. Your wallet also pays the network fee.
           </DialogNote>
           {changed ? (
-            <DialogWarning status testId="purchase-changed">
+            <DialogWarning testId="purchase-changed">
               This listing changed. Close and review it again.
             </DialogWarning>
           ) : null}
-          {blocked ? <DialogWarning status>{blocked}</DialogWarning> : null}
+          {blocked ? <DialogWarning>{blocked}</DialogWarning> : null}
           {!blocked && wrongNetwork ? (
-            <DialogWarning status testId="order-network">
+            <DialogWarning testId="order-network">
               Your wallet is on <b>{chainLabel(wallet.chainId!)}</b>. This purchase runs on <b>{network}</b>.
             </DialogWarning>
           ) : null}
-          <DialogCtas>
+          <DialogCtas stack={!blocked && wrongNetwork}>
+            <DialogButton variant="secondary" onClick={close}>
+              Cancel
+            </DialogButton>
             {!blocked && wrongNetwork ? (
-              <DialogButton variant="gradient" full disabled={switching} onClick={() => void wallet.switchTo(chainId)} data-testid="order-switch">
+              <DialogButton variant="primary" disabled={switching} onClick={() => void wallet.switchTo(chainId)} data-testid="order-switch">
                 {switching ? "Confirm in your wallet…" : `Switch to ${network}`}
               </DialogButton>
             ) : (
-              <DialogButton variant="gradient" full onClick={() => void buy()} disabled={!ready} data-testid="order-buy">
+              <DialogButton variant="primary" onClick={() => void buy()} disabled={!ready} data-testid="order-buy">
                 Buy
               </DialogButton>
             )}
@@ -234,12 +244,12 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
 
       {confirming ? (
         <PendingBody text={confirming.kind === "pending" ? SALE_STILL_PENDING : APPROVAL_STILL_PENDING} testId="order-pending">
-          <DialogCtas>
-            <DialogButton variant="outline" full={!txUrl} onClick={close}>
+          <DialogCtas stack={!!txUrl}>
+            <DialogButton variant="secondary" onClick={close}>
               Close
             </DialogButton>
             {txUrl ? (
-              <DialogLinkButton variant="ruby" href={txUrl} target="_blank" rel="noreferrer">
+              <DialogLinkButton variant="primary" href={txUrl} target="_blank" rel="noreferrer">
                 View transaction
               </DialogLinkButton>
             ) : null}
@@ -253,18 +263,19 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       {phase.kind === "success" ? (
         <CompleteBody
           testId="order-complete"
+          lines={[{ key: "order", display: shown, quantity: 1 }]}
           ctas={
             <DialogCtas stack>
-              <DialogButton variant="outline" onClick={() => navigate(myItemsRouteFor([shown.category]))}>
-                My items
-              </DialogButton>
-              <DialogButton variant="ruby" onClick={close}>
+              <DialogButton variant="secondary" onClick={close}>
                 Continue shopping
+              </DialogButton>
+              <DialogButton variant="primary" onClick={() => navigate(myItemsRouteFor([shown.category]))}>
+                Go to my items
               </DialogButton>
             </DialogCtas>
           }
         >
-          <b>Your purchase was successful!</b> {name} is on its way to your wallet.
+          Your purchase was successful! {name} is on its way to your wallet.
         </CompleteBody>
       ) : null}
     </DialogShell>,

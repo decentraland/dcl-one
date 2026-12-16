@@ -567,6 +567,7 @@ fn the_families_register_and_render() {
     metrics::revocations(1, 2, 3);
     metrics::usage_index(true, Some(12.5));
     metrics::settlement("remainder", false);
+    metrics::settlement(crate::credits::settlement::SPENT_ELSEWHERE, false);
     let rendered = handle.render();
     for line in [
         "credits_revocations_total{status=\"sent\"} 1",
@@ -575,6 +576,7 @@ fn the_families_register_and_render() {
         "credits_usage_index_ready 1",
         "credits_usage_index_lag_seconds 12.5",
         "credits_settlements_total{kind=\"remainder\",recovered=\"false\"} 1",
+        "credits_settlements_total{kind=\"spent_elsewhere\",recovered=\"false\"} 1",
         "# HELP credits_revocations_total",
     ] {
         assert!(rendered.contains(line), "missing {line}:\n{rendered}");

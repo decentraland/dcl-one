@@ -1,15 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 
 import { useAppSelector } from '../../redux/hooks';
-import { selectAssetCatalog, selectThumbnails } from '../../redux/app';
-import { useAssetTree } from '../../hooks/catalog/useAssetTree';
+import { selectAssetCatalog, selectProjectFiles, selectThumbnails } from '../../redux/app';
 import { useRiggedWearableModels } from '../../hooks/catalog/useRiggedWearableModels';
 import { fetchLatestCatalog, getBuiltInEmote, type Asset } from '../../lib/logic/catalog';
 
 import ProjectView from './ProjectView';
-import { buildBuiltInAnimationsFolder } from './utils';
+import { buildAssetTree, buildBuiltInAnimationsFolder } from './utils';
 
-import type { AssetNodeFolder } from './types';
+import type { AssetNode } from './types';
 
 import './ProjectAssetExplorer.css';
 
@@ -23,22 +22,31 @@ function useBuiltInEmotes(): Asset[] {
   return assets;
 }
 
+// Folders first, then files, each by name.
+const byKindAndName = (a: AssetNode, b: AssetNode) =>
+  a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'folder' ? -1 : 1;
+
+/** The Local Assets tab: the whole scene folder, paths relative to it. */
 function ProjectAssetExplorer() {
-  const files = useAppSelector(selectAssetCatalog) ?? { basePath: '', assets: [] };
+  const projectFiles = useAppSelector(selectProjectFiles);
+  const catalog = useAppSelector(selectAssetCatalog);
   const thumbnails = useAppSelector(selectThumbnails);
-  const paths = useMemo(() => files.assets.map($ => $.path), [files]);
+  // Until the scene folder is listed (or when its host can't list it), the catalog's own files.
+  const paths = useMemo(
+    () => projectFiles?.paths ?? catalog?.assets.map($ => $.path) ?? [],
+    [projectFiles, catalog],
+  );
   const riggedWearables = useRiggedWearableModels(paths);
-  const { tree } = useAssetTree(files, riggedWearables);
   const builtInEmotes = useBuiltInEmotes();
-  const folders = useMemo(() => {
-    const sceneFolders = tree.children.filter(item => item.type === 'folder') as AssetNodeFolder[];
-    if (builtInEmotes.length === 0) return sceneFolders;
-    return [buildBuiltInAnimationsFolder(builtInEmotes), ...sceneFolders];
-  }, [tree, builtInEmotes]);
+  const nodes = useMemo(() => {
+    const sceneNodes = [...buildAssetTree(paths, riggedWearables).children].sort(byKindAndName);
+    if (builtInEmotes.length === 0) return sceneNodes;
+    return [buildBuiltInAnimationsFolder(builtInEmotes), ...sceneNodes];
+  }, [paths, riggedWearables, builtInEmotes]);
 
   return (
     <ProjectView
-      folders={folders}
+      nodes={nodes}
       thumbnails={thumbnails}
     />
   );

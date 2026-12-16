@@ -359,7 +359,7 @@ describe('the purchase dialog', () => {
     expect(h.onSignIn).toHaveBeenCalled()
   })
 
-  it('draws the design’s illustration above Sign in to buy and Purchase in progress, hidden from screen readers', () => {
+  it('draws the design’s illustration above Sign in to buy, Purchase in progress and the Error modal, hidden from screen readers', () => {
     const drawn = (title: string) =>
       screen.getByRole('dialog', { name: title }).querySelector<HTMLImageElement>('[aria-hidden="true"] > img')?.getAttribute('src') ?? ''
     show({ step: 'signIn' })
@@ -367,6 +367,9 @@ describe('the purchase dialog', () => {
     cleanup()
     show({ step: 'pending' })
     expect(drawn('Purchase in progress')).toMatch(/illustration-pending\.png$/)
+    cleanup()
+    show({ step: 'failed', message: 'You declined the signature.', retry: true })
+    expect(drawn('Oops! Something went wrong')).toMatch(/illustration-error-cross\.png$/)
   })
 
   describe('Buy Item with its payment options', () => {

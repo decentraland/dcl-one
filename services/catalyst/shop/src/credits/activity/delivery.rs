@@ -15,7 +15,7 @@ const NO_ACK: &str = "No recorded acknowledgement within 120s of reservation";
 fn destination(kind: &str) -> &'static str {
     if matches!(
         kind,
-        "sale" | "collection" | "daily_summary" | "pack_credited"
+        "sale" | "collection" | "daily_summary" | "pack_credited" | "iap_credited"
     ) {
         "activity"
     } else {
@@ -189,6 +189,7 @@ async fn freeze_payment(conn: &mut sqlx::PgConnection, row: &mut Event, live: bo
         salts.clear();
         row.data["payment"] = serde_json::json!("Payment details unavailable");
         row.data["method"] = serde_json::json!("unknown");
+        row.data["source"] = serde_json::Value::Null;
     }
     row.data["settlementSalts"] = serde_json::json!(salts);
     Ok(())
