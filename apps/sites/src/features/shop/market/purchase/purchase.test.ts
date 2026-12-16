@@ -16,7 +16,7 @@ import { createManaListing, createUsdPeggedListing, type Trade } from "../lib/tr
 import { fakeChain, fakeWallet, noWait, STALL, type FakeWallet } from "../testing";
 import { archiveBid, archivedBidIds, resetArchivedBidsForTests, unarchiveBid } from "../store/archivedBids";
 import { acceptBid, cancelBid, isBidTrade, placeBid } from "./bids";
-import { approvingOnly, offerTotal, OfferTermsChangedError, OfferUnderWayError, readOfferTerms, readOpenOffers } from "./offerAllowance";
+import { approvingOnly, offerTotal, OfferLockUnavailableError, OfferTermsChangedError, OfferUnderWayError, readOfferTerms, readOpenOffers } from "./offerAllowance";
 import { buyTradeWithMana, executeLegacyOrder, manaAllowanceFor } from "./executeOrder";
 import { ensureManaAllowance, resetUnconfirmedApprovalsForTests } from "../lib/mana";
 import { metaTransactionTypedData } from "../lib/metaTx";
@@ -33,7 +33,11 @@ let restore: (() => void) | null = null;
 const originalFetch = globalThis.fetch;
 let relayed: { params: [string, Hex] }[] = [];
 
+const withLocks = (get: () => unknown) => vi.stubGlobal("navigator", Object.defineProperty(Object.create(navigator), "locks", { get, configurable: true }));
+
 beforeEach(() => {
+  const locks = createFakeLocks();
+  withLocks(() => locks);
   resetUnconfirmedApprovalsForTests();
   relayed = [];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
@@ -50,6 +54,7 @@ afterEach(() => {
   restore?.();
   restore = null;
   globalThis.fetch = originalFetch;
+  vi.unstubAllGlobals();
 });
 
 describe("bids are MANA only", () => {
@@ -329,7 +334,6 @@ describe("bids are MANA only", () => {
   });
 
   it("lets one offer out at a time across tabs, and counts it before the next goes", async () => {
-    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { locks: createFakeLocks() }));
     const wallet = fakeWallet();
     let allowance = manaFromWhole(100) as bigint;
     restore = fakeChain({
@@ -385,7 +389,41 @@ describe("bids are MANA only", () => {
       expect(approved()).toEqual([MARKET, manaFromWhole(180)]);
     } finally {
       setShopClient(null);
-      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each<[string, () => unknown]>([
+    ["has no Web Locks", () => undefined],
+    ["won't let them be read", () => { throw new DOMException("no", "SecurityError"); }],
+    ["refuses the lock", () => ({ request: async () => { throw new DOMException("no", "InvalidStateError"); } })],
+  ])("sends no offer when the browser %s, even one already covered", async (_, locks) => {
+    withLocks(locks);
+    for (const allowance of [0n, manaFromWhole(100) as bigint]) {
+      const placed = await place(none, allowance);
+      expect(placed.error).toBeInstanceOf(OfferLockUnavailableError);
+      nothingSent(placed);
+    }
+  });
+
+  it("lets the next offer go after one whose post was refused", async () => {
+    const wallet = fakeWallet();
+    restore = fakeChain({ contracts: { [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n }, [MANA_POLYGON]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "allowance" ? manaFromWhole(100) : 0n) } } });
+    const { setShopClient } = await import("@play/shop/api");
+    const { fakeShop } = await import("../testing");
+    let refused = 1;
+    setShopClient(
+      fakeShop([
+        { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0 } } }) },
+        { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => (refused-- > 0 ? { status: 503, body: { ok: false, message: "down" } } : { status: 201, body: { ok: true, data: { ...(body as object), id: "t-1", contract: MARKET } } }) },
+      ]).client,
+    );
+    try {
+      const terms = await readOfferTerms(wallet.address, CHAIN.POLYGON);
+      const send = () => placeBid({ review: reviewAttempt(), provider: wallet, target: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42" }, priceWei: manaFromWhole(3), expiresAtMs: Date.now() + 86_400_000, terms, wait: noWait });
+      await expect(send()).rejects.not.toBeInstanceOf(OfferUnderWayError);
+      expect((await send()).id).toBe("t-1");
+    } finally {
+      setShopClient(null);
     }
   });
 

@@ -6,7 +6,7 @@
 import { encodeFunctionData } from "viem";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
-import { pageLocks, webLock } from "@web-core/web-lock";
+import { pageLocks } from "@web-core/web-lock";
 import { shopClient } from "@play/shop/api";
 import type { ChainId } from "@shop/model/chain";
 import { parseManaWei, type ManaWei } from "@shop/model/money";
@@ -47,20 +47,32 @@ export class OfferUnderWayError extends Error {
   }
 }
 
+/** The browser can't tell whether another offer is going out. Nothing was asked of the wallet. */
+export class OfferLockUnavailableError extends Error {
+  override name = "OfferLockUnavailableError";
+  constructor() {
+    super("This browser can't make sure your offers go out one at a time, so nothing was sent. Try an up-to-date browser.");
+  }
+}
+
 /**
  * Runs `send` as the only offer of this browser's tabs that draws on the allowance in `scope`: two at once would each miss
  * the other, not published yet, and leave the allowance short of both. One that finds another under way is refused rather
- * than left waiting, since the other may sit at its wallet's prompt. A browser without Web Locks sends without it.
+ * than left waiting, since the other may sit at its wallet's prompt. Without Web Locks nothing is sent, as Ethereum's
+ * purchases do (`ethereum/lock.ts`).
  */
 export async function oneOfferAtATime<T>({ account, chainId, spender }: Pick<OfferTerms, "account" | "chainId" | "spender">, send: () => Promise<T>): Promise<T> {
   const locks = pageLocks();
-  if (!locks) return send();
-  const release = await webLock(locks, `dcl:shop:offer:${chainId}:${spender.toLowerCase()}:${account.toLowerCase()}`);
-  if (!release) throw new OfferUnderWayError();
+  if (!locks) throw new OfferLockUnavailableError();
+  let answered = false;
   try {
-    return await send();
-  } finally {
-    release();
+    return (await locks.request(`dcl:shop:offer:${chainId}:${spender.toLowerCase()}:${account.toLowerCase()}`, { ifAvailable: true }, (lock) => {
+      answered = true;
+      if (!lock) throw new OfferUnderWayError();
+      return send();
+    })) as T;
+  } catch (error) {
+    throw answered ? error : new OfferLockUnavailableError();
   }
 }
 
