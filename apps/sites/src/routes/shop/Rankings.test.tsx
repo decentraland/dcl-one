@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { BOOK } from "@shop/payment/fixtures";
@@ -62,8 +62,8 @@ describe("Rankings (upstream marketplace home RankingsTable)", () => {
   });
 
   it("says so when a period has no sales, and clears the filters", async () => {
-    mountShop({
-      path: "/shop/rankings",
+    const { router } = mountShop({
+      path: "/shop/rankings#rankings-wearables-week-most_sales",
       who: "web3",
       routes: [
         { method: "GET", path: /^\/v1\/volume\//, reply: () => ({ body: { data: VOLUME } }) },
@@ -74,6 +74,9 @@ describe("Rankings (upstream marketplace home RankingsTable)", () => {
     expect(await screen.findByText("No results found for these filters")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     expect(screen.getByRole("combobox", { name: /^Rarity/ })).toHaveTextContent("All");
+    // The link says the same, so a reload doesn't bring the old sort back.
+    expect(screen.getByRole("combobox", { name: /^Sort by/ })).toHaveTextContent("Volume (MANA)");
+    expect(router.state.location.hash).toBe("#rankings-wearables-week-most_volume");
   });
 
   it("filters the items by category and rarity, and sorts them", async () => {
@@ -99,6 +102,50 @@ describe("Rankings (upstream marketplace home RankingsTable)", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Creators" }));
     expect(screen.queryByRole("combobox", { name: /^Category/ })).toBeNull();
     expect(screen.getByRole("combobox", { name: /^Sort by/ })).toHaveTextContent("Items (quantity)");
+  });
+
+  it("keeps a link by day: it is shown as chosen, asked for, and can be left with the keyboard", async () => {
+    const { shop, router } = mountShop({
+      path: "/shop/rankings#rankings-creators-day-most_sales",
+      who: "signedOut",
+      routes: [{ method: "GET", path: /^\/v1\/rankings\//, reply: () => ({ body: { data: CREATOR_RANKS } }) }],
+    });
+    const asked = () => shop.requests.filter((r) => r.url.pathname.includes("/v1/rankings/")).at(-1)!.url.pathname;
+    await waitFor(() => expect(asked()).toMatch(/\/creators\/day$/));
+    const period = screen.getByRole("tablist", { name: "Period" });
+    const day = within(period).getByRole("tab", { name: "1 day" });
+    expect(day).toHaveAttribute("aria-selected", "true");
+    // The only one of the group in the tab order.
+    expect(within(period).getAllByRole("tab").filter((tab) => tab.tabIndex === 0)).toEqual([day]);
+    act(() => day.focus());
+    fireEvent.keyDown(day, { key: "ArrowRight" });
+    expect(within(period).getByRole("tab", { name: "7 days" })).toHaveFocus();
+    await waitFor(() => expect(asked()).toMatch(/\/creators\/week$/));
+    expect(router.state.location.hash).toBe("#rankings-creators-week-most_sales");
+  });
+
+  it("offers no day without such a link", async () => {
+    mountShop({ path: "/shop/rankings", who: "signedOut", routes: [{ method: "GET", path: /^\/v1\/rankings\//, reply: () => ({ body: { data: ITEM_RANKS } }) }, catalog] });
+    await screen.findByText("Item 7");
+    expect(screen.queryByRole("tab", { name: "1 day" })).toBeNull();
+  });
+
+  it("keeps the filters when Home chooses the open ranking again, and drops them with another ranking", async () => {
+    mountShop({ path: "/shop/rankings", who: "signedOut", routes: [{ method: "GET", path: /^\/v1\/rankings\//, reply: () => ({ body: { data: ITEM_RANKS } }) }, catalog] });
+    await screen.findByText("Item 7");
+    for (const [filter, option] of [[/^Category/, "Eyewear"], [/^Rarity/, "Mythic"]] as const) {
+      fireEvent.click(screen.getByRole("combobox", { name: filter }));
+      fireEvent.click(await screen.findByRole("option", { name: option }));
+    }
+    const wearables = screen.getByRole("tab", { name: "Wearables" });
+    act(() => wearables.focus());
+    fireEvent.keyDown(wearables, { key: "Home" });
+    expect(screen.getByRole("combobox", { name: /^Category/ })).toHaveTextContent("Eyewear");
+    expect(screen.getByRole("combobox", { name: /^Rarity/ })).toHaveTextContent("Mythic");
+    fireEvent.keyDown(wearables, { key: "ArrowRight" });
+    expect(screen.getByRole("tab", { name: "Emotes" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("combobox", { name: /^Category/ })).toHaveTextContent("All");
+    expect(screen.getByRole("combobox", { name: /^Rarity/ })).toHaveTextContent("All");
   });
 
   it("keeps the name and the volume on a phone, with the rest in a line under the name", async () => {

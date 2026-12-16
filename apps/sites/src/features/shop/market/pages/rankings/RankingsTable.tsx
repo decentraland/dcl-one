@@ -46,6 +46,8 @@ const TIMEFRAMES: { value: AnalyticsTimeframe; label: string }[] = [
   { value: "month", label: "30 days" },
   { value: "all", label: "All time" },
 ];
+/** A period only a link can ask for (#rankings-creators-day-…): offered while the page was opened with it. */
+const DAY: (typeof TIMEFRAMES)[number] = { value: "day", label: "1 day" };
 const SORTS: { value: RankingsSortBy; label: string }[] = [
   { value: "most_volume", label: "Volume (MANA)" },
   { value: "most_sales", label: "Items (quantity)" },
@@ -217,6 +219,7 @@ export default function RankingsTable() {
   const mobile = useMediaQuery("(max-width: 767px)");
   const [entity, setEntity] = useState<RankingEntity>("wearables");
   const [timeframe, setTimeframe] = useState<AnalyticsTimeframe>("week");
+  const [byDay, setByDay] = useState(false);
   const [filters, setFilters] = useState<Filters>({ sortBy: "most_volume" });
   const sectionRef = useRef<HTMLElement>(null);
 
@@ -225,6 +228,7 @@ export default function RankingsTable() {
     if (!parsed) return;
     setEntity(parsed.entity);
     setTimeframe(parsed.timeframe);
+    setByDay(parsed.timeframe === DAY.value);
     setFilters({ sortBy: parsed.sortBy });
     sectionRef.current?.scrollIntoView?.({ behavior: "smooth" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -239,6 +243,8 @@ export default function RankingsTable() {
     navigate({ pathname: location.pathname, search: location.search, hash: `${TABS_PREFIX}${e}-${tf}-${sortBy}` }, { replace: true, preventScrollReset: true });
 
   const onTab = (e: RankingEntity) => {
+    // Home or End on the open ranking chooses it again: its filters stay.
+    if (e === entity) return;
     setEntity(e);
     setFilters({ sortBy: filters.sortBy });
     setHash(e, timeframe, filters.sortBy);
@@ -251,6 +257,10 @@ export default function RankingsTable() {
     const sortBy = v as RankingsSortBy;
     setFilters({ ...filters, sortBy });
     setHash(entity, timeframe, sortBy);
+  };
+  const onClear = () => {
+    setFilters({ sortBy: "most_volume" });
+    setHash(entity, timeframe, "most_volume");
   };
   const onFilter = (name: "category" | "rarity") => (v: string) => setFilters({ ...filters, [name]: v === ALL ? undefined : v });
 
@@ -276,7 +286,7 @@ export default function RankingsTable() {
         data-testid="shop-empty"
         title="No results found for these filters"
         subtitle="Clear the filters or choose different ones."
-        actions={[{ label: "Clear filters", onClick: () => setFilters({ sortBy: "most_volume" }) }]}
+        actions={[{ label: "Clear filters", onClick: onClear }]}
       />
     );
     if (data.kind === "items") return <Table label={label} columns={itemColumns(entity === "emotes", mobile)} rows={data.rows} rowKey={(r) => r.rank.id} empty={empty} />;
@@ -290,7 +300,7 @@ export default function RankingsTable() {
       rankings={RANKINGS}
       ranking={entity}
       onRanking={onTab}
-      periods={TIMEFRAMES}
+      periods={byDay ? [DAY, ...TIMEFRAMES] : TIMEFRAMES}
       period={timeframe}
       onPeriod={onTimeframe}
       filters={shownFilters}

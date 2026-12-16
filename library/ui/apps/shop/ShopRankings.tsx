@@ -69,13 +69,13 @@ export function ShopRankingsView<R extends string, P extends string>({
             variant="plain"
             label={label}
             selected={ranking === value}
-            id={`${id}-${value}`}
+            id={`${id}-ranking-${value}`}
             aria-controls={`${id}-panel`}
             onClick={() => onRanking(value)}
           />
         ))}
       </TabsBar>
-      <div role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-${ranking}`} className={styles.panel}>
+      <div role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-ranking-${ranking}`} className={styles.panel}>
         <div className={styles.bar}>
           <TabsBar label="Period" variant="pill">
             {periods.map(({ value, label }) => (
@@ -84,6 +84,7 @@ export function ShopRankingsView<R extends string, P extends string>({
                 variant="pill"
                 label={label}
                 selected={period === value}
+                id={`${id}-period-${value}`}
                 aria-controls={`${id}-rows`}
                 onClick={() => onPeriod(value)}
               />
@@ -102,7 +103,9 @@ export function ShopRankingsView<R extends string, P extends string>({
             ))}
           </div>
         </div>
-        <div id={`${id}-rows`}>{children}</div>
+        <div role="tabpanel" id={`${id}-rows`} aria-labelledby={`${id}-period-${period}`}>
+          {children}
+        </div>
       </div>
     </section>
   )
@@ -110,14 +113,19 @@ export function ShopRankingsView<R extends string, P extends string>({
 
 /** A column's name with an (i) that explains it on hover and focus. */
 export function ShopRankingsColumnName({ children, tip }: { children: string; tip: string }) {
+  const tipId = useId()
   return (
     <span className={styles.column}>
       {children}
       <Tooltip content={tip} maxWidth={240} keepInViewport portal>
-        <button type="button" className={styles.info} aria-label={`About ${children}`}>
+        <button type="button" className={styles.info} aria-label={`About ${children}`} aria-describedby={tipId}>
           <GeneralInfoButton size={14} aria-hidden />
         </button>
       </Tooltip>
+      {/* The tip describes its own wrapper while it is open; this describes the button, always. */}
+      <span id={tipId} hidden>
+        {tip}
+      </span>
     </span>
   )
 }
