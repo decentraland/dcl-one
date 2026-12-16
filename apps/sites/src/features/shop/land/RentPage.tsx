@@ -285,7 +285,7 @@ export default function RentPage(props: RentPageProps) {
               wallet.session.kind !== "web3" ? (
                 <ManaGuidance
                   guidance={view.guidance!}
-                  required={total !== null ? (total as ManaWei) : null}
+                  required={parseManaWei(total)}
                   reasons={view.reasons}
                   item={{ name: result.nft.name, href: tokenHref }}
                   returnTo={here}

@@ -16,7 +16,7 @@ import {
   type RentalStatus,
 } from "@shop/land/rentalTerms";
 import { unwrapRentalResponse } from "@shop/land/rentalListings";
-import { mulMana, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
+import { mulMana, parseManaWei, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { parseAbi, parseUnits, type Hex } from "viem";
 
@@ -311,6 +311,7 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
   if (!period) throw new RentalInputError("Select a rental period");
   const cost = pricePerRent(period);
   if (cost > input.agreedWei) throw new RentalInputError("The rental price changed. Review it before renting.");
+  if (parseManaWei(cost) === null) throw new RentalInputError("This LAND can't be rented: its price is too large.");
   const network = landNetwork(asset.chainId);
   const category = landCategoryOf(asset.contractAddress);
   if (!category) throw new RentalInputError("Only LAND and estates can be rented");

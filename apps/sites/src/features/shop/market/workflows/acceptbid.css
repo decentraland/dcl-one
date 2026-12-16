@@ -65,6 +65,11 @@
   align-items: center;
   gap: 12px;
 }
+.shop-ta .shop-bids__reason {
+  margin: var(--dcl-space-4) 0 0;
+  color: var(--dcl-text-secondary);
+  font-size: var(--dcl-font-size-body-xs);
+}
 /* What can be done with a bid, lined up at the rows' end. */
 .shop-ta .shop-bids__actions {
   display: flex;
