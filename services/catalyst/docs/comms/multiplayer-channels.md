@@ -447,14 +447,19 @@ pod that has already stopped. Scene pods must have no access to this listener.
 A successful creation, failure stamp or controller-initiated deletion triggers a log for the
 affected execution. Drains, evictions and manual deletes can leave no final record.
 To report a restart, one replica first patches `logged-restarts` using the observed resource
-version. Several restarts between passes yield one summary with the latest known exit cause.
+version. On a timeout, transport error or 5xx response, it reads the pod once and sends
+the summary only if the pod UID and counts match and Kubernetes still attributes the
+annotation to that attempt's unique field manager. If ownership cannot be confirmed,
+the summary can be lost. Several restarts between passes yield one summary with the
+latest known exit cause.
 The first observation can include restarts since pod creation. A summary with only normal
 exits uses INFO. The service instance ID is the pod name, matching the supervisor.
 Records use source `engine`, a fresh event UUID and a fixed `[scene controller]` prefix.
 They contain no Kubernetes status messages or credentials. The prefix is a search aid.
 
 Each replica queues up to 128 records and sends each once with a three-second HTTP timeout.
-Restart claims stop entering the queue when it is half full. A refused claim other than a
+Restart claims stop entering the queue when it is half full. If token preparation fails,
+that replica waits ten seconds before retrying a restart for the pod. A refusal other than a
 conflict or missing pod backs off for a minute on that replica. At shutdown, exports may
 drain for up to ten seconds while in-flight mints finish.
 Missing observations, queue saturation, interruptions after claiming a report, collector

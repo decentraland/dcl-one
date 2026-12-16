@@ -634,13 +634,18 @@ impl Pods {
         name: &str,
         version: &str,
         counts: &str,
+        manager: &str,
     ) -> kube::Result<()> {
         let patch = serde_json::json!({"metadata":{
             "resourceVersion":version,
             "annotations":{(crate::assignment::ANNOTATION_LOGGED_RESTARTS):counts}
         }});
+        let params = PatchParams {
+            field_manager: Some(manager.into()),
+            ..Default::default()
+        };
         self.api
-            .patch(name, &PatchParams::default(), &Patch::Merge(&patch))
+            .patch(name, &params, &Patch::Merge(&patch))
             .await
             .map(|_| ())
     }

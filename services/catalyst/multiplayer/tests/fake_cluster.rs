@@ -87,6 +87,8 @@ struct World {
     claim_barrier: Option<Arc<tokio::sync::Barrier>>,
     claim_results: Vec<u16>,
     refuse_claim: bool,
+    stall_claim_response: bool,
+    export_attempts: usize,
     delete_conflicts: usize,
 }
 
@@ -188,6 +190,7 @@ async fn delete_pod(
 async fn patch_pod(
     State(w): State<Shared>,
     Path((_, name)): Path<(String, String)>,
+    Query(query): Query<HashMap<String, String>>,
     Json(patch): Json<Value>,
 ) -> Response {
     let claim =
@@ -198,7 +201,21 @@ async fn patch_pod(
             barrier.wait().await;
         }
     }
-    let mut w = w.lock();
+    let stall = claim && w.lock().stall_claim_response;
+    let response = apply_patch(&mut w.lock(), name, patch, claim, &query);
+    if stall {
+        std::future::pending::<()>().await;
+    }
+    response
+}
+
+fn apply_patch(
+    w: &mut World,
+    name: String,
+    patch: Value,
+    claim: bool,
+    query: &HashMap<String, String>,
+) -> Response {
     if claim && w.refuse_claim {
         w.claim_results.push(403);
         return status(403, "Forbidden");
@@ -218,6 +235,12 @@ async fn patch_pod(
         w.claim_results.push(200);
     }
     let pod = w.pods.get_mut(&name).unwrap();
+    if claim {
+        pod["metadata"]["managedFields"] = json!([{
+            "manager": query["fieldManager"], "operation":"Update", "fieldsType":"FieldsV1",
+            "fieldsV1":{"f:metadata":{"f:annotations":{(format!("f:{}", assignment::ANNOTATION_LOGGED_RESTARTS)): {}}}}
+        }]);
+    }
     for (k, v) in patch["metadata"]["annotations"].as_object().unwrap() {
         let annotations = pod["metadata"]["annotations"].as_object_mut().unwrap();
         if v.is_null() {
@@ -2317,9 +2340,11 @@ async fn capture_lifecycle_with_token(
     ));
     std::fs::write(&token.0, "test-1").unwrap();
     let path = token.0.clone();
+    let world = h.world.clone();
     let app = axum::Router::new().route(
         "/v1/logs",
         post(move |headers: HeaderMap, Json(request): Json<Value>| {
+            world.lock().export_attempts += 1;
             let token = token.clone();
             async move {
                 let expected = std::fs::read_to_string(&token.0).unwrap();
@@ -2490,7 +2515,27 @@ async fn a_normal_restart_is_informational_and_failure_can_recall_a_previous_oom
 }
 
 #[tokio::test]
-async fn unavailable_token_leaves_the_restart_for_a_replica_with_a_valid_token() {
+async fn only_the_winning_replica_exports_when_both_claim_responses_time_out() {
+    let mut h = harness().await;
+    h.world.lock().rooms.insert("5,5".into(), vec![]);
+    h.controller.handle_event(&join(SCENE_A)).await;
+    let (mut rx, _path) = capture_lifecycle_with_token(&mut h).await;
+    h.world.lock().stall_claim_response = true;
+    h.world.lock().claim_barrier = Some(Arc::new(tokio::sync::Barrier::new(2)));
+    h.edit_pod(SCENE_A, |pod| {
+        pod["status"]["containerStatuses"][0]["restartCount"] = json!(1);
+    });
+    h.controller.reconcile().await.unwrap();
+    h.second.reconcile().await.unwrap();
+    tokio::join!(h.controller.drain_lifecycle(), h.second.drain_lifecycle());
+    assert_eq!(h.world.lock().claim_results, [200, 409]);
+    assert_eq!(h.world.lock().export_attempts, 1);
+    assert!(rx.try_recv().is_ok());
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn unavailable_token_leaves_the_restart_unclaimed_until_the_token_is_restored() {
     for bad_token in [None, Some("  "), Some("bad\r\nheader"), Some("bad token")] {
         let mut h = harness().await;
         h.world.lock().rooms.insert("5,5".into(), vec![]);

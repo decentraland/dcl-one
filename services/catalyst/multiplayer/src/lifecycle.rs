@@ -12,6 +12,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
 const CAPACITY: usize = 128;
+const TOKEN_BACKOFF: Duration = Duration::from_secs(10);
+const CLAIM_TIMEOUT: Duration = Duration::from_secs(3);
 const CLAIM_BACKOFF: Duration = Duration::from_secs(60);
 
 pub(crate) struct Lifecycle {
@@ -28,9 +30,30 @@ struct Report {
 }
 
 struct RestartClaim {
+    uid: String,
     name: String,
     version: String,
     counts: String,
+}
+
+impl RestartClaim {
+    fn owns_marker(&self, pod: &Pod, manager: &str) -> bool {
+        let metadata = &pod.metadata;
+        metadata.uid.as_ref() == Some(&self.uid)
+            && metadata
+                .annotations
+                .as_ref()
+                .and_then(|a| a.get(ANNOTATION_LOGGED_RESTARTS))
+                == Some(&self.counts)
+            && metadata.managed_fields.iter().flatten().any(|entry| {
+                entry.manager.as_deref() == Some(manager)
+                    && entry.fields_v1.as_ref().is_some_and(|fields| {
+                        fields.0["f:metadata"]["f:annotations"]
+                            .get(format!("f:{ANNOTATION_LOGGED_RESTARTS}"))
+                            .is_some()
+                    })
+            })
+    }
 }
 
 // Prepare the request before claiming a restart. Token projection can be temporarily
@@ -96,19 +119,36 @@ impl Lifecycle {
                     prepare_request(&client, &url, &token_path, &report.payload).await
                 else {
                     if let Some(claim) = report.claim {
-                        claims.lock().remove(&claim.name);
+                        claims
+                            .lock()
+                            .insert(claim.name, Some(Instant::now() + TOKEN_BACKOFF));
                     }
                     tracing::warn!("could not prepare authenticated scene lifecycle request");
                     continue;
                 };
                 if let Some(claim) = report.claim {
                     // A concurrent write leaves the new snapshot for the next pass.
-                    match tokio::time::timeout(
-                        Duration::from_secs(3),
-                        pods.claim_restarts(&claim.name, &claim.version, &claim.counts),
+                    let manager = format!("restart-log-{}", uuid::Uuid::new_v4());
+                    let mut result = tokio::time::timeout(
+                        CLAIM_TIMEOUT,
+                        pods.claim_restarts(&claim.name, &claim.version, &claim.counts, &manager),
                     )
-                    .await
+                    .await;
+                    // A timed-out PATCH may have committed. The counts alone cannot
+                    // distinguish this write from another replica's identical claim.
+                    let ambiguous = match &result {
+                        Ok(Ok(())) => false,
+                        Ok(Err(kube::Error::Api(e))) => e.code >= 500,
+                        _ => true,
+                    };
+                    if ambiguous
+                        && let Ok(Ok(Some(pod))) =
+                            tokio::time::timeout(CLAIM_TIMEOUT, pods.get(&claim.name)).await
+                        && claim.owns_marker(&pod, &manager)
                     {
+                        result = Ok(Ok(()));
+                    }
+                    match result {
                         Ok(Ok(())) => {
                             claims.lock().remove(&claim.name);
                         }
@@ -196,8 +236,11 @@ impl Lifecycle {
 
     /// Kubernetes exposes only the latest exit. A jump in counts is one summary per pod.
     pub(crate) fn restarts(&self, pod: &Pod) {
-        let (Some(name), Some(version)) = (&pod.metadata.name, &pod.metadata.resource_version)
-        else {
+        let (Some(name), Some(version), Some(uid)) = (
+            &pod.metadata.name,
+            &pod.metadata.resource_version,
+            &pod.metadata.uid,
+        ) else {
             return;
         };
         if pod.metadata.deletion_timestamp.is_some()
@@ -259,6 +302,7 @@ impl Lifecycle {
             &lines.join(" "),
             error,
             Some(RestartClaim {
+                uid: uid.clone(),
                 name: name.clone(),
                 version: version.clone(),
                 counts: format!("{engine},{supervisor}"),
@@ -266,19 +310,27 @@ impl Lifecycle {
         );
     }
 
+    fn reserve_restart(&self, name: &str) -> bool {
+        let mut claims = self.claims.lock();
+        let now = Instant::now();
+        claims.retain(|_, retry| retry.is_none_or(|at| at > now));
+        // Leave half the queue for starts, stops and failures during admission outages.
+        if self.tx.capacity() <= CAPACITY / 2
+            || claims.len() >= CAPACITY
+            || claims.contains_key(name)
+        {
+            return false;
+        }
+        claims.insert(name.to_owned(), None);
+        true
+    }
+
     fn emit(&self, a: &Assignment, message: &str, error: bool, claim: Option<RestartClaim>) {
-        if let Some(c) = &claim {
-            let mut claims = self.claims.lock();
-            let now = Instant::now();
-            claims.retain(|_, retry| retry.is_none_or(|at| at > now));
-            // Leave half the queue for starts, stops and failures during admission outages.
-            if self.tx.capacity() <= CAPACITY / 2
-                || claims.len() >= CAPACITY
-                || claims.contains_key(&c.name)
-            {
-                return;
-            }
-            claims.insert(c.name.clone(), None);
+        if claim
+            .as_ref()
+            .is_some_and(|c| !self.reserve_restart(&c.name))
+        {
+            return;
         }
         let attr = |key: &str, value: &str| json!({"key":key,"value":{"stringValue":value}});
         let (severity, level) = if error { ("ERROR", 17) } else { ("INFO", 9) };
@@ -304,4 +356,36 @@ impl Lifecycle {
             tracing::warn!("scene lifecycle export queue unavailable");
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn missing_token_blocks_only_that_restart_for_ten_seconds() -> anyhow::Result<()> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let config = kube::Config::new("http://127.0.0.1:1".parse()?);
+    let pods = Pods::new(kube::Client::try_from(config)?, "scenes");
+    let logs = Lifecycle::spawn(
+        "http://127.0.0.1:1/v1/logs",
+        std::path::PathBuf::new(),
+        pods,
+    )?;
+    assert!(logs.reserve_restart("scene-a"));
+    logs.tx
+        .try_send(Report {
+            claim: Some(RestartClaim {
+                uid: "a".into(),
+                name: "scene-a".into(),
+                version: "1".into(),
+                counts: "1,0".into(),
+            }),
+            payload: Value::Null,
+        })
+        .map_err(|_| anyhow::anyhow!("test queue unavailable"))?;
+    // Join the worker so the token read has completed before advancing the clock.
+    logs.drain().await;
+    tokio::time::advance(Duration::from_secs(9)).await;
+    assert!(!logs.reserve_restart("scene-a"));
+    assert!(logs.reserve_restart("scene-b"));
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(logs.reserve_restart("scene-a"));
+    Ok(())
 }
