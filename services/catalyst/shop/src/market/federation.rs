@@ -1008,10 +1008,12 @@ pub fn spawn_job(state: &std::sync::Arc<MarketplaceState>, jobs: &Jobs) {
     let cfg = PeriodicCfg::every(Duration::from_secs(300))
         .with_jitter(Duration::from_secs(30))
         .with_error_backoff(Duration::from_secs(900));
-    jobs.spawn_periodic_leased("market-fed-nonce-sweep", cfg, move |_ctx| {
+    jobs.register_expiry("market-fed-nonce-sweep", cfg, move |ctx| {
         let pool = pool.clone();
         async move {
-            crate::fed::sweep_nonces(&pool, NONCES, chrono::Utc::now().timestamp()).await?;
+            let deleted =
+                crate::fed::sweep_nonces(&pool, NONCES, chrono::Utc::now().timestamp()).await?;
+            ctx.progress(format!("{deleted} expired nonces deleted"));
             Ok(())
         }
     });

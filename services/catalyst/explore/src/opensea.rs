@@ -671,7 +671,8 @@ pub async fn expire(pool: &PgPool, now: NaiveDateTime) -> anyhow::Result<u64> {
     for _ in 0..EXPIRY_MAX_BATCHES {
         let n = sqlx::query(
             "DELETE FROM explore.opensea_nft WHERE ctid IN
-                 (SELECT ctid FROM explore.opensea_nft WHERE resolved_at < $1 LIMIT $2)",
+                 (SELECT ctid FROM explore.opensea_nft WHERE resolved_at < $1 LIMIT $2 FOR UPDATE SKIP LOCKED)
+               AND resolved_at < $1",
         )
         .bind(cutoff)
         .bind(EXPIRY_BATCH)

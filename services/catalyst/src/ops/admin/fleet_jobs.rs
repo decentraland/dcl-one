@@ -157,6 +157,7 @@ impl Publisher {
         let mut reports = jobs.report();
         reports.extend(jobs.file_maintenance_reports());
         reports.extend(jobs.delivery_reports());
+        reports.extend(jobs.expiry_reports());
         let mut held = jobs.leases().map(|l| l.observations()).unwrap_or_default();
         held.sort_unstable_by_key(|l| l.acquisition);
         let full =
@@ -217,7 +218,8 @@ fn samples(
         .map(|r| r.name)
         .collect();
     let mut matched = HashSet::new();
-    let handlers = jobs.delivery_names();
+    let mut handlers = jobs.delivery_names();
+    handlers.extend(jobs.expiry_names());
     let mut samples: Vec<_> = reports
         .iter()
         .map(|j| {
@@ -656,7 +658,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dispatch_reports_one_local_job_and_identifies_its_held_handler_lease() {
+    async fn dispatch_reports_local_jobs_and_identifies_their_held_handler_leases() {
         let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
             return;
         };
@@ -671,28 +673,38 @@ mod tests {
                 std::future::ready(Ok(()))
             },
         );
+        let expired = Arc::new(tokio::sync::Notify::new());
+        let signal = expired.clone();
+        jobs.register_expiry(
+            "test-expiry",
+            PeriodicCfg::every(Duration::from_secs(60)),
+            move |_| {
+                signal.notify_one();
+                std::future::ready(Ok(()))
+            },
+        );
+        jobs.start_expiry_dispatcher();
         jobs.start_notification_dispatcher();
-        tokio::time::timeout(Duration::from_secs(10), ran.notified())
-            .await
-            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            ran.notified().await;
+            expired.notified().await;
+        })
+        .await
+        .unwrap();
         publish(&pool, &jobs, Uuid::new_v4(), "replica")
             .await
             .unwrap();
         let report = read(&pool).await.unwrap();
-        let dispatcher = report
-            .jobs
-            .iter()
-            .find(|j| j.job.name == "notification-dispatch")
-            .unwrap();
-        assert!(!dispatcher.job.fleet_wide);
-        let handler = report
-            .jobs
-            .iter()
-            .find(|j| j.job.name == "test-email")
-            .unwrap();
-        assert_eq!(handler.job.state, "handler");
-        assert_eq!(handler.job.passes, 1);
-        assert_eq!(handler.lease_observation, "held");
+        for name in ["notification-dispatch", "expiry-dispatch"] {
+            let dispatcher = report.jobs.iter().find(|j| j.job.name == name).unwrap();
+            assert!(!dispatcher.job.fleet_wide);
+        }
+        for name in ["test-email", "test-expiry"] {
+            let handler = report.jobs.iter().find(|j| j.job.name == name).unwrap();
+            assert_eq!(handler.job.state, "handler");
+            assert_eq!(handler.job.passes, 1);
+            assert_eq!(handler.lease_observation, "held");
+        }
         assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 

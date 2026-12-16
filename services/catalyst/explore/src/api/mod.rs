@@ -837,7 +837,7 @@ impl State {
         self.auth_sockets.spawn(self, jobs);
         self.spawn_projection_reload(jobs, projection_reload::RELOAD_INTERVAL);
         let pool = self.pool.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_expiry(
             "opensea-cache-expiry",
             PeriodicCfg::every(Duration::from_secs(3600)).after_first_interval(),
             move |ctx| {

@@ -18,8 +18,8 @@
 //! with [`Jobs::new`] and no leases (tests, a node
 //! that never runs a second process) runs them unconditionally.
 //!
-//! The local notification dispatcher runs fleet-wide handlers registered
-//! through [`Jobs::register_delivery`]. Each handler follows the same lease
+//! Separate notification and expiry dispatchers run handlers registered with
+//! [`Jobs::register_delivery`] and [`Jobs::register_expiry`]. Each follows the lease
 //! rules as an independent periodic job.
 //!
 //! The lease keeps a fleet-wide job to one runner at a time only up to its
@@ -336,6 +336,7 @@ pub struct Jobs {
     wakes: wake::Wakes,
     deliveries: Mutex<dispatch::Deliveries>,
     files: Mutex<dispatch::FileOperations>,
+    expiries: Mutex<dispatch::Expiries>,
 }
 
 impl Default for Jobs {
@@ -358,6 +359,7 @@ impl Jobs {
             wakes: wake::Wakes::default(),
             deliveries: Mutex::default(),
             files: Mutex::default(),
+            expiries: Mutex::default(),
         }
     }
 
@@ -377,6 +379,7 @@ impl Jobs {
             wakes: wake::Wakes::default(),
             deliveries: Mutex::default(),
             files: Mutex::default(),
+            expiries: Mutex::default(),
         }
         .with_wake_pool(pool);
         let keepalive = leases.settings.keepalive;
