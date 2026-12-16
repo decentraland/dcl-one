@@ -61,37 +61,10 @@
 .shop-items__empty-body b {
   font-weight: 600;
 }
-.shop-items .shop-items__empty-cta {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
+.shop-items__empty-cta {
   width: 310px;
   max-width: 100%;
-  height: 52px;
   margin-bottom: 16px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 12px;
-  font-family: inherit;
-  font-weight: 600;
-  font-size: 15px;
-  line-height: 24px;
-  letter-spacing: 0.46px;
-  text-transform: uppercase;
-  cursor: pointer;
-  transition: background 0.15s ease;
-  /* As upstream's EmptyState CTA (shop@71433483): the glass fill, stronger on hover. */
-  background: rgba(255, 255, 255, 0.2);
-  color: #fcfcfc;
-}
-.shop-items .shop-items__empty-cta:hover,
-.shop-items .shop-items__empty-cta:active {
-  background: rgba(255, 255, 255, 0.3);
-}
-.shop-items .shop-items__empty-cta:focus-visible {
-  outline: 2px solid #fcfcfc;
-  outline-offset: 2px;
 }
 @media (max-width: 768px) {
   .shop-items__empty-art {

@@ -260,6 +260,15 @@ describe('shop opened on an item', () => {
     host.inWorldShop = false
     const h = await world()
     expect(h.session().shop.openItem).toBeUndefined()
+    expect(h.session().shop.show).toBeUndefined()
+  })
+
+  it("opens the Shop on its first page for a surface's own Shop button, and never closes it", async () => {
+    const h = await world()
+    act(() => h.session().shop.show?.())
+    await waitFor(() => expect(h.session().shop).toMatchObject({ open: true, item: null }))
+    act(() => h.session().shop.show?.())
+    expect(h.session().shop.open).toBe(true)
   })
 })
 
