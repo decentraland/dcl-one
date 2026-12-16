@@ -18,55 +18,57 @@ pub(super) struct PoseLodPlugin;
 impl Plugin for PoseLodPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PoseLod>()
-            .add_systems(
-                Update,
-                (
-                    collect_bones
-                        .before_ignore_deferred(crate::pause_hidden::pause_hidden_avatar_animation),
-                    choose_poses
-                        .after(crate::pause_hidden::pause_hidden_avatar_animation)
-                        .after(remote_distance::measure),
-                )
-                    .in_set(SceneSets::PostLoop),
+            .add_console_command::<PoseCommand, _>(pose_command);
+        if !app
+            .world()
+            .get_resource::<PreviewMode>()
+            .is_some_and(|preview| preview.is_preview)
+        {
+            return;
+        }
+        app.add_systems(
+            Update,
+            (
+                collect_bones
+                    .before_ignore_deferred(crate::pause_hidden::pause_hidden_avatar_animation),
+                choose_poses
+                    .after(crate::pause_hidden::pause_hidden_avatar_animation)
+                    .after(remote_distance::measure),
             )
-            .add_systems(
-                PostUpdate,
-                (
-                    hold_targets.before(animate_targets),
-                    restore_targets.after(animate_targets),
-                )
-                    .in_set(bevy::app::Animation)
-                    .run_if(|settings: Res<PoseLod>| settings.has_held_poses),
+                .in_set(SceneSets::PostLoop),
+        )
+        .add_systems(
+            PostUpdate,
+            (
+                hold_targets.before(animate_targets),
+                // Pair every redirect with restoration before the final animation
+                // system. Later pose consumers, including IK, must see real owners.
+                restore_targets
+                    .after(animate_targets)
+                    .before(common::anim_last_system!()),
             )
-            .add_console_command::<PoseCommand, _>(pose_command)
-            .add_preview_debug_inputs(DebugSection {
-                title: "Avatar pose frequency",
-                query: "/avatar_pose_lod",
-                fields: &[],
-                actions: &[],
-                inputs: &[DebugInput {
-                    label: "Reduce distant pose updates",
-                    field: "enabled",
-                    command: "/avatar_pose_lod {value}",
-                    kind: DebugInputKind::Toggle,
-                }],
-            });
+                .in_set(bevy::app::Animation)
+                .run_if(|settings: Res<PoseLod>| settings.has_held_poses),
+        )
+        .add_preview_debug_inputs(DebugSection {
+            title: "Avatar pose frequency",
+            query: "/avatar_pose_lod",
+            fields: &[],
+            actions: &[],
+            inputs: &[DebugInput {
+                label: "Reduce distant pose updates",
+                field: "enabled",
+                command: "/avatar_pose_lod {value}",
+                kind: DebugInputKind::Toggle,
+            }],
+        });
     }
 }
 
-#[derive(Resource)]
+#[derive(Resource, Default)]
 struct PoseLod {
     enabled: bool,
     has_held_poses: bool,
-}
-
-impl Default for PoseLod {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            has_held_poses: false,
-        }
-    }
 }
 
 /// Read the distance policy or enable it in preview mode.
@@ -260,7 +262,10 @@ mod tests {
     fn a_thousand_remote_players_stagger_updates_and_respect_overrides() {
         let mut app = App::new();
         app.init_resource::<Time>()
-            .init_resource::<PoseLod>()
+            .insert_resource(PoseLod {
+                enabled: true,
+                ..default()
+            })
             .add_plugins(remote_distance::RemoteDistancePlugin)
             .add_systems(Update, choose_poses.after(remote_distance::measure));
         app.world_mut()
@@ -312,24 +317,47 @@ mod tests {
     #[derive(Component)]
     struct Fired;
 
-    #[test]
-    fn held_pose_keeps_playback_and_events_and_catches_up_on_approach() {
+    struct HeldScene {
+        app: App,
+        root: Entity,
+        camera: Entity,
+        bone: Entity,
+        node: AnimationNodeIndex,
+        next: AnimationNodeIndex,
+    }
+
+    fn held_scene() -> HeldScene {
         let mut app = App::new();
-        app.init_resource::<PreviewMode>()
-            .init_resource::<bevy_console::ConsoleConfiguration>()
-            .add_event::<bevy_console::ConsoleCommandEntered>()
-            .add_event::<bevy_console::PrintConsoleLine>()
-            .add_plugins((
-                MinimalPlugins,
-                AssetPlugin::default(),
-                AnimationPlugin,
-                remote_distance::RemoteDistancePlugin,
-                PoseLodPlugin,
-            ))
-            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
-                10,
-            )));
+        app.insert_resource(PreviewMode {
+            is_preview: true,
+            ..default()
+        })
+        .init_resource::<bevy_console::ConsoleConfiguration>()
+        .init_resource::<scene_runner::initialize_scene::ScenePointers>()
+        .init_resource::<scene_runner::initialize_scene::LiveScenes>()
+        .init_resource::<scene_runner::initialize_scene::PortableScenes>()
+        .add_event::<bevy_console::ConsoleCommandEntered>()
+        .add_event::<bevy_console::PrintConsoleLine>()
+        .add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            AnimationPlugin,
+            remote_distance::RemoteDistancePlugin,
+            PoseLodPlugin,
+            crate::head_ik::HeadIkPlugin,
+            crate::point_at_ik::PointAtIkPlugin,
+            crate::foot_ik::FootIkPlugin,
+        ))
+        .configure_sets(
+            PostUpdate,
+            common::sets::PostUpdateSets::InverseKinematics.after(bevy::app::Animation),
+        )
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            10,
+        )));
         app.update();
+        assert!(!app.world().resource::<PoseLod>().enabled);
+        app.world_mut().resource_mut::<PoseLod>().enabled = true;
         let world = app.world_mut();
         let camera = world
             .spawn((
@@ -351,16 +379,31 @@ mod tests {
                 commands.entity(root).insert(Fired);
             });
         }
-        let (graph, node) =
+        let (mut graph, node) =
             AnimationGraph::from_clip(world.resource_mut::<Assets<AnimationClip>>().add(clip));
+        let mut other = AnimationClip::default();
+        other.add_curve_to_target(
+            id,
+            AnimatableCurve::new(
+                animated_field!(Transform::translation),
+                AnimatableKeyframeCurve::new([(0., Vec3::Y), (1., Vec3::Y * 2.)]).unwrap(),
+            ),
+        );
+        let next = graph.add_clip(
+            world.resource_mut::<Assets<AnimationClip>>().add(other),
+            1.,
+            graph.root,
+        );
         let graph = world.resource_mut::<Assets<AnimationGraph>>().add(graph);
         let mut player = AnimationPlayer::default();
-        player.play(node).repeat();
+        let mut transitions = AnimationTransitions::new();
+        transitions.play(&mut player, node, Duration::ZERO).repeat();
         let root = world
             .spawn((
                 ForeignAvatar,
                 GlobalTransform::default(),
                 player,
+                transitions,
                 AnimationGraphHandle(graph),
             ))
             .id();
@@ -410,19 +453,127 @@ mod tests {
             app.world().get::<AnimationTarget>(bone).unwrap().player,
             root
         );
+        HeldScene {
+            app,
+            root,
+            camera,
+            bone,
+            node,
+            next,
+        }
+    }
+
+    #[test]
+    fn held_pose_keeps_playback_and_events_and_catches_up_on_approach() {
+        let HeldScene {
+            mut app,
+            root,
+            camera,
+            bone,
+            node,
+            ..
+        } = held_scene();
+        let first = app.world().get::<Transform>(bone).unwrap().translation.x;
         app.world_mut()
             .entity_mut(camera)
             .insert(GlobalTransform::default());
         app.update();
-        assert!((x(&app) - clock(&app)).abs() < 1e-5);
-        assert!(x(&app) > first);
+        let x = app.world().get::<Transform>(bone).unwrap().translation.x;
+        let clock = app
+            .world()
+            .get::<AnimationPlayer>(root)
+            .unwrap()
+            .animation(node)
+            .unwrap()
+            .seek_time();
+        assert!((x - clock).abs() < 1e-5);
+        assert!(x > first);
+    }
+
+    fn assert_refreshed(mut scene: HeldScene) {
+        let HeldScene {
+            ref mut app,
+            root,
+            bone,
+            ..
+        } = scene;
+        let before = app.world().get::<Transform>(bone).unwrap().translation.x;
+        app.update();
+        assert_eq!(
+            app.world().get::<AnimationTarget>(bone).unwrap().player,
+            root
+        );
+        assert!(app.world().get::<Transform>(bone).unwrap().translation.x > before);
+        assert!(app
+            .world()
+            .get::<PoseCadence>(root)
+            .unwrap()
+            .delta
+            .is_some());
+    }
+
+    #[test]
+    fn disabling_during_hold_refreshes_on_next_frame() {
+        let mut scene = held_scene();
+        scene.app.world_mut().resource_mut::<PoseLod>().enabled = false;
+        assert_refreshed(scene);
+    }
+
+    #[test]
+    fn removing_remote_marker_during_hold_refreshes_on_next_frame() {
+        let mut scene = held_scene();
+        scene
+            .app
+            .world_mut()
+            .entity_mut(scene.root)
+            .remove::<ForeignAvatar>();
+        assert_refreshed(scene);
+    }
+
+    #[test]
+    fn transition_started_during_hold_reaches_the_next_pose() {
+        let HeldScene {
+            mut app,
+            root,
+            bone,
+            next,
+            ..
+        } = held_scene();
+        let world = app.world_mut();
+        let (mut player, mut transitions) = world
+            .query::<(&mut AnimationPlayer, &mut AnimationTransitions)>()
+            .get_mut(world, root)
+            .unwrap();
+        transitions
+            .play(&mut player, next, Duration::from_millis(200))
+            .repeat();
+        for _ in 0..14 {
+            app.update();
+            assert_eq!(
+                app.world().get::<AnimationTarget>(bone).unwrap().player,
+                root
+            );
+            if app
+                .world()
+                .get::<PoseCadence>(root)
+                .unwrap()
+                .delta
+                .is_some()
+            {
+                break;
+            }
+        }
+        assert!(app.world().get::<Transform>(bone).unwrap().translation.y > 0.);
     }
 
     #[test]
     fn held_build_can_hide_resume_and_rebuild_without_holding_the_armature() {
         let mut app = App::new();
         app.init_resource::<Time>()
-            .init_resource::<PoseLod>()
+            .insert_resource(PoseLod {
+                enabled: true,
+                ..default()
+            })
             .register_required_components::<ForeignAvatar, RemoteDistance>()
             .add_systems(
                 Update,
