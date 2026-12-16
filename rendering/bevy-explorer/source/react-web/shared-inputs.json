@@ -15458,7 +15458,7 @@
     },
     {
       "path": "library/shop/model/money.ts",
-      "sha256": "c5c3858f1219aa74f25d740f98e31731e22360a1b0f152275c3ab6b1a0d2914e"
+      "sha256": "7dc892cf312edee84ef2b79af36321bd15d0325dbaa1086df22090196855c692"
     },
     {
       "path": "library/shop/model/payment.ts",

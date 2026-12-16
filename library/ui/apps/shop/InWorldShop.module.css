@@ -164,7 +164,7 @@
 }
 /* The lobby's modal has the least room: its tools stand a little closer, and Sort starts at its own label's width. */
 .inModal .tools {
-  gap: 12px;
+  gap: 10px;
 }
 .inModal .sortWrap {
   flex-basis: 116px;

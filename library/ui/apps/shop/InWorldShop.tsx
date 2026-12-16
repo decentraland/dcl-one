@@ -1339,9 +1339,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                 wallet is read there (shown as any balance is: none under a hundredth); Polygon's elsewhere, and where no
                 Ethereum balance was read. One MANA pill, so the header still fits the lobby's modal. */}
             {(section === 'names' || section === 'lands') && ethereumMana.read ? (
-              ethereumMana.mana != null && <ManaPill mana={ethereumMana.mana} network="ethereum" />
+              ethereumMana.mana != null && <ManaPill mana={ethereumMana.mana} network="ethereum" short={modal} />
             ) : (
-              mana != null && <ManaPill mana={mana} />
+              mana != null && <ManaPill mana={mana} short={modal} />
             )}
             <div ref={cartArea} className={styles.cartArea}>
               <button
