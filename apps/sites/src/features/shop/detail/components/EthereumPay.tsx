@@ -204,6 +204,8 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
   else if (kept !== null && held === null) setHeld(kept);
   const purchase = held ?? ready ?? kept;
   const view = useEthereumPurchase(purchase, env);
+  // A step the network lost keeps nothing back: the token's new listing can be bought, and its purchase takes that nonce.
+  if (held?.kind === "kept" && view.lost && listed.purchase !== null) setHeld(listed.purchase);
   const opened = useRef(false);
   useLayoutEffect(() => {
     if (!open || purchase === null || opened.current) return;

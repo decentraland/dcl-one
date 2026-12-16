@@ -36,7 +36,7 @@ const REVIEW = { spender: "the Marketplace", price: 120n * MANA, approve: 120n *
 const acts = () => ({ refresh: vi.fn(), confirm: vi.fn(), confirmFee: vi.fn() });
 let did: ReturnType<typeof acts>;
 const show = (over: Partial<EthereumPurchaseView> = {}) => {
-  hook.view = { funds: FUNDS, review: REVIEW, usd: undefined, send: null, tryAgain: null, historyBlocked: false, txUrl: null, mustStayOpen: false, busy: false, ...did, ...over };
+  hook.view = { funds: FUNDS, review: REVIEW, usd: undefined, send: null, tryAgain: null, lost: false, historyBlocked: false, txUrl: null, mustStayOpen: false, busy: false, ...did, ...over };
 };
 
 const LISTING: NonNullable<Props["listing"]> = { tradeId: null, chainId: 1, contractAddress: net.land, tokenId: "42", price: (120n * MANA) as ManaWei, quoted: (120n * MANA) as ManaWei, orderId: "order-1", marketplaceAddress: LEGACY_MARKETPLACE[1]!.address };
@@ -451,6 +451,12 @@ describe("EthereumPay", () => {
       const { onBought } = mount({ listing: null, gone: true, kept });
       expect(onBought).toHaveBeenCalledOnce();
       expect(invalidateAfterPurchase).toHaveBeenCalledWith(expect.anything(), { contractAddress: net.land.toLowerCase(), tokenId: "42" });
+    });
+
+    it("should move to the token's new listing once the network lost the one sent", () => {
+      show({ review: null, send: { kind: "unconfirmed" }, lost: true });
+      mount({ listing: LISTING, kept });
+      expect(lastPurchase()).toMatchObject({ kind: "legacy", order: { tokenId: "42" } });
     });
 
     it("should stay on it when the token is on sale again under another listing, and not buy that one", () => {
