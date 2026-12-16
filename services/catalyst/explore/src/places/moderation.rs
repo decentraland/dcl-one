@@ -358,6 +358,7 @@ pub async fn apply_with(
         .await?;
     }
     // A retired world-scene identity takes the decision without a notice.
+    let mut queued = false;
     if let Some(base) = ctx.notify.filter(|_| row.active) {
         let notice = match decision {
             // `notifyDisablePlaces` on a disable (`updateDisabled.ts:69-71`).
@@ -378,9 +379,13 @@ pub async fn apply_with(
         };
         if let Some((kind, message)) = notice {
             capture(&mut tx, &id, kind, &message).await?;
+            queued = true;
         }
     }
     tx.commit().await?;
+    if queued {
+        crate::jobs::notify(pool, crate::shared::notifications::wake::MODERATION).await;
+    }
     tracing::info!(place = %id, field = decision.label(), actor, written, "place moderation recorded");
     Ok(Some(Applied { id, at, written }))
 }

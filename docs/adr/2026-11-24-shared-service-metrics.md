@@ -28,6 +28,13 @@ A scrape reports observations made by one running process. For example, a Builde
 | `catalyst-message-router` | `MESSAGE_ROUTER_METRICS_BIND` | `127.0.0.1:5007/metrics` |
 | `catalyst index` | `INDEX_METRICS_BIND` | `127.0.0.1:5008/metrics` |
 | `catalyst profile-images` | `PROFILE_IMAGES_METRICS_BIND` | `127.0.0.1:5009/metrics` |
+| `catalyst-scene-insights` | `SCENE_INSIGHTS_HEALTH_BIND` | `0.0.0.0:5001/metrics` |
+
+Scene Insights reuses `SCENE_INSIGHTS_HEALTH_BIND` because Kubernetes probes and Prometheus
+both connect to the pod IP. The default bind covers all interfaces. The loopback example below
+assumes a collector in the same network namespace. Restrict its probe listener to monitoring
+and health checks. It serves `/health/live`, `/health/ready` and `/metrics`. The signed creator
+routes stay on the API listener.
 
 Serve and index enforce a loopback bind. Pulse, the message router and profile-images default to loopback and also accept other bind addresses. For those roles, restrict access to the configured socket at deployment. The message router also serves its health checks on that listener (`/health/live`, `/health/ready`), and profile-images its readiness on `/health`. Every listener made by `Registry::listen` answers `/health` with `OK`; one made by `Registry::listen_with` answers the `/health` the process gives it.
 
@@ -50,6 +57,9 @@ scrape_configs:
   - job_name: catalyst-profile-images
     static_configs:
       - targets: ["127.0.0.1:5009"]
+  - job_name: catalyst-scene-insights
+    static_configs:
+      - targets: ["127.0.0.1:5001"]
 ```
 
 ## Collector and dashboard migration
@@ -219,6 +229,7 @@ Periodic workers report completed runs by outcome, duration, active passes and t
 | Gatekeeper, presence, Archipelago connector and its cached diagnostics | `services/catalyst/comms/src/{gatekeeper,presence,archipelago}` | Serve |
 | Portal chain reads and supervised jobs | `services/catalyst/chain-index/src/portal`, `services/catalyst/jobs/src/instrumentation.rs` | The serve or index process executing the work |
 | Index cursor lag, publication, mirror progress and freshness | `services/catalyst/src/index/metrics.rs` | Index |
+| Scene Insights HTTP requests, store reads, access checks, signature RPC calls and live tails | `services/catalyst/scene-insights/src/metrics.rs` and the [service metric guide](../../services/catalyst/scene-insights/README.md#service-metrics) | Scene Insights |
 | Profile image jobs and renderer runs | `services/catalyst/social/src/profile_images/worker.rs` | Profile-images |
 | Pulse handshakes, simulation and clustering | `services/catalyst/comms/src/pulse/metrics.rs` | Pulse |
 | Message delivery, latency, batch failures and connectivity | `services/catalyst/message-router/src/metrics.rs` | Message router |

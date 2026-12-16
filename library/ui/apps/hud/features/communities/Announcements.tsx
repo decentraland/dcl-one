@@ -5,10 +5,11 @@
 
 import { Button, DclLogo, EmptyState, MaskIcon, Skeleton, Spinner } from '@dcl/one-ui'
 import { useRef, useState } from 'react'
-import { Avatar, TextArea, Trash, VerifiedBadge, showConfirm } from '../../design'
+import { Avatar, TextArea, Trash, VerifiedBadge, showConfirmation } from '../../design'
 import heartOutline from '../../assets/communities/favourite-outline.png'
 import heartSolid from '../../assets/communities/favourite-solid.png'
 import emptyImage from '../../assets/communities/announcements-img.png'
+import deleteImage from '../../assets/confirmation/delete.png'
 import { splitName } from '@explorer-core/lib/identity'
 import type { CommunityPost } from '@explorer-core/engine/protocol'
 import { CharRing } from '../chat/CharRing'
@@ -59,7 +60,7 @@ function AnnouncementCard({
   // the like's mark grows and fades once
   const [burst, setBurst] = useState(0)
   const askDelete = (): void => {
-    void showConfirm({ title: 'Are you sure you want to delete this Announcement?', confirmLabel: 'DELETE', cancelLabel: 'CANCEL' }).then((yes) => {
+    void showConfirmation({ text: 'Are you sure you want to delete this Announcement?', image: deleteImage, confirmLabel: 'DELETE', cancelLabel: 'CANCEL' }).then((yes) => {
       if (yes) onDelete()
     })
   }

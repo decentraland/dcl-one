@@ -193,7 +193,7 @@ async fn signed_list_read_subscription_and_opt_outs_round_trip() {
         &me,
         base + 1,
         false,
-        json!({"image": "/notifications/assets/credits/notification-icon.png"}),
+        json!({"image": "/notifications/assets/streaming/streaming-notification.png"}),
     )
     .await;
     let newer = seed_notification(&pool, &me, base + 2, false).await;
@@ -219,7 +219,7 @@ async fn signed_list_read_subscription_and_opt_outs_round_trip() {
     );
     assert_eq!(
         items[1]["metadata"]["image"],
-        "https://node.example.org/notifications/assets/credits/notification-icon.png"
+        "https://node.example.org/notifications/assets/streaming/streaming-notification.png"
     );
     assert_eq!(items[0]["timestamp"], json!((base + 2).to_string()));
     assert_eq!(items[0]["type"], json!("bid_received"));

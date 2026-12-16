@@ -77,4 +77,19 @@ describe('ShopCatalogueManaAmount', () => {
     expect(bare).not.toHaveAttribute('data-size')
     expect(mark(bare!)).toHaveAttribute('width', '16')
   })
+
+  it('should stay on one line unless told it may wrap, and keep every digit either way', () => {
+    const wei = manaWei(12_123456789123456789n)
+    const { container } = render(
+      <>
+        <ShopCatalogueManaAmount wei={wei} size="lg" />
+        <ShopCatalogueManaAmount wei={wei} size="lg" wrap />
+      </>
+    )
+    const [line, wrapping] = Array.from(container.children) as HTMLElement[]
+    expect(line).not.toHaveAttribute('data-wrap')
+    expect(wrapping).toHaveAttribute('data-wrap')
+    expect(line).toHaveTextContent('12.123456789123456789 MANA')
+    expect(wrapping).toHaveTextContent('12.123456789123456789 MANA')
+  })
 })

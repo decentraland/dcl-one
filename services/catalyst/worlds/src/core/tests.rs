@@ -4408,6 +4408,42 @@ async fn insert_scene(
     .unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn registry_layout_keeps_the_scene_set_it_checked() {
+    let Some(f) = fixture().await else { return };
+    let world = world_name();
+    sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+        .bind(world.key())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    insert_scene(&f.pool, &world, "first", &["1,0".into()], None).await;
+
+    // Commit a second scene after the registry has selected its candidates.
+    let layout = store::registry_manifest(&f.pool, &world, |id| {
+        assert_eq!(id, "first");
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(insert_scene(
+                &f.pool,
+                &world,
+                "second",
+                &["2,0".into()],
+                None,
+            ));
+        });
+        false
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(layout.parcels, ["1,0"]);
+    let next = store::registry_manifest(&f.pool, &world, |_| false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.parcels, ["1,0", "2,0"]);
+}
+
 /// The Registry route's layout lists every occupied parcel of the world's
 /// local scenes, which the worlds route's capped list does not; a world held
 /// only as a mirrored copy is not its to answer; a blocked world, a refused
@@ -9385,7 +9421,7 @@ impl crate::comms::interfaces::SocialDirectory for PersistedUserNotices {
         transaction: &mut sqlx::PgConnection,
         notifications: &[crate::comms::interfaces::UserNotification],
     ) -> Result<(), sqlx::Error> {
-        use crate::shared::notifications::{NewNotification, insert_notifications};
+        use crate::shared::notifications::{NewNotification, insert_notifications_without_wake};
         use std::sync::atomic::Ordering;
         let batch: Vec<_> = notifications
             .iter()
@@ -9397,7 +9433,7 @@ impl crate::comms::interfaces::SocialDirectory for PersistedUserNotices {
                 occurred_at: notice.occurred_at,
             })
             .collect();
-        insert_notifications(transaction, &batch).await?;
+        insert_notifications_without_wake(transaction, &batch).await?;
         let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
         if call == self.fail_on_call.load(Ordering::SeqCst) {
             return Err(sqlx::Error::Protocol("injected user notice failure".into()));

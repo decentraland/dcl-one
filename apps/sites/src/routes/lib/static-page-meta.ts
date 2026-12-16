@@ -2,13 +2,18 @@ import type { MetaDescriptor } from "react-router";
 
 import { absoluteUrl, socialMeta } from "./social-meta";
 
-type StaticCard = { title: string; description: string };
+type StaticCard = { title: string; description: string; image?: string };
 
 /**
  * decentraland.org's cards for its marketing and legal pages (sites-deployer `OpenGraphStaticPageRoute`),
  * by served path. The document title is `{title} | Decentraland`.
  */
 export const STATIC_PAGE_CARDS = {
+  "/creator-fund-terms": {
+    title: "Creator Fund - Terms",
+    description: "Terms and conditions for the Decentraland Creator Fund (Beta Season).",
+    image: "/assets/creator-fund-share-f40c02f7.jpg",
+  },
   "/download": {
     title: "Download Decentraland",
     description: "Download Decentraland and start exploring the metaverse — events, communities, voice chat and more.",
@@ -64,11 +69,12 @@ export function staticPageMeta(
   base: string | undefined,
   opts: { image?: string; noindex?: boolean; extra?: readonly MetaDescriptor[] } = {},
 ): MetaDescriptor[] {
-  const card = STATIC_PAGE_CARDS[path];
+  const card: StaticCard = STATIC_PAGE_CARDS[path];
   return socialMeta({
     image: opts.image,
     title: `${card.title} | Decentraland`,
     description: card.description,
+    image: card.image ? absoluteUrl(base, card.image) : undefined,
     url: absoluteUrl(base, path),
     noindex: opts.noindex,
     extra: opts.extra,
