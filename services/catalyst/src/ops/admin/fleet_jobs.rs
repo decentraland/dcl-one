@@ -155,8 +155,8 @@ impl Publisher {
         now: Instant,
     ) -> sqlx::Result<()> {
         let mut reports = jobs.report();
-        reports.extend(jobs.delivery_reports());
         reports.extend(jobs.file_maintenance_reports());
+        reports.extend(jobs.delivery_reports());
         let mut held = jobs.leases().map(|l| l.observations()).unwrap_or_default();
         held.sort_unstable_by_key(|l| l.acquisition);
         let full =
@@ -211,8 +211,13 @@ fn samples(
 ) -> (Vec<JobSample>, bool) {
     let leases = jobs.leases();
     let by_name: HashMap<_, _> = held.iter().map(|h| (h.name.as_str(), h)).collect();
+    let file_handlers: HashSet<_> = jobs
+        .file_maintenance_reports()
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
     let mut matched = HashSet::new();
-    let handlers = jobs.handler_names();
+    let handlers = jobs.delivery_names();
     let mut samples: Vec<_> = reports
         .iter()
         .map(|j| {
@@ -237,7 +242,11 @@ fn samples(
                 detail_sampled_at: Some(sampled_at),
                 name: bounded_text(&j.name, 128),
                 state: match j.state {
-                    JobState::Running if handlers.contains(&j.name) => "handler",
+                    JobState::Running
+                        if handlers.contains(&j.name) || file_handlers.contains(&j.name) =>
+                    {
+                        "handler"
+                    }
                     JobState::Running => "running",
                     JobState::Standby => "standby",
                     JobState::StoodDown => "stood-down",

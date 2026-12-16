@@ -17,6 +17,10 @@ use super::{
 
 const NAME: &str = "notification-dispatch";
 
+// Both groups share scheduling machinery but have independent registries.
+pub(super) type Deliveries = Routes;
+pub(super) type FileOperations = Routes;
+
 #[derive(Default)]
 pub(super) struct Routes {
     handlers: Vec<Handler>,
@@ -145,12 +149,6 @@ impl Jobs {
 
     pub fn file_maintenance_reports(&self) -> Vec<super::JobReport> {
         Self::reports(&self.files)
-    }
-
-    pub fn handler_names(&self) -> Vec<String> {
-        let mut names = self.delivery_names();
-        names.extend(self.files.lock().handlers.iter().map(|h| h.name.clone()));
-        names
     }
 
     fn reports(group: &parking_lot::Mutex<Routes>) -> Vec<super::JobReport> {

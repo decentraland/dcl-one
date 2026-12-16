@@ -334,8 +334,8 @@ pub struct Jobs {
     standby_jobs: &'static [&'static str],
     first_pass_now: bool,
     wakes: wake::Wakes,
-    deliveries: Mutex<dispatch::Routes>,
-    files: Mutex<dispatch::Routes>,
+    deliveries: Mutex<dispatch::Deliveries>,
+    files: Mutex<dispatch::FileOperations>,
 }
 
 impl Default for Jobs {
