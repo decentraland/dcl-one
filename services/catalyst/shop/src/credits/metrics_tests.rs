@@ -567,6 +567,7 @@ fn the_families_register_and_render() {
     metrics::revocations(1, 2, 3);
     metrics::usage_index(true, Some(12.5));
     metrics::settlement("remainder", false);
+    metrics::settlement(crate::credits::settlement::SPENT_ELSEWHERE, false);
     let rendered = handle.render();
     for line in [
         "credits_revocations_total{status=\"sent\"} 1",
@@ -575,6 +576,7 @@ fn the_families_register_and_render() {
         "credits_usage_index_ready 1",
         "credits_usage_index_lag_seconds 12.5",
         "credits_settlements_total{kind=\"remainder\",recovered=\"false\"} 1",
+        "credits_settlements_total{kind=\"spent_elsewhere\",recovered=\"false\"} 1",
         "# HELP credits_revocations_total",
     ] {
         assert!(rendered.contains(line), "missing {line}:\n{rendered}");
@@ -652,7 +654,7 @@ async fn a_job_clears_its_gauges_when_its_lease_ends() {
         None,
     ));
     let jobs = crate::jobs::Jobs::new().with_first_pass_now(true);
-    state.spawn_jobs(&jobs);
+    state.spawn_jobs(&jobs).await;
     wait_for(&handle, "credits_usage_index_ready", 1.0).await;
     assert!(value(&handle, "credits_usage_index_lag_seconds") >= 60.0);
     jobs.shutdown(std::time::Duration::from_secs(5)).await;

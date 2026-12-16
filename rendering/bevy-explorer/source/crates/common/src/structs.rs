@@ -484,6 +484,16 @@ impl SceneDrivenAnimationRequest {
     pub fn usable_seek(&self) -> Option<f32> {
         self.seek.map(|seek| if seek >= 0.0 { seek } else { 0.0 })
     }
+
+    /// Whether the clip, its sounds and its seek go out to other players: a clip of a scene served
+    /// by a local dev server only once the player allowed it ([`LocalFilePathsClip`]).
+    pub fn goes_out(&self, local_clip: Option<&LocalFilePathsClip>) -> bool {
+        !names_local_file_paths(&self.scene_hash)
+            || local_clip.is_some_and(|clip| {
+                clip.content_hash == self.content_hash
+                    && clip.answer == PermissionState::Resolved(true)
+            })
+    }
 }
 
 // Current scene-driven animation playback state, written by `play_current_emote` in
@@ -2413,6 +2423,27 @@ pub struct SpawnPoint {
     #[serde(default)]
     pub default: bool,
     pub position: SpawnPosition,
+    /// `cameraTarget`: the point, relative to the scene's base parcel, the player faces on
+    /// landing here. Kept as raw json so a value of another shape never fails the scene.json;
+    /// read through [`SpawnPoint::camera_target`].
+    #[serde(default, rename = "cameraTarget")]
+    camera_target: Option<serde_json::Value>,
+}
+
+impl SpawnPoint {
+    /// The `cameraTarget` in Decentraland scene coordinates, or None when it is absent or is not
+    /// an object with finite numeric `x`, `y` and `z`.
+    pub fn camera_target(&self) -> Option<Vec3> {
+        let target = self.camera_target.as_ref()?;
+        let axis = |key: &str| {
+            target
+                .get(key)?
+                .as_f64()
+                .map(|v| v as f32)
+                .filter(|v| v.is_finite())
+        };
+        Some(Vec3::new(axis("x")?, axis("y")?, axis("z")?))
+    }
 }
 
 #[derive(Deserialize, Debug)]
@@ -2513,6 +2544,23 @@ pub struct NearbyVoiceDisabled;
 #[derive(Component)]
 pub struct VoiceOffAnswer(pub Option<bool>);
 
+/// Whether a scene's files are named by their path on this machine: a local dev server's
+/// `b64-<base64(absolute path and machine id)>` hashes.
+pub fn names_local_file_paths(scene_hash: &str) -> bool {
+    scene_hash.starts_with("b64-")
+}
+
+/// On the primary player while a scene plays a clip on it from a scene served by a local dev
+/// server ([`names_local_file_paths`]): the clip, by its scene and content hash, and the answer
+/// of the `SendLocalFilePaths` permission for it, which only a portable's clip is asked for.
+/// Until that is a yes, the clip, its sounds and its seek go out to no other player.
+#[derive(Component, Clone, Debug, PartialEq, Eq)]
+pub struct LocalFilePathsClip {
+    pub scene: Entity,
+    pub content_hash: String,
+    pub answer: PermissionState,
+}
+
 /// On the root of a scene loaded as a portable experience whose scene.json also declares
 /// `isPortableExperience: true`: the only scenes whose `MapPin`s are read.
 #[derive(Component)]
@@ -2550,6 +2598,7 @@ impl PermissionStrings for PermissionType {
             PermissionType::OpenUrl => "Open Url",
             PermissionType::CopyToClipboard => "Copy to Clipboard",
             PermissionType::OpenExplorerUi => "Open Explorer Menu or Item Purchase",
+            PermissionType::SendLocalFilePaths => "Send Local File Paths",
         }
     }
 
@@ -2610,6 +2659,9 @@ impl PermissionStrings for PermissionType {
             PermissionType::OpenExplorerUi => {
                 "open an explorer menu panel (map, backpack, settings, ...) or the purchase confirmation for an item"
             }
+            PermissionType::SendLocalFilePaths => {
+                "send other players the paths of its files on this computer"
+            }
         }
     }
 
@@ -2634,6 +2686,9 @@ impl PermissionStrings for PermissionType {
             PermissionType::CopyToClipboard => "copying text into the clipboard",
             PermissionType::OpenExplorerUi => {
                 "opening an explorer menu panel or an item's purchase confirmation"
+            }
+            PermissionType::SendLocalFilePaths => {
+                "sending other players the paths of its files on this computer"
             }
         }
     }

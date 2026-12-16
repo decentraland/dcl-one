@@ -2,8 +2,9 @@
 // (buy-mana/introduction, 3846:36792), Transak's checkout in a frame (not designed by us; Transak asks for the amount),
 // the purchase processing (buy-mana/processing, 3846:36954) and "You're all set!" (buy-mana/success-generic,
 // 3846:37525), each on the web modal with its title bar. The ends without MANA (failed, cancelled, refunded) and the
-// stopped follow are not designed: they take the same modal with the error illustration. The caller owns the widget
-// URL, the order and its follow; the dialog only shows them. The old Marketplace's buy-MANA-with-fiat flow
+// stopped follow are not designed: they take the same modal, the ends with the error illustration and the stopped
+// follow with the pending one, since its MANA may still arrive. The caller owns the widget URL, the order and its
+// follow; the dialog only shows them. The old Marketplace's buy-MANA-with-fiat flow
 // (decentraland-dapps BuyManaWithFiatModal, then Transak's widget) is its model.
 
 import type { Ref, RefObject } from 'react'
@@ -15,7 +16,8 @@ import { Tag } from '../../components/Tag/Tag'
 import { GeneralMana, GeneralWallet } from '../../foundations/icons/general'
 import { GeneralClock } from '../../foundations/icon-additions'
 import { transakManaFigure } from '../../../shop/checkout/lib/transak'
-import illustrationError from './assets/modal/illustration-error.png'
+import illustrationError from './assets/modal/illustration-error-cross.png'
+import illustrationPending from './assets/modal/illustration-pending.png'
 import illustrationSuccess from './assets/modal/illustration-success.png'
 import { ShopManaMark } from './ShopManaMark'
 import styles from './ShopBuyManaDialog.module.css'
@@ -179,7 +181,11 @@ function statusBody(step: Extract<ShopBuyManaStep, { kind: 'status' }>) {
   const ended = ENDED[step.outcome]
   return (
     <div className={styles.group} role="status">
-      <img className={styles.illustration} src={illustrationError} alt="" width={60} height={60} />
+      {step.outcome === 'untracked' ? (
+        <img className={styles.illustration} data-whole="" src={illustrationPending} alt="" width={60} height={60} />
+      ) : (
+        <img className={styles.illustration} src={illustrationError} alt="" width={60} height={60} />
+      )}
       <p className={styles.text}>{ended.text}</p>
       {step.reason ? <p className={styles.reason}>{step.reason}</p> : null}
     </div>

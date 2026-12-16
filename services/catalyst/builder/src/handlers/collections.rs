@@ -1,6 +1,7 @@
 //! The collection and item reads: a collection's body and items, the
 //! committee's listings, an address's listings, the public search of
-//! published collections and the curation committee.
+//! published collections, the curation committee and a collection's
+//! preview access check.
 
 use axum::Json;
 use axum::extract::{OriginalUri, Path, RawQuery, State};
@@ -54,6 +55,18 @@ pub async fn get_collection_items(
             .collection_items(&read, &q, Some(&listing))
             .await?,
     )))
+}
+
+/// `GET /v1/collections/:idOrContractAddress/preview-access`: whether a
+/// preview grant the signer makes for the collection would read any file
+/// ([`access::preview_grant`]); it grants nothing itself.
+pub async fn get_preview_access(
+    State(state): State<SharedState>,
+    Signed(signer): Signed,
+    Path(id): Path<String>,
+) -> Result<Json<ApiData<Value>>, ApiError> {
+    let read = access::preview_grant(&state, &signer, &id).await?;
+    Ok(Json(ApiData::ok(json!({ "collectionId": read.id() }))))
 }
 
 /// Whether a listing's `status` filter and MOST_RELEVANT sort read the

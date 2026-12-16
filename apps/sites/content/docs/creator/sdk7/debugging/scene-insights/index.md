@@ -193,6 +193,12 @@ The `cpu.*` and `mem.*` metrics describe scene execution and JavaScript memory. 
 
 Gauges return `avg` and `max` per bucket. Sums return `sum` and a per-second `rate`. Use `--step 60` or higher for `pod.*`. The server calculates these gauges every 15 seconds and collects the latest result every 30 seconds. Shorter buckets can be empty when collection times vary. The first CPU point needs two samples and may take a minute or more to appear. The rolling CPU average can include activity from before the selected time range. Short executions can end before any `pod.*` sample arrives. A `null` point means no sample was stored. Only a measured zero indicates zero usage. Idle scenes, delays, and collection failures can also cause gaps.
 
+Metric queries include samples at the start of the time range and exclude samples exactly at the end. If executions overlap during a deployment, each execution with samples contributes equally to the gauge average. The maximum is the highest sample across those executions.
+
+Each delta reports a whole sampling window at its end. Rates divide the bucket sum by the full step, including at the edges. With `--step 60`, 30 log lines give 0.5 lines per second even if the range covers only 15 seconds of the bucket.
+
+Log and execution searches include records at the end time. An execution seen only at that instant can therefore have an empty metric series. The metric catalog and series omit cumulative sums. A cumulative-only metric returns `type: null` and no points.
+
 ## Retention and Limits
 
 | Limit | Default |

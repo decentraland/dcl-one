@@ -1,0 +1,157 @@
+/* The seller dialogs' bodies (issue copies, put on sale, a discount) in the shared purchase modal, and the listing
+   import's rows. The fields, buttons and the modal are the design system's; this lays them out. */
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-24);
+  min-width: 0;
+}
+
+.lead {
+  margin: 0;
+  color: var(--dcl-text-secondary);
+  font-size: var(--dcl-font-size-body-sm);
+  line-height: 1.5;
+}
+
+.note {
+  margin: 0;
+  color: var(--dcl-text-secondary);
+  font-size: var(--dcl-font-size-body-xs);
+  line-height: 1.5;
+}
+
+/* An address and its amount on one row, their labels and fields lined up whatever message sits under the address. */
+.recipient {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 120px;
+  gap: var(--dcl-space-12);
+  align-items: start;
+}
+
+.recipientRemove {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--dcl-space-12);
+}
+
+.presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--dcl-space-8);
+}
+
+.fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-8);
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.legend {
+  padding: 0;
+  color: var(--dcl-text-primary);
+  font-size: var(--dcl-font-size-body-md-strong);
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-8);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--dcl-font-size-body-sm);
+  line-height: 1.5;
+}
+
+.steps li[data-state='todo'] {
+  color: var(--dcl-text-secondary);
+}
+
+/* The listing import: the item (its check, name and old MANA price) on the left, its Credits price on the right, what
+   is happening to it underneath. */
+.importList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-12);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.importRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 160px;
+  gap: var(--dcl-space-8) var(--dcl-space-16);
+  align-items: center;
+  padding: var(--dcl-space-12) var(--dcl-space-16);
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-transparencies-black-20);
+}
+
+.importItem {
+  display: flex;
+  align-items: center;
+  gap: var(--dcl-space-12);
+  min-width: 0;
+  font-size: var(--dcl-font-size-body-md);
+}
+
+/* Only a creation's row is a label for its checkbox; a resale's row is not clickable. */
+label.importItem {
+  cursor: pointer;
+}
+
+.importName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.importMana {
+  flex: none;
+  color: var(--dcl-text-secondary);
+}
+
+.importStatus {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--dcl-text-secondary);
+  font-size: var(--dcl-font-size-body-xs);
+}
+
+/* An empty status line stays in the accessibility tree, so its first message is announced, but takes no room. */
+.importStatus:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+@media (max-width: 600px) {
+  .importRow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* The panel's way into the import dialog: what there is to move, then the button. */
+.launcher {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dcl-space-16);
+}

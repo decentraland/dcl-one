@@ -359,6 +359,19 @@ describe('the purchase dialog', () => {
     expect(h.onSignIn).toHaveBeenCalled()
   })
 
+  it('draws the design’s illustration above Sign in to buy, Purchase in progress and the Error modal, hidden from screen readers', () => {
+    const drawn = (title: string) =>
+      screen.getByRole('dialog', { name: title }).querySelector<HTMLImageElement>('[aria-hidden="true"] > img')?.getAttribute('src') ?? ''
+    show({ step: 'signIn' })
+    expect(drawn('Sign in to buy')).toMatch(/illustration-sign-in\.png$/)
+    cleanup()
+    show({ step: 'pending' })
+    expect(drawn('Purchase in progress')).toMatch(/illustration-pending\.png$/)
+    cleanup()
+    show({ step: 'failed', message: 'You declined the signature.', retry: true })
+    expect(drawn('Oops! Something went wrong')).toMatch(/illustration-error-cross\.png$/)
+  })
+
   describe('Buy Item with its payment options', () => {
     const MANA = 10n ** 18n
     const credits = { price: 500, balance: 700, pays: true }
@@ -795,6 +808,12 @@ describe('the purchase dialog', () => {
   })
 })
 
+/** The shell dialog's scrim and stage, the page around the panel a press outside lands on. */
+function shellLayers(): [HTMLElement, HTMLElement] {
+  const scrim = document.querySelector<HTMLElement>('dialog [aria-hidden="true"]')!
+  return [scrim, scrim.nextElementSibling as HTMLElement]
+}
+
 describe('the purchase dialog over the app', () => {
   afterEach(() => {
     document.body.innerHTML = ''
@@ -860,11 +879,13 @@ describe('the purchase dialog over the app', () => {
     const ui = createShopOverlay(vi.fn())
     const onClose = vi.fn()
     await act(async () => ui.show({ step: 'insufficient', items: [item], balance: 0, need: 20 }, { onClose, onBuyCredits: vi.fn() }))
-    fireEvent.pointerDown(screen.getByRole('dialog'))
-    fireEvent.click(screen.getByRole('dialog'))
+    // Inside the shell's dialog, the panel is a named group
+    const dialog = screen.getByRole('group', { name: 'Insufficient Funds' })
+    fireEvent.pointerDown(dialog)
+    fireEvent.click(dialog)
     expect(onClose).not.toHaveBeenCalled()
-    const dialog = screen.getByRole('dialog')
     const stage = dialog.parentElement as HTMLElement
+    expect(shellLayers()[1]).toBe(stage)
     // A drag between the dialog and the page, either way, clicks their common parent (the stage), but isn't outside
     fireEvent.pointerDown(dialog)
     fireEvent.pointerUp(stage)
@@ -887,9 +908,11 @@ describe('the purchase dialog over the app', () => {
     const ui = createShopOverlay(vi.fn())
     const onClose = vi.fn()
     await act(async () => ui.show({ step: 'processing', balance: 20 }, { onClose }))
-    fireEvent.pointerDown(screen.getByRole('dialog').parentElement as HTMLElement)
-    fireEvent.pointerUp(screen.getByRole('dialog').parentElement as HTMLElement)
-    fireEvent.click(screen.getByRole('dialog').parentElement as HTMLElement)
+    for (const layer of shellLayers()) {
+      fireEvent.pointerDown(layer)
+      fireEvent.pointerUp(layer)
+      fireEvent.click(layer)
+    }
     expect(onClose).not.toHaveBeenCalled()
   })
 
@@ -897,15 +920,14 @@ describe('the purchase dialog over the app', () => {
     const ui = createTopUpOverlay(vi.fn())
     const onClose = vi.fn()
     await act(async () => ui.show({ step: 'creating', pack: { id: 'pack_5', usd: 5.99, credits: 40, artUrl: 'https://img.test/pack5.webp' } }, { onClose }))
-    const overlay = document.querySelector<HTMLElement>('[tabindex="-1"]')!
-    // The scrim and the stage, in the layers a window through the dialog is cut from.
-    for (const layer of overlay.querySelector('[data-shell-dialog-layers]')!.children) {
+    const layers = shellLayers()
+    for (const layer of layers) {
       fireEvent.pointerDown(layer)
       fireEvent.pointerUp(layer)
       fireEvent.click(layer)
     }
     expect(onClose).not.toHaveBeenCalled()
-    fireEvent.keyDown(overlay, { key: 'Escape' })
+    fireEvent.keyDown(layers[1], { key: 'Escape' })
     expect(onClose).toHaveBeenCalledOnce()
   })
 

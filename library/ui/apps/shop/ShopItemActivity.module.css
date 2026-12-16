@@ -311,8 +311,10 @@
     color: var(--dcl-text-primary);
   }
 
-  /* The offers tab keeps the listings' phone height (Figma 689px), its empty state centred in it across the full width. */
-  .activity[data-tab="offers"] {
+  /* The offers tab, and an empty listings or owners tab, keep the listings' phone height (Figma 689px), the empty state
+     centred in it across the full width. */
+  .activity[data-tab="offers"],
+  .activity:has(.empty) {
     min-height: 689px;
   }
 
