@@ -8,7 +8,7 @@ import { NAME_PRICE_WEI, registrarAbi } from "@shop/names/name";
 import { parseAbi } from "viem";
 import { RpcError } from "../lib/rpc";
 import { EthereumPurchaseStore, UNCONFIRMED_AFTER_MS } from "./purchase";
-import type { SendRecord } from "./records";
+import { localRecordStore, type RecordStore, type SendRecord } from "./records";
 import { LOST_AFTER_MS } from "./resolve";
 import { createEthereumSender, SendRefusedError } from "./sender";
 import { ERC20_READS, fakeChain, installChain, memoryRecords, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
@@ -23,7 +23,7 @@ describe("an email account's Ethereum purchase", () => {
   let chain: FakeChain;
   let restore: () => void;
   let signer: ReturnType<typeof testSigner>;
-  let records: ReturnType<typeof memoryRecords>;
+  let records: RecordStore;
   let clock: number;
   let mined: (raw: Hex) => { status: 0 | 1 } | null;
   let sleeps = 0;
@@ -725,6 +725,86 @@ describe("an email account's Ethereum purchase", () => {
       s.start();
       for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 0));
       expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, replaceable: false });
+    });
+  });
+
+  describe("when the site's data is cleared while a step is on its way", () => {
+    const original = globalThis.localStorage;
+    const data = new Map<string, string>();
+    /** Whether the network gets the step that is sent. */
+    let reaches: boolean;
+    const mine = () => {
+      chain.receipts.set(keccak256(chain.sent[0]!), { status: 1, gasUsed: 40_000n, price: 1n, block: chain.block });
+      chain.minedNonce += 1n;
+    };
+
+    beforeEach(() => {
+      data.clear();
+      Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => void data.set(k, v) } });
+      records = localRecordStore(() => clock);
+      reaches = true;
+      scriptCall(chain, MANA, ERC20_READS, "allowance", NAME_PRICE_WEI);
+      chain.broadcast = (raw) => {
+        if (!reaches) throw new TypeError("fetch failed");
+        chain.pendingNonce += 1;
+        return keccak256(raw);
+      };
+    });
+    afterEach(() => void Object.defineProperty(globalThis, "localStorage", { configurable: true, value: original }));
+
+    /** Sends the registration, and clears the data at the second look for its receipt. */
+    const cleared = async (then: () => void = () => {}) => {
+      let polls = 0;
+      const s = store(NAME, async (ms) => {
+        clock += ms;
+        if (++polls !== 2) return;
+        data.clear();
+        then();
+      });
+      await s.refresh();
+      await s.confirm();
+      return s;
+    };
+
+    it("should still follow it to its end", async () => {
+      const s = await cleared(mine);
+      expect(s.snapshot().send).toMatchObject({ kind: "complete" });
+    });
+
+    it("should look for it again before a new review, and make none while the network knows it", async () => {
+      const s = await cleared();
+      expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, replaceable: false, mustStayOpen: false });
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, review: null, busy: false });
+      await s.confirm();
+      expect(chain.sent).toHaveLength(1);
+      // Mined since: that is what the next look shows.
+      mine();
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ send: { kind: "complete" }, review: null });
+    });
+
+    it("should make a new review at its nonce once the network turns out not to know it", async () => {
+      reaches = false;
+      const s = await cleared();
+      expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, replaceable: true });
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ send: null, review: { steps: ["register"] } });
+      reaches = true;
+      await s.confirm();
+      const [first, second] = signer.signed.map((tx) => tx.nonce);
+      expect(signer.signed).toHaveLength(2);
+      expect(second).toBe(first);
+    });
+
+    it("should refuse a second send of it from another review", async () => {
+      await cleared();
+      const other = store();
+      await other.refresh();
+      await other.confirm();
+      // The one on its way is shown instead.
+      expect(other.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, review: null });
+      expect(signer.signed).toHaveLength(1);
     });
   });
 

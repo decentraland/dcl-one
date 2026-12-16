@@ -15,7 +15,7 @@ import { landChainId } from "@/data/lib/shop/land-chain";
 import { useEthereumByEmail } from "./capability";
 import { webSendLock } from "./lock";
 import { EthereumPurchaseStore, IDLE, type PurchaseDeps } from "./purchase";
-import { localRecordStore, recordsOf, type RecordStore, type SendRecord } from "./records";
+import { pageRecords, recordsOf, type RecordStore, type SendRecord } from "./records";
 import { forgetWalletsExcept } from "./thirdweb";
 import { useEthereumUsd } from "./usd";
 import { purchaseKey, type EthereumPurchase } from "./venue";
@@ -55,7 +55,7 @@ export type EthereumPurchaseEnv = Omit<PurchaseDeps, "account" | "provider" | "c
   signedInAs: () => string | null;
 };
 
-const siteEnv = (): EthereumPurchaseEnv => ({ signedInAs: () => getIdentity()?.signer ?? null, records: localRecordStore(), lock: webSendLock, now: Date.now, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) });
+const siteEnv = (): EthereumPurchaseEnv => ({ signedInAs: () => getIdentity()?.signer ?? null, records: pageRecords, lock: webSendLock, now: Date.now, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) });
 
 /** Ends and drops the stores of every account but `account`, and forgets their in-app wallets. */
 function keepStoresOf(account: string | null): void {
@@ -132,7 +132,7 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
  * This purchase's records as this browser keeps them, from storage alone (no RPC, no SDK): what the item page shows
  * after a reload, before the hook has read any receipt. Null when there are none.
  */
-export function persistedEthereumSend(account: string, purchase: EthereumPurchase, chainId: EthereumChainId = landChainId() as EthereumChainId, records: RecordStore = localRecordStore()): SendRecord[] | null {
+export function persistedEthereumSend(account: string, purchase: EthereumPurchase, chainId: EthereumChainId = landChainId() as EthereumChainId, records: RecordStore = pageRecords): SendRecord[] | null {
   const mine = recordsOf(records.show(account), purchaseKey(purchase, chainId)).filter((r) => r.outcome !== "refused");
   return mine.length > 0 ? mine : null;
 }

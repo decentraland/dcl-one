@@ -408,7 +408,7 @@ export class EthereumPurchaseStore {
     if (mine()) this.set({ busy: false });
   }
 
-  /** A step was sent and no record tells what became of it (the site's data was cleared): it may still go through. */
+  /** A step was sent and no record tells what became of it: it may still go through. */
   private unsure(): void {
     this.set({ send: { kind: "unconfirmed" }, review: null, replaceable: false, mustStayOpen: false, busy: false });
   }

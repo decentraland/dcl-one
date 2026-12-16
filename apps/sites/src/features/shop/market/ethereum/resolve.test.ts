@@ -197,9 +197,47 @@ describe("the send records", () => {
     for (const bad of ["{", "", "null", "{}", `"[]"`]) {
       data.set(KEY, bad);
       expect(() => store.read(ACCOUNT), bad).toThrow(RecordsUnreadableError);
-      expect(store.show(ACCOUNT)).toEqual([]);
+      expect(localRecordStore(() => now).show(ACCOUNT)).toEqual([]);
+      expect(store.show(ACCOUNT), bad).toEqual([fresh]);
       expect(data.get(KEY)).toBe(bad);
     }
+  });
+
+  it("should still know, until the page is closed, what it read or wrote and the browser lost", () => {
+    const data = new Map<string, string>();
+    useStorage(working(data));
+    const other = { ...fresh, hash: `0x${"0b".repeat(32)}` as const };
+    const writer = localRecordStore(() => now);
+    writer.write(ACCOUNT, [fresh]);
+    const reader = localRecordStore(() => now);
+    expect(reader.show(ACCOUNT.toUpperCase().replace("0X", "0x"))).toEqual([fresh]);
+    data.clear();
+    for (const store of [writer, reader]) {
+      expect(store.read(ACCOUNT)).toEqual([fresh]);
+      expect(store.show(ACCOUNT)).toEqual([fresh]);
+      expect(store.read(`0x${"b2".repeat(20)}`)).toEqual([]);
+    }
+    expect(localRecordStore(() => now).read(ACCOUNT)).toEqual([]);
+    // Another tab wrote since: what is kept counts, with what it lacks, and a settle keeps it all again.
+    data.set(KEY, JSON.stringify([other]));
+    expect(reader.read(ACCOUNT)).toEqual([other, fresh]);
+    settleRecords(reader, ACCOUNT, [{ ...fresh, outcome: "dropped", settledAt: now }]);
+    expect(JSON.parse(data.get(KEY)!)).toEqual([other, { ...fresh, outcome: "dropped", settledAt: now }]);
+  });
+
+  it("should take what is kept over what it saw before, and forget what is too old to matter", () => {
+    const data = new Map<string, string>();
+    useStorage(working(data));
+    let clock = now;
+    const store = localRecordStore(() => clock);
+    store.write(ACCOUNT, [fresh]);
+    const settled = { ...fresh, outcome: "success" as const, block: "1", settledAt: now };
+    data.set(KEY, JSON.stringify([settled]));
+    expect(store.read(ACCOUNT)).toEqual([settled]);
+    data.clear();
+    expect(store.read(ACCOUNT)).toEqual([settled]);
+    clock = now + RECORD_TTL_MS;
+    expect(store.read(ACCOUNT)).toEqual([]);
   });
 
   it("should show the records it can read beside one it can't, and settle none of them", () => {

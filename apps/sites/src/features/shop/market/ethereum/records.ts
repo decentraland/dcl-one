@@ -103,8 +103,19 @@ export function liveRecords(raw: unknown, now: number): SendRecord[] {
   });
 }
 
-/** The browser's store. Only a key that isn't there is an empty history. */
+/**
+ * The browser's store. Only a key that isn't there is an empty history, and what this page has read or written stays
+ * known to it when the browser loses it: with the site's data cleared, a step on its way is still followed, and still
+ * refuses a second one beside it, until the page is closed. The next write keeps it again.
+ */
 export function localRecordStore(now: () => number = Date.now): RecordStore {
+  const seen = new Map<string, readonly SendRecord[]>();
+  const withSeen = (account: string, kept: SendRecord[]): SendRecord[] => {
+    const hashes = new Set(kept.map((r) => r.hash));
+    const all = [...kept, ...(seen.get(key(account)) ?? []).filter((r) => !hashes.has(r.hash) && young(r, now()))];
+    seen.set(key(account), all);
+    return all;
+  };
   const storage = (): Storage => {
     const found = globalThis.localStorage as Storage | undefined;
     if (!found) throw new RecordsUnreadableError();
@@ -113,21 +124,21 @@ export function localRecordStore(now: () => number = Date.now): RecordStore {
   return {
     read(account) {
       const raw = storage().getItem(key(account));
-      if (raw === null) return [];
+      if (raw === null) return withSeen(account, []);
       let kept: unknown;
       try {
         kept = JSON.parse(raw);
       } catch {
         throw new RecordsUnreadableError();
       }
-      return liveRecords(kept, now());
+      return withSeen(account, liveRecords(kept, now()));
     },
     show(account) {
       try {
         const kept: unknown = JSON.parse(storage().getItem(key(account)) ?? "[]");
-        return Array.isArray(kept) ? kept.filter((r): r is SendRecord => isRecord(r) && young(r, now())) : [];
+        return withSeen(account, Array.isArray(kept) ? kept.filter((r): r is SendRecord => isRecord(r) && young(r, now())) : []);
       } catch {
-        return [];
+        return withSeen(account, []);
       }
     },
     write(account, records) {
@@ -138,9 +149,13 @@ export function localRecordStore(now: () => number = Date.now): RecordStore {
       kept.setItem(key(account), text);
       // A storage that takes a write and keeps nothing is no record: the sender signs only over one that is there.
       if (kept.getItem(key(account)) !== text) throw new Error("This browser can't keep a record of the purchase, so nothing was sent.");
+      seen.set(key(account), [...records]);
     },
   };
 }
+
+/** The one store of this page: whoever sends and whoever shows share what it has seen. */
+export const pageRecords: RecordStore = localRecordStore();
 
 /** The records of one purchase, oldest first. */
 export function recordsOf(records: readonly SendRecord[], purchase: string): SendRecord[] {
