@@ -8857,9 +8857,7 @@ async fn order_publication_counters_name_the_route_of_each_check() {
     .await
     .unwrap();
 
-    let recorder = crate::comms::metrics::prometheus_builder()
-        .unwrap()
-        .build_recorder();
+    let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
     let _recording = dcl_metrics::set_default_local_recorder(&recorder);
     let app = market_router(state.clone());
     let uri = "/v1/orders?network=MATIC&status=sold";
