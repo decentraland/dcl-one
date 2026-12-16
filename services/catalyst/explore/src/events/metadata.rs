@@ -135,6 +135,7 @@ pub(super) fn default_image(raw: &Map<String, Value>, events_base_url: &str) -> 
     if raw.get("world").and_then(Value::as_bool) == Some(true) {
         let base = events_base_url.trim_end_matches('/');
         // Parse the configured base so the host and scheme-default ports are normalized.
+        // Stored artwork uses exact matching to avoid reclassifying explicit posters.
         let legacy = url::Url::parse(base).is_ok_and(|url| {
             matches!(url.scheme(), "http" | "https")
                 && url.port().is_none()

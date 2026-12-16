@@ -47,6 +47,7 @@ use super::moderation::{
 use super::profiles::EventPermissions;
 use super::{EventAttendeeRecord, EventRecord};
 use crate::SharedState;
+use crate::node_assets::{PosterInput, event_poster_input};
 use crate::shared::errors::{ApiData, ApiError};
 use crate::validate::{self, Flavour};
 
@@ -488,18 +489,20 @@ pub async fn create_event(
         .map_err(|_| ApiError::bad_request(validate::GATSBY_INVALID_DATA))?;
     // createEvent.ts:260: schedules are never taken from the body.
     event.schedules = None;
-    if state.storage.is_none()
-        && (event.image.as_deref().is_some_and(|i| !i.is_empty())
-            || event
-                .image_vertical
-                .as_deref()
-                .is_some_and(|i| !i.is_empty()))
-    {
-        // validateImageUrl without a bucket (`Event/utils.ts:838-843`): this
-        // node has no blob store to hold the poster.
-        return Err(ApiError::service_unavailable(
-            "Poster uploads are unavailable because this node has no blob store configured",
-        ));
+    if state.storage.is_none() {
+        for (image, kind) in [
+            (event.image.as_deref(), "poster"),
+            (event.image_vertical.as_deref(), "poster-vertical"),
+        ] {
+            if let Some(image) = image.filter(|image| !image.is_empty())
+                && event_poster_input(image, &state.settings, kind) != Some(PosterInput::Default)
+            {
+                // Keep the missing bucket response for other artwork (Event/utils.ts:838-843).
+                return Err(ApiError::service_unavailable(
+                    "Poster uploads are unavailable because this node has no blob store configured",
+                ));
+            }
+        }
     }
     let id = moderation::create_with_url_source(
         &state.pool,
@@ -2642,7 +2645,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_bundled_poster_round_trips_without_a_public_base() {
+    async fn the_bundled_poster_round_trips_with_a_malformed_public_base() {
         let Some(pool) = crate::db::scratch::pool(4).await else {
             return;
         };
@@ -2759,6 +2762,66 @@ mod tests {
             unchanged, raw,
             "a read/base change must not rewrite authoring data"
         );
+    }
+
+    #[tokio::test]
+    async fn an_explicit_bundled_poster_needs_no_blob_store_and_survives_a_move_to_land() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        ensure_profile(&pool).await;
+        let app = axum::Router::new().nest(
+            "/events",
+            router(Arc::new(ExploreState::new(
+                pool,
+                Settings {
+                    user_writes_enabled: true,
+                    ..Settings::for_tests()
+                },
+                None,
+            ))),
+        );
+        let bundle = "/events/assets/event-default.webp";
+        let mut world = new_event();
+        world["world"] = json!(true);
+        world["server"] = json!("native-world.dcl.eth");
+        world["image"] = json!(bundle);
+        world["image_vertical"] = json!("/events-assets-099ac00/poster-vertical/upload.webp");
+        let (status, rejected) = call(
+            &app,
+            "POST",
+            "/events/api/events",
+            Some("signed"),
+            Some(world.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{rejected}");
+
+        world["image_vertical"] = json!(bundle);
+        let (status, created) = call(
+            &app,
+            "POST",
+            "/events/api/events",
+            Some("signed"),
+            Some(world),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(created["data"]["image"], bundle);
+        assert_eq!(created["data"]["image_vertical"], bundle);
+        let id = created["data"]["id"].as_str().unwrap();
+        let (status, moved) = call(
+            &app,
+            "PATCH",
+            &format!("/events/api/events/{id}"),
+            Some("signed"),
+            Some(json!({"world":false,"server":null})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{moved}");
+        assert_eq!(moved["data"]["world"], false);
+        assert_eq!(moved["data"]["image"], bundle);
+        assert_eq!(moved["data"]["image_vertical"], bundle);
     }
 
     #[tokio::test]
