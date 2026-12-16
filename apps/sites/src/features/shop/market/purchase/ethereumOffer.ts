@@ -50,6 +50,8 @@ export function sendEthereumOffer({ account, chainId, turn, closed, check, appro
     chainId,
     async () => {
       await check();
+      // Closed meanwhile, the turn is somebody else's: nothing more is sent.
+      closed.throwIfAborted();
       if (approve && !(await approve())) return { kind: "stopped" };
       closed.throwIfAborted();
       // The approval can take minutes: the offers and the allowance are read again, and nothing is signed unless they hold.
@@ -82,6 +84,8 @@ async function postOnce(trade: TradeCreation, post: EthereumOfferSteps["post"]):
 export function sendAgain({ account, chainId, turn, closed, trade, isOut, post }: Pick<EthereumOfferSteps, "account" | "chainId" | "turn" | "closed" | "post"> & { trade: TradeCreation; isOut(): Promise<boolean> }): Promise<EthereumOfferEnd> {
   return turn(account, chainId, async () => {
     if (await isOut()) return { kind: "sent" };
+    // Closed meanwhile, the turn is somebody else's: it isn't posted behind their back.
+    closed.throwIfAborted();
     return postOnce(trade, post).catch((error: unknown) => {
       if (error instanceof OfferRefusedError && error.status === 409) return { kind: "sent" };
       throw error;
