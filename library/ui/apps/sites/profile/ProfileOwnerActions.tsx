@@ -14,6 +14,8 @@ import {
   GeneralVerified,
   MenusShare
 } from '../../../foundations/icons'
+import { palette } from '../../../foundations/colors/colors'
+import { mixWithWhite, readableOnDark } from '../../../components/ProfilePic/nameColor'
 
 import {
   useEffect,
@@ -26,6 +28,14 @@ import {
   type RefObject
 } from 'react'
 import styles from './ProfileOwnerActions.module.css'
+
+// The card's brand surface, and the same under a hovered row's White 10.
+const NAME_SURFACES = [palette.brand.purpleDark, mixWithWhite(palette.brand.purpleDark, 0.1)]
+
+/** The member's colour, lifted toward white only as far as the name needs to read on the card and its hover. */
+function readableNameColor(color: string): string {
+  return readableOnDark(color, NAME_SURFACES)
+}
 
 type Friend = {
   key: string
@@ -224,7 +234,9 @@ export function ProfileFriendsDialog({
                         className={styles.friendName}
                         style={
                           friend.nameColor
-                            ? ({ '--name-color': friend.nameColor } as CSSProperties)
+                            ? ({
+                                '--name-color': readableNameColor(friend.nameColor)
+                              } as CSSProperties)
                             : undefined
                         }
                       >

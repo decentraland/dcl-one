@@ -130,6 +130,11 @@
     user-select: none;
   }
 
+  /* Not in the design: on a light name colour, where white initials would not read, they are Pale Black. */
+  .root[data-initial-tone='dark']:not([data-fallback]) .initial {
+    color: var(--dcl-neutrals-pale-black);
+  }
+
   /* Not in Figma: the member's blockie fills the circle inside the ring. Its two colours are decentraland-ui's, so an
    * address keeps the blockie it had in the Marketplace; no token has either (no token). */
   .blockie {

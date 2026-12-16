@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { contrastRatio, mixWithWhite } from '../../../components/ProfilePic/nameColor'
 import { ProfileFriendsDialog } from './ProfileOwnerActions'
 
 function Link({ to, ...props }: ComponentProps<'a'> & { to: string }) {
@@ -19,7 +20,13 @@ const FRIENDS = [
     nameColor: '#caff73',
     verified: true
   },
-  { key: '0x2', href: '/profile/0x2', name: 'Lee', addressLabel: '0x2...0002' }
+  {
+    key: '0x2',
+    href: '/profile/0x2',
+    name: 'Lee',
+    addressLabel: '0x2...0002',
+    nameColor: '#405eff'
+  }
 ]
 
 type Props = ComponentProps<typeof ProfileFriendsDialog>
@@ -59,6 +66,16 @@ describe('ProfileFriendsDialog', () => {
     expect(
       screen.getByRole('link', { name: /Lee/ }).querySelector('[aria-label="Verified"]')
     ).toBeNull()
+  })
+
+  it('lifts a name colour too dark for the card toward white until it reads there and on hover', () => {
+    show()
+
+    const lee = screen.getByText('Lee').parentElement as HTMLElement
+    const shown = lee.style.getPropertyValue('--name-color')
+    expect(shown).not.toBe('#405eff')
+    expect(contrastRatio(shown, '#4c147c')).toBeGreaterThanOrEqual(4.5)
+    expect(contrastRatio(shown, mixWithWhite('#4c147c', 0.1))).toBeGreaterThanOrEqual(4.5)
   })
 
   describe('with an IntersectionObserver', () => {

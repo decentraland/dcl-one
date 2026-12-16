@@ -12405,6 +12405,14 @@
         {
           "name": "blockie.ts",
           "kind": "regular"
+        },
+        {
+          "name": "nameColor.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "nameColor.ts",
+          "kind": "regular"
         }
       ]
     },
@@ -21637,7 +21645,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileOwnerActions.tsx",
-      "sha256": "87f65a34543ac0859157012dd6ee1810d6faeb8a14e4c19f550ca890b24a292b"
+      "sha256": "43fb5726513d2a45dea7fe26b449854f766a1912608d949dfb4b3ecbae98acdd"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfilePlaces.module.css",
@@ -22553,15 +22561,19 @@
     },
     {
       "path": "library/ui/components/ProfilePic/ProfilePic.module.css",
-      "sha256": "9a13a1d16161d7946931bde0e53c59ae1c335cd980b29d84fe45f2b40afe8f9b"
+      "sha256": "bf7d8111ed3c9abebfd5f97744dac4b5f0e1204f6cf62b50a2b6c563e3a1168a"
     },
     {
       "path": "library/ui/components/ProfilePic/ProfilePic.tsx",
-      "sha256": "9e3cd065f842cd52a3a592a30d88a28bbe52cd82644d06f04dddaeee55db8750"
+      "sha256": "4792c4d80906979afc8181ba3dd22184a2c9b1b7b8b804f9429b1c02c1292c62"
     },
     {
       "path": "library/ui/components/ProfilePic/blockie.ts",
       "sha256": "b5bca3a06f1a30d6150ae48f5954fce10733c28aa239307f37499a9c40194300"
+    },
+    {
+      "path": "library/ui/components/ProfilePic/nameColor.ts",
+      "sha256": "bfe33fd0bfb58ff4d29e5da2ad237e932464d73a265fde1cbc4f73cde178e8f7"
     },
     {
       "path": "library/ui/components/ProgressBar/ProgressBar.module.css",
@@ -83116,6 +83128,36 @@
     },
     {
       "from": "library/ui/apps/sites/profile/ProfileOwnerActions.tsx",
+      "to": "library/ui/components/ProfilePic/nameColor.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileOwnerActions.tsx",
+      "to": "library/ui/components/ProfilePic/nameColor.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileOwnerActions.tsx",
+      "to": "library/ui/components/ProfilePic/nameColor.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileOwnerActions.tsx",
+      "to": "library/ui/foundations/colors/colors.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileOwnerActions.tsx",
+      "to": "library/ui/foundations/colors/colors.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileOwnerActions.tsx",
+      "to": "library/ui/foundations/colors/colors.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileOwnerActions.tsx",
       "to": "library/ui/foundations/icons/index.ts",
       "kind": "native:runtime"
     },
@@ -88302,6 +88344,36 @@
     {
       "from": "library/ui/components/ProfilePic/ProfilePic.tsx",
       "to": "library/ui/components/ProfilePic/blockie.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "to": "library/ui/components/ProfilePic/nameColor.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "to": "library/ui/components/ProfilePic/nameColor.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "to": "library/ui/components/ProfilePic/nameColor.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "to": "library/ui/foundations/colors/colors.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "to": "library/ui/foundations/colors/colors.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "to": "library/ui/foundations/colors/colors.ts",
       "kind": "test:runtime"
     },
     {
@@ -98492,6 +98564,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/ProfilePic/blockie.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/ProfilePic/nameColor.ts",
       "kind": "type"
     },
     {
