@@ -122,7 +122,7 @@ pub async fn deploy_scene_with(
     let mut conn = pool.acquire().await?;
     let deployed = deploy_scene_with_on(&mut conn, storage, deployment, completion).await?;
     drop(conn);
-    crate::jobs::notify(pool, "world-index-reload").await;
+    crate::jobs::shared_cache::hint(pool, "world-index-reload");
     Ok(deployed)
 }
 
@@ -537,7 +537,7 @@ async fn delete_scenes_locked(
         crate::explore::places::derive::mark_world_dirty(&mut tx, world.key()).await?;
     }
     tx.commit().await?;
-    crate::jobs::notify(pool, "world-index-reload").await;
+    crate::jobs::shared_cache::hint(pool, "world-index-reload");
     Ok(affected)
 }
 

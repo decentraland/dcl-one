@@ -538,9 +538,28 @@ mod tests {
                 async { Ok(()) }
             },
         );
+        // A failed batch also gives the first reader None. A second marker in
+        // the same query must decode, proving the failure was column-local.
+        let (valid, mut received) = tokio::sync::mpsc::unbounded_channel();
+        jobs.watch_cache(
+            &pool,
+            "valid",
+            "42::bigint",
+            RECOVERY,
+            move |hint: Option<i64>| {
+                valid.send(hint).unwrap();
+                async { Ok(()) }
+            },
+        );
         assert_eq!(
             tokio::time::timeout(RECOVERY, rx.recv()).await.unwrap(),
             Some(None)
+        );
+        assert_eq!(
+            tokio::time::timeout(RECOVERY, received.recv())
+                .await
+                .unwrap(),
+            Some(Some(42))
         );
         jobs.observe("test", async { panic!("listener stopped") });
         tokio::time::timeout(RECOVERY, async {

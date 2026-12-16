@@ -696,7 +696,7 @@ impl Credits {
         .await?;
         tx.commit().await?;
         self.invalidate_packs().await;
-        crate::jobs::notify(&self.pool, "credits-packs-reload").await;
+        crate::jobs::shared_cache::hint(&self.pool, "credits-packs-reload");
         Ok(pack)
     }
 
@@ -745,7 +745,7 @@ impl Credits {
         .await?;
         tx.commit().await?;
         self.invalidate_packs().await;
-        crate::jobs::notify(&self.pool, "credits-packs-reload").await;
+        crate::jobs::shared_cache::hint(&self.pool, "credits-packs-reload");
         Ok(pack)
     }
 
@@ -776,7 +776,7 @@ impl Credits {
         .await?;
         tx.commit().await?;
         self.invalidate_packs().await;
-        crate::jobs::notify(&self.pool, "credits-packs-reload").await;
+        crate::jobs::shared_cache::hint(&self.pool, "credits-packs-reload");
         Ok(())
     }
 
