@@ -3442,8 +3442,8 @@ mod tests {
             call(&app, "POST", "/api/events", Some("signed"), Some(world)).await;
         assert_eq!(status, StatusCode::CREATED, "{default}");
         assert_eq!(
-            default["data"]["image"],
-            "https://native.example.org/assets/event-default.webp"
+            default["data"]["image"], "/events/assets/event-default.webp",
+            "without a public base the bundled poster stays on the client origin"
         );
         let default = app
             .clone()
