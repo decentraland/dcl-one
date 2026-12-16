@@ -133,8 +133,8 @@ mod remote {
     /// refusal code is a refusal. Anything else (a success missing part of its receipt, a gateway
     /// error page, a body cut short) says nothing certain about whether the Credits were paid, so
     /// it is `Unavailable`: the scene retries with the same outcome, which credits-server answers
-    /// with the receipt if they were. So is a code this engine does not know on a server error
-    /// (5xx), which may come from a proxy; on any other status it is `Unspecified`, a refusal the
+    /// with the receipt if they were. So is a code this engine does not know, which may come from a
+    /// proxy, unless the status is a client error (4xx): then it is `Unspecified`, a refusal the
     /// scene cannot act on.
     pub(super) fn interpret(status: u16, body: &[u8]) -> GrantCreditsAnswer {
         let Ok(response) = serde_json::from_slice::<GrantResponse>(body) else {
