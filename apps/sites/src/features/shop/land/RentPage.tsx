@@ -213,13 +213,15 @@ export default function RentPage(props: RentPageProps) {
   const partOfEstate = d.kind === "parcel" && !!d.estate;
   const isOwner = !!wallet.account && isOwnedBy({ chainId, contractAddress, tokenId, owner: result.nft.owner }, wallet.account, rental);
   const offer = rental ? rentalOffer(rental, periodIndex, wallet.session, now) : null;
+  const total = rental && periodIndex !== null ? pricePerRent(rental.periods[periodIndex]!) : null;
+  // What the contract can take of it: null for a total over uint256, which a listing posted elsewhere may carry.
+  const payable = parseManaWei(total);
   const view = !offer
     ? null
-    : periodIndex === null
+    : payable === null
       ? presentUnpriced(offer.eligibility)
       : presentPayment(offer, wallet.session, { manaBalance: balance.data != null ? (balance.data as ManaWei) : null });
   const manaOption = view?.options.find((o) => o.method === "mana") ?? null;
-  const total = rental && periodIndex !== null ? pricePerRent(rental.periods[periodIndex]!) : null;
   const wrongNetwork = !!wallet.provider && !wallet.onChain(chainId);
   const canRent =
     open && !partOfEstate && !isOwner && periodIndex !== null && wallet.session.kind === "web3" && !!wallet.signer && !wrongNetwork && manaOption?.state.kind === "ready" && revalidation !== "checking";
@@ -285,7 +287,7 @@ export default function RentPage(props: RentPageProps) {
               wallet.session.kind !== "web3" ? (
                 <ManaGuidance
                   guidance={view.guidance!}
-                  required={parseManaWei(total)}
+                  required={payable}
                   reasons={view.reasons}
                   item={{ name: result.nft.name, href: tokenHref }}
                   returnTo={here}
@@ -340,7 +342,9 @@ export default function RentPage(props: RentPageProps) {
                   ) : (
                     <p className="shop-land-page__sub">Select a period to see the total.</p>
                   )}
-                  {manaOption && manaOption.state.kind !== "ready" && total !== null ? (
+                  {total !== null && payable === null ? (
+                    <p role="status">This LAND can&apos;t be rented: its price is too large.</p>
+                  ) : manaOption && manaOption.state.kind !== "ready" && total !== null ? (
                     <p role="status">{manaOption.state.kind === "insufficientMana" ? "You don't have enough MANA to rent this LAND for that period." : optionStateText("mana", manaOption.state)}</p>
                   ) : null}
                   {phase.kind === "select" ? (

@@ -24,6 +24,7 @@ import type { PlaceView } from '@explorer-core/features/map/navmap'
 import { eventSchedule, eventShareLinks, placeShareLinks } from '@explorer-core/features/map/shareLinks'
 import tipIcon from '../../../assets/donate/tip.png'
 import { useDonate } from '../../donate/useDonate'
+import { forgetPlaceVotes } from '../../places/PlaceActions'
 import { CAT_ICONS, PANEL_ART } from '../mapArt'
 import { ShareMenu } from './ShareMenu'
 import { TextWithLinks } from './TextWithLinks'
@@ -255,6 +256,7 @@ export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, o
     onPlaceChange({ ...before, user_like: like === true, user_dislike: like === false })
     setPlaceLike(before.id, like)
       .then((r) => {
+        forgetPlaceVotes(before.id)
         heldVote.current = { user_like: r.user_like, user_dislike: r.user_dislike }
         if (run === votes.current) onPlaceChange({ ...current.current, ...r, like_rate: likeRateOf(r.likes, r.dislikes) })
       })
@@ -269,6 +271,7 @@ export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, o
     const run = ++favourites.current
     setPlaceFavorite(before.id, next)
       .then((r) => {
+        forgetPlaceVotes(before.id)
         heldFavourite.current = r.user_favorite
         if (run === favourites.current) onPlaceChange({ ...current.current, ...r })
       })
