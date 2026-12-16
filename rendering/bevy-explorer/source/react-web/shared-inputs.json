@@ -7929,10 +7929,6 @@
           "kind": "regular"
         },
         {
-          "name": "illustration-error.png",
-          "kind": "regular"
-        },
-        {
           "name": "illustration-pending.png",
           "kind": "regular"
         },
@@ -18161,7 +18157,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/minimap/Minimap.tsx",
-      "sha256": "806ad4a9f77f28d408cee21fbe870757916c9e2ea0a6988d31975dff24334d5a"
+      "sha256": "02e9113b23ecb199bdba2bbe654906b6bb1cf802741ae8c410ac9674fa7e73cf"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapSettings.module.css",
@@ -18221,7 +18217,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/notifications/summary.ts",
-      "sha256": "9b1a52eca631c2638cfb60788b7e078084c213cd7e1eb476f74d431862c3e021"
+      "sha256": "7b795e665f76b55c1c76d2a98d91f5a5d36682f2994fd5190cdd1bc6c5fe1853"
     },
     {
       "path": "library/ui/apps/hud/features/permissions/PermissionDialog.module.css",
@@ -19313,7 +19309,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/minimap.render.test.tsx",
-      "sha256": "17e7e42ba2a6685a04dcefe3c5359001d5974c579983f8852a9fcca448424e6f"
+      "sha256": "517e640da4fc36ad0a68f6ed7a57f226781ce16bc71fe07b5ff77d191a4bfa39"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/minimapCamera.session.test.tsx",
@@ -19737,11 +19733,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopBuyManaDialog.module.css",
-      "sha256": "564495b159c95e39cb41a05778af3fb1419fe152f503794ced555b26753f2d6b"
+      "sha256": "106174a832a390914e7c474075e0a7c13ea651496d554c4b22a89f306ef80adb"
     },
     {
       "path": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
-      "sha256": "1fdbd481ef59156a3c20e043cb65f528160e347c6ac9e36a5474c82a7fbee03f"
+      "sha256": "99cfb3110c17963336170e1cfef58b20cc30177bfec4c6205d46d0a900f0507c"
     },
     {
       "path": "library/ui/apps/shop/ShopBuyStatus.module.css",
@@ -19837,7 +19833,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "sha256": "fdc0afb0bcbafc7154653970edf5faeae249d2c4bee37a8081d7cfcfdfb704f4"
+      "sha256": "a3c7d417bc0c5dcad3179704a6575219446fe4c23543c775ac47c1d88815dc78"
     },
     {
       "path": "library/ui/apps/shop/ShopFavoriteDialogs.module.css",
@@ -20152,8 +20148,8 @@
       "sha256": "4e9367a056c0dcb7694513f4b25db675fb73bc7a2ba550de626acca9d3235f93"
     },
     {
-      "path": "library/ui/apps/shop/assets/modal/illustration-error.png",
-      "sha256": "16aa4635a1ecdb081d53d31ffa26acf59bcacb767140a27b7ef4671de56d42e6"
+      "path": "library/ui/apps/shop/assets/modal/illustration-pending.png",
+      "sha256": "4cb33d6bbfc8cfd0d2e074ed2ba0d5e511451772f19ae7f275c496d0f5194216"
     },
     {
       "path": "library/ui/apps/shop/assets/modal/illustration-success.png",
@@ -20329,7 +20325,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "707e6b05441324e72e165b4808558fb5c34c3b3a76b05e23efb3ec3626b9395e"
+      "sha256": "41ba38183f02c4fd79343997c34b96e1f6af74e6b1c2b09dd8f7675d60a3253c"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -68280,17 +68276,32 @@
     },
     {
       "from": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
-      "to": "library/ui/apps/shop/assets/modal/illustration-error.png",
+      "to": "library/ui/apps/shop/assets/modal/illustration-error-cross.png",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
-      "to": "library/ui/apps/shop/assets/modal/illustration-error.png",
+      "to": "library/ui/apps/shop/assets/modal/illustration-error-cross.png",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
-      "to": "library/ui/apps/shop/assets/modal/illustration-error.png",
+      "to": "library/ui/apps/shop/assets/modal/illustration-error-cross.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
+      "to": "library/ui/apps/shop/assets/modal/illustration-pending.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
+      "to": "library/ui/apps/shop/assets/modal/illustration-pending.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
+      "to": "library/ui/apps/shop/assets/modal/illustration-pending.png",
       "kind": "test:runtime"
     },
     {
@@ -69660,17 +69671,17 @@
     },
     {
       "from": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "to": "library/ui/apps/shop/assets/modal/illustration-error.png",
+      "to": "library/ui/apps/shop/assets/modal/illustration-error-cross.png",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "to": "library/ui/apps/shop/assets/modal/illustration-error.png",
+      "to": "library/ui/apps/shop/assets/modal/illustration-error-cross.png",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "to": "library/ui/apps/shop/assets/modal/illustration-error.png",
+      "to": "library/ui/apps/shop/assets/modal/illustration-error-cross.png",
       "kind": "test:runtime"
     },
     {
@@ -105945,17 +105956,17 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/shop/assets/modal/illustration-error.png",
+      "to": "library/ui/apps/shop/assets/modal/illustration-pending.png",
       "kind": "native:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/shop/assets/modal/illustration-error.png",
+      "to": "library/ui/apps/shop/assets/modal/illustration-pending.png",
       "kind": "production:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/shop/assets/modal/illustration-error.png",
+      "to": "library/ui/apps/shop/assets/modal/illustration-pending.png",
       "kind": "test:asset"
     },
     {
