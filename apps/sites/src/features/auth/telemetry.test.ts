@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { authTracker } from "./telemetry";
+import { authTracker, reportUnexpectedFailure, requestTracker } from "./telemetry";
 
 const ACCOUNT = "0x4E9C4A2502FDF71E93ED8ED6CA9DDBD891D6F295";
 
@@ -150,5 +150,84 @@ describe("useAuthTracker", () => {
     result.current.loginSuccess(ACCOUNT, "web3");
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(bodies).toHaveLength(0);
+  });
+});
+
+describe("requestTracker", () => {
+  it("sends upstream's request events, with their names and properties, to the auth source", () => {
+    vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+    const tracker = requestTracker("sid-1");
+    tracker.interaction("eth_sendTransaction");
+    tracker.classified({ kind: "dcl_transaction", contractName: "MANA", functionName: "transfer", relayed: true, branded: "tip" });
+    tracker.approved("eth_sendTransaction");
+    tracker.outcomeSent({ result: `0x${"cd".repeat(32)}` });
+    tracker.denied();
+    tracker.outcomeSent({ error: { code: -32003, message: "Request rejected" } });
+    tracker.expired({ requestTime: 1_699_999_999_000, timeTheSiteStartedLoading: 1_699_999_000_000 });
+    tracker.deepLinkFailed("post_identity_failed");
+    tracker.deepLinkOpened();
+    vi.restoreAllMocks();
+    expect(tracks()).toEqual([
+      ["Request interaction", { type: "Wallet interaction", requestType: "eth_sendTransaction" }],
+      [
+        "Request classified",
+        { kind: "dcl_transaction", contractName: "MANA", functionName: "transfer", relayed: true, branded: "tip" },
+      ],
+      ["Click Button", { action: "Approve Wallet Interaction", method: "eth_sendTransaction" }],
+      ["Request outcome sent successfully", { type: "success", method: "outcome_send" }],
+      ["Click Button", { action: "Deny Wallet Interaction" }],
+      ["Request outcome sent with error", { type: "failed", method: "outcome_send", error: "user_rejected" }],
+      [
+        "Expired request",
+        { browserTime: 1_700_000_000_000, requestTime: 1_699_999_999_000, timeTheSiteStartedLoading: 1_699_999_000_000 },
+      ],
+      ["Deep link auth failed", { reason: "post_identity_failed" }],
+      ["Click Button", { action: "Identity Deep Link Opened" }],
+    ]);
+    for (const body of bodies) {
+      expect(body.writeKey).toBe("auth-key");
+      expect(body.anonymousId).toBe("sid-1");
+      expect(body.userId).toBeUndefined();
+    }
+  });
+
+  it("sends an outcome's error as its category: neither the signature nor a wallet's text leaves the page", () => {
+    const signature = `0x${"cd".repeat(65)}`;
+    requestTracker("sid-1").outcomeSent({ result: signature });
+    requestTracker("sid-1").outcomeSent({ error: { code: -32000, message: `insufficient funds for ${ACCOUNT}` } });
+    expect(tracks()[1]).toEqual(["Request outcome sent with error", { type: "failed", method: "outcome_send", error: "unknown" }]);
+    const raw = JSON.stringify(bodies).toLowerCase();
+    expect(raw).not.toContain("cdcdcd");
+    expect(raw).not.toContain(ACCOUNT.slice(2).toLowerCase());
+  });
+
+  it("sends nothing without a session id", () => {
+    requestTracker("").interaction("personal_sign");
+    expect(bodies).toHaveLength(0);
+  });
+});
+
+describe("reportUnexpectedFailure", () => {
+  it("reports a failure nobody expects by where, its category, name and code, never its text", () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    reportUnexpectedFailure(Object.assign(new TypeError(`Cannot read jane.doe@example.com of ${ACCOUNT}`), { code: -32603 }), "Social sign-in");
+    reportUnexpectedFailure({ name: "Weird name with spaces jane.doe@example.com", code: { nested: true } }, "WalletConnect sign-in");
+    reportUnexpectedFailure(new Error("Social sign-in is not configured on this site."), "Social sign-in");
+    expect(logged.mock.calls).toEqual([
+      ["[auth] unexpected failure in Social sign-in (unknown): TypeError (code -32603)"],
+      ["[auth] unexpected failure in WalletConnect sign-in (unknown): object"],
+      ["[auth] unexpected failure in Social sign-in (not_configured): Error"],
+    ]);
+    logged.mockRestore();
+  });
+
+  it("leaves out what a person or their device causes: a refusal, a locked wallet, the network, a wrong code", () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    reportUnexpectedFailure(Object.assign(new Error("User rejected the request."), { code: 4001 }), "Browser wallet sign-in");
+    reportUnexpectedFailure({ name: "ErrorUnlockingWallet" }, "Browser wallet sign-in");
+    reportUnexpectedFailure(new Error("Failed to fetch"), "Social sign-in");
+    reportUnexpectedFailure(new Error("Invalid code"), "Email code");
+    expect(logged).not.toHaveBeenCalled();
+    logged.mockRestore();
   });
 });

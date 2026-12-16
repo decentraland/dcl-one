@@ -125,7 +125,7 @@ export default function MagicCallback({ magicApiKey, mobileHandoff }: MagicCallb
           backToSignIn();
           return;
         }
-        tracker.loginError(err instanceof Error ? err.message : "Unknown error", "Social sign-in return");
+        tracker.loginError(err, "Social sign-in return");
         setDetail(err instanceof Error ? err.message : null);
         setState("error-generic");
       }

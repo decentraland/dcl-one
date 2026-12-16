@@ -54,15 +54,21 @@ export async function handoffWithDeadline<T>(
   }
 }
 
-type OutcomeBody = { sender: string; result?: unknown; error?: OutcomeError };
+export type OutcomeBody = { sender: string; result?: unknown; error?: OutcomeError };
 
 /** Whether the auth API's refusal says the request already has an answer (posted, or read by the app). */
 export function isAlreadyAnswered(error: unknown): boolean {
   return typeof error === "string" && /already been fulfilled|already has a response/.test(error);
 }
 
-/** `timeoutMs` is how long each call to the auth API is waited for (AUTH_API_TIMEOUT_MS). */
-export function authApiClient(authApiUrl: string, { timeoutMs = AUTH_API_TIMEOUT_MS }: { timeoutMs?: number } = {}) {
+/**
+ * `timeoutMs` is how long each call to the auth API is waited for (AUTH_API_TIMEOUT_MS). `onOutcomeSent` hears each
+ * outcome the auth API took, whichever way it was posted: the page's analytics count them there, as upstream's client did.
+ */
+export function authApiClient(
+  authApiUrl: string,
+  { timeoutMs = AUTH_API_TIMEOUT_MS, onOutcomeSent }: { timeoutMs?: number; onOutcomeSent?: (body: OutcomeBody) => void } = {},
+) {
   const correlationId = authCorrelationId();
   const headers = (values?: HeadersInit): Headers => authClientHeaders(values, correlationId);
   const requestUrl = (id: string, suffix = "") =>
@@ -126,12 +132,20 @@ export function authApiClient(authApiUrl: string, { timeoutMs = AUTH_API_TIMEOUT
   }
 
   async function postOutcome(id: string, body: OutcomeBody, signal?: AbortSignal): Promise<Response> {
-    return fetch(requestUrl(id, "/outcome"), {
+    const res = await fetch(requestUrl(id, "/outcome"), {
       method: "POST",
       headers: headers({ "content-type": "application/json" }),
       body: JSON.stringify(body),
       signal,
     });
+    if (res.ok) {
+      try {
+        onOutcomeSent?.(body);
+      } catch {
+        // Counting an outcome never changes how it was delivered.
+      }
+    }
+    return res;
   }
 
   /**

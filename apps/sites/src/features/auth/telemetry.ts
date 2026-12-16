@@ -1,12 +1,15 @@
-// from: auth@e081cc6:src/hooks/useAnalytics.ts (trackLoginClick, trackLoginSuccess with identifyUser),
-//       src/shared/utils/errorHandler.ts (Login Error: `error`, `context`),
-//       src/components/EmailLoginModal/useEmailOtp.ts (the OTP events), src/modules/analytics/types.ts (the names).
+// from: auth@e081cc6:src/hooks/useAnalytics.ts (trackLoginClick, trackLoginSuccess with identifyUser, trackClick),
+//       src/shared/utils/errorHandler.ts (Login Error: `error`, `context`; what it reports and what it leaves out),
+//       src/components/EmailLoginModal/useEmailOtp.ts (the OTP events), src/modules/analytics/types.ts (the names),
+//       src/shared/auth/httpClient.ts (Request interaction, the outcome events),
+//       src/components/Pages/RequestPage/RequestPage.tsx and classifyRequest.ts (the request page's events).
 // decentraland/auth is Apache-2.0.
 // The sign-in pages' events, with upstream's names and properties, to the auth dapp's own Segment source: the warehouse
 // reads the sign-in funnel there. No personal data is sent yet: whether these events may carry the wallet (upstream's
 // `eth_address`, its identify) or the e-mail is still to be decided, so they carry neither,
 // and the auth source drops any userId and identify on its own (core/lib/telemetry/track.ts). Failures are sent as a
-// category, never as the provider's text, which can carry either.
+// category, never as the provider's text, which can carry either. Upstream's `requestId` and `authRequestId` are left
+// out too: an approval request's id is a short-lived capability, which the auth source never sends (track.ts AUTH_ROUTES).
 import { useEffect, useMemo } from "react";
 
 import { lookupSession } from "@/core/lib/telemetry/page-view";
@@ -40,7 +43,8 @@ export type AuthErrorCategory =
 /** The category of a sign-in failure, read from its code, its name and its text, here in the page. */
 export function authErrorCategory(error: unknown): AuthErrorCategory {
   const failure = (error && typeof error === "object" ? error : {}) as { code?: unknown; name?: unknown; message?: unknown };
-  if (failure.code === 4001 || failure.code === "ACTION_REJECTED") return "user_rejected";
+  // -32003 is JSON-RPC's "transaction rejected", which the request page tells the app for a declined request.
+  if (failure.code === 4001 || failure.code === -32003 || failure.code === "ACTION_REJECTED") return "user_rejected";
   if (failure.code === -32002) return "pending_request";
   if (failure.code === 4200 || failure.code === -32601) return "signature_unsupported";
   if (failure.name === "ErrorUnlockingWallet") return "wallet_locked";
@@ -54,6 +58,43 @@ export function authErrorCategory(error: unknown): AuthErrorCategory {
   if (/(invalid|incorrect|wrong).*(code|otp)|(code|otp).*(invalid|incorrect|wrong)/.test(text)) return "invalid_code";
   if (/not configured/.test(text)) return "not_configured";
   return "unknown";
+}
+
+/** The failures a person or their device causes (a refusal, a locked wallet, the network): not ours to fix. */
+const EXPECTED_FAILURES: ReadonlySet<AuthErrorCategory> = new Set([
+  "user_rejected",
+  "pending_request",
+  "wallet_locked",
+  "signature_unsupported",
+  "network",
+  "timeout",
+  "rate_limited",
+  "expired",
+  "invalid_code",
+]);
+
+/** A plain token read off a failure (its name or code), or nothing: never free text, which can carry personal data. */
+function token(value: unknown): string {
+  const text = typeof value === "number" ? String(value) : typeof value === "string" ? value : "";
+  return /^[\w.-]{1,60}$/.test(text) ? text : "";
+}
+
+/**
+ * Reports a sign-in failure nobody expects, as upstream's handler reports to Sentry what isn't a wallet's or the
+ * network's: through the console, which Sites sends to its client-error endpoint (routes/root.tsx). Only where it failed,
+ * its category, its name and its code go; the failure's text stays in the page, as in the events.
+ */
+export function reportUnexpectedFailure(error: unknown, context: string): void {
+  try {
+    const category = authErrorCategory(error);
+    if (EXPECTED_FAILURES.has(category)) return;
+    const failure = (error && typeof error === "object" ? error : {}) as { code?: unknown; name?: unknown };
+    const name = token(failure.name) || (error instanceof Error ? "Error" : typeof error);
+    const code = token(failure.code);
+    console.error(`[auth] unexpected failure in ${context} (${category}): ${name}${code ? ` (code ${code})` : ""}`);
+  } catch {
+    // Reporting must never throw back into the caller's catch block.
+  }
 }
 
 export type AuthTracker = {
@@ -93,30 +134,103 @@ export function authTracker(sid: string): AuthTracker {
   };
 }
 
-type Deferred = AuthTracker & { start(): void };
+/** The facts of `Request classified`: kinds, contract and function names and reasons, never a payload. */
+export type RequestSummary = Record<string, string | boolean | null>;
+
+/** Why a deep-link sign-in didn't reach the app, in upstream's words. */
+export type DeepLinkFailure = "invalid_request_id" | "post_identity_failed";
+
+/** An outcome posted to the auth API for a request: the result the app gets, or the error it is told. */
+export type SentOutcome = { result?: unknown; error?: unknown };
+
+export type RequestTracker = {
+  /** `Request interaction`: a request loaded and passed the page's checks, with its method. */
+  interaction(method: string): void;
+  /** `Request classified`: what the page decided the request is (auth-request-telemetry.ts). */
+  classified(summary: RequestSummary): void;
+  /** `Click Button` with `Approve Wallet Interaction`: the wallet gave what the request asked for. */
+  approved(method: string): void;
+  /** `Click Button` with `Deny Wallet Interaction`: the reader declined it. */
+  denied(): void;
+  /** `Request outcome sent successfully` or `Request outcome sent with error`: the auth API took the outcome. */
+  outcomeSent(outcome: SentOutcome): void;
+  /** `Expired request`: a request on screen ran out of time. Times are epoch milliseconds. */
+  expired(times: { requestTime: number; timeTheSiteStartedLoading: number }): void;
+  /** `Deep link auth failed`. */
+  deepLinkFailed(reason: DeepLinkFailure): void;
+  /** `Click Button` with `Identity Deep Link Opened`: the app is opened with the session handed to it. */
+  deepLinkOpened(): void;
+};
+
+const NO_REQUEST_EVENTS: RequestTracker = {
+  interaction() {},
+  classified() {},
+  approved() {},
+  denied() {},
+  outcomeSent() {},
+  expired() {},
+  deepLinkFailed() {},
+  deepLinkOpened() {},
+};
+
+/** The request page's tracker for a visitor's session id, or one that sends nothing without one. */
+export function requestTracker(sid: string): RequestTracker {
+  if (!sid) return NO_REQUEST_EVENTS;
+  // No userId, request id or wallet: see the note at the top.
+  const client = createTelemetryClient({ source: "auth", anonymousId: sid });
+  return {
+    interaction: (method) => client.track("Request interaction", { type: "Wallet interaction", requestType: method }),
+    classified: (summary) => client.track("Request classified", summary),
+    approved: (method) => client.track("Click Button", { action: "Approve Wallet Interaction", method }),
+    denied: () => client.track("Click Button", { action: "Deny Wallet Interaction" }),
+    outcomeSent: (outcome) =>
+      outcome.error === undefined
+        ? client.track("Request outcome sent successfully", { type: "success", method: "outcome_send" })
+        : client.track("Request outcome sent with error", {
+            type: "failed",
+            method: "outcome_send",
+            error: authErrorCategory(outcome.error),
+          }),
+    expired: ({ requestTime, timeTheSiteStartedLoading }) =>
+      client.track("Expired request", { browserTime: Date.now(), requestTime, timeTheSiteStartedLoading }),
+    deepLinkFailed: (reason) => client.track("Deep link auth failed", { reason }),
+    deepLinkOpened: () => client.track("Click Button", { action: "Identity Deep Link Opened" }),
+  };
+}
+
+type Methods<T> = { [K in keyof T]: (...args: never[]) => void };
 
 /**
  * A tracker that sends once the visitor's session is known (`/internal/session`, one lookup per document, shared): the
  * sign-in pages also render outside the site's router, where the root loader's data isn't there to read. Calls keep
  * their order, and none is lost while the lookup runs; with no session they send nothing.
  */
-function sessionTracker(): Deferred {
-  let ready: Promise<AuthTracker> | null = null;
-  const start = () =>
-    (ready ??= lookupSession().then((session) => (session ? authTracker(session.sid) : NOTHING)));
-  const later =
-    <K extends keyof AuthTracker>(name: K) =>
-    (...args: Parameters<AuthTracker[K]>) => {
-      void start().then((tracker) => (tracker[name] as (...a: Parameters<AuthTracker[K]>) => void)(...args));
+function sessionTracker<T extends Methods<T>>(make: (sid: string) => T, nothing: T): T & { start(): void } {
+  let ready: Promise<T> | null = null;
+  const start = () => (ready ??= lookupSession().then((session) => (session ? make(session.sid) : nothing)));
+  type Call = (...args: unknown[]) => void;
+  const deferred: Record<string, Call> = {};
+  for (const name of Object.keys(nothing)) {
+    deferred[name] = (...args) => {
+      void start().then((tracker) => (tracker as unknown as Record<string, Call>)[name](...args));
     };
+  }
+  return { ...(deferred as unknown as T), start: () => void start() };
+}
+
+/** The sign-in pages' tracker; a failure nobody expects is also reported, at once (reportUnexpectedFailure). */
+function signInTracker(): AuthTracker & { start(): void } {
+  const tracker = sessionTracker(authTracker, NOTHING);
   return {
-    start: () => void start(),
-    loginClick: later("loginClick"),
-    loginSuccess: later("loginSuccess"),
-    loginError: later("loginError"),
-    otpVerified: later("otpVerified"),
-    otpFailed: later("otpFailed"),
-    otpResent: later("otpResent"),
+    ...tracker,
+    loginError: (error, context) => {
+      reportUnexpectedFailure(error, context);
+      tracker.loginError(error, context);
+    },
+    otpFailed: (error) => {
+      reportUnexpectedFailure(error, "Email code");
+      tracker.otpFailed(error);
+    },
   };
 }
 
@@ -125,7 +239,14 @@ function sessionTracker(): Deferred {
  * starts on mount, so a sign-in that ends in a redirect finds it done and its success leaves before the page does.
  */
 export function useAuthTracker(): AuthTracker {
-  const tracker = useMemo(sessionTracker, []);
+  const tracker = useMemo(signInTracker, []);
+  useEffect(() => tracker.start(), [tracker]);
+  return tracker;
+}
+
+/** The request page's tracker, as useAuthTracker. */
+export function useRequestTracker(): RequestTracker {
+  const tracker = useMemo(() => sessionTracker(requestTracker, NO_REQUEST_EVENTS), []);
   useEffect(() => tracker.start(), [tracker]);
   return tracker;
 }

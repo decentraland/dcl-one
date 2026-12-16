@@ -49,6 +49,33 @@ describe("an outcome posted to the auth API", () => {
   });
 });
 
+describe("the outcomes the auth API took", () => {
+  it("are heard once each, however they were posted, and a refused one isn't", async () => {
+    const heard = vi.fn();
+    const client = authApiClient("/auth-api", { onOutcomeSent: heard });
+    answer(200, "{}");
+    await client.deliverOutcome(REQUEST, OUTCOME);
+    answer(200, "{}");
+    await client.reportOutcome(REQUEST, { sender: OUTCOME.sender, error: { code: -32003, message: "Request rejected" } });
+    answer(400, JSON.stringify({ error: "Request has already been fulfilled" }), true);
+    await client.deliverOutcome(REQUEST, OUTCOME);
+    expect(heard.mock.calls).toEqual([
+      [OUTCOME],
+      [{ sender: OUTCOME.sender, error: { code: -32003, message: "Request rejected" } }],
+    ]);
+  });
+
+  it("are delivered even when hearing one throws", async () => {
+    answer(200, "{}");
+    const client = authApiClient("/auth-api", {
+      onOutcomeSent: () => {
+        throw new Error("analytics down");
+      },
+    });
+    expect(await client.deliverOutcome(REQUEST, OUTCOME)).toBe(true);
+  });
+});
+
 describe("an outcome the auth API doesn't answer in time", () => {
   it("is given up on when it is a delivery, and its request stops, so a retry doesn't run alongside it", async () => {
     let signal: AbortSignal | null | undefined;
