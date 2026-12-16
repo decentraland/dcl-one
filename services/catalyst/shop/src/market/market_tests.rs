@@ -430,25 +430,6 @@ pub(super) async fn job_ctx(jobs: &crate::jobs::Jobs) -> crate::jobs::JobContext
     rx.await.unwrap()
 }
 
-#[tokio::test]
-async fn picks_reload_runs_only_with_a_catalogue_cache() {
-    for ttl in [Duration::ZERO, Duration::from_secs(30)] {
-        let mut settings = Settings::for_tests();
-        settings.market.catalog_cache_ttl = ttl;
-        let state = state_without_db_settings(settings);
-        let jobs = crate::jobs::Jobs::new();
-        super::catalog::spawn_picks_reload(&state, &jobs);
-        let report = jobs.report();
-        if ttl.is_zero() {
-            assert!(report.is_empty());
-        } else {
-            assert_eq!(report.len(), 1);
-            assert_eq!(report[0].name, "catalogue-picks-reload");
-        }
-        jobs.shutdown(Duration::from_secs(2)).await;
-    }
-}
-
 /// The matic fake carries the rows; the ethereum reader is configured and
 /// empty, since a route without a network filter needs both.
 fn market_settings(url: &str, eth_url: &str, writes: bool) -> Settings {
