@@ -16200,8 +16200,10 @@ scalar revisions below. Each cache retains its own timing metrics and handler
 report. Selected application writers publish best-effort hints on
 `catalyst_jobs` after commit. Camera verdicts, Marketplace picks, credit
 pack edits, local denylist edits and world deployments, removals, settings
-and admin blocks send hints outside the request path. Up to four sends can
-run at once per process. Excess hints are dropped. A satellite pass also
+and admin blocks send hints outside the request path. Each pool and topic
+has at most one sender. Writes before dispatch share a send. Writes during
+a send request one follow-up at the back of the queue. Up to four sends
+run at once per process, each with a one-second timeout. A satellite pass also
 signals on failure or cancellation if region writes have already committed.
 A full notification queue cannot abort a source edit. World mirror writes,
 world rows created by access changes, direct SQL and lost hints rely on

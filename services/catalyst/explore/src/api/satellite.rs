@@ -1059,6 +1059,7 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext, now: NaiveDateTime) -> a
             not_modified = counts.not_modified,
             resumed_skips = counts.resumed_skips,
             thumbs_absent = counts.missing_thumbs,
+            thumbs_removed = counts.removed_thumbs,
             thumbs_retained = counts.retained_thumbs,
             denied_absent = counts.denied_absent,
             denied_expired = counts.denied_expired,
@@ -1068,8 +1069,8 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext, now: NaiveDateTime) -> a
             "satellite regions mirrored"
         );
         ctx.progress(format!(
-            "{MIRROR}: {} regions listed, {} fetched, {} unchanged, {} resumed, {} thumbs absent, {} denied thumbs retained, {} pruned",
-            counts.listed, counts.fetched, counts.not_modified, counts.resumed_skips, counts.missing_thumbs, counts.retained_thumbs, counts.pruned
+            "{MIRROR}: {} regions listed, {} fetched, {} unchanged, {} resumed, {} thumbs absent, {} thumbs removed, {} denied thumbs retained, {} pruned",
+            counts.listed, counts.fetched, counts.not_modified, counts.resumed_skips, counts.missing_thumbs, counts.removed_thumbs, counts.retained_thumbs, counts.pruned
         ));
         Ok(mirror::PassOutcome { items: casts::len_i64(counts.listed), cursor: None })
     })

@@ -1626,11 +1626,22 @@ async fn admin_block_and_unblock_wake_the_world_index_after_commit() {
         .await
         .unwrap();
     listener.listen("catalyst_jobs").await.unwrap();
+    let revision = || async {
+        sqlx::query_scalar::<_, i64>("SELECT revision FROM worlds.index_revision WHERE singleton")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    };
     for blocked in [true, false] {
+        let before = revision().await;
         assert!(
             store::admin_set_world_blocked(&db.pool, &world, blocked)
                 .await
                 .unwrap()
+        );
+        assert!(
+            revision().await > before,
+            "the fallback revision must advance"
         );
         let message = tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv())
             .await
