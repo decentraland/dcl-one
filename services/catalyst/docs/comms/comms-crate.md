@@ -959,10 +959,11 @@ engine refuses a credits delegation until its parser accepts the claim's `Assign
   address; non-root, read-only root filesystem, no capabilities,
   no privilege escalation. After the [scene-node preflight](../../../../apps/bevy-explorer/README.md#scene-node-preflight),
   set `MULTIPLAYER_REQUIRE_SCENE_HOST_SANDBOX=true` on the controller to pass
-  `--scene-host-sandbox require` to new engines. The flag defaults to false. In required mode an
-  engine that cannot confine its scene host with Landlock and seccomp exits with a nonzero
-  code. An explicit sandbox refusal produces exit 78. A 30-second host readiness timeout or
-  a host killed by a signal during startup produces exit 1.
+  `--scene-host-sandbox require` to new engines. The flag defaults to false. In required mode the
+  engine must confine its scene host with Landlock and seccomp. During scene host startup,
+  the engine exits with code 78 for an explicit sandbox refusal and 1 for any other failure.
+  Examples include a 30-second readiness timeout, a signal that kills the host, a host exit
+  code other than 78, or a socket or handshake error.
   Repeated engine exits lead to `CrashLoopBackOff`. The controller reports the crash loop and
   leaves restarts to the kubelet while the room is occupied. A persistent refusal on that node
   leaves the scene unavailable until an operator intervenes or the room drains. Only a

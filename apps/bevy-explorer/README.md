@@ -345,9 +345,11 @@ docker run -i --read-only --cap-drop ALL --security-opt no-new-privileges \
 ```
 
 Keep the container runtime's seccomp profile active. If it blocks the `landlock_*`
-or `seccomp` system calls, extend the profile to allow those calls. The engine exits with status
-`78` for an explicit sandbox refusal and `1` for a host startup timeout or signal. Block cloud
-metadata endpoints and internal networks at the container's network boundary.
+or `seccomp` system calls, extend the profile to allow those calls. During scene host startup,
+the engine exits with code `78` for an explicit sandbox refusal and `1` for any other failure.
+Examples include a readiness timeout, a signal that kills the host, a host exit code other
+than `78`, or a socket or handshake error. Block cloud metadata endpoints and internal
+networks at the container's network boundary.
 See [Scene host sandbox](../../rendering/bevy-explorer/source/deploy/headless/launcher/README.md#scene-host-sandbox).
 
 For a Docker deployment, use these same container restrictions for the self-test in the
