@@ -89,7 +89,7 @@ const ethereumPay = vi.hoisted(() => ({ props: null as object | null }));
 vi.mock("./components/EthereumPay", () => ({
   default: (props: { open: boolean }) => {
     ethereumPay.props = props;
-    return props.open ? <div data-testid="ethereum-pay" /> : null;
+    return props.open ? <div data-testid="ethereum-pay" /> : <span data-testid="ethereum-following" />;
   },
 }));
 vi.mock("@/features/shop/market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on, ethereumByEmailNow: () => capability.on }));
@@ -1269,6 +1269,28 @@ describe("a LAND token", () => {
     // Nor the offers tab's invitation to make one.
     await waitFor(() => expect(screen.queryByTestId("land-activity")).toBeInTheDocument());
     expect(screen.queryByRole("link", { name: "Make an offer" })).toBeNull();
+  });
+
+  it("follows an email account's purchase of it once: the LAND page does, not the item's around it", async () => {
+    onTestFinished(marketplaceOn());
+    capability.on = true;
+    onTestFinished(() => {
+      capability.on = false;
+      localStorage.clear();
+    });
+    const purchase = purchaseKey({ kind: "legacy", order: { contractAddress: BOOK.land, tokenId: TOKEN_ID, price: "1", chainId: 1 }, item: { name: "", kind: "" } }, 1);
+    localStorage.setItem(`dcl:shop:eth-sends:v1:${BOOK.buyer.toLowerCase()}`, JSON.stringify([{ purchase, step: "buy", attempt: "a", hash: `0x${"1".repeat(64)}`, nonce: 1, maxFee: "1", sentAt: vi.getRealSystemTime() }]));
+    const nfts = (url: URL) => (url.searchParams.get("owner") && url.searchParams.get("owner") !== RESELLER ? { data: [], total: 0 } : { data: [PARCEL], total: 1 });
+    const client = catalogClient("ok", { "/v1/nfts": nfts, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 }, "/v1/bids": { results: [], total: 0 }, "/v1/rentals-listings": { data: [], total: 0 } });
+    render(
+      <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${BOOK.land}/${TOKEN_ID}`} session="web2" client={client} offers={fixtureOfferSource({ kind: "parcel" })}>
+        <ItemDetailRoute />
+      </ShopHarness>,
+    );
+    expect(await screen.findByRole("button", { name: "View purchase" })).toBeInTheDocument();
+    await screen.findAllByTestId("ethereum-following");
+    await act(async () => {});
+    expect(screen.getAllByTestId("ethereum-following")).toHaveLength(1);
   });
 });
 

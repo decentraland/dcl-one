@@ -12,6 +12,7 @@ import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import { landNetwork } from "@shop/land/contracts";
 import type { EthereumPurchaseView } from "../../market/ethereum/useEthereumPurchase";
 import { nodeOrder, transakNode, widgetSays } from "../../mana/buyManaTestkit";
+import { TRANSAK_FOLLOW_MS } from "@shop/checkout/lib/transak";
 import { readPendingManaOrder, writePendingManaOrder, type PendingManaOrder } from "../../mana/pendingManaOrder";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
@@ -106,6 +107,17 @@ describe("EthereumPay, short of MANA or ETH", () => {
     press("View status");
     expect(await screen.findByRole("button", { name: "Continue to Transak" })).toBeInTheDocument();
     expect(readPendingManaOrder(ACCOUNT, "ETH")).toBeNull();
+  });
+
+  it("should keep a slow order on its way after half an hour, and not offer to pay again", async () => {
+    writePendingManaOrder(ACCOUNT, kept({ startedAt: Date.now() - TRANSAK_FOLLOW_MS - 1 }), "ETH");
+    mount();
+    expect(screen.getByRole("button", { name: "View status" })).toBeInTheDocument();
+    await waitFor(() => expect(node.reads("e-1")).toBe(1));
+    await act(async () => {});
+    expect(screen.getByRole("button", { name: "View status" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Buy ETH" })).not.toBeInTheDocument();
+    expect(readPendingManaOrder(ACCOUNT, "ETH")?.orderId).toBe("e-1");
   });
 
   it("should go back to Buy ETH by itself once it learns the order was never paid", async () => {

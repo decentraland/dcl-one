@@ -20,6 +20,7 @@ vi.mock("../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => "on" }));
 
 import { advance, anotherTabWrites, fakeTimers, nodeOrder, setVisibility, transakNode, widgetSays, type Answer } from "../mana/buyManaTestkit";
 import {
+  PENDING_KEEP_MS,
   claimManaFollow,
   manaFollowerKey,
   pendingManaOrderKey,
@@ -407,16 +408,59 @@ describe("LandManaNotice", () => {
       await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(reads));
     });
 
-    it("drops one whose window passed before the page saw it, with no read and no dialog", async () => {
-      const node = transakNode();
-      clients.signed = node.client;
-      writePendingManaOrder(ACCOUNT, record({ startedAt: Date.now() - TRANSAK_FOLLOW_MS - 1 }));
-      show();
-      await waitFor(() => expect(readPendingManaOrder(ACCOUNT)).toBeNull());
-      await advance(50);
-      expect(node.reads("o-1")).toBe(0);
-      expect(screen.queryByRole("dialog")).toBeNull();
-      expect(words()).toHaveTextContent("LAND purchases require MANA.");
+    describe("and its window had passed before the page saw it", () => {
+      const late = (over: Partial<PendingManaOrder> = {}) => writePendingManaOrder(ACCOUNT, record({ startedAt: Date.now() - TRANSAK_FOLLOW_MS - 1, ...over }));
+
+      it.each([
+        { status: "COMPLETED", heading: "You're all set!" },
+        { status: "FAILED", heading: "The payment didn't go through" },
+      ])("reads it once, and says how it ended when it's $status", async ({ status, heading }) => {
+        const node = transakNode((id) => nodeOrder({ id, status, cryptoAmount: 5 }));
+        clients.signed = node.client;
+        late();
+        show();
+        expect(await screen.findByRole("heading", { name: heading })).toBeInTheDocument();
+        expect(node.reads("o-1")).toBe(1);
+        expect(readPendingManaOrder(ACCOUNT)).toBeNull();
+      });
+
+      it("keeps one that is only slow on its way, with no dialog, and reads it again when the tab comes back", async () => {
+        const node = transakNode();
+        clients.signed = node.client;
+        late();
+        show();
+        await waitFor(() => expect(node.reads("o-1")).toBe(1));
+        await advance(50);
+        expect(node.reads("o-1")).toBe(1);
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(words()).toHaveTextContent("Your MANA is on its way.");
+        expect(readPendingManaOrder(ACCOUNT)?.orderId).toBe("o-1");
+        setVisibility("hidden");
+        setVisibility("visible");
+        await waitFor(() => expect(node.reads("o-1")).toBe(2));
+      });
+
+      it("forgets it without a word when the node refuses to read it", async () => {
+        const node = transakNode(() => ({ status: 404, body: { error: "Not Found" } }));
+        clients.signed = node.client;
+        late();
+        show();
+        await waitFor(() => expect(readPendingManaOrder(ACCOUNT)).toBeNull());
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(words()).toHaveTextContent("LAND purchases require MANA.");
+      });
+
+      it("drops it after a day, with no read and no dialog", async () => {
+        const node = transakNode();
+        clients.signed = node.client;
+        late({ startedAt: Date.now() - PENDING_KEEP_MS });
+        show();
+        await waitFor(() => expect(readPendingManaOrder(ACCOUNT)).toBeNull());
+        await advance(50);
+        expect(node.reads("o-1")).toBe(0);
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(words()).toHaveTextContent("LAND purchases require MANA.");
+      });
     });
 
     it("keeps the backoff across a hidden tab: coming back reads no sooner than the retry was due", async () => {

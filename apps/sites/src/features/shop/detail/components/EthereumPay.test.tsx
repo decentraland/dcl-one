@@ -270,6 +270,7 @@ describe("EthereumPay", () => {
     update();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(onClose).toHaveBeenCalledOnce();
+    expect(lastPurchase()).toBeNull();
     // Closed by the page and opened again, it starts from what the page has for that account.
     update({ open: false });
     show(capable ? {} : { funds: "checking", review: null });
@@ -329,6 +330,20 @@ describe("EthereumPay", () => {
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
       await waitFor(() => expect(loadTrade).toHaveBeenCalledTimes(2));
     });
+  });
+
+  it("should read neither the listing nor the Estate while it is closed and only follows a purchase", async () => {
+    const loadTrade = vi.fn(async () => Promise.reject(new Error("not asked")));
+    const loadEstate = vi.fn(async () => Promise.reject(new Error("not asked")));
+    const kept = { kind: "kept" as const, key: "what was sent", item: base.item };
+    const { update } = mount({ open: false, kept, listing: { ...LISTING, contractAddress: net.estate, tradeId: "trade-1", orderId: null }, loadTrade, loadEstate });
+    await act(async () => {});
+    expect(lastPurchase()).toBe(kept);
+    expect(loadTrade).not.toHaveBeenCalled();
+    expect(loadEstate).not.toHaveBeenCalled();
+    update({ open: true });
+    await waitFor(() => expect(loadEstate).toHaveBeenCalledOnce());
+    expect(loadTrade).toHaveBeenCalledOnce();
   });
 
   describe("when it is an Estate sold by a trade", () => {
