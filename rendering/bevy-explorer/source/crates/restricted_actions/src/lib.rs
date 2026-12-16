@@ -17,9 +17,6 @@ pub mod smart_wearables;
 pub mod teleport;
 pub mod world_access;
 
-#[cfg(not(target_arch = "wasm32"))]
-pub use scene_credits::credits_service_is_https;
-
 use std::{path::PathBuf, sync::Arc};
 
 use alloy_core::primitives::Address;

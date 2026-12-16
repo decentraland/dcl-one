@@ -275,8 +275,10 @@ credits assignment and grant unless the command carries new ones.
 `{"type":"credits-delegation-request","scene":"<hash>","assignment":"<id>"}` 5 minutes before
 expiry, at most once per 30 s. The supervisor answers
 `{"type":"credits-delegation-response","sceneId":"<hash>","assignment":"<id>","delegation":"<base64>"}`.
-The engine ignores a response for any other assignment, and it emits `credits-delegation-set` on
-acceptance or `error` on a bad envelope, as for storage.
+The engine ignores a response for any other assignment. It emits `credits-delegation-set` when it
+stores the claim and `error` on a bad envelope, as for storage. A claim overtaken by a later one is
+not stored, and the engine emits nothing for it. An `add-scene` with a `creditsDelegation` and no
+`creditsAssignment` is an `error` too.
 
 **Pulse grant renewal.** Pulse ends a granted session once its grant has expired (below). Whenever
 the grant the engine carries expires within 5 minutes, before dialling and while connected, the

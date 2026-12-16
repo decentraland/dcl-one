@@ -627,10 +627,6 @@ fn main() -> AppExit {
     }
 
     if args.orchestrated {
-        // said once here rather than on every scene call: the setting cannot change while running
-        if !restricted_actions::credits_service_is_https() {
-            error!("[headless] the credits service is not an https url: no Credits request can be sent to it, so a grantCredits that would otherwise go out answers GCE_NOT_AVAILABLE");
-        }
         app.insert_resource(ControlChannel(std::sync::Mutex::new(spawn_stdin_reader())))
             .init_resource::<OrchestratedScenes>()
             // only an orchestrated server holds Credits delegations, so only it can pay Credits

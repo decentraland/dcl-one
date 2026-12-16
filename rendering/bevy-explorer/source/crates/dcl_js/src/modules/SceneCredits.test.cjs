@@ -1,8 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
+const protocolEnum = require('./protocolEnum.cjs');
 
 function loadApi(ops = {}) {
   const context = { module: { exports: {} }, Deno: { core: { ops } } };
@@ -15,28 +15,8 @@ function plain(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
-// The repository's scene_credits.proto, the one source of GrantCreditsError: a code added there fails this test
-// until the module names it too.
-const PROTO = path.join(
-  __dirname,
-  '../../../../../../../library/protocol/proto/decentraland/kernel/apis/scene_credits.proto',
-);
-
-// The proto's GrantCreditsError, plus ts-proto's UNRECOGNIZED.
-const PROTOCOL_ENUM = [
-  ...fs
-    .readFileSync(PROTO, 'utf8')
-    .split('\n')
-    .map((line) => /^\s*(GCE_\w+)\s*=\s*(\d+);/.exec(line))
-    .filter(Boolean)
-    .map(([, name, value]) => [name, Number(value)]),
-  ['UNRECOGNIZED', -1],
-];
-
-test('the protocol enum is read from the proto', () => {
-  assert.equal(PROTOCOL_ENUM.length, 15);
-  assert.deepEqual(PROTOCOL_ENUM[0], ['GCE_UNSPECIFIED', 0]);
-});
+// A code added to the proto fails this test until the module names it too.
+const PROTOCOL_ENUM = protocolEnum('decentraland/kernel/apis/scene_credits.proto', 'GrantCreditsError');
 
 const REQUEST = {
   programId: '00000000-0000-4000-8000-000000000000',

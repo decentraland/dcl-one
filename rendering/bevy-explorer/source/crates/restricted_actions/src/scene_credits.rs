@@ -161,13 +161,13 @@ mod remote {
                 ok: false,
                 code: Some(code),
                 ..
-            } if !success => {
-                GrantCreditsAnswer::refused(error_for_code(&code).unwrap_or(if status >= 500 {
-                    GrantCreditsError::Unavailable
-                } else {
+            } if !success => GrantCreditsAnswer::refused(error_for_code(&code).unwrap_or(
+                if (400..500).contains(&status) {
                     GrantCreditsError::Unspecified
-                }))
-            }
+                } else {
+                    GrantCreditsError::Unavailable
+                },
+            )),
             _ => GrantCreditsAnswer::refused(GrantCreditsError::Unavailable),
         }
     }
@@ -237,20 +237,10 @@ mod remote {
         }
     }
 
-    /// Whether a Credits request may go to `base`: over https only, as the claim must never go
-    /// out in cleartext.
-    pub(super) fn is_https(base: &str) -> bool {
-        base.starts_with("https://")
-    }
-
-    pub(super) fn credits_service() -> String {
-        common::base_domain::service(common::base_domain::Service::Credits)
-    }
-
-    /// The credits-server route under `base`; none when `base` is not https, so an http override
-    /// sends nothing.
+    /// The credits-server route under `base`; none when `base` is not https, as the claim must
+    /// never go out in cleartext.
     pub(super) fn grant_url_for(base: &str, program_id: &str) -> Option<String> {
-        is_https(base).then(|| {
+        base.starts_with("https://").then(|| {
             format!(
                 "{}/scene-rewards/programs/{program_id}/grants",
                 base.trim_end_matches('/')
@@ -259,15 +249,17 @@ mod remote {
     }
 
     pub(super) fn grant_url(program_id: &str) -> Option<String> {
-        grant_url_for(&credits_service(), program_id)
+        let base = common::base_domain::service(common::base_domain::Service::Credits);
+        let url = grant_url_for(&base, program_id);
+        if url.is_none() {
+            // once: every request to a refused Credits service ends here
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                warn!("scene credits: the Credits service is not an https url; not sending")
+            });
+        }
+        url
     }
-}
-
-/// Whether the configured credits service is one a Credits request is ever sent to (https). The
-/// headless server reports it once at startup; each scene call that cannot be sent just answers
-/// `NotAvailable`.
-pub fn credits_service_is_https() -> bool {
-    remote::is_https(&remote::credits_service())
 }
 
 /// `~system/SceneCredits`: sends each scene's `grantCredits` to credits-server and answers the
@@ -402,7 +394,6 @@ pub(crate) fn handle_grant_credits(
                 continue;
             }
         };
-        // not an https service: reported once, at headless startup
         let Some(url) = remote::grant_url(&valid.program_id) else {
             refuse(GrantCreditsError::NotAvailable);
             continue;
@@ -612,39 +603,21 @@ mod tests {
         );
     }
 
-    /// `GrantCreditsError` as the checked-in protocol defines it: `(name without GCE_, number)`.
-    fn protocol_codes() -> Vec<(String, i32)> {
-        include_str!(concat!(
-            env!("DCL_ONE_ROOT"),
-            "/library/protocol/proto/decentraland/kernel/apis/scene_credits.proto"
-        ))
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("GCE_"))
-        .map(|entry| {
-            let (name, number) = entry.split_once('=').expect("NAME = number;");
-            let number = number
-                .trim()
-                .trim_end_matches(';')
-                .parse()
-                .expect("a number");
-            (name.trim().to_owned(), number)
-        })
-        .collect()
-    }
-
     #[test]
     fn maps_every_protocol_code_to_its_number_and_nothing_else() {
-        let codes = protocol_codes();
-        assert_eq!(codes.len(), 14, "{codes:?}");
-        for (code, number) in codes {
-            if code == "UNSPECIFIED" {
+        use dcl_component::proto_components::kernel::apis::GrantCreditsError as Protocol;
+
+        for protocol in (0..=255).filter_map(Protocol::from_i32) {
+            let name = protocol.as_str_name();
+            let code = name.strip_prefix("GCE_").expect("every code is a GCE_");
+            if protocol == Protocol::GceUnspecified {
                 // never a code credits-server sends: what an unknown code becomes
-                assert_eq!(GrantCreditsError::Unspecified as i32, number);
-                assert_eq!(error_for_code(&code), None);
+                assert_eq!(GrantCreditsError::Unspecified as i32, protocol as i32);
+                assert_eq!(error_for_code(code), None);
             } else {
                 assert_eq!(
-                    error_for_code(&code).map(|e| e as i32),
-                    Some(number),
+                    error_for_code(code).map(|error| error as i32),
+                    Some(protocol as i32),
                     "{code}"
                 );
             }
@@ -655,13 +628,13 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_code_is_final_only_when_the_server_did_not_fail() {
+    fn an_unknown_code_is_final_only_on_a_client_error() {
         assert_eq!(
             interpret(409, br#"{"ok":false,"code":"SOMETHING_NEW"}"#),
             GrantCreditsAnswer::refused(GrantCreditsError::Unspecified)
         );
-        // a server error, a proxy's included, says nothing certain about the payment
-        for status in [500, 502, 503] {
+        // a server error or a redirect, a proxy's included, says nothing certain about the payment
+        for status in [302, 500, 502, 503] {
             assert_eq!(
                 interpret(status, br#"{"ok":false,"code":"SOMETHING_NEW"}"#),
                 GrantCreditsAnswer::refused(GrantCreditsError::Unavailable),
@@ -1162,8 +1135,6 @@ mod tests {
 
     #[test]
     fn only_an_https_credits_service_is_ever_sent_to() {
-        assert!(is_https("https://credits.example"));
-        assert!(!is_https("http://credits.example"));
         assert_eq!(grant_url_for("http://credits.example/", PROGRAM), None);
         assert_eq!(
             grant_url_for("https://credits.example/", PROGRAM).as_deref(),
