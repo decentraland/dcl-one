@@ -773,6 +773,11 @@ pub struct ShopConfig {
     #[arg(long, env = "CREDITS_TRIAL_MODE", default_value_t = false, action = clap::ArgAction::Set)]
     pub credits_trial_mode: bool,
 
+    /// Stop the photo goal scan after every Camera publisher (including repair) has
+    /// been upgraded to write receipts in a Credits trial. Keep false during rollout.
+    #[arg(long, env = "CREDITS_TRIAL_PHOTO_SCAN_DISABLED", default_value_t = false, action = clap::ArgAction::Set)]
+    pub credits_trial_photo_scan_disabled: bool,
+
     /// The trial's buyers, comma-separated addresses (or `_FILE`): the root signer of a request's
     /// auth chain must be one of them. Empty or unset under CREDITS_TRIAL_MODE: no new credit is
     /// authorized.

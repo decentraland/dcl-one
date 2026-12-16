@@ -16,6 +16,7 @@
 //!   update changed it (a request for the visibility it already has records
 //!   nothing).
 //!
+//! Trial writers can record a terminal receipt in the publication transaction.
 //! The Credits photo-goal worker reads `photo-taken` rows with a bounded
 //! cursor and periodic reconciliation for transactions that commit late.
 //! The test-only `read_after` helper checks the outbox's ordered read shape.
@@ -121,18 +122,17 @@ pub(crate) async fn record<'e>(
     photo_id: Uuid,
     user_address: &str,
     payload: &Value,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
+) -> Result<(i64, chrono::DateTime<chrono::Utc>, String), sqlx::Error> {
+    sqlx::query_as(
         "INSERT INTO camera_reel.photo_events (kind, photo_id, user_address, payload) \
-         VALUES ($1, $2, $3, $4)",
+         VALUES ($1, $2, $3, $4) RETURNING id, created_at, user_address",
     )
     .bind(kind)
     .bind(photo_id)
     .bind(user_address.to_lowercase())
     .bind(sqlx::types::Json(payload))
-    .execute(executor)
-    .await?;
-    Ok(())
+    .fetch_one(executor)
+    .await
 }
 
 /// Up to `limit` events with an id above `after_id`, in id order. An id is
