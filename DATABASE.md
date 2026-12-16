@@ -622,7 +622,7 @@ backlog or repeated failure extends retention.
 | --- | --- | --- |
 | `community-nonce-sweep`, `explore-nonce-sweep`, `market-fed-nonce-sweep` | One replay record per accepted signer and nonce in each respective table. Every five minutes use the expiry index, oldest first. Keep the entire replay window including the exact expiry second. | 100 batches of 1,000 per table |
 | `camera-photo-events-retention` | Hourly, photo events older than 30 days | 100 batches of 1,000 |
-| `opensea-cache-expiry` | Hourly starting after the first hour, documents resolved over 60 days ago | 50 batches of 1,000 |
+| `opensea-cache-expiry` | On acquisition and hourly thereafter, documents resolved over 60 days ago | 50 batches of 1,000 |
 | `storage-handoff-pin-sweep` | Every ten minutes, expired blob handoff pins | 20 batches of 5,000 |
 
 These are configured limits. Production traffic and deletion rates are
