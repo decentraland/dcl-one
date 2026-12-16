@@ -3,7 +3,7 @@ import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useLocation } from "react-router";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { BOOK } from "@shop/payment/fixtures";
 import { landNetwork } from "@shop/land/contracts";
@@ -13,6 +13,7 @@ import { invalidateShopQueries, peekShopQuery } from "@shop/discovery/queryCache
 import { APPROVAL_STILL_PENDING, TxPendingError } from "../../market/lib/tx";
 import type { Trade } from "../../market/lib/trades";
 import { buyTradeWithMana, executeLegacyOrder } from "../../market/purchase/executeOrder";
+import { purchaseKey } from "../../market/ethereum/venue";
 import { fakeWallet } from "../../market/testing";
 import LandBranch from "./LandBranch";
 
@@ -26,8 +27,8 @@ vi.mock("@/features/shop/market/purchase/executeOrder", async (importOriginal) =
 const capability = vi.hoisted(() => ({ on: false }));
 vi.mock("@/features/shop/market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on, ethereumByEmailNow: () => capability.on }));
 vi.mock("@/features/shop/detail/components/EthereumPay", () => ({
-  default: ({ open, subject, item, listing }: { open: boolean; subject: string; item: { kind: string }; listing: { tokenId: string; price: bigint; orderId: string | null; parcels?: object[] } }) =>
-    open ? <div data-testid="ethereum-pay">{`${listing.tokenId} for ${listing.price} | ${subject} | ${item.kind} | ${listing.orderId} | ${JSON.stringify(listing.parcels)}`}</div> : null,
+  default: ({ open, subject, item, listing, kept }: { open: boolean; subject: string; item: { kind: string }; listing: { tokenId: string; price: bigint; orderId: string | null; parcels?: object[] } | null; kept: { key: string } | null }) =>
+    !open ? null : !listing ? <div data-testid="ethereum-pay">kept {kept?.key}</div> : <div data-testid="ethereum-pay">{`${listing.tokenId} for ${listing.price} | ${subject} | ${item.kind} | ${listing.orderId} | ${JSON.stringify(listing.parcels)}`}</div>,
 }));
 
 const { PRICE } = vi.hoisted(() => ({ PRICE: "4000000000000000000000" }));
@@ -268,5 +269,17 @@ describe("an email account on a LAND for sale", () => {
     page({ nft: { ...nft, category: "estate", contractAddress: estate, name: "Dragon City", data: { estate: { size: 2, parcels, description: null } } }, order: { ...order, contractAddress: estate }, rental: null }, estate);
     fireEvent.click(await screen.findByTestId("land-buy"));
     expect(await screen.findByTestId("ethereum-pay")).toHaveTextContent(`${BOUGHT} for ${PRICE} | This Estate | Estate | order-${BOUGHT} | ${JSON.stringify(parcels)}`);
+  });
+
+  it("still shows what the account sent for a LAND that isn't listed any more", async () => {
+    capability.on = true;
+    const purchase = purchaseKey({ kind: "legacy", order: { contractAddress: BOOK.land, tokenId: BOUGHT, price: "1", chainId: 1 }, item: { name: "", kind: "" } }, 1);
+    localStorage.setItem(`dcl:shop:eth-sends:v1:${BOOK.buyer.toLowerCase()}`, JSON.stringify([{ purchase, step: "buy", attempt: "a", hash: `0x${"1".repeat(64)}`, nonce: 1, maxFee: "1", sentAt: vi.getRealSystemTime() }]));
+    onTestFinished(() => localStorage.clear());
+    const { nft } = parcel(BOUGHT);
+    page({ nft: { ...nft, activeOrderId: null }, order: null, rental: null });
+    expect(await screen.findByTestId("land-not-for-sale")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "View purchase" }));
+    expect(await screen.findByTestId("ethereum-pay")).toHaveTextContent(`kept ${purchase}`);
   });
 });

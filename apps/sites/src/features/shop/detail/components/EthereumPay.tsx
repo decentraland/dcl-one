@@ -20,7 +20,7 @@ import { useBuyManaByCard } from "../../mana/useBuyManaByCard";
 import { useBuyManaPending } from "../../mana/useBuyManaPending";
 import { useEthereumByEmail } from "../../market/ethereum/capability";
 import { useEthereumPurchase, type EthereumPurchaseEnv, type EthereumPurchaseView } from "../../market/ethereum/useEthereumPurchase";
-import { venueOf, type EthereumPurchase } from "../../market/ethereum/venue";
+import { purchaseKey, venueOf, type EthereumPurchase } from "../../market/ethereum/venue";
 import { fetchTrade, type Trade } from "../../market/lib/trades";
 import { readsAgainOnOpen, tradeFault, type EthereumListing } from "../lib/ethereumPay";
 
@@ -36,20 +36,25 @@ export type EthereumPayListing = EthereumListing & {
   parcels?: readonly { x: number; y: number }[];
 };
 
+/** A purchase found again in what this browser keeps, with no listing: it can be followed, not made. */
+export type KeptPurchase = Extract<EthereumPurchase, { kind: "kept" }>;
+
 export type EthereumPayProps = {
   /** Closed, it shows nothing but keeps following a purchase on its way, so the page learns when it ends. */
   open: boolean;
   /** What is bought, as the first screen names it: "This LAND". */
   subject: string;
   item: ShopEthereumItem;
+  /** The page's token. */
+  token: { chainId: number; contractAddress: string; tokenId: string };
   /** The listing on the page, or the last one it had: the one the dialog opened on is the one it buys. */
-  listing: EthereumPayListing;
+  listing: EthereumPayListing | null;
   /** The page has no listing any more. */
   gone?: boolean;
   /** The node's MANA quote for this very trade, when its price is in USD. */
   manaQuote?: ManaWei | null;
-  /** This browser holds a purchase of this token that hasn't ended: what was sent shows before the Estate is read. */
-  underWay?: boolean;
+  /** A purchase of this token this browser sent and hasn't seen end. It comes before any new one. */
+  kept?: KeptPurchase | null;
   onClose(): void;
   /** The purchase went through: the page reads its token again. */
   onBought(): void;
@@ -65,8 +70,11 @@ const estateNow = (listing: EthereumPayListing, signal: AbortSignal) => readEsta
  * Which listing it is. A trade can't change: its price in MANA moves with the rate when it is set in USD. An order
  * cancelled and made again is another one, at the same price too.
  */
-const listingKey = ({ chainId, contractAddress, tokenId, tradeId, orderId, marketplaceAddress, price }: EthereumPayListing): string =>
-  [chainId, contractAddress.toLowerCase(), tokenId, ...(tradeId ? [tradeId] : [orderId, marketplaceAddress?.toLowerCase() ?? "", price])].join("|");
+const listingKey = (listing: EthereumPayListing | null): string | null => {
+  if (listing === null) return null;
+  const { chainId, contractAddress, tokenId, tradeId, orderId, marketplaceAddress, price } = listing;
+  return [chainId, contractAddress.toLowerCase(), tokenId, ...(tradeId ? [tradeId] : [orderId, marketplaceAddress?.toLowerCase() ?? "", price])].join("|");
+};
 
 /** The failed purchases the buyer has seen, by the state the store holds: one that failed unseen is told first. */
 const seenFailures = new WeakSet<object>();
@@ -139,66 +147,62 @@ function useFunding({ account, free, refresh }: { account: string | null; free: 
   return { dialog, onBuyMana: buy("MANA"), onBuyEth: buy("ETH"), onItsWay: { mana: mana.pending !== null, eth: eth.pending !== null } };
 }
 
-/**
- * The purchase the dialog opened on, or why there is none. `reading`: it can show what was sent, but a new review waits
- * for the Estate's composition. `changed`: the same, but the Estate isn't the one the page shows, so nothing new is bought.
- */
-function useListedPurchase({ item, listing, manaQuote, underWay, loadTrade = fetchTrade, loadEstate = estateNow }: Omit<EthereumPayProps, "open">): {
+/** The purchase of the listing the dialog opened on, once it was read, or why there is none. */
+function useListedPurchase({ item, token, listing, manaQuote, loadTrade = fetchTrade, loadEstate = estateNow }: Omit<EthereumPayProps, "open">): {
   purchase: EthereumPurchase | null;
   fault: ShopEthereumNoticeReason | null;
-  reading?: boolean;
-  changed?: boolean;
   retry?: () => void;
 } {
-  const { tradeId } = listing;
-  const estate = tradeId === null && landCategoryOf(listing.contractAddress)?.category === "estate";
+  const tradeId = listing?.tradeId ?? null;
+  const estate = listing !== null && tradeId === null && landCategoryOf(listing.contractAddress)?.category === "estate";
   // Read for each opening and never kept: what is bought is what the node and the registry say now.
   const trade = useQuery({ queryKey: ["ethereum-pay-trade", tradeId], queryFn: () => loadTrade(tradeId!), enabled: tradeId !== null, staleTime: 0, gcTime: 0, retry: false, refetchOnWindowFocus: false });
   const now = useQuery({
-    queryKey: ["ethereum-pay-estate", listing.chainId, listing.contractAddress, listing.tokenId],
-    queryFn: ({ signal }) => loadEstate(listing, signal),
+    queryKey: ["ethereum-pay-estate", token.chainId, token.contractAddress, token.tokenId],
+    queryFn: ({ signal }) => loadEstate(listing!, signal),
     enabled: estate,
     staleTime: 0,
     gcTime: 0,
     retry: false,
     refetchOnWindowFocus: false,
   });
+  if (listing === null) return { purchase: null, fault: null };
   if (tradeId !== null) {
     if (trade.isError) return { purchase: null, fault: "listing-unread", retry: () => void trade.refetch() };
     if (!trade.data) return { purchase: null, fault: null };
     const fault = tradeFault(trade.data, listing, manaQuote != null);
     return fault ? { purchase: null, fault } : { purchase: { kind: "trade", trade: trade.data, manaQuote: manaQuote ?? null, item }, fault: null };
   }
-  const retry = now.isError ? () => void now.refetch() : undefined;
-  const reading = estate && !now.data;
-  if (reading && !underWay) return { purchase: null, fault: retry ? "estate-unread" : null, retry };
-  const changed = estate && now.data?.asShown === false;
-  if (changed && !underWay) return { purchase: null, fault: "estate-changed" };
+  if (estate && !now.data) return now.isError ? { purchase: null, fault: "estate-unread", retry: () => void now.refetch() } : { purchase: null, fault: null };
+  if (estate && !now.data?.asShown) return { purchase: null, fault: "estate-changed" };
   const { chainId, contractAddress, tokenId, price, marketplaceAddress } = listing;
   const order = { contractAddress, tokenId, price: price.toString(), chainId, marketplaceAddress };
-  return { purchase: { kind: "legacy", order, fingerprint: now.data?.fingerprint ?? null, item }, fault: null, reading, changed, retry };
+  return { purchase: { kind: "legacy", order, fingerprint: now.data?.fingerprint ?? null, item }, fault: null };
 }
 
 function PaySession(props: EthereumPayProps & { changed: boolean }) {
-  const { open, subject, item, listing, onClose, onBought, onMyItems, env } = props;
+  const { open, changed, subject, item, token, listing, kept = null, onClose, onBought, onMyItems, env } = props;
   const qc = useQueryClient();
   const capable = useEthereumByEmail();
   const { account } = useShopWallet();
   const listed = useListedPurchase(props);
-  const changed = props.changed || !!listed.changed;
+  const chain = env?.chainId ?? (landChainId() as EthereumChainId);
+  // What was sent comes first, and a new one only after it. The listing's purchase takes its place when it is the same
+  // one: only with it can a lost step be tried again.
+  const ready = listed.purchase !== null && (kept === null || purchaseKey(listed.purchase, chain) === kept.key) ? listed.purchase : null;
   // The purchase this opening is about, one object until the next: the hook reviews again whatever newer one it is given.
-  const [held, setHeld] = useState<{ purchase: EthereumPurchase; reading: boolean } | null>(null);
-  if (listed.purchase !== null && (held === null || (held.reading && !listed.reading))) setHeld({ purchase: listed.purchase, reading: !!listed.reading });
-  const purchase = held?.purchase ?? listed.purchase;
-  const reading = held?.reading ?? false;
+  const [held, setHeld] = useState<EthereumPurchase | null>(null);
+  if (ready !== null && (held === null || held.kind === "kept")) setHeld(ready);
+  else if (kept !== null && held === null) setHeld(kept);
+  const purchase = held ?? ready ?? kept;
   const view = useEthereumPurchase(purchase, env);
   const opened = useRef(false);
   useLayoutEffect(() => {
-    if (!open || purchase === null || reading || opened.current) return;
+    if (!open || purchase === null || opened.current) return;
     opened.current = true;
     // Before the first paint, so a review left from an earlier opening never shows.
     if (readsAgainOnOpen(view, view.send !== null && seenFailures.has(view.send))) view.refresh();
-  }, [open, purchase, reading, view]);
+  }, [open, purchase, view]);
   useEffect(() => {
     if (open && view.send?.kind === "failed") seenFailures.add(view.send);
   }, [open, view.send]);
@@ -210,9 +214,9 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
   useEffect(() => {
     if (!complete || bought.current) return;
     bought.current = true;
-    invalidateAfterPurchase(qc, { contractAddress: listing.contractAddress.toLowerCase(), tokenId: listing.tokenId });
+    invalidateAfterPurchase(qc, { contractAddress: token.contractAddress.toLowerCase(), tokenId: token.tokenId });
     onBought();
-  }, [complete, qc, listing.contractAddress, listing.tokenId, onBought]);
+  }, [complete, qc, token.contractAddress, token.tokenId, onBought]);
 
   // The switch going off empties the hook: what this account sent stays on screen as last known. Another account, or
   // none, never sees it.
@@ -237,7 +241,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
   }
   if (listed.fault && purchase === null) return <ShopEthereumNotice reason={listed.fault} onRetry={listed.retry} onClose={onClose} />;
   // Everything was read and it still isn't something an email account can buy: reading again would never end.
-  if (purchase && account && !reading && !view.send && venueOf(purchase, account, env?.chainId ?? (landChainId() as EthereumChainId)) === null)
+  if (purchase && purchase.kind !== "kept" && account && !view.send && venueOf(purchase, account, chain) === null)
     return <ShopEthereumNotice reason="unsupported" onClose={onClose} />;
   // Nothing was sent: with a step gone through, the failed screen says what it cost.
   if (view.historyBlocked && view.send?.kind === "failed" && view.send.steps.every((step) => step.state === "waiting")) return <ShopEthereumNotice reason="history" onRetry={view.refresh} onClose={onClose} />;
@@ -253,8 +257,16 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
         onConfirmFee={view.confirmFee}
         onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
         ethOnItsWay={funding.onItsWay.eth}
-        onTryAgain={reading ? undefined : (view.tryAgain ?? undefined)}
-        onCheckAgain={view.send.kind !== "unconfirmed" ? undefined : reading ? listed.retry : view.tryAgain ? undefined : view.refresh}
+        onTryAgain={view.tryAgain ?? undefined}
+        onCheckAgain={
+          view.send.kind !== "unconfirmed" || view.tryAgain
+            ? undefined
+            : () => {
+                // What couldn't be read of the listing may be what a new try waits for.
+                listed.retry?.();
+                view.refresh();
+              }
+        }
         onMyItems={onMyItems}
         onClose={wait}
       />
@@ -264,7 +276,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
       <ShopEthereumReview
         item={item}
         {...view.review}
-        quoted={listing.quoted}
+        quoted={listing?.quoted}
         usd={view.usd}
         blocked={changed ? "changed" : view.historyBlocked ? "history" : null}
         busy={view.busy}

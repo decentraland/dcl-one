@@ -665,6 +665,7 @@ export default function ItemDetail() {
   // The order's own price is what is paid; the page shows the node's quote for it. One that can't be read sells nothing.
   const ethereumPays = legacyOrder ? parseManaWei(legacyOrder.price) : ethereumPrice;
   const onEthereum = useEthereumPay({
+    token: isTokenRoute && tokenQ.data && routeTokenId ? { chainId: tokenQ.data.chainId, contractAddress, tokenId: routeTokenId } : null,
     listing:
       sendsOnEthereum && forSale && routeTokenId && ethereumPrice !== null && ethereumPays !== null && (legacyOrder || listingRef.tradeId)
         ? {
@@ -1178,6 +1179,12 @@ export default function ItemDetail() {
                       </div>
                     ) : null}
                   </div>
+                  {onEthereum.underWay ? (
+                    // Nothing is on sale any more, and what this account sent for it hasn't ended.
+                    <Button size="lg" onClick={onEthereum.open} data-testid="cta-view-purchase">
+                      {pdpText("itemDetail.viewPurchase")}
+                    </Button>
+                  ) : null}
                   {pageItemId || offersResale ? (
                     <div className="shop-pdp__ctas">
                       {pageItemId ? <NotifyMe contractAddress={contractAddress} itemId={pageItemId} chainId={current.chainId} /> : null}

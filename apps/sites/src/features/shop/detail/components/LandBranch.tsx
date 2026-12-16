@@ -713,6 +713,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
   const buyChanged = buying && buyingFor !== orderReviewKey;
   // An email account buys it here too, from its own address, where it can send on Ethereum.
   const onEthereum = useEthereumPay({
+    token: web3 ? null : { chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId },
     listing:
       buyable && !web3
         ? { tradeId: order.tradeId ?? null, chainId: order.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId, orderId: order.tradeId ? null : order.id, price: priceWei as ManaWei, quoted: priceWei as ManaWei, marketplaceAddress: order.marketplaceAddress, parcels: land.kind === "estate" ? land.parcels : undefined }

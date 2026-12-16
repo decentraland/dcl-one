@@ -36,6 +36,7 @@ const props: Props = {
   open: true,
   subject: "This LAND",
   item: { name: "Parcel 1,2", kind: "LAND" },
+  token: { chainId: 1, contractAddress: landNetwork(1).land, tokenId: "42" },
   listing: { tradeId: null, chainId: 1, contractAddress: landNetwork(1).land, tokenId: "42", price: (120n * MANA) as ManaWei, quoted: (120n * MANA) as ManaWei, orderId: "order-1", marketplaceAddress: LEGACY_MARKETPLACE[1]!.address },
   onClose: vi.fn(),
   onBought: vi.fn(),
