@@ -32,8 +32,9 @@ HUD. The engine, not the HUD, sends the report:
    tail (`crates/analytics/src/log_tail.rs`), on the desktop and on the web
    alike. Only when a report takes the tail, in the send's task, are its events
    written as the benchmark log's lines (`perf_output::layer::RecordedEvent`),
-   with the credentials the engine's strings are known to carry redacted, so
-   logging pays for no scrub or formatting. The web build has no log file, and
+   with the credentials the engine's strings are known to carry redacted and
+   the player's home directory written as `~`, since its path names their OS
+   account, so logging pays for no scrub or formatting. The web build has no log file, and
    the desktop log file is shared with other writers, so the tail is the one
    source for both. A build with no destination keeps no tail.
 

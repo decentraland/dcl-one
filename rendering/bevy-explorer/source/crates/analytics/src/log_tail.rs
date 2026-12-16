@@ -2,8 +2,9 @@
 //! no log file, and the desktop one shares a file with other writers. Each entry installs [`layer`]
 //! beside its other log layers. Logging an event only records it (INFO and above); its lines are
 //! the benchmark log's (`perf_output::layer::RecordedEvent`), with every credential the engine's
-//! strings are known to carry redacted, and are written only when a report takes the tail, off
-//! the logging threads' path.
+//! strings are known to carry redacted and the player's home directory written as `~` (its path
+//! names their OS account), and are written only when a report takes the tail, off the logging
+//! threads' path.
 
 use std::{
     collections::VecDeque,
@@ -94,7 +95,7 @@ impl Tail {
 pub(crate) struct TailSnapshot(Vec<Kept>);
 
 impl TailSnapshot {
-    /// The events' lines, oldest first, credentials redacted.
+    /// The events' lines, oldest first, credentials redacted and the home directory as `~`.
     pub(crate) fn text(&self) -> String {
         let mut out = String::with_capacity(self.0.iter().map(|k| k.held_bytes() + 64).sum());
         for kept in &self.0 {
@@ -103,8 +104,54 @@ impl TailSnapshot {
                 Kept::Missed(n) => out.push_str(&format!("[{n} log events were not kept]\n")),
             }
         }
-        out
+        match home_directory() {
+            Some(home) => without_home(&out, &home),
+            None => out,
+        }
     }
+}
+
+/// The player's home directory, as a path the log can print.
+#[cfg(not(target_arch = "wasm32"))]
+fn home_directory() -> Option<String> {
+    std::env::home_dir().and_then(|home| home.to_str().map(str::to_owned))
+}
+
+/// The web has no home directory to leak.
+#[cfg(target_arch = "wasm32")]
+fn home_directory() -> Option<String> {
+    None
+}
+
+/// `text` with every path under `home`, printed as is or as `Debug` prints it (each backslash
+/// doubled), starting with `~` instead. A longer name `home` is a prefix of stays whole.
+fn without_home(text: &str, home: &str) -> String {
+    let home = home.trim_end_matches(['/', '\\']);
+    if home.is_empty() {
+        return text.to_owned();
+    }
+    let plain = replace_home(text, home);
+    let escaped = home.replace('\\', "\\\\");
+    match escaped == home {
+        true => plain,
+        false => replace_home(&plain, &escaped),
+    }
+}
+
+fn replace_home(text: &str, home: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(home) {
+        let after = &rest[at + home.len()..];
+        out.push_str(&rest[..at]);
+        match after.chars().next() {
+            Some(c) if c.is_alphanumeric() || matches!(c, '_' | '-' | '.') => out.push_str(home),
+            _ => out.push('~'),
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The tail, or none on the web when another thread holds it: the browser's page thread may not
@@ -235,5 +282,23 @@ mod tests {
             assert!(!text.contains(secret), "{secret} in {text}");
         }
         assert!(text.contains("REDACTED"), "{text}");
+    }
+
+    // The home directory names the player's OS account: a path under it starts with `~`, as
+    // printed plainly or by `Debug` on Windows, while a sibling whose name it prefixes stays.
+    #[test]
+    fn the_home_directory_never_reaches_the_report() {
+        let text = "cache folder \"/home/jane/.cache/dcl\"\nhome /home/jane\nother /home/janet/x\n";
+        assert_eq!(
+            without_home(text, "/home/jane/"),
+            "cache folder \"~/.cache/dcl\"\nhome ~\nother /home/janet/x\n"
+        );
+        let windows =
+            r#"cache folder "C:\\Users\\jane\\AppData" downloaded C:\Users\jane\Downloads\a.zip"#;
+        assert_eq!(
+            without_home(windows, r"C:\Users\jane"),
+            r#"cache folder "~\\AppData" downloaded ~\Downloads\a.zip"#
+        );
+        assert_eq!(without_home(text, "/"), text);
     }
 }
