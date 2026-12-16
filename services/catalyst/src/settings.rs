@@ -144,17 +144,37 @@ pub(crate) async fn warn_over_pg_budget(config: &Config, pool: &sqlx::PgPool, ow
 
 /// The job runner `serve` and `index` both build: leased in
 /// `JOB_LEASE_NAMESPACE` unless `JOB_LEASES_ENABLED=false`, standing fleet
-/// jobs down on an API replica (`FLEET_JOBS_ENABLED=false`). One builder
-/// keeps the two processes, which contend for the same leases, on the same
-/// lease settings.
-pub(crate) fn jobs_from_config(config: &Config, pool: &sqlx::PgPool) -> anyhow::Result<jobs::Jobs> {
+/// jobs down unless `fleet_jobs`. `serve` passes
+/// [`catalyst_config::NodeConfig::runs_fleet_jobs`]; `index`, which has no
+/// standby role and makes none of `serve`'s standby checks, passes
+/// `FLEET_JOBS_ENABLED` alone. One builder keeps the two processes, which
+/// contend for the same leases, on the same lease settings.
+pub(crate) fn jobs_from_config(
+    config: &Config,
+    pool: &sqlx::PgPool,
+    fleet_jobs: bool,
+) -> anyhow::Result<jobs::Jobs> {
     let jobs = if config.node.job_leases_enabled {
         jobs::Jobs::with_leases(pool.clone(), lease_settings(config)?)
     } else {
-        jobs::Jobs::new()
+        jobs::Jobs::new().with_wake_pool(pool.clone())
+    };
+    // Only fleet handlers subscribe to the deployment and client-event channels.
+    use crate::shared::notifications::wake::{DEPLOYMENT, PROFILE};
+    use crate::social::segment_webhooks::store::CLIENT_EVENTS_CHANNEL;
+    let jobs = if !fleet_jobs {
+        jobs
+    } else if config.social.badges_processor_enabled {
+        jobs.with_wake_channels(&[
+            (DEPLOYMENT, "", DEPLOYMENT),
+            (DEPLOYMENT, "profile:", PROFILE),
+            (CLIENT_EVENTS_CHANNEL, "", CLIENT_EVENTS_CHANNEL),
+        ])
+    } else {
+        jobs.with_wake_channels(&[(DEPLOYMENT, "profile:", PROFILE)])
     };
     Ok(jobs
-        .with_fleet_jobs(config.node.fleet_jobs_enabled)
+        .with_fleet_jobs(fleet_jobs)
         .with_first_pass_now(config.node.jobs_first_pass_now))
 }
 

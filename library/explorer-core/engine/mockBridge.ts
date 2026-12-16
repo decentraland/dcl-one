@@ -10,6 +10,7 @@ import {
   type AppNotification,
   type Badge,
   type BadgeTier,
+  type BadgeTextures3d,
   type BindingEntry,
   type Community,
   type CommunityChannel,
@@ -41,7 +42,7 @@ import { applyProfileEdit } from './profileEdit'
 import { LOBBY_STAGE_PRESETS } from './lobbyStage'
 import { mentionName } from './mention'
 import { CHAT_REACTIONS_SETTING } from '../features/chat/reactions'
-import { mockEventList, mockEventPlaces, setMockReminder } from './mockEvents'
+import { mockCommunityEvents, mockEventList, mockEventPlaces, setMockReminder } from './mockEvents'
 import type { Color3, PortableInfo, PortableState } from './generated/index'
 import { GENESIS_SATELLITE_VIEW } from '../features/map/atlas'
 import { fixMapPublicReads } from '../features/map/mapApi'
@@ -82,18 +83,24 @@ function referenceEvents(msg: Parameters<typeof mockEventList>[0]): ReturnType<t
 }
 
 const badgeImg = (seed: string): string => `https://picsum.photos/seed/${seed}/96/96`
-const tier = (badge: string, name: string, steps: string, unlockedAt?: number): BadgeTier => ({
+// The badges service's own 3D textures, for the hero's model; its CDN answers any origin.
+const badge3d = (path: string): BadgeTextures3d => {
+  const at = (map: string): string => `https://assets-cdn.decentraland.org/${path}/3d/${map}.png`
+  return { baseColor: at('basecolor'), normal: at('normal'), hrm: at('hrm') }
+}
+const tier = (badge: string, name: string, steps: string, unlockedAt?: number, assets?: string): BadgeTier => ({
   id: `${badge}-${name.toLowerCase()}`,
   name,
   description: `${steps} Genesis City scenes explored (for at least 1 min)`,
   image: badgeImg(`${badge}-${name}`),
+  textures3d: assets != null ? badge3d(`${assets}/${name.toLowerCase()}`) : undefined,
   unlockedAt
 })
 // The reference client's badge list, in its order: grouped by category, the unlocked ones first.
 const lockedBadge = (category: string, id: string, name: string, description: string): Badge => ({ id, name, description, image: badgeImg(id), locked: true, category })
 function mockBadges(): Badge[] {
   return [
-    { id: 'dclcitizen', name: 'Decentraland Citizen', description: 'Landed in Decentraland', image: badgeImg('citizen'), unlockedAt: Date.UTC(2026, 9, 4, 14, 16), category: 'Explorer' },
+    { id: 'dclcitizen', name: 'Decentraland Citizen', description: 'Landed in Decentraland', image: badgeImg('citizen'), textures3d: badge3d('dclcitizen'), unlockedAt: Date.UTC(2026, 9, 4, 14, 16), category: 'Explorer' },
     {
       id: 'traveler',
       name: 'Traveler',
@@ -103,11 +110,18 @@ function mockBadges(): Badge[] {
       tier: 'Bronze',
       unlockedAt: Date.UTC(2026, 10, 2, 9, 30),
       progress: { done: 96, target: 250 },
-      tiers: [tier('traveler', 'Starter', '1', Date.UTC(2026, 9, 5, 18, 0)), tier('traveler', 'Bronze', '50', Date.UTC(2026, 10, 2, 9, 30)), tier('traveler', 'Silver', '250'), tier('traveler', 'Gold', '1,000'), tier('traveler', 'Platinum', '2,500'), tier('traveler', 'Diamond', '10,000')],
+      tiers: [
+        tier('traveler', 'Starter', '1', Date.UTC(2026, 9, 5, 18, 0), 'traveler'),
+        tier('traveler', 'Bronze', '50', Date.UTC(2026, 10, 2, 9, 30), 'traveler'),
+        tier('traveler', 'Silver', '250', undefined, 'traveler'),
+        tier('traveler', 'Gold', '1,000', undefined, 'traveler'),
+        tier('traveler', 'Platinum', '2,500', undefined, 'traveler'),
+        tier('traveler', 'Diamond', '10,000', undefined, 'traveler')
+      ],
       category: 'Explorer'
     },
-    { id: 'moves_master', name: 'Moves Master', description: 'Emotes played', image: badgeImg('moves-Starter'), locked: true, progress: { done: 0, target: 100 }, tiers: [tier('moves', 'Starter', '100'), tier('moves', 'Bronze', '500'), tier('moves', 'Silver', '1,000')], category: 'Explorer' },
-    lockedBadge('Explorer', 'vertical_voyager', 'Vertical Voyager', 'Reached 500m above ground'),
+    { id: 'moves_master', name: 'Moves Master', description: 'Emotes played', image: badgeImg('moves-Starter'), locked: true, progress: { done: 0, target: 100 }, tiers: [tier('moves', 'Starter', '100', undefined, 'moves_master'), tier('moves', 'Bronze', '500', undefined, 'moves_master'), tier('moves', 'Silver', '1,000', undefined, 'moves_master')], category: 'Explorer' },
+    { ...lockedBadge('Explorer', 'vertical_voyager', 'Vertical Voyager', 'Reached 500m above ground'), textures3d: badge3d('vertical_voyager') },
     { ...lockedBadge('Explorer', 'walkabout_wanderer', 'Walkabout Wanderer', 'Steps walked in Decentraland'), progress: { done: 0, target: 10000 } },
     lockedBadge('Collector', 'epic_ensemble', 'Epic Ensemble', 'Equipped at least 3 Epic Wearables at the same time'),
     lockedBadge('Collector', 'regally_rare', 'Regally Rare', 'Equipped at least 3 Rare Wearables at the same time'),
@@ -218,7 +232,10 @@ const mockMemberChanges = new Map<string, Map<string, string | null>>()
 // The Members tab's other sections, by community: join requests received, invites sent and bans.
 const mockPerson = (n: number, name: string): CommunityRequestMember => ({ address: `0x${(0xa0 + n).toString(16).padStart(40, '0')}`, name, role: 'none', requestId: `rq-${n}` })
 const mockSections: Record<CommunityMemberSection, Map<string, CommunityRequestMember[]>> = {
-  requests: new Map([['c8', [mockPerson(1, 'Fenix#a1b2'), mockPerson(2, 'Moonwalker'), mockPerson(3, 'Gaia#77fe')]]]),
+  requests: new Map([
+    ['c8', [mockPerson(1, 'Fenix#a1b2'), mockPerson(2, 'Moonwalker'), mockPerson(3, 'Gaia#77fe')]],
+    ['c5', [mockPerson(7, 'Nova#5e1f')]]
+  ]),
   invites: new Map([['c8', [mockPerson(4, 'Orbit'), mockPerson(5, 'Lumen#0c3d')]]]),
   banned: new Map([['c8', [{ ...mockPerson(6, 'Troll#dead'), requestId: '' }]]])
 }
@@ -241,7 +258,7 @@ const mockCommunities: Community[] = [
   { id: 'c2', name: 'Chiri Storytelling', description: "This space brings to life Chiri's adventures. Gathering cozy Social Gamers, Creators, Digi Fashion lovers, Virtual Citizens & more!", thumbnail: '', membersCount: 374, role: 'none', ownerName: 'Chiri', privacy: 'private' },
   { id: 'c3', name: 'VTATV', description: 'Virtual television and live shows broadcast from inside Decentraland.', thumbnail: '', membersCount: 186, role: 'none', ownerName: 'VTATV', pendingInviteId: 'inv-c3' },
   { id: 'c4', name: 'ABC Decentraland', description: 'Adventures and education for newcomers to the metaverse.', thumbnail: '', membersCount: 436, role: 'none', ownerName: 'BillyTeacoin' },
-  { id: 'c5', name: 'Toxic Events', description: 'The wildest parties and events in DCL.', thumbnail: '', membersCount: 601, role: 'member', ownerName: 'ToxicWaifu' },
+  { id: 'c5', name: 'Toxic Events', description: 'The wildest parties and events in DCL.', thumbnail: '', membersCount: 601, role: 'moderator', ownerName: 'ToxicWaifu', privacy: 'private' },
   { id: 'c6', name: 'Last Slice Creators', description: 'A community of pizza-loving 3D creators.', thumbnail: '', membersCount: 164, role: 'none', ownerName: 'Lastraum', privacy: 'private', pendingInviteId: 'inv-c6' },
   { id: 'c7', name: 'SheFi', description: 'Empowering women in web3 and DeFi.', thumbnail: '', membersCount: 310, role: 'none', ownerName: 'msjoedor' },
   { id: 'c8', name: 'Community Building DCL', description: 'Helping communities grow in Decentraland.', thumbnail: '', membersCount: 639, role: 'owner', ownerName: 'TheCryptKeeper', privacy: 'private' },
@@ -446,6 +463,8 @@ const mockSettings: Setting[] = [
   level('Shadows Distance', 'graphics', 100, 100, 10),
   choice('Play current scene streams only', 'graphics', ON_OFF, 0),
   choice('Jiggle Bones', 'graphics', ON_OFF, 1),
+  // The engine names this category 'Performance' (capitalised), which the Settings tab opened by the Auto Graphics message matches exactly.
+  choice('Auto Graphics', 'Performance', ON_OFF, 0),
   level('Master Volume', 'audio', 100),
   { ...level('Scene Volume', 'audio', 100), description: 'The volume of music and sound effects played by scenes in the world.' },
   { ...level('System Volume', 'audio', 100), description: 'The volume of interface sounds: menu buttons, chat pings and call alerts.' },
@@ -906,6 +925,14 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
   // Mirrors the real session domain's latch, so a page that says hello after the player spawned
   // (a reload) is re-told, as the bridge scene does.
   let playerSpawned = false
+  // ?mockautographics=1: the sample Auto Graphics notice goes a few seconds after the mock reports the world
+  // shown (the first sceneLoading with visible: false), once the HUD's chrome is up to take it.
+  let autoGraphicsSent = false
+  const onWorldShown = (): void => {
+    if (autoGraphicsSent || new URLSearchParams(location.search).get('mockautographics') !== '1') return
+    autoGraphicsSent = true
+    setTimeout(() => reply({ kind: 'autoGraphics', notice: { lowering: false, shadowsOff: true, renderScalePercent: 70, bloomOff: false } }), 4000)
+  }
   const spawnPlayer = (): void => {
     setTimeout(() => {
       playerSpawned = true
@@ -926,6 +953,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
           }
         })
         if (pending > 0 && mockHold() !== 'loading') setTimeout(() => tick(i + 1), 250)
+        else if (pending === 0) onWorldShown()
       }
       tick(0)
     }, 500)
@@ -1362,6 +1390,10 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       dmStore(msg.address).length = 0
       return
     }
+    if (msg.kind === 'getFriendCount') {
+      reply({ kind: 'friendCount', address: msg.address, total: 34 })
+      return
+    }
     if (msg.kind === 'getMutualFriends') {
       reply({
         kind: 'mutualFriends',
@@ -1582,7 +1614,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       if (msg.open != null) reply({ kind: 'passportPreviewState', id: msg.open.id, state: 'failed' })
       return
     }
-    if (msg.kind === 'passportPreviewDrag' || msg.kind === 'passportPreviewEmote') return
+    if (msg.kind === 'passportPreviewDrag' || msg.kind === 'passportPreviewZoom' || msg.kind === 'passportPreviewEmote') return
     if (msg.kind === 'interactableArea') return
     if (msg.kind === 'minimapConfig') {
       // No engine in mock mode — the Camera style has nothing to render. The DOM styles
@@ -1750,8 +1782,10 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'getCommunityInvitesCount') {
       const invites = mockCommunities.filter((c) => c.pendingInviteId != null).length
-      const received = mockCommunities.filter((c) => (c.role === 'owner' || c.role === 'moderator') && c.privacy === 'private').reduce((n, c) => n + mockSection('requests', c.id).length, 0)
-      setTimeout(() => reply({ kind: 'communityInvitesCount', count: invites + received }), 300)
+      const managed = mockCommunities.filter((c) => (c.role === 'owner' || c.role === 'moderator') && c.privacy === 'private')
+      const received = Object.fromEntries(managed.map((c) => [c.id, mockSection('requests', c.id).length]))
+      const count = invites + Object.values(received).reduce((n, t) => n + t, 0)
+      setTimeout(() => reply({ kind: 'communityInvitesCount', count, received }), 300)
       return
     }
     if (msg.kind === 'getCommunityInvites') {
@@ -1960,13 +1994,26 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       setTimeout(() => reply({ kind: 'communityNotifications', id: msg.id, subscribed: msg.subscribed }), 200)
       return
     }
+    if (msg.kind === 'getCommunityPhotos') {
+      // 40 photos a day apart, so the tab pages; none for the community the mock user owns, whose
+      // tab shows the owner's empty text
+      const all = msg.id === 'c8' ? [] : Array.from({ length: 40 }, (_, i) => ({
+        id: `ph${i}`,
+        url: `https://picsum.photos/seed/dclph${i}/1200/800`,
+        thumbnailUrl: `https://picsum.photos/seed/dclph${i}/300/300`,
+        isPublic: true,
+        dateTime: String(Math.floor((Date.now() - i * 24 * 60 * 60 * 1000) / 1000))
+      }))
+      reply({ kind: 'communityPhotos', id: msg.id, offset: msg.offset, photos: all.slice(msg.offset, msg.offset + msg.limit), total: all.length })
+      return
+    }
     if (msg.kind === 'getCommunityDetail') {
-      const day = 24 * 60 * 60 * 1000
       reply({
         kind: 'communityDetail',
         id: msg.id,
-        // the mock user owns the first, so an owner or moderator can delete it from the card
-        places: [
+        // the mock user owns the first, so an owner or moderator can delete it from the card; Toxic
+        // Events, where the mock user is a member, has none, so its tab shows the members' empty text
+        places: msg.id === 'c5' ? [] : [
           {
             id: 'pl1',
             title: 'Music Festival Main Stage',
@@ -1974,7 +2021,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
             positions: '-66,56',
             likeRate: 1,
             isMine: true,
-            detail: { id: 'pl1', title: 'Music Festival Main Stage', description: '', image: 'https://picsum.photos/seed/mfest/420/260', positions: ['-66,56'], base_position: '-66,56', owner: null, like_rate: 1, user_like: true }
+            detail: { id: 'pl1', title: 'Music Festival Main Stage', description: '', image: 'https://picsum.photos/seed/mfest/420/260', positions: ['-66,56'], base_position: '-66,56', owner: null, contact_name: 'Mojito', like_rate: 1, user_like: true }
           },
           {
             id: 'pl2',
@@ -1985,18 +2032,11 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
             detail: { id: 'pl2', title: 'Art Week World', description: '', image: 'https://picsum.photos/seed/artweek/420/260', positions: ['0,0'], owner: null, world: true, world_name: 'artweek.dcl.eth', like_rate: 0.5 }
           }
         ].filter((pl) => !(mockRemovedPlaces.get(msg.id)?.has(pl.id) ?? false)),
-        photos: Array.from({ length: 9 }, (_, i) => ({
-          id: `ph${i}`,
-          url: `https://picsum.photos/seed/dclph${i}/600/600`,
-          thumbnail: `https://picsum.photos/seed/dclph${i}/300/300`
-        })),
-        events: [
-          { id: 'e1', name: 'Watch scary movies with Cult Horror Club', thumbnail: 'https://picsum.photos/seed/horror1/200/120', startsAt: Date.now() + 1 * day },
-          { id: 'e2', name: 'Pride Sound Set with Artist X', thumbnail: 'https://picsum.photos/seed/pride/200/120', startsAt: Date.now() + 1 * day + 6 * 60 * 60 * 1000 },
-          { id: 'e3', name: 'Join DEEJAY FAMILY at Takeover Tuesdays', thumbnail: 'https://picsum.photos/seed/takeover/200/120', startsAt: Date.now() + 4 * day },
-          { id: 'e4', name: 'PRIDE: Join Watch Party Wednesdays', thumbnail: 'https://picsum.photos/seed/watch/200/120', startsAt: Date.now() + 5 * day }
-        ]
       })
+      return
+    }
+    if (msg.kind === 'getCommunityEvents') {
+      setTimeout(() => reply({ kind: 'communityEvents', id: msg.id, page: msg.page, ...mockCommunityEvents(msg.id, msg.page) }), 300)
       return
     }
     if (msg.kind === 'getNotifications') {

@@ -91,6 +91,7 @@ pub mod definitions;
 pub mod ethereum_bid_history;
 mod ethereum_bid_refold;
 pub mod ethereum_sales;
+mod event_index;
 pub mod features;
 pub mod federation;
 mod historical;
@@ -129,7 +130,7 @@ pub mod royalty_notices;
 pub mod sale_fold;
 pub(crate) mod sale_history;
 pub use chain_walk::FAMILIES as CHAIN_WALK_METRICS;
-pub use sale_history::FAMILIES as SALES_REPAIR_METRICS;
+pub use sale_history::FAMILIES as SALES_METRICS;
 pub use trade_listing::FAMILIES as TRADE_LISTING_METRICS;
 pub mod sale_notices;
 pub(crate) mod sale_reads;
@@ -1006,7 +1007,6 @@ impl MarketplaceState {
 
     pub fn spawn_api_jobs(self: &Arc<Self>, jobs: &Jobs) {
         catalog::spawn_picks_reload(self, jobs);
-        features::spawn_job(self, jobs);
         crate::coupons::spawn_job(self, jobs);
         crate::coupons::sync::spawn_job(self, jobs);
         federation::spawn_job(self, jobs);
@@ -1539,9 +1539,7 @@ pub fn market_router(state: SharedState) -> Router {
         .route("/v1/picks/{item_id}/stats", get(lists::get_item_pick_stats))
         .route(
             "/v1/picks/{item_id}",
-            get(lists::get_picks_by_item)
-                .post(erase(lists::pick_unpick_in_bulk))
-                .delete(erase(lists::unpick_everywhere)),
+            post(erase(lists::pick_unpick_in_bulk)).delete(erase(lists::unpick_everywhere)),
         )
         .route(
             "/v1/coupons",

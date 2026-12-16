@@ -865,11 +865,12 @@ describe("when Nav Profile reads the matching browser wallet", () => {
       beforeEach(async () => {
         await screen.findByRole("combobox", { name: "Red de la billetera" });
         openPanel = document.getElementById(avatar.getAttribute("aria-controls")!);
-        await waitFor(() => expect(openPanel?.querySelector('[data-balance="mana"]')?.textContent).toBe("MANA: 0"));
+        await screen.findByTestId("navbar-mana-ethereum");
       });
 
-      it("should keep the available balance", () => {
-        expect(openPanel?.querySelector('[data-balance="mana"]')?.textContent).toBe("MANA: 0");
+      it("should keep the available balance in the header only", () => {
+        expect(screen.getByTestId("navbar-mana-ethereum").textContent).toBe("0");
+        expect(openPanel?.querySelector("[data-balance]")).toBeNull();
       });
 
       it("should read both networks", () => {
@@ -877,7 +878,7 @@ describe("when Nav Profile reads the matching browser wallet", () => {
       });
 
       it("should drop the failed Polygon balance", () => {
-        expect(openPanel?.querySelector('[data-balance="polygonMana"]')).toBeNull();
+        expect(screen.queryByTestId("navbar-mana-polygon")).toBeNull();
       });
 
       it("should show the avatar body lazily", () => {
@@ -897,7 +898,7 @@ describe("when Nav Profile reads the matching browser wallet", () => {
       });
 
       it("should hide the MANA balance", () => {
-        expect(document.querySelector('[data-balance="mana"]')).toBeNull();
+        expect(screen.queryByTestId("navbar-mana-ethereum")).toBeNull();
       });
 
       describe("and the panel is toggled again", () => {
@@ -928,8 +929,9 @@ describe("when Nav Profile reads the matching browser wallet", () => {
       panel = document.getElementById(avatar.getAttribute("aria-controls")!)!;
     });
 
-    it("should reserve a busy balance row", () => {
-      expect(panel.querySelector('[aria-busy="true"]')).toBeTruthy();
+    it("should keep the panel actions available without a busy balance row", () => {
+      expect(within(panel).getByRole("link", { name: "Ver perfil" })).toBeTruthy();
+      expect(panel.querySelector('[aria-busy="true"]')).toBeNull();
     });
 
     it("should show no amounts yet", () => {
@@ -939,11 +941,12 @@ describe("when Nav Profile reads the matching browser wallet", () => {
     describe("and the reads resolve", () => {
       beforeEach(async () => {
         await act(async () => resolveBalance(toHex(0n, { size: 32 })));
-        await waitFor(() => expect(panel.querySelector('[aria-busy="true"]')).toBeNull());
+        await screen.findByTestId("navbar-mana-polygon");
       });
 
-      it("should show the Polygon balance", () => {
-        expect(panel.querySelector('[data-balance="polygonMana"]')?.textContent).toBe("MANA en Polygon: 0");
+      it("should show the settled Polygon amount only in the header", () => {
+        expect(screen.getByTestId("navbar-mana-polygon").textContent).toBe("0");
+        expect(panel.querySelector("[data-balance]")).toBeNull();
       });
     });
   });
@@ -1086,9 +1089,10 @@ describe("when the notifications include a community event and a sale", () => {
     expect(event.querySelector("img")?.getAttribute("src")).toBe("https://example.org/item.png");
   });
 
-  it("should show a badged thumbnail for the sale", () => {
-    expect(sale.querySelectorAll("img")).toHaveLength(2);
+  it("should show the sold item's image with the type icon as its badge", () => {
+    expect(sale.querySelectorAll("img")).toHaveLength(1);
     expect(sale.querySelector("img")?.getAttribute("src")).toBe("https://example.org/item.png");
+    expect(sale.querySelectorAll("svg")).toHaveLength(1);
   });
 });
 
@@ -1195,6 +1199,44 @@ describe("when a signed-in visitor has an unread notification", () => {
     it("should show the unread notice", async () => {
       expect(await screen.findByText("Seeded notice")).toBeTruthy();
     });
+  });
+});
+
+describe("when the bell is opened on a Shop page", () => {
+  let bell: HTMLElement;
+  let showModal: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(async () => {
+    showModal = vi.spyOn(HTMLDialogElement.prototype, "showModal");
+    render(
+      <Host
+        pathname="/shop"
+        auth={{
+          ...baseAuth,
+          signedIn: true,
+          account: "0xa",
+          fetchNotifications: async () => ({ notifications: [] }),
+        }}
+      />,
+    );
+    bell = screen.getByRole("button", { name: "Notifications" });
+    fireEvent.click(bell);
+    await screen.findByText("No Notifications Yet");
+  });
+
+  afterEach(() => {
+    showModal.mockRestore();
+  });
+
+  it("should hang the panel from the bell inside the bar, not open a modal in the middle of the page", () => {
+    const panel = screen.getByRole("dialog", { name: "Notifications" });
+    expect(panel.closest("header")).not.toBeNull();
+    expect(panel.getAttribute("data-presentation")).toBe("popover");
+    expect(showModal).not.toHaveBeenCalled();
+  });
+
+  it("should mark the bell expanded", () => {
+    expect(bell.getAttribute("aria-expanded")).toBe("true");
   });
 });
 

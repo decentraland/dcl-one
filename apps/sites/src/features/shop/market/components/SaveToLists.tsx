@@ -4,77 +4,84 @@
 // whether the item is already in each, and saving sends one bulk pick/unpick for the difference.
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
-import { Button } from "@dcl/one-ui";
+import { Alert, Button, ShopSaveToListsDialog } from "@dcl/one-ui";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { bulkPick, fetchLists } from "@shop/market/lib/favorites";
-import { ListEditor } from "./ListEditor";
-import { LoadFailure, Loading, useWrite, WriteStatus } from "./kit";
+import { useListDraft, useSaveList } from "./ListEditor";
+import { useWrite, writeFailureText } from "./kit";
 
 export default function SaveToLists({ itemKey, itemName, onClose }: { itemKey: string; itemName: string; onClose: () => void }) {
   const qc = useQueryClient();
   const lists = useQuery({ queryKey: ["favorite-lists", "for-item", itemKey], queryFn: () => fetchLists(shopClient(), { first: 100, itemId: itemKey }) });
+  // The reader's own choices over what the lists say: a list read again (after one is created) keeps them.
   const [chosen, setChosen] = useState<Record<string, boolean>>({});
   const [creating, setCreating] = useState(false);
   const write = useWrite();
-  useEffect(() => {
-    if (lists.data) setChosen(Object.fromEntries(lists.data.results.map((l) => [l.id, !!l.isItemInList])));
-  }, [lists.data]);
-
-  if (lists.isPending) return <Loading label="Loading your lists…" />;
-  if (lists.isError) return <LoadFailure error={lists.error} what="Your lists" onRetry={() => void lists.refetch()} />;
-  const before = Object.fromEntries(lists.data.results.map((l) => [l.id, !!l.isItemInList]));
-  const pickedFor = Object.keys(chosen).filter((id) => chosen[id] && !before[id]);
-  const unpickedFrom = Object.keys(chosen).filter((id) => !chosen[id] && before[id]);
-
+  const newList = useListDraft();
+  const creatingList = useSaveList();
+  const results = lists.data?.results ?? [];
+  const before = Object.fromEntries(results.map((l) => [l.id, !!l.isItemInList]));
+  const checked = (id: string) => chosen[id] ?? !!before[id];
+  const pickedFor = results.filter((l) => checked(l.id) && !before[l.id]).map((l) => l.id);
+  const unpickedFrom = results.filter((l) => !checked(l.id) && before[l.id]).map((l) => l.id);
   return (
-    <div className="mk-panel" role="group" aria-label={`Save ${itemName} to lists`} data-testid="shop-save-to-lists">
-      <h2 className="mk-panel__title">Save to lists</h2>
-      <ul className="mk-list">
-        {lists.data.results.map((l) => (
-          <li key={l.id}>
-            <label className="mk-inline-check">
-              <input type="checkbox" checked={!!chosen[l.id]} onChange={(e) => setChosen((c) => ({ ...c, [l.id]: e.target.checked }))} disabled={write.busy} />
-              {l.isDefaultList ? "Favorites" : l.name} <span className="mk-badge">{l.isPrivate ? "Private" : "Shared"}</span>
-            </label>
-          </li>
-        ))}
-      </ul>
-      {creating ? (
-        <ListEditor
-          onCancel={() => setCreating(false)}
-          onSaved={(list) => {
-            setCreating(false);
-            setChosen((c) => ({ ...c, [list.id]: true }));
-            void lists.refetch();
-          }}
-        />
-      ) : (
-        <Button size="sm" variant="outline" onClick={() => setCreating(true)}>
-          Create a list
-        </Button>
-      )}
-      <div className="mk-actions">
-        <Button size="md"
-          disabled={write.busy || (pickedFor.length === 0 && unpickedFrom.length === 0)}
-          onClick={() =>
-            void write.run("Saving…", "Saved.", async () => {
-              await bulkPick(shopClient(), itemKey, pickedFor, unpickedFrom);
-              await qc.invalidateQueries({ queryKey: ["favorite-lists"] });
-              await qc.invalidateQueries({ queryKey: ["favorite-list-items"] });
-              onClose();
-              return null;
-            })
-          }
-        >
-          Save
-        </Button>
-        <Button size="md" variant="outline" onClick={onClose} disabled={write.busy}>
-          Cancel
-        </Button>
-      </div>
-      <WriteStatus state={write.state} />
-    </div>
+    <ShopSaveToListsDialog
+      itemName={itemName}
+      loading={lists.isPending}
+      loadError={
+        lists.isError ? (
+          <Alert
+            tone="error"
+            action={
+              <Button size="sm" variant="secondary" onClick={() => void lists.refetch()}>
+                Try again
+              </Button>
+            }
+          >
+            We could not load your lists.
+          </Alert>
+        ) : undefined
+      }
+      rows={results.map((l) => ({ id: l.id, name: l.isDefaultList ? "Favorites" : l.name, isPrivate: l.isPrivate, itemsCount: l.itemsCount, checked: checked(l.id) }))}
+      onToggle={(id, on) => setChosen((c) => ({ ...c, [id]: on }))}
+      onCreate={() => {
+        newList.reset();
+        setCreating(true);
+      }}
+      saveDisabled={pickedFor.length === 0 && unpickedFrom.length === 0}
+      busy={write.busy}
+      error={write.state.kind === "failed" ? writeFailureText(write.state.error) : undefined}
+      onClose={onClose}
+      onSave={() =>
+        void write.run("Saving…", "Saved.", async () => {
+          await bulkPick(shopClient(), itemKey, pickedFor, unpickedFrom);
+          await qc.invalidateQueries({ queryKey: ["favorite-lists"] });
+          await qc.invalidateQueries({ queryKey: ["favorite-list-items"] });
+          onClose();
+          return null;
+        })
+      }
+      create={
+        creating
+          ? {
+              fields: newList.fields,
+              busy: creatingList.busy,
+              error: creatingList.error,
+              onCancel: () => setCreating(false),
+              onSubmit: () => {
+                if (!newList.ready()) return;
+                // The new list is the reader's choice: it comes back checked, the item not saved into it until Save.
+                void creatingList.save(newList.draft, (saved) => {
+                  setCreating(false);
+                  setChosen((c) => ({ ...c, [saved.id]: true }));
+                  void lists.refetch();
+                });
+              },
+            }
+          : undefined
+      }
+    />
   );
 }

@@ -1,6 +1,5 @@
 // from: shop@2d3bf62:app/src/intl/en.json (assetCard.buyNow, itemDetail.becauseYouOwn, itemDetail.savedCount,
-//       itemDetail.buyResale, notifyMe.*); marketplace@784c4af4:webapp/src/modules/translation/locales/en.json
-//       (favorites_modal.title, favorites_modal.empty as savedBy.*)
+//       itemDetail.buyResale, notifyMe.*)
 
 import { hasMessage, t } from "../../discovery/intl";
 
@@ -18,14 +17,10 @@ const LOCAL: Readonly<Record<string, string>> = {
   "itemDetail.resell": "Resell item",
   "itemDetail.resalePrice": "Resale price",
   "itemDetail.viewAllResellers": "View all resellers",
+  "itemDetail.viewPurchase": "View purchase",
   "itemDetail.whatYouNeed": "What do I need to buy this?",
   "itemDetail.resaleManaInfo": "About paying in MANA",
   "itemDetail.resaleManaHint": "A resale is paid in MANA, Decentraland's currency, on {network}.",
-  "savedBy.title": "Saved by",
-  "savedBy.open": "See who saved {name}",
-  "savedBy.loading": "Loading who saved it",
-  "savedBy.what": "Who saved this item",
-  "savedBy.empty": "Nobody has saved this item yet.",
   "activity.label": "Activity",
   "activity.listings": "Listings",
   "activity.owners": "Owners",
@@ -47,6 +42,7 @@ const LOCAL: Readonly<Record<string, string>> = {
   "activity.expires": "Expires",
   "activity.expired": "Expired",
   "activity.someListingsMissing": "Some listings could not be loaded.",
+  "activity.issuesUnread": "Some issue numbers could not be loaded: those listings are shown last.",
   "activity.issue": "# {issued}",
   "activity.buy": "Buy",
   "activity.viewYours": "Your listing, # {issued}",
@@ -54,8 +50,10 @@ const LOCAL: Readonly<Record<string, string>> = {
   "activity.showing": "Showing {from}-{to} of {total}",
   "activity.previous": "Previous page",
   "activity.next": "Next page",
-  "activity.noListings": "No copies are on sale right now.",
-  "activity.noOwners": "No one owns this item yet.",
+  "activity.noListings": "There are no listings yet",
+  "activity.noListingsLine": "This item isn't listed for sale right now.",
+  "activity.noOwners": "There are no owners yet",
+  "activity.noOwnersLine": "Nobody owns this item yet.",
   "activity.noOffers": "There are no offers yet",
   "activity.noOffersLine": "Be the first one to make an offer for this item.",
   "activity.makeOffer": "Make an offer",

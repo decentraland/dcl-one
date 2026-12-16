@@ -145,6 +145,27 @@ describe('ContextMenu', () => {
     expect(input?.closest('[inert]')).not.toBeNull()
   })
 
+  it('names a switch row by its label alone when the label is not a string', () => {
+    render(
+      <ContextMenu
+        items={[
+          {
+            kind: 'toggle',
+            label: (
+              <>
+                <strong>Auto</strong>-Translate
+              </>
+            ),
+            checked: true
+          }
+        ]}
+      />
+    )
+    const row = screen.getByRole('menuitemcheckbox', { name: 'Auto-Translate', checked: true })
+    expect(row).not.toHaveAttribute('aria-label')
+    expect(row.querySelector('label')?.textContent).not.toContain('Toggle')
+  })
+
   it('toggles once for a held key: its repeats are taken and change nothing', () => {
     const onChange = vi.fn()
     const outer = vi.fn()
@@ -244,6 +265,19 @@ describe('ContextMenu', () => {
     const plain = screen.getByRole('menu').className
     view.rerender(<ContextMenu items={[]} scroll />)
     expect(screen.getByRole('menu').className).not.toBe(plain)
+  })
+
+  it("takes the user surface, and the list a row opens beside it keeps the default one", () => {
+    const items = [{ kind: 'submenu' as const, label: 'Invite', items: [{ label: 'Pixel Builders' }] }]
+    const view = render(<ContextMenu aria-label="Player" items={items} />)
+    const plain = screen.getByRole('menu', { name: 'Player' }).className
+    view.rerender(<ContextMenu aria-label="Player" surface="user" items={items} />)
+    const user = screen.getByRole('menu', { name: 'Player' }).className
+    expect(user.split(' ')).toHaveLength(plain.split(' ').length + 1)
+    const added = user.split(' ').filter((name) => !plain.split(' ').includes(name))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Invite' }))
+    const list = screen.getByRole('menuitem', { name: 'Pixel Builders' }).closest('[role="menu"]') as HTMLElement
+    expect(list.className.split(' ')).not.toContain(added[0])
   })
 
   it('fits its rows unless given a width, which it takes in px', () => {

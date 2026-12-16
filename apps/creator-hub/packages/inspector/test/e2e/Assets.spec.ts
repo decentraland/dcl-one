@@ -19,11 +19,12 @@ test.describe('Assets', () => {
     // There should not be an entity in the Hierarchy tree with the name example.glb at the start
     await expect(Hierarchy.getId('example.glb')).rejects.toThrow();
 
+    // The tab opens on the assets folder.
     await Assets.selectTab(AssetsTab.FileSystem);
-    await Assets.openFolder('Models');
-    await Assets.openFolder('Models/example');
+    await Assets.openFolder('assets/Models');
+    await Assets.openFolder('assets/Models/example');
 
-    await Assets.addFileSystemAsset('Models/example/model.glb');
+    await Assets.addFileSystemAsset('assets/Models/example/model.glb');
 
     // There should be an entity in the Hierarchy tree with the name model.glb
     await expect(Hierarchy.getId('model.glb')).resolves.toBeGreaterThanOrEqual(152);
@@ -35,7 +36,7 @@ test.describe('Assets', () => {
     const before = await entities.count();
 
     await Assets.selectTab(AssetsTab.FileSystem);
-    await Assets.addFileSystemAssetFromTree('Models/example/model.glb');
+    await Assets.addFileSystemAssetFromTree('assets/Models/example/model.glb');
 
     await entities.nth(before).waitFor({ state: 'attached', timeout: 10_000 });
     await expect(entities.count()).resolves.toBe(before + 1);

@@ -17,6 +17,8 @@ are external. Explorer images: pipeline.
 - Set the same `NATS_URL` on every API replica. A deployment running one brokerless `catalyst serve` must explicitly set `SERVE_STANDALONE=true` before starting the image. This setting accepts lowercase `true` or `false` and defaults to `false` when omitted.
 
 - Stop the old primary before starting its replacement. Once the new primary is running, an API replica can take over four cleanup jobs with `COMMS_CLEANUP_STANDBY=true`. All serving replicas are eligible for the separate SQL-only `comms-webhook-compaction` lease. It requires a session-affine PostgreSQL connection even on a plain API replica. With leases disabled, compaction runs locally on each replica. Disable the standby before rolling back the primary. See [standby requirements and rollout](../../docs/adr/2026-12-02-comms-cleanup-standby.md).
+- An API replica with `FLEET_JOBS_STANDBY=true` contends for every fleet job lease, so the jobs keep running while the primary is down. It serves no `/ws` and is not a second primary. Give it the primary's settings, key files and storage mounts, and run both on one build: stop the standby, replace the primary, start the standby. See [fleet-jobs standby](../../docs/adr/2026-12-11-fleet-jobs-standby.md).
+- `CONNECTOR_ROLE_LEASED=true` (default false) puts the primary's connector role under a job lease: a lost lease session closes every `/ws` socket until the primary has the lease again. It does not allow a second primary. See [the connector role under a lease](../../docs/adr/2026-12-11-connector-role-lease.md).
 - Probe each API replica at `GET /health` for readiness. HTTP 503 means a required replica check failed. The JSON body also reports shared dependencies for alerting. See [Catalyst API readiness](../../docs/adr/2026-11-24-serve-readiness.md).
 - Run API, indexer, Pulse and migrations from one `apis` digest; domain crates are not separate services.
 - Translation has no built-in upstream under any posture. An operator sets
@@ -282,19 +284,20 @@ holds at once:
 
 | Process | Connections |
 | --- | --- |
-| `catalyst serve`, primary (`FLEET_JOBS_ENABLED=true`) | `PG_POOL_SIZE` (60) + 4, plus the sync pool with `SYNC_ENABLED=true`: `SYNC_PG_POOL_SIZE`, or a third of `PG_POOL_SIZE` between 2 and 16 |
-| `catalyst serve`, API replica (`FLEET_JOBS_ENABLED=false`) | `PG_POOL_SIZE` + 4; it never holds the `sync` lease, so it opens no sync pool |
+| `catalyst serve`, primary (`FLEET_JOBS_ENABLED=true`) | `PG_POOL_SIZE` (60) + 5, plus the sync pool with `SYNC_ENABLED=true`: `SYNC_PG_POOL_SIZE`, or a third of `PG_POOL_SIZE` between 2 and 16 |
+| `catalyst serve`, API replica (`FLEET_JOBS_ENABLED=false`) | `PG_POOL_SIZE` + 5; it never holds the `sync` lease, so it opens no sync pool |
+| `catalyst serve`, fleet-jobs standby (`FLEET_JOBS_STANDBY=true`) | As the primary: it can hold the `sync` lease |
 | `catalyst index` | `PG_POOL_SIZE` + 4 |
 | `catalyst pulse` with a deployment audience | 2 |
 | `catalyst-message-router`, each replica | `MESSAGE_ROUTER_DB_MAX_CONNECTIONS` (4) |
 
-The 4 are the connections a process holds beside its pool: the job lease session, the credits
-balance listener (two while a stalled one closes) and the lock session of an index build. A pool
-opens connections as requests need them and closes one idle for 60 s, so the table is a ceiling,
-not what an idle node holds.
+The budget beside the pools covers the job lease session, the credits balance listener
+(two while a stalled one closes) and the lock session of an index build. Each `serve` can
+also open one shared listener for periodic jobs. A pool opens connections as requests need
+them and closes one idle for 60 s. These figures are ceilings.
 
 With the defaults, one primary that syncs, three API replicas and an indexer can hold
-80 + 3 × 64 + 64 = 336 connections, beside Pulse and the message router. A PostgreSQL left at
+81 + 3 × 65 + 64 = 340 connections, beside Pulse and the message router. A PostgreSQL left at
 `max_connections = 100` admits 97 of them. Set `PG_POOL_SIZE` on each process and
 `max_connections` on the server so the sum fits, with room for migrations, `psql` and monitoring.
 `PG_POOL_SIZE` has no measured value for a replica yet; the pool's use under production load is
@@ -302,7 +305,7 @@ what to size it from.
 
 At startup `serve` logs what it can open and what the server admits to its role (the server's
 `max_connections` less its reserved slots, lowered by the role's or the database's
-`CONNECTION LIMIT`). It warns when its own ceiling plus `PG_POOL_SIZE` + 4 for each of the other
+`CONNECTION LIMIT`). It warns when its own ceiling plus `PG_POOL_SIZE` + 5 for each of the other
 `FLEET_API_PROCESSES` is more than that; `catalyst index` warns about its own ceiling. Neither
 refuses to start: the check cannot see the other processes' settings, or the limit of a pooler in
 front of the server.
@@ -456,6 +459,7 @@ describes cache scope, trust boundaries, stale-entry replacement and retention.
 - Sites' `/download` takes two addresses from the deployment: `EXPLORER_INSTALLERS_URL` is the host of the Explorer launcher installers (unset, the page offers no installer, the home page's download call leads to `/download` and `/download_success` answers 404: the node serves none), and `DOWNLOAD_COUNTS_URL` is the JSON of the download counts per platform (unset or unreachable, the page shows no total and the home page shows "+400K").
 - Sites' `/shop/cart` can send one document that a shared cache (a CDN) may keep: with `SHOP_CART_SHARED_CACHE=true` (off when unset) and `PUBLIC_CATALYST_URL` set (the document's links must not come from a request), a top-level navigation gets `Cache-Control: public, max-age=0, s-maxage=60`, `CDN-Cache-Control: max-age=60, stale-while-revalidate=300` and `Vary: Sec-Fetch-Dest`, without the visitor's session, wallet or language (`apps/sites/src/routes/shop/shared-cart.ts`). Browsers keep no copy. Turn it on only behind a cache that keys on `Sec-Fetch-Dest` and that a deploy purges.
 - Behind the gateway, `/play` dials Pulse on the page's host. Pulse is UDP, which an HTTP-only front (a CDN proxy, a load balancer) cannot carry, so a deployment whose Pulse sits elsewhere sets `PUBLIC_PULSE_SERVER` (`host[:port]`, port 7743 when omitted) on Sites, which hands it to `/play` as `window.__DCL_PUBLIC__.pulseServer`. Where `/play` composes services from a base domain instead (a `decentraland.*` subdomain, or a `?baseDomain=` other than the page host), it ignores it. The engine writes the Pulse host into every link it syncs, so changing or removing `PUBLIC_PULSE_SERVER` later sends links that still carry the old host through the untrusted-link gate.
+- Behind the gateway, `/play` reads the asset-bundle generator's output (Bevy variants, near and far LODs) from `https://abgen-cdn.decentraland.org`, where the production pipeline publishes. A deployment whose own converter publishes elsewhere, such as a sub-path of that bucket, sets `PUBLIC_ABGEN_CDN` on Sites to that base (a full `http(s)` URL, no query), which Sites hands to `/play` as `window.__DCL_PUBLIC__.abgenCdn`. As with `PUBLIC_PULSE_SERVER`, `/play` ignores it where it composes services from a base domain, an entry `?abgenCdn=` wins over it, and an invalid value is ignored with a console warning. Native launches against that deployment pass `--abgen-cdn`.
 - Sites' blog (`/blog`) reads cms-server, the Contentful cache decentraland/sites reads: `BLOG_CMS_URL` is its full `<origin>/spaces/<space>/environments/<environment>` base. Unset, or with the CMS unreachable, the blog pages answer 503. TODO(cms-migration): point `BLOG_CMS_URL` at the in-tree catalyst CMS area once cms-server is migrated into dcl-one; today it is the external cms-server.
 - Sites' sign-in (`/auth/login`) offers each option only when its public identifier is set, the same ones decentraland.org ships: `THIRDWEB_CLIENT_ID` (email codes), `MAGIC_API_KEY` (Magic's publishable key: Google, Apple, Discord, X) and `WALLETCONNECT_PROJECT_ID`. A different identifier signs the same account into a different wallet. Magic must allow the site's origin and `<origin>/auth/callback`. `FEATURE_FLAGS_ORIGIN` names the site whose `dapps-sign-in-primary-option` rollout lays it out (decentraland.org when unset). Locally, `tooling/dev.py` takes the three identifiers, and nothing else of the shell's, from the environment it is started in.
 - `/play`'s PLAY AS GUEST uses a thirdweb guest wallet on `decentraland.*` hosts. Elsewhere the browser makes the guest's key and keeps only the sign-in it signs, so the guest gets a new wallet once that sign-in is within a day of expiring. On a deployment whose origin the thirdweb project allows, `/play?guestWallet=thirdweb` asks for the thirdweb guest instead; the browser keeps that guest's session, so later visits use it without the parameter. That choice stays with the browser until its site data is cleared, so an origin later dropped from the thirdweb project's allowlist needs that to go back to a local guest.
@@ -796,6 +800,23 @@ Lease-loss detection cancels local source work; it does not synchronously retrac
 already delivered or fence statistics publication through SQL on every message.
 
 ### Notification email settings
+
+Set `PUBLIC_URL` to the externally reachable gateway origin before issuing notifications
+or sending mail. Without it, the node uses its bind address. Each API replica serves
+the [bundled PNGs](../../services/catalyst/social/src/notifications/assets/) even when social writes are disabled.
+
+| Images | Default base | Override |
+| --- | --- | --- |
+| Referral and streaming icons | `PUBLIC_URL/notifications/assets` | `NOTIFICATIONS_CDN_URL` |
+| Credits grants and purchase receipts | `PUBLIC_URL/notifications/assets/email` | `SHOP_EMAIL_ASSETS_URL` |
+
+A blank override uses the default. A custom base must serve the corresponding files
+at the same relative paths, including `seasonal-banner.png` and `seasonal-icon.png`
+for seasonal grants. Keep previous bases reachable for already delivered mail.
+By default, notices store relative icon paths. Inbox reads and pending delivery
+resolve those paths and the two known legacy CDN icons (referral and streaming)
+against the current base, and leave out the retired Credits icon, without changing
+stored metadata. Explicit custom icon URLs and navigation links stay intact.
 
 - `NOTIFICATIONS_BROADCAST_HORIZON_DAYS` now defaults to 0: producer broadcasts are kept and listed forever, as upstream. Set it to 90 to keep the previous hide-and-prune behaviour.
 - Without `SENDGRID_API_KEY`, a sender, a template or `SENDGRID_API_URL`, notification emails stay pending (expiring after `NOTIFICATION_DELIVERY_MAX_AGE_SECS`) instead of ending skipped. `SENDGRID_EMAIL_FROM` and `SENDGRID_EMAIL_TEMPLATE_ID` are accepted as fallbacks.

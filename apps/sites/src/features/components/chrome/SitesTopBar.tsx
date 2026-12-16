@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { useLocation } from "react-router";
@@ -11,7 +12,7 @@ import {
   SitesNotificationsDialog,
   notificationMedia,
   dclLogoUrl as logo,
-  dclNameUrl as wordmark,
+  useScrolledMark,
   SitesLocaleContext,
   type ChromeTopBarProps,
   useChromeAuth,
@@ -42,7 +43,6 @@ import { shopChainReader, type ChainReader } from "@/data/lib/shop/checkout/chai
 import { useWalletAccount, useWalletChain } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import {
-  categoryForType,
   notificationBody,
   notificationImage,
   notificationLink,
@@ -159,6 +159,7 @@ export default function SitesTopBar({
   signedIn,
   account,
   transparent,
+  shadeOnScroll = false,
   onSignIn,
   onSignOut,
   signInHref = "/shop/my-items",
@@ -168,7 +169,7 @@ export default function SitesTopBar({
   balances,
   onNavigate,
   manaReader = shopChainReader(),
-}: ChromeTopBarProps & { manaReader?: Pick<ChainReader, "call"> }) {
+}: ChromeTopBarProps & { shadeOnScroll?: boolean; manaReader?: Pick<ChainReader, "call"> }) {
   const NavigationLink = useMemo(
     () =>
       function NavigationLink(props: NavBarLinkProps) {
@@ -180,6 +181,8 @@ export default function SitesTopBar({
   const layout = useSiteLayout();
   const { pathname, search } = useLocation();
   const landing = pathname === "/";
+  const headerRef = useRef<HTMLElement>(null);
+  useScrolledMark(headerRef, shadeOnScroll);
   const locale = useContext(SitesLocaleContext)?.locale ?? "en";
   const { labels, actions: actionLabels, walletNetwork, manaTips } = navProfileCopy[locale];
   const [profileOpen, setProfileOpen] = useState(false);
@@ -216,16 +219,12 @@ export default function SitesTopBar({
     landing && auth.notificationsReady !== false,
   );
   const rows = notifications.data;
-  const profileManaEligible = profileWalletAvailable && matchingWallet;
-  // The header shows both MANA balances whenever the connected wallet is the signed-in one; the profile panel reuses
-  // the same reads while it is open.
-  const headerManaAccount = profileManaEligible ? identity : null;
-  const manaAccount = profileOpen ? headerManaAccount : null;
+  const headerManaAccount = matchingWallet ? identity : null;
   const chainEnvironment = shopChainEnvironment();
   const ethereum = selectEthereumChain(chainEnvironment);
   const polygon = selectSettlementChain(chainEnvironment);
-  const { data: mana, isPending: manaPending } = useQuery(manaBalanceQuery(headerManaAccount, ethereum, manaReader));
-  const { data: polygonMana, isPending: polygonManaPending } = useQuery(manaBalanceQuery(headerManaAccount, polygon, manaReader));
+  const { data: mana } = useQuery(manaBalanceQuery(headerManaAccount, ethereum, manaReader));
+  const { data: polygonMana } = useQuery(manaBalanceQuery(headerManaAccount, polygon, manaReader));
   const manaFormat = useMemo(() => {
     try {
       return new Intl.NumberFormat(locale, { maximumFractionDigits: 2 });
@@ -254,12 +253,6 @@ export default function SitesTopBar({
         );
       })
     : null;
-  const menuBalances = manaAccount
-    ? {
-        mana: mana === undefined ? undefined : manaWeiToNumber(mana),
-        polygonMana: polygonMana === undefined ? undefined : manaWeiToNumber(polygonMana),
-      }
-    : undefined;
   const actions = useMemo(
     () => [
       {
@@ -306,7 +299,7 @@ export default function SitesTopBar({
   );
   const panel = notificationsOpen ? (
     <SitesNotificationsDialog
-      presentation={landing ? "popover" : "modal"}
+      presentation="popover"
       onClose={() => setNotificationOwner(null)}
       state={
         notifications.isPending
@@ -322,8 +315,7 @@ export default function SitesTopBar({
           type: row.type,
           title: notificationTitle(row),
           description: notificationBody(row),
-          category: categoryForType(row.type),
-          ...notificationMedia(row.type, row.metadata, image),
+          ...notificationMedia(row.type, image),
           eventImage: image && /^https:\/\//i.test(image) ? image : undefined,
           href: notificationLink(row) ?? undefined,
           time: relativeTime(row.timestamp, Date.now()),
@@ -336,112 +328,91 @@ export default function SitesTopBar({
   const sections = mobileNavigation ?? layout?.sections;
   const profileMatches =
     identity !== null && auth.account.toLowerCase() === identity;
-  // The landing page's nav, as decentraland.org's Layout derives it from the path: signed out it is
-  // bare (logo, wordmark, Sign in); signed out or in, the desktop bar floats transparent over the hero.
-  const bare = landing && !isIn;
-  const { desktop, mobile } = bare
-    ? { desktop: [], mobile: [] }
-    : decentralandPublicNavSections(active, pathname, {
-        search,
-        marketplaceEligible,
-        translateLabel: (label) => sitesNavigationLabel(locale, label),
-      });
+  const { desktop, mobile } = decentralandPublicNavSections(active, pathname, {
+    search,
+    marketplaceEligible,
+    translateLabel: (label) => sitesNavigationLabel(locale, label),
+  });
   const avatarColor = profileMatches ? auth.avatarColor : undefined;
   return (
-    <>
-      <header
-        aria-label="Decentraland"
-        className={styles.root}
-        data-landing={landing || undefined}
-        data-transparent={(transparent && !landing) || undefined}
-        data-bare={bare || undefined}
-        style={
-          avatarColor
-            ? ({
-                "--dcl-navbar-avatar-background": avatarColor,
-              } as CSSProperties)
-            : undefined
+    <header
+      aria-label="Decentraland"
+      className={styles.root}
+      ref={headerRef}
+      data-shade-on-scroll={shadeOnScroll || undefined}
+      data-transparent={(transparent && !shadeOnScroll) || undefined}
+      style={
+        avatarColor
+          ? ({
+              "--dcl-navbar-avatar-background": avatarColor,
+            } as CSSProperties)
+          : undefined
+      }
+    >
+      <NavBar
+        sections={desktop}
+        mobileSections={mobile}
+        icons={SITE_ICONS}
+        linkComponent={NavigationLink}
+        {...(identity
+          ? {
+              account: {
+                address,
+                ...(profileMatches && auth.bodyUrl ? { bodyUrl: auth.bodyUrl } : {}),
+                renderPortrait: (snapshot: ReactNode) => (
+                  <AccountPortrait key={identity} address={identity} snapshot={snapshot} />
+                ),
+                ...(profileMatches && auth.name ? { name: auth.name } : {}),
+                ...(profileMatches && auth.avatarUrl
+                  ? { avatarUrl: auth.avatarUrl }
+                  : {}),
+              },
+            }
+          : { signIn: signIn ? { onSelect: signIn } : { href: signInHref } })}
+        balanceAction={
+          isIn ? (
+            <div className={styles.balances}>
+              {balances}
+              {headerMana?.some(Boolean) ? <div className={styles.mana}>{headerMana}</div> : null}
+            </div>
+          ) : undefined
         }
-      >
-        <NavBar
-          sections={desktop}
-          mobileSections={mobile}
-          brand={
-            bare ? (
-              <img
-                className={styles.wordmark}
-                src={wordmark}
-                width={160}
-                height={20}
-                alt="Decentraland"
-              />
-            ) : undefined
-          }
-          icons={SITE_ICONS}
-          linkComponent={NavigationLink}
-          {...(identity
+        accountControl={accountControl}
+        accountActions={actions}
+        accountMenuAppearance="profile"
+        accountMenuNetwork={profileOpen && matchingWallet && provider ? (
+          <ProfileNetwork provider={provider} label={walletNetwork} ethereum={ethereum} polygon={polygon} />
+        ) : undefined}
+        onAccountMenuOpenChange={setProfileOpen}
+        labels={labels}
+        locale={locale}
+        mobileSecondaryNavigation={
+          sections ? ({ closeDrawer }) => sections(closeDrawer) : undefined
+        }
+        notifications={
+          identity
             ? {
-                account: {
-                  address,
-                  ...(profileMatches && auth.bodyUrl ? { bodyUrl: auth.bodyUrl } : {}),
-                  renderPortrait: (snapshot: ReactNode) => (
-                    <AccountPortrait key={identity} address={identity} snapshot={snapshot} />
-                  ),
-                  ...(profileMatches && auth.name ? { name: auth.name } : {}),
-                  ...(profileMatches && auth.avatarUrl
-                    ? { avatarUrl: auth.avatarUrl }
-                    : {}),
+                count: unreadCount(rows),
+                expanded: notificationsOpen,
+                panel,
+                onSelect: () => {
+                  if (notificationsOpen) {
+                    setNotificationOwner(null);
+                    return;
+                  }
+                  setNotificationOwner({ account: identity, pathname });
+                  if (
+                    landing &&
+                    notifications.isStale &&
+                    !notifications.isFetching
+                  ) {
+                    void notifications.refetch();
+                  }
                 },
               }
-            : { signIn: signIn ? { onSelect: signIn } : { href: signInHref } })}
-          balanceAction={
-            isIn ? (
-              <div className={styles.balances}>
-                {balances}
-                {headerMana?.some(Boolean) ? <div className={styles.mana}>{headerMana}</div> : null}
-              </div>
-            ) : undefined
-          }
-          accountControl={accountControl}
-          accountActions={actions}
-          accountMenuAppearance="profile"
-          accountMenuBalances={menuBalances}
-          accountMenuBalancesPending={profileManaEligible && (manaPending || polygonManaPending)}
-          accountMenuNetwork={manaAccount && provider ? (
-            <ProfileNetwork provider={provider} label={walletNetwork} ethereum={ethereum} polygon={polygon} />
-          ) : undefined}
-          onAccountMenuOpenChange={setProfileOpen}
-          labels={labels}
-          locale={locale}
-          mobileSecondaryNavigation={
-            sections ? ({ closeDrawer }) => sections(closeDrawer) : undefined
-          }
-          notifications={
-            identity
-              ? {
-                  count: unreadCount(rows),
-                  ...(landing ? { expanded: notificationsOpen } : {}),
-                  panel: landing ? panel : null,
-                  onSelect: () => {
-                    if (notificationsOpen) {
-                      setNotificationOwner(null);
-                      return;
-                    }
-                    setNotificationOwner({ account: identity, pathname });
-                    if (
-                      landing &&
-                      notifications.isStale &&
-                      !notifications.isFetching
-                    ) {
-                      void notifications.refetch();
-                    }
-                  },
-                }
-              : undefined
-          }
-        />
-      </header>
-      {landing ? null : panel}
-    </>
+            : undefined
+        }
+      />
+    </header>
   );
 }

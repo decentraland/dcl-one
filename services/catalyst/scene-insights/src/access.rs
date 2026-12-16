@@ -17,6 +17,7 @@ use std::time::Duration;
 use moka::future::Cache;
 
 use crate::error::ApiError;
+use crate::metrics;
 use crate::queries::Scope;
 use crate::scene::{Scene, SceneTarget};
 use crate::upstream::{Unavailable, Upstream, WorldPermissions};
@@ -97,30 +98,40 @@ impl Access {
     /// The scene `address` may read and how far, or why not.
     pub async fn authorize(&self, target: &SceneTarget, address: &str) -> Result<Grant, ApiError> {
         let key = (target.clone(), address.to_owned());
-        let decision = self
-            .decisions
-            .try_get_with(key, self.decide(target, address))
-            .await
-            .map_err(|e: Arc<Unavailable>| ApiError::from((*e).clone()))?;
-        decision.map_err(ApiError::from)
+        let decision = lookup(
+            &self.decisions,
+            "decision",
+            key,
+            self.decide(target, address),
+        )
+        .await;
+        let outcome = match &decision {
+            Ok(Ok(_)) => "granted",
+            Ok(Err(Refusal::Forbidden(_))) => "denied",
+            Ok(Err(Refusal::NotFound(_))) => "not_found",
+            Err(_) => "unavailable",
+        };
+        metrics::ACCESS.handle([outcome]).increment(1);
+        decision?.map_err(ApiError::from)
     }
 
     async fn scene(&self, target: &SceneTarget) -> Result<Resolved, Unavailable> {
-        self.scenes
-            .try_get_with(target.clone(), resolve(&self.upstream, target))
-            .await
-            .map_err(|e| (*e).clone())
+        lookup(
+            &self.scenes,
+            "scene",
+            target.clone(),
+            resolve(&self.upstream, target),
+        )
+        .await
     }
 
     async fn world_permissions(&self, world: &str) -> Result<Arc<WorldPermissions>, Unavailable> {
         let upstream = self.upstream.clone();
         let name = world.to_owned();
-        self.worlds
-            .try_get_with(world.to_owned(), async move {
-                upstream.world_permissions(&name).await.map(Arc::new)
-            })
-            .await
-            .map_err(|e| (*e).clone())
+        lookup(&self.worlds, "owners", world.to_owned(), async move {
+            upstream.world_permissions(&name).await.map(Arc::new)
+        })
+        .await
     }
 
     /// The node answers the access checks.
@@ -185,6 +196,30 @@ impl Access {
         }
         Ok(Ok(Grant { scene, reach }))
     }
+}
+
+// Moka coalesces simultaneous lookups. Only the caller filling the entry
+// observes a fresh value. Other readers reuse the value and count as hits.
+async fn lookup<K, V>(
+    cache: &Cache<K, V>,
+    name: &'static str,
+    key: K,
+    load: impl Future<Output = Result<V, Unavailable>>,
+) -> Result<V, Unavailable>
+where
+    K: std::hash::Hash + Eq + Send + Sync + 'static,
+    V: Clone + Send + Sync + 'static,
+{
+    let result = cache.entry(key).or_try_insert_with(load).await;
+    let outcome = if result.as_ref().is_ok_and(|e| !e.is_fresh()) {
+        "hit"
+    } else {
+        "miss"
+    };
+    metrics::CACHE.handle([name, outcome]).increment(1);
+    result
+        .map(|entry| entry.into_value())
+        .map_err(|e| (*e).clone())
 }
 
 fn cache<K, V>(ttl: Duration) -> Cache<K, V>

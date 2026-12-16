@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CardPurchases } from "@shop/credits/credits";
+import { CARD_READ_BOUND_MS } from "@shop/credits/credits";
 import { reviewAttempt } from "@shop/model/review";
 import { createDemo, DemoShell } from "../demo";
-import { CARD_READ_BOUND_MS, NoFundsBody, useCardSwitch } from "./CheckoutDialog";
+import { NoFundsBody } from "./CheckoutDialog";
 
 afterEach(cleanup);
 
@@ -47,14 +47,14 @@ function renderPending() {
 describe("the no-funds body while the card switch is still being read", () => {
   it("disables Buy while the switch is pending, so a press creates no order, and takes the packs away once it reads paused", async () => {
     const { demo, land } = renderPending();
-    await waitFor(() => expect(screen.getAllByTestId("credit-pack").length).toBeGreaterThan(0));
+    await waitFor(() => expect(screen.getAllByRole("radio").length).toBeGreaterThan(0));
     const buy = screen.getByTestId("nofunds-topup");
     expect(buy).toBeDisabled();
     fireEvent.click(buy);
     await act(async () => land("paused"));
     await waitFor(() => expect(screen.queryByTestId("nofunds-topup")).toBeNull());
     expect(screen.getByTestId("nofunds-card-closed")).toHaveAttribute("data-card", "paused");
-    expect(screen.queryAllByTestId("credit-pack")).toHaveLength(0);
+    expect(screen.queryAllByRole("radio")).toHaveLength(0);
     expect(demo.shop.log.some((r) => r.name === "createPackOrder")).toBe(false);
   });
 
@@ -75,51 +75,6 @@ describe("the no-funds body while the card switch is still being read", () => {
       await act(async () => land("paused"));
       await waitFor(() => expect(screen.queryByTestId("nofunds-topup")).toBeNull());
       expect(screen.getByTestId("nofunds-card-closed")).toHaveAttribute("data-card", "paused");
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-});
-
-describe("the card switch Buy follows while its read is pending", () => {
-  const pending = (read: CardPurchases | undefined) =>
-    renderHook(({ read }) => useCardSwitch(read), { initialProps: { read } });
-
-  it("stays pending until the bound, then lets Buy through as open", () => {
-    vi.useFakeTimers();
-    try {
-      const { result } = pending(undefined);
-      act(() => vi.advanceTimersByTime(CARD_READ_BOUND_MS - 1));
-      expect(result.current).toBeUndefined();
-      act(() => vi.advanceTimersByTime(1));
-      expect(result.current).toBe("open");
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("follows a paused answer that lands before the bound, and never reads open", () => {
-    vi.useFakeTimers();
-    try {
-      const { result, rerender } = pending(undefined);
-      act(() => vi.advanceTimersByTime(CARD_READ_BOUND_MS - 1));
-      rerender({ read: "paused" });
-      expect(result.current).toBe("paused");
-      act(() => vi.advanceTimersByTime(CARD_READ_BOUND_MS * 2));
-      expect(result.current).toBe("paused");
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("turns paused when the answer lands after the bound", () => {
-    vi.useFakeTimers();
-    try {
-      const { result, rerender } = pending(undefined);
-      act(() => vi.advanceTimersByTime(CARD_READ_BOUND_MS));
-      expect(result.current).toBe("open");
-      rerender({ read: "paused" });
-      expect(result.current).toBe("paused");
     } finally {
       vi.useRealTimers();
     }

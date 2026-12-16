@@ -248,11 +248,11 @@ describe('when a public NavBar composes app-owned controls in Chromium', () => {
       )
     expect(await active()).toBe('Close menu')
     for (const label of [
+      'Buy credits',
       'Discover',
       'Docs',
       'Blog',
       'Photos',
-      'Buy credits',
       'Connect wallet',
       'Decentraland home',
       'Close menu'
@@ -263,11 +263,11 @@ describe('when a public NavBar composes app-owned controls in Chromium', () => {
     for (const label of [
       'Decentraland home',
       'Connect wallet',
-      'Buy credits',
       'Photos',
       'Blog',
       'Docs',
       'Discover',
+      'Buy credits',
       'Close menu'
     ]) {
       await key('Tab', true)
@@ -528,7 +528,7 @@ describe('when a public NavBar composes app-owned controls in Chromium', () => {
       `(()=>{const a=document.querySelector('[data-testid=navbar-panel]').getAnimations()[0];a.pause();a.currentTime=0})()`
     )
     await key('Tab')
-    expect(await evaluate('document.activeElement.textContent')).toBe('Discover')
+    expect(await evaluate('document.activeElement.textContent')).toBe('Buy credits')
     expect(
       await evaluate(
         `(()=>{const p=document.querySelector('[data-testid=navbar-panel]'),a=document.activeElement,r=a.getBoundingClientRect();return {animations:p.getAnimations().length,visible:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),bottom:p.contains(document.elementFromPoint(200,820)),locked:document.body.style.overflow==='hidden',header:document.querySelector('nav[aria-label="Main"]').getBoundingClientRect().bottom}})()`
@@ -694,6 +694,36 @@ describe('when a public NavBar composes app-owned controls in Chromium', () => {
       expect(await evaluate('document.body.style.overflow')).not.toBe('hidden')
       expect(await evaluate('document.activeElement.getAttribute("aria-label")')).toBe('Open menu')
     }, 30_000)
+  }
+
+  for (const mode of ['inbox=long', 'inbox=empty', 'portal']) {
+    it(`should fill the phone below the navbar and scroll only overflowing notifications (${mode})`, async () => {
+      await session.send('Emulation.setDeviceMetricsOverride', {
+        width: 390,
+        height: 844,
+        deviceScaleFactor: 1,
+        mobile: true
+      })
+      await session.navigate(origin + '?surface-proof&' + mode)
+      const bell = 'button[aria-label="Notifications, 1 unread"]'
+      await expect.poll(() => evaluate(`!!document.querySelector('${bell}')`)).toBe(true)
+      await click(bell)
+      expect(
+        await evaluate(`(() => {
+        const dialog = document.querySelector('dialog[open]')
+        const region = dialog.querySelector('[role=region]')
+        const header = dialog.querySelector('header')
+        const top = header.getBoundingClientRect().top
+        region.scrollTop = region.scrollHeight
+        const rect = dialog.getBoundingClientRect()
+        return [rect.top - document.querySelector('header').getBoundingClientRect().bottom,
+          rect.width, rect.bottom, region.scrollTop > 0, header.getBoundingClientRect().top === top,
+          region.lastElementChild.getBoundingClientRect().bottom <= region.getBoundingClientRect().bottom + 1]
+      })()`)
+      ).toEqual([0, 390, 844, mode === 'inbox=long', true, true])
+      await click('dialog button[aria-label="Close"]')
+      expect(await evaluate("!!document.querySelector('dialog[open]')")).toBe(false)
+    })
   }
 
   it('should hand header notification activation to the actual portalled native dialog', async () => {

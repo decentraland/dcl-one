@@ -40,10 +40,17 @@ pub(super) fn write_switches(config: &Config) -> shared::writes::Switches {
 /// at start, so the credits configuration and its key files belong to `serve`'s environment only.
 pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits::Settings> {
     let non_empty = Config::non_empty;
+    if config.shop.shop_slack_mode == "live" {
+        anyhow::ensure!(
+            config.node.eth_network.eq_ignore_ascii_case("mainnet")
+                && config.economy.collections_chain_id == 137
+                && config.economy.names_chain_id == 1,
+            "live Shop alerts require mainnet"
+        );
+    }
     shop::credits::Settings::parse(shop::credits::RawSettings {
         goal_flags_source: shop::credits::goals::flags::Source {
-            url: config.shop.credits_feature_flags_url.clone(),
-            origin: config.shop.credits_server_url.clone(),
+            enabled: !config.shop.credits_feature_flags_url.trim().is_empty(),
             refresh: Duration::from_secs(config.shop.credits_feature_flags_refresh_secs),
         },
         writes_enabled: config.ops.ops_writes_enabled,
@@ -53,6 +60,20 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         admin_writes_require_bound_body: config.shop.credits_admin_writes_require_bound_body,
         captcha_secret: non_empty(&config.shop.credits_captcha_secret),
         captcha_verify_url: config.shop.credits_captcha_verify_url.clone(),
+        activity: shop::credits::activity::Settings::load(
+            &config.shop.shop_slack_mode,
+            config.shop.shop_slack_activated_at,
+            config.shop.shop_slack_window_secs,
+            non_empty(&config.shop.shop_slack_sites_origin),
+            non_empty(&config.shop.shop_slack_activity_channel_id),
+            non_empty(&config.shop.shop_slack_ops_channel_id),
+            config.shop.shop_slack_bot_token.as_deref(),
+            [
+                non_empty(&config.content.eth_rpc_url),
+                non_empty(&config.economy.rpc_endpoint_polygon),
+            ],
+            non_empty(&config.shop.credits_manager_contract),
+        )?,
         alerts_slack_webhook: non_empty(&config.shop.credits_alerts_slack_webhook),
         stripe_secret_key: non_empty(&config.shop.stripe_secret_key),
         stripe_webhook_secret: non_empty(&config.shop.stripe_webhook_secret),
@@ -107,10 +128,17 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         credit_buffer_bps: config.shop.credits_oracle_buffer_bps,
         credits_revoker_key: non_empty(&config.shop.credits_revoker_key),
         credits_external_call_signer_key: non_empty(&config.shop.credits_external_call_signer_key),
+        name_route_recovery: non_empty(&config.shop.credits_name_route_recovery),
+        name_route_across_api_url: config.shop.credits_name_route_across_api_url.clone(),
+        name_route_across_integrator_id: config
+            .shop
+            .credits_name_route_across_integrator_id
+            .clone(),
+        name_route_max_overhead_mana: config.shop.credits_name_route_max_overhead_mana,
+        name_route_rate_tolerance_bps: config.shop.credits_name_route_rate_tolerance_bps,
         trial_mode: config.shop.credits_trial_mode,
         trial_buyers: non_empty(&config.shop.credits_trial_buyers),
         shop_base_url: config.shop.shop_base_url.clone(),
-        notifications_cdn_url: config.social.notifications_cdn_url.clone(),
     })
     .context("CREDITS_* / STRIPE_* / CHECKOUT_* configuration")
 }
@@ -147,16 +175,26 @@ pub(super) fn comms_settings(config: &Config) -> anyhow::Result<comms::gatekeepe
         realm_name: non_empty(&config.node.realm_name),
     })
     .context("LIVEKIT_* / COMMS_* configuration")?;
-    if config.node.comms_cleanup_standby {
+    // A process that can hold the Comms cleanup leases without LiveKit would
+    // delete expired voice rows and skip their rooms, and hold the ban-removal
+    // lease while removing nobody.
+    let standby = if config.node.fleet_jobs_standby {
+        Some("FLEET_JOBS_STANDBY")
+    } else if config.node.comms_cleanup_standby {
+        Some("COMMS_CLEANUP_STANDBY")
+    } else {
+        None
+    };
+    if let Some(standby) = standby {
         anyhow::ensure!(
             config.node.job_leases_enabled,
-            "COMMS_CLEANUP_STANDBY requires JOB_LEASES_ENABLED=true"
+            "{standby} requires JOB_LEASES_ENABLED=true"
         );
         let api = reqwest::Url::parse(&settings.livekit.api_url);
         anyhow::ensure!(
             settings.livekit.configured
                 && api.is_ok_and(|url| url.has_host() && matches!(url.scheme(), "http" | "https")),
-            "COMMS_CLEANUP_STANDBY requires configured LiveKit credentials and an HTTP(S) API host"
+            "{standby} requires configured LiveKit credentials and an HTTP(S) API host"
         );
     }
     settings.validate_webhook_startup(config.writes.social_writes_enabled)?;
@@ -212,7 +250,7 @@ pub(super) fn referral_settings(config: &Config) -> communities::referral::Setti
         },
         min_login_days: config.social.referral_min_login_days,
         profile_url: config.social.referral_profile_url.clone(),
-        cdn_url: config.social.notifications_cdn_url.clone(),
+        cdn_url: config.stored_notification_icon_base().into(),
         reward_server_url: config.social.referral_reward_server_url.clone(),
         reward_keys: [
             (
@@ -310,6 +348,18 @@ pub(super) fn generator_confinement(config: &Config) -> Option<Vec<std::path::Pa
 mod tests {
     use super::{builder_settings, comms_settings};
     use crate::config::Config;
+
+    #[test]
+    fn notification_writers_keep_local_icons_relative() {
+        use crate::shared::notifications::DEFAULT_CDN_URL;
+
+        let config = Config::parse_env_for_tests([
+            ("DATABASE_URL", "postgres:///catalyst"),
+            ("PUBLIC_URL", "https://node.example.org"),
+        ])
+        .unwrap();
+        assert_eq!(super::referral_settings(&config).cdn_url, DEFAULT_CDN_URL);
+    }
 
     #[test]
     fn strict_generators_protect_independent_storage_bindings() {
@@ -410,6 +460,105 @@ mod tests {
         config.ab_cdn.ab_cdn_enabled = true;
         config.ab_cdn.satellite_maps_upstream_url = "  ".into();
         assert!(!protected(&config));
+    }
+
+    #[test]
+    fn fleet_jobs_standby_is_a_leased_replica_with_a_broker_and_livekit() {
+        let host = "http://localhost";
+        let broker = "nats://localhost";
+        let key = "standby-test-key";
+        for (primary, leases, api_key, host, broker, expected) in [
+            (
+                "true",
+                "true",
+                key,
+                host,
+                broker,
+                Some("FLEET_JOBS_ENABLED=false"),
+            ),
+            (
+                "false",
+                "false",
+                key,
+                host,
+                broker,
+                Some("JOB_LEASES_ENABLED"),
+            ),
+            ("false", "true", key, host, "  ", Some("NATS_URL")),
+            (
+                "false",
+                "true",
+                "",
+                host,
+                broker,
+                Some("FLEET_JOBS_STANDBY requires configured LiveKit"),
+            ),
+            (
+                "false",
+                "true",
+                key,
+                "",
+                broker,
+                Some("FLEET_JOBS_STANDBY requires configured LiveKit"),
+            ),
+            ("false", "true", key, host, broker, None),
+        ] {
+            let config = Config::parse_env_for_tests([
+                ("DATABASE_URL", "postgres:///catalyst"),
+                ("FLEET_JOBS_ENABLED", primary),
+                ("FLEET_JOBS_STANDBY", "true"),
+                ("JOB_LEASES_ENABLED", leases),
+                ("NATS_URL", broker),
+                ("LIVEKIT_ALLOW_DEV_CREDS", "true"),
+                ("LIVEKIT_API_KEY", api_key),
+                ("LIVEKIT_API_SECRET", "standby-test-secret"),
+                ("LIVEKIT_HOST", host),
+                ("LIVEKIT_LIVE_PARTICIPANTS_API_URL", host),
+            ])
+            .unwrap();
+            let settings = config
+                .validate_serve_messaging()
+                .and_then(|()| comms_settings(&config));
+            match (settings, expected) {
+                (Err(error), Some(key)) => assert!(format!("{error:#}").contains(key), "{error:#}"),
+                (Ok(_), None) => {}
+                (result, expected) => panic!("{:?}, expected {expected:?}", result.map(|_| ())),
+            }
+        }
+    }
+
+    #[test]
+    fn a_leased_connector_role_is_for_a_leased_primary_with_a_broker() {
+        for (primary, leases, broker, expected) in [
+            (
+                "false",
+                "true",
+                "nats://localhost",
+                Some("FLEET_JOBS_ENABLED"),
+            ),
+            (
+                "true",
+                "false",
+                "nats://localhost",
+                Some("JOB_LEASES_ENABLED"),
+            ),
+            ("true", "true", "  ", Some("NATS_URL")),
+            ("true", "true", "nats://localhost", None),
+        ] {
+            let config = Config::parse_env_for_tests([
+                ("DATABASE_URL", "postgres:///catalyst"),
+                ("FLEET_JOBS_ENABLED", primary),
+                ("CONNECTOR_ROLE_LEASED", "true"),
+                ("JOB_LEASES_ENABLED", leases),
+                ("NATS_URL", broker),
+            ])
+            .unwrap();
+            match (config.validate_serve_messaging(), expected) {
+                (Err(error), Some(key)) => assert!(format!("{error:#}").contains(key), "{error:#}"),
+                (Ok(()), None) => {}
+                (result, expected) => panic!("{result:?}, expected {expected:?}"),
+            }
+        }
     }
 
     #[test]

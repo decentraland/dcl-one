@@ -441,7 +441,7 @@ function CartScreen() {
         <CartCheckoutModal
           phase={dialogPhase}
           lines={checkoutLines}
-          balance={co.balanceError ? "—" : (co.balance?.credits ?? 0).toLocaleString("en-US")}
+          balance={co.balanceError ? null : (co.balance?.credits ?? 0)}
           onClose={() => {
             if (dialogPhase.kind === "error") setFailure(null);
             else {
@@ -474,6 +474,7 @@ function CartScreen() {
           auth={co.approval.request.auth}
           step={{ index: co.approval.request.index, total: co.approval.request.total }}
           requiredWei={co.approval.request.requiredWei}
+          direct={co.approval.request.direct}
           grant={co.approval.grant}
           onAuthorized={() => co.approval?.resolve(true)}
           onCancel={() => co.approval?.resolve(false)}

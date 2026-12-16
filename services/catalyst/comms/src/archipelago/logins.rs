@@ -39,7 +39,7 @@ const LIMITS: Limits = Limits {
 };
 
 pub struct LoginCredits {
-    inner: Arc<Inner>,
+    inner: Option<Arc<Inner>>,
 }
 
 struct Inner {
@@ -53,6 +53,10 @@ struct Inner {
 }
 
 impl LoginCredits {
+    pub(super) fn disabled() -> Self {
+        Self { inner: None }
+    }
+
     /// Credits logins to `recorder`; `jobs` stops them at shutdown.
     pub fn start(recorder: Arc<dyn LoginRecorder>, jobs: &Jobs) -> Self {
         Self::with_limits(recorder, jobs, LIMITS)
@@ -76,7 +80,7 @@ impl LoginCredits {
             }
             Ok(())
         });
-        Self { inner }
+        Self { inner: Some(inner) }
     }
 
     /// The login id of the handshake that signed `challenge`.
@@ -86,7 +90,7 @@ impl LoginCredits {
 
     /// Credits `wallet`'s login for the handshake that signed `challenge`.
     pub fn credit(&self, wallet: &str, challenge: &str) {
-        let inner = &self.inner;
+        let Some(inner) = &self.inner else { return };
         if inner.stop.is_cancelled() {
             dropped("shutdown");
             return;
@@ -213,7 +217,12 @@ mod tests {
     }
 
     fn backlog(credits: &LoginCredits) -> usize {
-        credits.inner.backlog.load(Ordering::SeqCst)
+        credits
+            .inner
+            .as_ref()
+            .unwrap()
+            .backlog
+            .load(Ordering::SeqCst)
     }
 
     #[tokio::test(start_paused = true)]

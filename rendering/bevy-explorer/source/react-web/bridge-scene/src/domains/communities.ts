@@ -10,7 +10,7 @@
 //         updates add and remove channels.
 import { getPlayer } from '@dcl/sdk/players'
 import { BevyApi } from '../bevy-api'
-import { dataUrlBytes, getJson, HttpError, serviceBase, signed, signedForm } from '../http'
+import { dataUrlBytes, HttpError, serviceBase, signed, signedForm } from '../http'
 import { destinationsByIds, type DestinationRaw } from '../destinations'
 import { fetchIdentities } from './profile'
 import type { ProfileIdentity } from './profile'
@@ -22,12 +22,11 @@ import type {
   CommunityAction,
   CommunityBrowseMessage,
   CommunityChannel,
-  CommunityEvent,
   CommunityFriendship,
+  CommunityInvitesCountMessage,
   CommunityInvitesMessage,
   CommunityMember,
   CommunityMemberSection,
-  CommunityPhoto,
   CommunityPlace,
   CommunityPlaceOption,
   CommunityPlaceOptionsMessage,
@@ -37,11 +36,14 @@ import type {
   CommunityRequestsGroup,
   CommunitySaveResultMessage,
   DiscoverPlace,
+  EventData,
+  GalleryPhoto,
   ManageCommunityRequestRequest
 } from '@explorer-core/engine/protocol'
+import { mapEvent, type EventRaw } from './events'
 
-// Community events live on the (public) events-api, filtered by community_id. Community photos
-// are the camera-reel photos taken in the community's places (as unity-explorer's card: a signed
+// Community events live on the events-api, filtered by community_id. Community photos
+// are the public camera-reel photos taken in the community's places, a page at a time (a signed
 // POST /api/places/images with the place ids). Community thumbnails are NOT
 // in the upstream list response — Unity builds them from the id against the assets CDN
 // (DecentralandUrl.CommunityThumbnail); a dcl-one deployment sends `thumbnailUrl`, which wins.
@@ -82,8 +84,7 @@ type PlaceRaw = {
   likeRate?: number
   owner?: string | null
 }
-type EventRaw = { id: string; name?: string; image?: string; next_start_at?: string; start_at?: string }
-type PhotoRaw = { id: string; url?: string; thumbnailUrl?: string }
+type PhotoRaw = { id: string; url?: string; thumbnailUrl?: string; dateTime?: string; isPublic?: boolean }
 
 // Reads take the v2 endpoints, which answer with addresses instead of embedding a profile the
 // service had to resolve per row. Writes (and /places, which carries no profile) have no v2.
@@ -333,43 +334,32 @@ function placeDetail(row: PlaceRaw & Partial<DiscoverPlace>): DiscoverPlace {
   }
 }
 
-async function detail(id: string): Promise<{ places: CommunityPlace[]; events: CommunityEvent[]; photos: CommunityPhoto[] }> {
+// The place ids of the community whose card was read last, for its photos: the card asks for them
+// once its places are in.
+let cardPlaces: { id: string; placeIds: string[] } | null = null
+
+async function detail(id: string): Promise<{ places: CommunityPlace[] }> {
   const placesBase = await base('v1')
-  const eventsBase = `${await serviceBase('events')}/api/events`
   // The id reaches us from the service (a uuid), but it lands in a URL — encode it so it
   // can only ever be one path segment / one query value.
   const cid = encodeURIComponent(id)
-  const [placesRes, eventsRes] = await Promise.all([
-    // as unity-explorer's card: no limit, so the service's full page (100); the photos query and
-    // the PLACES tab both take every id it lists
-    signed<{ results?: PlaceRaw[] }>(`${placesBase}/${cid}/places`).catch(() => undefined),
-    getJson<{ data?: { events?: EventRaw[] } }>(`${eventsBase}?community_id=${cid}&list=upcoming`).catch(() => undefined)
-  ])
+  // no limit, so the service's full page (100); the photos read and the PLACES tab both take every
+  // id it lists
+  const placesRes = await signed<{ results?: PlaceRaw[] }>(`${placesBase}/${cid}/places`)
   // As unity-explorer's card: the community's place ids, then each place from the places service
   // (title, picture, owner). The social service's own row is the fallback when that read fails.
   const placeRows = placesRes?.results ?? []
-  const [destinations, photosRes] = await Promise.all([
+  // a failed places read keeps the ids known before it
+  if (placesRes != null) cardPlaces = { id, placeIds: placeRows.map((pl) => pl.id) }
+  const destinations =
     placeRows.length > 0
-      ? serviceBase('places')
+      ? await serviceBase('places')
           .then((b) => signed<(PlaceRaw & Partial<DiscoverPlace>)[]>(`${b}/api/destinations`, 'POST', placeRows.map((pl) => pl.id)))
           .catch((e: unknown) => {
             console.error('[communities] places details failed', e)
             return undefined
           })
-      : undefined,
-    placeRows.length > 0
-      ? serviceBase('cameraReel')
-          .then((b) =>
-            signed<{ images?: PhotoRaw[] }>(`${b}/api/places/images?limit=30&offset=0`, 'POST', {
-              placesIds: placeRows.map((pl) => pl.id)
-            })
-          )
-          .catch((e: unknown) => {
-            console.error('[communities] photos failed', e)
-            return undefined
-          })
       : undefined
-  ])
   const byId = new Map((destinations ?? []).map((d) => [d.id, d]))
   const me = (getPlayer()?.userId ?? '').toLowerCase()
   const places: CommunityPlace[] = placeRows.map((row) => {
@@ -385,18 +375,42 @@ async function detail(id: string): Promise<{ places: CommunityPlace[]; events: C
       ...(read != null ? { detail: placeDetail(read) } : {})
     }
   })
-  const events: CommunityEvent[] = (eventsRes?.data?.events ?? []).map((e) => ({
-    id: e.id,
-    name: e.name ?? '',
-    thumbnail: e.image,
-    startsAt: Date.parse(e.next_start_at ?? e.start_at ?? '') || 0
-  }))
-  const photos: CommunityPhoto[] = (photosRes?.images ?? []).filter((ph) => ph.url != null).map((ph) => ({
-    id: ph.id,
-    url: ph.url ?? '',
-    thumbnail: ph.thumbnailUrl ?? ph.url
-  }))
-  return { places, events, photos }
+  return { places }
+}
+
+// The events a community holds that have not finished, COMMUNITY_EVENTS_PAGE at a time, as the
+// Events page reads its own: signed, so each says whether the user asked to be reminded, and with
+// who is there now. This list's answer wraps its rows with their count.
+export const COMMUNITY_EVENTS_PAGE = 20
+async function eventsPage(id: string, page: number): Promise<{ events: EventData[]; total: number }> {
+  const offset = (Math.max(1, Math.floor(page)) - 1) * COMMUNITY_EVENTS_PAGE
+  const res = await signed<{ events?: EventRaw[]; total?: number }>(
+    `${await serviceBase('events')}/api/events?community_id=${encodeURIComponent(id)}&limit=${COMMUNITY_EVENTS_PAGE}&offset=${offset}&with_connected_users=true`
+  )
+  const rows = res?.events
+  if (!Array.isArray(rows)) throw new Error('community events answer has no list')
+  return { events: rows.map(mapEvent), total: typeof res?.total === 'number' ? res.total : offset + rows.length }
+}
+
+// The camera reel takes at most this many place ids in one read, and answers at most this many photos.
+const PHOTO_PLACES = 100
+const PHOTOS_LIMIT = 100
+
+/** A page of the public photos taken at the community's places, newest first, as the gallery lists
+ *  a photo. `total` is the answer's `maxImages`: on this read, how many photos match. The place ids
+ *  are the ones the card's places read listed, or read alone when another community's were last. */
+async function photosPage(id: string, offset: number, limit: number): Promise<{ photos: GalleryPhoto[]; total: number }> {
+  const placeIds = (cardPlaces?.id === id ? cardPlaces.placeIds : await linkedPlaceIds(id)).slice(0, PHOTO_PLACES)
+  if (placeIds.length === 0) return { photos: [], total: 0 }
+  const from = Math.max(0, Math.floor(offset))
+  const count = Math.min(PHOTOS_LIMIT, Math.max(1, Math.floor(limit)))
+  const res = await signed<{ images?: PhotoRaw[]; maxImages?: number }>(`${await serviceBase('cameraReel')}/api/places/images?limit=${count}&offset=${from}`, 'POST', { placesIds: placeIds })
+  const images = res?.images
+  if (!Array.isArray(images)) throw new Error('photos answer has no images list')
+  const photos = images
+    .filter((i) => typeof i.url === 'string')
+    .map((i): GalleryPhoto => ({ id: i.id, url: i.url as string, thumbnailUrl: i.thumbnailUrl, dateTime: i.dateTime ?? '', isPublic: i.isPublic }))
+  return { photos, total: typeof res?.maxImages === 'number' ? res.maxImages : from + images.length }
 }
 
 // The announcements, POSTS_PAGE at a time, newest first, with their authors' names and faces. The
@@ -501,21 +515,28 @@ async function invitesAndRequests(): Promise<CommunityInvitesMessage> {
 
 // The sidebar's counter alone, read when the Communities page opens: how many invites the user has
 // and how many join requests their owned or moderated communities received, from each read's total
-// (one row asked for). A read that fails counts nothing.
-async function invitesCount(): Promise<number> {
+// (one row asked for). A read that fails counts nothing. Each community's own total is sent too, for
+// its My Communities row; a failed one is left out.
+async function invitesCount(): Promise<Omit<CommunityInvitesCountMessage, 'kind'>> {
   const owner = signedInAddress()
-  if (owner === '') return 0
-  const total = async (url: string): Promise<number> => {
+  if (owner === '') return { count: 0, received: {} }
+  const total = async (url: string): Promise<number | undefined> => {
     const res = await signed<{ total?: number }>(url).catch((e: unknown) => {
       console.error('[communities] count read failed', e)
       return undefined
     })
-    return typeof res?.total === 'number' ? res.total : 0
+    return typeof res?.total === 'number' ? res.total : undefined
   }
   const invites = total(`${await serviceBase('socialApi')}/v2/members/${encodeURIComponent(owner)}/requests?type=invite&limit=1`)
   const managed = (await memberOfRaw().catch(() => [])).filter(answersRequests)
-  const received = managed.map(async (c) => await total(await sectionUrl(c.id, 'requests', 1)))
-  return (await Promise.all([invites, ...received])).reduce((n, t) => n + t, 0)
+  const totals = await Promise.all(managed.map(async (c) => await total(await sectionUrl(c.id, 'requests', 1))))
+  const received: Record<string, number> = {}
+  managed.forEach((c, i) => {
+    const t = totals[i]
+    if (t != null) received[c.id] = t
+  })
+  const count = [await invites, ...totals].reduce<number>((n, t) => n + (t ?? 0), 0)
+  return { count, received }
 }
 
 // The form's places picker, as unity-explorer's CommunityCreationEditionController: the places
@@ -767,6 +788,14 @@ export function registerCommunities(ctx: Ctx): void {
     ctx.send(result)
     await refreshLists()
   })
+  // always answered, a failed read with `failed`, so the card offers to read its places again
+  const sendDetail = async (id: string, what: string): Promise<void> => {
+    const read = await detail(id).catch((e: unknown) => {
+      console.error(`[communities] ${what} failed`, e)
+      return undefined
+    })
+    ctx.send({ kind: 'communityDetail', id, places: read?.places ?? [], ...(read == null ? { failed: true } : {}) })
+  }
   ctx.on('updateCommunity', async (msg) => {
     // unity-explorer's update: a multipart PUT with only the fields that changed, and the picture
     // as a `thumbnail.png` file part when a new one was chosen.
@@ -794,13 +823,7 @@ export function registerCommunities(ctx: Ctx): void {
     // the card, the browse list and My Communities all show the saved values
     await sendOne(msg.id)
     // the card stays open behind the form: its Places tab shows the places just saved
-    if (msg.placeIds != null) {
-      const fresh = await detail(msg.id).catch((e: unknown) => {
-        console.error('[communities] detail after update failed', e)
-        return undefined
-      })
-      if (fresh != null) ctx.send({ kind: 'communityDetail', id: msg.id, ...fresh })
-    }
+    if (msg.placeIds != null) await sendDetail(msg.id, 'detail after update')
     await refreshLists()
   })
   // Every write reports a rejection to the page (the modal shows it) and then re-reads the
@@ -868,14 +891,14 @@ export function registerCommunities(ctx: Ctx): void {
   let sectionRead = false
   const sendInvitesOrCount = async (): Promise<void> => {
     if (sectionRead) await sendInvites()
-    else ctx.send({ kind: 'communityInvitesCount', count: await invitesCount() })
+    else ctx.send({ kind: 'communityInvitesCount', ...(await invitesCount()) })
   }
   ctx.on('getCommunityInvites', async () => {
     sectionRead = true
     await sendInvites()
   })
   ctx.on('getCommunityInvitesCount', async () => {
-    ctx.send({ kind: 'communityInvitesCount', count: await invitesCount() })
+    ctx.send({ kind: 'communityInvitesCount', ...(await invitesCount()) })
   })
   // The page of each of the card's lists the page asked for last, by community: a list read again
   // after a change is read through that page, so the rows on screen stay.
@@ -1025,8 +1048,7 @@ export function registerCommunities(ctx: Ctx): void {
         }
       )
     if (!removed) return
-    const fresh = await detail(msg.id).catch(() => undefined)
-    if (fresh != null) ctx.send({ kind: 'communityDetail', id: msg.id, ...fresh })
+    await sendDetail(msg.id, 'detail after remove place')
   })
   // The card's member menu, as unity-explorer's MembersListController: promote and demote set the
   // member's role, a transfer sets it to owner (the service makes the old owner a moderator), a
@@ -1176,8 +1198,22 @@ export function registerCommunities(ctx: Ctx): void {
     // a switch that failed keeps the value the toggle had
     ctx.send({ kind: 'communityNotifications', id: msg.id, subscribed: done ? msg.subscribed : !msg.subscribed })
   })
-  ctx.on('getCommunityDetail', async (msg) => {
-    const { places, events, photos } = await detail(msg.id).catch(() => ({ places: [], events: [], photos: [] }))
-    ctx.send({ kind: 'communityDetail', id: msg.id, places, events, photos })
+  ctx.on('getCommunityDetail', (msg) => sendDetail(msg.id, 'places'))
+  // always answered, a failed read with `failed`, so the card's list leaves its loading state
+  ctx.on('getCommunityEvents', async (msg) => {
+    try {
+      ctx.send({ kind: 'communityEvents', id: msg.id, page: msg.page, ...(await eventsPage(msg.id, msg.page)) })
+    } catch (e) {
+      console.error('[communities] events failed', e)
+      ctx.send({ kind: 'communityEvents', id: msg.id, page: msg.page, events: [], total: 0, failed: true })
+    }
+  })
+  // The Photos tab, a page at a time. A failed read answers too, so the tab stops loading.
+  ctx.on('getCommunityPhotos', async (msg) => {
+    const read = await photosPage(msg.id, msg.offset, msg.limit).catch((e: unknown) => {
+      console.error('[communities] photos failed', e)
+      return undefined
+    })
+    ctx.send({ kind: 'communityPhotos', id: msg.id, offset: msg.offset, photos: read?.photos ?? [], total: read?.total ?? 0, ...(read == null ? { failed: true } : {}) })
   })
 }

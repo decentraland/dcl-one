@@ -5,7 +5,7 @@ use clap::Args;
 use crate::storage::StorageConfig;
 
 /// The process: its database pool, HTTP listener and public URLs, and which jobs it runs.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct NodeConfig {
     /// mirror, island or journey: the defaults of every sync, mirror, index,
     /// upstream, cache and write variable this one name expands into before
@@ -140,8 +140,7 @@ pub struct NodeConfig {
 
     /// The map service `/lambdas/users/{address}/lands` points its parcel and
     /// estate images at (`<base>/v1/parcels/{x}/{y}/map.png`); empty is this
-    /// node's own `<PUBLIC_URL>/api`. `NODE_POSTURE=mirror` sets
-    /// `https://api.decentraland.org`, the base of the subgraph's images.
+    /// node's own `<PUBLIC_URL>/api`.
     #[arg(long, env = "LAND_IMAGE_BASE_URL", default_value = "")]
     pub land_image_base_url: String,
 
@@ -196,9 +195,28 @@ pub struct NodeConfig {
     /// it false: a process with it true also serves comms' /ws, /ws/v4 and the
     /// socket-reading connector routes and runs the island subscriber, which
     /// mints every cluster change. False, the process runs only the
-    /// per-process jobs and explicitly enabled Comms cleanup leases.
+    /// per-process jobs, the fleet-wide jobs if FLEET_JOBS_STANDBY is set, and
+    /// explicitly enabled Comms cleanup leases.
     #[arg(long, env = "FLEET_JOBS_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub fleet_jobs_enabled: bool,
+
+    /// Let this API replica (FLEET_JOBS_ENABLED=false) contend for every
+    /// fleet-wide job lease, so the jobs resume here when the primary's
+    /// process ends. It serves no /ws and runs no island subscriber: those
+    /// stay with the primary. Needs job leases and NATS, and the settings,
+    /// keys and storage mounts of the primary: a job that takes its lease
+    /// here runs with this process's configuration.
+    #[arg(long, env = "FLEET_JOBS_STANDBY", default_value_t = false, action = clap::ArgAction::Set)]
+    pub fleet_jobs_standby: bool,
+    /// Hold the connector role of the primary under a job lease
+    /// (`comms-connector-primary`): the process admits /ws and /ws/v4 sockets
+    /// and runs the island subscriber only while it holds the lease. When it
+    /// loses the lease session it closes its sockets with 1012, answers 503 to
+    /// upgrades and admits again once it has the lease back. Off, the primary
+    /// admits sockets from startup to shutdown whatever happens to its lease
+    /// session. Needs FLEET_JOBS_ENABLED=true, job leases and NATS.
+    #[arg(long, env = "CONNECTOR_ROLE_LEASED", default_value_t = false, action = clap::ArgAction::Set)]
+    pub connector_role_leased: bool,
 
     /// Allow this serve to take the durable Comms cleanup leases even when
     /// FLEET_JOBS_ENABLED=false. Enable job leases on the primary and standby.
@@ -266,11 +284,27 @@ pub struct NodeConfig {
 /// closes) and the lock session of one index build.
 pub const PG_CONNECTIONS_BESIDE_POOLS: u32 = 4;
 
+/// Budget for one shared LISTEN session per serve process. This is an
+/// upper bound. An API-only process opens it only with a cache subscriber.
+const SERVE_CONNECTIONS_BESIDE_POOLS: u32 = PG_CONNECTIONS_BESIDE_POOLS + 1;
+
 impl NodeConfig {
+    /// Whether this process contends for the fleet-wide jobs: the primary, and
+    /// an API replica that stands by for them.
+    pub fn runs_fleet_jobs(&self) -> bool {
+        self.fleet_jobs_enabled || self.fleet_jobs_standby
+    }
+
+    /// Whether this `serve` is the one process that holds the connector
+    /// sockets and runs the island subscriber. A fleet-jobs standby is not.
+    pub fn connector_primary(&self) -> bool {
+        self.fleet_jobs_enabled
+    }
+
     /// Whether this `serve` opens the sync pool: only a process that can hold
-    /// the `sync` lease runs the worker, so an API replica never uses one.
+    /// the `sync` lease runs the worker, so a plain API replica never uses one.
     pub fn opens_sync_pool(&self) -> bool {
-        self.sync_enabled && self.fleet_jobs_enabled
+        self.sync_enabled && self.runs_fleet_jobs()
     }
 
     /// The most PostgreSQL connections this `serve` holds at once.
@@ -280,7 +314,7 @@ impl NodeConfig {
         } else {
             0
         };
-        self.pg_pool_size + sync + PG_CONNECTIONS_BESIDE_POOLS
+        self.pg_pool_size + sync + SERVE_CONNECTIONS_BESIDE_POOLS
     }
 
     /// The most PostgreSQL connections a `catalyst index` holds at once.
@@ -293,7 +327,7 @@ impl NodeConfig {
     /// share for each of the other `FLEET_API_PROCESSES`, which are taken to
     /// set the same `PG_POOL_SIZE`. `admitted` is `db::connection_limit`.
     pub fn pg_budget_warning(&self, own: u32, admitted: u32) -> Option<String> {
-        let replica = self.pg_pool_size + PG_CONNECTIONS_BESIDE_POOLS;
+        let replica = self.pg_pool_size + SERVE_CONNECTIONS_BESIDE_POOLS;
         let others = self.fleet_api_processes.saturating_sub(1);
         let needed = u64::from(own) + u64::from(others) * u64::from(replica);
         (needed > u64::from(admitted)).then(|| {
@@ -341,7 +375,7 @@ impl NodeConfig {
 /// market half, and the upstream local content deploys are forwarded to (with both forwarding
 /// lanes' retry schedule); the creator, worlds and operator planes keep theirs beside their
 /// settings.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct WritesConfig {
     // social: the first slice where this node is the authority for user
     // writes (communities, friendships, blocks, settings, moderation,
@@ -486,20 +520,30 @@ mod tests {
             fleet_api_processes: 4,
             ..primary.clone()
         };
-        assert_eq!(cli.node.serve_pg_connections(), 64);
-        assert_eq!(primary.serve_pg_connections(), 80);
+        assert_eq!(cli.node.serve_pg_connections(), 65);
+        assert_eq!(primary.serve_pg_connections(), 81);
         assert!(!replica.opens_sync_pool());
-        assert_eq!(replica.serve_pg_connections(), 64);
+        assert_eq!(replica.serve_pg_connections(), 65);
+        // A fleet-jobs standby can hold the sync lease, so it opens the pool,
+        // but it is never the connector primary.
+        let standby = super::NodeConfig {
+            fleet_jobs_standby: true,
+            ..replica.clone()
+        };
+        assert!(standby.runs_fleet_jobs() && !standby.connector_primary());
+        assert!(!replica.runs_fleet_jobs() && !replica.connector_primary());
+        assert!(primary.runs_fleet_jobs() && primary.connector_primary());
+        assert_eq!(standby.serve_pg_connections(), 81);
         assert_eq!(replica.index_pg_connections(), 64);
-        // One primary and three replicas: 80 + 3 * 64.
+        // One primary and three replicas: 81 + 3 * 65.
         let primary = super::NodeConfig {
             fleet_api_processes: 4,
             ..primary
         };
-        assert_eq!(primary.pg_budget_warning(80, 272), None);
-        let warning = primary.pg_budget_warning(80, 97).unwrap();
-        assert!(warning.contains("can open 272") && warning.contains("admits 97"));
-        assert_eq!(cli.node.pg_budget_warning(64, 97), None);
+        assert_eq!(primary.pg_budget_warning(81, 276), None);
+        let warning = primary.pg_budget_warning(81, 97).unwrap();
+        assert!(warning.contains("can open 276") && warning.contains("admits 97"));
+        assert_eq!(cli.node.pg_budget_warning(65, 97), None);
         assert_eq!(cli.node.job_lease_namespace, "catalyst");
         assert_eq!(cli.node.job_lease_keepalive_ms, 5000);
         assert_eq!(cli.node.job_lease_poll_ms, 15000);

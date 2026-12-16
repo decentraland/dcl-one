@@ -3,15 +3,25 @@ import {
   Button,
   Footer,
   FooterChevron,
+  FriendCTA,
   GeneralAudio,
   GeneralExit,
   GeneralControls,
   GeneralFilters,
   GeneralGraphics,
+  MenusBlock,
+  MenusCall,
+  MenusChatDm,
+  MenusCommunity,
   MenusDelete,
+  MenusGift,
+  MenusHush,
+  MenusMention,
+  MenusPassport,
   MenusPlayer,
   MenusQuitIconOutline,
   MenusNotifications,
+  MenusReport,
   MenusTranslate,
   NavBar,
   NavCreditsBalance,
@@ -34,6 +44,7 @@ import {
   PagedRail,
   Pager,
   PaginationDots,
+  ProfilePic,
   BrowseControl,
   BrowseLoading,
   BrowsePanel,
@@ -233,7 +244,7 @@ function stay(event: MouseEvent) {
   if ((event.target as Element).closest('a')) event.preventDefault()
 }
 
-function TabsVariantDemo({ variant }: { variant: 'underline' | 'compact' | 'pill' }) {
+function TabsVariantDemo({ variant }: { variant: 'underline' | 'compact' | 'plain' | 'pill' }) {
   const [selected, setSelected] = useState('wearables')
   return (
     <TabsBar label={`${variant} tabs`} variant={variant}>
@@ -550,11 +561,11 @@ export const navigationEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'variants',
-        title: 'Underline, compact and pill',
+        title: 'Underline, compact, plain and pill',
         note: 'Click or use the arrow keys to select a tab.',
         render: () => (
           <div className={layout.stack}>
-            {(['underline', 'compact', 'pill'] as const).map((variant) => (
+            {(['underline', 'compact', 'plain', 'pill'] as const).map((variant) => (
               <TabsVariantDemo key={variant} variant={variant} />
             ))}
           </div>
@@ -779,6 +790,58 @@ export const navigationEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'user',
+        title:
+          "Another player's menu, as the Explorer draws it: the user surface, the picture in the header and the friendship button under the wallet",
+        render: () => (
+          <div style={{ minHeight: 620 }}>
+            <ContextMenu
+              aria-label={`Options for ${people.grace.name}`}
+              surface="user"
+              items={[
+                {
+                  kind: 'header',
+                  type: 'profile',
+                  name: people.grace.name,
+                  tag: '#7a92',
+                  nameColor: people.grace.color,
+                  address: '0x10e7f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6ca7a92',
+                  copyName: `${people.grace.name}#7a92`,
+                  addressLook: 'line',
+                  avatar: (
+                    <ProfilePic
+                      appearance="hud"
+                      name={people.grace.name}
+                      src={people.grace.picture}
+                      nameColor={people.grace.color}
+                      size={60}
+                      framed
+                    />
+                  ),
+                  action: <FriendCTA status="add" labels={{ add: 'Add Friend' }} />
+                },
+                { kind: 'separator' },
+                { label: 'Mention', icon: <MenusMention size={22} /> },
+                { label: 'View Profile', icon: <MenusPassport size={22} /> },
+                { label: 'Chat', icon: <MenusChatDm size={22} /> },
+                { label: 'Call', icon: <MenusCall size={22} /> },
+                { label: 'Hush', icon: <MenusHush size={22} /> },
+                { label: 'Gift', icon: <MenusGift size={22} /> },
+                {
+                  kind: 'submenu',
+                  label: 'Invite to Community',
+                  icon: <MenusCommunity size={22} />,
+                  items: [{ label: 'Pixel Builders' }, { label: 'Neon Club' }]
+                },
+                { kind: 'separator' },
+                { label: 'Report', icon: <MenusReport size={22} />, danger: true },
+                { label: 'Block', icon: <MenusBlock size={22} />, danger: true }
+              ]}
+            />
+          </div>
+        )
+      },
+      {
         id: 'chat',
         title:
           "A chat's conversation menu, 260px wide: point at Notification Ping to open its list",
@@ -927,14 +990,17 @@ export const navigationEntries: GalleryEntry[] = [
       },
       {
         id: 'carrousel',
-        title: "Figma's pagination-carrousel: dots, then controls",
-        note: 'With dots, a NavArrow sits over each edge of the cards from 768px up and hides at its end. With controls, the NavArrows sit beside the dots in one pill and turn disabled at their ends. Both page as many cards as fit.',
+        title: "Figma's pagination-carrousel: dots, controls, then reveal",
+        note: 'With dots, a NavArrow sits over each edge of the cards from 768px up and hides at its end. With controls, the NavArrows sit beside the dots in one pill and turn disabled at their ends. Reveal, the in-world Shop’s, draws the dots alone and turns them into the controls while the row is hovered or holds focus, and always on a screen with no hover. All page as many cards as fit.',
         render: () => (
           <div className={`${layout.railRoom} ${layout.rows}`}>
             <PagedRail pagination="dots" perPage="fit" gap={8}>
               {railCards(8)}
             </PagedRail>
             <PagedRail pagination="controls" perPage="fit" gap={8}>
+              {railCards(8)}
+            </PagedRail>
+            <PagedRail pagination="reveal" perPage="fit" gap={8}>
               {railCards(8)}
             </PagedRail>
           </div>
