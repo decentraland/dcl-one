@@ -208,8 +208,10 @@ the data and its operations.
      holding the table. The statements after the trigger wait with the
      session's own `lock_timeout` again.
    - a run that never gets the lock fails and applies nothing, and the next
-     run tries again. A write waits one attempt at most, never the whole of a
-     long writer (an anti-wraparound vacuum, a bulk load).
+     run tries again. Each attempt bounds the wait to acquire that lock.
+     Acquired trigger locks remain until commit, including during retries on
+     subsequent tables. The shared cache trigger on `meta.projection_revisions`
+     comes last to limit stalls for flag, denylist and satellite writers.
    The drain of [the deleter queue](#the-deleter-queue) marks each snapshot
    window whose rows it superseded with `content.snapshots.outdated` (step
    `0026_content_snapshots_outdated`, a constant default without a rewrite;
@@ -16218,7 +16220,9 @@ A mismatch causes the reader to consult its own current state before installing
 anything. PostgreSQL bounds the combined statement at 400 ms or the session's
 shorter timeout. The client caps the whole probe at 500 ms including pool
 acquisition. On failure each reader checks its own source independently.
-For worker `shared-cache-probe`, `dcl_job_duration_seconds` includes pool
+The first pool and interval pair uses worker `shared-cache-probe`. Additional
+pairs use `shared-cache-probe-2`, `shared-cache-probe-3` and so on, in
+registration order within each process. For each worker, `dcl_job_duration_seconds` includes pool
 acquisition and `dcl_job_runs_total` counts success, timeout (including
 PostgreSQL query cancellation) and other errors. The counter
 `dcl_shared_cache_fallback_batches_total` counts failed batches sent to
