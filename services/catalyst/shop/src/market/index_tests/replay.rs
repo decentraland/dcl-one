@@ -514,6 +514,30 @@ async fn recording_new_fold_progress_requires_the_current_owner_and_chain() {
         .await
         .unwrap();
     assert_eq!(cursor().await.unwrap().unwrap().fold_through, None);
+    // Suppress one update without changing the cursor. This reproduces the
+    // state seen when quarantine clears before the ownership recheck.
+    sqlx::raw_sql(
+        "CREATE FUNCTION public.skip_fold_record() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RETURN NULL; END $$;
+         CREATE TRIGGER skip_fold_record BEFORE UPDATE OF fold_through ON shop.chain_cursor
+         FOR EACH ROW EXECUTE FUNCTION public.skip_fold_record()",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let missed = chain_walk::record_fold(&db.pool, &current, block)
+        .await
+        .unwrap_err();
+    assert!(!fenced(&missed), "the same owner must be able to retry");
+    assert_eq!(
+        missed.to_string(),
+        format!("fold record missed the current cursor at block {block}")
+    );
+    assert_eq!(cursor().await.unwrap().unwrap().fold_through, None);
+    sqlx::query("DROP TRIGGER skip_fold_record ON shop.chain_cursor")
+        .execute(&db.pool)
+        .await
+        .unwrap();
     chain_walk::record_fold(&db.pool, &current, block)
         .await
         .unwrap();
