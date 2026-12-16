@@ -7222,6 +7222,10 @@
           "kind": "regular"
         },
         {
+          "name": "ShopEthereumExplorer.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopEthereumNotice.test.tsx",
           "kind": "regular"
         },
@@ -19836,8 +19840,12 @@
       "sha256": "394318d097138be3e638309ea731001c03a3ff6736d0d0f299adb537152d210b"
     },
     {
+      "path": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
+      "sha256": "ab2b59dc68ead3b5e4e82fdffa6be875b8971fe448eda2d00d0379eac4a7de1e"
+    },
+    {
       "path": "library/ui/apps/shop/ShopEthereumNotice.tsx",
-      "sha256": "17d3e5818e2eb7a20c06209edd6bf30028979604a00e91881ca545f414e49989"
+      "sha256": "a96954ba35c790feac696f3fe75b99c3b37879cb86051fc0f91cc83527f90ca3"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumPay.module.css",
@@ -19849,7 +19857,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "sha256": "daa8a7d3a737112282671400668123fe0606f9534619dc11ab83183e2e0e1d43"
+      "sha256": "1d62d1ff7ecf728753f64bdd3e647513993f296ceaa1b9079aa34381a2354720"
     },
     {
       "path": "library/ui/apps/shop/ShopFavoriteDialogs.module.css",
@@ -69679,6 +69687,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
+      "to": "library/ui/apps/shop/ShopEthereumPay.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
+      "to": "library/ui/apps/shop/ShopEthereumPay.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
+      "to": "library/ui/apps/shop/ShopEthereumPay.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/ShopEthereumNotice.tsx",
       "to": "library/ui/apps/shop/ShopBuyManaDialog.module.css",
       "kind": "native:runtime"
@@ -69691,6 +69729,21 @@
     {
       "from": "library/ui/apps/shop/ShopEthereumNotice.tsx",
       "to": "library/ui/apps/shop/ShopBuyManaDialog.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumNotice.tsx",
+      "to": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumNotice.tsx",
+      "to": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumNotice.tsx",
+      "to": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
       "kind": "test:runtime"
     },
     {
@@ -69931,6 +69984,21 @@
     {
       "from": "library/ui/apps/shop/ShopEthereumSend.tsx",
       "to": "library/ui/apps/shop/ShopCataloguePrice.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumSend.tsx",
+      "to": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumSend.tsx",
+      "to": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumSend.tsx",
+      "to": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
       "kind": "test:runtime"
     },
     {
@@ -98256,6 +98324,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopEthereumChecks.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
       "kind": "type"
     },
     {

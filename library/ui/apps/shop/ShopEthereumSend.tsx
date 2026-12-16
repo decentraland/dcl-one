@@ -9,9 +9,10 @@ import { CartItem } from '../../components/CartItem/CartItem'
 import { ItemThumb } from '../../components/ItemThumb/ItemThumb'
 import { Modal } from '../../components/Modal/Modal'
 import { Spinner } from '../../components/Spinner/Spinner'
-import { GeneralCheck, GeneralExternalLink, GeneralTime, GeneralWarning } from '../../foundations/icons/general'
+import { GeneralCheck, GeneralTime, GeneralWarning } from '../../foundations/icons/general'
 import type { ManaWei } from '../../../shop/model/money'
 import { formatEth, formatEthFee, formatUsdAbout, type ShopEthereumUsd } from './shopEthereumFunds'
+import { ShopEthereumExplorer } from './ShopEthereumExplorer'
 import type { ShopEthereumItem, ShopEthereumStep } from './ShopEthereumReview'
 import { ShopCatalogueManaAmount } from './ShopCataloguePrice'
 import illustrationError from './assets/modal/illustration-error-cross.png'
@@ -91,8 +92,15 @@ export type ShopEthereumSendProps = {
    * place of the lost one, so at most one of the two goes through.
    */
   onTryAgain?: () => void
-  /** `unconfirmed` only, while there is no `onTryAgain`: look for the transaction again. */
+  /** `unconfirmed` only, while there is no `onTryAgain`: look for the transaction again, and for what is on sale. */
   onCheckAgain?: () => void
+  /**
+   * `unconfirmed` only, once Ethereum no longer knows the transaction and there is nothing to try again with: stop showing
+   * the purchase. With `onCheckAgain` too, what is on sale couldn't be read: both are offered.
+   */
+  onDismiss?: () => void
+  /** The purchase couldn't be put away: the browser didn't keep it. */
+  dismissFailed?: boolean
   /** `complete` only: open My Items. Without it the purchase complete offers only Continue shopping. */
   onMyItems?: () => void
   /** ETH/USD: the new fee shows about what it is in USD. */
@@ -147,15 +155,6 @@ function Steps({ steps }: { steps: readonly ShopEthereumSentStep[] }) {
   )
 }
 
-function Explorer({ txUrl }: { txUrl?: string | null }) {
-  if (!txUrl) return null
-  return (
-    <a className={styles.link} href={txUrl} target="_blank" rel="noopener noreferrer">
-      View on Etherscan <GeneralExternalLink size={16} aria-hidden="true" focusable="false" />
-    </a>
-  )
-}
-
 const REFUSED: Record<ShopEthereumRefusal, string> = {
   sold: 'Someone else bought it first',
   'listing-ended': 'The listing is no longer available',
@@ -205,6 +204,8 @@ function Body({
   changed,
   onTryAgain,
   onCheckAgain,
+  onDismiss,
+  dismissFailed,
   onMyItems,
   usd,
   onClose
@@ -226,7 +227,7 @@ function Body({
         </Status>
         <Steps steps={state.steps} />
         <div className={dialog.action}>
-          <Explorer txUrl={txUrl} />
+          <ShopEthereumExplorer txUrl={txUrl} />
         </div>
       </>
     )
@@ -310,7 +311,7 @@ function Body({
         {state.steps.length > 0 ? <Steps steps={state.steps} /> : null}
         <div className={dialog.action}>
           {note ? <p className={dialog.footnote}>{note}</p> : null}
-          <Explorer txUrl={txUrl} />
+          <ShopEthereumExplorer txUrl={txUrl} />
           {done}
         </div>
       </>
@@ -336,7 +337,7 @@ function Body({
         <Steps steps={state.steps} />
         {txUrl ? (
           <div className={dialog.action}>
-            <Explorer txUrl={txUrl} />
+            <ShopEthereumExplorer txUrl={txUrl} />
           </div>
         ) : null}
       </>
@@ -347,19 +348,33 @@ function Body({
       <Status art={<GeneralTime size={40} aria-hidden="true" focusable="false" />}>
         {onTryAgain
           ? "Ethereum doesn't have your purchase anymore, so it probably won't go through. If you try again, the new purchase takes its place: you can't be charged for both."
-          : "Ethereum hasn't confirmed your purchase yet. It can still go through: check Etherscan before trying again."}
+          : onDismiss
+            ? `Ethereum doesn't have your purchase anymore, so it probably won't go through. ${onCheckAgain ? "We couldn't read what is on sale here now: check again, or stop showing this purchase." : 'There is nothing on sale here to try again with.'}`
+            : "Ethereum hasn't confirmed your purchase yet. It can still go through: check Etherscan before trying again."}
       </Status>
+      {dismissFailed ? (
+        <Alert tone="error">This browser couldn&apos;t save that. Try again, or allow site data for this page.</Alert>
+      ) : null}
       <div className={dialog.action}>
-        <Explorer txUrl={txUrl} />
+        <ShopEthereumExplorer txUrl={txUrl} />
         {onTryAgain ? (
           <Button size="lg" className={dialog.wide} onClick={onTryAgain}>
             Try again
           </Button>
-        ) : onCheckAgain ? (
-          <Button size="lg" className={dialog.wide} onClick={onCheckAgain}>
-            Check again
-          </Button>
-        ) : null}
+        ) : (
+          <>
+            {onCheckAgain ? (
+              <Button size="lg" className={dialog.wide} onClick={onCheckAgain}>
+                Check again
+              </Button>
+            ) : null}
+            {onDismiss ? (
+              <Button size="lg" variant={onCheckAgain ? 'secondary' : 'primary'} className={dialog.wide} onClick={onDismiss}>
+                Dismiss
+              </Button>
+            ) : null}
+          </>
+        )}
         {done}
       </div>
     </>
