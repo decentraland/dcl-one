@@ -6,7 +6,7 @@
 // A friend request, an accepted one, a badge, a completed Credits goal and a gift each show with a
 // sound of their own; the other toasts are silent.
 
-import { EventEntry, eventEntryBadge } from '@dcl/one-ui'
+import { EventEntry, NotificationsReward, eventEntryBadge } from '@dcl/one-ui'
 import { useEffect, useSyncExternalStore } from 'react'
 import type { AppNotification, UiSound } from '@explorer-core/engine/protocol'
 import type { ChatState, EngineSession, FriendsState, NotificationsState, VoiceChatSession } from '../session/useEngineSession'
@@ -14,7 +14,7 @@ import { useOptionalSession } from '../session/SessionContext'
 import type { OpenExternalUrl } from '../gallery/reelActions'
 import { giftOf } from '../gifting/GiftReceivedPopup'
 import { GiftToast } from '../gifting/GiftToast'
-import { ago, banTarget, communityTarget, friendshipTarget, giftTarget, referralTarget, rewardTarget, tipTarget, streamTarget, summarize } from './summary'
+import { ago, banTarget, communityTarget, friendshipTarget, giftTarget, isCredits, referralTarget, rewardTarget, tipTarget, streamTarget, summarize } from './summary'
 import styles from './NotificationToast.module.css'
 
 export const TOAST_MS = 5000
@@ -136,7 +136,11 @@ export function NotificationToastHost({
         aria-label={label}
         onClick={open}
       >
-        <span className={styles.thumb}>{image ? <img className={fitImage ? `${styles.img} ${styles.fit}` : styles.img} src={image} alt="" /> : <span className={styles.dot} />}</span>
+        {!image && isCredits(n) ? (
+          <NotificationsReward className={styles.typeIcon} size={40} aria-hidden="true" />
+        ) : (
+          <span className={styles.thumb}>{image ? <img className={fitImage ? `${styles.img} ${styles.fit}` : styles.img} src={image} alt="" /> : <span className={styles.dot} />}</span>
+        )}
         <span className={styles.info}>
           <span className={styles.title}>{title}</span>
           {body && <span className={styles.body}>{body}</span>}

@@ -68,6 +68,8 @@ enum Input {
     State(pulse::PlayerState),
     /// A teleport, reliable.
     Teleport(pulse::TeleportRequest),
+    /// A scene file its inputs name by index, reliable.
+    Registration(pulse::SceneContentRegistration),
 }
 
 /// How many of the server's newest states [`Loopback::sent_ms_at`] remembers the send time of:
@@ -197,6 +199,16 @@ impl Loopback {
         }
     }
 
+    /// A scene file the sender registers at `now_ms`, reliable on its Pulse connection, for the
+    /// inputs it sends from then on to name by index.
+    pub fn register(&mut self, now_ms: f64, registration: pulse::SceneContentRegistration) {
+        self.inputs.send(
+            now_ms,
+            Delivery::ReliableOrdered,
+            (now_ms, Input::Registration(registration)),
+        );
+    }
+
     /// What the sender sends at `now_ms`, lost on the sender's own hop whatever that hop's
     /// conditions: its Pulse input when it has one (`state`) and its scene-driven animation packet
     /// when it has one (`anim`). Both go unreliable, so the observer sees an ordinary loss; a
@@ -227,6 +239,7 @@ impl Loopback {
             let published = match input {
                 Input::State(state) => self.server.input(at, state),
                 Input::Teleport(request) => Some(self.server.teleport(at, request)),
+                Input::Registration(registration) => self.server.register(at, registration),
             };
             if let Some(server_secs) = published {
                 if self.published.len() == PUBLISHED_KEPT {
@@ -240,11 +253,11 @@ impl Loopback {
         }
         #[cfg(test)]
         let stop = self.lose_stops && self.server.stops();
-        if let Some((message, reliable)) = self.server.tick() {
+        for (message, reliable) in self.server.tick() {
             #[cfg(test)]
             if stop && !reliable {
                 self.stops_lost += 1;
-                return;
+                continue;
             }
             let delivery = if reliable {
                 Delivery::ReliableOrdered
@@ -413,6 +426,137 @@ mod tests {
             t += 10.0;
         }
         (loopback, arrivals)
+    }
+
+    /// A clip the sender names in its Pulse inputs, by a file it registered, reaches the observer
+    /// with its movements: its key first, so the join that names it resolves, and a clip changed
+    /// between two ticks as a state of its own, stamped when the server took the change in.
+    #[test]
+    fn a_clip_in_the_pulse_inputs_reaches_the_observer_with_its_movements() {
+        let mut loopback = Loopback::new(&Net::N0, 1, WALLET, Instant::now());
+        let playing = |x: f32, clip: u32| pulse::PlayerState {
+            scene_animation: Some(pulse::SceneAnimation {
+                clip: Some(clip),
+                ..Default::default()
+            }),
+            ..state(x)
+        };
+        for (index, clip) in [(1, "Walk"), (2, "Run")] {
+            loopback.register(
+                0.0,
+                pulse::SceneContentRegistration {
+                    index,
+                    scene_hash: "scene".into(),
+                    content_hash: clip.into(),
+                },
+            );
+        }
+        loopback.send(0.0, Some(playing(0.0, 1)), None);
+        loopback.tick(50.0);
+        // between two ticks: the clip changes, then the player moves on with it
+        loopback.send(60.0, Some(playing(0.2, 2)), None);
+        loopback.send(80.0, Some(playing(0.4, 2)), None);
+        loopback.tick(100.0);
+
+        let states: Vec<(PulseSampleKind, f64, Option<String>)> = loopback
+            .deliver(200.0)
+            .into_iter()
+            .filter_map(|(_, arrival)| match arrival {
+                Arrival::Movement {
+                    movement,
+                    timestamp,
+                    receipt,
+                    ..
+                } => Some((
+                    receipt.kind,
+                    // when the server took the state in, on the sender's clock, milliseconds
+                    (timestamp * 1000.0).round() - super::super::server::CLOCK_START_MS,
+                    movement
+                        .scene_driven_animation
+                        .and_then(|animation| animation.content_hash),
+                )),
+                Arrival::SceneAnim(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            states,
+            [
+                (PulseSampleKind::Join, 5.0, Some("Walk".to_owned())),
+                (PulseSampleKind::Change, 65.0, Some("Run".to_owned())),
+                (PulseSampleKind::Delta, 85.0, None),
+            ]
+        );
+    }
+
+    /// A clip the sender's inputs name before its file's registration reaches the server, with a
+    /// sound registered after it, plays once the last of those registrations arrives, as a change
+    /// made when the first of those inputs arrived and where the player was then.
+    #[test]
+    fn a_clip_named_before_its_registration_arrives_keeps_the_time_it_was_named() {
+        let mut loopback = Loopback::new(&Net::N0, 1, WALLET, Instant::now());
+        let playing = |x: f32, clip: u32| pulse::PlayerState {
+            scene_animation: Some(pulse::SceneAnimation {
+                clip: Some(clip),
+                ..Default::default()
+            }),
+            ..state(x)
+        };
+        let registration = |index, clip: &str| pulse::SceneContentRegistration {
+            index,
+            scene_hash: "scene".into(),
+            content_hash: clip.into(),
+        };
+        loopback.register(0.0, registration(1, "Walk"));
+        loopback.send(0.0, Some(playing(0.0, 1)), None);
+        loopback.tick(50.0);
+        // the inputs that name the new clip reach the server ahead of its registration, the
+        // first with the clip's sound
+        let mut with_sound = playing(0.2, 2);
+        with_sound.scene_animation.as_mut().unwrap().sounds = vec![3];
+        loopback.send(60.0, Some(with_sound), None);
+        loopback.send(80.0, Some(playing(0.4, 2)), None);
+        loopback.register(90.0, registration(2, "Run"));
+        loopback.register(90.0, registration(3, "Splash"));
+        loopback.tick(100.0);
+
+        let states: Vec<(PulseSampleKind, f64, f32, Option<(String, Vec<String>)>)> = loopback
+            .deliver(200.0)
+            .into_iter()
+            .filter_map(|(_, arrival)| match arrival {
+                Arrival::Movement {
+                    movement,
+                    timestamp,
+                    receipt,
+                    ..
+                } => Some((
+                    receipt.kind,
+                    (timestamp * 1000.0).round() - super::super::server::CLOCK_START_MS,
+                    (movement.position_x * 10.0).round() / 10.0,
+                    movement.scene_driven_animation.and_then(|animation| {
+                        Some((animation.content_hash?, animation.sound_content_hashes))
+                    }),
+                )),
+                Arrival::SceneAnim(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            states,
+            [
+                (
+                    PulseSampleKind::Join,
+                    5.0,
+                    0.0,
+                    Some(("Walk".to_owned(), Vec::new()))
+                ),
+                (
+                    PulseSampleKind::Change,
+                    65.0,
+                    0.2,
+                    Some(("Run".to_owned(), vec!["Splash".to_owned()]))
+                ),
+                (PulseSampleKind::Delta, 95.0, 0.4, None),
+            ]
+        );
     }
 
     /// what the player sends comes back as another player's movement and animation, the first

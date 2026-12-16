@@ -1,6 +1,7 @@
 # ADR: The builder decides access in one module and reads the current committee
 
-- Status: Accepted; amended by [The builder reads the curation committee from the node's committee index](2026-12-04-builder-committee-from-the-committee-index.md)
+- Status: Accepted; amended by [Everyone with a role on a Builder collection reads its latest items and files](2026-12-15-builder-roles-read-the-latest-state.md),
+  [The builder reads the curation committee from the node's committee index](2026-12-04-builder-committee-from-the-committee-index.md)
   and [The builder reads the third-party registry from the node's registry index](2026-12-04-builder-registry-from-the-registry-index.md)
 - Date: 2026-11-19
 
@@ -40,7 +41,8 @@ source is down.
   a source it needs can't tell, it answers 503 and grants nothing. A source
   is consulted only when the answer depends on it. For published content
   the committee only widens a caller's view: while the committee can't tell,
-  a committee member reads published content as any signer does.
+  a committee member reads published content as any signer does. A collection
+  never submitted for review is refused to the committee without reading it.
 - **401 for an unknown caller, 403 for a refused one.** A request whose
   signature is missing, malformed or doesn't verify answers 401. A signer
   whose signature verifies but who holds no role the request needs answers
@@ -69,7 +71,8 @@ source is down.
 - **The lifecycle routes.** Only the owner of a standard collection sets its
   lock. The owner, an on-chain manager or the provider's manager deletes a
   collection and accepts its terms of service. Those, or a current committee
-  member, publish a standard collection and sync its owner; the committee's
+  member, publish a standard collection and sync its owner; the owner sync
+  admits the committee only once the collection was submitted. The committee's
   admission stands when the publish decides again inside its transaction.
 - **Managers come from the chain.** Only a collection on chain has managers,
   read from the copy. A request body never sets them.
@@ -105,7 +108,7 @@ source is down.
   The wallet that created a third-party collection decides nothing; a
   third-party collection has no owner. A provider's managers read, save,
   delete and accept the terms of every collection and item of the provider,
-  and read the files those items name in a name whose writer holds the
+  and read the files those items name in a name whose wallet holds the
   bytes.
 - **Virtual third parties.** A wallet changes a provider's virtual third
   party (`PATCH /v1/thirdParties/{id}`) only when the virtual third party
@@ -148,8 +151,9 @@ source is down.
   virtual third party. A record without an id is left out. A read that
   fails, an answer that breaks the walk (a provider twice, out of order or
   past the page bound), or a setting set empty can't tell: that
-  answer lasts 30 seconds, and every decision, listing and view that
-  involves a third-party collection answers 503 until a read succeeds.
+  answer lasts 30 seconds, and every decision about a third-party collection
+  answers 503 until a read succeeds. A wallet's own listings answer their
+  standard rows instead.
 - **Access checks never write.** A decision reads its sources and changes no
   row, also when it refuses.
 - **Curations.** A collection's curations, and an item's, are read and
@@ -195,8 +199,9 @@ source is down.
   request that involves a third-party collection waits for a registry read
   that starts after it arrives.
 - While the registry can't tell, every request that involves a third-party
-  collection answers 503 and writes nothing, an address's own listings
-  included; requests about standard collections only are unaffected.
+  collection by id answers 503 and writes nothing. An address's own listings
+  answer without its third-party collections, and requests about standard
+  collections are unaffected.
 - A wallet that a virtual third party lists and that the registry doesn't
   list for the same unapproved provider manages nothing of it, so a wallet
   that claims a provider id before another wallet registers it on chain

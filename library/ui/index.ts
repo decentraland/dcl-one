@@ -87,6 +87,10 @@ export * from './components/BlogBanner/BlogBanner'
 export * from './components/CampaignBanner/CampaignBanner'
 export * from './components/BlogCard/BlogCard'
 export * from './components/PlaceCard/PlaceCard'
+export {
+  PlaceDetailPanel,
+  type PlaceDetailPanelProps
+} from './components/PlaceDetailPanel/PlaceDetailPanel'
 export { Photo, type PhotoProps } from './components/Photo/Photo'
 export * from './components/SearchBar/SearchBar'
 export { isComposingKey } from './components/SearchBar/isComposingKey'
@@ -286,6 +290,7 @@ export { ResultsBlogEntry } from './components/ResultsBlogEntry/ResultsBlogEntry
 export type { ResultsBlogEntryProps } from './components/ResultsBlogEntry/ResultsBlogEntry'
 export { CloseButton } from './components/CloseButton/CloseButton'
 export type { CloseButtonProps, CloseButtonVariant } from './components/CloseButton/CloseButton'
+export { useMobileDialogMotion } from './components/Modal/useMobileDialogMotion'
 export { Modal } from './components/Modal/Modal'
 export type { ModalProps } from './components/Modal/Modal'
 export * from './components/ModalCard/ModalCard'

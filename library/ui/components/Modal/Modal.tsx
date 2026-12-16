@@ -1,9 +1,11 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import type { DialogHTMLAttributes, ReactNode, RefObject } from 'react'
 import { CheckboxLabel } from '../CheckboxLabel/CheckboxLabel'
 import type { CheckboxLabelProps } from '../CheckboxLabel/CheckboxLabel'
 import { NavArrow } from '../NavArrow/NavArrow'
 import { CloseButton } from '../CloseButton/CloseButton'
+import { useMediaQuery } from '../../hooks/useMediaQuery'
+import { useMobileDialogMotion } from './useMobileDialogMotion'
 import styles from './Modal.module.css'
 import {
   InsideModalProvider,
@@ -54,7 +56,10 @@ type ModalCommonProps = Omit<
   quietFocus?: boolean
 }
 
-type FramedProps = {
+type FramedLayout =
+  'message' | 'gallery' | 'drawer' | 'sheet' | 'detail' | 'scene' | 'list' | 'titled' | 'purchase'
+
+type FramedParts = {
   /**
    * `gallery` fills the screen on a phone and is a centered media surface on a desktop. `drawer`
    * is a side panel at the right edge, full height and up to 360px wide (85% of a phone), its
@@ -74,12 +79,10 @@ type FramedProps = {
    * its end and the subtitle under them, over a line. The children and the actions follow 32px apart, the actions 16px
    * from the bottom (the children 32px from it when there are no actions), start-aligned.
    */
-  layout?:
-    'message' | 'gallery' | 'drawer' | 'sheet' | 'detail' | 'scene' | 'list' | 'titled' | 'purchase'
+  layout?: FramedLayout
   /**
-   * `scene` only: the dialog is the page's main content, such as a place's own page. It is
-   * server-rendered shown, so it paints before the page hydrates, its title is the page's `h1`, and
-   * on a phone (below 600px) it sits in the page flow, without a backdrop or a scroll lock.
+   * For `detail` and `scene`, render the dialog open in the initial document with its title as the
+   * page's h1. A `scene` stays in the page flow below 600px. A `detail` opens modal on every viewport.
    */
   pageContent?: boolean
   /** Keeps the title out of view. It still names the dialog. */
@@ -103,8 +106,6 @@ type FramedProps = {
    */
   image?: ReactNode
   checkbox?: CheckboxLabelProps
-  /** One or two actions, such as Buttons, the main one last. */
-  actions?: ReactNode
   divider?: boolean
   /** Shows the close button in the corner. Defaults to `true`; without it an action must close the dialog. */
   closeButton?: boolean
@@ -113,7 +114,37 @@ type FramedProps = {
   mobileBackLabel?: string
   /** Uses the desktop cover close. Without a focused trigger, a desktop detail opens with focus on its title. */
   desktopDetailClose?: 'cover'
+  /**
+   * `message` only, opt-in. `web` is Figma's `web-modal` without a title bar: 600px wide (the screen less 32px on a
+   * phone), a 1px White 10 line along its top edge on Brand/Purple Dark under the Modal Glow, 48px of padding on top
+   * and 32px at the sides and the bottom, and a single action that spans the content. `explorer` is Figma's
+   * `explorer-modal` without a title bar: 600px wide, 24px corners on the same glow, 48px above and below and 64px at
+   * the sides, the image 16px over a heading/3 title, the body/md description 32px under it and the actions 42px
+   * under that, two of the same width 24px apart. Without it the message card keeps its 560px size.
+   */
+  variant?: 'web' | 'explorer'
 }
+
+/** The actions side by side at every width (the default). */
+type RowActions = {
+  /** One or two actions, such as Buttons, the main one last. */
+  actions?: ReactNode
+  actionsLayout?: 'row'
+}
+
+/**
+ * `titled` and `purchase` only: two actions that stack on a phone at full width with the main one on top, as the shop
+ * modals' frames draw a pair whose labels don't fit side by side ("Continue shopping", "Assign to avatar"). The main
+ * one also comes first in the document there, so the keyboard reaches them in the order they show; side by side it
+ * stays last. The pair is explicit, `[secondary, main]`, so the dialog can order the two whatever draws them.
+ */
+type StackedActions = {
+  layout: 'titled' | 'purchase'
+  actions: readonly [secondary: ReactNode, main: ReactNode]
+  actionsLayout: 'stack-on-phone'
+}
+
+type FramedProps = FramedParts & (RowActions | StackedActions)
 
 /** A dialog without the framed layouts' parts. */
 type BareProps = {
@@ -132,11 +163,13 @@ type BareProps = {
   image?: never
   checkbox?: never
   actions?: never
+  actionsLayout?: never
   divider?: never
   closeButton?: never
   closeLabel?: never
   mobileBackLabel?: never
   desktopDetailClose?: never
+  variant?: never
 }
 
 export type ModalProps = ModalCommonProps & (FramedProps | BareProps)
@@ -145,6 +178,23 @@ export type ModalProps = ModalCommonProps & (FramedProps | BareProps)
 // repeats it for the in-page and pre-hydration styles; change the three together.
 const PAGE_ON_PHONE = '(max-width: 599.95px)'
 const DETAIL_DESKTOP = '(min-width: 768px)'
+/** The phone layout of the stylesheet's `(max-width: 767px)` rules, which stacked actions follow. */
+const PHONE = '(max-width: 767px)'
+
+/**
+ * A stacking modal's pair, the main one first when `mainFirst`. Each keeps the same key in either order, so a resize
+ * moves them and keeps their state and focus; a key the caller puts on either still resets it.
+ */
+function orderedPair(
+  [secondary, main]: readonly [ReactNode, ReactNode],
+  mainFirst: boolean
+): ReactNode {
+  const pair = [
+    <Fragment key="secondary">{secondary}</Fragment>,
+    <Fragment key="main">{main}</Fragment>
+  ]
+  return mainFirst ? pair.reverse() : pair
+}
 const nativeDialogs = new Set<HTMLDialogElement>()
 
 function isOutside(dialog: HTMLDialogElement, x: number, y: number) {
@@ -198,6 +248,7 @@ export function Modal({
   image,
   checkbox,
   actions,
+  actionsLayout = 'row',
   divider = false,
   onClose,
   dismissible = true,
@@ -211,6 +262,7 @@ export function Modal({
   returnFocusFallbackRef,
   initialFocusRef,
   quietFocus = false,
+  variant,
   className,
   onKeyDown,
   'aria-describedby': describedBy,
@@ -230,25 +282,35 @@ export function Modal({
   const titleRef = useRef<HTMLHeadingElement>(null)
   const descriptionId = useId()
   const dismiss = () => {
-    if (dismissible) onClose()
+    if (dismissible) leave(onClose)
   }
 
   const inPage = pageContent && layout === 'scene'
   const detailed = layout === 'detail' || layout === 'scene'
+  const serverOpen = pageContent && detailed
   const desktopCoverClose = layout === 'detail' && desktopDetailClose === 'cover'
   const titled = layout === 'titled'
   const bare = layout === 'bare'
   const purchase = layout === 'purchase'
+  // Stacked on a phone, the main action (the last) goes first in the document as it does on screen, so the keyboard
+  // and the eye agree at every width. The same keys in either order let a resize reorder the actions, not remount them.
+  const stacksOnPhone = actionsLayout === 'stack-on-phone' && (titled || purchase)
+  const phone = useMediaQuery(PHONE, false, stacksOnPhone)
+  // Any other modal draws its actions as given.
+  const orderedActions =
+    stacksOnPhone && Array.isArray(actions) && actions.length === 2
+      ? orderedPair([actions[0], actions[1]], phone)
+      : actions
   // The titled layout keeps its actions in the content column, 32px under the rest, as its design does.
   const actionRow =
     actions != null ? (
       <div className={styles.actions}>
         {divider ? <hr className={styles.divider} /> : null}
-        <div className={styles.buttons}>{actions}</div>
+        <div className={styles.buttons}>{orderedActions}</div>
       </div>
     ) : null
   // A page's own card names the page too, so its title is the page's main heading.
-  const Heading = inPage ? 'h1' : 'h2'
+  const Heading = serverOpen ? 'h1' : 'h2'
   const heading = (
     <Heading
       id={titleId}
@@ -290,7 +352,7 @@ export function Modal({
         return
       }
       if (modal) return
-      if (inPage) hide(dialog)
+      if (serverOpen) hide(dialog)
       modal = true
       // The scrollbar's width becomes padding, so hiding it does not shift the page.
       const scrollbar = window.innerWidth - root.clientWidth
@@ -336,7 +398,7 @@ export function Modal({
       const target = returnTo?.isConnected ? returnTo : returnFocusFallbackRef?.current
       if (target?.isConnected) target.focus()
     }
-  }, [dialog, returnFocusRef, returnFocusFallbackRef, initialFocusRef, inPage, open])
+  }, [dialog, returnFocusRef, returnFocusFallbackRef, initialFocusRef, inPage, open, serverOpen])
 
   useEffect(() => {
     if (!dialog || !open) return
@@ -356,6 +418,7 @@ export function Modal({
     return () => document.removeEventListener('keydown', dismissFromOutside)
   }, [dialog, open, dismissOverlay, inPage])
 
+  const leave = useMobileDialogMotion(dialog, open, !dismissible)
   const describedByIds = [description != null ? descriptionId : undefined, describedBy]
     .filter(Boolean)
     .join(' ')
@@ -369,12 +432,14 @@ export function Modal({
       ref={setDialog}
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-layout={layout === 'message' ? undefined : layout}
-      data-page={inPage || undefined}
+      data-variant={(layout === 'message' && variant) || undefined}
+      data-page={serverOpen || undefined}
       data-mobile-navigation={(layout === 'detail' && Boolean(mobileBackLabel)) || undefined}
       // The purchase card ends 16px under its actions and 32px under its children without them.
       data-actions={(purchase && actions != null) || undefined}
+      data-actions-layout={stacksOnPhone ? 'stack-on-phone' : undefined}
       // A page dialog is server-rendered shown; the effect then decides between the page and the top layer.
-      open={(open && inPage) || undefined}
+      open={(open && serverOpen) || undefined}
       aria-labelledby={titleId}
       aria-describedby={describedByIds || undefined}
       onKeyDown={(event) => {
@@ -420,7 +485,7 @@ export function Modal({
         if (!open || dialog.open) return
         nativeDialogs.delete(dialog)
         // A forced close that only dismissed an overlay keeps the dialog open.
-        if (!reopen && dismissible && closeOnEscape) onClose()
+        if (!reopen && dismissible && closeOnEscape) dismiss()
         else {
           show(dialog, mobileBackRef.current)
           // Showing again moves focus to the dialog's first control; put it back where it was.

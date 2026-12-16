@@ -17,7 +17,9 @@
 //! writes as soon as the index's next publication holds the change, and its
 //! reads within the window. An index with no current publication for that
 //! chain, or a read that fails, can't tell: 503, kept
-//! [`crate::kept::FAILURE_TTL`], and never an answer from an older read. No
+//! [`crate::kept::FAILURE_TTL`], and never an answer from an older read; a
+//! listing then answers its standard rows alone
+//! ([`ThirdParties::registry_for_listing`]). No
 //! caller holds a database connection while it waits for the read.
 
 use std::collections::HashMap;
@@ -34,6 +36,10 @@ use crate::kept::{FETCH_TIMEOUT, Kept, Since};
 
 /// Every provider of the registry, sorted by id.
 pub type Registry = Arc<Vec<Provider>>;
+
+/// How long a listing waits for the registry: well under [`FETCH_TIMEOUT`],
+/// since a wallet with only standard collections waits for it too.
+pub const LISTING_WAIT: Duration = Duration::from_secs(2);
 
 /// The registry read and its single-flight cache.
 pub struct ThirdParties {
@@ -66,6 +72,15 @@ impl ThirdParties {
             })
             .await
             .ok_or_else(unavailable)
+    }
+
+    /// The registry for a listing that answers its standard rows without it:
+    /// `None` when it can't tell within [`LISTING_WAIT`].
+    pub async fn registry_for_listing(&self, state: &crate::State) -> Option<Registry> {
+        tokio::time::timeout(LISTING_WAIT, self.registry(state, Since::read()))
+            .await
+            .ok()?
+            .ok()
     }
 }
 
@@ -109,7 +124,7 @@ async fn fetch(pool: PgPool, chain_id: i64) -> Option<Registry> {
         Ok(Err(error)) => error,
         Err(_) => "timed out".to_string(),
     };
-    tracing::warn!(error = %error, "builder third-party registry read failed; third-party decisions answer 503");
+    tracing::warn!(error = %error, "builder third-party registry read failed; third-party decisions answer 503 and listings leave linked collections out");
     None
 }
 

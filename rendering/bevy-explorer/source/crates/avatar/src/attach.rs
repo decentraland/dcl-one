@@ -510,7 +510,7 @@ mod tests {
             .get::<GlobalCrdtState>(context)
             .unwrap()
             .get_sender()
-            .try_send(
+            .send(
                 PlayerUpdate {
                     transport_id: transport,
                     address: ADDRESS.parse().unwrap(),

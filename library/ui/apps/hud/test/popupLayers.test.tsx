@@ -157,11 +157,11 @@ describe('focus', () => {
     act(() => {
       void showConfirm({ title: 'Sure?' })
     })
-    const cancel = screen.getByRole('button', { name: 'Cancel' })
+    const cancelButton = screen.getByRole('button', { name: 'Cancel' })
     const confirm = screen.getByRole('button', { name: 'Confirm' })
     confirm.focus()
     fireEvent.keyDown(document, { key: 'Tab' })
-    expect(cancel).toHaveFocus()
+    expect(cancelButton).toHaveFocus()
     fireEvent.keyDown(document, { key: 'Tab', shiftKey: true })
     expect(confirm).toHaveFocus()
   })
@@ -245,9 +245,10 @@ describe("a confirm's answer", () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('is false from Cancel and from a press on the scrim', async () => {
+  it('is false from Cancel and from a press on the scrim, and has no ×', async () => {
     render(<PopupHost />)
     let { answer } = open()
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(await answer).toBe(false)
     ;({ answer } = open())

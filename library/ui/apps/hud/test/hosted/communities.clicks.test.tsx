@@ -400,6 +400,9 @@ describe('community modal clicks', () => {
     expect(s.onOpenChat).toHaveBeenCalledTimes(1)
     await userEvent.click(screen.getByRole('button', { name: 'Joined, Leave' }))
     expect(await screen.findByText("Are you sure you want to leave 'Builders'?")).toBeInTheDocument()
+    const leaving = screen.getByRole('dialog', { name: "Are you sure you want to leave 'Builders'?" })
+    expect(leaving.querySelector('[data-rim] img')?.getAttribute('src')).toMatch(/thumbnail-default/)
+    expect([...leaving.querySelectorAll('img')].map((img) => img.getAttribute('src') ?? '').at(-1)).toMatch(/leave-badge/)
     await userEvent.click(screen.getByRole('button', { name: 'NO' }))
     expect(s.onLeave).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: 'Joined, Leave' }))
@@ -513,7 +516,7 @@ describe('community modal clicks', () => {
       live: false, inStream: false, canStart: false, pending: false, participants: 0,
       onStart: vi.fn(), onJoin: vi.fn(), onListening: vi.fn(), onLeave: vi.fn(), ...over
     })
-    it('offers START VOICE STREAM to those who may start one, and nothing to the others', async () => {
+    it('offers START COMMUNITY VOICE STREAM to those who may start one, and nothing to the others', async () => {
       const stream = streamOf({ canStart: true })
       const s = renderModal(community({ role: 'owner' }), { stream })
       await userEvent.click(within(screen.getByRole('region', { name: 'Voice Stream' })).getByRole('button', { name: 'Start stream' }))
@@ -729,6 +732,9 @@ describe('community card places', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Delete My Plaza' }))
     expect(screen.getByText("Are you sure you want to delete [My Plaza] from [Builders]'s Places?")).toBeInTheDocument()
     expect(screen.getByText("Photos and events associated with this Place won't appear on the Community's profile anymore.")).toBeInTheDocument()
+    const asking = screen.getByRole('dialog', { name: "Are you sure you want to delete [My Plaza] from [Builders]'s Places?" })
+    expect(asking.querySelector('img')?.getAttribute('src')).toMatch(/delete/)
+    expect(asking.querySelector('[data-rim]')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'CANCEL' }))
     expect(s.onRemovePlace).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: 'Delete My Plaza' }))
@@ -1060,7 +1066,11 @@ describe('community create modal', () => {
     const membership = screen.getByRole('combobox', { name: /membership/i })
     await userEvent.click(membership)
     expect(membership).toHaveAttribute('aria-expanded', 'true')
-    await waitFor(() => expect(dispatchCancelLayer()).toBe(true))
+    // native: the page sees the key before the engine's Cancel arrives, and must leave the list to it
+    await userEvent.keyboard('{Escape}')
+    act(() => {
+      expect(dispatchCancelLayer()).toBe(true)
+    })
     expect(membership).toHaveAttribute('aria-expanded', 'false')
     expect(screen.getByRole('dialog', { name: 'Create a Community' })).toBeInTheDocument()
     expect(dispatchCancelLayer()).toBe(false)
@@ -1606,11 +1616,9 @@ describe('community card members', () => {
     const s = renderCard('member', { detail: null, members: listOf([], { loading: true }) })
     await openMembers()
     // the members' placeholder rows, and the events still to arrive
-    expect(screen.getByRole('status', { name: 'Loading' })).toBeInTheDocument()
-    expect(screen.getAllByText('Loading…')).toHaveLength(1)
+    expect(screen.getAllByRole('status', { name: 'Loading' })).toHaveLength(2)
     s.rerender({ detail: null, members: withMembers })
-    expect(screen.queryByRole('status', { name: 'Loading' })).toBeNull()
-    expect(screen.getAllByText('Loading…')).toHaveLength(1)
+    expect(screen.getAllByRole('status', { name: 'Loading' })).toHaveLength(1)
     expect(screen.getByRole('button', { name: "View Plain's profile" })).toBeInTheDocument()
   })
 
@@ -1709,6 +1717,9 @@ describe('community card members', () => {
     const { actions } = await menuFor(s, 'Plain')
     act(() => actions.find((a) => a.label === label)?.onClick())
     expect(await screen.findByText(question)).toBeInTheDocument()
+    const marks = [...screen.getByRole('dialog', { name: question }).querySelectorAll('img')].map((img) => img.getAttribute('src') ?? '')
+    expect(marks.at(-1)).toMatch(new RegExp(`${action}-icon`))
+    expect(screen.getByRole('dialog', { name: question }).querySelector('[data-rim]')).toBeNull()
     expect(s.onMemberAction).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: confirm }))
     expect(s.onMemberAction).toHaveBeenCalledWith('c1', '0xabcd1234', action)
@@ -1721,6 +1732,7 @@ describe('community card members', () => {
     act(() => actions.find((a) => a.label === 'Make Community Owner')?.onClick())
     expect(await screen.findByText('Transferring Community Ownership to Mod')).toBeInTheDocument()
     expect(screen.getByText(/you will be demoted from Owner to Moderator/)).toBeInTheDocument()
+    expect([...screen.getByRole('dialog', { name: 'Transferring Community Ownership to Mod' }).querySelectorAll('img')].map((img) => img.getAttribute('src') ?? '').at(-1)).toMatch(/transfer-icon/)
     await userEvent.click(screen.getByRole('button', { name: 'CANCEL' }))
     expect(s.onMemberAction).not.toHaveBeenCalled()
   })

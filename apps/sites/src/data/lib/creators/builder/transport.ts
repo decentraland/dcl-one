@@ -1,11 +1,10 @@
 /**
- * Client for the builder-api: the node serving the page, or the environment's on a Decentraland host.
+ * Client for the builder-api of the node serving the page.
  * Requests are signed through the lib/auth chokepoint; response bodies are the `{ ok, data }` envelope.
  */
 import { catalystUrl } from '../../catalyst/bases'
-import { config } from '../config'
-import { isDecentralandHost } from '../config/env'
 import { signedFetch } from '../auth'
+import { captureError } from '../monitoring'
 
 /** Carries the HTTP status so callers can tell "no access / gone" from a transient failure. */
 export class BuilderServerError extends Error {
@@ -69,36 +68,28 @@ export function isRefusedRequest(error: unknown): boolean {
 
 const OUT_OF_REACH_STATUSES = [401, 403, 404]
 
-/** A refusal that hides the resource from its signer: 404, the node's 403, or upstream builder-server's 401. */
+/** A refusal that hides the resource from its signer: 404, 403, or 401 for an unknown identity. */
 export function isOutOfReach(error: unknown): boolean {
   return error instanceof BuilderServerError && OUT_OF_REACH_STATUSES.includes(error.status)
 }
 
-/** The builder-api: the environment's on a Decentraland host, else that of the node serving the page. */
-export const baseUrl = (host = typeof window === 'undefined' ? '' : window.location.host) =>
-  isDecentralandHost(host) ? config.get('BUILDER_SERVER_URL') : `${catalystUrl()}/builder-api/v1`
-
-/**
- * Whether the builder-api of this page is upstream builder-server rather than the node's.
- * @returns true on a Decentraland host, where a 401 also means a signer the chain copy has not caught up with; on
- *   the node a 401 only means the identity is unknown
- */
-export const servedByUpstream = (host = typeof window === 'undefined' ? '' : window.location.host) =>
-  isDecentralandHost(host)
+export const baseUrl = () => `${catalystUrl()}/builder-api/v1`
 
 export const UNPUBLISHED_COLLECTION_STATUS = 409
 
 export const COLLECTION_LOCKED_STATUS = 423
 export const ALREADY_PUBLISHED_STATUS = 409
 
-export async function request<T>(
+type Envelope<T> = { ok?: boolean; data?: T; error?: string; third_parties_unavailable?: boolean }
+
+async function requestEnvelope<T>(
   address: string | undefined,
   method: string,
   path: string,
-  query = '',
-  body?: unknown,
-  expectData = true
-): Promise<T> {
+  query: string,
+  body: unknown,
+  expectData: boolean
+): Promise<Envelope<T>> {
   const init: RequestInit = { method }
   if (body instanceof FormData) {
     init.body = body
@@ -112,7 +103,7 @@ export async function request<T>(
       `builder-server returned a non-JSON response: ${method} ${path} (${response.status})`,
       response.status
     )
-  })) as { ok?: boolean; data?: T; error?: string }
+  })) as Envelope<T>
   if (!response.ok || parsed.ok === false || (expectData && parsed.data === undefined)) {
     throw new BuilderServerError(
       parsed.error ?? `builder-server request failed: ${method} ${path} (${response.status})`,
@@ -121,5 +112,38 @@ export async function request<T>(
       { reason: parsed.error, retryAfterSecs: retryAfterSecs(response), path }
     )
   }
-  return parsed.data as T
+  return parsed
+}
+
+export async function request<T>(
+  address: string | undefined,
+  method: string,
+  path: string,
+  query = '',
+  body?: unknown,
+  expectData = true
+): Promise<T> {
+  return (await requestEnvelope<T>(address, method, path, query, body, expectData)).data as T
+}
+
+let isOutageReported = false
+
+/**
+ * A wallet's own rows. While the node can't read the third-party registry it answers them without the linked
+ * collections' and says so; each outage is reported once.
+ */
+export async function requestOwnRows<T>(
+  address: string,
+  path: string,
+  query: string
+): Promise<{ data: T; isLinkedUnavailable: boolean }> {
+  const envelope = await requestEnvelope<T>(address, 'GET', path, query, undefined, true)
+  const isLinkedUnavailable = envelope.third_parties_unavailable === true
+  if (isLinkedUnavailable && !isOutageReported) {
+    captureError(new Error('The node answered without linked collections: the third-party registry is unavailable'), {
+      flow: 'linked-collections'
+    })
+  }
+  isOutageReported = isLinkedUnavailable
+  return { data: envelope.data as T, isLinkedUnavailable }
 }

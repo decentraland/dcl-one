@@ -307,6 +307,8 @@ jobs:
       CARGO_INCREMENTAL: '0'
       FOUNDATION_DEV_STARTUP_TIMEOUT: '5400'
       FOUNDATION_PLAY_WAIT_SECONDS: '5400'
+      # PRs with unchanged engine inputs reuse main and have no dedicated build to wait for.
+      FOUNDATION_PLAY_REUSE_WAIT_SECONDS: '900'
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Reserve disk space for the Rust test build
@@ -518,8 +520,10 @@ jobs:
         if: ${{ failure() && steps.sites-tests.outcome == 'failure' && steps.sites-tests.outputs.capture-missing-port == 'true' }}
         timeout-minutes: 4
         run: nix develop --command pnpm --dir apps/sites test src/features/components/chrome/header-geometry.test.ts
+      # Both legs install both apps. Use the shorter Play leg so the two
+      # Sites suites can run concurrently without a third install.
       - name: Run Sites browser tests
-        if: matrix.app == 'sites' && needs.changes.outputs.web-units != 'false'
+        if: matrix.app == 'play' && needs.changes.outputs.web-units != 'false'
         timeout-minutes: 10
         run: nix develop --command pnpm --dir apps/sites test:browser
       - name: Check the /play web host types
@@ -542,12 +546,12 @@ jobs:
         with:
           path: ${{ env.PNPM_STORE }}
           key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
-  # The one check to mark required on main. It always reports: green when the Changes, Rust, clippy, smoke, tooling
+  # The one check to mark required on main. It reports for active runs: green when the Changes, Rust, clippy, smoke, tooling
   # and web jobs passed or were skipped, red when one failed, was cancelled or is missing.
   gate:
     name: CI gate
     needs: [changes, rust, clippy, smoke, tooling, web]
-    if: ${{ always() }}
+    if: ${{ (!cancelled() || github.event_name != 'pull_request') }}
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     timeout-minutes: 5
     steps:

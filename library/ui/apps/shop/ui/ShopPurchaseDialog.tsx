@@ -35,7 +35,9 @@ import { ArmedButton } from '@hud/design'
 import balanceCredit from '../assets/modal/balance-credit-small.svg'
 import creditsCoin from '../assets/modal/credits-coin.svg'
 import illustrationCredits from '../assets/modal/illustration-credits.png'
-import illustrationError from '../assets/modal/illustration-error.png'
+import illustrationError from '../assets/modal/illustration-error-cross.png'
+import illustrationPending from '../assets/modal/illustration-pending.png'
+import illustrationSignIn from '../assets/modal/illustration-sign-in.png'
 import illustrationSign from '../assets/modal/illustration-sign.png'
 import illustrationSuccess from '../assets/modal/illustration-success.png'
 import paymentCheck from '../assets/modal/payment-check.svg'
@@ -595,6 +597,7 @@ export function ShopPurchaseDialog({
           }
         >
           <ShopModalHeader>
+            <Illustration kind="pending" />
             <h2 className={styles.title}>Purchase in progress</h2>
           </ShopModalHeader>
           {/* A status: what it says changes while the dialog stays up (RETRY opening, minutes later), and is announced. */}
@@ -654,6 +657,7 @@ export function ShopPurchaseDialog({
           }
         >
           <ShopModalHeader>
+            <Illustration kind="signIn" />
             <h2 className={styles.title}>Sign in to buy</h2>
           </ShopModalHeader>
           <p className={styles.text}>Buying needs an account: sign in to pay with your Credits.</p>
@@ -704,8 +708,15 @@ function SimulationNote({ shown }: { shown?: boolean }): React.JSX.Element | nul
 }
 
 /** The modal-illustration above a title, as the design system's sheet draws each. */
-function Illustration({ kind }: { kind: 'success' | 'credits' | 'sign' | 'error' }): React.JSX.Element {
-  const src = { success: illustrationSuccess, credits: illustrationCredits, sign: illustrationSign, error: illustrationError }[kind]
+function Illustration({ kind }: { kind: 'success' | 'credits' | 'sign' | 'signIn' | 'pending' | 'error' }): React.JSX.Element {
+  const src = {
+    success: illustrationSuccess,
+    credits: illustrationCredits,
+    sign: illustrationSign,
+    signIn: illustrationSignIn,
+    pending: illustrationPending,
+    error: illustrationError
+  }[kind]
   return (
     <span className={styles.illustration} aria-hidden="true">
       <img className={styles[kind]} src={src} alt="" />
@@ -995,15 +1006,9 @@ function tick(t: Ticked, option: 'credits' | 'mana', together: boolean): Ticked 
   return together ? { ...t, [option]: !t[option] } : { ...NONE, [option]: true }
 }
 
-/** MANA per credit at the prices given ("10"), or null where the Credits can't price it. */
-function manaPerCredit(mana: bigint, credits: number | null): string | null {
-  if (credits == null || credits <= 0 || mana <= 0n) return null
-  return formatMana((mana / BigInt(credits)) as ManaWei, { group: true, decimals: 2 })
-}
-
 /**
  * The design's payment options: one per currency, each with its mark, its name over the buyer's balance, and what it
- * pays (MANA with its rate to Credits). An option that can't pay, alone or in a `split`, is shown off. With both ticked
+ * pays. An option that can't pay, alone or in a `split`, is shown off. With both ticked
  * (the split), each says its part: the Credits the balance pays and the MANA for the rest. Drawn as the design's
  * checkboxes: real checkboxes where the two may go together (`split`), radios where one is picked at a time; `onPick`
  * absent: none may be picked (Insufficient Funds).
@@ -1021,10 +1026,8 @@ function PaymentOptions({
   ticked: Ticked
   onPick?: (option: 'credits' | 'mana') => void
 }): React.JSX.Element {
-  // Ethereum MANA pays a NAME's fixed price: no rate to Credits.
   const ethereum = mana.network === 'ethereum'
   const network = ethereum ? 'ethereum' : 'polygon'
-  const rate = ethereum ? null : manaPerCredit(mana.price, credits.price)
   const both = split != null && ticked.credits && ticked.mana
   const creditsFigure = both ? split.credits : credits.price
   const manaFigure = both ? split.mana : mana.price
@@ -1071,13 +1074,10 @@ function PaymentOptions({
           </>
         }
         price={
-          <>
-            <span className={styles.optionAmount} title={`${formatMana(manaFigure as ManaWei, { group: true })} MANA`}>
-              <ShopManaMark size={20} network={network} />
-              <span className={styles.optionFigure}>{formatManaPrice(manaFigure as ManaWei)}</span>
-            </span>
-            {rate != null && <span className={styles.optionRate}>1 Credit = {rate} MANA</span>}
-          </>
+          <span className={styles.optionAmount} title={`${formatMana(manaFigure as ManaWei, { group: true })} MANA`}>
+            <ShopManaMark size={20} network={network} />
+            <span className={styles.optionFigure}>{formatManaPrice(manaFigure as ManaWei)}</span>
+          </span>
         }
       />
     </div>

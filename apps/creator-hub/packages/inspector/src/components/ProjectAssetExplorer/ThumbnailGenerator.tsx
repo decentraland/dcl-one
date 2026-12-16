@@ -7,10 +7,11 @@ import { createLocalResolver, loadModelContainer } from '../AssetBrowserPreview/
 import { createPreviewScene, frameCamera, isColliderMesh } from '../AssetBrowserPreview/modelScene';
 import { getDataLayerInterface, saveThumbnail } from '../../redux/data-layer';
 import { useAppDispatch } from '../../redux/hooks';
-import { transformBase64ResourceToBinary, withAssetDir } from '../../lib/data-layer/host/fs-utils';
+import { transformBase64ResourceToBinary } from '../../lib/data-layer/host/fs-utils';
+import { getAssetsRelativePath } from '../../lib/logic/project-files';
 
 type Props = {
-  /** Model paths (relative to `assets/`) that have no thumbnail yet, in priority order. */
+  /** Model paths (relative to the scene folder) that have no thumbnail yet, in priority order. */
   queue: string[];
   /** Called once per path once it has been processed, successfully or not. */
   onProcessed: (path: string, success: boolean) => void;
@@ -80,7 +81,7 @@ function createThumbnailRenderer(canvas: HTMLCanvasElement): ThumbnailRenderer {
     if (isStale()) return undefined;
     const dataLayer = getDataLayerInterface();
     if (!dataLayer) throw new Error('Data layer is not available');
-    const { data } = await dataLayer.getAssetData({ path: withAssetDir(path) });
+    const { data } = await dataLayer.getAssetData({ path });
     if (isStale()) return undefined;
     const container = await loadModelContainer(
       scene,
@@ -182,11 +183,12 @@ export function ThumbnailGenerator({ queue, onProcessed }: Props) {
     renderer.render(current).then(
       thumbnail => {
         // Saved even when the queue has moved on: the thumbnail is keyed by path and still valid.
+        // Its name comes from the path relative to `assets/`, as every saved thumbnail's does.
         if (thumbnail) {
           dispatch(
             saveThumbnail({
               content: new Uint8Array(transformBase64ResourceToBinary(thumbnail)),
-              path: current,
+              path: getAssetsRelativePath(current),
             }),
           );
         }
