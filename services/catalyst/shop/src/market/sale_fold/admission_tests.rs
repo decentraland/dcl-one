@@ -548,6 +548,70 @@ async fn directed_cases_answer_as_the_old_statements() {
     );
 }
 
+#[tokio::test]
+async fn admission_bounds_changes_but_the_pass_sees_the_entire_backlog() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let marker = 50;
+    let cap = super::CHANGED_PROBES;
+    let insert = |start, end| {
+        format!(
+            "INSERT INTO shop.nft_contract (network, contract_address, walked_from_block, backfill_from_block, backfilled_to_block) \
+             SELECT 'matic', '0x' || lpad(to_hex(i), 40, '0'), 100, 51, 99 FROM generate_series({start}, {end}) i"
+        )
+    };
+    run(&pool, &insert(1, cap)).await;
+    let at_limit = admission(&pool, "matic", marker).await;
+    assert_eq!((at_limit.2, at_limit.3), (Some(51), cap));
+
+    run(&pool, &insert(cap + 1, cap + 1)).await;
+    // Even an entirely above-marker backlog cannot prove coverage from a prefix.
+    assert_eq!(admission(&pool, "matic", marker).await.2, Some(-1));
+    run(&pool, &insert(cap + 2, cap + 2)).await;
+    run(
+        &pool,
+        &format!(
+            "UPDATE shop.nft_contract SET backfill_from_block = {marker} WHERE network = 'matic' AND contract_address = '{}'",
+            address(u64::try_from(cap + 2).unwrap())
+        ),
+    )
+    .await;
+    assert_eq!(admission(&pool, "matic", marker).await.2, Some(-1));
+    let (_, _, first, changes): (Option<i64>, bool, Option<i64>, Vec<String>) =
+        sqlx::query_as(sqlx::AssertSqlSafe(super::pass_backfill_sql()))
+            .bind("matic")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(first, Some(marker));
+    assert_eq!(i64::try_from(changes.len()).unwrap(), cap + 2);
+}
+
+#[tokio::test]
+async fn admission_withholds_on_the_first_excess_undiscovered_collection() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    nft_cursors(&pool, 600).await;
+    for i in 1..=super::UNDISCOVERED_PROBES + 1 {
+        let a = address(u64::try_from(i).unwrap());
+        run(&pool, &collection("matic", &a, 137, 500)).await;
+        run(
+            &pool,
+            &format!(
+                "INSERT INTO shop.collection_event (network, block_number, log_index, block_time, kind, contract_address) \
+                 VALUES ('matic', 51, {i}, 500, 'proxy_created', '{a}')"
+            ),
+        )
+        .await;
+        assert_eq!(
+            admission(&pool, "matic", 50).await.5,
+            i > super::UNDISCOVERED_PROBES
+        );
+    }
+}
+
 /// The admission through block 50 at each stage of an intake: what it
 /// answers for collections above the marker, at or below it, and swapped.
 #[tokio::test]

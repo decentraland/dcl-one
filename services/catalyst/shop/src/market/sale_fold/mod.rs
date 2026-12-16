@@ -374,11 +374,17 @@ fn backfill_owed_sql(bound: &str) -> String {
 /// Undiscovered collections the admission probes before it withholds.
 const UNDISCOVERED_PROBES: i64 = 16;
 
+/// Changed watches a reader can compare before deferring to the accounting pass.
+const CHANGED_PROBES: i64 = 16;
+
 /// The admission's backfill check through `$2`, with the marker's block in
 /// the same snapshot: (marker block, late count, earliest changed backfill or
-/// -1 if unknown, net added, owed at or below `$2`, undiscovered at or below
-/// `$2`). Only a factory creation from a healthy collections cursor puts an
-/// undiscovered collection above `$2`.
+/// -1 if unknown or over the cap, net added, owed at or below `$2`,
+/// undiscovered at or below `$2`). Only a factory creation from a healthy
+/// collections cursor puts an undiscovered collection above `$2`.
+///
+/// Limit changed keys before probing either table. Materialize the heights once
+/// for both aggregates. On overflow skip both lookups and withhold the read.
 fn admission_backfill_sql() -> String {
     format!(
         "SELECT (SELECT block_number FROM shop.sale_publication WHERE network = $1), \
@@ -393,13 +399,20 @@ fn admission_backfill_sql() -> String {
                       AND m.created_at <= (SELECT n.last_block_time FROM shop.chain_cursor n \
                                            WHERE n.indexer = 'nft' AND n.network = $1) \
                     ORDER BY m.created_at LIMIT {probes} + 1) u) \
-         FROM (SELECT min(coalesce(least(k.backfill_from_block, s.backfill_from_block), -1)) AS first, \
-                      count(k.backfill_from_block) - count(s.backfill_from_block) AS added \
-               FROM shop.sale_backfill_change c \
-               LEFT JOIN shop.nft_contract k ON k.network = c.network AND k.contract_address = c.contract_address \
-                    AND k.backfill_from_block IS NOT NULL \
-               LEFT JOIN shop.sale_covered_collection s ON s.network = c.network AND s.contract_address = c.contract_address \
-               WHERE c.network = $1) d",
+         FROM (WITH keys AS MATERIALIZED ( \
+                   SELECT contract_address FROM shop.sale_backfill_change WHERE network = $1 \
+                   ORDER BY contract_address LIMIT {changes} + 1), \
+               overflow AS (SELECT count(*) > {changes} AS exceeded FROM keys), \
+               heights AS MATERIALIZED ( \
+                   SELECT (SELECT k.backfill_from_block FROM shop.nft_contract k \
+                           WHERE k.network = $1 AND k.contract_address = c.contract_address) AS current_from, \
+                          (SELECT s.backfill_from_block FROM shop.sale_covered_collection s \
+                           WHERE s.network = $1 AND s.contract_address = c.contract_address) AS covered_from \
+                   FROM keys c WHERE NOT (SELECT exceeded FROM overflow)) \
+               SELECT CASE WHEN (SELECT exceeded FROM overflow) THEN -1 \
+                           ELSE min(coalesce(least(current_from, covered_from), -1)) END AS first, \
+                      count(current_from) - count(covered_from) AS added FROM heights) d",
+        changes = CHANGED_PROBES,
         owed = backfill_owed_sql(" AND backfill_from_block <= $2"),
         probes = UNDISCOVERED_PROBES,
     )
@@ -533,7 +546,14 @@ async fn inputs(
         if needs_issue {
             return Ok(Err("store_issue"));
         }
-        if let (Some(first), Some(last)) = (first, last) {
+        // Missing and inconsistent proofs both withhold under the same reason.
+        async fn factory_proof(
+            c: &mut PgConnection,
+            now: DateTime<Utc>,
+            first: i64,
+            last: i64,
+            rows: &[Input],
+        ) -> anyhow::Result<Option<FactoryProof>> {
             let proof:Option<FactoryProof>=sqlx::query_as("SELECT last_block,last_block_hash AS hash,
                 sale_input_epoch AS epoch,reorg_rewinds::bigint AS revision,$4::bigint AS required_from,$2::bigint AS required_to
                 FROM shop.chain_cursor WHERE indexer='collections' AND network='matic'
@@ -543,14 +563,20 @@ async fn inputs(
                 .bind(casts::to_i64(super::collections_index::START_BLOCK)?).bind(last).bind(now.naive_utc()).bind(first)
                 .fetch_optional(&mut *c).await?;
             let Some(proof) = proof else {
-                return Ok(Err("factory"));
+                return Ok(None);
             };
             if rows
                 .iter()
                 .any(|r| r.last_block == proof.last_block && r.hash != proof.hash)
             {
-                return Ok(Err("factory"));
+                return Ok(None);
             }
+            Ok(Some(proof))
+        }
+        if let (Some(first), Some(last)) = (first, last) {
+            let Some(proof) = factory_proof(c, now, first, last, &rows).await? else {
+                return Ok(Err("factory"));
+            };
             Some(proof)
         } else {
             None
