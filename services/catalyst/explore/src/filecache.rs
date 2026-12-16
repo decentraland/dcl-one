@@ -67,6 +67,21 @@ pub struct FileCache {
     read_failures: Mutex<HashMap<String, u32>>,
 }
 
+// These probes can fail independently after a successful inventory.
+struct EvictionIo {
+    modified: fn(&Path, &std::fs::Metadata) -> std::io::Result<SystemTime>,
+    rename: fn(&Path, &Path) -> std::io::Result<()>,
+    try_exists: fn(&Path) -> std::io::Result<bool>,
+}
+
+impl EvictionIo {
+    const DISK: Self = Self {
+        modified: |_, md| md.modified(),
+        rename: |path, target| std::fs::rename(path, target),
+        try_exists: Path::try_exists,
+    };
+}
+
 #[derive(Default)]
 struct ScanState {
     last_pressure_attempt: Option<Instant>,
@@ -477,7 +492,15 @@ impl FileCache {
         })
     }
 
-    fn evict_scanned(&self, mut entries: HashMap<PathBuf, (SystemTime, u64)>) -> Result<Usage> {
+    fn evict_scanned(&self, entries: HashMap<PathBuf, (SystemTime, u64)>) -> Result<Usage> {
+        self.evict_scanned_with(entries, &EvictionIo::DISK)
+    }
+
+    fn evict_scanned_with(
+        &self,
+        mut entries: HashMap<PathBuf, (SystemTime, u64)>,
+        io: &EvictionIo,
+    ) -> Result<Usage> {
         let mut total: u64 = entries.values().map(|e| e.1).sum();
         {
             // Finish any rename whose new file the scan could already see.
@@ -505,12 +528,16 @@ impl FileCache {
             // totals directly. Skip those paths when visiting old candidates.
             accounting.changes = Some(HashMap::new());
         }
-        let result = self.evict_candidates(entries);
+        let result = self.evict_candidates(entries, io);
         self.accounting.lock().changes = None;
         result
     }
 
-    fn evict_candidates(&self, entries: HashMap<PathBuf, (SystemTime, u64)>) -> Result<Usage> {
+    fn evict_candidates(
+        &self,
+        entries: HashMap<PathBuf, (SystemTime, u64)>,
+        io: &EvictionIo,
+    ) -> Result<Usage> {
         let mut freed = Usage::default();
         let mut entries: Vec<_> = entries.into_iter().collect();
         entries.sort_by_key(|(_, (mtime, _))| *mtime);
@@ -534,7 +561,7 @@ impl FileCache {
                     continue;
                 }
             }
-            match self.evict_candidate(&path, mtime, len) {
+            match self.evict_candidate(&path, mtime, len, io) {
                 Ok(Some(target)) => {
                     drop(guard);
                     Self::unlink_evicted(&target);
@@ -558,16 +585,19 @@ impl FileCache {
         path: &Path,
         mtime: SystemTime,
         len: u64,
+        io: &EvictionIo,
     ) -> std::io::Result<Option<PathBuf>> {
         let target = match std::fs::symlink_metadata(path) {
             Ok(md) if md.is_file() => {
-                if md.len() != len || md.modified()? != mtime {
+                if md.len() != len || (io.modified)(path, &md)? != mtime {
                     return Ok(None);
                 }
                 let target = self.evicted_dir().join(uuid::Uuid::new_v4().to_string());
-                match std::fs::rename(path, &target) {
+                match (io.rename)(path, &target) {
                     Ok(()) => Some(target),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.try_exists()? => {
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::NotFound && !(io.try_exists)(path)? =>
+                    {
                         None
                     }
                     Err(e) => return Err(e),
@@ -1432,21 +1462,42 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_unreadable_candidate_does_not_block_eviction_of_the_next_entry() {
-        let dir = tempdir("candidate-error");
-        let store = cache(&dir, 10);
-        let first = put(&store, "broken/first", 10, EVICT_MIN_AGE * 3);
-        let second = put(&store, "second", 10, EVICT_MIN_AGE * 2);
-        let scan = store.inventory().unwrap();
-        let parent = first.parent().unwrap();
-        std::fs::rename(parent, dir.0.join("moved")).unwrap();
-        std::fs::write(parent, b"not a directory").unwrap();
-
-        let error = store.evict_scanned(scan.entries).unwrap_err();
-        assert!(error.to_string().contains("broken/first"));
-        assert!(!second.exists());
-        assert!(store.accounting.lock().changes.is_none());
-        assert_eq!(store.usage_snapshot().bytes, 10);
+    fn failed_mtime_and_existence_checks_do_not_block_later_evictions() {
+        let mtime = EvictionIo {
+            modified: |path, md| {
+                if path.ends_with("first") {
+                    return Err(std::io::Error::other("mtime failed"));
+                }
+                md.modified()
+            },
+            ..EvictionIo::DISK
+        };
+        let existence = EvictionIo {
+            rename: |path, target| {
+                if path.ends_with("first") {
+                    return Err(std::io::ErrorKind::NotFound.into());
+                }
+                std::fs::rename(path, target)
+            },
+            try_exists: |_| Err(std::io::Error::other("existence check failed")),
+            ..EvictionIo::DISK
+        };
+        for (io, message) in [
+            (mtime, "mtime failed"),
+            (existence, "existence check failed"),
+        ] {
+            let dir = tempdir("candidate-error");
+            let store = cache(&dir, 10);
+            let first = put(&store, "first", 10, EVICT_MIN_AGE * 3);
+            let second = put(&store, "second", 10, EVICT_MIN_AGE * 2);
+            let scan = store.inventory().unwrap();
+            let error = store.evict_scanned_with(scan.entries, &io).unwrap_err();
+            assert!(error.to_string().contains(message));
+            assert!(first.exists());
+            assert!(!second.exists());
+            assert!(store.accounting.lock().changes.is_none());
+            assert_eq!(store.usage_snapshot().bytes, 10);
+        }
     }
 
     #[test]
