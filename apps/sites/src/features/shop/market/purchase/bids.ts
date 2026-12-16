@@ -146,9 +146,12 @@ function isBidsTrade(trade: Trade, bid: Bid): boolean {
   );
 }
 
+/** A time in milliseconds as the contracts hold it. */
+const wholeSeconds = (ms: number) => Math.floor(ms / 1000);
+
 /**
- * A legacy bid names itself by an id, and the Bid contract pays what it holds under it: that has to be the bidder, the price
- * and the token its owner confirmed, and still open.
+ * A legacy bid names itself by an id, and the Bid contract pays what it holds under it: that has to be the bidder, the price,
+ * the token and the expiry its owner confirmed, and still open.
  */
 async function checkLegacyBid(bid: Bid, contract: string): Promise<void> {
   const read = (functionName: "bidIndexByBidId" | "getBidByToken", args: readonly unknown[]) =>
@@ -163,7 +166,8 @@ async function checkLegacyBid(bid: Bid, contract: string): Promise<void> {
   }
   const [id, bidder, price, expiresAt] = held;
   if (id.toLowerCase() !== bid.blockchainId!.toLowerCase() || !sameAddress(bidder, bid.bidder) || price !== acceptablePrice(bid)) throw new OfferMismatchError();
-  if (expiresAt * 1000n <= BigInt(Date.now())) throw new OfferClosedError();
+  if (expiresAt <= BigInt(wholeSeconds(Date.now()))) throw new OfferClosedError();
+  if (!Number.isSafeInteger(bid.expiresAt) || expiresAt !== BigInt(wholeSeconds(bid.expiresAt))) throw new OfferMismatchError();
 }
 
 /**
@@ -193,7 +197,9 @@ export async function acceptBid(opts: {
     const marketplace = marketplaceForTrade({ contract: trade.contract, chainId: trade.chainId });
     if (!marketplace || !sameAddress(marketplace.address, bid.tradeContractAddress) || !isBidsTrade(trade, bid)) throw new OfferMismatchError();
     // It may have expired while its owner confirmed it: the approval would be for nothing.
-    if (trade.checks.expiration <= Date.now()) throw new OfferClosedError();
+    const { expiration } = trade.checks;
+    if (!Number.isSafeInteger(expiration)) throw new OfferMismatchError();
+    if (wholeSeconds(expiration) <= wholeSeconds(Date.now())) throw new OfferClosedError();
     await ensureApproval({ provider: opts.provider, review: opts.review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait });
     return acceptTrade({ provider: opts.provider, review: opts.review, trade, onSubmitted: opts.onSubmitted, wait: opts.wait });
   }

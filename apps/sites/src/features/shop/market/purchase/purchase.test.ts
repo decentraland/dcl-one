@@ -582,7 +582,19 @@ describe("bids are MANA only", () => {
       expect([refused.sends, refused.signs, refused.asked]).toEqual([0, 0, []]);
     });
 
+    it.each<[string, unknown]>([
+      ["is missing", undefined],
+      ["is text", "soon"],
+      ["is a fraction", Date.now() + 86_400_000.5],
+      ["is past what a number holds", Number.MAX_SAFE_INTEGER + 1],
+    ])("asks for no approval when the trade's expiry %s", async (_, expiration) => {
+      const refused = await accept((t) => ({ ...t, checks: { ...t.checks, expiration } }), { approved: [] });
+      expect((refused as { error?: unknown }).error).toBeInstanceOf(OfferMismatchError);
+      expect([refused.sends, refused.signs, refused.asked]).toEqual([0, 0, []]);
+    });
+
     it.each<[string, (t: Trade) => unknown]>([
+      ["expires within this very second", (t) => ({ ...t, checks: { ...t.checks, expiration: Math.floor(Date.now() / 1000) * 1000 + 999 } })],
       ["expired while its owner confirmed it", (t) => ({ ...t, checks: { ...t.checks, expiration: Date.now() - 1 } })],
       ["isn't there any more", () => null],
     ])("asks for no approval when the offer %s", async (_, over) => {
@@ -650,6 +662,7 @@ describe("bids are MANA only", () => {
     ["is from another bidder", { bidder: BOOK.creator }, OfferMismatchError],
     ["is another one", { id: `0x${"34".repeat(32)}` }, OfferMismatchError],
     ["has expired", { expiresAt: 1n }, OfferClosedError],
+    ["ends at another time", { expiresAt: BigInt(Math.floor(LEGACY_BID_ROW.expiresAt / 1000)) + 1n }, OfferMismatchError],
     ["can't be read", null, "couldn't check this offer on chain"],
   ])("sends nothing when the legacy bid the Bid contract holds %s", async (_, held, error) => {
     const wallet = fakeWallet();

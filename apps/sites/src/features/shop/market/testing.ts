@@ -85,8 +85,13 @@ export function legacyBidStub(bid: Bid, held: { id?: string; bidder?: string; pr
   return {
     [LEGACY_BID[bid.chainId]!.address]: {
       abi: LEGACY_BID_ABI,
-      answer: (fn) =>
-        fn === "bidIndexByBidId" ? 3n : [held.id ?? bid.blockchainId, held.bidder ?? bid.bidder, held.price ?? BigInt(bid.price), held.expiresAt ?? BigInt(Math.floor(Date.now() / 1000) + 3_600)],
+      answer: (fn, args) => {
+        const asked = args.map((a) => String(a).toLowerCase()).join();
+        if (fn === "bidIndexByBidId" && asked === bid.blockchainId) return 3n;
+        // Only the bid's own token, at the index its id has.
+        if (fn !== "getBidByToken" || asked !== `${bid.contractAddress.toLowerCase()},${bid.tokenId},3`) throw new Error(`the Bid contract holds nothing for ${fn}(${asked})`);
+        return [held.id ?? bid.blockchainId, held.bidder ?? bid.bidder, held.price ?? BigInt(bid.price), held.expiresAt ?? BigInt(Math.floor(bid.expiresAt / 1000))];
+      },
     },
   };
 }
