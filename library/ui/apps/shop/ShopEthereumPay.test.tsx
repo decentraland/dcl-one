@@ -752,3 +752,118 @@ describe('ShopEthereumSend', () => {
     expect(onClose).toHaveBeenCalledOnce()
   })
 })
+
+/** The states an email account meets on its way through a purchase on Ethereum. */
+describe('a purchase on Ethereum that cannot go straight on', () => {
+  const ADDRESS = '0x1111111111111111111111111111111111111111'
+  const shortEth = funds({ eth: { likelyFee: micro(1200), maxFee: micro(3800), balance: 0n } })
+  const review = {
+    item: { name: 'Parcel 1,2', kind: 'LAND' },
+    spender: 'the Marketplace',
+    price: 120n * MANA,
+    fee: { likely: micro(1200), max: micro(3800) },
+    steps: ['approve', 'buy'],
+    onClose: noop
+  } as const
+
+  it('should say where to send ETH when the account is short and nothing sells it', async () => {
+    const onRetry = vi.fn()
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+    render(<ShopEthereumChecks subject="This LAND" funds={shortEth} address={ADDRESS} onContinue={noop} onRetry={onRetry} onClose={noop} />)
+    expect(screen.getByText(ADDRESS)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Copy address' }))
+    expect(writeText).toHaveBeenCalledWith(ADDRESS)
+    expect(await screen.findByText('Address copied')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(onRetry).toHaveBeenCalledOnce()
+    vi.unstubAllGlobals()
+  })
+
+  it.each([
+    ['MANA', funds({ mana: { needed: 120n * MANA, balance: 40n * MANA } })],
+    ['MANA and ETH', funds({ mana: { needed: 120n * MANA, balance: 40n * MANA }, eth: { likelyFee: micro(1200), maxFee: micro(3800), balance: 0n } })]
+  ])('should name what to send when %s is short and nothing here sells it', (what, held) => {
+    render(<ShopEthereumChecks subject="This LAND" funds={held} address={ADDRESS} onContinue={noop} onRetry={noop} onClose={noop} />)
+    expect(screen.getByText(`Add ${what} to your account`)).toBeVisible()
+    expect(screen.getByText(new RegExp(`Send ${what} on Ethereum to this address`))).toBeVisible()
+  })
+
+  it.each([
+    ['the ETH covers the fee', funds(), undefined],
+    ['the ETH could not be read', funds({ eth: { likelyFee: micro(1200), maxFee: micro(3800), balance: null } }), undefined],
+    ['ETH can be bought here', shortEth, noop]
+  ] as const)('should not show the address when %s', (_when, held, onBuyEth) => {
+    render(
+      <ShopEthereumChecks subject="This LAND" funds={held} address={ADDRESS} onBuyEth={onBuyEth} onContinue={noop} onRetry={noop} onClose={noop} />
+    )
+    expect(screen.queryByText(ADDRESS)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['history', 'Allow site data for this page, free up storage, or use another browser.'],
+    ['changed', 'Close this and review it again.']
+  ] as const)('should say what to do and offer no way to confirm when it is blocked by %s', (blocked, text) => {
+    const onConfirm = vi.fn()
+    const onClose = vi.fn()
+    render(<ShopEthereumReview {...review} quoted={1n} blocked={blocked} onConfirm={onConfirm} onClose={onClose} />)
+    expect(screen.getByRole('alert')).toHaveTextContent(text)
+    expect(screen.queryByRole('button', { name: /authorize|buy/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(onClose).toHaveBeenCalledOnce()
+    expect(onConfirm).not.toHaveBeenCalled()
+  })
+
+  it('should ask to accept a price that is not the one the page showed, and again when it moves again', () => {
+    const onConfirm = vi.fn()
+    const { rerender } = render(<ShopEthereumReview {...review} quoted={100n * MANA} onConfirm={onConfirm} />)
+    const buy = () => screen.getByRole('button', { name: 'Authorize and buy' })
+    expect(screen.getByRole('alert')).toHaveTextContent('It was 100 MANA and it is now 120 MANA.')
+    expect(buy()).toBeDisabled()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Buy at the new price' }))
+    fireEvent.click(buy())
+    expect(onConfirm).toHaveBeenCalledOnce()
+    rerender(<ShopEthereumReview {...review} price={130n * MANA} quoted={100n * MANA} onConfirm={onConfirm} />)
+    expect(screen.getByRole('checkbox', { name: 'Buy at the new price' })).not.toBeChecked()
+    expect(buy()).toBeDisabled()
+  })
+
+  it('should ask nothing when the price is the one the page showed', () => {
+    render(<ShopEthereumReview {...review} quoted={120n * MANA} onConfirm={noop} />)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Authorize and buy' })).toBeEnabled()
+  })
+
+  it('should offer a new try only for a purchase Ethereum no longer knows', () => {
+    const onTryAgain = vi.fn()
+    const onCheckAgain = vi.fn()
+    const { rerender } = render(<ShopEthereumSend state={{ kind: 'unconfirmed' }} onTryAgain={onTryAgain} onCheckAgain={onCheckAgain} onClose={noop} />)
+    const send = screen.getByTestId('ethereum-send')
+    expect(send).toHaveTextContent("you can't be charged for both")
+    expect(screen.queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(onTryAgain).toHaveBeenCalledOnce()
+    rerender(<ShopEthereumSend state={{ kind: 'unconfirmed' }} onCheckAgain={onCheckAgain} onClose={noop} />)
+    expect(send).toHaveTextContent('It can still go through')
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(onCheckAgain).toHaveBeenCalledOnce()
+  })
+
+  it('should not confirm a new fee once the listing changed', () => {
+    const onConfirmFee = vi.fn()
+    render(
+      <ShopEthereumSend
+        changed
+        state={{ kind: 'fee-moved', steps: [{ step: 'buy', state: 'waiting' }], confirmedMax: micro(3800), fee: { likely: micro(4000), max: micro(6000) }, ethBalance: micro(21000) }}
+        onConfirmFee={onConfirmFee}
+        onClose={noop}
+      />
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent('This listing changed')
+    expect(screen.getByRole('button', { name: 'Confirm the new fee' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm the new fee' }))
+    expect(onConfirmFee).not.toHaveBeenCalled()
+  })
+})

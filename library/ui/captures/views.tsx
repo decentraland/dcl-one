@@ -3,6 +3,7 @@
 import type { ReactNode } from 'react'
 import {
   ShopEthereumChecks,
+  ShopEthereumNotice,
   ShopEthereumReview,
   ShopEthereumSend,
   type ShopEthereumFunds,
@@ -28,6 +29,7 @@ const micro = (n: number) => BigInt(n) * 10n ** 12n
 const PRICE = 13_500n * MANA
 // Cards load only https or root-relative images: the capture page serves the gallery's pictures
 // (gallery/src/examples/assets) at /assets/.
+const ACCOUNT = '0x1234567890abcdef1234567890abcdef12345678'
 const ITEM: ShopEthereumItem = {
   name: 'Sunset Estate',
   kind: 'Estate',
@@ -110,6 +112,22 @@ const SHOP_ETHEREUM: CaptureView[] = [
     )
   },
   {
+    id: 'shop/ethereum/checks-no-eth',
+    title: 'Checks: no ETH for the fee, and nothing here sells it: where to send some',
+    shows: ['Add ETH to your account', 'Copy address', 'Check again'],
+    render: () => (
+      <ShopEthereumChecks
+        subject={SUBJECT}
+        funds={funds(15_000n * MANA, 0n)}
+        address={ACCOUNT}
+        onContinue={noop}
+        onBuyMana={noop}
+        onRetry={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
     id: 'shop/ethereum/review',
     title: 'Review: authorize the MANA, then buy',
     shows: ['Authorize MANA: lets the Marketplace spend the 13,500 MANA.', 'Authorize and buy'],
@@ -118,6 +136,60 @@ const SHOP_ETHEREUM: CaptureView[] = [
         item={ITEM}
         spender="the Marketplace"
         price={PRICE}
+        fee={{ likely: micro(1200), max: micro(3800) }}
+        steps={['approve', 'buy']}
+        usd={USD}
+        onConfirm={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/review-price-moved',
+    title: 'Review: the price is not the one the page showed',
+    shows: ['It was 13,500 MANA and it is now 14,000 MANA.', 'Buy at the new price'],
+    render: () => (
+      <ShopEthereumReview
+        item={ITEM}
+        spender="the Marketplace"
+        price={14_000n * MANA}
+        quoted={PRICE}
+        fee={{ likely: micro(1200), max: micro(3800) }}
+        steps={['approve', 'buy']}
+        usd={USD}
+        onConfirm={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/review-changed',
+    title: 'Review: the listing changed while it was open',
+    shows: ['This listing changed', 'Close this and review it again.'],
+    render: () => (
+      <ShopEthereumReview
+        item={ITEM}
+        spender="the Marketplace"
+        price={PRICE}
+        blocked="changed"
+        fee={{ likely: micro(1200), max: micro(3800) }}
+        steps={['approve', 'buy']}
+        usd={USD}
+        onConfirm={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/review-no-history',
+    title: 'Review: the browser cannot keep what is sent',
+    shows: ["This browser can't keep your purchases", 'Allow site data for this page'],
+    render: () => (
+      <ShopEthereumReview
+        item={ITEM}
+        spender="the Marketplace"
+        price={PRICE}
+        blocked="history"
         fee={{ likely: micro(1200), max: micro(3800) }}
         steps={['approve', 'buy']}
         usd={USD}
@@ -293,6 +365,12 @@ const SHOP_ETHEREUM: CaptureView[] = [
     )
   },
   {
+    id: 'shop/ethereum/notice-unread',
+    title: 'The listing could not be read',
+    shows: ["This listing couldn't be read", 'Try again'],
+    render: () => <ShopEthereumNotice reason="listing-unread" onRetry={noop} onClose={noop} />
+  },
+  {
     id: 'shop/ethereum/failed',
     title: 'The purchase failed on the network',
     shows: ['Buy turned down fee spent · 0.0011 ETH'],
@@ -342,9 +420,29 @@ const SHOP_ETHEREUM: CaptureView[] = [
   },
   {
     id: 'shop/ethereum/unconfirmed',
-    title: 'Sent, but not confirmed yet',
-    shows: ["Ethereum hasn't confirmed your purchase yet."],
-    render: () => <ShopEthereumSend state={{ kind: 'unconfirmed' }} txUrl={TX} onClose={noop} />
+    title: 'Not confirmed yet: look for it again',
+    shows: ['It can still go through', 'Check again'],
+    render: () => (
+      <ShopEthereumSend
+        state={{ kind: 'unconfirmed' }}
+        txUrl={TX}
+        onCheckAgain={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/unconfirmed-lost',
+    title: 'Ethereum no longer knows the purchase: try again in its place',
+    shows: ["you can't be charged for both", 'Try again'],
+    render: () => (
+      <ShopEthereumSend
+        state={{ kind: 'unconfirmed' }}
+        txUrl={TX}
+        onTryAgain={noop}
+        onClose={noop}
+      />
+    )
   }
 ]
 

@@ -41,7 +41,7 @@ import { categoryHref, genderHref, rarityHref, smartHref } from "@shop/discovery
 import { genderIcon, slotIcon } from "../discovery/lib/itemIcons";
 import { listingKey } from "@shop/discovery/lib/listingKey";
 import { ManaAmount } from "../discovery/components/PriceTag";
-import { detailRouteFor } from "@shop/discovery/lib/routes";
+import { detailRouteFor, myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { isListingForSale } from "@shop/discovery/lib/pricing";
 import { MAX_SUPPLY, rarityDescription, rarityLabel } from "@shop/discovery/lib/rarity";
 import { recordViewed } from "../discovery/lib/recently-viewed";
@@ -50,6 +50,7 @@ import { offerStockShown, saleUnitsHint } from "@shop/discovery/lib/sale";
 import { mergeSuggestions, SUGGESTIONS_TARGET } from "@shop/discovery/lib/suggestions";
 
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
+import { useEthereumPay, useSendsOnEthereum } from "./lib/useEthereumPay";
 import { useReadOnClose } from "./lib/useReadOnClose";
 import {
   fetchClassicItemOrders,
@@ -327,8 +328,6 @@ export default function ItemDetail() {
   // Resales, bids, owner actions, LAND, owners and sales are the Marketplace (market/access.tsx), by audience
   // (access-rule.ts): spending Polygon MANA (resales, offers) is "mana", what anyone may see (owners, sales, LAND) is
   // "everyone", and selling or anything on Ethereum is "web3". Off, the page is the old shop's: the item and its sale.
-  const marketplaceAccess = useMarketplaceAccess("mana");
-  const marketplace = marketplaceAccess === "on";
   const publicAccess = useMarketplaceAccess("everyone");
   const marketplacePublic = publicAccess === "on";
   const marketplaceWeb3 = useMarketplaceAccess("web3") === "on";
@@ -360,6 +359,13 @@ export default function ItemDetail() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const tokenQ = useShopQuery(isTokenRoute && validContract ? ["token", contractAddress, routeTokenId] : null, (signal) => fetchTokenById(contractAddress, routeTokenId!, shopReads(signal)), { staleMs: 0 });
+  // The page of a token on Ethereum counts an email account that can pay for it here as one that holds MANA: by the
+  // token's own row, never by the placeholder shown until it is read.
+  const sendsOnEthereum = useSendsOnEthereum(isTokenRoute ? tokenQ.data?.chainId : null);
+  const marketplaceAccess = useMarketplaceAccess("mana", { sendsOnEthereum });
+  const marketplace = marketplaceAccess === "on";
+
   // Without the Marketplace the item's price is its creator's primary sale only: never a resale in its place.
   const listingScope = marketplace ? "all" : "primary";
   const listingQ = useShopQuery(
@@ -369,7 +375,6 @@ export default function ItemDetail() {
     // lands. Never the other way: a resale read under the Marketplace is dropped the moment it is off.
     { staleMs: 0, keepPrevious: marketplace },
   );
-  const tokenQ = useShopQuery(isTokenRoute && validContract ? ["token", contractAddress, routeTokenId] : null, (signal) => fetchTokenById(contractAddress, routeTokenId!, shopReads(signal)), { staleMs: 0 });
   const ownedQ = useShopQuery(isTokenRoute && validContract && account ? ["owned-token", contractAddress, routeTokenId, account] : null, (signal) => fetchOwnedToken(account!, contractAddress, routeTokenId!, shopReads(signal)), { staleMs: 0 });
   const collectionQ = useShopQuery(validContract ? ["collection-meta", contractAddress] : null, (signal) => fetchCollection(contractAddress, shopReads(signal)), { staleMs: 5 * 60_000 });
   const ownedCountQ = useShopQuery(!isTokenRoute && validContract && account && routeItemId ? ["owned-count", contractAddress, routeItemId, account] : null, (signal) => fetchOwnedItemCount(account!, contractAddress, routeItemId!, shopReads(signal)), { staleMs: 30_000 });
@@ -654,6 +659,35 @@ export default function ItemDetail() {
     setBuyingOrder(null);
     readIfOrdered();
   };
+  const orderQuote = offer ? offerQuote(offer, "mana") : null;
+  // The token an email account buys here, as the page prices it: its classic order, or the trade the node quoted.
+  const ethereumPrice = orderQuote?.method === "mana" ? orderQuote.amount : null;
+  const onEthereum = useEthereumPay({
+    listing:
+      sendsOnEthereum && forSale && routeTokenId && ethereumPrice !== null && (legacyOrder || listingRef.tradeId)
+        ? {
+            tradeId: legacyOrder ? null : (listingRef.tradeId ?? null),
+            chainId: current.chainId,
+            contractAddress,
+            tokenId: routeTokenId,
+            // The order's own price is what is paid; the page shows the node's quote for it.
+            price: (legacyOrder ? BigInt(legacyOrder.price) : ethereumPrice) as ManaWei,
+            quoted: ethereumPrice,
+            marketplaceAddress: legacyOrder?.marketplaceAddress,
+          }
+        : null,
+    manaQuote: legacyOrder ? null : ethereumPrice,
+    subject: current.category === "ens" ? "This NAME" : "This item",
+    item: {
+      // The copy being bought, as the page's heading names it: no wallet window says which one.
+      name: current.issuedId ? `${current.name} #${current.issuedId}` : current.name,
+      kind: current.category === "ens" ? "NAME" : current.category === "emote" ? "Emote" : "Wearable",
+      image: current.thumbnail,
+      rarity: knownRarity(current.rarity),
+    },
+    onRead: invalidateShopQueries,
+    onMyItems: () => navigate(myItemsRouteFor([current.category])),
+  });
   // Buy now's dialog (upstream's BuyModal); `resume` when the page is back from the credits top-up it started. The query
   // alone opens nothing: only this tab's record of the purchase this account confirmed does (credits/returns.ts).
   // Its line and offer are kept from when it opened (`line`), or, back from a top-up, from when the page first has them.
@@ -788,7 +822,6 @@ export default function ItemDetail() {
   const resales = (resalesQ.data ?? []).filter((r) => r.tokenId !== routeTokenId || !isTokenRoute);
   const params2 = { contractAddress, tokenId: routeTokenId ?? "" };
 
-  const orderQuote = offer ? offerQuote(offer, "mana") : null;
   const onBuy = (method: PaymentMethod) => {
     if (!cartInput) return;
     if (legacyOrder && method === "mana" && offer && offerSettlementKey(offer, "mana")?.call.kind === "one") {
@@ -1112,6 +1145,7 @@ export default function ItemDetail() {
                   revalidation={offersRevalidation(offers.status, offers.retry)}
                   onRetry={purchase.kind === "pending" ? () => identityReads.forEach((q) => q.refetch()) : offers.retry}
                   onBuy={onBuy}
+                  onEthereum={onEthereum.offered ? onEthereum : null}
                   onAddToCart={onAddToCart}
                   onBuyNow={inPlace && liveBuyLine ? () => setBuyNow({ resume: null, line: liveBuyLine, reviewed: reviewKey }) : undefined}
                 />
@@ -1232,7 +1266,7 @@ export default function ItemDetail() {
         />
       ) : null}
 
-      {offering && offerOn ? <OfferEntry contractAddress={contractAddress} on={offerOn} owned={owns} creator={current.creator || null} onClose={() => setOffering(false)} /> : null}
+      {offering && offerOn ? <OfferEntry contractAddress={contractAddress} on={offerOn} owned={owns} creator={current.creator || null} sendsOnEthereum={sendsOnEthereum} onClose={() => setOffering(false)} /> : null}
 
       {/* A token route waits for its token: until then the category is the placeholder's, and LAND has its
           own sales table. */}
@@ -1256,6 +1290,7 @@ export default function ItemDetail() {
 
       {!isLand ? <PhotoReel contractAddress={contractAddress} itemId={pageItemId} /> : null}
 
+      {onEthereum.dialog}
       <DialogBoundary
         onClose={() => {
           setBuyNow(null);
