@@ -16216,6 +16216,11 @@ A mismatch causes the reader to consult its own current state before installing
 anything. PostgreSQL bounds the combined statement at 400 ms or the session's
 shorter timeout. The client caps the whole probe at 500 ms including pool
 acquisition. On failure each reader checks its own source independently.
+For worker `shared-cache-probe`, `dcl_job_duration_seconds` includes pool
+acquisition and `dcl_job_runs_total` counts success, timeout (including
+PostgreSQL query cancellation) and other errors. The counter
+`dcl_shared_cache_fallback_batches_total` counts failed batches sent to
+readers, once per batch regardless of reader count or coalescing.
 Signals wait at least one second after a pass finishes. During shutdown,
 readers finish in-flight work within the normal job shutdown deadline.
 The previously installed generation remains in effect until its owner successfully applies a refresh.

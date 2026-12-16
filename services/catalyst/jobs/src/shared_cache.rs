@@ -62,6 +62,7 @@ impl Batch {
         };
         let cancel = jobs.root_token();
         jobs.observe("shared-cache", async move {
+            let metrics = PeriodicJob::new("shared-cache-probe");
             let mut failed = false;
             loop {
                 tokio::select! {
@@ -76,7 +77,10 @@ impl Batch {
                         columns.push(expression);
                     }
                 }
+                let start = Instant::now();
+                let pass = metrics.begin();
                 let result = probe(&pool, query).await;
+                pass.finish(probe_outcome(&result), start.elapsed());
                 if let Err(error) = &result
                     && !failed
                 {
@@ -87,9 +91,22 @@ impl Batch {
                 if updates.send(result.ok().map(Arc::new)).is_err() {
                     break;
                 }
+                if failed {
+                    crate::instrumentation::cache_fallback();
+                }
             }
         });
         batch
+    }
+}
+
+fn probe_outcome(result: &sqlx::Result<PgRow>) -> &'static str {
+    match result {
+        Ok(_) => "success",
+        Err(sqlx::Error::PoolTimedOut) => "timeout",
+        // PostgreSQL uses query_canceled when the statement deadline expires.
+        Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("57014") => "timeout",
+        Err(_) => "error",
     }
 }
 
@@ -285,10 +302,9 @@ mod tests {
         query.push("1");
         tokio::time::pause();
         let start = Instant::now();
-        assert!(matches!(
-            probe(&pool, query).await,
-            Err(sqlx::Error::PoolTimedOut)
-        ));
+        let result = probe(&pool, query).await;
+        assert_eq!(probe_outcome(&result), "timeout");
+        assert!(matches!(result, Err(sqlx::Error::PoolTimedOut)));
         // Tokio rounds a deadline up to the next millisecond tick.
         assert!(
             (Duration::from_millis(500)..=Duration::from_millis(501)).contains(&start.elapsed())
@@ -314,12 +330,16 @@ mod tests {
                 .unwrap();
             let mut query = probe_query();
             query.push("current_setting('statement_timeout'), pg_backend_pid()");
-            let settings = probe(&pool, query).await.unwrap();
+            let result = probe(&pool, query).await;
+            assert_eq!(probe_outcome(&result), "success");
+            let settings = result.unwrap();
             assert_eq!(settings.get::<String, _>(0), expected);
             let pid: i32 = settings.get(1);
             let mut slow = probe_query();
             slow.push("pg_sleep(3)");
-            let error = probe(&pool, slow).await.unwrap_err();
+            let result = probe(&pool, slow).await;
+            assert_eq!(probe_outcome(&result), "timeout");
+            let error = result.unwrap_err();
             assert_eq!(
                 error.as_database_error().unwrap().code().as_deref(),
                 Some("57014")
@@ -399,6 +419,12 @@ mod tests {
         let Some(pool) = catalyst_db::scratch::pool(1).await else {
             return;
         };
+        let recorder = dcl_metrics::Registry::new(&[crate::instrumentation::FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let _local = dcl_metrics::set_default_local_recorder(&recorder);
         let jobs = Jobs::new();
         jobs.watch_cache(
             &pool,
@@ -447,5 +473,20 @@ mod tests {
         );
         assert!(reports[2].last_error.is_none());
         assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+        let body = recorder.handle().render();
+        let count = |name: &str| {
+            body.lines()
+                .find_map(|line| line.strip_prefix(name))
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+        };
+        let failures = count(r#"dcl_job_runs_total{worker="shared-cache-probe",outcome="error"} "#);
+        assert!(failures >= 2);
+        assert_eq!(count("dcl_shared_cache_fallback_batches_total "), failures);
+        assert_eq!(
+            count(r#"dcl_job_duration_seconds_count{worker="shared-cache-probe"} "#),
+            failures
+        );
     }
 }
