@@ -41,16 +41,20 @@ Set the same comma-separated `FLEET_JOBS_REQUIRE` list on every primary and
 standby. Before registering the corresponding work, serve rejects a missing
 required local capability. Plain API replicas ignore the requirements.
 
-A single-process `NODE_POSTURE=mirror` primary with an empty list retains
-its NAME source and follows `OPS_WRITES_ENABLED` for usage collection and
-folding. With job leases disabled, partial providers can run without a list.
+A single-process primary keeps its configured world ownership sources and
+Credits usage mode with or without a named posture. Requiring mail delivery,
+for example, leaves both choices intact. Explicit requirements always apply
+to the capabilities they name.
 
-Before upgrading any other leased primary or adding a standby, declare
-each single world source and use `credits-usage-collect` for a read-only
-usage index. Use `world-names,world-ens,credits-usage-fold` when all three
-are needed. Update the usage mode when changing write permissions. Stop the
-old primary before starting its replacement. Keep the same explicit list on
-every contender even when the configured API process count is one.
+With leases enabled, standbys and nodes with multiple API processes must
+declare any single world source and use `credits-usage-collect` for a
+read-only usage index. Use `world-names,world-ens,credits-usage-fold` when
+all three are needed. Update a declared usage mode when changing write
+permissions. Without leases, partial providers can run without a list.
+
+A process count of one cannot detect a separate standby or a replacement
+that overlaps the primary. Set the same explicit list on every contender
+before allowing overlap, even when each process reports a count of one.
 
 | Requirement | Local prerequisite |
 | --- | --- |

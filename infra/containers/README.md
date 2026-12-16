@@ -467,6 +467,17 @@ describes cache scope, trust boundaries, stale-entry replacement and retention.
 - Scene streaming keys (`/scene-stream-access`, the Admin Toolkit's "Live stream") are LiveKit Ingress RTMP endpoints: the APIs ask the external LiveKit's Ingress service for one and hand out the `url` and `stream_key` it answers. The deployment runs [LiveKit Ingress](https://github.com/livekit/ingress) beside its LiveKit server, both on one Redis: the server's config sets `redis` and `ingress.rtmp_base_url` (the public `rtmp://<host>:<port>/x` a streaming app pushes to), and the ingress config sets the same `api_key`/`api_secret` and `redis`, `ws_url` (the server's signaling URL), `rtmp_port` (public TCP) and `whip_port: -1` (the APIs create RTMP ingresses only). Without Redis, `/scene-stream-access` answers 500 (`ingress not connected (redis required)`); with Redis but no ingress process, it hands out keys that nothing listens for. The ingress refuses a stream with `server capacity exceeded` unless `cpu_cost.min_idle_ratio` of the machine's CPU (default 30%) stays idle after the stream's `rtmp_cpu_cost`. `tooling/dev.py` runs the same pair locally.
 - Run `schema apply` (empty) or `schema migrate` as a job before the new API. Never reset an existing database.
 
+**Fleet job upgrade.** A single primary keeps its configured providers, including
+when `NODE_POSTURE` is unset. Before adding a standby, increasing
+`FLEET_API_PROCESSES` or overlapping two versions, set the same
+[`FLEET_JOBS_REQUIRE` list](../../docs/adr/2026-12-11-fleet-jobs-standby.md#checking-fleet-capabilities)
+on both versions that support it. Leased standbys and multi-process nodes
+refuse startup for partial world owner reconciliation without `world-names`
+or `world-ens`. Select `world-names` for a NAME reader without ENS, such as
+one configured through `MARKETPLACE_NFT_INDEX_ENABLED` or `MARKETPLACE_SUBGRAPH_URL`.
+A collection-only Credits fleet with `CREDITS_USAGE_INDEX_ENABLED=true`
+and `OPS_WRITES_ENABLED=false` requires `credits-usage-collect`.
+
 Event poster upgrade: run `catalyst schema migrate` before deploying the API. Step `0050_explore_poster_avif` allows mirrored AVIF posters to be stored with their detected media type and preserves existing poster rows.
 
 Sign-in identity upgrade: run `catalyst schema migrate` before deploying the API. Step `0051_explore_auth_identity_request_id` adds the nullable `auth_request_id` that binds a parked identity to its deep-link request; parked identities stay unbound. Sites binds only Creator Hub sign-ins, whose pickup must then send `x-identity-verifier`.

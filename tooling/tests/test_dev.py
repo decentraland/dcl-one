@@ -1156,10 +1156,10 @@ class DevTest(unittest.TestCase):
             # Never on the mirror profile, which settles on Polygon, even when the shell's environment has it.
             self.assertNotIn('VITE_SHOP_NAME_SIMULATION', dev.runtime_env({**self.config, 'profile': 'mirror'}))
 
-    def test_only_online_profiles_require_the_world_names_provider(self):
+    def test_online_profiles_leave_fleet_requirements_to_the_operator(self):
         for profile in ('mirror', 'testnet'):
             env = dev.runtime_env({**self.config, 'profile': profile})
-            self.assertEqual(env['FLEET_JOBS_REQUIRE'], 'world-names')
+            self.assertNotIn('FLEET_JOBS_REQUIRE', env)
             self.assertTrue(env['MARKETPLACE_SUBGRAPH_URL'])
         self.assertNotIn('FLEET_JOBS_REQUIRE', dev.runtime_env({**self.config, 'profile': 'offline'}))
 

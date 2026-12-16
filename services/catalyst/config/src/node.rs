@@ -223,9 +223,9 @@ pub struct NodeConfig {
     #[arg(long, env = "FLEET_JOBS_STANDBY", default_value_t = false, action = clap::ArgAction::Set)]
     pub fleet_jobs_standby: bool,
     /// Comma-separated capabilities required on each serve that runs fleet jobs.
-    /// Use the same list on primary and standby. A single world source or
-    /// read-only usage index needs an explicit mode on lease contenders,
-    /// except for the built-in single-primary mirror defaults.
+    /// Use the same list on primary and standby. Leased standbys and nodes
+    /// with multiple API processes must declare a single world source or a
+    /// read-only usage index. Explicit requirements apply on every contender.
     #[arg(long, env = "FLEET_JOBS_REQUIRE", value_delimiter = ',')]
     pub fleet_jobs_require: Vec<FleetRequirement>,
 
@@ -334,29 +334,21 @@ impl NodeConfig {
         Ok(())
     }
 
-    // Even a single API process can overlap its replacement during rollout.
-    fn contends_for_fleet_leases(&self) -> bool {
-        self.runs_fleet_jobs() && self.job_leases_enabled
-    }
-
-    // The mirror preset selects NAME ownership and follows OPS_WRITES_ENABLED
-    // for usage. Preserve these defaults on a standalone primary. A standby,
-    // multiple API processes or any explicit list requires the fleet contract.
-    fn uses_mirror_defaults(&self) -> bool {
-        self.fleet_jobs_enabled
-            && !self.fleet_jobs_standby
-            && self.fleet_api_processes == 1
-            && self.fleet_jobs_require.is_empty()
-            && self.node_posture.as_deref().map(str::trim) == Some("mirror")
+    // A lone primary keeps its configured providers regardless of posture.
+    // Explicit capabilities are always checked separately, including during
+    // a rolling replacement where both processes may report a count of one.
+    fn requires_explicit_modes(&self) -> bool {
+        self.runs_fleet_jobs()
+            && self.job_leases_enabled
+            && (self.fleet_jobs_standby || self.fleet_api_processes > 1)
     }
 
     pub fn check_world_owner_sources(&self, names: bool, ens: bool) -> anyhow::Result<()> {
         use FleetRequirement::{WorldEns, WorldNames};
         self.check_fleet_requirement(WorldNames, names)?;
         self.check_fleet_requirement(WorldEns, ens)?;
-        if self.contends_for_fleet_leases()
+        if self.requires_explicit_modes()
             && names != ens
-            && !(names && self.uses_mirror_defaults())
             && !self.fleet_jobs_require.contains(&WorldNames)
             && !self.fleet_jobs_require.contains(&WorldEns)
         {
@@ -371,10 +363,9 @@ impl NodeConfig {
         use FleetRequirement::{CreditsUsageCollect, CreditsUsageFold};
         self.check_fleet_requirement(CreditsUsageFold, configured && writer)?;
         self.check_fleet_requirement(CreditsUsageCollect, configured && !writer)?;
-        if self.contends_for_fleet_leases()
+        if self.requires_explicit_modes()
             && configured
             && !writer
-            && !self.uses_mirror_defaults()
             && !self.fleet_jobs_require.contains(&CreditsUsageCollect)
         {
             anyhow::bail!(
@@ -601,12 +592,29 @@ mod tests {
             cfg.fleet_jobs_standby = standby;
             cfg.fleet_api_processes = processes;
             cfg.fleet_jobs_require.clear();
-            assert!(cfg.check_world_owner_sources(false, true).is_err());
-            assert!(cfg.check_world_owner_sources(true, false).is_err());
+            let needs_mode = standby || processes > 1;
+            assert_eq!(
+                cfg.check_world_owner_sources(false, true).is_err(),
+                needs_mode
+            );
+            assert_eq!(
+                cfg.check_world_owner_sources(true, false).is_err(),
+                needs_mode
+            );
             cfg.check_world_owner_sources(true, true).unwrap();
             cfg.check_world_owner_sources(false, false).unwrap();
-            assert!(cfg.check_usage_mode(true, false).is_err());
+            assert_eq!(cfg.check_usage_mode(true, false).is_err(), needs_mode);
             cfg.check_usage_mode(true, true).unwrap();
+            cfg.fleet_jobs_require = vec![NotificationMail];
+            assert!(
+                cfg.check_fleet_requirement(NotificationMail, false)
+                    .is_err()
+            );
+            assert_eq!(
+                cfg.check_world_owner_sources(true, false).is_err(),
+                needs_mode
+            );
+            assert_eq!(cfg.check_usage_mode(true, false).is_err(), needs_mode);
             cfg.check_usage_mode(false, false).unwrap();
             cfg.fleet_jobs_require = vec![WorldNames, CreditsUsageCollect];
             cfg.check_world_owner_sources(true, false).unwrap();
