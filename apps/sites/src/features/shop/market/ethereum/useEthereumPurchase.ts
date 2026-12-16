@@ -4,7 +4,7 @@
 // Its state lives in a store per account and purchase (`purchase.ts`): closing and reopening the dialog on the same item
 // comes back to the same purchase, and a reload comes back to what the records say was sent. Another account signing in,
 // or a sign-out, ends the previous account's stores: nothing more is sent from them, and their balances aren't kept.
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 
 import type { ShopEthereumFunds, ShopEthereumSendState, ShopEthereumStep, ShopEthereumUsd } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -102,7 +102,8 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
     // A purchase is the same purchase while its key is: a new object for the same item reuses its store, which adopts it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, account, chainId, purchase && chainId !== null ? purchaseKey(purchase, chainId) : null, host, env]);
-  useEffect(() => {
+  // In the layout phase, and before the caller's own: a dialog that reads again as it opens reviews what it was given now.
+  useLayoutEffect(() => {
     if (store && purchase) store.adopt(purchase);
   }, [store, purchase]);
   useEffect(() => {

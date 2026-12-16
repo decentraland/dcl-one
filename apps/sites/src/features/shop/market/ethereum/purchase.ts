@@ -280,6 +280,13 @@ export class EthereumPurchaseStore {
     return isUsdPegged(venue) && purchase.kind === "trade" ? (purchase.manaQuote ?? amount) : amount;
   }
 
+  /** The price to show for what was bought, when its record kept none: an Estate's order says it before its fingerprint is read. */
+  private askedPrice(): bigint {
+    const venue = venueOf(this.purchase, this.deps.account, this.deps.chainId);
+    if (venue) return this.priceOf(this.purchase, venue);
+    return this.purchase.kind === "legacy" && /^\d+$/.test(this.purchase.order.price) ? BigInt(this.purchase.order.price) : 0n;
+  }
+
   /** The head, no older than this purchase's last mined step; null when no node answers one. */
   private head(): Promise<bigint | null> {
     const { account, chainId, records, sleep } = this.deps;
@@ -603,8 +610,7 @@ export class EthereumPurchaseStore {
       return true;
     }
     if (buy?.outcome === "success") {
-      const venue = venueOf(this.purchase, account, chainId);
-      const price = buy.price !== undefined ? BigInt(buy.price) : venue ? this.priceOf(this.purchase, venue) : 0n;
+      const price = buy.price !== undefined ? BigInt(buy.price) : this.askedPrice();
       this.set({ txUrlHash: hash, replaceable: false, send: { kind: "complete", item: this.purchase.item, price, steps: this.screenSteps().map((s) => ({ ...s, state: "confirmed" as const })) as never } });
       return true;
     }
