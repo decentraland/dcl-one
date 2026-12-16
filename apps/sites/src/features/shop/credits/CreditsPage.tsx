@@ -7,7 +7,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 
-import { Button, Tag } from "@dcl/one-ui";
+import { Alert, Button, CreditsCard, EmptyState, GeneralRightArrow, ProgressBar, Skeleton } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { CURRENCY, formatAmount } from "@shop/checkout/lib/currency";
@@ -31,6 +31,7 @@ import { bundledArtFor } from "./packArt";
 import creditCoin from "./assets/credit-coin.webp?url";
 import checkCircle from "./assets/check-circle.svg?url";
 import loaderLogo from "./assets/loader-logo.svg?url";
+import accessibility from "../ShopAccessibility.module.css";
 import "./creditspage.css";
 
 type Phase = "select" | "redirecting" | "processing" | "success" | "pending" | "unconfirmed" | "error";
@@ -68,142 +69,86 @@ function friendly(e: unknown): string {
   return "Something went wrong. You were not charged unless you finished paying; if you did, your Credits arrive on their own.";
 }
 
+/** A pack as the design system's Credits card. Its picture gives way to the bundled one when the node's fails to load. */
+function Pack({ pack, index, group, picked, bonus, recommended, onPick, onBuy }: { pack: CreditPack; index: number; group: string; picked: boolean; bonus: ReturnType<typeof packBonus>; recommended: boolean; onPick(id: string): void; onBuy(pack: CreditPack): void }) {
+  const [failed, setFailed] = useState(false);
+  const amount = pack.credits.toLocaleString("en-US");
+  return (
+    <div
+      className="shop-credits__pack"
+      data-testid="pack"
+      data-best={recommended || undefined}
+      onErrorCapture={() => setFailed(true)}
+      // A press anywhere on the card buys it, as its price button does. The card's radio only picks it, so the arrow keys
+      // can go from one pack to the next.
+      onClick={(event) => {
+        if (!(event.target as Element).closest("button, input")) onBuy(pack);
+      }}
+    >
+      <CreditsCard
+        size="lg"
+        name={group}
+        value={pack.id}
+        selected={picked}
+        onSelect={onPick}
+        amount={amount}
+        creditsLabel={CURRENCY.name}
+        price={`$${pack.usd.toFixed(2)}`}
+        recommendedLabel={recommended ? "Recommended" : undefined}
+        image={{ src: failed ? bundledArtFor(pack, index) : (pack.artUrl ?? bundledArtFor(pack, index)) }}
+        action={{ kind: "button", label: `Buy ${formatAmount(pack.credits)}${bonus ? `, ${bonus.bonus} more than ${bonus.baseline} at the entry rate` : ""}`, onClick: () => onBuy(pack) }}
+      />
+    </div>
+  );
+}
+
 function PackGrid({ packs, loading, onSelect }: { packs: CreditPack[]; loading: boolean; onSelect(pack: CreditPack): void }) {
+  const group = useId();
+  const [picked, setPicked] = useState<string | null>(null);
   if (loading) {
     return (
-      <div className="shop-credits__grid" aria-busy="true" aria-label={`Loading ${CURRENCY.name} packs\u2026`}>
+      <div className="shop-credits__grid" role="status" aria-label={`Loading ${CURRENCY.name} packs\u2026`}>
         {[0, 1, 2, 3].map((i) => (
-          <div key={i} className="shop-credits__pack" data-skeleton="true" data-testid="pack-skeleton" aria-hidden="true">
-            <span className="shop-credits__pack-top">
-              <span className="shop-credits__pack-heading">
-                <span className="shop-credits__sk" data-part="amount" />
-                <span className="shop-credits__sk" data-part="unit" />
-              </span>
-              <span className="shop-credits__sk" data-part="art" />
-            </span>
-            <span className="shop-credits__sk" data-part="price" />
-          </div>
+          <Skeleton key={i} className="shop-credits__skeleton" tone="overlay" data-testid="pack-skeleton" />
         ))}
       </div>
     );
   }
   const recommended = recommendedPackId(packs);
   return (
-    <div className="shop-credits__grid">
-      {packs.map((pack, i) => {
-        const bonus = packBonus(pack, packs);
-        return (
-          <button
-            key={pack.id}
-            type="button"
-            className="shop-credits__pack"
-            data-testid="pack"
-            data-best={pack.id === recommended ? "true" : undefined}
-            onClick={() => onSelect(pack)}
-            aria-label={`${formatAmount(pack.credits)} for $${pack.usd.toFixed(2)}${bonus ? `, ${bonus.bonus} more than ${bonus.baseline} at the entry rate` : ""}`}
-          >
-            {pack.id === recommended ? (
-              <Tag variant="featured" className="shop-credits__badge">
-                Recommended
-              </Tag>
-            ) : null}
-            <span className="shop-credits__pack-top">
-              <span className="shop-credits__pack-heading">
-                <span className="shop-credits__amount-row">
-                  <CreditMarkOutline />
-                  <span className="shop-credits__amount">{pack.credits.toLocaleString("en-US")}</span>
-                </span>
-                <span className="shop-credits__unit">{CURRENCY.name}</span>
-              </span>
-              <span className="shop-credits__art">
-                <img
-                  src={pack.artUrl ?? bundledArtFor(pack, i)}
-                  alt=""
-                  loading="lazy"
-                  width={507}
-                  height={507}
-                  onError={(e) => {
-                    const img = e.currentTarget;
-                    if (img.dataset.artFallback) return;
-                    img.dataset.artFallback = "done";
-                    img.src = bundledArtFor(pack, i);
-                  }}
-                />
-              </span>
-            </span>
-            <span className="shop-credits__price">${pack.usd.toFixed(2)}</span>
-          </button>
-        );
-      })}
+    <div className="shop-credits__grid" role="group" aria-label={`${CURRENCY.name} packs`}>
+      {packs.map((pack, i) => (
+        <Pack key={pack.id} pack={pack} index={i} group={group} picked={picked === pack.id} bonus={packBonus(pack, packs)} recommended={pack.id === recommended} onPick={setPicked} onBuy={onSelect} />
+      ))}
     </div>
   );
 }
 
-function CreditMarkOutline() {
-  return (
-    <svg className="shop-credits__mark" viewBox="0 0 20 21" fill="none" aria-hidden="true" focusable="false">
-      <path d="M13.1318 0.891714L18.5 6.29015V14.0226L13.125 19.5831H6.26758L0.891602 14.0216V6.29113L6.26074 0.891714H13.1318Z" stroke="currentColor" strokeWidth="1.78379" />
-      <path
-        d="M7.81758 5.13837C8.7606 4.70684 9.80743 4.55428 10.8344 4.69871C11.8613 4.84315 12.8255 5.27853 13.6129 5.95344L12.0562 7.76966C11.6155 7.39196 11.076 7.1483 10.5012 7.06747C9.92652 6.98664 9.34068 7.07201 8.81294 7.31351C8.28519 7.555 7.8376 7.94253 7.52307 8.43029C7.20854 8.91805 7.0402 9.48566 7.03796 10.066C7.03572 10.6464 7.19967 11.2153 7.51042 11.7054C7.82117 12.1956 8.26576 12.5866 8.79162 12.8322C9.31748 13.0777 9.90265 13.1676 10.478 13.0912C11.0533 13.0148 11.5947 12.7753 12.0383 12.4011L13.581 14.2293C12.7884 14.8981 11.8209 15.326 10.7928 15.4625C9.7648 15.599 8.71916 15.4384 7.7795 14.9996C6.83984 14.5608 6.04542 13.8621 5.49014 12.9863C4.93485 12.1104 4.64191 11.0938 4.64592 10.0568C4.64992 9.01972 4.95071 8.00549 5.51274 7.13393C6.07478 6.26236 6.87456 5.5699 7.81758 5.13837Z"
-        fill="currentColor"
-      />
-    </svg>
-  );
-}
-
+/** The questions, each opening under its own line, as the design draws them: a chevron, the question and a rule. */
 function Faq({ entries }: { entries: { q: string; a: string }[] }) {
-  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
-  const baseId = useId();
-  const toggle = (key: string) =>
-    setOpen((cur) => {
-      const next = new Set(cur);
-      if (!next.delete(key)) next.add(key);
-      return next;
-    });
+  const titleId = useId();
   return (
-    <section className="shop-credits-faq" data-testid="faq" aria-labelledby={`${baseId}-title`}>
-      <h2 id={`${baseId}-title`} className="shop-credits-faq__title" data-testid="faq-title">
+    <section className="shop-credits-faq" data-testid="faq" aria-labelledby={titleId}>
+      <h2 id={titleId} className="shop-credits-faq__title" data-testid="faq-title">
         Learn More About {CURRENCY.name}
       </h2>
-      <div className="shop-credits-faq__list">
-        {entries.map((entry, i) => {
-          const isOpen = open.has(entry.q);
-          const panelId = `${baseId}-panel-${i}`;
-          const headerId = `${baseId}-header-${i}`;
-          return (
-            <div key={entry.q} className="shop-credits-faq__item" data-open={isOpen} data-testid="faq-item">
-              <button
-                type="button"
-                className="shop-credits-faq__header"
-                id={headerId}
-                aria-expanded={isOpen}
-                aria-controls={isOpen ? panelId : undefined}
-                data-open={isOpen}
-                data-testid="faq-question"
-                onClick={() => toggle(entry.q)}
-              >
-                <span className="shop-credits-faq__question">{entry.q}</span>
-                <span className="shop-credits-faq__chevron" data-open={isOpen} aria-hidden="true">
-                  <svg viewBox="0 0 36 36" width="36" height="36" fill="none">
-                    <path d="M25.5 21L18 13.5L10.5 21" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
-                </span>
-              </button>
-              {isOpen ? (
-                <div className="shop-credits-faq__answer" id={panelId} role="region" aria-labelledby={headerId} data-testid="faq-answer">
-                  {entry.a
-                    .split("\n")
-                    .map((line) => line.trim())
-                    .filter(Boolean)
-                    .map((line) => (
-                      <p key={line}>{line}</p>
-                    ))}
-                </div>
-              ) : null}
-            </div>
-          );
-        })}
-      </div>
+      {entries.map((entry) => (
+        <details key={entry.q} className="shop-credits-faq__item" data-testid="faq-item">
+          <summary className="shop-credits-faq__question" data-testid="faq-question">
+            <GeneralRightArrow size={16} aria-hidden="true" className="shop-credits-faq__chevron" />
+            {entry.q}
+          </summary>
+          <div className="shop-credits-faq__answer" data-testid="faq-answer">
+            {entry.a
+              .split("\n")
+              .map((line) => line.trim())
+              .filter(Boolean)
+              .map((line) => (
+                <p key={line}>{line}</p>
+              ))}
+          </div>
+        </details>
+      ))}
     </section>
   );
 }
@@ -448,9 +393,9 @@ function CreditsScreen() {
                     <p className="shop-credits__sub">
                       Choose a Credit pack, then shop creator-made Wearables and Emotes to build a look that’s uniquely yours.
                     </p>
-                    <button type="button" className="shop-credits__learn" onClick={scrollToFaq} data-testid="credits-learn-more">
-                      Learn More
-                    </button>
+                    <Button variant="inline" className="shop-credits__learn" onClick={scrollToFaq} data-testid="credits-learn-more">
+                      Learn more
+                    </Button>
                   </div>
                 </header>
 
@@ -493,45 +438,43 @@ function CreditsScreen() {
             <p className="shop-credits__processing-title">
               <strong>Completing purchase</strong>…
             </p>
-            <span className="shop-credits__progress" aria-hidden="true">
-              <span />
-            </span>
+            <ProgressBar indeterminate className="shop-credits__progress" aria-label="Completing purchase" />
           </div>
         </section>
       ) : null}
 
       {phase === "success" ? (
-        <section className="shop-credits__outcome" data-outcome="success">
-          <div className="shop-credits__success" role="status" aria-live="polite" data-testid="credits-success">
-            <div className="shop-credits__banner">
-              <img src={checkCircle} alt="" width={60} height={60} />
-              <p>
-                <strong>Your purchase was successful!</strong> You can find your {CURRENCY.name} in your balance.
-              </p>
-            </div>
+        <section className="shop-credits__outcome">
+          <div className="shop-credits__success" data-testid="credits-success">
+            {/* The only live region: it says the amount too, which is drawn below for the eye. */}
+            <Alert tone="success">
+              <strong>Your purchase was successful!</strong>
+              {granted != null ? (
+                <span className={accessibility.visuallyHidden}>
+                  {" "}
+                  {granted.toLocaleString("en-US")} {CURRENCY.name} added to your account.
+                </span>
+              ) : null}{" "}
+              You can find your {CURRENCY.name} in your balance.
+            </Alert>
             {granted != null ? (
-              <div className="shop-credits__granted">
-                <div className="shop-credits__granted-row">
-                  <img className="shop-credits__coin" src={grantedArt} alt="" width={93} height={93} />
-                  <p className="shop-credits__granted-text">
-                    <CreditMarkOutline />
-                    <span>
-                      <strong>
-                        {granted.toLocaleString("en-US")} {CURRENCY.name}
-                      </strong>{" "}
-                      <span>Added to your account</span>
-                    </span>
-                  </p>
-                </div>
+              <div className="shop-credits__granted" aria-hidden="true">
+                <img src={grantedArt} alt="" width={120} height={120} />
+                <p>
+                  <strong>
+                    {granted.toLocaleString("en-US")} {CURRENCY.name}
+                  </strong>{" "}
+                  <span>Added to your account</span>
+                </p>
               </div>
             ) : null}
             <div className="shop-credits__actions">
-              <button type="button" className="shop-credits__action" data-variant="outline" onClick={reset}>
+              <Button variant="secondary" size="lg" onClick={reset}>
                 Buy more {CURRENCY.name}
-              </button>
-              <button type="button" className="shop-credits__action" onClick={() => navigate("/shop/items")}>
+              </Button>
+              <Button size="lg" onClick={() => navigate("/shop/items")}>
                 Start shopping
-              </button>
+              </Button>
             </div>
           </div>
         </section>
@@ -539,37 +482,48 @@ function CreditsScreen() {
 
       {phase === "pending" || phase === "unconfirmed" ? (
         <section className="shop-credits__outcome">
-          <div className="shop-credits__pending" role="status" aria-live="polite" data-testid="credits-pending">
-            <div className="shop-credits__pending-head">
-              {phase === "pending" ? <img src={checkCircle} alt="" width={32} height={32} /> : null}
-              <p>{phase === "pending" ? `Your ${CURRENCY.name} are on the way!` : "Payment confirmation unavailable"}</p>
-            </div>
-            <p className="shop-credits__pending-body">
-              {phase === "pending"
+          <EmptyState
+            appearance="shop"
+            titleAs="p"
+            role="status"
+            aria-live="polite"
+            data-testid="credits-pending"
+            icon={phase === "pending" ? <img src={checkCircle} alt="" width={64} height={64} /> : undefined}
+            title={phase === "pending" ? `Your ${CURRENCY.name} are on the way!` : "Payment confirmation unavailable"}
+            subtitle={
+              phase === "pending"
                 ? "Your payment went through. Your balance will update automatically once the Credits are added."
-                : "We couldn’t confirm your payment yet. Check your recent purchases before trying again."}
-            </p>
-            <div className="shop-credits__actions" data-pad="true">
-              <button type="button" className="shop-credits__action" data-variant="outline" onClick={() => navigate("/shop/items")}>
-                Go shopping
-              </button>
-              <button type="button" className="shop-credits__action" data-variant="ruby" onClick={reset}>
-                Got it
-              </button>
-            </div>
-          </div>
+                : "We couldn’t confirm your payment yet. Check your recent purchases before trying again."
+            }
+            actions={
+              <>
+                <Button variant="secondary" size="lg" onClick={() => navigate("/shop/items")}>
+                  Go shopping
+                </Button>
+                <Button size="lg" onClick={reset}>
+                  Got it
+                </Button>
+              </>
+            }
+          />
         </section>
       ) : null}
 
       {phase === "error" ? (
-        <section className="shop-credits__status" role="alert" data-testid="credits-error">
-          <p className="shop-credits__status-title">Something went wrong</p>
-          <p className="shop-credits__error">{error}</p>
-          <div className="shop-credits__status-actions">
-            <button type="button" className="shop-credits__action" onClick={reset}>
-              Try again
-            </button>
-          </div>
+        <section className="shop-credits__outcome">
+          <EmptyState
+            appearance="shop"
+            titleAs="p"
+            role="alert"
+            data-testid="credits-error"
+            title="Something went wrong"
+            subtitle={error ?? undefined}
+            actions={
+              <Button size="lg" onClick={reset}>
+                Try again
+              </Button>
+            }
+          />
         </section>
       ) : null}
     </main>

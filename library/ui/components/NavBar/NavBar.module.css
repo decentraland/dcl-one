@@ -629,6 +629,22 @@
       padding-block: var(--dcl-navbar-padding-block, var(--dcl-space-16));
     }
 
+    .root[data-density='compact'] {
+      padding-inline: var(--dcl-space-24);
+    }
+
+    .root[data-density='compact'] > .start {
+      gap: var(--dcl-space-12);
+    }
+
+    .root[data-density='compact'] .sections {
+      gap: var(--dcl-space-8);
+    }
+
+    .root[data-density='compact'] .tab {
+      padding-inline: var(--dcl-space-8);
+    }
+
     .root::before {
       background: var(--dcl-navbar-background, var(--dcl-bg-navbar));
     }
