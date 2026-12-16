@@ -21,7 +21,7 @@
 //! nothing, even on a row deleted and made again. A `baking` row is not
 //! claimable; an expired one is its baker's death, counted as a failed bake
 //! ([`BakeRows::reclaim`]), and one no baker reclaimed for
-//! [`BAKING_RETENTION`] is queued again by any replica's sweep.
+//! [`BAKING_RETENTION`] is queued again by the shared sweep.
 //!
 //! A finished bake leaves the row `resting` until `not_before`: the bake
 //! cooldown, or the refusal time once `failures` reaches
@@ -42,7 +42,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::imposters::bake::{self, BakeConfig, BakeConflict, BakeTarget, PublishUnavailable};
 use crate::imposters::key::TileKey;
-use crate::jobs::{Jobs, PeriodicCfg};
+use crate::jobs::{Fence, Jobs, file_maintenance::FileMaintenance};
 
 /// One replica asks for the same tile at most this often.
 const SAME_TILE_PAUSE: Duration = Duration::from_secs(30);
@@ -216,7 +216,7 @@ pub trait BakeRows: Send + Sync + std::fmt::Debug {
     /// older than [`QUEUED_RETENTION`] and queued rows with failures older
     /// than [`FAILURE_RETENTION`], then queues again, as new, the `baking` rows
     /// [`BAKING_RETENTION`] past their expiry.
-    async fn sweep(&self) -> Result<Swept>;
+    async fn sweep(&self, fence: Option<&Fence>) -> Result<Swept>;
     /// The open rows of `realm` and its tiles refused at `max_failures`.
     async fn snapshot(&self, realm: &str, max_failures: u32) -> Result<Snapshot>;
 }
@@ -497,7 +497,8 @@ impl BakeRows for PgBakeRows {
         Ok(released > 0)
     }
 
-    async fn sweep(&self) -> Result<Swept> {
+    async fn sweep(&self, fence: Option<&Fence>) -> Result<Swept> {
+        let mut tx = self.pool.begin().await?;
         let deleted = sqlx::query(
             "DELETE FROM ops.imposter_bakes \
               WHERE (status = 'resting' AND failures = 0 \
@@ -511,7 +512,7 @@ impl BakeRows for PgBakeRows {
         )
         .bind(FAILURE_RETENTION.as_secs_f64())
         .bind(QUEUED_RETENTION.as_secs_f64())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .context("sweeping the bake rows")?
         .rows_affected();
@@ -523,10 +524,12 @@ impl BakeRows for PgBakeRows {
                 AND not_before <= timezone('UTC', now()) - make_interval(secs => $1)",
         )
         .bind(BAKING_RETENTION.as_secs_f64())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .context("queueing the bakes without a baker again")?
         .rows_affected();
+        crate::jobs::check_fence(fence, &mut tx).await?;
+        tx.commit().await?;
         Ok(Swept { deleted, requeued })
     }
 
@@ -843,8 +846,7 @@ impl RowBakes {
         status.snapshot.clone()
     }
 
-    /// The baker, while this process holds the `imposters-bake` lease, and
-    /// the hourly sweep of the rows on every replica.
+    /// Only a configured renderer can run the baker.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         if self.baker.is_some() {
             let this = self.clone();
@@ -856,28 +858,27 @@ impl RowBakes {
                 }
             });
         }
+    }
+
+    /// All realms share one cleanup pass. No renderer or filesystem access is needed.
+    pub fn register_sweep(&self, files: &mut FileMaintenance) {
         let rows = self.rows.clone();
-        jobs.spawn_periodic(
-            "imposters-bake-sweep",
-            PeriodicCfg::every(SWEEP_INTERVAL).after_first_interval(),
-            move |ctx| {
-                let rows = rows.clone();
-                async move {
-                    let swept = rows.sweep().await?;
-                    if swept.requeued > 0 {
-                        tracing::warn!(
-                            rows = swept.requeued,
-                            "bakes no baker reclaimed were queued again"
-                        );
-                    }
-                    ctx.progress(format!(
-                        "removed {} bake rows, queued {} again",
-                        swept.deleted, swept.requeued
-                    ));
-                    Ok(())
+        files.register_shared_on_any_replica("imposters-bake-sweep", SWEEP_INTERVAL, move |ctx| {
+            let rows = rows.clone();
+            async move {
+                let swept = rows.sweep(ctx.fence()).await?;
+                if swept.requeued > 0 {
+                    tracing::warn!(
+                        rows = swept.requeued,
+                        "bakes no baker reclaimed were queued again"
+                    );
                 }
-            },
-        );
+                Ok(format!(
+                    "removed {} bake rows, queued {} again",
+                    swept.deleted, swept.requeued
+                ))
+            }
+        });
     }
 
     /// The stored queue, read once this replica's detached enqueues ended.
@@ -1268,7 +1269,7 @@ mod memory {
             }
         }
 
-        async fn sweep(&self) -> Result<Swept> {
+        async fn sweep(&self, _fence: Option<&Fence>) -> Result<Swept> {
             self.up()?;
             let now = self.now();
             let mut guard = self.rows.lock();

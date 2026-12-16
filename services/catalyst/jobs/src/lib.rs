@@ -14,7 +14,9 @@
 //! polling for the lock while another process holds it, and is cancelled and
 //! sent back to standby when the lease connection is lost. A process built
 //! with [`Jobs::with_fleet_jobs`] false stands fleet-wide jobs down unless
-//! [`Jobs::with_standby_jobs`] explicitly enables their leases. One built
+//! [`Jobs::with_standby_jobs`] explicitly enables their leases or the
+//! operation allows every configured replica to contend (SQL-only bake
+//! cleanup in [`file_maintenance::FileMaintenance`]). One built
 //! with [`Jobs::new`] and no leases (tests, a node
 //! that never runs a second process) runs them unconditionally.
 //!
