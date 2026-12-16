@@ -4,7 +4,7 @@ import { landChainId } from "@/data/lib/shop/land-chain";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { ethereumByEmailNow } from "./capability";
 import { webSendLock } from "./lock";
-import { localRecordStore } from "./records";
+import { pageRecords } from "./records";
 import { createEthereumSender } from "./sender";
 import { thirdwebSigner } from "./thirdweb";
 
@@ -13,7 +13,7 @@ export const defaultEthereumSend = createEthereumSender({
   now: Date.now,
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   lock: webSendLock,
-  records: localRecordStore(),
+  records: pageRecords,
   signer: thirdwebSigner,
   capable: ethereumByEmailNow,
 });

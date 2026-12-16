@@ -939,14 +939,19 @@ mod tests {
             sqlx::query("INSERT INTO social.event_notification_intents(id,event_id,kind,event,local_event,occurred_at) VALUES($1,$2,'event_rejected',$3,false,$4)")
                 .bind(Uuid::new_v4()).bind(&event).bind(json!({"user":HOST,"name":format!("Round {i}"),"rejection_reason":format!("Round {i}")})).bind(now+Span::seconds(i)).execute(&pool).await.unwrap();
         }
-        for _ in 0..3 {
-            let (a, b) = tokio::join!(
-                dispatch_page(&pool, &links, now),
-                dispatch_page(&pool, &links, now)
-            );
-            a.unwrap();
-            b.unwrap();
-        }
+        // Both workers contend for the same recipient. Use the bounded delivery
+        // passes so a deferred page gets another turn after the lock is released.
+        let (a, b) = tokio::join!(run_once(&pool, &links, now), run_once(&pool, &links, now));
+        a.unwrap();
+        b.unwrap();
+        let processed: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM social.event_notification_intents WHERE event_id=$1 AND processed_at IS NOT NULL",
+        )
+        .bind(&event)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(processed, 4, "both workers must finish all four intents");
         assert_eq!(count(&pool, &event, "event_rejected", HOST).await, 1);
         sqlx::query("UPDATE social.subscriptions SET details='{\"ignore_all_in_app\":true}' WHERE address=$1").bind(HOST).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO social.event_notification_intents(id,event_id,kind,event,local_event,occurred_at) VALUES($1,$2,'event_rejected',$3,false,$4)")

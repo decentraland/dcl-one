@@ -20,6 +20,14 @@
     -webkit-tap-highlight-color: transparent;
   }
 
+  /* As a button (`as="button"`, an action on the page): the link's look, without the browser's button box. */
+  button.root {
+    margin: var(--dcl-space-0);
+    padding: var(--dcl-space-0);
+    border: 0;
+    background: none;
+  }
+
   .root[data-size='sm'] {
     font-size: var(--dcl-font-size-label-sm-caps);
     letter-spacing: 0.5px;

@@ -25,8 +25,8 @@
   display: grid;
   flex-shrink: 0;
   place-items: center;
-  width: 172px;
-  height: 171px;
+  width: 137px;
+  height: 137px;
   overflow: hidden;
   /* The rarity's tile, as the cards draw it (rarityCardPalette): its wash and its outline. */
   border: 1.5px solid var(--tile-stroke, transparent);
@@ -113,47 +113,6 @@ a.shop-cartline__name:hover {
   padding-right: 8px;
 }
 
-.shop-cartline__qty {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px;
-  background: rgba(255, 255, 255, 0.1);
-  border-radius: var(--shop-radius-pill, 50px);
-}
-
-.shop-cartline__qty button {
-  display: grid;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: #fcfcfc;
-  cursor: pointer;
-}
-
-.shop-cartline__qty button svg {
-  width: 16px;
-  height: 16px;
-}
-
-.shop-cartline__qty button:disabled {
-  color: rgba(255, 255, 255, 0.7);
-  opacity: 0.5;
-  cursor: default;
-}
-
-.shop-cartline__qty output {
-  min-width: 12px;
-  color: #fcfcfc;
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 1.2;
-  text-align: center;
-}
-
 .shop-cartline__price {
   display: inline-flex;
   align-items: center;
@@ -206,41 +165,11 @@ a.shop-cartline__name:hover {
 
 .shop-cartline__actions {
   position: absolute;
-  top: 9px;
-  right: 7px;
+  top: 12px;
+  right: 12px;
   display: flex;
-  align-items: flex-start;
-  gap: 12px;
-}
-
-.shop-cartline__icon-btn {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--shop-gray-4, #cfcdd4);
-  cursor: pointer;
-  transition: color 0.12s ease;
-}
-
-.shop-cartline__icon-btn:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.shop-cartline__fav:hover:not(:disabled) {
-  color: #fcfcfc;
-}
-
-.shop-cartline__fav[data-on] {
-  color: var(--shop-dcl-red, #ff2d55);
-}
-
-.shop-cartline__remove:hover:not(:disabled) {
-  color: var(--shop-dcl-red, #ff2d55);
+  align-items: center;
+  gap: 8px;
 }
 
 .shop-cartline__stock {
@@ -268,15 +197,8 @@ a.shop-cartline__name:hover {
 
 .shop-cartline__toggle {
   justify-self: start;
-  align-self: flex-start;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: #fcfcfc;
-  font: inherit;
   font-size: 13px;
   text-decoration: underline;
-  cursor: pointer;
 }
 
 .shop-cartline__guidance {
