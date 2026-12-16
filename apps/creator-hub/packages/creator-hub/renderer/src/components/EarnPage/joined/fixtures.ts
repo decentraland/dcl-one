@@ -117,7 +117,7 @@ type Values = Partial<
   Record<
     | 'new_decentraland_players_range'
     | 'd3_retention_rate_range'
-    | 'total_playtime_seconds_range'
+    | 'active_playtime_seconds_range'
     | 'unique_visitors_30d',
     number
   >
@@ -129,7 +129,7 @@ export const metricsBatch = (
   values: Values = {
     new_decentraland_players_range: 1234,
     d3_retention_rate_range: 0.102,
-    total_playtime_seconds_range: 307200,
+    active_playtime_seconds_range: 307200,
   },
 ): MetricsBatch => ({
   exported_at: '2026-11-03T15:24:00Z',

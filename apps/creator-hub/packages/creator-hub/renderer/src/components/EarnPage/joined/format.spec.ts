@@ -23,18 +23,21 @@ const location = (values: Record<string, number>): LocationMetrics => ({
 describe('metricValue', () => {
   it('should read the whole-population series', () => {
     expect(
-      metricValue(location({ total_playtime_seconds_range: 5400 }), 'total_playtime_seconds_range'),
+      metricValue(
+        location({ active_playtime_seconds_range: 5400 }),
+        'active_playtime_seconds_range',
+      ),
     ).toBe(5400);
   });
 
   it('should be null when the metric is absent, never 0', () => {
     expect(
-      metricValue(location({ unique_visits_30d: 4 }), 'total_playtime_seconds_range'),
+      metricValue(location({ unique_visits_30d: 4 }), 'active_playtime_seconds_range'),
     ).toBeNull();
   });
 
   it('should be null without metrics', () => {
-    expect(metricValue(undefined, 'total_playtime_seconds_range')).toBeNull();
+    expect(metricValue(undefined, 'active_playtime_seconds_range')).toBeNull();
   });
 });
 

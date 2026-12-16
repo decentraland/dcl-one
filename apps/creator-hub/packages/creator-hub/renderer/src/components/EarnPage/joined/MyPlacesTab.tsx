@@ -88,7 +88,7 @@ function PlaceStats({ reading, locale }: { reading: PlaceMetricsReading; locale:
             name: t('earn.joined.my_places.metrics.playtime_info_label'),
             tooltip: t('earn.joined.my_places.metrics.playtime_info'),
           }}
-          reading={stat('total_playtime_seconds_range', seconds => {
+          reading={stat('active_playtime_seconds_range', seconds => {
             const minutes = Math.round(seconds / SECONDS_PER_MINUTE);
             return t('earn.joined.my_places.metrics.minutes', {
               minutes,

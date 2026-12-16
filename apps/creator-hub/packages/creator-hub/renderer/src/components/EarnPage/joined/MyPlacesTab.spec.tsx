@@ -382,9 +382,9 @@ describe('MyPlacesTab', () => {
       );
     });
 
-    it('should explain Total Playtime in a tooltip when its info button gets keyboard focus', async () => {
+    it('should explain Active Playtime in a tooltip when its info button gets keyboard focus', async () => {
       const { container } = renderTab();
-      const info = await within(container).findByLabelText('About Total Playtime');
+      const info = await within(container).findByLabelText('About Active Playtime');
       const matches = Element.prototype.matches;
       const keyboardFocus = vi.spyOn(Element.prototype, 'matches').mockImplementation(function (
         this: Element,
@@ -396,7 +396,10 @@ describe('MyPlacesTab', () => {
       try {
         act(() => info.focus());
 
-        await expectTooltip(info, 'Total time players spent in your place so far this cycle.');
+        await expectTooltip(
+          info,
+          'Time players spent in your place so far this cycle, not counting AFK.',
+        );
       } finally {
         keyboardFocus.mockRestore();
       }
@@ -422,7 +425,7 @@ describe('MyPlacesTab', () => {
       expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual([
         'About New Players Attributable',
         'About D3 Retention',
-        'About Total Playtime',
+        'About Active Playtime',
       ]);
       expect(buttons.every(button => button.tagName === 'BUTTON')).toBe(true);
     });
@@ -449,9 +452,9 @@ describe('MyPlacesTab', () => {
       [286.2, '5 minutes'],
       [50, '1 minute'],
       [20, '0 minutes'],
-    ])('should show a Total Playtime of %ss as %j', async (seconds, shown) => {
+    ])('should show a Active Playtime of %ss as %j', async (seconds, shown) => {
       vi.mocked(metricsApi.fetchMetrics).mockResolvedValue(
-        metricsBatch(PLACES, { total_playtime_seconds_range: seconds }),
+        metricsBatch(PLACES, { active_playtime_seconds_range: seconds }),
       );
       renderTab();
 
