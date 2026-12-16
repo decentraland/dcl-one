@@ -2,6 +2,7 @@
 //! Each operation retains its own deadline, failure history and lease.
 use std::time::Duration;
 
+use crate::dispatch::Scope;
 use crate::{JobBody, JobContext, Jobs, PeriodicCfg, boxed_body};
 
 pub(super) const NAME: &str = "file-maintenance";
@@ -14,7 +15,7 @@ pub struct FileMaintenance {
 struct Operation {
     name: &'static str,
     cfg: PeriodicCfg,
-    fleet_wide: bool,
+    scope: Scope,
     run: JobBody<String>,
 }
 
@@ -28,7 +29,7 @@ impl FileMaintenance {
         self.work.push(Operation {
             name,
             cfg: PeriodicCfg::every(every).after_first_interval(),
-            fleet_wide: false,
+            scope: Scope::Local,
             run: boxed_body(move |_| run()),
         });
     }
@@ -42,7 +43,26 @@ impl FileMaintenance {
         self.work.push(Operation {
             name,
             cfg: PeriodicCfg::every(every),
-            fleet_wide: true,
+            scope: Scope::Fleet,
+            run: boxed_body(run),
+        });
+    }
+
+    /// A database-only operation that API replicas can also own.
+    /// In a single-process deployment without leases it still runs locally.
+    pub fn register_shared_on_any_replica<F, Fut>(
+        &mut self,
+        name: &'static str,
+        every: Duration,
+        run: F,
+    ) where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<String>> + Send + 'static,
+    {
+        self.work.push(Operation {
+            name,
+            cfg: PeriodicCfg::every(every),
+            scope: Scope::AnyReplica,
             run: boxed_body(run),
         });
     }
@@ -54,7 +74,7 @@ impl FileMaintenance {
         for Operation {
             name,
             cfg,
-            fleet_wide,
+            scope,
             mut run,
         } in self.work
         {
@@ -66,7 +86,7 @@ impl FileMaintenance {
                     Ok(interval)
                 }
             });
-            jobs.register_route(&jobs.files, fleet_wide, name.into(), cfg, body);
+            jobs.register_route(&jobs.files, scope, name.into(), cfg, body);
         }
         jobs.start_dispatcher(NAME, &jobs.files);
     }
@@ -90,11 +110,15 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn api_only_keeps_local_work_and_stands_shared_operations_down() {
+    async fn api_only_maintains_local_and_database_work_but_skips_shared_files() {
         let jobs = Jobs::new().with_fleet_jobs(false).with_first_pass_now(true);
         let mut files = FileMaintenance::default();
         files.register("cache", CACHE, || async { Ok("local".into()) });
         files.register_shared("staging", HOUR, |_| async { panic!("ineligible") });
+        files.register_shared_on_any_replica("rows", HOUR, |ctx| async move {
+            assert!(ctx.fence().is_none());
+            Ok("swept".into())
+        });
         files.spawn(&jobs);
         tick(Duration::ZERO).await;
         let reports = jobs.file_maintenance_reports();
@@ -102,7 +126,9 @@ mod tests {
         assert!(!reports[0].fleet_wide);
         assert_eq!(reports[1].state, crate::JobState::StoodDown);
         assert!(reports[1].fleet_wide);
-        assert_eq!(jobs.report()[0].passes, 1);
+        assert!(reports[2].fleet_wide);
+        assert_eq!(reports[2].progress.as_deref(), Some("swept"));
+        assert_eq!(jobs.report()[0].passes, 2);
         assert!(jobs.shutdown(CACHE).await.is_empty());
     }
 

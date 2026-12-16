@@ -20,6 +20,15 @@ const NAME: &str = "notification-dispatch";
 const EXPIRY: &str = "expiry-dispatch";
 const EXPIRY_DEADLINE: Duration = Duration::from_secs(60);
 
+/// Local work runs on every process. Shared work takes a lease, either
+/// on fleet workers alone or on any replica with the resource configured.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scope {
+    Local,
+    Fleet,
+    AnyReplica,
+}
+
 // The dispatchers share scheduling machinery but have independent registries.
 pub(super) type Expiries = Routes;
 pub(super) type Deliveries = Routes;
@@ -61,7 +70,7 @@ impl Jobs {
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
         let pass = fixed_periodic_body(cfg.interval, body);
-        self.register_route(&self.deliveries, true, name.into(), cfg, pass);
+        self.register_route(&self.deliveries, Scope::Fleet, name.into(), cfg, pass);
     }
 
     /// A source may have a separate deadline for remote reconciliation.
@@ -74,7 +83,13 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
     {
-        self.register_route(&self.deliveries, true, name.into(), cfg, boxed_body(body));
+        self.register_route(
+            &self.deliveries,
+            Scope::Fleet,
+            name.into(),
+            cfg,
+            boxed_body(body),
+        );
     }
 
     /// Register idempotent SQL cleanup. Each pass must be safe to drop between
@@ -96,18 +111,19 @@ impl Jobs {
                 }
             }
         });
-        self.register_route(&self.expiries, true, name.into(), cfg, pass);
+        self.register_route(&self.expiries, Scope::Fleet, name.into(), cfg, pass);
     }
 
     pub(super) fn register_route(
         &self,
         group: &parking_lot::Mutex<Routes>,
-        fleet_wide: bool,
+        scope: Scope,
         name: String,
         cfg: PeriodicCfg,
         body: JobBody<Duration>,
     ) {
-        let eligible = !fleet_wide || self.eligible_for_lease(&name);
+        let fleet_wide = scope != Scope::Local;
+        let eligible = scope != Scope::Fleet || self.eligible_for_lease(&name);
         let leased = fleet_wide && self.leases.is_some();
         let mut routes = group.lock();
         assert!(!routes.started, "dispatcher already started");
