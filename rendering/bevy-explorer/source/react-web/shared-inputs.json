@@ -22233,7 +22233,7 @@
     },
     {
       "path": "library/ui/components/CtaButton/CtaButton.module.css",
-      "sha256": "82befe7ccc042bfed382a5ab8f601d83244eb9c6f9fe138531ff2a26f9cb61da"
+      "sha256": "05b7e9c0aab7bb67244ba25ff7e805312aaec3876568d335603f693ee7eba648"
     },
     {
       "path": "library/ui/components/CurrencyTip/CurrencyTip.tsx",
