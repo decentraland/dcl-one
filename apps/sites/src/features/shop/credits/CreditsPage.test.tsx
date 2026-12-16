@@ -10,6 +10,7 @@ import type { FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { BOOK } from "@shop/payment/fixtures";
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import CreditsPage from "./CreditsPage";
+import { grantedPackArt } from "./packArt";
 import { ORDER_NOT_FOUND } from "@dcl/one-ui/apps/shop/credits/payments-stripe";
 import { RESUME_CART_KEY } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
 import { bindBuyNowTopUp, bindTopUpReturn, stashBuyNowTopUp, stashTopUpReturn, takeTopUpReturn } from "./returns";
@@ -196,6 +197,8 @@ describe("the credits page", () => {
     const said = within(screen.getByTestId("credits-success")).getAllByRole("status");
     expect(said.map((n) => n.textContent)).toEqual(["Your purchase was successful! 100 Credits added to your account. You can find your Credits in your balance."]);
     expect(within(said[0]!).queryByRole("button")).toBeNull();
+    // The thumbnail is the pack that was bought, as its own card draws it.
+    expect(screen.getByTestId("credits-card-art").querySelector("img")).toHaveAttribute("src", grantedPackArt(100));
   });
 
   it("Stripe return, credited, for a cart that ran short: back to the cart to resume it", async () => {
