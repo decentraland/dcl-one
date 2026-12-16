@@ -339,6 +339,18 @@ mod tests {
         jobs.with_wake_channels(&[("late", "", "late")]);
     }
 
+    #[tokio::test]
+    #[should_panic(expected = "wake listener already started")]
+    async fn channel_observer_cannot_be_added_after_a_subscription() {
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/unused")
+            .unwrap();
+        let jobs = Jobs::new().with_wake_pool(pool);
+        let _subscription =
+            jobs.subscribe(&PeriodicCfg::every(Duration::from_secs(60)).with_wake("first"));
+        jobs.with_channel_observer("late", || {});
+    }
+
     #[tokio::test(start_paused = true)]
     async fn bursts_during_a_pass_coalesce_across_topics_and_the_timer_still_fires() {
         let jobs = Jobs::new();
