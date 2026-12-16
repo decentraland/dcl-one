@@ -10,7 +10,7 @@
   letter-spacing: 0.00938em;
 }
 @media (max-width: 991px) {
-  .root[data-site-layout] { --site-header-h: var(--native-site-header-h, 64px); --site-nav-pad: var(--dcl-space-16); --site-nav-bg: var(--dcl-bg-navbar-mobile); }
+  .root[data-site-layout] { --site-header-h: 64px; --site-nav-pad: var(--dcl-space-16); --site-nav-bg: var(--dcl-bg-navbar-mobile); }
   .mobileOverlay > [data-site-layout-navigation] { margin-bottom: calc(-1 * var(--site-header-h)); }
 }
 /* The nav floats over the page's top (decentraland.org's is fixed): a page that asks for it starts under the nav. */

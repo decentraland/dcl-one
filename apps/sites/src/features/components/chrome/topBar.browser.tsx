@@ -11,6 +11,7 @@ import styles from "./SitesTopBar.module.css";
 document.body.style.margin = "0";
 
 function Fixture() {
+  const [signedIn, setSignedIn] = useState(true);
   const [short, setShort] = useState(false);
   const [french, setFrench] = useState(false);
   const { desktop, mobile } = decentralandPublicNavSections("explore", "/events", {
@@ -23,9 +24,11 @@ function Fixture() {
         <NavBar
           sections={desktop}
           mobileSections={mobile}
-          account={{ address: "0x0000000000000000000000000000000000000001", name: "Fixture" }}
+          {...(signedIn
+            ? { account: { address: "0x0000000000000000000000000000000000000001", name: "Fixture" } }
+            : { signIn: { href: "/login" } })}
           notifications={{ count: 3, onSelect() {} }}
-          balanceAction={
+          balanceAction={signedIn && (
             <div className={styles.balances} data-testid="balances">
               <NavCreditsBalance href="/shop/credits" label={short ? "30" : "1,250.5"} tooltip="Credits" data-balance="credits" />
               <div className={styles.mana}>
@@ -33,10 +36,11 @@ function Fixture() {
                 <NavManaBalance href="/account/wallets" network="polygon" label={short ? "101.1" : "8,901.23"} tooltip="MANA on Polygon" data-balance="polygon" />
               </div>
             </div>
-          }
+          )}
         />
       </header>
       <button type="button" id="toggle-balances" onClick={() => setShort(!short)}>Change balances</button>
+      <button type="button" id="auth" onClick={() => setSignedIn(!signedIn)}>Toggle session</button>
       <button type="button" id="translate" onClick={() => setFrench(true)}>French</button>
     </>
   );

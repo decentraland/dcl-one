@@ -93,6 +93,7 @@ export type NavBarLabels = {
   notifications: string
   unreadNotifications: (count: number) => string
   account: (name: string) => string
+  presence?: (status: ConnectionStatusValue) => string
   userId: string
   copyUserId: string
   userIdCopied: string
@@ -171,6 +172,7 @@ const defaultLabels: NavBarLabels = {
   notifications: 'Notifications',
   unreadNotifications: (count) => `Notifications, ${count} unread`,
   account: (name) => `Account: ${name}`,
+  presence: (status) => status === 'online' ? 'Online' : 'Away',
   openMenu: 'Open menu',
   closeMenu: 'Close menu',
   menu: 'Menu',
@@ -674,13 +676,17 @@ function AccountMenu({
         ref={triggerRef}
         type="button"
         className={styles.accountTrigger}
-        aria-label={labels.account(displayName)}
+        aria-label={
+          account.status && labels.presence
+            ? `${labels.account(displayName)}, ${labels.presence(account.status)}`
+            : labels.account(displayName)
+        }
         aria-expanded={open}
         aria-controls={menuId}
         onClick={toggle}
       >
         <Avatar account={account} />
-        {account.status ? <ConnectionStatus className={styles.status} status={account.status} /> : null}
+        {account.status ? <ConnectionStatus className={styles.status} status={account.status} label="" /> : null}
       </button>
       <div
         id={menuId}

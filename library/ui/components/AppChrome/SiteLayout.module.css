@@ -62,7 +62,7 @@
   }
 }
 
-/* Keep sticky content and full-height layouts aligned with the native header. */
+/* The native header is the Sites top bar, decentraland.org's 92px from 992px and 64px under it (apps/sites SitesTopBar.module.css). */
 .root[data-header-layout='native'] {
   --native-site-header-h: 92px;
   --site-header-h: var(--native-site-header-h);
@@ -76,12 +76,9 @@
     flex-direction: column;
     align-items: stretch;
   }
-  .root[data-header-layout='native']:has(> .navigation nav[data-signed-out]) {
-    --native-site-header-h: 72px;
-  }
   .root[data-header-layout='native'] > .navigation {
-    height: var(--native-site-header-h);
-    flex: 0 0 var(--native-site-header-h);
+    height: 64px;
+    flex: 0 0 64px;
   }
   .root[data-header-layout='native'] > .sidebar {
     display: none;
@@ -103,9 +100,9 @@
   grid-area: 1 / 1 / 2 / -1;
 }
 @media (max-width: 991px) {
-  /* The column layout keeps the overlay nav's height: with the page's negative margin (siteschrome.css) the content starts under the bar, not above the page. */
+  /* The column layout keeps the overlay nav's 64px: with the page's negative margin (siteschrome.css) the content starts under the bar, not above the page. */
   .root[data-header-layout='native'][data-header-overlay] > .navigation {
-    height: var(--native-site-header-h);
-    flex: 0 0 var(--native-site-header-h);
+    height: 64px;
+    flex: 0 0 64px;
   }
 }

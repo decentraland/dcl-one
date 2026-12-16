@@ -137,3 +137,14 @@ describe.each([768, 1024, 1440])("the signed-in Sites top bar at %ipx", (width) 
     expect(await scrollWidth()).toBe(width);
   }, 30_000);
 });
+
+it.each([390, 991, 992, 1024])("keeps content in place across sign-out and sign-in at %ipx", async (width) => {
+  await at(width);
+  const expected = width < 992 ? 64 : 92;
+  for (const [step, signedIn] of [true, false, true].entries()) {
+    await page.until(`Boolean(document.querySelector('[data-testid=balances]')) === ${signedIn}`);
+    expect(await page.evaluate("document.querySelector('header nav').offsetHeight")).toBe(expected);
+    expect(await page.evaluate("document.querySelector('#toggle-balances').getBoundingClientRect().top")).toBeCloseTo(expected, 1);
+    if (step < 2) await page.press(await page.center("#auth"));
+  }
+}, 30_000);

@@ -303,9 +303,19 @@ describe('NavBar', () => {
     const { rerender } = render(
       <NavBar sections={sections} account={{ ...account, status: 'online' }} />
     )
-    expect(screen.getByRole('img', { name: 'Online' })).toBeInTheDocument()
+    const trigger = screen.getByRole('button', { name: 'Account: Ada, Online' })
+    expect(trigger).toBeVisible()
+    expect(trigger.querySelector('[data-status="online"]')).toHaveAttribute('aria-hidden', 'true')
+    rerender(
+      <NavBar
+        sections={sections}
+        account={{ ...account, status: 'away' }}
+        labels={{ presence: status => status === 'away' ? 'Ausente' : 'En línea' }}
+      />
+    )
+    expect(screen.getByRole('button', { name: 'Account: Ada, Ausente' })).toBeVisible()
     rerender(<NavBar sections={sections} account={account} />)
-    expect(screen.queryByRole('img', { name: 'Online' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Account: Ada' })).toBeVisible()
   })
 
   describe('when the account has an avatar', () => {

@@ -148,7 +148,7 @@ describe('when native public NavBar bounds are measured independently of capture
         await evaluate(`(() => {
           const bar = document.querySelector('#native-bounds-root > div > nav')
           const logo = bar.querySelector('a').getBoundingClientRect()
-          const tab = bar.querySelector('ul button').getBoundingClientRect()
+          const tab = bar.querySelector('ul > li:first-child > :is(a,button)').getBoundingClientRect()
           const menu = bar.querySelector('[aria-label="Open menu"]')
           return {
             height: bar.offsetHeight, logo: logo.width,
@@ -371,6 +371,22 @@ describe('when the public Sites navigation runs with browser input', () => {
     expect(await evaluate('document.activeElement?.textContent')).toBe('Places')
     await key('Escape', 27)
     expect(await evaluate('document.activeElement?.textContent')).toBe('Discover')
+  })
+
+  it('should keep the next tab in place while a dropdown opens on hover', async () => {
+    await openCase('out-solid-0', 1024, true)
+    const nextLeft = () =>
+      evaluate(
+        'document.querySelector("nav ul > li:nth-child(2) > button").getBoundingClientRect().left'
+      )
+    const before = await nextLeft()
+    const point = await evaluate<{ x: number; y: number }>(`(() => {
+      const box = document.querySelector('nav ul button').getBoundingClientRect()
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    })()`)
+    await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
+    expect(await evaluate('document.querySelector("nav ul button").ariaExpanded')).toBe('true')
+    expect(await nextLeft()).toBe(before)
   })
 
   it('should show desktop pressed colors while holding the mouse and highlight the current item', async () => {

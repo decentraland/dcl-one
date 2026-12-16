@@ -153,6 +153,30 @@ afterAll(async () => {
 }, 30_000)
 
 describe('when a public NavBar composes app-owned controls in Chromium', () => {
+  it('should give light bar slot links dark text and keyboard focus rings', async () => {
+    await session.send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false
+    })
+    await session.navigate(origin + '?light')
+    await evaluate(`(async () => {
+      for (let n = 0; n < 100 && !document.querySelector('#account-control'); n++) await new Promise(resolve => setTimeout(resolve, 50))
+    })()`)
+    await key('Tab')
+    const ink = await resolveWash('--dcl-neutrals-shadow')
+    for (const id of ['balance-action', 'account-control']) {
+      expect(
+        await evaluate(`(() => {
+        const link = document.getElementById('${id}')
+        link.focus()
+        const style = getComputedStyle(link)
+        return [link.matches(':focus-visible'), style.color, style.outlineColor, style.outlineStyle]
+      })()`)
+      ).toEqual([true, ink, ink, 'solid'])
+    }
+  }, 30_000)
   for (const width of [390, 768, 1440]) {
     it(`should show one control instance and usable drawer focus at ${width}px`, async () => {
       await session.send('Emulation.setDeviceMetricsOverride', {

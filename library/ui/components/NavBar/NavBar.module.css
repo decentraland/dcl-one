@@ -133,7 +133,6 @@
   .tab[aria-expanded='true'] {
     background: var(--nav-hover);
     color: var(--nav-ink);
-    font-weight: 600;
   }
 
   .tab[aria-current='page'],
@@ -247,8 +246,15 @@
     border-color: currentColor;
   }
 
+  .root[data-theme='light'] :is(.barAccountControl, .barBalances) {
+    --dcl-text-primary: var(--nav-ink);
+    color: var(--nav-ink);
+  }
+
   .root[data-theme='light']
     :is(
+      .barAccountControl *,
+      .barBalances *,
       .logo,
       .tab,
       .signIn,
@@ -699,7 +705,6 @@
     }
 
     .tab:hover {
-      font-weight: 600;
       color: var(--nav-ink);
     }
 
@@ -756,7 +761,7 @@
     }
 
     .barBalances {
-      --dcl-navbar-balance-icon-size: var(--dcl-font-size-body-sm);
+      --dcl-navbar-balance-icon-size: 14px;
       --dcl-navbar-balance-font-size: var(--dcl-font-size-body-xs);
       --dcl-navbar-mana-gap: calc(var(--dcl-space-4) / 2);
     }
