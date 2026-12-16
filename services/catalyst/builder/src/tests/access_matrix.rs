@@ -1474,6 +1474,7 @@ impl Op {
                 _ if !committee => unauthorized(),
                 Missing => refused(404, "Collection not found"),
                 Malformed => invalid_uuid(&collection),
+                _ if !kind.published() => refused(404, "Collection not found"),
                 _ => refused(409, "The collection does not have a forum post yet"),
             };
         }
@@ -1481,7 +1482,7 @@ impl Op {
             Op::ReadCollection => match kind {
                 Missing => not_found(&collection, "collections"),
                 Malformed => invalid_uuid(&collection),
-                _ if kind.published() || owner || committee => ok(),
+                _ if kind.published() || owner => ok(),
                 _ => unauthorized(),
             },
             Op::SaveCollection => match kind {
@@ -1523,6 +1524,9 @@ impl Op {
             Op::OwnerSync | Op::Publish if !owner && !manager && !committee => {
                 unauthorized_user(&caller.address(), "collections", &collection)
             }
+            Op::OwnerSync if !owner && !manager && !kind.published() => {
+                unauthorized_user(&caller.address(), "collections", &collection)
+            }
             Op::DeleteCollection => match kind {
                 ThirdPartySubmitted => refused(
                     409,
@@ -1539,16 +1543,7 @@ impl Op {
             Op::OwnerSync => ok(),
             Op::Publish if kind.third_party() => ok(),
             Op::Publish => refused(409, NOT_PUBLISHED),
-            Op::CollectionItems => match kind {
-                Missing => not_found(&collection, "collections"),
-                Malformed => refused(
-                    400,
-                    format!("Invalid collection ID or contract address format: {collection}"),
-                ),
-                _ if kind.published() || owner || manager || committee => ok(),
-                _ => unauthorized(),
-            },
-            Op::PreviewAccess => match kind {
+            Op::CollectionItems | Op::PreviewAccess => match kind {
                 Missing => not_found(&collection, "collections"),
                 Malformed => refused(
                     400,
@@ -1561,7 +1556,8 @@ impl Op {
                 Missing => not_found(&item, "items"),
                 Malformed => invalid_uuid(&item),
                 Published | Approved | Transferred | ThirdPartySubmitted => ok(),
-                _ if kind.item_owner(caller) || manager || committee => ok(),
+                _ if kind.item_owner(caller) || manager => ok(),
+                Unminted if committee => ok(),
                 _ => unauthorized(),
             },
             Op::SaveItem => match kind {
@@ -1600,7 +1596,7 @@ impl Op {
     }
 
     /// The review routes' decisions: the collection, then a role on it (for
-    /// the timeline and comments, or the committee); the timeline answers
+    /// the timeline and comments, or the committee once it is published); the timeline answers
     /// anyone else as an absent collection; then the review the kind
     /// carries.
     fn expect_review(self, kind: Kind, caller: Caller, f: &Fixture) -> Option<Expect> {
@@ -1617,7 +1613,7 @@ impl Op {
             _ => {}
         }
         let role = kind.owner(caller) || kind.manager(caller);
-        let committee = caller == Committee;
+        let committee = caller == Committee && kind.published();
         let not_published = "The collection is not published, so it has no review yet";
         match self {
             Op::ReviewEvents if role || committee => ok(),
@@ -1928,7 +1924,6 @@ async fn cell(m: &Matrix, condition: &str, c: Cell, committee_up: bool) -> Optio
     let sees_all = (op == Op::ReadItem && kind.item_owner(caller))
         || kind.owner(caller)
         || kind.manager(caller)
-        || (caller == Minter && kind.on_chain())
         || (committee_up && caller == Committee);
     let items: Vec<&Value> = match op {
         Op::ReadItem if status.is_success() => vec![&body["data"]],
@@ -1996,10 +1991,8 @@ async fn cell(m: &Matrix, condition: &str, c: Cell, committee_up: bool) -> Optio
                     .collect()
             })
             .unwrap_or_default();
-        let full = kind.owner(caller)
-            || kind.manager(caller)
-            || (caller == Minter && kind.on_chain())
-            || (committee_up && caller == Committee);
+        let full =
+            kind.owner(caller) || kind.manager(caller) || (committee_up && caller == Committee);
         let expected: Vec<String> = match (full, f.minted) {
             (false, Some(minted)) => vec![minted.to_string()],
             (false, None) if kind == ThirdPartySubmitted => {
@@ -2300,31 +2293,11 @@ async fn a_committee_source_that_is_down_refuses_only_what_the_committee_decides
         for &kind in op.kinds() {
             for caller in CALLERS {
                 let decides = match op {
-                    Op::ReadCollection => {
-                        !matches!(kind, Missing | Malformed)
-                            && !kind.published()
-                            && !kind.owner(caller)
-                    }
-                    Op::CollectionItems => {
-                        !matches!(kind, Missing | Malformed)
-                            && !kind.published()
-                            && !kind.owner(caller)
-                            && !kind.manager(caller)
-                    }
                     // Refused without a committee read before review; after it, the
-                    // committee only widens the listing's view.
-                    Op::PreviewAccess => false,
+                    // committee only widens what any signer reads.
+                    Op::ReadCollection | Op::CollectionItems | Op::PreviewAccess => false,
                     Op::ReadItem => {
-                        !matches!(
-                            kind.base(),
-                            Missing
-                                | Malformed
-                                | Published
-                                | Approved
-                                | Transferred
-                                | ThirdPartySubmitted
-                        ) && !kind.item_owner(caller)
-                            && !kind.manager(caller)
+                        kind == Unminted && !kind.item_owner(caller) && !kind.manager(caller)
                     }
                     Op::OwnerSync | Op::Publish => {
                         !matches!(kind, Missing | Malformed)
@@ -2349,12 +2322,14 @@ async fn a_committee_source_that_is_down_refuses_only_what_the_committee_decides
                         kind.published() && !kind.item_owner(caller) && !kind.manager(caller)
                     }
                     Op::ReviewEvents => {
-                        !matches!(kind, Malformed | Orphan | Unminted)
+                        kind.published()
+                            && kind != Unminted
                             && !kind.owner(caller)
                             && !kind.manager(caller)
                     }
                     Op::ReviewComment => {
-                        !matches!(kind, Missing | Malformed | Orphan | Unminted)
+                        kind.published()
+                            && kind != Unminted
                             && !kind.owner(caller)
                             && !kind.manager(caller)
                     }
@@ -2498,13 +2473,17 @@ async fn a_committee_read_holds_no_database_connection() {
     let Some(m) = matrix_with(&committee, 1, true).await else {
         return;
     };
-    for op in [Op::ReadCollection, Op::CollectionItems, Op::ReadItem] {
-        let f = fixture(&m.pool, Draft).await;
-        let (method, path, _) = op.request(Draft, &f);
+    for (op, stranger) in [
+        (Op::ReadCollection, StatusCode::OK),
+        (Op::CollectionItems, StatusCode::OK),
+        (Op::ReadItem, StatusCode::FORBIDDEN),
+    ] {
+        let f = fixture(&m.pool, Unminted).await;
+        let (method, path, _) = op.request(Unminted, &f);
         for (caller, expected) in [
             (Owner, StatusCode::OK),
             (Committee, StatusCode::OK),
-            (Stranger, StatusCode::FORBIDDEN),
+            (Stranger, stranger),
         ] {
             let answer = tokio::time::timeout(
                 std::time::Duration::from_secs(10),
@@ -2950,12 +2929,9 @@ async fn independent_forum_cells_can_post_each_third_party_collection() {
 }
 
 /// The preview access check answers each caller as the collection's item
-/// listing does, by id and by contract address, except the committee on a
-/// collection not yet submitted for review, which the listing admits and
-/// the check refuses.
+/// listing does, by id and by contract address.
 #[tokio::test]
-async fn preview_access_is_decided_as_the_listing_decides_but_never_for_the_committee_before_review()
- {
+async fn preview_access_is_decided_as_the_listing_decides() {
     let committee = FakeCommittee::with(&[&Committee.address()]);
     let Some(m) = matrix(&committee).await else {
         return;
@@ -2973,15 +2949,7 @@ async fn preview_access_is_decided_as_the_listing_decides_but_never_for_the_comm
                     let (listed, listed_body) =
                         call(&m.app, caller, "GET", &listing, Payload::None).await;
                     let (granted, body) = call(&m.app, caller, "GET", &grant, Payload::None).await;
-                    let committee_only = caller == Committee
-                        && !kind.published()
-                        && !kind.owner(caller)
-                        && listed == StatusCode::OK;
-                    let expected = if committee_only {
-                        (StatusCode::FORBIDDEN, json!("Unauthorized"))
-                    } else {
-                        (listed, listed_body["error"].clone())
-                    };
+                    let expected = (listed, listed_body["error"].clone());
                     if (granted, body["error"].clone()) != expected {
                         wrong.push(format!(
                             "{kind:?} {grant} as {caller:?}: {granted} {body}, expected {expected:?}"

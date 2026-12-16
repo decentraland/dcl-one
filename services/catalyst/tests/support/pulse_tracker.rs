@@ -1,5 +1,7 @@
 #![allow(dead_code, reason = "the recovery tests use a subset of these helpers")]
+use catalyst::comms::protocol::bus::statistics::Member;
 use catalyst::comms::pulse::{
+    cluster::feed::ClusterFeedPublisher as _,
     cluster::nats::{NatsClusterFeed, NatsFeedOptions},
     cluster::{ClusterOptions, ClusterTracker},
     decentraland::common::Vector3,
@@ -7,6 +9,7 @@ use catalyst::comms::pulse::{
     realm_grids::RealmSpatialGrids,
     snapshot::{IdentityBoard, PeerSnapshot, SnapshotBoard},
 };
+use std::collections::BTreeMap;
 use std::sync::Arc;
 const CAP: usize = 8;
 
@@ -20,6 +23,7 @@ pub struct World {
     identity: IdentityBoard,
     tracker: ClusterTracker,
     feed: Arc<NatsClusterFeed>,
+    members: BTreeMap<u32, Member>,
 }
 
 impl World {
@@ -40,6 +44,7 @@ impl World {
             identity: IdentityBoard::new(CAP),
             tracker: ClusterTracker::new(ClusterOptions::default(), CAP, feed.clone()),
             feed,
+            members: BTreeMap::new(),
         };
         world.tracker.bind_identity(&mut world.identity);
         world
@@ -49,12 +54,23 @@ impl World {
         self.feed.enable_control_positions(audience).unwrap();
     }
 
+    /// Places a peer in `test-realm` at the centre of parcel (0, 0).
     pub fn place(&mut self, peer: u32, wallet: &str, session: &str) {
-        let position = Vector3 {
-            x: 1.0,
-            y: 0.0,
-            z: 1.0,
-        };
+        self.place_at(
+            peer,
+            wallet,
+            session,
+            Vector3 {
+                x: 1.0,
+                y: 0.0,
+                z: 1.0,
+            },
+        );
+    }
+
+    /// Places a peer in `test-realm` at `position`; the member's parcel follows the position
+    /// (16 m parcels, z is the parcel's y).
+    pub fn place_at(&mut self, peer: u32, wallet: &str, session: &str, position: Vector3) {
         self.board.set_active(peer);
         self.board.publish(
             peer,
@@ -67,12 +83,54 @@ impl World {
         self.identity
             .set_with_session(peer, wallet.into(), session.into());
         self.grids.set(peer, "test-realm", position);
+        #[allow(clippy::cast_possible_truncation, reason = "test positions are small")]
+        let parcel = (
+            (position.x / 16.0).floor() as i32,
+            (position.z / 16.0).floor() as i32,
+        );
+        self.members.insert(
+            peer,
+            Member {
+                wallet: wallet.to_ascii_lowercase().into(),
+                realm: Some("test-realm".into()),
+                position: [position.x.into(), position.y.into(), position.z.into()],
+                parcel: Some(parcel),
+                updated_ms: 0,
+            },
+        );
     }
 
     pub fn remove(&mut self, peer: u32) {
         self.grids.remove(peer);
         self.identity.remove(peer);
         self.board.clear_active(peer);
+        self.members.remove(&peer);
+    }
+
+    /// A clustering pass and a member pass: what the server runs, on two timers, once each.
+    pub fn pass_with_members(&mut self) {
+        self.pass();
+        self.member_pass();
+    }
+
+    /// One member pass, as the server's own timer drives it: the placed peers are published as
+    /// the native members. `pass` is the clustering pass and publishes none.
+    pub fn member_pass(&self) {
+        let now_ms = catalyst::comms::casts::millis_i64(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap(),
+        );
+        let members = self
+            .members
+            .values()
+            .cloned()
+            .map(|member| Member {
+                updated_ms: now_ms,
+                ..member
+            })
+            .collect();
+        self.feed.publish_members(now_ms, members);
     }
 
     pub fn pass(&mut self) {
