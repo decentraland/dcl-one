@@ -572,7 +572,7 @@ mod tests {
 
     #[test]
     fn fleet_requirements_disambiguate_partial_lease_holders() {
-        use FleetRequirement::*;
+        use super::FleetRequirement::*;
         let mut cfg = parse(&["x", "--database-url", "postgres:///catalyst"])
             .unwrap()
             .node;
