@@ -2,11 +2,10 @@
 
 import { useState, type FormEvent } from "react";
 
-import { Alert, Button, FieldError, useShopQuery } from "@dcl/one-ui";
+import { Alert, Button, FieldError, InputWebCreatorTools, useShopQuery } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { pdpText } from "@shop/detail/lib/copy";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
-import accessibility from "../../ShopAccessibility.module.css";
 
 const isEmailish = (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim());
 
@@ -62,17 +61,21 @@ export default function NotifyMe({ contractAddress, itemId, chainId }: { contrac
     <form className="shop-notify" onSubmit={(e) => void onSubmit(e)} data-testid="notify">
       <p className="shop-notify__lead">{pdpText("notifyMe.lead")}</p>
       <div className="shop-notify__row">
-        <label className="shop-notify__field">
-          <span className={accessibility.visuallyHidden}>{pdpText("notifyMe.emailLabel")}</span>
-          <input type="email" required value={email} placeholder={pdpText("notifyMe.emailPlaceholder")} onChange={(e) => setEmail(e.target.value)} />
-        </label>
+        <InputWebCreatorTools
+          className="shop-notify__field"
+          label={pdpText("notifyMe.emailLabel")}
+          labelHidden
+          type="email"
+          required
+          value={email}
+          placeholder={pdpText("notifyMe.emailPlaceholder")}
+          onChange={(e) => setEmail(e.target.value)}
+        />
         <Button type="submit" variant="primary" size="lg" disabled={submitting || !isEmailish(email)} loading={submitting}>
           {pdpText("notifyMe.cta")}
         </Button>
       </div>
-      {/* The kit's field error (its warning icon and line). The field and its button stay this layout's: Figma's
-          notify-me sets a dark 48px field beside the large button, which neither SubmitField (a light field with the
-          button inside) nor InputField (its own label and frame) draws. */}
+      {/* Under the row rather than in the field, which would leave the button off its centre. */}
       {error ? (
         <div role="alert">
           <FieldError>{pdpText("notifyMe.error")}</FieldError>

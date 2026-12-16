@@ -7,13 +7,13 @@ import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttem
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router";
 
-import { Button } from "@dcl/one-ui";
+import { Button, CheckboxLabel, InputWebCreatorTools, Radio } from "@dcl/one-ui";
 import type { ShopClient } from "@shop/api/shop";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { tokenAsset } from "@shop/model/asset";
 import { evmAddress } from "@shop/model/address";
 import { chainLabel } from "@shop/model/chain";
-import { manaWei, type ManaWei } from "@shop/model/money";
+import { parseManaWei, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
 import { present, restrictions } from "@shop/payment/rule";
 import { presentPayment, presentUnpriced } from "@shop/payment/present";
@@ -46,6 +46,7 @@ export function rentalOffer(rental: RentalListing, periodIndex: number | null, s
   const asset = tokenAsset(rental.chainId, evmAddress(rental.contractAddress), rental.tokenId);
   const eligibility = present(restrictions("rental", "secondary", rental.chainId, false), session, rental.chainId);
   const period = periodIndex === null ? null : rental.periods[periodIndex];
+  const total = period ? parseManaWei(pricePerRent(period)) : null;
   const venue = evmAddress(landNetwork(rental.chainId).rentals);
   return {
     asset,
@@ -53,7 +54,8 @@ export function rentalOffer(rental: RentalListing, periodIndex: number | null, s
     sale: "secondary",
     bundle: false,
     eligibility,
-    quotes: period ? [{ method: "mana", amount: manaWei(pricePerRent(period)) }] : [],
+    // No quote for a total no contract can take, which a listing posted elsewhere may carry: it can't be rented.
+    quotes: total === null ? [] : [{ method: "mana", amount: total }],
     unavailable: [],
     settlement: [{ method: "mana", key: { method: "mana", chainId: rental.chainId, contract: venue, call: { kind: "one", asset } } }],
     available: null,
@@ -252,17 +254,16 @@ export default function RentPage(props: RentPageProps) {
                   <fieldset className="shop-land-periods" disabled={phase.kind === "renting"}>
                     <legend>Select a rental period</legend>
                     {rental.periods.map((p, i) => (
-                      <label key={`${p.minDays}-${p.maxDays}-${i}`}>
+                      <label key={`${p.minDays}-${p.maxDays}-${i}`} className="shop-land-period">
                         <span>
                           {p.maxDays} days
                           <small>
                             From {shortDateText(now)} to {shortDateText(now + p.maxDays * DAY_MS)} · <Mana wei={p.pricePerDay} suffix="/day" />
                           </small>
                         </span>
-                        <span>
-                          <Mana wei={pricePerRent(p)} />{" "}
-                          <input
-                            type="radio"
+                        <span className="shop-land-period__price">
+                          <Mana wei={pricePerRent(p)} />
+                          <Radio
                             name="shop-rent-period"
                             aria-label={`${p.maxDays} days`}
                             checked={periodIndex === i}
@@ -284,7 +285,7 @@ export default function RentPage(props: RentPageProps) {
               wallet.session.kind !== "web3" ? (
                 <ManaGuidance
                   guidance={view.guidance!}
-                  required={total !== null ? (total as ManaWei) : null}
+                  required={parseManaWei(total)}
                   reasons={view.reasons}
                   item={{ name: result.nft.name, href: tokenHref }}
                   returnTo={here}
@@ -454,7 +455,7 @@ function ConfirmRent({
     const frac = (total % 10n ** 18n).toString().padStart(18, "0").replace(/0+$/, "");
     return frac ? `${whole}.${frac}` : whole.toString();
   })();
-  const priceMatches = price.trim() !== "" && Number(price) === Number(totalText);
+  const priceMatches = parseTypedMana(price) === total;
   const operatorValid = /^0x[0-9a-fA-F]{40}$/.test(operator) && !/^0x0{40}$/.test(operator);
   return (
     <form
@@ -469,32 +470,22 @@ function ConfirmRent({
         <Mana wei={total} />.
       </p>
       <p>Please re-enter the price and the address who will have the operator permission to operate the LAND:</p>
-      <label>
-        Price (MANA)
-        <input className="shop-land-input" inputMode="decimal" placeholder={totalText} value={price} onChange={(e) => setPrice(e.target.value.replace(/[^0-9.]/g, ""))} />
-      </label>
-      <label>
-        Operator address
-        <input
-          className="shop-land-input"
-          value={operator}
-          disabled={self}
-          aria-invalid={!operatorValid}
-          onChange={(e) => setOperator(e.target.value.trim())}
-        />
-        {!operatorValid ? <small role="alert">Please insert a valid address</small> : null}
-      </label>
-      <label className="shop-land-check">
-        <input
-          type="checkbox"
-          checked={self}
-          onChange={() => {
-            setSelf((s) => !s);
-            setOperator(self ? "" : account);
-          }}
-        />{" "}
-        I will be the operator of this LAND
-      </label>
+      <InputWebCreatorTools label="Price (MANA)" inputMode="decimal" placeholder={totalText} value={price} error={typedManaProblem(price)} onChange={(e) => setPrice(e.target.value)} />
+      <InputWebCreatorTools
+        label="Operator address"
+        value={operator}
+        disabled={self}
+        error={operatorValid ? undefined : "Please insert a valid address"}
+        onChange={(e) => setOperator(e.target.value.trim())}
+      />
+      <CheckboxLabel
+        label="I will be the operator of this LAND"
+        checked={self}
+        onCheckedChange={(on) => {
+          setSelf(on);
+          setOperator(on ? account : "");
+        }}
+      />
       <div className="shop-land-actions">
         <Button size="md" type="submit" disabled={!priceMatches || !operatorValid}>
           Confirm
