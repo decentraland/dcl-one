@@ -391,35 +391,6 @@ mod tests {
     use tokio::sync::mpsc::unbounded_channel;
 
     #[tokio::test(start_paused = true)]
-    async fn interrupted_shutdown_preserves_the_last_failure() {
-        let jobs = Jobs::new();
-        let (tx, mut rx) = unbounded_channel();
-        let mut first = true;
-        jobs.register_delivery(
-            "partial",
-            PeriodicCfg::every(Duration::from_secs(1)),
-            move |ctx| {
-                let fail = std::mem::take(&mut first);
-                let tx = tx.clone();
-                async move {
-                    if fail {
-                        anyhow::bail!("previous failure");
-                    }
-                    tx.send(()).unwrap();
-                    ctx.cancel.cancelled().await;
-                    Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into())
-                }
-            },
-        );
-        jobs.start_notification_dispatcher();
-        rx.recv().await.unwrap();
-        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
-        let report = &jobs.delivery_reports()[0];
-        assert_eq!(report.passes, 1);
-        assert_eq!(report.last_error.as_deref(), Some("previous failure"));
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn one_dispatcher_handles_slow_and_failing_channels_independently() {
         let jobs = Jobs::new();
         let (tx, mut messages) = unbounded_channel();
@@ -512,6 +483,35 @@ mod tests {
         assert_eq!(events.recv().await, Some(17));
         assert_eq!(events.recv().await, Some(42));
         assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn interrupted_shutdown_preserves_the_last_failure() {
+        let jobs = Jobs::new();
+        let (tx, mut rx) = unbounded_channel();
+        let mut first = true;
+        jobs.register_delivery(
+            "partial",
+            PeriodicCfg::every(Duration::from_secs(1)),
+            move |ctx| {
+                let fail = std::mem::take(&mut first);
+                let tx = tx.clone();
+                async move {
+                    if fail {
+                        anyhow::bail!("previous failure");
+                    }
+                    tx.send(()).unwrap();
+                    ctx.cancel.cancelled().await;
+                    Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into())
+                }
+            },
+        );
+        jobs.start_notification_dispatcher();
+        rx.recv().await.unwrap();
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+        let report = &jobs.delivery_reports()[0];
+        assert_eq!(report.passes, 1);
+        assert_eq!(report.last_error.as_deref(), Some("previous failure"));
     }
 
     #[tokio::test(start_paused = true)]
