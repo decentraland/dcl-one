@@ -323,6 +323,24 @@ describe("the LAND page", () => {
     expect(within(rows).getByText("Yes (North)")).toBeInTheDocument();
   });
 
+  it("rents for the period chosen in the sale box's Rent tab, and not before one is", async () => {
+    const user = userEvent.setup();
+    const rental = { ...listing("open", RESELLER), periods: [{ minDays: 7, maxDays: 7, pricePerDay: "2000000000000000000" }, { minDays: 30, maxDays: 30, pricePerDay: "1000000000000000000" }] };
+    renderLand({ nft: parcel({ rental }), account: BOOK.buyer });
+    const box = await screen.findByTestId("land-sale-box");
+    await user.click(within(box).getByRole("tab", { name: "Sale" }));
+    expect(within(box).getByRole("tabpanel", { name: "Sale" })).toBeInTheDocument();
+    expect(within(box).queryByTestId("land-rent")).toBeNull();
+    await user.keyboard("{ArrowRight}{Enter}");
+    expect(within(box).getByRole("tabpanel", { name: "Rent" })).toBeInTheDocument();
+    const rent = within(box).getByTestId("land-rent");
+    expect(rent).toHaveAttribute("aria-disabled", "true");
+    await user.click(within(box).getByRole("combobox", { name: /Period/ }));
+    await user.click(await screen.findByRole("option", { name: /^30 days .* · 30 MANA$/ }));
+    expect(rent).not.toHaveAttribute("aria-disabled");
+    expect(rent).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/rent?period=1`);
+  });
+
   it("locks the sale box's offer while the Rentals contract holds the LAND, as the activity says", async () => {
     renderLand({ nft: parcel({ owner: RENTALS }) });
     const offer = await screen.findByTestId("make-offer");

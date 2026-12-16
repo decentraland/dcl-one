@@ -1,76 +1,66 @@
-.body {
+/* The card ends in the banner: no padding under it, and nothing scrolls sideways where the art meets the edge. */
+.card {
+  padding-bottom: 0;
+  overflow-x: hidden;
+}
+/* The title and the tabs under it, 24px apart. */
+.head {
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  gap: var(--dcl-space-24);
 }
-
-/* --- unique / non-unique --------------------------------------------------- */
-
-/* --- the typed name -------------------------------------------------------- */
-/* The suffix sits inside the field's box, so it reads as part of the name rather than as a
-   separate control the user could edit. */
-.field {
-  position: relative;
+.fields {
   display: flex;
-  align-items: center;
-}
-.field input {
-  padding-right: 5rem;
-  width: 100%;
-}
-.suffix {
-  position: absolute;
-  right: 0.9rem;
-  /* the light field's secondary ink, its placeholder's: 9.9:1 on the field */
-  color: var(--pale-black);
-  font-weight: 600;
-  pointer-events: none;
-}
-.count {
-  align-self: flex-start;
-  font-size: var(--fs-xs);
-  color: var(--ink-6);
-}
-.hint {
-  font-size: var(--fs-xs);
-  color: var(--ink-6);
+  flex-direction: column;
+  gap: var(--dcl-space-8);
 }
 .error {
   font-size: var(--fs-sm);
   color: var(--error-text);
 }
 
-/* Equal-width pair, as in unity-explorer's dialog. */
-.actions {
-  display: flex;
-  gap: 0.75rem;
-  margin-top: 0.5rem;
-}
-.actions > * {
-  flex: 1;
-}
-
-/* --- claim a NAME ---------------------------------------------------------- */
-/* The lower half of the dialog in unity-explorer: a standing invitation to buy a NAME, shown
-   whether or not you already own one (the pitch differs, the destination doesn't). */
+/* --- get a NAME ------------------------------------------------------------ */
+/* The banner across the card's bottom, 48px under the buttons with the card's 32px gap: the pitch at the left, the
+   art at the right edge. The card's corners clip it. */
 .promo {
-  margin: 0.5rem -1.25rem -1.25rem;
-  padding: 1.25rem;
-  background: var(--promo-bg);
+  position: relative;
+  display: flex;
+  min-height: 246px;
+  margin: var(--dcl-space-16) calc(-1 * var(--dcl-space-64)) 0;
+  padding: var(--dcl-space-48);
+  background: var(--name-banner);
+  overflow: hidden;
+}
+.promoText {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 0.5rem;
+  gap: var(--dcl-space-16);
+  width: 311px;
 }
 .promoTitle {
   margin: 0;
-  font-size: var(--fs-md);
-  font-weight: 800;
+  font-size: var(--type-20);
+  font-weight: var(--fw-bold);
+  line-height: 1.2;
   color: var(--text);
 }
 .promoBody {
   margin: 0;
-  font-size: var(--fs-sm);
-  line-height: 1.4;
-  color: var(--ink-85);
+  font-size: var(--type-14);
+  line-height: 1.3;
+  color: var(--text);
+}
+/* The art carries a backdrop of its own: it fades into the banner towards the text. */
+.promoArt {
+  position: absolute;
+  right: -24px;
+  bottom: 0;
+  height: 100%;
+  object-fit: contain;
+  object-position: right bottom;
+  mask-image: linear-gradient(90deg, transparent 4%, var(--black) 46%);
+  pointer-events: none;
 }
