@@ -75,11 +75,17 @@ function TokenOffer({ contractAddress, tokenId, owned, creator, onClose }: { con
   return <OfferFor subject={subject} isOwner={owned || owner} onClose={onClose} />;
 }
 
-function ItemOffer({ contractAddress, itemId, onClose }: { contractAddress: string; itemId: string; onClose: () => void }) {
-  const query = useQuery({
+/** The catalogue's item an offer is for, as the offer dialog reads it. */
+export function useOfferItem(contractAddress: string, itemId: string, enabled = true) {
+  return useQuery({
     queryKey: ["catalog-item", contractAddress, itemId],
     queryFn: async () => (await shopClient().catalog.items<{ data?: CreditCatalogItem[] }>({ contractAddress, itemId, first: 1 })).data?.[0] ?? null,
+    enabled,
   });
+}
+
+function ItemOffer({ contractAddress, itemId, onClose }: { contractAddress: string; itemId: string; onClose: () => void }) {
+  const query = useOfferItem(contractAddress, itemId);
   if (query.isPending) return <Reading onClose={onClose} />;
   // As for a token: only a read with no answer yet is a failure to show.
   if (query.isError && !query.data) return <Unavailable message={<LoadFailure error={query.error} what="This item's details" onRetry={() => void query.refetch()} />} onClose={onClose} />;

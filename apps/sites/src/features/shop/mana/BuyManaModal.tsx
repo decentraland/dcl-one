@@ -28,6 +28,8 @@ import { invalidateAfterManaDelivered } from "@/data/lib/shop/transak";
 
 import { followTransakOrder, manaLandedOn, mergeRead, type TransakFollowHint, type TransakOrderRead } from "./followTransakOrder";
 import {
+  PENDING_KEEP_MS,
+  PENDING_POLL_MS,
   claimManaFollow,
   clearPendingManaOrder,
   releaseManaFollow,
@@ -111,6 +113,7 @@ export default function BuyManaModal({
   returnFocusLanded,
   pollMs = ORDER_POLL_MS,
   followMs = TRANSAK_FOLLOW_MS,
+  slowPollMs = PENDING_POLL_MS,
 }: {
   account: string;
   currency?: TransakCurrency;
@@ -138,6 +141,8 @@ export default function BuyManaModal({
   pollMs?: number;
   /** How long one order is followed before the dialog stops checking (tests shorten it). */
   followMs?: number;
+  /** The wait between reads once the order is past that window. */
+  slowPollMs?: number;
 }) {
   const queryClient = useContext(QueryClientContext);
   const [phase, setPhase] = useState<Phase>(() => initialPhase(resume));
@@ -297,8 +302,8 @@ export default function BuyManaModal({
     },
   }));
 
-  // An order on its way is read again until it ends, the node refuses to read it, or `followMs` passes. Then the
-  // dialog says it stopped checking: the MANA may still arrive. Each read keeps what it says (the amount, the network,
+  // An order on its way is read again until it ends, less often once `followMs` has passed, for up to a day. When the node
+  // refuses to read it, the dialog says it stopped checking: the MANA may still arrive. Each read keeps what it says (the amount, the network,
   // the transaction). The follow keys on the order alone, so storing a read neither restarts it nor resets its cap.
   const following = phase.kind === "status" && phase.outcome === "pending" && phase.order ? phase.order.id : null;
   // When `orderId`'s follow started: the first time it is asked, unless the order came resumed with its own.
@@ -321,8 +326,11 @@ export default function BuyManaModal({
       setPhase((now) => (now.kind === "status" && now.order?.id === following ? change(now) : now));
     const stop = followTransakOrder({
       orderId: following,
-      until: startedAt(following) + followMs,
+      // Past its window an order is only slow: it is read less often while the buyer watches, and its record stays, so
+      // closing this offers no second purchase.
+      until: startedAt(following) + PENDING_KEEP_MS,
       pollMs,
+      slow: { after: startedAt(following) + followMs, pollMs: slowPollMs },
       // The buyer is watching this dialog: it always reads, and other tabs' notices hold off while it does. A read has
       // no bound here and the node's can run near a minute when Transak is slow (a timed-out call retried, a token
       // wait), so its claim holds for the longest backoff plus a poll, 13 polls (65 s). That bound is best effort, and
@@ -333,11 +341,14 @@ export default function BuyManaModal({
       // The buyer watches this dialog, so it acts on the end it read: it takes the lease back first, so a notice that
       // took a lapsed lease meanwhile finds it gone after its own read and leaves the end to this dialog.
       holds: () => claimManaFollow(account, following, "dialog", pollMs * (TRANSAK_MAX_BACKOFF_POLLS + 1), { currency }),
-      hint: () => (phaseRef.current.kind === "status" ? phaseRef.current.hint : null),
+      // Nobody paid an order that still awaits it past its window: no purchase, as for one the buyer closed.
+      hint: () => (phaseRef.current.kind === "status" ? phaseRef.current.hint : null) ?? (Date.now() >= startedAt(following) + followMs ? "closed" : null),
       onRead: (order, outcome) => {
         // A closed-on order (resumed from the notice) still awaiting payment: no purchase, as when the widget closes.
         if (outcome === "none") {
           clearPendingManaOrder(account, following, currency);
+          // Nobody closed this one: its time ran out, so the dialog says why it ends.
+          if (phaseRef.current.kind === "status" && phaseRef.current.hint === null) return update((now) => ({ ...now, outcome: "cancelled", reason: "No payment arrived for this order." }));
           if (unpaidRef.current) retry();
           else onCloseRef.current();
           return;
@@ -365,7 +376,7 @@ export default function BuyManaModal({
       releaseManaFollow(account, following, "dialog", { currency });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `retry` only sets state
-  }, [following, account, currency, network, queryClient, pollMs, followMs]);
+  }, [following, account, currency, network, queryClient, pollMs, slowPollMs, followMs]);
 
   let step: ShopBuyManaStep;
   if (phase.kind === "intro") {

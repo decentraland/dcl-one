@@ -4,6 +4,8 @@
 // node that lags can't turn a mined purchase into a dropped one: only when the account's mined count a few blocks below
 // the head is past the nonce is every receipt at that nonce read again, and their absence trusted only from a node that
 // has that head. Anything less stays unresolved.
+import type { Hex } from "viem";
+
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { headBlock, knowsTransaction, minedNonceAt, pendingNonce, receiptOf, type Receipt } from "./chain";
 import { onChain, unresolved, type SendRecord } from "./records";
@@ -71,22 +73,34 @@ export async function standingOf(chainId: EthereumChainId, record: SendRecord, n
 }
 
 /**
- * The nonce a step of `purchase` would be sent at now: the account's next one, past the steps of its own that the node
- * knows. A step it doesn't know leaves a gap nothing above can be mined over, so while one may still be `reaching` it
- * nothing is sent, and once it is lost its nonce is the one used. `taken`: this purchase has a step at another nonce, or
- * one the node knows, so a new one could be mined beside it. It may only take the place of its own lost step.
+ * The nonce a step of `purchase` would be sent at now: the account's next one. A step the node doesn't know leaves a gap
+ * nothing above can be mined over, so while one may still be `reaching` it nothing is sent, and once it is lost its nonce is
+ * the one used. `taken`: this purchase has a step at another nonce, or one the node knows, so a new one could be mined
+ * beside it. It may only take the place of its own lost step. `behind`: another purchase's step goes first. What this one
+ * was reviewed on doesn't hold until that one ends: it may spend the allowance or the MANA this one counts on, and this one
+ * would revert, its fee paid. Waiting costs nothing, as it couldn't be mined before that one anyway. `hash`: the step it
+ * waits for.
  */
-export async function nonceFor(chainId: EthereumChainId, account: string, all: readonly SendRecord[], purchase: string, now: number): Promise<{ kind: "free"; nonce: number } | { kind: "reaching" } | { kind: "taken" }> {
+export async function nonceFor(
+  chainId: EthereumChainId,
+  account: string,
+  all: readonly SendRecord[],
+  purchase: string,
+  now: number,
+): Promise<{ kind: "free"; nonce: number } | { kind: "taken" } | { kind: "reaching" | "behind"; hash: Hex }> {
   const here = all.filter((r) => onChain(r, chainId));
   const open = here.filter(unresolved);
   // A node that lags behind a mined step of ours still counts its nonce as free.
   const used = here.reduce((next, r) => (unresolved(r) || r.outcome === "refused" ? next : Math.max(next, r.nonce + 1)), 0);
   const next = Math.max(await pendingNonce(chainId, account), used);
   const standings = await Promise.all(open.map((r) => standingOf(chainId, r, next, now)));
-  if (standings.includes("reaching")) return { kind: "reaching" };
-  const known = new Set(open.filter((_, i) => standings[i] === "known").map((r) => r.nonce));
+  const reaching = open.find((_, i) => standings[i] === "reaching");
+  if (reaching) return { kind: "reaching", hash: reaching.hash };
+  const known = open.filter((_, i) => standings[i] === "known");
   let nonce = next;
-  while (known.has(nonce)) nonce++;
+  while (known.some((r) => r.nonce === nonce)) nonce++;
   const beside = open.some((r, i) => r.purchase === purchase && (standings[i] !== "lost" || r.nonce !== nonce));
-  return beside ? { kind: "taken" } : { kind: "free", nonce };
+  if (beside) return { kind: "taken" };
+  const first = known.find((r) => r.nonce < nonce);
+  return first ? { kind: "behind", hash: first.hash } : { kind: "free", nonce };
 }

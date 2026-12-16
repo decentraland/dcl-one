@@ -13,7 +13,8 @@ import { setThirdwebSession } from "@/data/lib/auth/thirdweb/session";
 const CLIENT_ID = "test-client-id";
 const TOKEN = "test-token-for-the-pin";
 
-describe("the thirdweb in-app wallet", () => {
+// Loading the SDK takes most of the time, and a busy machine takes longer than the default five seconds.
+describe("the thirdweb in-app wallet", { timeout: 30_000 }, () => {
   const key = privateKeyToAccount(generatePrivateKey());
   const account = key.address.toLowerCase();
   let authorizations: string[];

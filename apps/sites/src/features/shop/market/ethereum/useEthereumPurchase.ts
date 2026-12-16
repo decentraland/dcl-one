@@ -40,10 +40,21 @@ export type EthereumPurchaseView = {
    */
   lost: boolean;
   /**
+   * While the purchase is `lost`: puts it away, so that no page brings it up by itself (`keptPurchase`), after a reload
+   * either. Rejects when this browser couldn't keep that. Null otherwise. Its record stays, so its nonce is still the next
+   * one used.
+   */
+  dismiss: (() => Promise<void>) | null;
+  /**
    * This browser can't read or keep the account's purchase history, so nothing can be sent from it. Set with the review,
    * or once a send was refused for it: the account has to allow site data, free up storage or use another browser.
    */
   historyBlocked: boolean;
+  /**
+   * Another purchase of this account is on its way (its transaction, on the block explorer), so this one can't be reviewed
+   * or sent until that one ends. `refresh` looks again. Set with no review, or once a send was refused for it.
+   */
+  waitsForAnother: { txUrl: string | null } | null;
   txUrl: string | null;
   mustStayOpen: boolean;
   busy: boolean;
@@ -132,7 +143,9 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
     confirmFee: store ? () => void store.confirmFee() : noop,
     tryAgain: store && view.replaceable && purchase?.kind !== "kept" ? () => void store.refresh() : null,
     lost: view.replaceable,
+    dismiss: store && view.replaceable ? store.dismiss : null,
     historyBlocked: view.historyBlocked,
+    waitsForAnother: view.waitsForAnother && chainId !== null ? { txUrl: explorerTxUrl(chainId, view.waitsForAnother) } : null,
     txUrl: view.txUrlHash && chainId !== null ? explorerTxUrl(chainId, view.txUrlHash) : null,
     mustStayOpen: view.mustStayOpen,
     busy: view.busy,

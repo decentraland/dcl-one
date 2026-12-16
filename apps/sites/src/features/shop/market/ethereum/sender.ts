@@ -43,13 +43,12 @@ const REACHING_WAIT_MS = 1_500;
 const REACHING_TRIES = 3;
 
 /**
- * Why a step was not sent. `pending`: a step of this purchase, or one before it at the account's nonces, is still on its
- * way. `capability`: the switch or the
- * in-app session. `simulation`: the step would revert, or the venue no longer sells (`cause` when the chain proves
+ * Why a step was not sent. `pending`: a step of this purchase is still on its way, or one of the account's may be reaching
+ * the network. `behind`: another purchase's step goes first (`nonceFor`). `capability`: the switch or the in-app session. `simulation`: the step would revert, or the venue no longer sells (`cause` when the chain proves
  * why). `fee`: its gas no longer fits what was confirmed. `pool`: the pool refused it outright. `signer`: the wallet
  * couldn't sign it, or signed something else. `storage`, `lock`: this browser can't keep it sent once.
  */
-export type SendRefusal = "pending" | "capability" | "intent" | "simulation" | "fee" | "pool" | "signer" | "storage" | "lock" | "unreadable";
+export type SendRefusal = "pending" | "behind" | "capability" | "intent" | "simulation" | "fee" | "pool" | "signer" | "storage" | "lock" | "unreadable";
 
 export class SendRefusedError extends Error {
   override name = "SendRefusedError";
@@ -58,6 +57,8 @@ export class SendRefusedError extends Error {
   constructor(
     readonly reason: SendRefusal,
     readonly cause: ShopEthereumRefusal | null = null,
+    /** `behind` only: the other purchase's step. */
+    readonly another: Hex | null = null,
   ) {
     super(reason === "pending" ? "Your earlier transaction for this purchase is still on its way." : "Nothing was sent.");
   }
@@ -152,8 +153,8 @@ export function createEthereumSender(deps: SenderDeps) {
       const mined = (which: SendStep) => mine.some((r) => r.attempt === attempt && r.step === which && r.outcome === "success");
       if (mined(step) || !before.every(mined)) throw new SendRefusedError("intent");
 
-      // Simulated where every step of this purchase that was mined shows, whichever node answers.
-      const block = await readable(() => headAtLeast(chainId, minedFloor(mine, purchase), deps.sleep));
+      // Simulated where every step of the account that was mined shows, whichever node answers.
+      const block = await readable(() => headAtLeast(chainId, minedFloor(all, chainId), deps.sleep));
       if (block === null) throw new SendRefusedError("unreadable");
       if (step === order[0] && step !== "buy") {
         const state = await venueState(intent.venue, chainId, block, now, deps.sleep);
@@ -244,6 +245,7 @@ async function nextNonce(account: string, chainId: EthereumChainId, all: readonl
   for (let tries = 1; ; tries++) {
     const found = await nonceFor(chainId, account, all, purchase, deps.now());
     if (found.kind === "free") return found.nonce;
+    if (found.kind === "behind") throw new SendRefusedError("behind", null, found.hash);
     if (found.kind === "taken" || tries >= REACHING_TRIES) throw new SendRefusedError("pending");
     await deps.sleep(REACHING_WAIT_MS);
   }
