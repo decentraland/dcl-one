@@ -97,7 +97,8 @@ export function browserPage(
           host: "127.0.0.1",
           port: 0,
           fs: host?.config.server?.fs,
-          // The fixture owns a fresh browser profile and a fixed module graph. Reuse module bytes across documents.
+          // Each fixture gets a fresh Chrome profile and reuses module bytes across documents.
+          // In watch mode a reload can reuse stale modules after an edit. Rerun the test file to start a fresh fixture.
           headers: { "Cache-Control": "private, max-age=3600" },
         },
       });

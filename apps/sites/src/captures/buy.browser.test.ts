@@ -63,7 +63,8 @@ beforeAll(async () => {
 }, RUN_TIMEOUT);
 afterAll(() => rm(scratch, { recursive: true, force: true }));
 
-// Each capture owns and removes its scratch directory. Copy the same production build into each one.
+// Each capture gets a private copy of one production build. The image comparisons check repeatability
+// across fresh pages and viewport orders. They cannot detect chunk or CSS ordering differences between builds.
 const target = { ...sitesTarget, build: (out: string) => cp(page, out, { recursive: true }) };
 
 const run = (out: string, views?: readonly string[], { viewports = "desktop,mobile", search = "" } = {}) =>
