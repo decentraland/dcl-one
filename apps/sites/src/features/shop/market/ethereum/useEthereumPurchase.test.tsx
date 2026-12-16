@@ -2,27 +2,34 @@
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { useLayoutEffect, type ReactNode } from "react";
+import { parseAbi, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
-import { manaToken } from "@shop/market/lib/contracts";
+import { ERC721_ABI, LEGACY_MARKETPLACE, manaToken } from "@shop/market/lib/contracts";
 import { registerBoundSender } from "@shop/market/lib/intentProvider";
 import { NAME_PRICE_WEI, registrarAbi } from "@shop/names/name";
 import { clearIdentity } from "@/data/lib/auth/session";
 import { createEthereumSender } from "./sender";
 import { ERC20_READS, fakeChain, installChain, memoryRecords, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
-import type { EthereumPurchase } from "./venue";
+import { persistedEthereumSend } from "./persisted";
+import { UNCONFIRMED_AFTER_MS } from "./purchase";
+import type { SendRecord } from "./records";
+import { purchaseKey, type EthereumPurchase } from "./venue";
 
 const capability = vi.hoisted(() => ({ on: false }));
 vi.mock("./capability", () => ({ useEthereumByEmail: () => capability.on, ethereumByEmailNow: () => capability.on }));
+const forgetWalletsExcept = vi.hoisted(() => vi.fn());
+vi.mock("./thirdweb", async (original) => ({ ...(await original<typeof import("./thirdweb")>()), forgetWalletsExcept }));
 const wallet = vi.hoisted(() => ({ account: `0x${"a1".repeat(20)}`, host: { provider: () => null as object | null } }));
 vi.mock("@dcl/one-ui/apps/shop/wallet-account", () => ({
   useShopWallet: () => ({ session: { kind: "web2", account: wallet.account }, host: wallet.host }),
 }));
 
-const { persistedEthereumSend, resetEthereumPurchasesForTests, useEthereumPurchase } = await import("./useEthereumPurchase");
+const { resetEthereumPurchasesForTests, useEthereumPurchase } = await import("./useEthereumPurchase");
 
+const ORDER = parseAbi(["function orderByAssetId(address,uint256) view returns (bytes32,address,address,uint256,uint256)"]);
 const NAME: EthereumPurchase = { kind: "name", name: "juanito", item: { name: "juanito", kind: "NAME" } };
 
 describe("useEthereumPurchase", () => {
@@ -39,6 +46,7 @@ describe("useEthereumPurchase", () => {
   afterEach(() => {
     restore();
     resetEthereumPurchasesForTests();
+    forgetWalletsExcept.mockClear();
     capability.on = false;
     wallet.account = `0x${"a1".repeat(20)}`;
     wallet.host = { provider: () => null };
@@ -89,6 +97,98 @@ describe("useEthereumPurchase", () => {
       expect(chain.sent).toHaveLength(2);
       expect(result.current).toMatchObject({ busy: false, mustStayOpen: false });
       expect(result.current.txUrl).toContain(env.records.read(wallet.account).at(-1)!.hash);
+    });
+
+    it("should forget the in-app wallets of every account but the one signed in, also once the page is left", async () => {
+      const { env, switchTo } = paying();
+      const { unmount } = renderHook(() => useEthereumPurchase(NAME, env), { wrapper });
+      expect(forgetWalletsExcept).toHaveBeenLastCalledWith(wallet.account);
+      unmount();
+      const other = `0x${"b2".repeat(20)}`;
+      switchTo(other);
+      expect(forgetWalletsExcept).toHaveBeenLastCalledWith(other);
+      switchTo(null);
+      expect(forgetWalletsExcept).toHaveBeenLastCalledWith(null);
+    });
+
+    const { land, estate } = landNetwork(TEST_CHAIN);
+    const order = (contractAddress: string, price: string, fingerprint: Hex | null = null): EthereumPurchase => ({ kind: "legacy", order: { contractAddress, tokenId: "7", price, chainId: TEST_CHAIN }, fingerprint, item: { name: "Token 7", kind: "LAND" } });
+    const parcel = (price: string) => order(land, price);
+    const listedAt = (price: bigint, nft: string = land) => {
+      const seller = `0x${"5e".repeat(20)}` as const;
+      scriptCall(chain, LEGACY_MARKETPLACE[TEST_CHAIN]!.address, ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, seller, nft, price, 4_000_000_000n]);
+      scriptCall(chain, nft, ERC721_ABI, "ownerOf", seller);
+    };
+
+    it("should review the listing it is given when the caller reads again in the same render", async () => {
+      const { env } = paying();
+      const [first, second] = [parcel("5"), parcel("9")];
+      listedAt(5n);
+      const useDialog = ({ purchase }: { purchase: EthereumPurchase }) => {
+        const view = useEthereumPurchase(purchase, env);
+        useLayoutEffect(() => {
+          if (purchase === second) view.refresh();
+          // Once for the listing it opens on, as the dialog does.
+          // eslint-disable-next-line react-hooks/exhaustive-deps
+        }, [purchase]);
+        return view;
+      };
+      const { result, rerender } = renderHook(useDialog, { wrapper, initialProps: { purchase: first } });
+      await waitFor(() => expect(result.current.review?.price).toBe(5n));
+      listedAt(9n);
+      rerender({ purchase: second });
+      await waitFor(() => expect(result.current).toMatchObject({ send: null, review: { price: 9n } }));
+    });
+
+    it("should make its next review from the listing as the page holds it now", async () => {
+      const { env } = paying();
+      listedAt(5n);
+      const { result, rerender } = renderHook(({ purchase }) => useEthereumPurchase(purchase, env), { wrapper, initialProps: { purchase: parcel("5") } });
+      await waitFor(() => expect(result.current.review?.price).toBe(5n));
+      listedAt(9n);
+      rerender({ purchase: parcel("9") });
+      // The one on screen is what it was made from, until the page asks again.
+      expect(result.current.review?.price).toBe(5n);
+      act(() => result.current.refresh());
+      await waitFor(() => expect(result.current.review?.price).toBe(9n));
+    });
+
+    describe("and it is an Estate whose fingerprint is read after it is given", () => {
+      const FINGERPRINT = `0x${"f1".repeat(32)}` as const;
+      const before = order(estate, "5");
+      const after = order(estate, "5", FINGERPRINT);
+      // Too old to be watched: this clock stands still.
+      const step: SendRecord = { purchase: purchaseKey(before, TEST_CHAIN), step: "buy", attempt: "a1", hash: `0x${"0b".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: 1_800_000_000_000 - UNCONFIRMED_AFTER_MS };
+      const given = (records: SendRecord[]) => {
+        const { env } = paying();
+        env.records.write(wallet.account, records);
+        listedAt(5n, estate);
+        scriptCall(chain, estate, parseAbi(["function verifyFingerprint(uint256,bytes) view returns (bool)"]), "verifyFingerprint", true);
+        return renderHook(({ purchase }) => useEthereumPurchase(purchase, env), { wrapper, initialProps: { purchase: before } });
+      };
+
+      it("should show a step the network lost, and review the purchase again once it has the fingerprint", async () => {
+        const { result, rerender } = given([step]);
+        await waitFor(() => expect(result.current.tryAgain).not.toBeNull());
+        rerender({ purchase: after });
+        expect(result.current.send).toEqual({ kind: "unconfirmed" });
+        act(() => result.current.tryAgain!());
+        await waitFor(() => expect(result.current).toMatchObject({ send: null, review: { price: 5n } }));
+      });
+
+      it("should show its price when it was bought and the record has none", async () => {
+        const { result } = given([{ ...step, outcome: "success", block: "1", settledAt: 1_800_000_000_000 }]);
+        await waitFor(() => expect(result.current.send).toMatchObject({ kind: "complete", price: 5n }));
+      });
+
+      it("should know nothing of its funds until it is read again with the fingerprint, when nothing was sent", async () => {
+        const { result, rerender } = given([]);
+        await waitFor(() => expect(result.current.funds).toEqual({ mana: { needed: 0n, balance: null }, eth: null }));
+        rerender({ purchase: after });
+        expect(result.current.review).toBeNull();
+        act(() => result.current.refresh());
+        await waitFor(() => expect(result.current.review?.price).toBe(5n));
+      });
     });
 
     it.each([
