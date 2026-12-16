@@ -88,13 +88,13 @@ pub async fn run<D: NetworkDriver>(mut driver: D) {
                 .is_some_and(|a| a.lost().is_cancelled())
             {
                 driver.expire(i, slot, now);
-                debug_assert!(slot.acquisition.is_none(), "expired acquisition retained");
+                assert!(slot.acquisition.is_none(), "expired acquisition retained");
             }
             if now >= slot.due {
                 let acquiring = slot.acquisition.is_none();
                 driver.dispatch(i, &mut slots, &mut tasks, now);
                 let slot = &slots[i];
-                debug_assert!(
+                assert!(
                     slot.phase != Phase::Idle
                         || slot.due > now
                         || (acquiring && slot.acquisition.is_some()),

@@ -105,7 +105,7 @@ pub const HINT_READS_PER_REFRESH: usize = 1_000;
 /// Maximum list indexes read and kept together.
 pub const HINT_CHUNK: usize = 200;
 
-/// Check after each fallback response. A slow provider can otherwise exhaust
+/// Check after each batch or individual response. A slow provider can otherwise exhaust
 /// even the five-minute solo gate before the first 200 hints are durable.
 const HINT_FLUSH_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -942,7 +942,11 @@ pub async fn rpc_envelopes(
     rpc: &Rpc<'_>,
     requests: &[(&str, Value)],
 ) -> anyhow::Result<Vec<Value>> {
-    PendingCalls::new(requests).read(rpc, None).await
+    let mut out = Vec::with_capacity(requests.len());
+    PendingCalls::new(requests)
+        .read_into(rpc, None, &mut out)
+        .await?;
+    Ok(out)
 }
 
 enum RequestGroup {
@@ -968,15 +972,16 @@ impl<'a> PendingCalls<'a> {
     }
 
     /// Without a flush deadline the caller receives the entire result.
-    /// A nonempty queue always yields at least one envelope or an error.
-    async fn read(
+    /// A failed single call leaves the preceding envelopes in order for
+    /// the factory writer to validate and commit before returning the error.
+    async fn read_into(
         &mut self,
         rpc: &Rpc<'_>,
         flush: Option<tokio::time::Instant>,
-    ) -> anyhow::Result<Vec<Value>> {
+        out: &mut Vec<Value>,
+    ) -> anyhow::Result<()> {
         let requests = self.requests;
         let due = || flush.is_some_and(|at| tokio::time::Instant::now() >= at);
-        let mut out = Vec::with_capacity(requests.len());
         let single = |i: usize| {
             let (method, params) = &requests[i];
             async move {
@@ -984,9 +989,6 @@ impl<'a> PendingCalls<'a> {
                     .call(method, params.clone())
                     .await
                     .map_err(|e| anyhow::anyhow!("{method}: {e}"))?;
-                if !answer["result"].is_null() {
-                    completed("single RPC");
-                }
                 Ok::<_, anyhow::Error>(answer)
             }
         };
@@ -1028,9 +1030,6 @@ impl<'a> PendingCalls<'a> {
                     // batch past geth's limit is answered by one -32600 error
                     // with the first request's id.
                     if got.iter().all(Option::is_some) {
-                        if got.iter().flatten().any(|a| !a["result"].is_null()) {
-                            completed("RPC batch");
-                        }
                         out.extend(got.into_iter().flatten());
                         false
                     } else {
@@ -1046,11 +1045,11 @@ impl<'a> PendingCalls<'a> {
                 self.todo.push(RequestGroup::Batch(start, half));
             } else if refused {
                 self.todo.push(RequestGroup::Single(start));
-            } else if len < CALLS_PER_BATCH && due() {
+            } else if due() {
                 break;
             }
         }
-        Ok(out)
+        Ok(())
     }
 }
 
@@ -1138,6 +1137,7 @@ async fn refresh_hints_every(
             size(latest_size, factory)?,
         ));
     }
+    completed("factory sizes");
     let mut out = Refreshed::default();
     let mut unread = Vec::new();
     let mut budget = HINT_READS_PER_REFRESH;
@@ -1206,7 +1206,12 @@ async fn refresh_hints_every(
                 let mut offset = 0;
                 while offset < chunk.len() {
                     let flush = tokio::time::Instant::now() + flush_after;
-                    let envelopes = pending.read(rpc, Some(flush)).await?;
+                    let mut envelopes = Vec::with_capacity(chunk.len() - offset);
+                    let result = pending.read_into(rpc, Some(flush), &mut envelopes).await;
+                    if envelopes.is_empty() {
+                        result?;
+                        anyhow::bail!("factory list read returned no envelopes");
+                    }
                     let answers: Vec<_> = envelopes.iter().map(answer_of).collect();
                     let indexes = &chunk[offset..offset + answers.len()];
                     offset += answers.len();
@@ -1271,6 +1276,7 @@ async fn refresh_hints_every(
                     if !idxs.is_empty() {
                         completed("factory chunk commit");
                     }
+                    result?;
                 }
             }
         }
@@ -1796,13 +1802,15 @@ pub async fn gate(
             hinted.remaining
         )));
     }
-    match read_seeds(pool, rpc, Unread::All)
-        .await
-        .inspect(|_| completed("creation reads"))
-    {
-        Ok(0) => {}
-        Ok(seeded) => tracing::info!(seeded, "collections matic: creation state read"),
-        Err(e) => {
+    match tokio::time::timeout(CREATION_READ_TIMEOUT, read_seeds(pool, rpc, Unread::All)).await {
+        Ok(Ok(seeded)) => {
+            completed("creation reads");
+            if seeded > 0 {
+                tracing::info!(seeded, "collections matic: creation state read");
+            }
+        }
+        Err(_) => tracing::warn!("collections matic: creation reads timed out; retrying next pass"),
+        Ok(Err(e)) => {
             tracing::warn!(error = %format!("{e:#}"), "collections matic: reading creation state failed; the next attempt retries")
         }
     }
@@ -6096,6 +6104,7 @@ mod tests {
         /// Up to this many calls; past it, geth's answer: one -32600 error
         /// with the first request's id.
         Geth(usize),
+        FailSingleAfter(usize),
     }
 
     /// The fake endpoint's `eth_call` answers by (to, data hex, block): a
@@ -6194,7 +6203,7 @@ mod tests {
             }
             let calls = calls.lock().unwrap().clone();
             match (body, batches) {
-                (Value::Array(_), Batches::Refused) => Json(json!({
+                (Value::Array(_), Batches::Refused | Batches::FailSingleAfter(_)) => Json(json!({
                     "jsonrpc": "2.0", "id": null, "error": { "code": -32600, "message": "batches are not supported" }
                 }))
                 .into_response(),
@@ -6209,6 +6218,7 @@ mod tests {
                 (Value::Array(reqs), _) => {
                     Json(Value::Array(reqs.iter().map(|r| answer(&calls, r, &seen)).collect())).into_response()
                 }
+                (_, Batches::FailSingleAfter(n)) if seen.load(std::sync::atomic::Ordering::SeqCst) >= n => StatusCode::BAD_GATEWAY.into_response(),
                 (one, _) => Json(answer(&calls, &one, &seen)).into_response(),
             }
         }
@@ -6780,7 +6790,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn serial_factory_reads_report_progress_to_the_enclosing_solo_gate() {
+    async fn unvalidated_envelopes_do_not_extend_the_solo_gate() {
         let to = FACTORIES[0].0;
         let calls = HashMap::from([(call_key(to, nth(0), "latest"), addr(to))]);
         let url = fake_rpc(
@@ -6794,11 +6804,77 @@ mod tests {
         super::super::chain_jobs::gate::solo(std::time::Duration::from_secs(60), async {
             let results = eth_calls(&rpc, &[(to.to_owned(), nth(0))], &json!("latest")).await?;
             assert!(matches!(results.as_slice(), [Ok(Some(_))]));
-            assert_eq!(super::super::chain_jobs::gate::last_step(), "single RPC");
+            assert_eq!(super::super::chain_jobs::gate::last_step(), "start");
             Ok(())
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn full_factory_batches_also_observe_the_flush_deadline() {
+        let http = crate::http::Outbound::for_tests();
+        let url = fake_rpc(
+            Arc::default(),
+            Batches::Upto(CALLS_PER_BATCH),
+            Arc::default(),
+        )
+        .await;
+        let rpc = Rpc::at(&http, &url);
+        let input = vec![(FACTORIES[0].0.to_owned(), nth(0)); CALLS_PER_BATCH + 1];
+        let requests = eth_requests(&input, &json!("latest"));
+        let mut pending = PendingCalls::new(&requests);
+        let mut page = Vec::new();
+        pending
+            .read_into(&rpc, Some(tokio::time::Instant::now()), &mut page)
+            .await
+            .unwrap();
+        assert_eq!(page.len(), CALLS_PER_BATCH);
+        page.clear();
+        pending.read_into(&rpc, None, &mut page).await.unwrap();
+        assert_eq!(page.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_factory_fallback_saves_the_valid_prefix_before_retry() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let (v2, v3) = (FACTORIES[0].0, FACTORIES[1].0);
+        let size = Factory::collectionsSizeCall {}.abi_encode();
+        let mut calls = HashMap::new();
+        for block in ["0x64", "latest"] {
+            calls.insert(call_key(v2, size.clone(), block), word(U256::from(3)));
+            calls.insert(call_key(v3, size.clone(), block), word(U256::ZERO));
+        }
+        for i in 0..3 {
+            calls.insert(
+                call_key(v2, nth(i), "0x64"),
+                addr(&format!("0x{:040x}", 0x1000 + i)),
+            );
+        }
+        let calls = Arc::new(std::sync::Mutex::new(calls));
+        let http = crate::http::Outbound::for_tests();
+        // Four size reads and two addresses succeed. The last request gets a 502.
+        let url = fake_rpc(calls.clone(), Batches::FailSingleAfter(6), Arc::default()).await;
+        let rpc = Rpc::at(&http, &url);
+        refresh_hints(POLYGON, &pool, &rpc, &final_at(100))
+            .await
+            .unwrap_err();
+        let saved: Vec<i32> =
+            sqlx::query_scalar("SELECT idx FROM shop.collection_hint WHERE finalized ORDER BY idx")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(saved, [0, 1]);
+        let seen = Arc::new(AtomicUsize::new(0));
+        let url = fake_rpc(calls, Batches::Refused, seen.clone()).await;
+        let retry = refresh_hints(POLYGON, &pool, &Rpc::at(&http, &url), &final_at(100))
+            .await
+            .unwrap();
+        assert_eq!(retry.added, 1);
+        assert_eq!(seen.load(Ordering::SeqCst), 5);
     }
 
     #[tokio::test]
@@ -6828,8 +6904,9 @@ mod tests {
             let mut pending = PendingCalls::new(&requests);
             let mut actual = Vec::new();
             while actual.len() < requests.len() {
-                let page = pending
-                    .read(&rpc, Some(tokio::time::Instant::now()))
+                let mut page = Vec::new();
+                pending
+                    .read_into(&rpc, Some(tokio::time::Instant::now()), &mut page)
                     .await
                     .unwrap();
                 assert!(!page.is_empty() && page.len() <= 2);
