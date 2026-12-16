@@ -99,17 +99,14 @@ impl Event {
                     "require" => "require",
                     _ => return None,
                 };
-                let reported = object.get("landlock")?.as_str()?;
-                let landlock = [
-                    "fullyEnforced",
-                    "partiallyEnforced",
-                    "notEnforced",
-                    "unsupported",
-                    "belowRequiredAbi",
-                ]
-                .into_iter()
-                .find(|status| reported == *status)
-                .unwrap_or("other");
+                let landlock = match object.get("landlock")?.as_str()? {
+                    "fullyEnforced" => "fullyEnforced",
+                    "partiallyEnforced" => "partiallyEnforced",
+                    "notEnforced" => "notEnforced",
+                    "unsupported" => "unsupported",
+                    "belowRequiredAbi" => "belowRequiredAbi",
+                    _ => "other",
+                };
                 Event::Sandbox {
                     mode,
                     landlock,

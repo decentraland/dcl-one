@@ -57,7 +57,7 @@ pub struct PodTemplate {
     pub engine_image: String,
     pub supervisor_image: String,
     pub engine_args: Vec<String>,
-    pub require_scene_host_sandbox: bool,
+    scene_host_sandbox: Option<&'static str>,
     pub memory_request: String,
     pub cpu_request: String,
     pub memory_limit: String,
@@ -104,9 +104,6 @@ impl PodTemplate {
             "--scene-threads".to_owned(),
             cli.scene_threads.to_string(),
         ];
-        if cli.require_scene_host_sandbox {
-            engine_args.extend(["--scene-host-sandbox".to_owned(), "require".to_owned()]);
-        }
         // Genesis City's realm, the node the controller reads `/about` from: content and signed
         // fetches name it, never the engine's `localhost:8000` default. It lists no scenes, and
         // an orchestrated engine loads none by distance.
@@ -131,7 +128,7 @@ impl PodTemplate {
             engine_image: cli.engine_image.clone(),
             supervisor_image: cli.supervisor_image.clone(),
             engine_args,
-            require_scene_host_sandbox: cli.require_scene_host_sandbox,
+            scene_host_sandbox: cli.require_scene_host_sandbox.then_some("require"),
             memory_request: cli.memory_request.clone(),
             cpu_request: cli.cpu_request.clone(),
             memory_limit: cli.memory_limit.clone(),
@@ -162,6 +159,9 @@ impl PodTemplate {
             "headless".to_owned(),
         ];
         command.extend(self.engine_args.iter().cloned());
+        if let Some(mode) = self.scene_host_sandbox {
+            command.extend(["--scene-host-sandbox".to_owned(), mode.to_owned()]);
+        }
         command
     }
 
@@ -352,8 +352,8 @@ impl PodTemplate {
             },
         ];
         let mut annotations = assignment.annotations();
-        if self.require_scene_host_sandbox {
-            annotations.insert(ANNOTATION_SCENE_HOST_SANDBOX.into(), "require".into());
+        if let Some(mode) = self.scene_host_sandbox {
+            annotations.insert(ANNOTATION_SCENE_HOST_SANDBOX.into(), mode.into());
         }
         annotations.insert(ANNOTATION_ENGINE_IMAGE.into(), self.engine_image.clone());
         annotations.insert(
@@ -729,11 +729,7 @@ mod tests {
         let spec = pod.spec.unwrap();
         let mut expected = default.spec.unwrap();
         let command = expected.containers[0].command.as_mut().unwrap();
-        let realm = command.iter().position(|arg| arg == "--realm").unwrap();
-        command.splice(
-            realm..realm,
-            ["--scene-host-sandbox".into(), "require".into()],
-        );
+        command.extend(["--scene-host-sandbox".to_owned(), "require".to_owned()]);
         assert_eq!(spec, expected);
     }
 

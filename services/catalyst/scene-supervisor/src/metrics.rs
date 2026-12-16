@@ -108,7 +108,7 @@ pub fn engine_connected() {
     ENGINE_CONNECTIONS.handle([]).increment(1);
 }
 
-pub(crate) fn sandbox_report(
+pub fn sandbox_report(
     mode: &'static str,
     landlock: &'static str,
     seccomp: bool,

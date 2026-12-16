@@ -764,7 +764,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sandbox_report_counts_once_per_started_engine_without_changing_readiness() {
+    async fn sandbox_report_counts_once_per_session_and_preserves_readiness_and_mint() {
         let dir = std::env::temp_dir().join(format!("ssv-report-{}", uuid::Uuid::new_v4()));
         let supervisor = test_supervisor(&dir).await;
         let recorder = crate::metrics::test_recorder();
@@ -794,8 +794,6 @@ mod tests {
                         no_new_privs: false,
                     },
                     Event::Starting { address: None },
-                    report.clone(),
-                    report.clone(),
                 ] {
                     supervisor.on_bridge(
                         BridgeEvent::Control { incarnation, event },
@@ -803,6 +801,33 @@ mod tests {
                         &mint_tx,
                     );
                 }
+                let initial = session.as_ref().unwrap().initial.as_ref().unwrap().id();
+                let initially_ready = incarnation == 2;
+                for ready in [initially_ready, !initially_ready] {
+                    supervisor.readiness.set(ready);
+                    assert!(matches!(
+                        supervisor.on_bridge(
+                            BridgeEvent::Control {
+                                incarnation,
+                                event: report.clone()
+                            },
+                            &mut session,
+                            &mint_tx,
+                        ),
+                        Step::Continue
+                    ));
+                    assert_eq!(supervisor.readiness.get(), ready);
+                    assert_eq!(
+                        session.as_ref().unwrap().initial.as_ref().unwrap().id(),
+                        initial
+                    );
+                }
+                supervisor.on_bridge(
+                    BridgeEvent::Disconnected { incarnation },
+                    &mut session,
+                    &mint_tx,
+                );
+                assert!(session.is_none());
             }
         });
         let text = recorder.handle().render();
@@ -812,8 +837,6 @@ mod tests {
         );
         assert!(text.contains(expected), "{text}");
         assert!(!text.contains("notEnforced"), "{text}");
-        assert!(!supervisor.readiness.get());
-        session.unwrap().abort_all();
         std::fs::remove_dir_all(dir).unwrap();
     }
 

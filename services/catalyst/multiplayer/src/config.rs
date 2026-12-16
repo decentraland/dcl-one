@@ -539,7 +539,15 @@ pub(crate) mod tests {
             }
             return;
         }
-        for value in [None, Some("true"), Some("false"), Some("1"), Some("yes")] {
+        for value in [
+            None,
+            Some("true"),
+            Some("false"),
+            Some("1"),
+            Some("yes"),
+            Some("True"),
+            Some("TRUE"),
+        ] {
             let mut child = std::process::Command::new(std::env::current_exe().unwrap());
             child
                 .arg("--exact")
@@ -551,7 +559,7 @@ pub(crate) mod tests {
             }
             let result = child.output().unwrap();
             assert!(result.status.success(), "{KEY}={value:?}: {result:?}");
-            assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+            assert!(String::from_utf8_lossy(&result.stdout).contains("test result: ok. 1 passed"));
         }
     }
 

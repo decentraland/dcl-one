@@ -222,10 +222,13 @@ the [multiplayer controller](../../services/catalyst/multiplayer/src/pods.rs). T
 to false. It adds `--scene-host-sandbox require` to new engine pods. Wait for the controller
 rollout to finish, then verify the arguments and readiness of a newly hosted scene. The pod
 annotation `multiplayer.decentraland.org/scene-host-sandbox=require` records the requested mode.
-Check the supervisor's `scene host sandbox report` log for the current engine start. Expect
-`mode=require`, `seccomp=true`, `no_new_privs=true` and `landlock` equal to `fullyEnforced` or
-`partiallyEnforced`. The supervisor's `/metrics` endpoint also counts reports in
-`scene_supervisor_sandbox_reports_total`. This counter includes previous engine starts.
+Check the supervisor's `scene host sandbox report` log for the current FIFO session
+(`incarnation`). The supervisor logs the first valid report after `starting` in each session.
+A fast engine restart can reuse the pipes and produce no new report. The logged
+`engine_start` is provisional until the credentials endpoint confirms or corrects it.
+Expect `mode=require`, `seccomp=true`, `no_new_privs=true` and `landlock` equal to
+`fullyEnforced` or `partiallyEnforced`. The supervisor's `/metrics` endpoint counts reports in
+`scene_supervisor_sandbox_reports_total`. This counter resets when the supervisor restarts.
 `landlock=other` means the supervisor received an unrecognized Landlock status. Check the
 engine version before proceeding. A missing report leaves the status unknown. Existing pods
 keep their original arguments even across container restarts.
@@ -342,8 +345,8 @@ docker run -i --read-only --cap-drop ALL --security-opt no-new-privileges \
 ```
 
 Keep the container runtime's seccomp profile active. If it blocks the `landlock_*`
-or `seccomp` system calls, extend the profile to allow those calls. The engine exits with status `78`
-if the shared scene host cannot apply the required sandbox. Block cloud
+or `seccomp` system calls, extend the profile to allow those calls. The engine exits with status
+`78` for an explicit sandbox refusal and `1` for a host startup timeout or signal. Block cloud
 metadata endpoints and internal networks at the container's network boundary.
 See [Scene host sandbox](../../rendering/bevy-explorer/source/deploy/headless/launcher/README.md#scene-host-sandbox).
 
