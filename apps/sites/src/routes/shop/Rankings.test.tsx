@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
-import { fireEvent, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { BOOK } from "@shop/payment/fixtures";
 import { COLLECTOR_RANKS, CREATOR_RANKS, ITEM_RANKS, MANA, VOLUME } from "@/features/shop/market/fixtures";
@@ -24,7 +24,7 @@ const catalog: FakeRoute = {
 };
 
 describe("Rankings (upstream marketplace home RankingsTable)", () => {
-  it("renders upstream's wearables columns, switches tabs and timeframes (no volume card: dropped upstream in 0fdb65fe)", async () => {
+  it("shows each ranking's columns, and switches rankings and periods (no volume card: dropped upstream in 0fdb65fe)", async () => {
     mountShop({
       path: "/shop/rankings",
       who: "web3",
@@ -48,20 +48,20 @@ describe("Rankings (upstream marketplace home RankingsTable)", () => {
     expect(row).toHaveTextContent("420");
     expect(screen.queryByTestId("shop-volume")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Creators" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Creators" }));
     expect(await screen.findByRole("columnheader", { name: /^Total Volume of Sales/ })).toBeInTheDocument();
     expect(screen.getByRole("columnheader", { name: /^Unique collectors/ })).toBeInTheDocument();
     expect(await screen.findByText("77")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Collectors" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Collectors" }));
     expect(await screen.findByRole("columnheader", { name: /^Total Spent/ })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Creators" }));
-    fireEvent.click(within(screen.getAllByRole("group", { name: "Timeframe" })[0]!).getByRole("button", { name: "All" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Creators" }));
+    fireEvent.click(within(screen.getByRole("tablist", { name: "Period" })).getByRole("tab", { name: "All time" }));
     expect(await screen.findByTestId("shop-outage")).toHaveTextContent("the NFT index is still catching up");
   });
 
-  it("shows upstream's empty state when a timeframe has no sales", async () => {
+  it("says so when a period has no sales, and clears the filters", async () => {
     mountShop({
       path: "/shop/rankings",
       who: "web3",
@@ -72,7 +72,46 @@ describe("Rankings (upstream marketplace home RankingsTable)", () => {
       ],
     });
     expect(await screen.findByText("No results found for these filters")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Clear filters" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(screen.getByRole("combobox", { name: /^Rarity/ })).toHaveTextContent("All");
+  });
+
+  it("filters the items by category and rarity, and sorts them", async () => {
+    const { shop } = mountShop({
+      path: "/shop/rankings",
+      who: "signedOut",
+      routes: [{ method: "GET", path: /^\/v1\/rankings\//, reply: () => ({ body: { data: ITEM_RANKS } }) }, catalog],
+    });
+    await screen.findByText("Item 7");
+    const choose = async (filter: RegExp, option: string) => {
+      fireEvent.click(screen.getByRole("combobox", { name: filter }));
+      fireEvent.click(await screen.findByRole("option", { name: option }));
+    };
+    await choose(/^Category/, "Eyewear");
+    await choose(/^Rarity/, "Mythic");
+    await choose(/^Sort by/, "Items (quantity)");
+    const asked = () => {
+      const { searchParams } = shop.requests.filter((r) => r.url.pathname.includes("/v1/rankings/")).at(-1)!.url;
+      return [searchParams.get("category"), searchParams.get("rarity"), searchParams.get("sortBy")];
+    };
+    await waitFor(() => expect(asked()).toEqual(["eyewear", "mythic", "most_sales"]));
+    // Creators have neither a category nor a rarity.
+    fireEvent.click(screen.getByRole("tab", { name: "Creators" }));
+    expect(screen.queryByRole("combobox", { name: /^Category/ })).toBeNull();
+    expect(screen.getByRole("combobox", { name: /^Sort by/ })).toHaveTextContent("Items (quantity)");
+  });
+
+  it("keeps the name and the volume on a phone, with the rest in a line under the name", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: /max-width: 767px/.test(query), media: query, addEventListener: () => {}, removeEventListener: () => {} }));
+    onTestFinished(() => void vi.unstubAllGlobals());
+    mountShop({
+      path: "/shop/rankings",
+      who: "signedOut",
+      routes: [{ method: "GET", path: /^\/v1\/rankings\//, reply: () => ({ body: { data: ITEM_RANKS } }) }, catalog],
+    });
+    const row = (await screen.findByText("Item 7")).closest("tr")!;
+    expect(screen.getAllByRole("columnheader")).toHaveLength(2);
+    expect(row).toHaveTextContent("Mythic · Eyewear · 42 sold");
   });
 
   it("reads the #rankings- hash", () => {
