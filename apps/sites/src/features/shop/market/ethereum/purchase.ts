@@ -4,7 +4,7 @@
 // account's records, so a reload finds what was sent: a sent step is watched to its receipt, never sent again. One the
 // network never got reads as not confirmed, and a new review may replace it at its own nonce (`sender.ts`). What was
 // confirmed goes on when the dialog or the page is left, and stops when the account signs out or changes.
-import type { Hex } from "viem";
+import { stringify, type Hex } from "viem";
 
 import type { ShopEthereumFunds, ShopEthereumRefusal, ShopEthereumSendState, ShopEthereumSentStep, ShopEthereumStep } from "@dcl/one-ui";
 import { confirmIntent, intentProvider, type ConfirmedIntent, type RequestProvider } from "@shop/market/lib/intentProvider";
@@ -78,6 +78,9 @@ type Plan = {
   ethBalance: bigint | null;
 };
 
+/** A review's plan, why there is none (`ended`), or `unknown` when something it needs can't be read. */
+type Planned = { kind: "plan"; plan: Plan; funds: ShopEthereumFunds } | { kind: "ended"; cause: ShopEthereumRefusal | null; funds: ShopEthereumFunds } | { kind: "unknown"; funds: ShopEthereumFunds };
+
 type Step = { step: SendStep; state: ShopEthereumSentStep["state"]; fee?: bigint; hash?: Hex };
 
 export type PurchaseView = {
@@ -134,7 +137,8 @@ export class EthereumPurchaseStore {
 
   /**
    * Takes the page's newer object for this same purchase: the listing's price, order, quote or fingerprint may have
-   * changed. The next review is made from it; a review on screen, and what was confirmed, keep the one they were made from.
+   * changed. The next review is made from it, and so is one still being read; a review on screen, and what was confirmed,
+   * keep the one they were made from.
    */
   adopt(purchase: EthereumPurchase): void {
     this.purchase = purchase;
@@ -195,32 +199,31 @@ export class EthereumPurchaseStore {
     const mine = this.take();
     if (this.view.send?.kind === "unconfirmed" && !this.view.replaceable) {
       this.set({ busy: true });
-      const found = await this.fromRecords(mine);
+      // The buyer is waiting to learn how that step ended, so it is told however long ago another tab read it. With no
+      // record left it may still go through, and the screen says so until there is a new review.
+      const found = await this.fromRecords(mine, Infinity);
       if (!mine()) return;
       this.set({ busy: false });
       if (found) return;
     }
     this.set({ busy: true, funds: "checking", review: null, replaceable: false, historyBlocked: !this.readable() });
-    try {
-      const result = await this.makePlan();
-      if (result.kind === "plan") {
-        this.plan = result.plan;
-        this.set({ funds: result.funds, review: result.plan.review, send: null });
-      } else if (result.kind === "ended") {
-        this.plan = null;
-        this.set({ funds: result.funds, review: null, send: { kind: "failed", reason: "rejected", ...(result.cause ? { cause: result.cause } : {}), steps: [] } });
-      } else {
-        this.plan = null;
-        this.set({ funds: result.funds, review: null });
-      }
-    } catch {
-      // Nothing known of what it needs: the checks offer to look again.
-      this.plan = null;
-      this.set({ funds: UNKNOWN_FUNDS, review: null });
-    } finally {
-      this.set({ busy: false });
-    }
+    const result = await this.latestPlan();
+    this.plan = result.kind === "plan" ? result.plan : null;
+    if (result.kind === "plan") this.set({ funds: result.funds, review: result.plan.review, send: null });
+    else if (result.kind === "ended") this.set({ funds: result.funds, review: null, send: { kind: "failed", reason: "rejected", ...(result.cause ? { cause: result.cause } : {}), steps: [] } });
+    else this.set({ funds: result.funds, review: null });
+    this.set({ busy: false });
   };
+
+  /** The plan of the page's latest object: when a different one came while this was read, that one is read instead. */
+  private async latestPlan(): Promise<Planned> {
+    for (;;) {
+      const purchase = this.purchase;
+      // A throw leaves nothing known of what it needs: the checks offer to look again.
+      const planned = await this.makePlan(purchase).catch((): Planned => ({ kind: "unknown", funds: UNKNOWN_FUNDS }));
+      if (stringify(purchase) === stringify(this.purchase)) return planned;
+    }
+  }
 
   /** Whether the sender will be able to read the account's records. */
   private readable(): boolean {
@@ -293,10 +296,20 @@ export class EthereumPurchaseStore {
     return headAtLeast(chainId, minedFloor(records.show(account), this.key), sleep);
   }
 
-  private async makePlan(): Promise<{ kind: "plan"; plan: Plan; funds: ShopEthereumFunds } | { kind: "ended"; cause: ShopEthereumRefusal | null; funds: ShopEthereumFunds } | { kind: "unknown"; funds: ShopEthereumFunds }> {
+  /** The account's ETH now, after what its mined steps paid; null when it can't be read. */
+  private async ethNow(): Promise<bigint | null> {
+    const { chainId, account, sleep } = this.deps;
+    try {
+      const block = await this.head();
+      return block === null ? null : await onceBlockIsThere(() => balanceAt(chainId, account, block), sleep);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Reads what `purchase` needs: the one object given, as the page may pass a newer one meanwhile. */
+  private async makePlan(purchase: EthereumPurchase): Promise<Planned> {
     const { chainId, account } = this.deps;
-    // One object for the whole review: the page may pass a newer one while this reads.
-    const purchase = this.purchase;
     const venue = venueOf(purchase, account, chainId);
     const unknown = (needed: bigint) => ({ kind: "unknown" as const, funds: { mana: { needed, balance: null }, eth: null } });
     if (!venue) return unknown(0n);
@@ -470,7 +483,9 @@ export class EthereumPurchaseStore {
     const { maxFeePerGas: most, maxPriorityFeePerGas: mostTip } = intent.fee;
     const tip = minOf(terms.maxPriorityFeePerGas, mostTip);
     if (gas > ceiling || inTwoBlocks(terms.baseFeePerGas) + tip > most) {
-      return { kind: "moved", plan: { ...plan, terms, gas: { approve: step === "buy" ? plan.gas.approve : maxOf(gas, plan.gas.approve ?? 0n), buy: step === "buy" ? gas : plan.gas.buy } } };
+      // The steps before it may have been paid since the review, and the new fee is held against what is left.
+      const ethBalance = (await this.ethNow()) ?? plan.ethBalance;
+      return { kind: "moved", plan: { ...plan, terms, ethBalance, gas: { approve: step === "buy" ? plan.gas.approve : maxOf(gas, plan.gas.approve ?? 0n), buy: step === "buy" ? gas : plan.gas.buy } } };
     }
     return { kind: "send", request: { chainId, from: account.toLowerCase(), to, data, value: 0n, gas, maxFeePerGas: minOf(terms.maxFeePerGas, most), maxPriorityFeePerGas: tip } };
   }
@@ -566,9 +581,10 @@ export class EthereumPurchaseStore {
   /**
    * The purchase's state from the account's records, when they say something: a step still on its way is shown and
    * watched; a recent settled one shows how it ended. Only the last confirmation counts, with what shares its nonces.
-   * Answers whether the records set the state, or would have while `mine` no longer holds the view.
+   * Answers whether the records set the state, or would have while `mine` no longer holds the view. `within`: how long
+   * ago a settled one may have been learned.
    */
-  private async fromRecords(mine: () => boolean): Promise<boolean> {
+  private async fromRecords(mine: () => boolean, within = SETTLED_RECENT_MS): Promise<boolean> {
     const { account, chainId } = this.deps;
     const kept = this.deps.records.show(account);
     if (!recordsOf(kept, this.key).some((r) => r.outcome !== "refused")) return false;
@@ -582,7 +598,7 @@ export class EthereumPurchaseStore {
     const shown = sent.filter((r) => nonces.has(r.nonce) && !(r.outcome === "dropped" && took(r.nonce)));
     const now = this.deps.now();
     const open = shown.filter(unresolved);
-    const recent = shown.filter((r) => !unresolved(r) && now - (r.settledAt ?? r.sentAt) < SETTLED_RECENT_MS);
+    const recent = shown.filter((r) => !unresolved(r) && now - (r.settledAt ?? r.sentAt) < within);
     if (open.length === 0 && recent.length === 0) return false;
     const newest = open[open.length - 1];
     const lost = newest !== undefined && (await this.isLost(newest));
