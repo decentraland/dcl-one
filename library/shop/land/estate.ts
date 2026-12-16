@@ -28,12 +28,16 @@ const multicallAbi = parseAbi([
   "function tryAggregate(bool requireSuccess, Call[] calls) view returns (Result[] returnData)",
 ]);
 
+/** Parcels read in one call: the node's relay refuses a larger request (an Estate can hold thousands). */
+const PARCELS_PER_CALL = 1_500;
+
 /** An Estate as the registry holds it now: its fingerprint, and whether its parcels are the ones it was shown with. */
 export type EstateAsShown = { fingerprint: Hex; asShown: boolean };
 
 /**
- * The fingerprint a purchase of the Estate is bound to, read in one block with its parcels, which are compared with
- * `shown` as a set: the registry keeps them in an order of its own, and one can be swapped for another at the same size.
+ * The fingerprint a purchase of the Estate is bound to, read together with its parcels, which are compared with `shown`
+ * as a set: the registry keeps them in an order of its own, and one can be swapped for another at the same size. Each
+ * call reads the fingerprint too, which stands for every parcel, so calls that answer the same one read the same Estate.
  */
 export async function readEstateAsShown(
   reader: ChainReader,
@@ -48,15 +52,21 @@ export async function readEstateAsShown(
     target: registry as Hex,
     callData: encodeFunctionData({ abi: estateRegistryAbi, functionName, args } as never),
   });
-  const calls = [call("getFingerprintV2", [id]), call("getEstateSize", [id]), ...Array.from(ids, (_, index) => call("estateLandIds", [id, BigInt(index)]))];
-  const results = await readContract<readonly { success: boolean; returnData: Hex }[]>(reader, MULTICALL3, multicallAbi, "tryAggregate", [false, calls], signal);
-  const [fingerprint, size, ...held] = results;
-  if (results.length !== calls.length || !fingerprint?.success || !size?.success) throw new Error("The Estate registry didn't answer");
   const decode = <T>(functionName: string, { returnData }: { returnData: Hex }) => decodeFunctionResult({ abi: estateRegistryAbi, functionName, data: returnData } as never) as T;
-  return {
-    fingerprint: decode<Hex>("getFingerprintV2", fingerprint),
-    asShown: decode<bigint>("getEstateSize", size) === BigInt(ids.size) && held.every((parcel) => parcel.success && ids.has(decode<bigint>("estateLandIds", parcel).toString())),
+  const read = async (from: number) => {
+    const parcels = Array.from({ length: Math.min(PARCELS_PER_CALL, ids.size - from) }, (_, index) => call("estateLandIds", [id, BigInt(from + index)]));
+    const calls = [call("getFingerprintV2", [id]), call("getEstateSize", [id]), ...parcels];
+    const results = await readContract<readonly { success: boolean; returnData: Hex }[]>(reader, MULTICALL3, multicallAbi, "tryAggregate", [false, calls], signal);
+    const [fingerprint, size, ...held] = results;
+    if (results.length !== calls.length || !fingerprint?.success || !size?.success) throw new Error("The Estate registry didn't answer");
+    return {
+      fingerprint: decode<Hex>("getFingerprintV2", fingerprint),
+      asShown: decode<bigint>("getEstateSize", size) === BigInt(ids.size) && held.every((parcel) => parcel.success && ids.has(decode<bigint>("estateLandIds", parcel).toString())),
+    };
   };
+  const [first, ...rest] = await Promise.all(Array.from({ length: Math.max(1, Math.ceil(ids.size / PARCELS_PER_CALL)) }, (_, index) => read(index * PARCELS_PER_CALL)));
+  if (rest.some(({ fingerprint }) => fingerprint !== first!.fingerprint)) throw new Error("The Estate changed while it was read");
+  return { fingerprint: first!.fingerprint, asShown: [first!, ...rest].every(({ asShown }) => asShown) };
 }
 
 /** `getFingerprintV2`, computed off-chain from the land ids in the registry's storage order. */

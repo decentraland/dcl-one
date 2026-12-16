@@ -16,19 +16,20 @@ const multicall = parseAbi([
 ]);
 
 /** The registry holding `parcels` in that order, behind Multicall3. Records how many calls it took. */
-function chain(parcels: readonly { x: number; y: number }[], { answers = true } = {}) {
+function chain(parcels: readonly { x: number; y: number }[], { answers = true, fingerprints = [FINGERPRINT] }: { answers?: boolean; fingerprints?: Hex[] } = {}) {
   const sent: string[] = [];
   const reader: ChainReader = {
     chainId: 1,
     async call(to, data) {
       sent.push(to);
+      const fingerprint = fingerprints[(sent.length - 1) % fingerprints.length]!;
       const [, calls] = decodeFunctionData({ abi: multicall, data }).args;
       const results = calls.map(({ target, callData }) => {
         expect(target.toLowerCase()).toBe(REGISTRY.toLowerCase());
         const { functionName, args } = decodeFunctionData({ abi: estateRegistryAbi, data: callData });
         expect(args[0]).toBe(7n);
         if (!answers) return { success: false, returnData: "0x" as Hex };
-        if (functionName === "getFingerprintV2") return { success: true, returnData: encodeFunctionResult({ abi: estateRegistryAbi, functionName, result: FINGERPRINT }) };
+        if (functionName === "getFingerprintV2") return { success: true, returnData: encodeFunctionResult({ abi: estateRegistryAbi, functionName, result: fingerprint }) };
         if (functionName === "getEstateSize") return { success: true, returnData: encodeFunctionResult({ abi: estateRegistryAbi, functionName, result: BigInt(parcels.length) }) };
         const held = parcels[Number(args[1])];
         // Past the end, the registry reverts.
@@ -57,6 +58,23 @@ describe("readEstateAsShown", () => {
 
   it("says so too when the page showed no parcel", async () => {
     expect((await readEstateAsShown(chain([A]).reader, REGISTRY, "7", [])).asShown).toBe(false);
+  });
+
+  describe("when it holds more parcels than one call reads", () => {
+    const many = Array.from({ length: 3_200 }, (_, index) => ({ x: (index % 100) - 50, y: Math.floor(index / 100) }));
+
+    it("reads them in several, and compares them all", async () => {
+      const { reader, sent } = chain([...many].reverse());
+      expect((await readEstateAsShown(reader, REGISTRY, "7", many)).asShown).toBe(true);
+      expect(sent).toHaveLength(3);
+      const swapped = [...many.slice(0, -1), { x: 149, y: 149 }];
+      expect((await readEstateAsShown(chain(swapped).reader, REGISTRY, "7", many)).asShown).toBe(false);
+    });
+
+    it("fails when it changed between two of them, rather than mix both", async () => {
+      const { reader } = chain(many, { fingerprints: [FINGERPRINT, `0x${"cd".repeat(32)}`] });
+      await expect(readEstateAsShown(reader, REGISTRY, "7", many)).rejects.toThrow("changed while it was read");
+    });
   });
 
   it("fails when the registry doesn't answer, rather than call it changed", async () => {
