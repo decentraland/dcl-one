@@ -35,10 +35,8 @@ const pill = (row: string) =>
     }
   })()`)
 
-const state = (row: string) =>
-  browser.evaluate<[string | null, string | null]>(
-    `[document.getElementById('${row}').dataset.selected, document.getElementById('${row}').dataset.opened]`
-  )
+const selected = (row: string) =>
+  browser.evaluate<string | null>(`document.getElementById('${row}').dataset.selected`)
 
 const press = async (x: number, y: number) => {
   for (const type of ['mousePressed', 'mouseReleased'] as const)
@@ -126,21 +124,14 @@ describe('when the light FavoriteCounter renders', () => {
 })
 
 describe('when the pill is pressed', () => {
-  it('should toggle the heart from its padding and from a plain count', async () => {
+  it('should toggle the heart from anywhere on the pill: its padding, the count and the pill end', async () => {
     const md = await pill('dark-md')
     await press(md.box.x + 3, md.box.y + 20)
-    expect((await state('dark-md'))[0]).toBe('true')
+    expect(await selected('dark-md')).toBe('true')
     await press(md.box.x + md.count.x + 4, md.box.y + 20)
-    expect((await state('dark-md'))[0]).toBe('false')
-  })
-
-  it('should run a count action from the count and the pill end, and toggle from the heart side', async () => {
-    const md = await pill('dark-md-action')
-    await press(md.box.x + md.count.x + 4, md.box.y + 20)
+    expect(await selected('dark-md')).toBe('false')
     await press(md.box.x + md.box.width - 3, md.box.y + 20)
-    expect(await state('dark-md-action')).toEqual(['false', '2'])
-    await press(md.box.x + 3, md.box.y + 20)
-    expect(await state('dark-md-action')).toEqual(['true', '2'])
+    expect(await selected('dark-md')).toBe('true')
   })
 })
 

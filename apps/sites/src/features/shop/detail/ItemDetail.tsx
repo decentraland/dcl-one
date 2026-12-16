@@ -12,7 +12,8 @@ import { Button, EmptyState, GeneralEdit, GeneralHideUi, GeneralTransfer, ItemTh
 import { useCart, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { cartLineId } from "@shop/cart/store";
 import { sameAsset, type AssetId } from "@shop/model/asset";
-import { isPolygon } from "@shop/model/chain";
+import { isPolygon, type ChainId } from "@shop/model/chain";
+import { OfferEntry } from "../market/components/OfferEntry";
 import { parseEvmAddress, shortAddress, sameAddress } from "@shop/model/address";
 import { parseManaWei, parseUsdCents, type ManaWei, type UsdCents } from "@shop/model/money";
 import { offerQuote, offerSettlementKey, type CartListingRef } from "@shop/model/purchase";
@@ -639,6 +640,8 @@ export default function ItemDetail() {
 
   const saleActive = useSaleActive({ priceCredits: current.priceCredits, compareAtCredits: current.compareAtCredits, saleEndsAt: current.saleEndsAt });
   const [rarityAnchor, setRarityAnchor] = useState<HTMLElement | null>(null);
+  // The offer dialog opened in place from the Offers tab (below).
+  const [offering, setOffering] = useState(false);
   const [availabilityAnchor, setAvailabilityAnchor] = useState<HTMLSpanElement | null>(null);
   // The activity's tab (Figma pdp-activity): Listings unless the visitor picks another; the page's resale links open it.
   const [activityTab, setActivityTab] = useState<ActivityTab>("listings");
@@ -827,6 +830,9 @@ export default function ItemDetail() {
   // "Buy resale" under "Not for Sale" leads to the resellers' list, so it shows only while that list has a copy to buy.
   const offersResale = canBuyResale && hasResales;
   const bidHref = isTokenRoute ? shopPath("tokenBid", params2) : shopPath("itemBid", { contractAddress, itemId: pageItemId ?? "" });
+  // The offer dialog opens in place from the Offers tab, on a token or on an item of a Polygon collection (an item's
+  // offers are only taken there); otherwise Make an offer follows bidHref, whose route says why.
+  const offerOn = isTokenRoute ? { tokenId: routeTokenId! } : pageItemId && isPolygon(current.chainId as ChainId) ? { itemId: pageItemId } : null;
   const stock = supply !== null && maxSupply ? { supply, max: maxSupply } : null;
   const siblings = collectionItemsQ.data?.items ?? [];
   const sibling = detailItemId ? siblings.find((s) => s.itemId === detailItemId && s.chainId === current.chainId) : undefined;
@@ -1219,11 +1225,14 @@ export default function ItemDetail() {
           network={network}
           viewer={account}
           bidHref={bidHref}
+          onMakeOffer={offerOn && marketplace ? () => setOffering(true) : undefined}
           tab={activityTab}
           onTab={setActivityTab}
           trades={marketplace}
         />
       ) : null}
+
+      {offering && offerOn ? <OfferEntry contractAddress={contractAddress} on={offerOn} owned={owns} creator={current.creator || null} onClose={() => setOffering(false)} /> : null}
 
       {/* A token route waits for its token: until then the category is the placeholder's, and LAND has its
           own sales table. */}
