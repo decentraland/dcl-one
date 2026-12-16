@@ -590,7 +590,6 @@ mod tests {
             .unwrap();
         let links = Links {
             base: "https://example.org".into(),
-            jump_in_site_url: "https://decentraland.org/jump".into(),
             asset_base: "https://example.org/events".into(),
             public_base: Some("https://example.org".into()),
         };
@@ -701,7 +700,6 @@ mod tests {
         assert!(!Endpoints::default().any());
         let links = Links {
             base: "https://example.org".into(),
-            jump_in_site_url: "https://decentraland.org/jump".into(),
             asset_base: "https://example.org/events".into(),
             public_base: None,
         };
@@ -807,7 +805,6 @@ mod tests {
         };
         let links = Links {
             base: "https://example.org".into(),
-            jump_in_site_url: "https://decentraland.org/jump".into(),
             asset_base: "https://example.org/events".into(),
             public_base: None,
         };

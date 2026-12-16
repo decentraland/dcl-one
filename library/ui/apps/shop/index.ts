@@ -11,6 +11,13 @@ export { ShopMyItemsView } from './ShopMyItemsView'
 export { ShopOfferStock, ShopSaleTimer } from './ShopOfferStatus'
 export { ShopBrowseLayout } from './ShopBrowseLayout'
 export { ShopFilterBar, ShopOpenFilters, type ShopFilterChip } from './ShopFilterBar'
+export {
+  ShopRankingsColumnName,
+  ShopRankingsItem,
+  ShopRankingsMember,
+  ShopRankingsView,
+  type ShopRankingsFilter
+} from './ShopRankings'
 export { ShopLoadMore } from './ShopLoadMore'
 export { ShopIndexNotice } from './ShopIndexNotice'
 export {
