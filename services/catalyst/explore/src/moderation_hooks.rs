@@ -2,8 +2,8 @@
 //! (`events::hooks`), the places moderation (`places::moderation`) and the
 //! place ingestion (`places::ingestion_notices`) capture in their own
 //! transaction, one table (`explore.moderation_hooks`)
-//! whose `channel` names the webhook each row goes to, and one leased
-//! worker (`moderation-hook`, every minute) that posts outside the
+//! whose `channel` names the webhook each row goes to, and the leased
+//! dispatcher handler (`moderation-hook`, on wake or every minute) that posts outside the
 //! transaction: at least once (Slack has no idempotency contract), six
 //! attempts with exponential backoff from thirty seconds, thirty days of
 //! retention for completed and exhausted rows, deliverable retries never
@@ -35,6 +35,7 @@ use uuid::Uuid;
 
 use crate::events::hooks::Links;
 
+pub(crate) const WAKE_TOPIC: &str = crate::shared::notifications::wake::MODERATION;
 const RETENTION_DAYS: i32 = 30;
 pub(crate) const CLEANUP_LIMIT: i64 = 1000;
 /// A place ingestion notice older than this is never delivered: it reports
@@ -419,7 +420,7 @@ pub(crate) async fn pass(
     run_once(pool, client, endpoints, links, now).await
 }
 
-/// The leased worker, every minute. Without a configured endpoint it still
+/// The leased worker, on enqueue and every minute. Without an endpoint it still
 /// adopts and cleans up.
 pub(crate) fn spawn(
     pool: PgPool,
@@ -428,9 +429,9 @@ pub(crate) fn spawn(
     links: Links,
     jobs: &crate::jobs::Jobs,
 ) {
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "moderation-hook",
-        crate::jobs::PeriodicCfg::every(Duration::from_secs(60)),
+        crate::jobs::PeriodicCfg::every(Duration::from_secs(60)).with_wake(WAKE_TOPIC),
         move |_| {
             let (pool, client, endpoints, links) = (
                 pool.clone(),

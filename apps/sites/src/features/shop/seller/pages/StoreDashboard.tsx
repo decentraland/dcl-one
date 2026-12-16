@@ -26,7 +26,6 @@ import {
   StoreNote,
   StoreOwners,
   StorePerfHead,
-  StorePeriodTrigger,
   StorePricingBanner,
   StoreRecentSales,
   StoreRewardOwners,
@@ -35,7 +34,6 @@ import {
   StoreSkeleton,
   StoreTabsBar,
   StoreTiles,
-  rangeLabel,
   storeStyles,
   type StoreCollectionDiscount,
   type StoreDiscountRow,
@@ -50,7 +48,7 @@ import { shopPath } from "@shop/route-pages";
 import { usdBy, usdOfWei, type StoreCurrency } from "@shop/market/manaUsd";
 import { TopOwnersUnavailableError, type TopOwnersSort } from "@shop/market/storeAudience";
 import { deltaOf, type Buyer } from "@shop/market/storeMetrics";
-import { RANGE_KEYS, resolveRange, type CompareMode, type StoreRange } from "@shop/market/storeRange";
+import { resolveRange, type CompareMode, type StoreRange } from "@shop/market/storeRange";
 import type { StoreCollection, StoreItem } from "@shop/market/storeStats";
 import type { ColumnSort } from "@shop/market/tableSort";
 import type { SaleableCollection } from "@shop/market/saleableCollections";
@@ -215,7 +213,6 @@ export default function StoreDashboard({ address, preview = false }: { address: 
   const caps = useShopCapabilities();
   const [params, setParams] = useSearchParams();
   const [range, setRange] = useState<StoreRange>({ key: "30d" });
-  const [rangeOpen, setRangeOpen] = useState(false);
   const [currency, setCurrency] = useState<StoreCurrency>(storedCurrency);
   const [compare, setCompare] = useState<CompareMode>("previous");
   const [salesPage, setSalesPage] = useState(0);
@@ -238,7 +235,6 @@ export default function StoreDashboard({ address, preview = false }: { address: 
   // Recomputed with the range, not per render, so the query keys stay put for the whole visit.
   const resolved = useMemo(() => resolveRange(range, Date.now()), [range]);
   const period = range.key;
-  const periodLabel = period === "custom" && resolved.from != null ? rangeLabel(resolved.from, resolved.to) : t(`myStore.period${period}`);
 
   // The tab lives in the URL, so a refresh, the back button and a shared link all land on it. `?tabs=off` lays every
   // section out on one page. A creator without discounts has no Discounts tab, and a link to it opens the overview.
@@ -430,31 +426,13 @@ export default function StoreDashboard({ address, preview = false }: { address: 
                     rememberCurrency(next);
                   }}
                 />
-                <StorePeriodTrigger label={periodLabel} open={rangeOpen} onToggle={() => setRangeOpen(!rangeOpen)}>
-                  {rangeOpen ? (
-                    <StoreRangePicker
-                      from={resolved.from ?? resolved.to - 29 * 86_400_000}
-                      to={resolved.to}
-                      max={Date.now()}
-                      presets={RANGE_KEYS.filter((key) => key !== "custom").map((key) => ({
-                        key,
-                        label: t(`myStore.period${key}`),
-                        active: period === key,
-                        onPick: () => {
-                          setRange({ key });
-                          setRangeOpen(false);
-                          startPagesOver();
-                        },
-                      }))}
-                      onClose={() => setRangeOpen(false)}
-                      onApply={(from, to) => {
-                        setRange({ key: "custom", from, to });
-                        setRangeOpen(false);
-                        startPagesOver();
-                      }}
-                    />
-                  ) : null}
-                </StorePeriodTrigger>
+                <StoreRangePicker
+                  range={range}
+                  onChange={(next) => {
+                    setRange(next);
+                    startPagesOver();
+                  }}
+                />
               </>
             }
           />

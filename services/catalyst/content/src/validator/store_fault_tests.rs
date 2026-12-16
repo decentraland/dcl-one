@@ -401,10 +401,24 @@ async fn a_face_thumbnail_in_hand_is_checked_rather_than_blocked_by_a_store_faul
     );
 }
 
+struct TestRoot(std::path::PathBuf);
+
+impl Drop for TestRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn batch_store() -> (TestRoot, crate::storage::Storage) {
+    let root =
+        TestRoot(std::env::temp_dir().join(format!("deployment-sizes-{}", uuid::Uuid::new_v4())));
+    let storage = crate::storage::Storage::from_config(&root.0).await.unwrap();
+    (root, storage)
+}
+
 #[tokio::test]
 async fn deployment_sizes_count_each_uploaded_and_stored_hash_once() {
-    let root = std::env::temp_dir().join(format!("deployment-sizes-{}", uuid::Uuid::new_v4()));
-    let storage = crate::storage::Storage::from_config(&root).await.unwrap();
+    let (_root, storage) = batch_store().await;
     storage
         .store(CONTENT_HASH, bytes::Bytes::from_static(b"abc"))
         .await
@@ -431,7 +445,35 @@ async fn deployment_sizes_count_each_uploaded_and_stored_hash_once() {
     storage.denylist().add(CONTENT_HASH);
     let refused = v.validate_size(&d.view(), Some(&storage)).await;
     assert!(refused.errors().unwrap()[0].contains(CONTENT_HASH));
-    tokio::fs::remove_dir_all(root).await.unwrap();
+}
+
+#[tokio::test]
+async fn deployment_sizes_distinguish_absent_and_unreadable_files() {
+    let (_root, storage) = batch_store().await;
+    let external = StubExternalCalls::default();
+    let v = validator(&external);
+    let d = deployment(
+        EntityType::Scene,
+        vec![
+            mapping("scene.glb", CONTENT_HASH),
+            mapping("another", ENTITY_HASH),
+        ],
+        HashMap::new(),
+        None,
+    );
+    let missing = v.validate_size(&d.view(), Some(&storage)).await;
+    assert!(!missing.is_unavailable());
+    assert!(missing.errors().unwrap()[0].contains(CONTENT_HASH));
+
+    storage
+        .store(CONTENT_HASH, bytes::Bytes::from_static(b"abc"))
+        .await
+        .unwrap();
+    let path = storage.file_path(CONTENT_HASH).await.unwrap().unwrap();
+    tokio::fs::remove_file(&path).await.unwrap();
+    tokio::fs::create_dir(&path).await.unwrap();
+    let fault = v.validate_size(&d.view(), Some(&storage)).await;
+    assert!(fault.is_unavailable(), "{fault}");
 }
 
 #[tokio::test]

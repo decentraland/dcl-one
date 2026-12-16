@@ -93,6 +93,9 @@ impl Live {
     /// The latest presence snapshot's headcounts; empty when no snapshot
     /// exists or the read fails (the old client's empty answer).
     pub async fn live_user_counts(&self) -> Arc<LiveUserCounts> {
+        if let Some(counts) = self.counts.get_fresh(&()) {
+            return counts;
+        }
         let result = self
             .counts
             .get_or_fetch((), || async {
@@ -298,7 +301,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn overlapping_participant_lookups_share_known_and_unknown_answers() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         struct Rooms(AtomicUsize);
@@ -327,7 +330,50 @@ mod tests {
             );
             assert_eq!(read().await, expected);
         }
+        tokio::time::advance(Duration::from_secs(14)).await;
+        assert_eq!(live.participants_of(false, "same-key".into()).await, None);
         assert_eq!(rooms.0.load(Ordering::Relaxed), 2);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert_eq!(
+            live.participants_of(true, "same-key".into()).await,
+            Some(vec![])
+        );
+        assert_eq!(rooms.0.load(Ordering::Relaxed), 2);
+        assert_eq!(live.participants_of(false, "same-key".into()).await, None);
+        assert_eq!(rooms.0.load(Ordering::Relaxed), 3);
+    }
+
+    #[tokio::test]
+    async fn a_waiter_retries_when_the_participant_lookup_is_cancelled() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Rooms(AtomicBool);
+        impl Participants for Rooms {
+            fn participants<'a>(
+                &'a self,
+                _: bool,
+                _: &'a str,
+            ) -> BoxFuture<'a, Option<Vec<String>>> {
+                Box::pin(async move {
+                    if self.0.swap(false, Ordering::Relaxed) {
+                        std::future::pending::<()>().await;
+                    }
+                    Some(vec!["wallet".into()])
+                })
+            }
+        }
+        let live = Live::new(PgPool::connect_lazy("postgres://localhost/unused").unwrap());
+        live.set_participants(Arc::new(Rooms(AtomicBool::new(true))));
+        let read = || Box::pin(live.participants_of(true, "room".into()));
+        let mut leader = read();
+        let mut waiter = read();
+        assert!(futures::poll!(&mut leader).is_pending());
+        assert!(futures::poll!(&mut waiter).is_pending());
+        drop(leader);
+        let answer = tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .unwrap();
+        assert_eq!(answer, Some(vec!["wallet".into()]));
+        assert_eq!(read().await, answer);
     }
 
     #[tokio::test(flavor = "current_thread")]
