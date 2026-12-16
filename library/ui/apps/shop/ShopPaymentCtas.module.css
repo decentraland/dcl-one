@@ -25,6 +25,12 @@
     gap: var(--dcl-space-4);
   }
 
+  /* The coin leaves room round itself in its box, where MANA's mark fills its own: 24px draws it as large as that 20px
+     one, and the margins give both the same space to the figure and the label. */
+  .creditsMark {
+    margin: -2px;
+  }
+
   .sr {
     position: absolute;
     width: 1px;

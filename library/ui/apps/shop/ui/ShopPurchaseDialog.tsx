@@ -28,7 +28,7 @@
 // the Shop's scroll thumb beside it. Purchase successful shows what was bought three to a row; past two rows it scrolls.
 
 import { useRef, useState } from 'react'
-import { formatCreditsFull, manaPerCredit } from '@shop/checkout/lib/currency'
+import { formatCreditsFull } from '@shop/checkout/lib/currency'
 import { formatMana, formatManaPrice, type ManaWei } from '@shop/model/money'
 import { Button, GeneralDecentralandColor, GeneralPolygonMana, ScrollThumb, ShopManaMark, Spinner } from '@dcl/one-ui'
 import { ArmedButton } from '@hud/design'
@@ -1004,6 +1004,12 @@ const methodOf = (t: Ticked): ShopPaymentMethod | null => (t.credits && t.mana ?
  */
 function tick(t: Ticked, option: 'credits' | 'mana', together: boolean): Ticked {
   return together ? { ...t, [option]: !t[option] } : { ...NONE, [option]: true }
+}
+
+/** MANA per credit at the prices given ("10"), or null where the Credits can't price it. */
+function manaPerCredit(mana: bigint, credits: number | null): string | null {
+  if (credits == null || credits <= 0 || mana <= 0n) return null
+  return formatMana((mana / BigInt(credits)) as ManaWei, { group: true, decimals: 2 })
 }
 
 /**

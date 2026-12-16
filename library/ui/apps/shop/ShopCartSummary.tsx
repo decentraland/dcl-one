@@ -17,12 +17,10 @@ export type CartSummaryProps = {
     }[]
   } | null
   units: number
-  /** What a Credit is worth in MANA, such as "1 Credit = 10 MANA", where either pays the cart (Figma `show-rate`). */
-  rate?: string | null
 }
 
 /** The cart's total (Figma `order-total`): the count, then each currency's total. The caller draws the rule over it. */
-export function ShopCartSummary({ partition, units, rate }: CartSummaryProps) {
+export function ShopCartSummary({ partition, units }: CartSummaryProps) {
   const credits = partition?.totals.credits
   const manaByChain = new Map<number, bigint>()
   for (const g of partition?.groups ?? []) {
@@ -49,7 +47,6 @@ export function ShopCartSummary({ partition, units, rate }: CartSummaryProps) {
               <span className={styles.caption}>on {chainLabel(chainId)}</span>
             </span>
           ))}
-          {rate ? <span className={styles.caption}>{rate}</span> : null}
           {!(credits && credits.charged > 0) && manaByChain.size === 0 ? (
             <span className={styles.value} aria-label="Total not priced yet">
               —

@@ -32,7 +32,7 @@ export type PaymentCtasProps = {
   onPay(rail: CartRail): void
 }
 
-/** A button's price (Figma `button`, show-price): the currency's mark at 20px and the figure, in the label's type. */
+/** A button's price (Figma `button`, show-price): the currency's mark and the figure, in the label's type. */
 function Price({ children }: { children: ReactNode }) {
   return <span className={styles.price}>{children}</span>
 }
@@ -62,7 +62,7 @@ export function ShopPaymentCtas({
   const price =
     creditsPrice === null ? null : (
       <Price>
-        <ShopCredits size={20} aria-hidden="true" />
+        <ShopCredits className={styles.creditsMark} size={24} aria-hidden="true" />
         <span aria-hidden="true">{formatCreditsFull(creditsPrice)}</span>
         <span className={styles.sr}> {t('assetCard.credits', { count: creditsPrice })}</span>
       </Price>

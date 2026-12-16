@@ -26,11 +26,6 @@ describe('ShopCartSummary', () => {
     expect(screen.queryByLabelText('Total not priced yet')).toBeNull()
   })
 
-  it('should say what a Credit is worth in MANA when it is given', () => {
-    render(<ShopCartSummary partition={{ totals: credits(120), groups: [] }} units={2} rate="1 Credit = 10 MANA" />)
-    expect(screen.getByText('1 Credit = 10 MANA')).toBeInTheDocument()
-  })
-
   it('should sum MANA per chain and leave out a zero credit total', () => {
     const wei = 10n ** 18n
     render(

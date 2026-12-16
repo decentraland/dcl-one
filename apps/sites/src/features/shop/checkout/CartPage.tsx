@@ -17,7 +17,6 @@ import { suggestedHiddenReason } from "@shop/discovery/lib/suggestionEvents";
 import FittingRoom from "../detail/components/FittingRoom";
 import { clearTopUpHandoffs } from "../credits/returns";
 import { saveReceipt, type SuccessNavState } from "../history/receipt";
-import { manaPerCredit } from "@shop/checkout/lib/currency";
 import { creditsCeil, creditsFloor, type ManaWei } from "@shop/model/money";
 import { manaChainOf } from "@shop/payment/rule";
 import { SHOP_BASE } from "@shop/route-aliases";
@@ -245,8 +244,6 @@ function CartScreen() {
   // line paid in Credits, and none of them bought already by a checkout that stopped halfway. Signed out or short of
   // Credits the press charges nothing yet (it asks for sign-in, or opens the top-up); the figure is the cart's total.
   const creditsOnly = co.buysWholeCart && co.partition && co.partition.groups.length > 0 && co.partition.groups.every((g) => g.total.method === "credits") ? creditsFloor(co.partition.totals.credits.charged) : null;
-  const manaRail = summaryRails.rails.find((r) => r.method === "mana");
-  const rate = creditsOnly !== null && summaryRails.rails.length > 1 && manaRail ? manaPerCredit(manaRail.manaWei, creditsOnly) : null;
   // A balance that could not be read prices no credits rail; the fallback would only guess, so it waits.
   const balanceUnknown = !signedOut && co.balanceError;
   const shownBlockers = co.blockers.filter((b) => b !== CREDITS_SHORT);
@@ -387,7 +384,7 @@ function CartScreen() {
             <aside className="shop-cart__side" aria-label="Purchase summary">
               <h2 className="shop-cart__subtitle">Purchase Summary</h2>
               <div className="shop-cart__sidebody">
-                <CartSummary partition={co.partition} units={buyableUnits} rate={rate !== null ? `1 Credit = ${rate} MANA` : null} />
+                <CartSummary partition={co.partition} units={buyableUnits} />
                 {/* Upstream shows no group until checkout: a running or interrupted one shows its progress, and a
                     group this session cannot pay (MANA without a web3 wallet) says so before. */}
                 {signedOut || (!co.checkout && Object.keys(co.results).length === 0 && co.walletNeededKeys.length === 0) ? null : (
