@@ -5,7 +5,7 @@
 import { useEffect, useState } from "react";
 
 import { pdpText } from "@shop/detail/lib/copy";
-import { FavoriteCounter, useShopQuery } from "@dcl/one-ui";
+import { Button, FavoriteCounter, useShopQuery } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { fetchCatalogByIds } from "@shop/market/lib/catalog";
@@ -74,9 +74,9 @@ export default function FavoriteButton({
       {error ? (
         <span className="shop-fav__error" role="alert">
           {pdpText("itemDetail.favoriteFailed")}{" "}
-          <button type="button" disabled={busy} onClick={favorites.status === "error" ? () => shopFavorites.retry() : () => void toggle()}>
+          <Button variant="inline" disabled={busy} onClick={favorites.status === "error" ? () => shopFavorites.retry() : () => void toggle()}>
             {pdpText("itemDetail.favoriteRetry")}
-          </button>
+          </Button>
         </span>
       ) : null}
     </span>

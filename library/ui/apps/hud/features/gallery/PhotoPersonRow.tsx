@@ -10,11 +10,12 @@ import type { GalleryPerson, Wearable } from '@explorer-core/engine/protocol'
 import { useProfile } from '../session/profileStore'
 import { CategoryIcon } from '../backpack/categoryIcons'
 import type { ChatUser } from '../chat/ProfileCardPresentation'
-import { openExternal, type OpenExternalUrl } from './reelActions'
+import { useShopLinks } from '../shop/whereShopOpens'
+import type { OpenExternalUrl } from './reelActions'
 import arrowDown from '../../assets/events/arrow-down.png'
 import styles from './PhotoDetail.module.css'
 
-/** The link opens once the press animation has played. */
+/** BUY goes once the press animation has played. */
 const BUY_DELAY_MS = 300
 
 export function PhotoPersonRow({
@@ -109,6 +110,9 @@ export function PhotoPersonRow({
 }
 
 function PhotoWearable({ wearable, openExternalUrl }: { wearable: Wearable; openExternalUrl?: OpenExternalUrl }): React.JSX.Element {
+  // BUY: the item's panel in the in-world Shop where this HUD runs it and the item is a Polygon collection item, the
+  // kind its catalogue lists; otherwise the item's own web page.
+  const shop = useShopLinks(openExternalUrl)
   const [failed, setFailed] = useState(false)
   const [pressed, setPressed] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
@@ -139,8 +143,8 @@ function PhotoWearable({ wearable, openExternalUrl }: { wearable: Wearable; open
             setPressed(true)
             clearTimeout(timer.current)
             timer.current = setTimeout(() => {
-              openExternal(shopUrl, openExternalUrl)
               track('photo_to_marketplace')
+              shop.item(wearable.urn, 'wearable', shopUrl)
             }, BUY_DELAY_MS)
           }}
         >

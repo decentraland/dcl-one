@@ -49,7 +49,35 @@ describe("assemble", () => {
     expect(config).toContain(`compatibility_date = "${COMPATIBILITY_DATE}"`);
     expect(config).toContain('compatibility_flags = ["nodejs_compat"]');
     expect(config).toContain('directory = "client"');
+    expect(config).toContain('run_worker_first = ["/errors/*", "/assets/avatar-preview/*"]');
     expect(config).toContain("[previews]");
+  });
+
+  it("keeps generated bundles immutable and revalidates files copied from public assets", () => {
+    const { dir, write } = app();
+    write("public/assets/icons/logo.svg");
+    write("build/client/assets/icons/logo.svg");
+    const out = path.join(dir, "output");
+    assemble(dir, out);
+    expect(fs.readFileSync(path.join(out, "client/_headers"), "utf8")).toBe(
+      "/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n/assets/icons/logo.svg\n  ! Cache-Control\n  Cache-Control: public, max-age=0, must-revalidate\n",
+    );
+  });
+
+  it("rejects public asset names that would make an invalid rule", () => {
+    const { dir, write } = app();
+    write("public/assets/bad rule.svg");
+    write("build/client/assets/bad rule.svg");
+    expect(() => assemble(dir, path.join(dir, "output"))).toThrow("Invalid preview cache rule");
+  });
+
+  it("stops before Cloudflare can drop a copied file's cache exception", () => {
+    const { dir, write } = app();
+    for (let index = 0; index < 100; index++) {
+      write(`public/assets/${index}.svg`);
+      write(`build/client/assets/${index}.svg`);
+    }
+    expect(() => assemble(dir, path.join(dir, "output"))).toThrow("100 header rules");
   });
 
   it("refuses a client file over Cloudflare's size limit", () => {

@@ -77,11 +77,6 @@ across workers:
 
 ## GPU upload and render assets
 
-- Each view groups visible `Mesh3d` entries by material type after extraction and asset
-  preparation. Main and prepass specialization and queueing share the groups. Each group
-  preserves visibility order and reuses its storage while populated. The original visibility
-  lists remain available to other passes.
-
 - Byte-budgeted, prioritised per-frame uploads: `RenderAssetTransferPriority`,
   `RenderAssetBytesPerFrame::new_with_priorities`, `request_bytes`. `RenderAssets` keeps the
   previous GPU copy while a re-upload is pending (`get_latest`, `set_stale`), and GPU textures
@@ -159,6 +154,11 @@ across workers:
 
 ## glTF and images
 
+- `GltfLoaderSettings::source` selects `GltfSourceMode::None` (default), `Document` or
+  `Full`. Scenes and wearables keep the document for names and emissive strengths.
+  The first load sets the policy for that path. Only `Full` keeps the GLB binary
+  chunk and copies it when a buffer references it. Other modes move the chunk
+  into the temporary buffers.
 - `GltfLoader::uri_resolver` (`GltfPlugin::with_uri_resolver`): the host resolves every URI a
   glTF references. This is how content paths are contained; see the security page.
 - `GltfLoader::image_path` (`GltfPlugin::with_image_path`): after the resolver, the host names
@@ -200,9 +200,7 @@ across workers:
   bevy_transform -p bevy_text --lib --features
   bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd`, and `cargo test
   --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for skinning and material grouping.
-  To check grouping alone, append `--features validate_instance_mirror visible_material_groups`.
-  The test compares two views before and after material and visibility changes and checks that
-  the material groups leave custom visibility classes intact.
+  For grouping alone, run `cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib visible_material_groups`.
 - Accessors with no `bufferView` are accepted (zero-filled per spec; Blender morph targets). When a
   `KHR_draco_mesh_compression` primitive reads an accessor with neither a `bufferView` nor sparse
   data (its indices or an attribute), the load fails with an error naming the extension, so
@@ -342,6 +340,16 @@ across workers:
 
 ## Visibility and small changes
 
+- **Throwaway** (Bevy 0.17, upstream #19667). During `PrepareMeshes`, each view with a main,
+  prepass or deferred phase groups visible `Mesh3d` entries by material type. Main and prepass
+  specialization and queueing share those groups in visibility order. Empty groups keep their
+  storage for reuse. Type-erased materials in Bevy 0.17 remove the per-type scans.
+
+- **Throwaway** (upstream [#21599](https://github.com/bevyengine/bevy/pull/21599), `8e05017d59`).
+  Drop this backport when upgrading to Bevy 0.17.3 or later.
+  Removing `NotShadowCaster` invalidates specialization only for entities that still hold
+  `MeshMaterial3d<M>`. Otherwise a despawn can reinsert a specialization tick after
+  cleanup, leaving it in the map indefinitely.
 - `ComputedCameraValues` fields, `RenderMaterialInstance` fields public; `Projection` is
   `PartialEq`.
 - Web screenshots blit through the sRGB swapchain view (upstream #22090).
