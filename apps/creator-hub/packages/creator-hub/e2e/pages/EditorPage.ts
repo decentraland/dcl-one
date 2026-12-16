@@ -30,7 +30,7 @@ export class EditorPage {
     await fileInput.setInputFiles(filePath);
     await inspector
       .locator('.ImportAssetModal')
-      .getByRole('button', { name: /^IMPORT/ })
+      .getByRole('button', { name: /^Import/ })
       .click({ timeout: IMPORT_TIMEOUT });
   }
 
