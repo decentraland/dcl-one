@@ -170,6 +170,7 @@ export {
 export { ShopSuggestedReason, type ShopSuggestedReasonCategory } from './ShopSuggestedReason'
 export { ShopBuyGuideDialog, type ShopBuyGuideDialogProps, type ShopBuyGuideNetwork } from './ShopBuyGuideDialog'
 export { ShopEthereumChecks, type ShopEthereumChecksProps } from './ShopEthereumChecks'
+export { ShopEthereumNotice, type ShopEthereumNoticeProps, type ShopEthereumNoticeReason } from './ShopEthereumNotice'
 export { ShopEthereumReview, type ShopEthereumBlock, type ShopEthereumItem, type ShopEthereumReviewProps, type ShopEthereumStep } from './ShopEthereumReview'
 export {
   ShopEthereumSend,
