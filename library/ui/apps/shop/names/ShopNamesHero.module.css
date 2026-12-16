@@ -358,7 +358,8 @@
     align-items: flex-start;
   }
 
-  .action > :is(a, button) {
+  /* `.helper` before it: an inline Button's own rules are as specific as the rest of this selector. */
+  .helper .action > :is(a, button) {
     display: inline-flex;
     align-items: center;
     gap: 2px;
@@ -379,7 +380,7 @@
     cursor: pointer;
   }
 
-  .action > :is(a, button) svg {
+  .helper .action > :is(a, button) svg {
     flex: none;
   }
 

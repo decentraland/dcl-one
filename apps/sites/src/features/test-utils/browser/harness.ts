@@ -93,10 +93,18 @@ export function browserPage(
         logLevel: "error",
         resolve: { alias: host?.config.resolve?.alias, dedupe: ["react", "react-dom", ...dedupe] },
         optimizeDeps: { noDiscovery: true, include: ["react", "react-dom", "react-dom/client", "react/jsx-dev-runtime", ...prebundle] },
-        server: { host: "127.0.0.1", port: 0, fs: host?.config.server?.fs },
+        server: {
+          host: "127.0.0.1",
+          port: 0,
+          fs: host?.config.server?.fs,
+          // Each fixture gets a fresh Chrome profile and reuses module bytes across documents.
+          // In watch mode a reload can reuse stale modules after an edit. Rerun the test file to start a fresh fixture.
+          headers: { "Cache-Control": "private, max-age=3600" },
+        },
       });
       server.middlewares.use(async (request, response, next) => {
         if (request.url !== "/") return next();
+        response.setHeader("Cache-Control", "no-store");
         response.setHeader("Content-Type", "text/html");
         response.end(await server!.transformIndexHtml("/", `<!doctype html><div id="root"></div><script type="module" src="${entry}"></script>`));
       });

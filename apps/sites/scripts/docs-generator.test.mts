@@ -78,3 +78,47 @@ it("preserves upstream additions around the reviewed main realm paragraphs", () 
   expect(revised).toContain("This new paragraph is independent of the old service description.");
   expect(revised).toContain(added);
 });
+
+const insightsSource = "creator/sdk7/debugging/scene-insights.md";
+const upstreamMetrics = [
+  "First list metrics that have data, then query a series:",
+  "",
+  "```bash",
+  "npx sdk-commands scene-insights metrics --json",
+  "npx sdk-commands scene-insights metrics cpu.percent --from 2h --step 60 --json",
+  "npx sdk-commands scene-insights metrics mem.heap_used --from 2h --step 60 --json",
+  "```",
+  "",
+  "`--step` sets the bucket size in seconds. Available metrics depend on the engine version and scene activity. Metric discovery and `executions` default to the last 24 hours. Use `--execution EXECUTION_ID` on a metric series to isolate a run.",
+  "",
+  "| Metric | What it tells you |",
+  "| --- | --- |",
+  "| `cpu.percent` | Execution-thread CPU as a percentage of one core; sustained values near 100% suggest that thread is busy |",
+  "| `cpu.run_ms` | CPU time spent in `onStart`/`onUpdate`, not wall-clock latency |",
+  "| `mem.heap_used`, `mem.heap_limit`, `mem.external_bytes` | JavaScript heap use, heap ceiling, and V8 external memory |",
+  "| `logs.lines`, `logs.bytes` | Console output before rate limits; useful for spotting excessive logging |",
+  "| `fetch.failed`, `storage.failed` | Request-send errors for outbound HTTP or storage calls; correlate with error logs |",
+  "| `fetch.status_4xx`, `fetch.status_5xx` | HTTP error responses; these are not counted as `fetch.failed` |",
+  "| `logs.dropped` | Lines discarded by the engine's per-tick log budget |",
+  "| `comms.msgs_out`, `comms.bytes_out` | Messages and bytes sent to players |",
+  "",
+  "CPU metrics do not measure the entire server, and memory metrics are not the process's total memory or container limit. Compare the same execution, time window, and workload before diagnosing a leak or performance problem.",
+  "",
+  "Gauges return `avg` and `max` per bucket. Sums return `sum` and a per-second `rate`. A `null` point means no stored sample, not zero usage; idle scenes, delays, and collection failures can all cause gaps.",
+].join("\n");
+
+it("should generate the committed Scene Insights metrics section from the mirror", () => {
+  const page = fs.readFileSync("content/docs/creator/sdk7/debugging/scene-insights/index.md", "utf8");
+  const section = page.split("## Inspect Performance Metrics\n")[1].split("## Retention and Limits")[0].trim();
+  expect(updateCommsDocs(insightsSource, upstreamMetrics)).toBe(section);
+});
+
+it("should flag upstream additions that would duplicate Scene Insights guidance", () => {
+  const generated = updateCommsDocs(insightsSource, upstreamMetrics);
+  const upstream = new Set(upstreamMetrics.split("\n"));
+  expect(() => updateCommsDocs(insightsSource, upstreamMetrics + "\n| `comms.msgs_dropped` | New wording |")).toThrow("upstream already contains");
+  for (const line of generated.split("\n")) {
+    if (!line || upstream.has(line)) continue;
+    expect(() => updateCommsDocs(insightsSource, upstreamMetrics + "\n" + line)).toThrow("upstream already contains");
+  }
+});

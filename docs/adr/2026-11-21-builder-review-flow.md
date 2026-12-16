@@ -1,6 +1,6 @@
 # ADR: The builder's review flow lets the validator decide within its claim
 
-- Status: Accepted
+- Status: Accepted; amended by [Everyone with a role on a Builder collection reads its latest items and files](2026-12-15-builder-roles-read-the-latest-state.md)
 - Date: 2026-11-21
 
 ## Context
@@ -51,7 +51,8 @@ bounded by the request it answers.
   equal, and each such write goes to the operator audit as the validator.
 - **Creators act on their own collection.** A retry and an appeal need a role
   on the collection (its owner, an on-chain manager or its provider's
-  manager); a comment also admits the committee. A retry is refused while a
+  manager); a comment also admits the committee once the
+  collection was submitted. A retry is refused while a
   review runs, after five requests in the UTC day, after a curator's
   decision, and when nothing changed since the last verdict. An appeal opens
   a pending review of its own, and a retry is refused while it waits, so the
@@ -66,8 +67,8 @@ bounded by the request it answers.
   appeals in a UTC day across collections; beyond, the route answers `429`
   with when the next day starts. Text is stored as text and escaped on one
   line in the curators' Slack notices.
-- **The timeline reads like the collection.** Its owner, managers and the
-  committee read it, newest first, at most 200 events a page; creators read
+- **The timeline reads like the collection.** Its owner, managers and,
+  once it was submitted, the committee read it, newest first, at most 200 events a page; creators read
   it without the validator's ids and failures. Anyone else gets the answer
   an absent collection gets.
 

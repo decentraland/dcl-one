@@ -1,5 +1,6 @@
 import { engine } from '@dcl/sdk/ecs';
 import { getPlayer } from '@dcl/sdk/players';
+import { isFrozenSceneStatus } from '@dcl/inspector-bevy-protocol';
 
 import { setActivityReporting, setActivitySceneFrozen, setupActivityReporting } from './activity';
 import { bus } from './bus';
@@ -488,13 +489,6 @@ async function resetScene(
   bus.postToPage({ kind: 'reset-complete', ok: false, id, reloaded: true });
 }
 
-// `/scene_stats` reports `status: blocked({"frozen", "gltfs loading"})` — one set of
-// reasons — while frozen, and `status: running` otherwise (same reading as bevy-editor).
-function isFrozenStatus(stats: string): boolean {
-  const blocked = /status:\s*blocked\(([^)]*)\)/i.exec(stats);
-  return blocked !== null && /"frozen"/i.test(blocked[1]);
-}
-
 const AUTO_FREEZE_POLL_MS = 250;
 const AUTO_FREEZE_POLL_ATTEMPTS = 20;
 
@@ -510,7 +504,7 @@ async function waitForEngineAutoFreeze(): Promise<void> {
     try {
       const stats = await api.consoleCommand('scene_stats', []);
       if (/unknown command/i.test(stats)) return;
-      if (isFrozenStatus(stats)) return;
+      if (isFrozenSceneStatus(stats)) return;
     } catch (e) {
       // The scene may still be resolving right after the re-pin — keep polling.
       console.log('[bevy-agent] scene_stats failed while waiting for auto-freeze:', e);

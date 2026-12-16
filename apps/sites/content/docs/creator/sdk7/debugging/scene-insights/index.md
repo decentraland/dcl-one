@@ -169,15 +169,21 @@ First list metrics that have data, then query a series:
 npx sdk-commands scene-insights metrics --json
 npx sdk-commands scene-insights metrics cpu.percent --from 2h --step 60 --json
 npx sdk-commands scene-insights metrics mem.heap_used --from 2h --step 60 --json
+npx sdk-commands scene-insights metrics pod.cpu_percent --from 2h --step 60 --json
+npx sdk-commands scene-insights metrics pod.memory_bytes --from 2h --step 60 --json
 ```
 
-`--step` sets the bucket size in seconds. Available metrics depend on the engine version and scene activity. Metric discovery and `executions` default to the last 24 hours. Use `--execution EXECUTION_ID` on a metric series to isolate a run.
+`--step` sets the bucket size in seconds. Available metrics depend on the engine version and scene activity. Check `metrics --json` first because some deployments omit `pod.*`. Metric discovery and `executions` default to the last 24 hours. Use `--execution EXECUTION_ID` on a metric series to isolate a run.
+
+A pod is the group of containers that runs your scene's engine and its supervisor together. The supervisor manages the engine and forwards logs and metrics.
 
 | Metric | What it tells you |
 | --- | --- |
 | `cpu.percent` | Execution-thread CPU as a percentage of one core; sustained values near 100% suggest that thread is busy |
 | `cpu.run_ms` | CPU time spent in `onStart`/`onUpdate`, not wall-clock latency |
 | `mem.heap_used`, `mem.heap_limit`, `mem.external_bytes` | JavaScript heap use, heap ceiling, and V8 external memory |
+| `pod.cpu_percent` | Average CPU usage across the pod over the previous two minutes, as a percentage of one core |
+| `pod.memory_bytes` | Estimated active memory across the pod in bytes (the working set), including memory outside the JavaScript heap |
 | `logs.lines`, `logs.bytes` | Console output before rate limits; useful for spotting excessive logging |
 | `fetch.failed`, `storage.failed` | Request-send errors for outbound HTTP or storage calls; correlate with error logs |
 | `fetch.status_4xx`, `fetch.status_5xx` | HTTP error responses; these are not counted as `fetch.failed` |
@@ -185,9 +191,17 @@ npx sdk-commands scene-insights metrics mem.heap_used --from 2h --step 60 --json
 | `comms.msgs_out`, `comms.bytes_out` | Messages and bytes sent to players |
 | `comms.msgs_dropped` | Messages not sent: binary messages over the size limit, and binary messages or topic publishes past the per-tick send budget or with the tick's RPC queue full |
 
-CPU metrics do not measure the entire server, and memory metrics are not the process's total memory or container limit. Compare the same execution, time window, and workload before diagnosing a leak or performance problem.
+Use `cpu.*` for the scene execution thread and `mem.*` for JavaScript memory. Use `pod.*` for total usage across both containers. None of these metrics reports a container's memory limit. Compare the same execution, time window, and workload before diagnosing a leak or performance problem.
 
-Gauges return `avg` and `max` per bucket. Sums return `sum` and a per-second `rate`. A `null` point means no stored sample, not zero usage; idle scenes, delays, and collection failures can all cause gaps.
+Gauges return `avg` and `max` per bucket. Sums return `sum` and a per-second `rate`. A `null` point means no sample was stored. Only a measured zero indicates zero usage. Idle scenes, delays, and collection failures can cause gaps.
+
+### Reading pod metrics
+
+- Use `--step 60` or higher. For a two-hour range, the default step is about 24 seconds. A bucket that short can fall between samples and appear empty.
+- The first CPU point needs two samples and can take a minute or more to appear. Short executions can end before any `pod.*` sample arrives.
+- Even `max` for `pod.cpu_percent` is the highest two-minute average in the bucket. It can hide short spikes and include activity before the selected range.
+
+### How buckets combine samples
 
 Metric queries include samples at the start of the time range and exclude samples exactly at the end. If executions overlap during a deployment, each execution with samples contributes equally to the gauge average. The maximum is the highest sample across those executions.
 

@@ -1,0 +1,316 @@
+//! One dispatcher per server for local caches and leased shared stores.
+//! Each operation retains its own deadline, failure history and lease.
+use std::time::Duration;
+
+use crate::{JobBody, JobContext, Jobs, PeriodicCfg, boxed_body};
+
+pub(super) const NAME: &str = "file-maintenance";
+
+#[derive(Default)]
+pub struct FileMaintenance {
+    work: Vec<Operation>,
+}
+
+struct Operation {
+    name: &'static str,
+    cfg: PeriodicCfg,
+    fleet_wide: bool,
+    run: JobBody<String>,
+}
+
+impl FileMaintenance {
+    /// Disposable caches belong to the serving process, including API-only nodes.
+    pub fn register<F, Fut>(&mut self, name: &'static str, every: Duration, mut run: F)
+    where
+        F: FnMut() -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<String>> + Send + 'static,
+    {
+        self.work.push(Operation {
+            name,
+            cfg: PeriodicCfg::every(every).after_first_interval(),
+            fleet_wide: false,
+            run: boxed_body(move |_| run()),
+        });
+    }
+
+    /// The operation name identifies one shared resource in the lease namespace.
+    pub fn register_shared<F, Fut>(&mut self, name: &'static str, every: Duration, run: F)
+    where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<String>> + Send + 'static,
+    {
+        self.work.push(Operation {
+            name,
+            cfg: PeriodicCfg::every(every),
+            fleet_wide: true,
+            run: boxed_body(run),
+        });
+    }
+
+    pub fn spawn(self, jobs: &Jobs) {
+        if self.work.is_empty() {
+            return;
+        }
+        for Operation {
+            name,
+            cfg,
+            fleet_wide,
+            mut run,
+        } in self.work
+        {
+            let interval = cfg.interval;
+            let body = boxed_body(move |ctx: JobContext| {
+                let fut = run(ctx.clone());
+                async move {
+                    ctx.progress(fut.await?);
+                    Ok(interval)
+                }
+            });
+            jobs.register_route(&jobs.files, fleet_wide, name.into(), cfg, body);
+        }
+        jobs.files.lock().report_operations();
+        jobs.start_dispatcher(NAME, &jobs.files);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use tokio::sync::Notify;
+    use tokio::time::advance;
+
+    use super::*;
+
+    const CACHE: Duration = Duration::from_secs(600);
+    const HOUR: Duration = Duration::from_secs(3600);
+
+    async fn tick(duration: Duration) {
+        advance(duration).await;
+        tokio::task::yield_now().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn api_only_keeps_local_work_and_stands_shared_operations_down() {
+        let jobs = Jobs::new().with_fleet_jobs(false).with_first_pass_now(true);
+        let mut files = FileMaintenance::default();
+        files.register("cache", CACHE, || async { Ok("local".into()) });
+        files.register_shared("staging", HOUR, |_| async { panic!("ineligible") });
+        files.spawn(&jobs);
+        tick(Duration::ZERO).await;
+        let reports = jobs.file_maintenance_reports();
+        assert_eq!(reports[0].progress.as_deref(), Some("local"));
+        assert!(!reports[0].fleet_wide);
+        assert_eq!(reports[1].state, crate::JobState::StoodDown);
+        assert!(reports[1].fleet_wide);
+        assert_eq!(jobs.report()[0].passes, 1);
+        assert!(jobs.shutdown(CACHE).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn two_replicas_maintain_both_local_caches_and_transfer_each_shared_lease() {
+        let Some(pool) = catalyst_db::scratch::pool(4).await else {
+            return;
+        };
+        let settings = crate::LeaseSettings {
+            namespace: format!("files-{}", uuid::Uuid::new_v4()),
+            poll: Duration::from_millis(50),
+            ..Default::default()
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let start = |replica| {
+            let jobs = Jobs::with_leases(pool.clone(), settings.clone()).with_first_pass_now(true);
+            let mut files = FileMaintenance::default();
+            let local = tx.clone();
+            files.register("cache", CACHE, move || {
+                local.send((replica, "cache")).unwrap();
+                async { Ok("local".into()) }
+            });
+            for name in ["bundles", "imposters", "tombstones"] {
+                let tx = tx.clone();
+                files.register_shared(name, HOUR, move |ctx| {
+                    assert!(ctx.fence().is_some());
+                    tx.send((replica, name)).unwrap();
+                    async { Ok("shared".into()) }
+                });
+            }
+            files.spawn(&jobs);
+            jobs
+        };
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let owner = start(1);
+            for _ in 0..4 {
+                assert_eq!(rx.recv().await.unwrap().0, 1);
+            }
+            let standby = start(2);
+            assert_eq!(rx.recv().await.unwrap(), (2, "cache"));
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            assert!(rx.try_recv().is_err());
+            assert_eq!(
+                standby
+                    .file_maintenance_reports()
+                    .iter()
+                    .filter(|r| r.state == crate::JobState::Standby)
+                    .count(),
+                3
+            );
+            assert!(owner.shutdown(Duration::from_secs(3)).await.is_empty());
+            let mut acquired = Vec::new();
+            for _ in 0..3 {
+                acquired.push(rx.recv().await.unwrap());
+            }
+            acquired.sort();
+            assert_eq!(
+                acquired,
+                [(2, "bundles"), (2, "imposters"), (2, "tombstones")]
+            );
+            assert!(standby.shutdown(Duration::from_secs(3)).await.is_empty());
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_job_on_each_replica_keeps_both_cadences_and_skips_empty_plans() {
+        let jobs = Jobs::new().with_fleet_jobs(false);
+        FileMaintenance::default().spawn(&jobs);
+        assert!(jobs.report().is_empty());
+        let mut files = FileMaintenance::default();
+        let cache = Arc::new(AtomicUsize::new(0));
+        let staging = Arc::new(AtomicUsize::new(0));
+        for (name, every, calls) in [
+            ("cache", CACHE, cache.clone()),
+            ("staging", HOUR, staging.clone()),
+        ] {
+            files.register(name, every, move || {
+                calls.fetch_add(1, SeqCst);
+                async { Ok("done".into()) }
+            });
+        }
+        files.spawn(&jobs);
+        tokio::task::yield_now().await;
+        assert_eq!(jobs.report().len(), 1);
+        assert!(!jobs.report()[0].fleet_wide);
+        assert_eq!(jobs.report()[0].passes, 0);
+        for n in 1..=7 {
+            tick(CACHE).await;
+            assert_eq!(cache.load(SeqCst), n);
+            assert_eq!(staging.load(SeqCst), n / 6);
+        }
+        assert!(jobs.shutdown(CACHE).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unleased_shared_cleanup_runs_on_start_and_then_hourly() {
+        let jobs = Jobs::new();
+        let mut files = FileMaintenance::default();
+        files.register_shared("staging", HOUR, |ctx| async move {
+            assert!(ctx.fence().is_none());
+            Ok("swept".into())
+        });
+        files.spawn(&jobs);
+        tick(Duration::ZERO).await;
+        assert_eq!(jobs.report()[0].passes, 1);
+        tick(HOUR - CACHE).await;
+        assert_eq!(jobs.report()[0].passes, 1);
+        tick(CACHE).await;
+        assert_eq!(jobs.report()[0].passes, 2);
+        assert!(jobs.shutdown(CACHE).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_a_shared_sweep_does_not_report_a_completed_pass() {
+        let jobs = Jobs::new();
+        let mut files = FileMaintenance::default();
+        let started = Arc::new(Notify::new());
+        let signal = started.clone();
+        files.register_shared("tombstones", HOUR, move |ctx| {
+            let signal = signal.clone();
+            async move {
+                signal.notify_one();
+                ctx.cancel.cancelled().await;
+                Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into())
+            }
+        });
+        files.spawn(&jobs);
+        started.notified().await;
+        assert!(jobs.shutdown(CACHE).await.is_empty());
+        let report = jobs
+            .file_maintenance_reports()
+            .into_iter()
+            .find(|r| r.name == "tombstones")
+            .unwrap();
+        assert_eq!(report.passes, 0);
+        assert!(report.last_error.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_mount_does_not_overlap_or_block_peers_and_drains_at_shutdown() {
+        let jobs = Jobs::new().with_first_pass_now(true);
+        let mut files = FileMaintenance::default();
+        let gate = Arc::new(Notify::new());
+        let busy = Arc::new(AtomicUsize::new(0));
+        let (release, starts) = (gate.clone(), busy.clone());
+        files.register("slow", CACHE, move || {
+            starts.fetch_add(1, SeqCst);
+            let gate = release.clone();
+            async move {
+                gate.notified().await;
+                Ok("drained".into())
+            }
+        });
+        files.register("healthy", HOUR, || async { Ok("done".into()) });
+        files.spawn(&jobs);
+        tick(Duration::ZERO).await;
+        tick(HOUR).await;
+        assert_eq!(busy.load(SeqCst), 1);
+        assert_eq!(jobs.report()[0].passes, 2);
+        jobs.root_token().cancel();
+        tick(HOUR).await;
+        assert_eq!(jobs.report()[0].passes, 2);
+        gate.notify_one();
+        tokio::task::yield_now().await;
+        assert_eq!(jobs.report()[0].passes, 3);
+        assert!(jobs.shutdown(CACHE).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failure_and_panic_are_reported_and_the_next_pass_can_succeed() {
+        let jobs = Jobs::new().with_first_pass_now(true);
+        let mut files = FileMaintenance::default();
+        let mut attempts = 0;
+        files.register("unreliable", CACHE, move || {
+            attempts += 1;
+            let pass = attempts;
+            async move {
+                match pass {
+                    1 => anyhow::bail!("failed sweep"),
+                    2 => panic!("broken mount"),
+                    _ => Ok("recovered".to_owned()),
+                }
+            }
+        });
+        files.register("other", CACHE, || async { Ok("done".into()) });
+        files.spawn(&jobs);
+        tick(Duration::ZERO).await;
+        assert!(
+            jobs.report()[0]
+                .last_error
+                .as_ref()
+                .unwrap()
+                .contains("failed sweep")
+        );
+        tick(CACHE).await;
+        assert!(
+            jobs.report()[0]
+                .last_error
+                .as_ref()
+                .unwrap()
+                .contains("broken mount")
+        );
+        tick(CACHE).await;
+        assert_eq!(jobs.report()[0].passes, 6);
+        assert!(jobs.report()[0].last_error.is_none());
+        assert!(jobs.shutdown(CACHE).await.is_empty());
+    }
+}
