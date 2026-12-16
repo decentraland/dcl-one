@@ -17358,7 +17358,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/Chat.tsx",
-      "sha256": "062317770270955a8271d1c2d06330c3317efcff662e4f59bda87698f2e4fe2f"
+      "sha256": "798b49bf9e3d3917dacfeb78476dd88cd5b657fb93c0968c7c0d74514409a10c"
     },
     {
       "path": "library/ui/apps/hud/features/chat/ChatIcons.tsx",
@@ -17374,7 +17374,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/ConversationMenu.tsx",
-      "sha256": "e4c3bd36be7bbfe2b0d3eeff08deec1b98b7cd85e8e402e21f5e0c26ee60c743"
+      "sha256": "cf0eeba0ad3a41878eb67886d81705a7702f5c3d7a8c584d7a780cedb9f621e2"
     },
     {
       "path": "library/ui/apps/hud/features/chat/ConversationRail.tsx",
@@ -19158,7 +19158,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communityChat.render.test.tsx",
-      "sha256": "0612c17c4980cbc7998305addcc116ceda73eefa444a97124df2a33ede0c693a"
+      "sha256": "900df043c3b03392e2cdf0b8e1f2ceeebe024f2ac886777c2fd673768d26c283"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communityChat.test.tsx",
