@@ -14,7 +14,7 @@ import type { ManaWei } from '../../../shop/model/money'
 import { formatEth, formatEthFee, formatUsdAbout, type ShopEthereumUsd } from './shopEthereumFunds'
 import type { ShopEthereumItem, ShopEthereumStep } from './ShopEthereumReview'
 import { ShopCatalogueManaAmount } from './ShopCataloguePrice'
-import illustrationError from './assets/modal/illustration-error.png'
+import illustrationError from './assets/modal/illustration-error-cross.png'
 import dialog from './ShopBuyManaDialog.module.css'
 import styles from './ShopEthereumPay.module.css'
 
