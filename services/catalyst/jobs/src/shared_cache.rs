@@ -1,7 +1,8 @@
-//! Local cache observers on the existing job-wakes listener. A change wakes
-//! only its own reader. Recovery checks share one SELECT per pool and period.
+//! Local caches use the existing job-wakes listener. Eager observers share
+//! one recovery SELECT per pool and period. Lazy caches check on request.
 //! Observations are hints: only a domain reader can install a new snapshot.
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use futures::FutureExt;
@@ -83,6 +84,142 @@ pub async fn refresh_if_changed(
         return Ok(());
     }
     refresh.await
+}
+
+/// A display cache which only checks its source when requested. The listener
+/// stores one pending permit per topic, including after a reconnect.
+#[derive(Default)]
+pub struct LazyRevision {
+    generation: AtomicU64,
+    source: OnceLock<LazySource>,
+}
+
+struct LazySource {
+    pool: PgPool,
+    topic: &'static str,
+    expression: &'static str,
+    signal: Arc<tokio::sync::Notify>,
+    checked: tokio::sync::Mutex<Option<Check>>,
+    metrics: PeriodicJob,
+}
+
+struct Check {
+    revision: Option<i64>,
+    recover_at: Instant,
+    next_signal: Instant,
+}
+
+impl LazyRevision {
+    /// Register once during startup. The owning domain supplies a static
+    /// scalar SQL expression, just as for an eager cache. Repeating the same
+    /// registration is safe. A different source or job registry is a startup
+    /// error because the signal remains bound to its original listener.
+    pub fn watch(&self, jobs: &Jobs, pool: &PgPool, topic: &'static str, expression: &'static str) {
+        let source = self.source.get_or_init(|| LazySource {
+            pool: pool.clone(),
+            topic,
+            expression,
+            signal: jobs.lazy_signal(topic),
+            checked: Default::default(),
+            metrics: PeriodicJob::new(&format!("lazy-cache-probe-{topic}")),
+        });
+        assert!(
+            source.topic == topic
+                && source.expression == expression
+                && std::ptr::eq(source.pool.options(), pool.options())
+                && jobs.owns_cache_signal(topic, &source.signal),
+            "a display cache must have one revision source"
+        );
+    }
+
+    /// Tag each fill before reading the data. A later check can invalidate
+    /// that generation while the fill is still in flight.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// A current, unexpired value can be served while another request checks
+    /// the marker. Cold readers wait for that check before starting a fill.
+    /// Only contention calls `current`. A `None` result means the check is
+    /// complete or unnecessary. Look up the current generation in the cache
+    /// again before filling, even when the callback returned no entry.
+    pub async fn check_or_hit<T>(&self, current: impl FnOnce(u64) -> Option<T>) -> Option<T> {
+        let source = self.source.get()?;
+        let mut checked = match source.checked.try_lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                let generation = self.generation();
+                if let Some(hit) = current(generation)
+                    && generation == self.generation()
+                {
+                    return Some(hit);
+                }
+                source.checked.lock().await
+            }
+        };
+        let start = Instant::now();
+        let early = checked.as_ref().is_some_and(|last| start < last.recover_at);
+        // Keep the pending permit through bursts. Only consecutive early
+        // checks are spaced out. A cold read starts no cooldown.
+        if early
+            && checked
+                .as_ref()
+                .is_some_and(|last| start < last.next_signal)
+        {
+            return None;
+        }
+        let signalled = source.signal.notified().now_or_never().is_some();
+        if early && !signalled {
+            return None;
+        }
+        // Mark the check due before the await. If this request is cancelled
+        // after consuming a signal, the next caller retries against the same
+        // installed marker. A cold cache already has a check due.
+        let previous = checked.as_mut().and_then(|last| {
+            last.recover_at = start;
+            last.revision
+        });
+        let mut query = probe_query();
+        query.push(source.expression);
+        let pass = source.metrics.begin();
+        let result = probe(&source.pool, query)
+            .await
+            .and_then(|row| row.try_get::<i64, _>(0));
+        pass.finish(probe_outcome(&result), start.elapsed());
+        let revision = match result {
+            Ok(revision) => Some(revision),
+            Err(error) => {
+                // Don't invalidate every page against the same exhausted pool.
+                // Retry even without a new signal, bounded to once per second.
+                let retry_at = Instant::now() + SIGNAL_GAP;
+                *checked = Some(Check {
+                    revision: previous,
+                    recover_at: retry_at,
+                    next_signal: retry_at,
+                });
+                tracing::warn!(topic = source.topic, %error, "revision unavailable, retaining display cache");
+                return None;
+            }
+        };
+        if previous != revision {
+            self.generation.fetch_add(1, Ordering::AcqRel);
+        }
+        *checked = Some(Check {
+            revision,
+            recover_at: start + RECOVERY,
+            next_signal: if early {
+                Instant::now() + SIGNAL_GAP
+            } else {
+                start
+            },
+        });
+        None
+    }
+
+    /// Wait for a pending check when no cached value is available.
+    pub async fn check(&self) {
+        self.check_or_hit(|_| None::<()>).await;
+    }
 }
 
 #[derive(Default)]
@@ -188,7 +325,7 @@ impl Batch {
     }
 }
 
-fn probe_outcome(result: &sqlx::Result<PgRow>) -> &'static str {
+fn probe_outcome<T>(result: &sqlx::Result<T>) -> &'static str {
     match result {
         Ok(_) => "success",
         Err(sqlx::Error::PoolTimedOut) => "timeout",

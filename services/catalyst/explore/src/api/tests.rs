@@ -5597,6 +5597,34 @@ async fn live_upstream_passes_complete_and_the_boot_routes_answer() {
     db.teardown().await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn opensea_expiry_runs_on_start_then_hourly() {
+    let jobs = Jobs::new();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    jobs.register_expiry(
+        "opensea-cache-expiry",
+        super::opensea_expiry_schedule(),
+        move |_| {
+            tx.send(()).unwrap();
+            async { Ok(()) }
+        },
+    );
+    jobs.start_expiry_dispatcher();
+    tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(59 * 60)).await;
+    tokio::task::yield_now().await;
+    assert!(rx.try_recv().is_err());
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+}
+
 #[tokio::test]
 async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
     // The satellite mirror is optional (no upstream, no job); this node configures it so the
@@ -5612,6 +5640,8 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
     node.state.register_file_maintenance(&mut files);
     files.spawn(&jobs);
     flag_plan(&node.state).spawn(&node.state, &jobs);
+    assert_eq!(jobs.expiry_names(), ["opensea-cache-expiry"]);
+    jobs.start_expiry_dispatcher();
     let names: BTreeSet<String> = jobs.report().into_iter().map(|r| r.name).collect();
     assert_eq!(
         names,
@@ -5628,7 +5658,7 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
             "explorer-satellite-mirror",
             "explorer-world-manifest",
             "explorer-world-manifest-mirror",
-            "opensea-cache-expiry",
+            "expiry-dispatch",
         ]
         .into_iter()
         .map(String::from)

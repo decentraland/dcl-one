@@ -182,6 +182,28 @@ impl Jobs {
         self.wakes.subscribers.subscribe(&[topic])
     }
 
+    pub(super) fn owns_cache_signal(&self, topic: &str, signal: &Arc<Notify>) -> bool {
+        self.wakes
+            .subscribers
+            .0
+            .lock()
+            .get(topic)
+            .is_some_and(|subscribers| {
+                subscribers
+                    .iter()
+                    .any(|subscriber| std::ptr::eq(subscriber.as_ptr(), Arc::as_ptr(signal)))
+            })
+    }
+
+    /// A request consumes the pending permit. No observer or timer is needed.
+    pub(super) fn lazy_signal(&self, topic: &'static str) -> Arc<Notify> {
+        let signal = self.cache_signal(topic);
+        if self.wakes.pool.is_some() {
+            self.start_listener();
+        }
+        signal
+    }
+
     pub(super) fn observe(
         &self,
         topic: &'static str,
@@ -322,6 +344,159 @@ pub(super) async fn wait(
 mod tests {
     use super::*;
     use tokio::sync::mpsc::unbounded_channel;
+
+    #[tokio::test]
+    async fn repeated_lazy_watch_reuses_the_same_subscription() {
+        let pool = PgPoolOptions::new().connect_lazy_with(Default::default());
+        let jobs = Jobs::new();
+        let revision = crate::shared_cache::LazyRevision::default();
+        revision.watch(&jobs, &pool, "lazy", "42::bigint");
+        revision.watch(&jobs, &pool.clone(), "lazy", "42::bigint");
+        assert_eq!(jobs.wakes.subscribers.0.lock()["lazy"].len(), 1);
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "a display cache must have one revision source")]
+    async fn lazy_watch_rejects_a_different_jobs_registry() {
+        let pool = PgPoolOptions::new().connect_lazy_with(Default::default());
+        let revision = crate::shared_cache::LazyRevision::default();
+        let first = Jobs::new();
+        revision.watch(&first, &pool, "lazy", "42::bigint");
+        revision.watch(&Jobs::new(), &pool, "lazy", "42::bigint");
+    }
+
+    #[tokio::test]
+    async fn lazy_notifications_and_recovery_only_read_on_demand() {
+        use crate::shared_cache::{LazyRevision, RECOVERY};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let Some(db) = catalyst_db::scratch::pool(1).await else {
+            return;
+        };
+        let count = Arc::new(AtomicUsize::new(0));
+        let tracked = count.clone();
+        let pool = PgPoolOptions::new()
+            .min_connections(1)
+            .max_connections(1)
+            .before_acquire(move |_, _| {
+                tracked.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async { Ok(true) })
+            })
+            .connect_with((*db.connect_options()).clone())
+            .await
+            .unwrap();
+        let jobs = Jobs::new().with_fleet_jobs(false).with_first_pass_now(true);
+        let recorder = dcl_metrics::Registry::new(&[crate::instrumentation::FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let _local = dcl_metrics::set_default_local_recorder(&recorder);
+        let revision = LazyRevision::default();
+        revision.watch(&jobs, &pool, "lazy", "42::bigint");
+        assert!(jobs.report().is_empty());
+        assert!(jobs.cache_reports().is_empty());
+        let before = count.load(Ordering::Relaxed);
+        for _ in 0..10 {
+            jobs.wakes.subscribers.signal("lazy");
+        }
+        tokio::task::yield_now().await;
+        assert_eq!(count.load(Ordering::Relaxed), before);
+        futures::future::join_all((0..20).map(|_| revision.check())).await;
+        assert_eq!(count.load(Ordering::Relaxed) - before, 1);
+        let installed = revision.generation();
+
+        jobs.wakes.subscribers.signal("other");
+        revision.check().await;
+        assert_eq!(count.load(Ordering::Relaxed) - before, 1);
+        jobs.wakes.subscribers.catch_up();
+        revision.check().await;
+        assert_eq!(count.load(Ordering::Relaxed) - before, 2);
+        assert_eq!(
+            revision.generation(),
+            installed,
+            "same marker keeps pages valid"
+        );
+
+        jobs.wakes.subscribers.signal("lazy");
+        revision.check().await;
+        assert_eq!(count.load(Ordering::Relaxed) - before, 2);
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::time::resume();
+        revision.check().await;
+        assert_eq!(count.load(Ordering::Relaxed) - before, 3);
+        tokio::time::pause();
+        tokio::time::advance(RECOVERY * 3).await;
+        tokio::time::resume();
+        assert_eq!(count.load(Ordering::Relaxed) - before, 3);
+        revision.check().await;
+        assert_eq!(count.load(Ordering::Relaxed) - before, 4);
+
+        // Cancellation after consuming the permit must not delay the retry.
+        let held = pool.acquire().await.unwrap();
+        jobs.wakes.subscribers.signal("lazy");
+        assert!(revision.check().now_or_never().is_none());
+        let interrupted = count.load(Ordering::Relaxed);
+        drop(held);
+        revision.check().await;
+        assert_eq!(count.load(Ordering::Relaxed) - interrupted, 1);
+        assert_eq!(
+            revision.generation(),
+            installed,
+            "cancelled check kept the marker"
+        );
+
+        let held = pool.acquire().await.unwrap();
+        jobs.wakes.subscribers.signal("lazy");
+        tokio::time::pause();
+        {
+            let mut leader = std::pin::pin!(revision.check());
+            assert!(leader.as_mut().now_or_never().is_none());
+            assert_eq!(
+                revision.check_or_hit(Some).now_or_never(),
+                Some(Some(installed)),
+                "a hot hit must not queue behind the probe"
+            );
+            assert!(
+                revision.check().now_or_never().is_none(),
+                "cold readers wait"
+            );
+            leader.await;
+        }
+        assert_eq!(
+            revision.generation(),
+            installed,
+            "timeout kept current pages"
+        );
+        assert!(
+            revision.check().now_or_never().is_some(),
+            "failure backs off"
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::time::resume();
+        let before_retry = count.load(Ordering::Relaxed);
+        drop(held);
+        revision.check().await;
+        assert_eq!(count.load(Ordering::Relaxed) - before_retry, 1);
+        assert_eq!(revision.generation(), installed);
+        let body = recorder.handle().render();
+        assert!(
+            body.contains(
+                r#"dcl_job_runs_total{worker="lazy-cache-probe-lazy",outcome="success"} 6"#
+            )
+        );
+        assert!(
+            body.contains(
+                r#"dcl_job_runs_total{worker="lazy-cache-probe-lazy",outcome="timeout"} 1"#
+            )
+        );
+        assert!(
+            body.contains(r#"dcl_job_duration_seconds_count{worker="lazy-cache-probe-lazy"} 7"#)
+        );
+        assert!(body.contains(r#"dcl_job_in_progress{worker="lazy-cache-probe-lazy"} 0"#));
+        pool.close().await;
+    }
 
     #[tokio::test(start_paused = true)]
     async fn shared_cache_keeps_one_signal_during_a_read_and_drains_on_shutdown() {

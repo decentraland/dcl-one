@@ -1269,6 +1269,16 @@ async fn opensea_resolves_on_chain_caches_falls_back_and_serves_stale() {
 
     // The expiry job drops rows past twice the freshness window.
     sqlx::query("UPDATE explore.opensea_nft SET resolved_at = resolved_at - interval '61 days' WHERE token_id = '9'").execute(&db.pool).await.unwrap();
+    let mut refresh = db.pool.begin().await.unwrap();
+    sqlx::query("UPDATE explore.opensea_nft SET resolved_at = $1 WHERE token_id = '9'")
+        .bind(now())
+        .execute(&mut *refresh)
+        .await
+        .unwrap();
+    assert_eq!(opensea::expire(&db.pool, now()).await.unwrap(), 0);
+    refresh.commit().await.unwrap();
+    assert_eq!(opensea::expire(&db.pool, now()).await.unwrap(), 0);
+    sqlx::query("UPDATE explore.opensea_nft SET resolved_at = resolved_at - interval '61 days' WHERE token_id = '9'").execute(&db.pool).await.unwrap();
     assert_eq!(opensea::expire(&db.pool, now()).await.unwrap(), 1);
     let left: Vec<String> =
         sqlx::query_scalar("SELECT token_id FROM explore.opensea_nft ORDER BY token_id")

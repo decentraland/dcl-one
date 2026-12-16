@@ -717,6 +717,11 @@ pub struct State {
 
 pub type Shared = Arc<State>;
 
+// Each new owner must make progress even when all lifetimes are shorter than an hour.
+fn opensea_expiry_schedule() -> PeriodicCfg {
+    PeriodicCfg::every(Duration::from_secs(3600))
+}
+
 impl State {
     /// Validates the sources, then loads what the mirrors last persisted so
     /// every route answers from the database before the first pass.
@@ -837,9 +842,9 @@ impl State {
         self.auth_sockets.spawn(self, jobs);
         self.spawn_projection_reload(jobs, projection_reload::RELOAD_INTERVAL);
         let pool = self.pool.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_expiry(
             "opensea-cache-expiry",
-            PeriodicCfg::every(Duration::from_secs(3600)).after_first_interval(),
+            opensea_expiry_schedule(),
             move |ctx| {
                 let pool = pool.clone();
                 async move {

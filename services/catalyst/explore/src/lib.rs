@@ -568,11 +568,16 @@ impl ExploreState {
             let cfg = PeriodicCfg::every(Duration::from_secs(300))
                 .with_jitter(Duration::from_secs(30))
                 .with_error_backoff(Duration::from_secs(900));
-            jobs.spawn_periodic_leased("explore-nonce-sweep", cfg, move |_ctx| {
+            jobs.register_expiry("explore-nonce-sweep", cfg, move |ctx| {
                 let pool = pool.clone();
                 async move {
-                    catalyst_fed::sweep_nonces(&pool, fed::NONCES, chrono::Utc::now().timestamp())
-                        .await?;
+                    let deleted = catalyst_fed::sweep_nonces(
+                        &pool,
+                        fed::NONCES,
+                        chrono::Utc::now().timestamp(),
+                    )
+                    .await?;
+                    ctx.progress(format!("{deleted} expired nonces deleted"));
                     Ok(())
                 }
             });

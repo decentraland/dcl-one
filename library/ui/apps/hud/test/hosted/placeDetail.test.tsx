@@ -70,7 +70,9 @@ describe('place detail', () => {
     show(session, PLAZA)
     const detail = within(screen.getByRole('dialog', { name: 'Genesis Plaza' }))
     expect(detail.getByText('0x123...45678')).toBeInTheDocument()
-    expect(detail.getByText('No description.')).toBeInTheDocument()
+    const body = detail.getByRole('region', { name: 'Place details' })
+    expect(body).toHaveAttribute('tabindex', '0')
+    expect(within(body).getByText('No description.')).toBeInTheDocument()
     expect(detail.getByText('88%')).toBeInTheDocument()
     expect(detail.getByText('25.3K')).toBeInTheDocument()
     expect(detail.getByText('1.5K')).toBeInTheDocument()
@@ -366,6 +368,65 @@ describe('place detail', () => {
     expect(screen.getByRole('button', { name: 'Like' })).toHaveAttribute('aria-pressed', 'true')
   })
 
+  it('keeps the votes pressable while one is out, and sends the last press once it answers', async () => {
+    let answer: (r: { likes: number; dislikes: number; user_like: boolean; user_dislike: boolean }) => void = () => undefined
+    vi.mocked(setPlaceLike)
+      .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+      .mockResolvedValueOnce({ likes: 0, dislikes: 1, user_like: false, user_dislike: true })
+    show(fakeSession(), PLAZA)
+    const like = screen.getByRole('button', { name: 'Like' })
+    const dislike = screen.getByRole('button', { name: 'Dislike' })
+    fireEvent.click(like)
+    expect(like).toBeEnabled()
+    fireEvent.click(dislike)
+    expect(dislike).toHaveAttribute('aria-pressed', 'true')
+    expect(like).toHaveAttribute('aria-pressed', 'false')
+    expect(setPlaceLike).toHaveBeenCalledTimes(1)
+    await act(async () => answer({ likes: 1, dislikes: 0, user_like: true, user_dislike: false }))
+    expect(setPlaceLike).toHaveBeenCalledTimes(2)
+    expect(setPlaceLike).toHaveBeenLastCalledWith('plaza', false)
+    // the first answer does not show over the later press
+    expect(dislike).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(() => expect(like).toHaveAttribute('aria-pressed', 'false'))
+    expect(dislike).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('sends no second favourite when a press while one is out lands back where the service answers', async () => {
+    let answer: (r: { favorites: number; user_favorite: boolean }) => void = () => undefined
+    vi.mocked(setPlaceFavorite).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    show(fakeSession(), PLAZA)
+    const favorite = screen.getByRole('button', { name: 'Favorite' })
+    fireEvent.click(favorite)
+    fireEvent.click(favorite)
+    fireEvent.click(favorite)
+    expect(favorite).toHaveAttribute('aria-pressed', 'true')
+    await act(async () => answer({ favorites: 8, user_favorite: true }))
+    expect(setPlaceFavorite).toHaveBeenCalledTimes(1)
+    expect(favorite).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('puts back both votes and drops a waiting press when the vote out is refused', async () => {
+    const session = fakeSession()
+    vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'plaza', user_like: false, user_dislike: true, user_favorite: false })
+    let refuse: (e: Error) => void = () => undefined
+    vi.mocked(setPlaceLike).mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)))
+    show(session, PLAZA)
+    const dislike = await screen.findByRole('button', { name: 'Dislike', pressed: true })
+    const like = screen.getByRole('button', { name: 'Like' })
+    fireEvent.click(like)
+    fireEvent.click(like)
+    fireEvent.click(like)
+    expect(like).toHaveAttribute('aria-pressed', 'true')
+    // the toasts outlive a test: count the ones this refusal adds
+    const toasts = (): number => screen.queryAllByText('There was an error liking the place. Please try again.').length
+    const before = toasts()
+    await act(async () => refuse(new Error('refused')))
+    expect(setPlaceLike).toHaveBeenCalledTimes(1)
+    expect(like).toHaveAttribute('aria-pressed', 'false')
+    expect(dislike).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(() => expect(toasts()).toBe(before + 1))
+  })
+
   it('holds Jump in while a sign-in finishes', () => {
     const session = fakeSession()
     session.login.busy = true
@@ -412,12 +473,17 @@ describe('place detail', () => {
     const session = fakeSession()
     vi.mocked(session.places.worldAccess).mockResolvedValueOnce('password')
     show(session, WORLD)
-    expect(await screen.findByText('PASSWORD REQUIRED')).toBeInTheDocument()
+    const locked = await screen.findByText('PASSWORD REQUIRED')
+    // the notice leads with its lock, closed here and open once invited
+    const lock = locked.querySelector('svg')?.innerHTML
+    expect(lock).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Enter password for Party World' })).toBeInTheDocument()
     act(() => resetPopups())
     vi.mocked(session.places.worldAccess).mockResolvedValueOnce('invited')
     act(() => openPlaceDetail({ place: WORLD, onJumpIn: () => true }))
-    expect(await screen.findByText('YOU ARE INVITED')).toBeInTheDocument()
+    const invited = await screen.findByText('YOU ARE INVITED')
+    expect(invited.querySelector('svg')?.innerHTML).toBeTruthy()
+    expect(invited.querySelector('svg')?.innerHTML).not.toBe(lock)
     expect(screen.getByRole('button', { name: 'Jump in to Party World' })).toBeInTheDocument()
   })
 })
