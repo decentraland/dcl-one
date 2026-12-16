@@ -220,9 +220,16 @@ profile, self-test report and scene results in the [scene node rollout issue](ht
 Once the preflight passes, set `MULTIPLAYER_REQUIRE_SCENE_HOST_SANDBOX=true` on both replicas of
 the [multiplayer controller](../../services/catalyst/multiplayer/src/pods.rs). The setting defaults
 to false. It adds `--scene-host-sandbox require` to new engine pods. Wait for the controller
-rollout to finish, then verify the arguments and readiness of a newly hosted scene. Existing
-pods keep their original arguments even across container restarts. Repeat the preflight before
-changing the image digest, kernel, node image or runtime profile.
+rollout to finish, then verify the arguments and readiness of a newly hosted scene. The pod
+annotation `multiplayer.decentraland.org/scene-host-sandbox=require` records the requested mode.
+Check the engine's sandbox report to verify enforcement. Existing pods keep their original
+arguments even across container restarts.
+
+Repeat the preflight before changing the image digest, kernel, node image or runtime profile.
+Before rolling back to an engine without `--scene-host-sandbox`, set
+`MULTIPLAYER_REQUIRE_SCENE_HOST_SANDBOX=false` and wait for both controller replicas to roll
+out. Otherwise the older engine rejects the flag and new pods can crash-loop. Disabling the
+flag removes the confinement requirement for new pods. Let existing rooms drain.
 
 For timing queries, image jobs now appear under `Bevy Explorer / CI` as `APIs + Sites / build (...)`;
 non-Linux package jobs use `Headless packages / build (...)`. Linux package compilation is the

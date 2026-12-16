@@ -523,6 +523,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn scene_host_sandbox_env_requires_a_boolean() {
+        // Parse in fresh processes so other tests never observe our environment.
+        const KEY: &str = "MULTIPLAYER_REQUIRE_SCENE_HOST_SANDBOX";
+        const CHILD: &str = "TEST_SCENE_HOST_SANDBOX_ENV";
+        if std::env::var_os(CHILD).is_some() {
+            let parsed = parse(&[]);
+            match std::env::var(KEY).as_deref() {
+                Ok("true") => assert!(parsed.unwrap().require_scene_host_sandbox),
+                Ok("false") | Err(_) => assert!(!parsed.unwrap().require_scene_host_sandbox),
+                _ => assert_eq!(
+                    parsed.unwrap_err().kind(),
+                    clap::error::ErrorKind::InvalidValue
+                ),
+            }
+            return;
+        }
+        for value in [None, Some("true"), Some("false"), Some("1"), Some("yes")] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .arg("--exact")
+                .arg("config::tests::scene_host_sandbox_env_requires_a_boolean")
+                .env_clear()
+                .env(CHILD, "1");
+            if let Some(value) = value {
+                child.env(KEY, value);
+            }
+            let result = child.output().unwrap();
+            assert!(result.status.success(), "{KEY}={value:?}: {result:?}");
+            assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+        }
+    }
+
+    #[test]
     fn defaults_are_the_adr_s() {
         let cli = parse(&[]).unwrap();
         assert_eq!(

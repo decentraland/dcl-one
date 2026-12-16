@@ -952,6 +952,9 @@ engine refuses a credits delegation until its parser accepts the claim's `Assign
   set `MULTIPLAYER_REQUIRE_SCENE_HOST_SANDBOX=true` on the controller to pass
   `--scene-host-sandbox require` to new engines. The flag defaults to false. In required mode an
   engine that cannot confine its scene host with Landlock and seccomp exits with code 78.
+  Repeated engine exits lead to `CrashLoopBackOff`. The controller reports the crash loop and
+  leaves restarts to the kubelet while the room is occupied. Only a **supervisor** exit of 78
+  triggers the fatal-exit cooldown and replacement path.
   Scenes on one node share its kernel, an accepted limit to revisit before hosting arbitrary creators' scenes.
 - Sizing: request 384 MiB and 0.25 CPU, limit 512 MiB, from a one-scene idle run on ARM64 (flat
   300 to 370 MiB, about 0.11 core); a run with players is pending. One-scene pods pass

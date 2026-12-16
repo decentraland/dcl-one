@@ -21,7 +21,7 @@ use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, PostParams};
 
 use crate::assignment::{
     ANNOTATION_ENGINE_IMAGE, ANNOTATION_FAILED_AT, ANNOTATION_ROOM_EMPTY_SINCE,
-    ANNOTATION_SUPERVISOR_IMAGE, Assignment,
+    ANNOTATION_SCENE_HOST_SANDBOX, ANNOTATION_SUPERVISOR_IMAGE, Assignment,
 };
 use crate::config::Cli;
 use crate::content::{default_genesis_about, realm_of_about};
@@ -57,6 +57,7 @@ pub struct PodTemplate {
     pub engine_image: String,
     pub supervisor_image: String,
     pub engine_args: Vec<String>,
+    pub require_scene_host_sandbox: bool,
     pub memory_request: String,
     pub cpu_request: String,
     pub memory_limit: String,
@@ -130,6 +131,7 @@ impl PodTemplate {
             engine_image: cli.engine_image.clone(),
             supervisor_image: cli.supervisor_image.clone(),
             engine_args,
+            require_scene_host_sandbox: cli.require_scene_host_sandbox,
             memory_request: cli.memory_request.clone(),
             cpu_request: cli.cpu_request.clone(),
             memory_limit: cli.memory_limit.clone(),
@@ -350,6 +352,9 @@ impl PodTemplate {
             },
         ];
         let mut annotations = assignment.annotations();
+        if self.require_scene_host_sandbox {
+            annotations.insert(ANNOTATION_SCENE_HOST_SANDBOX.into(), "require".into());
+        }
         annotations.insert(ANNOTATION_ENGINE_IMAGE.into(), self.engine_image.clone());
         annotations.insert(
             ANNOTATION_SUPERVISOR_IMAGE.into(),
@@ -704,18 +709,25 @@ mod tests {
     }
 
     #[test]
-    fn required_confinement_changes_only_the_engine_command() {
+    fn required_confinement_records_the_mode_and_changes_only_the_engine_command_in_the_spec() {
         let cli = crate::config::tests::parse(&["--require-scene-host-sandbox"]).unwrap();
-        let spec = PodTemplate::from_cli(&cli)
+        let pod = PodTemplate::from_cli(&cli).unwrap().pod(&assignment());
+        let default = PodTemplate::from_cli(&crate::config::tests::parse(&[]).unwrap())
             .unwrap()
-            .pod(&assignment())
-            .spec
-            .unwrap();
-        let mut expected = PodTemplate::from_cli(&crate::config::tests::parse(&[]).unwrap())
-            .unwrap()
-            .pod(&assignment())
-            .spec
-            .unwrap();
+            .pod(&assignment());
+        assert_eq!(
+            pod.metadata.annotations.unwrap()[ANNOTATION_SCENE_HOST_SANDBOX],
+            "require"
+        );
+        assert!(
+            !default
+                .metadata
+                .annotations
+                .unwrap()
+                .contains_key(ANNOTATION_SCENE_HOST_SANDBOX)
+        );
+        let spec = pod.spec.unwrap();
+        let mut expected = default.spec.unwrap();
         let command = expected.containers[0].command.as_mut().unwrap();
         let realm = command.iter().position(|arg| arg == "--realm").unwrap();
         command.splice(
