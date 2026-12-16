@@ -4,13 +4,13 @@ import { IoClose } from 'react-icons/io5';
 import { Button } from '../Button';
 import { Modal } from '../Modal';
 
-import type { EditedScript } from '../../lib/sdk/smart-item-updates';
+import type { EditedFile } from '../../lib/sdk/smart-item-updates';
 
 import styles from './SmartItemUpdateModal.module.css';
 
 export type Warnings = {
   adminTools: boolean;
-  editedScripts: EditedScript[];
+  editedFiles: EditedFile[];
   lostSettings: { item: string; setting: string }[];
   lostActions: { from: string; to: string; action: string }[];
 };
@@ -24,9 +24,9 @@ type Props = {
 
 /** What an update is of, and what the creator may lose or have to set up again with it. */
 export const SmartItemUpdateModal: React.FC<Props> = ({ items, warnings, onClose, onConfirm }) => {
-  const { adminTools, editedScripts, lostSettings, lostActions } = warnings;
+  const { adminTools, editedFiles, lostSettings, lostActions } = warnings;
   const hasWarnings =
-    adminTools || [editedScripts, lostSettings, lostActions].some(list => list.length > 0);
+    adminTools || [editedFiles, lostSettings, lostActions].some(list => list.length > 0);
   return (
     <Modal
       isOpen
@@ -56,14 +56,14 @@ export const SmartItemUpdateModal: React.FC<Props> = ({ items, warnings, onClose
           ))}
         </ul>
         {!hasWarnings && <p>Your settings and placement stay the same.</p>}
-        {editedScripts.length > 0 && (
+        {editedFiles.length > 0 && (
           <>
             <p>
-              You edited these scripts. Your changes won&apos;t be in the new versions, so copy
+              You changed these files. Your changes won&apos;t be in the new versions, so copy
               anything you want to keep before you update:
             </p>
             <ul>
-              {editedScripts.map(({ item, file }) => (
+              {editedFiles.map(({ item, file }) => (
                 <li key={`${item}:${file}`}>
                   <strong>{item}</strong>: {file}
                 </li>

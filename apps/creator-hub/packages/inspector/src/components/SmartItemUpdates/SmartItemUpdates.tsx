@@ -10,7 +10,7 @@ import type { SmartItemsNotice } from '../../lib/rpc/scene/client';
 import type { SdkContextValue } from '../../lib/sdk/context';
 import {
   countItems,
-  findEditedScripts,
+  findEditedFiles,
   findNotices,
   findUpdatableItems,
   groupItems,
@@ -43,12 +43,12 @@ async function findItems(sdk: SdkContextValue): Promise<PlacedItem[]> {
 function toWarnings(
   sdk: SdkContextValue,
   notices: UpdateNotice[],
-  editedScripts: Warnings['editedScripts'],
+  editedFiles: Warnings['editedFiles'],
 ): Warnings {
   const nameOf = (entity: Entity) => sdk.components.Name.getOrNull(entity)?.value ?? `${entity}`;
   return {
     adminTools: notices.some(({ kind }) => kind === 'admin-tools'),
-    editedScripts,
+    editedFiles,
     lostSettings: notices.flatMap(notice =>
       notice.kind === 'lost-setting'
         ? [{ item: nameOf(notice.entity), setting: formatLabel(notice.setting) }]
@@ -121,11 +121,11 @@ const SmartItemUpdates = withSdk(({ sdk }) => {
         const items = await findItems(sdk);
         const dataLayer = getDataLayerInterface();
         if (!items.length || !dataLayer) return;
-        const [notices, editedScripts] = await Promise.all([
+        const [notices, editedFiles] = await Promise.all([
           findNotices(sdk.engine, items),
-          findEditedScripts(dataLayer, items),
+          findEditedFiles(dataLayer, items),
         ]);
-        setPending({ items, warnings: toWarnings(sdk, notices, editedScripts) });
+        setPending({ items, warnings: toWarnings(sdk, notices, editedFiles) });
       }),
     );
   }, [sdk, run]);

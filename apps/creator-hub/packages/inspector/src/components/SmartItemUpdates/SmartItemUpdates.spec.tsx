@@ -6,7 +6,7 @@ import { SmartItemUpdates } from '.';
 
 const mocks = vi.hoisted(() => ({
   findUpdatableItems: vi.fn(),
-  findEditedScripts: vi.fn(),
+  findEditedFiles: vi.fn(),
   findNotices: vi.fn(),
   HalfUpdatedError: class extends Error {},
   updateItems: vi.fn(),
@@ -35,7 +35,7 @@ vi.mock('../../redux/hooks', () => ({ useAppDispatch: () => mocks.dispatch }));
 vi.mock('../../lib/sdk/smart-item-updates', () => ({
   countItems: (items: unknown[]) => items.length,
   findUpdatableItems: mocks.findUpdatableItems,
-  findEditedScripts: mocks.findEditedScripts,
+  findEditedFiles: mocks.findEditedFiles,
   groupItems: () => [
     { name: 'Red Button', copies: 2 },
     { name: 'Arrow', copies: 1 },
@@ -66,7 +66,7 @@ describe('SmartItemUpdates', () => {
     mocks.findUpdatableItems.mockResolvedValue(ITEMS);
     mocks.updateItems.mockImplementation(async (_sdk, _dataLayer, items) => items);
     mocks.findNotices.mockResolvedValue([]);
-    mocks.findEditedScripts.mockResolvedValue([]);
+    mocks.findEditedFiles.mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -158,8 +158,8 @@ describe('SmartItemUpdates', () => {
     expect(mocks.updateItems).not.toHaveBeenCalled();
   });
 
-  it('should warn that the new versions lack the changes to a script', async () => {
-    mocks.findEditedScripts.mockResolvedValue([{ item: 'Red Button', file: 'Button.ts' }]);
+  it('should warn that the new versions lack the changes to a file', async () => {
+    mocks.findEditedFiles.mockResolvedValue([{ item: 'Red Button', file: 'Button.ts' }]);
     const dialog = await askForUpdate();
 
     expect(dialog.textContent).toMatch(

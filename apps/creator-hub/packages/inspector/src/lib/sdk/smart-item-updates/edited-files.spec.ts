@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getContentHash } from '../../utils/hash';
-import { findEditedScripts } from './edited-scripts';
+import { findEditedFiles } from './edited-files';
 import type { PlacedItem } from './find';
 import { NEW_ARROW, NEW_BUTTON, OLD_ARROW, OLD_BUTTON } from './test-utils';
 
@@ -11,7 +11,7 @@ vi.mock('../../logic/config', () => ({
 
 const encode = (text: string) => new TextEncoder().encode(text);
 
-describe('findEditedScripts', () => {
+describe('findEditedFiles', () => {
   const scene = new Map<string, string>();
   const published = new Set<string>();
   const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>();
@@ -54,7 +54,7 @@ describe('findEditedScripts', () => {
   it('should name a script that no version of the item had, once for all its copies', async () => {
     scene.set(BUTTON_SCRIPT, 'edited');
 
-    expect(await findEditedScripts(dataLayer, [button, button])).toEqual([
+    expect(await findEditedFiles(dataLayer, [button, button])).toEqual([
       { item: 'Big Button', file: 'Button.ts' },
     ]);
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
@@ -67,20 +67,45 @@ describe('findEditedScripts', () => {
     scene.set(BUTTON_SCRIPT, 'version 1');
     published.add(await getContentHash(encode('version 1')));
 
-    expect(await findEditedScripts(dataLayer, [button])).toEqual([]);
+    expect(await findEditedFiles(dataLayer, [button])).toEqual([]);
   });
 
   it('should leave out a script that the scene does not have yet', async () => {
-    expect(await findEditedScripts(dataLayer, [button])).toEqual([]);
+    expect(await findEditedFiles(dataLayer, [button])).toEqual([]);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('should name an edited script that the new version no longer uses', async () => {
     scene.set('assets/asset-packs/arrow/Showable.ts', 'edited');
 
-    expect(await findEditedScripts(dataLayer, [placed(NEW_ARROW, OLD_ARROW)])).toEqual([
+    expect(await findEditedFiles(dataLayer, [placed(NEW_ARROW, OLD_ARROW)])).toEqual([
       { item: 'Arrow', file: 'Showable.ts' },
     ]);
+  });
+
+  it('should name a model that the creator replaced, and not one as the item has it', async () => {
+    const contents = {
+      ...NEW_BUTTON.contents,
+      'model.glb': 'hash-new-model',
+      'click.mp3': await getContentHash(encode('click')),
+    };
+    const item = placed({ ...NEW_BUTTON, contents }, OLD_BUTTON);
+    scene.set('assets/asset-packs/big_button/model.glb', 'my model');
+    scene.set('assets/asset-packs/big_button/click.mp3', 'click');
+
+    expect(await findEditedFiles(dataLayer, [item])).toEqual([
+      { item: 'Big Button', file: 'model.glb' },
+    ]);
+  });
+
+  it("should leave out the files that are not the creator's to change", async () => {
+    scene.set('assets/asset-packs/big_button/composite.json', 'older');
+    scene.set('assets/asset-packs/big_button/thumbnail.png', 'older');
+    const contents = { ...NEW_BUTTON.contents, 'thumbnail.png': 'hash-thumbnail' };
+
+    expect(
+      await findEditedFiles(dataLayer, [placed({ ...NEW_BUTTON, contents }, OLD_BUTTON)]),
+    ).toEqual([]);
   });
 
   it('should not call a script edited when the catalog does not answer', async () => {
@@ -88,6 +113,6 @@ describe('findEditedScripts', () => {
     scene.set(BUTTON_SCRIPT, 'edited');
     fetchMock.mockResolvedValue({ ok: false, status: 500 } as Response);
 
-    expect(await findEditedScripts(dataLayer, [button])).toEqual([]);
+    expect(await findEditedFiles(dataLayer, [button])).toEqual([]);
   });
 });

@@ -4,12 +4,12 @@ import { Transform as TransformEngine } from '@dcl/ecs';
 import type { DataLayerRpcClient } from '../../data-layer/types';
 import { DIRECTORY, withAssetDir } from '../../data-layer/host/fs-utils';
 import type { AssetPack } from '../../logic/catalog';
-import { ANIMATED_PREVIEW_PATH, getContentsUrl } from '../../logic/catalog';
+import { getContentsUrl } from '../../logic/catalog';
 import type { SdkContextValue } from '../context';
 import { checkAssetCompatibility } from '../operations/add-asset/compatibility';
 import { getSdkRequirement } from '../operations/add-asset/scene-sdk';
 import { getScriptMethods } from '../script-params';
-import { isScript } from './edited-scripts';
+import { getSceneFiles, isScript } from './edited-files';
 import type { PlacedItem } from './find';
 import { findOutdatedItems } from './find';
 import type { UpdateNotice } from './plan';
@@ -17,15 +17,13 @@ import { applyUpdate, planUpdate } from './plan';
 
 export type { PlacedItem } from './find';
 export { hasOutdatedCopies } from './find';
-export type { EditedScript } from './edited-scripts';
-export { findEditedScripts } from './edited-scripts';
+export type { EditedFile } from './edited-files';
+export { findEditedFiles } from './edited-files';
 export type { UpdateNotice } from './plan';
 
 type Sdk = Pick<SdkContextValue, 'engine' | 'operations'>;
 type DataLayer = Pick<DataLayerRpcClient, 'getFilesList' | 'importAsset' | 'removeAsset'>;
 type Files = Map<string, Uint8Array>;
-
-const THUMBNAIL_PATH = 'thumbnail.png';
 
 /** The different catalog items among `items`, which is what the creator is told about. */
 export function countItems(items: readonly PlacedItem[]): number {
@@ -72,10 +70,8 @@ async function downloadFile(path: string, hash: string): Promise<[string, Uint8A
 /** Every file of the new version, or null when one can't be read: half an item is a broken one. */
 async function downloadFiles({ asset }: PlacedItem): Promise<Files | null> {
   try {
-    const paths = Object.entries(asset.contents).filter(
-      ([path]) => !path.endsWith(THUMBNAIL_PATH) && path !== ANIMATED_PREVIEW_PATH,
-    );
-    return new Map(await Promise.all(paths.map(([path, hash]) => downloadFile(path, hash))));
+    const files = getSceneFiles(asset);
+    return new Map(await Promise.all(files.map(([path, hash]) => downloadFile(path, hash))));
   } catch (error) {
     console.error(`Failed to download the files of "${asset.name}":`, error);
     return null;
