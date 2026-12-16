@@ -6,6 +6,8 @@ import type { RouteTable } from "./routes.ts";
 
 // The node a preview talks to: every path this site does not serve goes there.
 export const DEFAULT_BACKEND = "https://dcl.dev";
+// Keep this and explorer-ci-sections.sh in sync with PUBLIC_ABGEN_CDN on dcl.dev Sites.
+const DEFAULT_BACKEND_ABGEN_CDN = "https://abgen-cdn.decentraland.org/dcl-dev";
 
 export type PreviewData = RouteTable & { abgenCdn: string; docs: Record<string, string> };
 
@@ -21,7 +23,7 @@ export function previewData(app: string, backend = DEFAULT_BACKEND): PreviewData
   const docs = path.join(app, "content/docs");
   return {
     backend,
-    abgenCdn: backend === DEFAULT_BACKEND ? "https://abgen-cdn.decentraland.org/dcl-dev" : "",
+    abgenCdn: backend === DEFAULT_BACKEND ? DEFAULT_BACKEND_ABGEN_CDN : "",
     files: walk(path.join(app, "build/client"), () => true).map((name) => `/${name}`).sort(),
     copied: walk(path.join(app, "public"), () => true).map((name) => `/${name}`).sort(),
     apiRoutes: sitesApiRoutes(path.join(app, "src/routes/routes")),
