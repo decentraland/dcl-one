@@ -30,8 +30,8 @@
   @media (max-width: 768px) {
     flex-wrap: nowrap;
     /* The room around the row is the pills' focus ring, which the scroll box would cut. */
-    margin: -4px;
-    padding: 4px;
+    margin: calc(-1 * var(--dcl-space-4));
+    padding: var(--dcl-space-4);
     overflow-x: auto;
     scrollbar-width: none;
 

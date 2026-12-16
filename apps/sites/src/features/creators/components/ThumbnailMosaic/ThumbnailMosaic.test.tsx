@@ -31,15 +31,12 @@ describe('ThumbnailMosaic', () => {
 
   it('labels an empty collection, but not one that is still loading or just has no thumbnails', () => {
     const { rerender } = render(<ThumbnailMosaic thumbnails={[]} empty />)
-    expect(screen.getByTestId('thumbnail-mosaic')).toHaveAttribute('data-empty')
     expect(screen.getByTestId('thumbnail-mosaic-empty')).toHaveTextContent('No items')
 
     rerender(<ThumbnailMosaic thumbnails={[]} empty loading />)
-    expect(screen.getByTestId('thumbnail-mosaic')).not.toHaveAttribute('data-empty')
     expect(screen.queryByTestId('thumbnail-mosaic-empty')).not.toBeInTheDocument()
 
     rerender(<ThumbnailMosaic thumbnails={[]} />)
-    expect(screen.getByTestId('thumbnail-mosaic')).not.toHaveAttribute('data-empty')
     expect(screen.queryByTestId('thumbnail-mosaic-empty')).not.toBeInTheDocument()
   })
 

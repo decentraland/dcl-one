@@ -43,6 +43,10 @@ describe('my collections', () => {
     await clickTestId(page, 'status-filter-all')
     await page.type(byTestId('collections-search'), 'winter')
     await expect.poll(() => cards(app!), { timeout: 15_000 }).toEqual(['Winter Drafts: draft'])
+
+    // Well inside the typing debounce: a clear applies at once.
+    await page.click('[aria-label="Clear search"]')
+    await expect.poll(() => new URL(page.url()).searchParams.get('q'), { timeout: 300, interval: 20 }).toBeNull()
   })
 
   it('counts a Linked chip pick', async () => {

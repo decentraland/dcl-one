@@ -215,6 +215,12 @@ const CollectionsPage = () => {
     searchTimer.current = setTimeout(() => latestChangeParams.current({ q: value.trim() || null }), SEARCH_DEBOUNCE_MS)
   }
 
+  function onSearchClear() {
+    clearTimeout(searchTimer.current)
+    setSearchInput('')
+    changeParams({ q: null })
+  }
+
   function goToPage(next: number) {
     changeParams({ page: next > 1 ? String(next) : null })
     window.scrollTo({ top: 0 })
@@ -265,13 +271,13 @@ const CollectionsPage = () => {
             placeholder={t('collections_page.search_placeholder')}
             value={searchInput}
             onValueChange={onSearchChange}
-            onClear={() => onSearchChange('')}
+            onClear={onSearchClear}
             clearLabel={t('collections_page.clear_search')}
             className={styles.search}
             data-testid="collections-search"
             leading={
               isSearching ? (
-                <Spinner variant="light" size={20} label={t('collections_page.searching')} data-testid="search-spinner" />
+                <Spinner variant="light" size={20} data-testid="search-spinner" />
               ) : (
                 <GeneralSearch size={20} />
               )

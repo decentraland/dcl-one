@@ -85,7 +85,7 @@
 
   @media (max-width: 767.98px) {
     .pill {
-      height: 48px;
+      height: var(--dcl-space-48);
     }
   }
 
