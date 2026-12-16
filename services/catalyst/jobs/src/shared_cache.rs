@@ -36,6 +36,24 @@ pub(super) struct Caches {
     reports: Vec<Arc<Mutex<JobReport>>>,
 }
 
+// Also cover observers dropped before their first poll or when job-wakes exits.
+struct ReaderLifetime {
+    report: Arc<Mutex<JobReport>>,
+    cancel: tokio_util::sync::CancellationToken,
+}
+
+impl Drop for ReaderLifetime {
+    fn drop(&mut self) {
+        let mut report = self.report.lock();
+        if self.cancel.is_cancelled() {
+            report.state = JobState::Finished;
+        } else {
+            report.state = JobState::Failed;
+            report.last_error = Some("cache observer stopped unexpectedly".to_owned());
+        }
+    }
+}
+
 struct Batch {
     pool: PgPool,
     every: Duration,
@@ -44,7 +62,13 @@ struct Batch {
 }
 
 impl Batch {
-    fn start(jobs: &Jobs, pool: PgPool, every: Duration, first: &'static str) -> Self {
+    fn start(
+        jobs: &Jobs,
+        pool: PgPool,
+        every: Duration,
+        first: &'static str,
+        ordinal: usize,
+    ) -> Self {
         let expressions = Arc::new(Mutex::new(vec![first]));
         let (updates, latest) = watch::channel(None);
         let start = if jobs.first_pass_now() {
@@ -62,7 +86,12 @@ impl Batch {
         };
         let cancel = jobs.root_token();
         jobs.observe("shared-cache", async move {
-            let metrics = PeriodicJob::new("shared-cache-probe");
+            let worker = if ordinal == 1 {
+                "shared-cache-probe".to_owned()
+            } else {
+                format!("shared-cache-probe-{ordinal}")
+            };
+            let metrics = PeriodicJob::new(&worker);
             let mut failed = false;
             loop {
                 tokio::select! {
@@ -70,21 +99,25 @@ impl Batch {
                     _ = cancel.cancelled() => break,
                     _ = ticks.tick() => {}
                 }
-                let mut query = probe_query();
-                {
-                    let mut columns = query.separated(", ");
-                    for &expression in expressions.lock().iter() {
-                        columns.push(expression);
-                    }
-                }
                 let start = Instant::now();
                 let pass = metrics.begin();
-                let result = probe(&pool, query).await;
+                let result = catch_panic(async {
+                    let mut query = probe_query();
+                    {
+                        let mut columns = query.separated(", ");
+                        for &expression in expressions.lock().iter() {
+                            columns.push(expression);
+                        }
+                    }
+                    probe(&pool, query).await
+                })
+                .await
+                .unwrap_or_else(|message| Err(sqlx::Error::Protocol(format!("cache probe panicked: {message}"))));
                 pass.finish(probe_outcome(&result), start.elapsed());
                 if let Err(error) = &result
                     && !failed
                 {
-                    tracing::warn!(%error, "shared cache probe failed, using independent reads");
+                    tracing::warn!(%worker, %error, "shared cache probe failed, using independent reads");
                 }
                 failed = result.is_err();
                 // A slow reader sees the latest observation when it finishes.
@@ -198,13 +231,25 @@ impl Jobs {
             columns.push(expression);
             (columns.len() - 1, batch.latest.clone())
         } else {
-            let batch = Batch::start(self, pool.clone(), every, expression);
+            let batch = Batch::start(
+                self,
+                pool.clone(),
+                every,
+                expression,
+                caches.batches.len() + 1,
+            );
             let latest = batch.latest.clone();
             caches.batches.push(batch);
             (0, latest)
         };
         drop(caches);
+        let lifetime = ReaderLifetime {
+            report: report.clone(),
+            cancel: cancel.clone(),
+        };
         self.observe(name, async move {
+            let _lifetime = lifetime;
+            let mut warned_decode = false;
             let metrics = PeriodicJob::new(name);
             let mut next_signal = Instant::now();
             loop {
@@ -227,9 +272,16 @@ impl Jobs {
                 let start = Instant::now();
                 let pass = metrics.begin();
                 let result = catch_panic(async {
-                    let marker = hint
-                        .as_ref()
-                        .and_then(|row| row.try_get::<T, _>(index).ok());
+                    let marker = hint.as_ref().and_then(|row| match row.try_get::<T, _>(index) {
+                        Ok(marker) => Some(marker),
+                        Err(error) => {
+                            if !warned_decode {
+                                tracing::warn!(name, %error, "cache marker decode failed, using independent read");
+                                warned_decode = true;
+                            }
+                            None
+                        }
+                    });
                     refresh(marker).await
                 })
                 .await;
@@ -356,6 +408,12 @@ mod tests {
 
     #[tokio::test]
     async fn eight_readers_share_one_query_and_an_independent_pool_gets_its_own() {
+        let recorder = dcl_metrics::Registry::new(&[crate::instrumentation::FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let _local = dcl_metrics::set_default_local_recorder(&recorder);
         let Some(other) = catalyst_db::scratch::pool(1).await else {
             return;
         };
@@ -411,7 +469,51 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(reads.load(Ordering::Relaxed) - before, 1);
+        let body = recorder.handle().render();
+        for worker in ["shared-cache-probe", "shared-cache-probe-2"] {
+            assert!(body.contains(&format!(
+                r#"dcl_job_last_success_timestamp_seconds{{worker="{worker}"}}"#
+            )));
+        }
         assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+        assert!(
+            jobs.cache_reports()
+                .iter()
+                .all(|r| r.state == JobState::Finished)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bad_marker_falls_back_and_listener_exit_stops_its_reader() {
+        let Some(pool) = catalyst_db::scratch::pool(1).await else {
+            return;
+        };
+        let jobs = Jobs::new().with_first_pass_now(true);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        jobs.watch_cache(
+            &pool,
+            "decode",
+            "'wrong'::text",
+            RECOVERY,
+            move |hint: Option<i64>| {
+                tx.send(hint).unwrap();
+                async { Ok(()) }
+            },
+        );
+        assert_eq!(
+            tokio::time::timeout(RECOVERY, rx.recv()).await.unwrap(),
+            Some(None)
+        );
+        jobs.observe("test", async { panic!("listener stopped") });
+        tokio::time::timeout(RECOVERY, async {
+            while jobs.cache_reports()[0].state == JobState::Running {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(jobs.cache_reports()[0].state, JobState::Failed);
+        jobs.shutdown(RECOVERY).await;
     }
 
     #[tokio::test]
