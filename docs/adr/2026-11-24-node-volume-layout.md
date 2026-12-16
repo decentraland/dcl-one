@@ -1040,7 +1040,10 @@ Blob GC may unlink only from registered CID trees. Each tree declares the
 rows, embedded references and pins that keep its own copy alive. This applies
 to scheduled and operator-triggered collection and to immediate reclaim paths.
 The staging sweep covers every CID tree, including item-files, and only CID
-trees.
+trees. Each tree reserves an empty `.staging-sweep-v1` file at its root.
+Its modification time lets the next lease holder honor the six-hour interval
+on that volume. An interrupted traversal leaves the marker unchanged.
+Losing the marker costs another walk. The marker grants no removal authority.
 
 Badge art belongs to the badge writer, cache eviction and scratch cleanup to
 their local owners, and replay compaction to Pulse. On the bundle and imposter

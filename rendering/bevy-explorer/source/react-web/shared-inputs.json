@@ -9236,6 +9236,14 @@
       "path": "library/ui/apps/sites/creator-hub",
       "entries": [
         {
+          "name": "CreatorFund.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "CreatorFund.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "multiplayer-test",
           "kind": "directory"
         }
@@ -19921,7 +19929,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopInventory.tsx",
-      "sha256": "bdb2ccf0e02fd2d34d4e9b5f8ba892618d119299bad630b89d9d37c9e8731d85"
+      "sha256": "3b6076439c7f63bac47eec038958156e8fe3ed7c38365ff36e679d74d80c710f"
     },
     {
       "path": "library/ui/apps/shop/ShopItemActivity.module.css",
@@ -21136,6 +21144,14 @@
       "sha256": "f9d078c522177685b03cca4bd7ff2172cf3c978850bc730865d5df163669e374"
     },
     {
+      "path": "library/ui/apps/sites/creator-hub/CreatorFund.module.css",
+      "sha256": "bc799dfed22a89b79f6fbc4853efb1749a6a005cf5a2a72beb3590e1ee79845c"
+    },
+    {
+      "path": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "sha256": "ff1ed83c2325c75a339fd5a8e46055de02d6f594311a0c7795520efc3b08c94a"
+    },
+    {
       "path": "library/ui/apps/sites/creator-hub/multiplayer-test/MpLaunchForm.tsx",
       "sha256": "fda7115131e4265b06c0e530f261fa35d99465f1b5da6ddc368014245e5f463c"
     },
@@ -21473,7 +21489,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "976c375d6e1c1925972af70efb0c86b7b5712c156533e82ecbd85c855722d004"
+      "sha256": "49e3534ac5cfc3fd1f3ac4c07dcd2b4ee4507a5f5df022f5ed967a92a4ea5813"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -22169,7 +22185,7 @@
     },
     {
       "path": "library/ui/components/CreditsCard/CreditsCard.module.css",
-      "sha256": "786d5fd5d43aca1f6dfea9654af33314e970e5c329ebc63205efef456a3e0002"
+      "sha256": "6e3001433ba3ab364996809fcbdc2363bd4a7a5a0259f9842c75ab07bc0210f8"
     },
     {
       "path": "library/ui/components/CreditsCard/CreditsCard.tsx",
@@ -22425,7 +22441,7 @@
     },
     {
       "path": "library/ui/components/NavBar/NavBar.module.css",
-      "sha256": "54ffcdfb0707656c4521fcf33a9f6fa2a7a7aa501f04e3f9d98265f0245643eb"
+      "sha256": "c693917ad0de8fcd16bbcd94c28970c2ed55902cbe5b4cd28d2c5acdd6cf3a80"
     },
     {
       "path": "library/ui/components/NavBar/NavBar.navigation.ts",
@@ -22437,7 +22453,7 @@
     },
     {
       "path": "library/ui/components/NavBar/NavBar.tsx",
-      "sha256": "7ef81aef5029e38b2ee9cdf6bf5700974fd325211e9cd4846e1a25944668141b"
+      "sha256": "f0212e10c8c63c52918ae08242a4302f962bdf23aafea034c7632e5a8553b1bf"
     },
     {
       "path": "library/ui/components/NavCreditsBalance/NavCreditsBalance.module.css",
@@ -77137,6 +77153,156 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/apps/sites/creator-hub/CreatorFund.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/apps/sites/creator-hub/CreatorFund.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/apps/sites/creator-hub/CreatorFund.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/apps/sites/help/HelpAccordion.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/apps/sites/help/HelpAccordion.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/apps/sites/help/HelpAccordion.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/components/AnimatedBackground/AnimatedBackground.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/components/AnimatedBackground/AnimatedBackground.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/components/AnimatedBackground/AnimatedBackground.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/components/DclLogo/DclLogo.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/components/DclLogo/DclLogo.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/components/DclLogo/DclLogo.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/components/NavBar/NavBar.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/components/NavBar/NavBar.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/components/NavBar/NavBar.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/sites/creator-hub/multiplayer-test/MpLaunchForm.tsx",
       "to": "library/ui/apps/sites/creator-hub/multiplayer-test/mplaunchform.css",
       "kind": "native:runtime"
@@ -80854,6 +81020,21 @@
     {
       "from": "library/ui/apps/sites/index.ts",
       "to": "library/ui/apps/sites/chrome/sites-navigation.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
       "kind": "test:runtime"
     },
     {
@@ -98294,6 +98475,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/chrome/sites-navigation.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
       "kind": "type"
     },
     {

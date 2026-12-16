@@ -395,16 +395,7 @@ pub(crate) mod remote {
             .body
             .as_ref()
             .map(|body| format!("{:x}", Sha256::digest(body)));
-        let headers = match wallet::delegation::sign_delegated(
-            &call.method,
-            &uri,
-            &delegation.wallet,
-            &delegation.meta,
-            body_hash,
-            &delegation.scope_header,
-        )
-        .await
-        {
+        let headers = match delegation.sign(&call.method, &uri, body_hash).await {
             Ok(headers) => headers,
             Err(error) => {
                 error!("scene storage: signing failed: {error}");

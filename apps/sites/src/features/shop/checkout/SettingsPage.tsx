@@ -4,7 +4,6 @@
 //       webapp/src/modules/translation/locales/en.json (settings_page.*, authorization.authorize, networks.*),
 //       webapp/src/modules/vendor/decentraland/contracts.ts (which Bids/Rentals/Marketplace each row names);
 //       decentraland-transactions@0556256:src/contracts/{bid,bidV2,rentals}.ts (their addresses);
-//       ui@8a63476:src/components/Radio/Radio.css + src/assets/check.svg (the radio);
 //       shop@2d3bf62:app/src/App.tsx MarketplaceSettingsRedirect (/authorizations sends here);
 //       shop@94584a5c:app/src/lib/authorizations.ts.
 //       Marketplace UI: Apache-2.0, Copyright 2020 Metaverse Holdings Ltd. /shop/authorizations aliases here.
@@ -12,9 +11,9 @@ import accessibility from "../ShopAccessibility.module.css";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 
-import { Spinner } from "@dcl/one-ui";
+import { Button, CopyFeedback, GeneralCheck, GeneralCopy, ProfilePic, ShopFlowBanner as FlowBanner, Spinner, Switch } from "@dcl/one-ui";
 import { shortAddress } from "@shop/model/address";
 import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
 import { CHAIN, chainLabel, type ChainId } from "@shop/model/chain";
@@ -33,8 +32,6 @@ import {
 import { friendlyError, isRejection } from "@shop/checkout/lib/errors";
 import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
-import { ShopFlowBanner as FlowBanner } from "@dcl/one-ui";
-import Blockie from "./settings/Blockie";
 import { EnsureQueryClient, useShopServices } from "./services";
 import "./settingspage.css";
 
@@ -151,14 +148,12 @@ function Authorization({ grant, account, canChange }: { grant: Grant; account: s
             <Spinner variant="light" size={16} aria-hidden />
           </span>
         ) : (
-          <button
-            type="button"
-            role="switch"
-            className="shop-settings-auth__radio"
-            aria-checked={granted}
-            aria-label={`${grant.tokenName} for ${grant.spenderName} on ${network}`}
+          <Switch
+            label={`${grant.tokenName} for ${grant.spenderName} on ${network}`}
+            labelHidden
+            checked={granted}
             disabled={!canChange || status.isError || (grant.revokeOnly && !granted)}
-            onClick={() => void change(!granted)}
+            onCheckedChange={(active) => void change(active)}
           />
         )}
         <span className="shop-settings-auth__label">{grant.tokenName}</span>
@@ -184,9 +179,9 @@ function Authorization({ grant, account, canChange }: { grant: Grant; account: s
         <div className="shop-settings-auth__error" role="alert">
           {error.text}{" "}
           {error.switchTo ? (
-            <button type="button" className="shop-settings__link" onClick={() => void wallet.switchTo(error.switchTo!)} disabled={wallet.pendingChainId != null}>
+            <Button variant="inline" className="shop-settings__link" onClick={() => void wallet.switchTo(error.switchTo!)} disabled={wallet.pendingChainId != null}>
               Switch to {chainLabel(error.switchTo)}
-            </button>
+            </Button>
           ) : null}
         </div>
       ) : null}
@@ -205,20 +200,6 @@ function Group({ label, grants, account, canChange }: { label: string; grants: G
   );
 }
 
-function useCopied(ms: number): [boolean, () => void] {
-  const [copied, setCopied] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  return [
-    copied,
-    () => {
-      setCopied(true);
-      clearTimeout(timer.current);
-      timer.current = setTimeout(() => setCopied(false), ms);
-    },
-  ];
-}
-
 function SettingsScreen() {
   const services = useShopServices();
   const wallet = useShopWallet();
@@ -226,7 +207,6 @@ function SettingsScreen() {
   const selfCustody = showsWalletConfirmations(wallet.host?.walletKind ?? null);
   const eth = ethereumChainId();
   const pol = settlementChainId();
-  const [copied, markCopied] = useCopied(1200);
   // Bidding, renting, selling and the marketplaces' buying approvals are the Marketplace's (market/access.tsx), granted
   // here by a web3 wallet: a web2 account's Polygon bid approves its MANA in the bid itself, and it has no Ethereum ones.
   const marketplace = useMarketplace("web3");
@@ -322,26 +302,20 @@ function SettingsScreen() {
       <div className="shop-settings__row">
         <div className="shop-settings__label">Address</div>
         <div className="shop-settings__value shop-settings__address-row">
-          <Blockie className="shop-settings__blockie" seed={account} scale={12} />
+          <ProfilePic className="shop-settings__blockie" size={72} name={account} alt="" fallback="blockie" seed={account} ring={false} />
           <div className="shop-settings__address-container">
             <div className="shop-settings__address" title={account}>
               <span className="shop-settings__address-full">{account}</span>
               <span className="shop-settings__address-short">{shortAddress(account)}</span>
             </div>
-            {copied ? (
-              <span className="shop-settings__copy">Copied ✔</span>
-            ) : (
-              <button
-                type="button"
-                className="shop-settings__copy shop-settings__link"
-                onClick={() => {
-                  void navigator.clipboard?.writeText(account).catch(() => undefined);
-                  markCopied();
-                }}
-              >
-                Copy address
-              </button>
-            )}
+            {/* keyed: a copy of the wallet shown before never reads as one of this wallet */}
+            <CopyFeedback key={account} value={account} showTooltip={false} durationMs={1200} successAnnouncement="Address copied" errorAnnouncement="Couldn't copy the address">
+              {(copy, state) => (
+                <Button variant="secondary" size="sm" leadingIcon={state === "copied" ? <GeneralCheck size={16} /> : <GeneralCopy size={16} />} onClick={copy}>
+                  {state === "copied" ? "Copied" : state === "failed" ? "Couldn't copy" : "Copy address"}
+                </Button>
+              )}
+            </CopyFeedback>
           </div>
         </div>
       </div>
