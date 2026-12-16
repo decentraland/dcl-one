@@ -156,9 +156,9 @@ export function useEventsData(driverRef: React.RefObject<LoginDriver | null>, on
   // sent when it settles.
   const setAttending = useCallback(
     (event: EventData, attending: boolean): void => {
-      // a record with nothing out is one kept for a late answer: its confirmed state still holds
+      // a record with nothing out is one kept for a late answer: the change starts again from what is shown
       let reminder = reminders.current.get(event.id)
-      if (reminder == null) {
+      if (reminder == null || reminder.sent == null) {
         reminder = { event, confirmed: event.attending === true, wanted: attending, sent: null, timer: null }
         reminders.current.set(event.id, reminder)
       }
