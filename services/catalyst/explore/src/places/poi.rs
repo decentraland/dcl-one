@@ -97,6 +97,11 @@ pub(super) async fn sync_after_derive(
     Ok(SyncSummary { added, removed })
 }
 
+// Bound pool acquisition and all SQL while holding the shared POI writer.
+async fn bounded_repair(pool: &PgPool) -> Result<SyncSummary> {
+    tokio::time::timeout(Duration::from_secs(30), sync(pool)).await?
+}
+
 /// An older process may still be running the independent daily job. Keep
 /// its lease key until it drains. A busy lease leaves the repair due.
 pub(super) async fn daily_repair(
@@ -104,7 +109,7 @@ pub(super) async fn daily_repair(
     leases: Option<&Arc<Leases>>,
 ) -> Result<Option<SyncSummary>> {
     let Some(leases) = leases else {
-        return crate::jobs::measure_pass(JOB_NAME, sync(pool))
+        return crate::jobs::measure_pass(JOB_NAME, bounded_repair(pool))
             .await
             .map(Some);
     };
@@ -123,7 +128,7 @@ async fn repair_while_owned(
     tokio::select! {
         biased;
         _ = lost.cancelled() => Ok(None),
-        result = crate::jobs::measure_pass(JOB_NAME, sync(pool)) => result.map(Some),
+        result = crate::jobs::measure_pass(JOB_NAME, bounded_repair(pool)) => result.map(Some),
     }
 }
 
