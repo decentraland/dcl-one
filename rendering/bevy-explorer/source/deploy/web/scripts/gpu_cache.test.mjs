@@ -5,6 +5,7 @@ import { initGpuCache } from '../engine/gpu_cache.js';
 
 // Capture snapshots at the IndexedDB boundary, including the structured clone of the index.
 const writes = [];
+let clears = 0;
 let onPut;
 function request(result) {
   const req = { result };
@@ -18,7 +19,7 @@ const db = {
       objectStore(name) {
         return {
           get: key => request(key === 'gpuCacheKey' ? 'test' : undefined),
-          clear: () => request(),
+          clear() { clears++; return request(); },
           put(value, key) {
             writes.push({ name, key, value: structuredClone(value) });
             onPut?.(name, tx);
@@ -34,10 +35,11 @@ const db = {
 };
 
 globalThis.indexedDB = { open: () => request(db) };
+let loseDevice;
 globalThis.GPUAdapter = class {
   async requestDevice() {
     return {
-      lost: new Promise(() => {}),
+      lost: new Promise(resolve => { loseDevice = resolve; }),
       createShaderModule: () => ({}),
       createPipelineLayout: () => ({}),
       createRenderPipeline: () => ({}),
@@ -161,4 +163,40 @@ test('each pipeline can render when its own compilation finishes', async t => {
   pending.get('failed').resolve(pipeline);
   await retry;
   assert.equal(device.createRenderPipeline({ label: 'failed' }), pipeline);
+});
+
+test('same-descriptor device replacement preserves persisted descriptors', async () => {
+  const first = await new GPUAdapter().requestDevice({});
+  const before = clears;
+  loseDevice({ reason: 'destroyed' });
+  await Promise.resolve();
+  const replacement = await new GPUAdapter().requestDevice({});
+  assert.notEqual(replacement, first);
+  assert.equal(clears, before);
+});
+
+test('a lost device cannot populate the replacement cache or change its pending count', async t => {
+  const old = await new GPUAdapter().requestDevice({});
+  let finish;
+  t.mock.method(old, 'createRenderPipelineAsync', () => new Promise(resolve => { finish = resolve; }));
+  function start(label) {
+    globalThis.allowADummyPipeline();
+    old.createRenderPipeline({ label });
+    return globalThis.waitForPipelines();
+  }
+  const pending = start('before loss');
+  assert.equal(globalThis.pendingAsyncPipelineCount, 1);
+  loseDevice({ reason: 'destroyed' });
+  await Promise.resolve();
+  assert.equal(globalThis.pendingAsyncPipelineCount, 0);
+  const replacement = await new GPUAdapter().requestDevice({});
+  const stale = {};
+  finish(stale);
+  await pending;
+  assert.notEqual(replacement.createRenderPipeline({ label: 'before loss' }), stale);
+  const late = start('after loss');
+  assert.equal(globalThis.pendingAsyncPipelineCount, 0);
+  finish({});
+  await late;
+  assert.equal(globalThis.pendingAsyncPipelineCount, 0);
 });

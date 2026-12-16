@@ -231,7 +231,11 @@ function armDeviceLost(device) {
   device.__gpu_lost_armed = true;
   device.lost.then((info) => {
     device.__gpu_lost = true;
-    if (info.reason === "destroyed") return; // deliberate teardown, not a fault
+    if (gpuSessionState.device === device) {
+      globalThis.pendingAsyncPipelineCount = 0;
+      globalThis.__setShaderCompiling?.(false);
+    }
+    if (gpuSessionState.device !== device || !device.__gpu_active || info.reason === "destroyed") return; // deliberate teardown, not a fault
     console.error(`${GPU_FATAL_PREFIX} WebGPU device lost (${info.reason}): ${info.message}`);
   });
 }
@@ -240,13 +244,13 @@ function patchWebgpuAdapter(fakeAsync) {
   const originalRequestDevice = GPUAdapter.prototype.requestDevice;
   GPUAdapter.prototype.requestDevice = async function (descriptor) {
     const jsonDescriptor = JSON.stringify(descriptor || {});
-    if (gpuSessionState.deviceDescriptor === jsonDescriptor) {
+    if (gpuSessionState.device && !gpuSessionState.device.__gpu_lost && gpuSessionState.deviceDescriptor === jsonDescriptor) {
       console.log("[GPU Cache] using precached device");
-      armDeviceLost(gpuSessionState.device);
+      gpuSessionState.device.__gpu_active = true;
       return gpuSessionState.device;
     }
 
-    if (!precaching) {
+    if (!precaching && gpuSessionState.deviceDescriptor !== jsonDescriptor) {
       console.log(
         "[GPU Cache] device params are different: creating device and clearing cache"
       );
@@ -267,10 +271,10 @@ function patchWebgpuAdapter(fakeAsync) {
       device = await originalRequestDevice.apply(this, []);
     }
     gpuSessionState.device = device;
+    device.__gpu_active = !precaching;
+    armDeviceLost(device);
     await setConfig("deviceDescriptor", jsonDescriptor);
     patchCreateBuffer(device);
-    // The precache device is only armed if the engine ends up using it (the branch above).
-    if (!precaching) armDeviceLost(device);
 
     function createItem(itemType, originalFunction, args, jsonArgs, hash) {
       const item = originalFunction.apply(device, args);
@@ -335,18 +339,22 @@ function patchWebgpuAdapter(fakeAsync) {
         if (!globalThis.nextPipelineCanFail) {
           return createItem(itemType, createPipeline, args, jsonArgs, hash);
         }
-        globalThis.__setShaderCompiling?.(true);
         globalThis.nextPipelineCanFail = false;
         globalThis.lastPipelineWasValidFlag = false;
-        globalThis.pendingAsyncPipelineCount++;
+        if (!device.__gpu_lost && gpuSessionState.device === device) {
+          globalThis.__setShaderCompiling?.(true);
+          globalThis.pendingAsyncPipelineCount++;
+        }
 
         // The handler reads its own promise synchronously before yielding.
         lastPipeline = device.createRenderPipelineAsync(args[0]).then((item) => {
+          if (device.__gpu_lost || gpuSessionState.device !== device) return;
           item.__gpu_item_type = itemType;
           item.__gpu_hash = hash;
           gpuSessionState[itemType].set(hash, item);
           persistItem(itemType, hash, jsonArgs);
         }).finally(() => {
+          if (device.__gpu_lost || gpuSessionState.device !== device) return;
           globalThis.pendingAsyncPipelineCount--;
           if (globalThis.pendingAsyncPipelineCount === 0) {
             globalThis.__setShaderCompiling?.(false);
