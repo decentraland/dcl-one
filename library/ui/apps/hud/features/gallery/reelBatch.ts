@@ -16,7 +16,6 @@ export const REEL_BATCH_LIMIT = 4
 /** Above this many photos the player is asked before the zip is built. */
 export const ZIP_WARN_OVER = 300
 
-const PHOTO_FETCH_TIMEOUT_MS = 60_000
 const RESULT_TOAST_MS = 3000
 // Each batch has its own toast: the single-photo toasts share one key and would replace a progress count.
 const DELETE_TOAST = 'camera-reel-delete'
@@ -235,7 +234,7 @@ export async function downloadReels(photos: readonly GalleryPhoto[]): Promise<vo
         return
       }
       try {
-        const data = await fetchReelBlob(photo.url, AbortSignal.timeout(PHOTO_FETCH_TIMEOUT_MS))
+        const data = await fetchReelBlob(photo.url)
         inARow = 0
         const crc = crc32(new Uint8Array(await data.arrayBuffer()))
         // What the zip can't hold is skipped like a photo that failed.
