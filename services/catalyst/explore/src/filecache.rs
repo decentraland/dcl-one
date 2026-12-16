@@ -1316,7 +1316,7 @@ pub(crate) mod tests {
         let old = put(&store, "old", 10, EVICT_MIN_AGE * 2);
         let blocked = store.store_dir().join("blocked");
         std::fs::create_dir(&blocked).unwrap();
-        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
         let readable = std::fs::read_dir(&blocked).is_ok();
         let pass = store.maintenance_pass().await.unwrap();
         std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700)).unwrap();
