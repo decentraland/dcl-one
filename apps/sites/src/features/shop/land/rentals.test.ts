@@ -111,6 +111,10 @@ describe("rental periods and prices (MANA only)", () => {
     expect(() => listingPeriods("0.5", [PeriodOption.ONE_DAY])).toThrow("cannot be less than 1 MANA");
     expect(() => listingPeriods("0", [PeriodOption.ONE_DAY])).toThrow("cannot be less than 1 MANA");
     for (const bad of ["abc", "1,5", "-5", "9".repeat(80)]) expect(() => listingPeriods(bad, [PeriodOption.ONE_DAY]), bad).toThrow(RentalInputError);
+    // A day's price that fits, and 30 of them that don't.
+    const daily = `1${"0".repeat(58)}`;
+    expect(listingPeriods(daily, [PeriodOption.ONE_DAY])).toHaveLength(1);
+    expect(() => listingPeriods(daily, [PeriodOption.ONE_DAY, PeriodOption.ONE_MONTH])).toThrow("This amount is too large.");
     // Never rounded to an amount it isn't.
     expect(() => listingPeriods("1.9999999999999999999", [PeriodOption.ONE_DAY])).toThrow("MANA has up to 18 decimals.");
     expect(() => listingPeriods("5", [])).toThrow("at least one rent period");

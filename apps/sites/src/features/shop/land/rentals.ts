@@ -16,7 +16,7 @@ import {
   type RentalStatus,
 } from "@shop/land/rentalTerms";
 import { unwrapRentalResponse } from "@shop/land/rentalListings";
-import { parseTypedMana, typedManaProblem } from "@shop/model/money";
+import { mulMana, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { parseAbi, parseUnits, type Hex } from "viem";
 
@@ -162,6 +162,8 @@ export function listingPeriods(pricePerDay: string, periods: readonly PeriodOpti
   const wei = parseTypedMana(pricePerDay) ?? 0n;
   if (wei < parseUnits(String(RENTAL_MIN_PRICE_MANA), 18)) throw new RentalInputError("The price per day cannot be less than 1 MANA");
   if (periods.length === 0) throw new RentalInputError("Choose at least one rent period");
+  // The tenant pays the days all at once: that total has to fit the contract too.
+  if (mulMana(wei as ManaWei, Math.max(...periods.map((p) => daysByPeriod[p]))) === null) throw new RentalInputError("This amount is too large.");
   return [...periods]
     .sort((a, b) => daysByPeriod[a] - daysByPeriod[b])
     .map((p) => ({ minDays: daysByPeriod[p], maxDays: daysByPeriod[p], pricePerDay: wei.toString() }));

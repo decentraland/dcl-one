@@ -1306,6 +1306,11 @@ describe("Accept a bid", () => {
     const confirm = await screen.findByTestId("shop-accept-confirm");
     expect(confirm).toHaveTextContent("receive");
     const typed = within(confirm).getByLabelText("Confirm the price") as HTMLInputElement;
+    // Kept as typed, with what is wrong: a comma doesn't drop out to make another amount match.
+    fireEvent.change(typed, { target: { value: `${typed.placeholder},0` } });
+    expect(typed).toHaveValue(`${typed.placeholder},0`);
+    expect(within(confirm).getByText(/with a point for decimals/)).toBeInTheDocument();
+    expect(within(confirm).getByRole("button", { name: "Proceed" })).toBeDisabled();
     fireEvent.change(typed, { target: { value: typed.placeholder } });
     fireEvent.click(within(confirm).getByRole("button", { name: "Proceed" }));
     expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
