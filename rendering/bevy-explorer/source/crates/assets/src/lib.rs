@@ -1,12 +1,13 @@
 #![forbid(unsafe_code)]
 
+use bevy::{asset::io::embedded::EmbeddedAssetRegistry, prelude::*};
+
 mod cleanup;
 pub use cleanup::ImageCleanupPlugin;
 
-/// Directory of embedded reference images used by automatic screenshot tests.
+/// Embedded screenshot references and output directory relative to the working directory.
+/// Keep this path in sync with the scene CI workflow.
 pub const SCREENSHOT_REFERENCE_DIR: &str = "images/screenshots";
-
-use bevy::{asset::io::embedded::EmbeddedAssetRegistry, prelude::*};
 
 include!(concat!(env!("OUT_DIR"), "/generated_asset_embedding.rs"));
 

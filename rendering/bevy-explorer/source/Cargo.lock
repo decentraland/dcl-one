@@ -1107,7 +1107,6 @@ dependencies = [
  "bevy",
  "bevy_platform",
  "image",
- "pipeline_test",
  "wasm-bindgen",
 ]
 

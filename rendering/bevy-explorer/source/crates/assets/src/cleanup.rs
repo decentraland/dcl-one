@@ -4,6 +4,7 @@ use bevy::{
     render::render_asset::RenderAssetUsages,
 };
 
+/// Hosts that load images must register this plugin alongside `ImagePlugin`.
 /// Drops `MAIN_WORLD` from loaded shared images so the renderer takes their pixels on upload.
 /// CPU-only images and embedded screenshot references keep their usage.
 pub struct ImageCleanupPlugin;
@@ -140,25 +141,22 @@ mod tests {
         image::RgbaImage::new(1, 1)
             .write_to(&mut png, image::ImageFormat::Png)
             .unwrap();
-        let path = "images/screenshots/reference.png";
+        let path = format!("{}/reference.png", crate::SCREENSHOT_REFERENCE_DIR);
         app.world()
             .resource::<EmbeddedAssetRegistry>()
-            .insert_asset(path.into(), std::path::Path::new(path), png.into_inner());
-        let handle: Handle<Image> = app
-            .world()
-            .resource::<AssetServer>()
-            .load("embedded://images/screenshots/reference.png");
-        pipeline_test::update_until(&mut app, |app| {
-            if app
-                .world()
-                .resource::<AssetServer>()
-                .is_loaded_with_dependencies(&handle)
-            {
-                vec![]
-            } else {
-                vec![handle.id()]
-            }
-        });
+            .insert_asset(
+                path.clone().into(),
+                std::path::Path::new(&path),
+                png.into_inner(),
+            );
+        let server = app.world().resource::<AssetServer>().clone();
+        let handle: Handle<Image> = server.load(format!("embedded://{path}"));
+        let start = std::time::Instant::now();
+        while !server.is_loaded_with_dependencies(&handle) {
+            assert!(start.elapsed().as_secs() < 10, "screenshot failed to load");
+            app.update();
+            std::thread::yield_now();
+        }
         // The next frame must preserve the reference's CPU copy too.
         app.update();
         let images = app.world().resource::<Assets<Image>>();
