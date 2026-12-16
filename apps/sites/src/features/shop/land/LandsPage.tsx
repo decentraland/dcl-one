@@ -5,7 +5,7 @@
 // LocationFilter}/*.tsx, webapp/src/modules/ui/browse (the LAND section), webapp/src/components/AssetList/
 // AssetList.tsx (infinite scroll)
 // Copyright 2020 Metaverse Holdings Ltd. Licensed under the Apache License, Version 2.0.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 
 import { Button, CheckboxLabel, EmptyState, GeneralGrid, GeneralMapPin, GeneralSearch, SearchBar, SegmentedSwitchIcon, ShopCardSkeleton, ShopFilterBar, ShopLandFilters } from "@dcl/one-ui";
@@ -101,8 +101,29 @@ const VIEWS = [
 ] as const;
 
 /** Figma `segmented-switch-icon` (map view): the grid and the map, the shown one on a white pill. */
-function ViewToggle({ isMap, onChange }: { isMap: boolean; onChange(isMap: boolean): void }) {
-  return <SegmentedSwitchIcon aria-label="View" size="md" options={VIEWS} value={isMap ? "map" : "grid"} onChange={(view) => onChange(view === "map")} />;
+function ViewToggle({ isMap, onChange, toggled }: { isMap: boolean; onChange(isMap: boolean): void; toggled: RefObject<boolean> }) {
+  const root = useRef<HTMLDivElement>(null);
+  // Each view draws its own switch, so using one takes it away with the focus on it: the other view's switch takes the
+  // focus then, once, and only if nothing else has it.
+  useLayoutEffect(() => {
+    const asked = toggled.current;
+    toggled.current = false;
+    if (asked && document.activeElement === document.body) root.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus();
+  }, [toggled]);
+  return (
+    <div ref={root} className="shop-lb-view">
+      <SegmentedSwitchIcon
+        aria-label="View"
+        size="md"
+        options={VIEWS}
+        value={isMap ? "map" : "grid"}
+        onChange={(view) => {
+          toggled.current = true;
+          onChange(view === "map");
+        }}
+      />
+    </div>
+  );
 }
 
 const MAX_PAGE = 50;
@@ -204,6 +225,7 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
     setParams(q, { replace });
   };
 
+  const viewToggled = useRef(false);
   const setView = (map: boolean) => {
     if (map === isMap) return;
     const q = new URLSearchParams();
@@ -328,7 +350,7 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
               <CheckboxLabel label="Available to rent" checked={mapRent} onCheckedChange={(on) => setMapLayer("onlyOnRent", on)} />
               {account ? <CheckboxLabel label="Owned by me" checked={showOwned} onCheckedChange={(on) => setMapLayer("owned", on)} /> : null}
             </div>
-            <ViewToggle isMap onChange={setView} />
+            <ViewToggle isMap onChange={setView} toggled={viewToggled} />
             {/* On phones this bar spans the map's top edge over its status corner: the age shows here instead, while the map does. */}
             {tiles.status === "error" ? null : (
               <div className="shop-lb-maptop__age">
@@ -397,7 +419,7 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
                     leading={<GeneralSearch size={20} />}
                   />
                 </form>
-                <ViewToggle isMap={false} onChange={setView} />
+                <ViewToggle isMap={false} onChange={setView} toggled={viewToggled} />
               </div>
             }
           />

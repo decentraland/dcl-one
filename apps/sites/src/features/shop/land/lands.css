@@ -110,6 +110,7 @@
   display: flex;
   gap: 20px;
 }
+.shop-lb-view { display: flex; flex: none; }
 /* The map's age, shown in this bar only on phones (below): elsewhere it sits in the map's own corner. */
 .shop-lb-maptop__age { display: none; }
 .shop-lb--map > .shop-land-note { margin-top: 16px; }
