@@ -86,6 +86,9 @@ pub struct JobReport {
 struct Trace {
     // A healthy standby poll clears a lease error independently of pass errors.
     lease_error: Option<String>,
+    // An operation keeps its history across ownership changes. The parent
+    // only reports pass errors from the current lease.
+    awaiting_first_pass: bool,
     progress_version: u64,
     progress: Option<String>,
     last_error: Option<String>,
