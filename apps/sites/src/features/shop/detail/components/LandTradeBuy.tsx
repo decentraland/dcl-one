@@ -3,7 +3,7 @@
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
-import { GeneralVerified } from "@dcl/one-ui";
+import { CheckboxLabel, GeneralVerified } from "@dcl/one-ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -186,10 +186,15 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
         <DialogBody>
           {moved ? (
             <DialogWarning alert testId="order-price-moved">
-              <label>
-                <input type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} />{" "}
-                The price changed from <b>{formatMana(quoted, { group: true })} MANA</b> to <b>{formatMana(price!, { group: true })} MANA</b>. Buy at the new price.
-              </label>
+              <CheckboxLabel
+                checked={accepted}
+                onCheckedChange={setAccepted}
+                label={
+                  <>
+                    The price changed from <b>{formatMana(quoted, { group: true })} MANA</b> to <b>{formatMana(price!, { group: true })} MANA</b>. Buy at the new price.
+                  </>
+                }
+              />
             </DialogWarning>
           ) : null}
           <DialogAsset display={item} priceCredits={0} priceMana={{ network: manaNetwork, wei: shown }} testId="order-asset" priceTestId="order-price" />
