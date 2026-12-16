@@ -97,7 +97,7 @@ const tagVariants: TagVariant[] = [
 const toastVariants: ToastVariant[] = ['text', 'confirmation', 'error']
 const alertTones: AlertTone[] = ['warning', 'error', 'info', 'success']
 
-type ModalDemoProps = Omit<ModalProps, 'onClose' | 'actions' | 'layout'> & {
+type ModalDemoProps = Omit<ModalProps, 'onClose' | 'actions' | 'actionsLayout' | 'layout'> & {
   layout?: Exclude<ModalProps['layout'], 'bare'>
   open?: boolean
   trigger: string
@@ -185,6 +185,46 @@ function ModalDemo({
             </Button>
           ))}
         />
+      ) : null}
+    </>
+  )
+}
+
+/** The purchase layout with a pair that stacks on a phone: the shop's "Offer sent!". */
+function StackedPurchaseDemo() {
+  const [open, setOpen] = useState(false)
+  const close = () => setOpen(false)
+  return (
+    <>
+      <Button size="md" variant="secondary" onClick={() => setOpen(true)}>
+        Open stacked purchase dialog
+      </Button>
+      {open ? (
+        <Modal
+          layout="purchase"
+          title="Offer sent!"
+          titleIcon={<GeneralVerified size={32} />}
+          onClose={close}
+          actionsLayout="stack-on-phone"
+          actions={[
+            <Button
+              key="offers"
+              size="lg"
+              viewport="responsive"
+              variant="secondary"
+              onClick={close}
+            >
+              My offers
+            </Button>,
+            <Button key="continue" size="lg" viewport="responsive" onClick={close}>
+              Continue shopping
+            </Button>
+          ]}
+        >
+          <p className={textClasses.bodyMd} style={{ margin: 0 }}>
+            Your offer has been sent successfully! You can find your bid in your offers.
+          </p>
+        </Modal>
       ) : null}
     </>
   )
@@ -912,6 +952,13 @@ export const feedbackEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'purchase-stacked',
+        title:
+          'Purchase layout with actionsLayout="stack-on-phone": long labels stack on a phone, the main one on top',
+        note: 'The two actions are a pair, [secondary, main]. Under 768px they take a row each at full width, and the main one comes first in the document too, so Tab follows the order on screen.',
+        render: () => <StackedPurchaseDemo />
+      },
+      {
         id: 'purchase-busy',
         title: 'Purchase layout without actions: 32px under the content',
         render: () => (
@@ -1444,12 +1491,13 @@ export const feedbackEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'tones',
-        title: 'Outline, dark (16px and 12px), solid and web, beside a list that scrolls',
+        title: 'Outline, dark (16px, 12px and 10px), solid and web, beside a list that scrolls',
         render: () => (
           <div className={layout.row}>
             <ScrollThumbExample tone="outline" />
             <ScrollThumbExample tone="dark" />
             <ScrollThumbExample tone="dark" size="md" />
+            <ScrollThumbExample tone="dark" size="sm" />
             <ScrollThumbExample tone="solid" />
             <ScrollThumbExample tone="web" />
           </div>
@@ -1743,6 +1791,15 @@ export const feedbackEntries: GalleryEntry[] = [
               max={3}
               completedLabel="Reward unlocked"
             />
+          </div>
+        )
+      },
+      {
+        id: 'indeterminate',
+        title: 'Indeterminate: work of unknown duration',
+        render: () => (
+          <div className={`${layout.stack} ${layout.field}`}>
+            <ProgressBar aria-label="Completing transaction..." indeterminate />
           </div>
         )
       }

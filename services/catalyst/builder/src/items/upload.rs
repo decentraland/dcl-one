@@ -10,7 +10,8 @@
 //! bytes go to the blob store, with no connection or lock held. In one
 //! transaction with the item locked, the decision and the names are checked
 //! again, and each file gets a record of who uploaded it (`builder.uploaded_contents`, one
-//! row per hash and uploader) under the store's shared lock
+//! row per hash and uploader), and each name of it in the item whose wallet
+//! never sent the bytes passes to the uploader, under the store's shared lock
 //! ([`lock_store_shared`], 503 past its wait), only once it is still stored
 //! (503 otherwise, as content's deployer answers a file collected in
 //! between). A file no item names is never stored; a stored file no record
@@ -181,6 +182,19 @@ impl ItemsComponent {
         .bind(&sizes)
         .bind(change.signer())
         .fetch_all(&mut *tx)
+        .await?;
+        // A name another wallet wrote without its bytes passes to the wallet that brought them.
+        sqlx::query(
+            "UPDATE builder.item_contents ic SET named_by = $3 \
+             WHERE ic.item_id = $1 AND ic.hash = ANY($2) AND ic.file <> $4 \
+               AND NOT EXISTS (SELECT 1 FROM builder.uploaded_contents u \
+                 WHERE u.hash = ic.hash AND u.uploaded_by = ic.named_by)",
+        )
+        .bind(id)
+        .bind(&hashes)
+        .bind(change.signer())
+        .bind(VIDEO_FILE)
+        .execute(&mut *tx)
         .await?;
         tx.commit().await?;
         let bytes = added.iter().map(|size| size.unsigned_abs()).sum();

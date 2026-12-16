@@ -17,7 +17,7 @@ import { fetchLegacyOrders } from "@shop/market/lib/api";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { markListingCancelled } from "../../market/lib/dead-listings";
 import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
-import { parseManaInput } from "../../market/lib/mana";
+import { parseTypedMana } from "../../market/lib/mana";
 import { cancelTrade, createManaListing, ensureApproval, fetchTrade } from "../../market/lib/trades";
 import { EnsureQueryClient, NetworkNotice, useShopProvider, useWrite, WalletGate, WriteStatus } from "../../market/components/kit";
 import { listingLabel } from "../../market/components/AssetTile";
@@ -59,7 +59,7 @@ export function SellForm({ token, now = Date.now }: { token: TokenRecord; now?: 
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_EXPIRATION_DAYS * DAY));
   const [step, setStep] = useState<Step | null>(null);
   const write = useWrite();
-  const amount = useMemo(() => parseManaInput(price), [price]);
+  const amount = useMemo(() => parseTypedMana(price), [price]);
   const expiresAtMs = startOfInputDate(expiresAt);
   const invalidDate = !Number.isFinite(expiresAtMs) || expiresAtMs < now();
   const steps: Step[] = relist ? ["cancel", "approve", "sign", "publish"] : ["approve", "sign", "publish"];
@@ -132,7 +132,7 @@ export function SellForm({ token, now = Date.now }: { token: TokenRecord; now?: 
     progress={write.busy || write.state.kind === "failed" ? {labels: steps.map((s) => STEP_TEXT[s]), active: step ? steps.indexOf(step) : -1} : undefined}
     networkNotice={!isPolygon(token.chainId) && <NetworkNotice chainId={token.chainId}/>} status={<WriteStatus state={write.state}/>}
     onPrice={setPrice} onExpiration={value => setExpiresAt(value || dateInputValue(now() + DEFAULT_EXPIRATION_DAYS * DAY))}
-    matchesPrice={value => !!amount && parseManaInput(value) === amount} onCancel={back} onList={submit}
+    matchesPrice={value => !!amount && parseTypedMana(value) === amount} onCancel={back} onList={submit}
   />;
 }
 

@@ -401,7 +401,7 @@
   min-width: 0;
 }
 
-/* checkoutCtaCss: primary advances (the buy gradient, solid red on hover), glass dismisses. */
+/* Figma cart-panel: primary advances, secondary dismisses. */
 .cta {
   display: flex;
   align-items: center;
@@ -430,12 +430,8 @@
 
 .cta[data-variant='primary'] {
   border: 0;
-  background: linear-gradient(
-    180.93deg,
-    var(--dcl-primary-alt-primary-alt) 2.82%,
-    var(--dcl-primary-primary) 97.47%
-  );
-  color: var(--dcl-neutrals-white);
+  background: var(--dcl-action-primary);
+  color: var(--dcl-text-on-action);
 }
 
 .cta[data-variant='glass'] {
@@ -446,7 +442,7 @@
 
 @media (hover: hover) {
   .cta[data-variant='primary']:hover {
-    background-image: linear-gradient(var(--dcl-primary-primary), var(--dcl-primary-primary));
+    background: var(--dcl-action-primary-hover);
   }
   .cta[data-variant='glass']:hover {
     background: rgba(255, 255, 255, 0.3);
@@ -454,5 +450,5 @@
 }
 
 .cta[data-variant='primary']:active {
-  background-image: linear-gradient(var(--dcl-primary-primary), var(--dcl-primary-primary));
+  background: var(--dcl-action-primary-pressed);
 }

@@ -19,6 +19,7 @@ import { DoubleChevron, PinOutline } from './icons'
 import tipIcon from '../../assets/donate/tip.png'
 import { useDonate } from '../donate/useDonate'
 import { EngineViewport } from '../engine/EngineViewport'
+import { forgetPlaceVotes } from '../places/PlaceActions'
 import { PARCEL_METERS, atlasPx, chunksInRect, isGenesisSatelliteView, parcelTileFor, type Chunk } from '@explorer-core/features/map/atlas'
 import { MARKER_ART, PANEL_ART } from '../map/mapArt'
 import { useMapLayerData } from '../map/useMapLayerData'
@@ -359,7 +360,10 @@ export const Minimap = memo(function Minimap({
       if (run === favouriteRun.current) mark(favourite)
     }
     setPlaceFavorite(before.id, next).then(
-      (r) => settle(r.user_favorite),
+      (r) => {
+        forgetPlaceVotes(before.id)
+        settle(r.user_favorite)
+      },
       () => settle(before.user_favorite === true)
     )
   }, [currentPlace])
@@ -437,7 +441,7 @@ export const Minimap = memo(function Minimap({
               if (e.relatedTarget instanceof Node && !e.currentTarget.contains(e.relatedTarget)) setSettingsClosed()
             }}
             // Shift+Tab from the menu stops on its button and closes the menu. From a submenu it is left to the browser,
-            // which moves back to the submenu's row in the menu.
+            // which returns to the menu’s current Tab stop. Keyboard opening puts that stop on the submenu trigger.
             onKeyDown={(e) => {
               if (!settingsOpen || e.key !== 'Tab' || !e.shiftKey || e.target === settingsButton.current) return
               if (e.target instanceof Element && e.target.closest('[role="menu"]')?.parentElement?.closest('[role="menu"]') != null) return
