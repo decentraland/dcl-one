@@ -563,8 +563,8 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
     assert_eq!(fixture.get("/core-status").await["healthy"], true);
     assert_eq!(
         fixture.get("/core-status").await["userCount"],
-        0,
-        "the route counts published members; this harness drives the tracker, not the member pass"
+        1,
+        "the route reports the population's total: the last member pass published this native member"
     );
     assert_eq!(
         fixture
