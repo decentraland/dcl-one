@@ -327,6 +327,8 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
   const [thumbLocal, setThumbLocal] = useState<string | null>(null);
   const thumbLocalRef = useRef<string | null>(null);
   const [thumbBusy, setThumbBusy] = useState(false);
+  // The upload or the save under way, from the moment it starts: each writes the draft's picture, so one waits for the other.
+  const working = useRef(false);
   const [thumbError, setThumbError] = useState<string | null>(null);
   const [importText, setImportText] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
@@ -353,7 +355,7 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
   }
 
   async function onThumbFile(file: File | undefined) {
-    if (!file) return;
+    if (!file || working.current) return;
     setThumbError(null);
     if (!THUMB_TYPES.includes(file.type)) return setThumbError(OUTFIT_ERRORS.unsupported_type!);
     if (file.size > MAX_THUMBNAIL_BYTES) return setThumbError(OUTFIT_ERRORS.too_large!);
@@ -361,6 +363,7 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
     const url = URL.createObjectURL(file);
     thumbLocalRef.current = url;
     setThumbLocal(url);
+    working.current = true;
     setThumbBusy(true);
     try {
       update({ thumbnailHash: await uploadThumbnail(file, wallet.host?.identity ?? null) });
@@ -370,6 +373,7 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
       thumbLocalRef.current = null;
       setThumbLocal(null);
     } finally {
+      working.current = false;
       setThumbBusy(false);
     }
   }
@@ -387,7 +391,8 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
   const canPublish = !!draft && nameValid && !!draft.thumbnailHash && gradientValid && hasWearable && draft.items.length >= MIN_OUTFIT_ITEMS && draft.items.length <= MAX_OUTFIT_ITEMS;
 
   async function save(published: boolean) {
-    if (!draft || saving) return;
+    if (!draft || working.current) return;
+    working.current = true;
     setSaving(true);
     setSaveError(null);
     try {
@@ -407,6 +412,7 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
     } catch (e) {
       setSaveError(outfitErrorMessage(e));
     } finally {
+      working.current = false;
       setSaving(false);
     }
   }
@@ -541,13 +547,16 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
             <CoverUploader
               className="shop-studio__thumb"
               label={COPY.upload}
-              title={thumbBusy ? COPY.uploading : COPY.upload}
+              title={COPY.upload}
               image={thumbSrc}
               accept={THUMB_TYPES.join(",")}
               error={thumbError ?? undefined}
-              disabled={thumbBusy}
+              disabled={thumbBusy || saving}
               onSelect={(file) => void onThumbFile(file)}
             />
+            <p className="shop-studio__hint" role="status">
+              {thumbBusy ? COPY.uploading : null}
+            </p>
             <p className="shop-studio__hint">{COPY.thumbnailHint}</p>
           </div>
 
@@ -661,15 +670,15 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
           </p>
         ) : null}
         <div className="shop-studio__saveactions">
-          <Button variant="outline" data-testid="outfit-studio-save" disabled={saving || !nameValid} onClick={() => void save(draft.published)}>
+          <Button variant="outline" data-testid="outfit-studio-save" disabled={saving || thumbBusy || !nameValid} onClick={() => void save(draft.published)}>
             {saving ? COPY.saving : COPY.save}
           </Button>
           {draft.published ? (
-            <Button variant="inverse" data-testid="outfit-studio-unpublish" disabled={saving} onClick={() => void save(false)}>
+            <Button variant="inverse" data-testid="outfit-studio-unpublish" disabled={saving || thumbBusy} onClick={() => void save(false)}>
               {COPY.unpublish}
             </Button>
           ) : (
-            <Button variant="inverse" data-testid="outfit-studio-publish" disabled={saving || !canPublish} onClick={() => void save(true)}>
+            <Button variant="inverse" data-testid="outfit-studio-publish" disabled={saving || thumbBusy || !canPublish} onClick={() => void save(true)}>
               {COPY.publish}
             </Button>
           )}
