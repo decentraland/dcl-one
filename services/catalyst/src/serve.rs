@@ -1823,21 +1823,14 @@ fn spawn_handoff_pin_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
     );
 }
 
-/// Staging files of blob writers that died before their rename, swept by one
-/// process per store on every CID tree it binds (the content and item-files
-/// trees): every pod sharing the store would otherwise list all of its shards.
+/// A new lease holder checks each CID tree's last completed walk before listing shards.
 fn spawn_staging_sweep(jobs: &jobs::Jobs, storage: Arc<storage::Storage>) {
-    jobs.spawn_periodic_leased(
+    jobs.spawn_periodic_leased_with_delay(
         storage::STAGING_SWEEP_JOB,
         jobs::PeriodicCfg::every(storage::STAGING_SWEEP_INTERVAL),
-        move |_ctx| {
+        move |ctx| {
             let storage = storage.clone();
-            async move {
-                for tree in storage.cid_trees() {
-                    tree.sweep_stale_staging().await;
-                }
-                Ok(())
-            }
+            async move { Ok(storage.sweep_due_staging(ctx.cancel).await) }
         },
     );
 }

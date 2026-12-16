@@ -11,6 +11,14 @@ import type { EngineSession } from '../../features/session/useEngineSession'
 import type { Profile } from '@explorer-core/engine/protocol'
 import { pending } from '@explorer-core/lib/analytics'
 import passportStyles from '../../features/profile/ProfilePassport.module.css'
+import { openWebShop } from '../../features/shop/whereShopOpens'
+
+// The web Shop opens in a new tab: only that it was asked for is checked. The claim-a-NAME link stays the module's.
+vi.mock('../../features/shop/whereShopOpens', async (original) => ({
+  ...(await original<typeof import('../../features/shop/whereShopOpens')>()),
+  shopInWorld: vi.fn(() => false),
+  openWebShop: vi.fn()
+}))
 
 // COMPONENT: the smart <Passport userId> fetches the rich profile on open, renders identity-only from
 // the profile store until it lands, and shows the presentational ProfilePassport; openPassport mounts it.
@@ -19,6 +27,7 @@ afterEach(resetPopups)
 const request = vi.fn()
 beforeEach(() => {
   request.mockClear()
+  vi.mocked(openWebShop).mockClear()
   setProfileRequester(request)
   // The equipped items' sale lookup: nothing is on sale, and no request leaves the test.
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [] })))
@@ -175,17 +184,63 @@ describe('Passport container', () => {
     const from = pending().length
     const nameClaims = () => pending().slice(from).filter((event) => event.event === 'name_claim_requested')
     try {
-      await userEvent.click(screen.getByRole('button', { name: 'CLAIM NAME' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Get a NAME' }))
       expect(nameClaims()).toEqual([])
       const editor = await screen.findByRole('dialog')
-      expect(within(editor).getByText('Edit Username')).toBeInTheDocument()
-      await userEvent.click(within(editor).getByRole('button', { name: 'CLAIM NAME' }))
+      expect(within(editor).getByText('Edit username')).toBeInTheDocument()
+      await userEvent.click(within(editor).getByRole('button', { name: 'Get a NAME' }))
 
       expect(nameClaims()).toHaveLength(1)
       expect(open).toHaveBeenCalledWith('https://decentraland.org/marketplace/names/claim', '_blank', 'noopener')
     } finally {
       open.mockRestore()
     }
+  })
+
+  describe('the empty Photos and Creations tabs', () => {
+    const me: Profile = { ...RICH, address: '0xme', name: 'Me' }
+    // `showShop` is the session's Shop opener, absent where the Shop does not open in place.
+    const own = async (onClose: () => void, showShop?: () => void): Promise<EngineSession> => {
+      receiveProfile(me.address, me)
+      setPublicReelFetcher(async () => ({ ok: true, photos: [], total: 0, max: 500 }))
+      return renderWithSession(<Passport userId={me.address} onClose={onClose} />, (session) => {
+        session.profile = fakeProfileState({ data: me })
+        session.shop = { ...session.shop, show: showShop }
+      })
+    }
+
+    it('should leave your own empty Photos tab for the Gallery page', async () => {
+      const onClose = vi.fn()
+      const s = await own(onClose)
+      await userEvent.click(screen.getByRole('tab', { name: 'PHOTOS' }))
+      await userEvent.click(await screen.findByRole('button', { name: 'Go to Gallery' }))
+      expect(onClose).toHaveBeenCalledTimes(1)
+      // opened outright, never as a toggle
+      expect(s.gallery.show).toHaveBeenCalledTimes(1)
+      expect(s.gallery.toggle).not.toHaveBeenCalled()
+    })
+
+    it('should open the web Shop from an empty Creations tab, and keep the passport, where the session opens no Shop here', async () => {
+      const onClose = vi.fn()
+      const s = await own(onClose)
+      await userEvent.click(screen.getByRole('tab', { name: 'CREATIONS' }))
+      await userEvent.click(await screen.findByRole('button', { name: 'Explore the Shop' }))
+      expect(openWebShop).toHaveBeenCalledTimes(1)
+      expect(onClose).not.toHaveBeenCalled()
+      expect(s.shop.toggle).not.toHaveBeenCalled()
+    })
+
+    it('should leave for the Shop where the session opens it here, outright and never as a toggle', async () => {
+      const onClose = vi.fn()
+      const showShop = vi.fn()
+      const s = await own(onClose, showShop)
+      await userEvent.click(screen.getByRole('tab', { name: 'CREATIONS' }))
+      await userEvent.click(await screen.findByRole('button', { name: 'Explore the Shop' }))
+      expect(openWebShop).not.toHaveBeenCalled()
+      expect(onClose).toHaveBeenCalledTimes(1)
+      expect(showShop).toHaveBeenCalledTimes(1)
+      expect(s.shop.toggle).not.toHaveBeenCalled()
+    })
   })
 
   it('renders identity-only from a roster seed while the fetch is in flight', async () => {
