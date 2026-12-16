@@ -10,6 +10,7 @@ import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import type { Bid } from "@shop/market/lib/api";
 import { parseManaWei, type ManaWei } from "@shop/model/money";
 import { useLeaveHold } from "../../checkout/components/CheckoutDialog";
+import { useEthereumFunding } from "../../mana/useEthereumFunding";
 import { useEthereumPurchase, type EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
 import type { EthereumPurchase } from "../ethereum/venue";
 import { fetchTrade } from "../lib/trades";
@@ -33,10 +34,12 @@ export function CancelEthereumOffer({ bid, item, onClose, onCancelled, env }: { 
     invalidateShopQueries('["land-bids"');
     onCancelled?.();
   }, [cancelled, qc, onCancelled]);
+  const funding = useEthereumFunding({ account, free: view.send === null || view.send.kind === "fee-moved", refresh: () => void view.refresh() });
   const close = () => {
     if (!view.mustStayOpen) onClose();
   };
   if (trade.isError) return <ShopEthereumNotice reason="offer-unread" onRetry={() => void trade.refetch()} onClose={onClose} />;
+  if (funding.dialog) return funding.dialog;
   if (view.send)
     return (
       <ShopEthereumSend
@@ -46,6 +49,8 @@ export function CancelEthereumOffer({ bid, item, onClose, onCancelled, env }: { 
         usd={view.usd}
         busy={view.busy}
         onConfirmFee={() => void view.confirmFee()}
+        onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
+        ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}
         onCheckAgain={view.send.kind === "unconfirmed" && !view.tryAgain ? () => void view.refresh() : undefined}
         onClose={close}
@@ -59,6 +64,8 @@ export function CancelEthereumOffer({ bid, item, onClose, onCancelled, env }: { 
       expires={formatDate(bid.expiresAt)}
       funds={view.funds}
       address={account ?? undefined}
+      onBuyEth={funding.onBuyEth}
+      onItsWay={funding.onItsWay}
       onRetry={() => void view.refresh()}
       onConfirm={() => void view.confirm()}
       busy={view.busy}

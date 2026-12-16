@@ -176,6 +176,7 @@ export {
 } from './ShopItemActivity'
 export { ShopSuggestedReason, type ShopSuggestedReasonCategory } from './ShopSuggestedReason'
 export { ShopBuyGuideDialog, type ShopBuyGuideDialogProps, type ShopBuyGuideNetwork } from './ShopBuyGuideDialog'
+export { ShopApproveOffers, type ShopApproveOffersProps } from './ShopApproveOffers'
 export { ShopCancelOffer, type ShopCancelOfferProps } from './ShopCancelOffer'
 export { ShopEthereumChecks, type ShopEthereumChecksProps } from './ShopEthereumChecks'
 export { ShopEthereumNotice, type ShopEthereumNoticeProps, type ShopEthereumNoticeReason } from './ShopEthereumNotice'

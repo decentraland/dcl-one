@@ -312,7 +312,7 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
       <LandNearby tiles={tiles} parcels={footprint} ownEstateId={ownEstateId} chainId={nft.chainId} />
       <LandUses />
       {land.kind === "estate" && land.size > 0 ? <ParcelCoordinates parcels={land.parcels} total={land.size} /> : null}
-      <LandActivity contractAddress={nft.contractAddress} tokenId={nft.tokenId} account={account} owner={isOwner ? "you" : heldByRentals ? "unknown" : "someone-else"} partOfEstate={partOfEstateOf(land)} />
+      <LandActivity chainId={nft.chainId} contractAddress={nft.contractAddress} tokenId={nft.tokenId} account={account} owner={isOwner ? "you" : heldByRentals ? "unknown" : "someone-else"} partOfEstate={partOfEstateOf(land)} name={nft.name} />
       <TransactionHistory contractAddress={nft.contractAddress} tokenId={nft.tokenId} />
     </div>
   );
@@ -449,23 +449,27 @@ function LandAttributes({
 
 /** Figma pdp-activity on the LAND page: the open offers, and the LAND's rentals. */
 function LandActivity({
+  chainId,
   contractAddress,
   tokenId,
   account,
   owner,
   partOfEstate,
+  name,
 }: {
+  chainId: number;
   contractAddress: string;
   tokenId: string;
   account: string | null;
   /** Whose LAND it is to the visitor, as the owner row reads it: unknown while the Rentals contract holds it. */
   owner: "you" | "someone-else" | "unknown";
   partOfEstate: boolean;
+  name: string;
 }) {
   const [tab, setTab] = useState<"offers" | "rentals">("offers");
   const params = { contractAddress, tokenId };
   const actions = useLandActions();
-  const offersHere = useSendsOnEthereum(landCategoryOf(contractAddress)?.network.chainId);
+  const offersHere = useSendsOnEthereum({ chainId, contractAddress });
   const invite = (actions || offersHere) && !partOfEstate && owner === "someone-else";
   const offersLine = partOfEstate
     ? "This parcel is part of an Estate and can't receive offers on its own."
@@ -483,9 +487,11 @@ function LandActivity({
       <div className="shop-landpdp__activity-panel" role="tabpanel" id="land-activity-panel" aria-labelledby={`land-activity-${tab}`}>
         {tab === "offers" ? (
           <BidList
+            chainId={chainId}
             contractAddress={contractAddress}
             tokenId={tokenId}
             account={account}
+            name={name}
             locked={owner === "unknown" || partOfEstate}
             empty={
               <ActivityEmpty
@@ -717,7 +723,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
   const orderReviewKey = order ? [nft.chainId, nft.contractAddress.toLowerCase(), nft.tokenId, order.tradeId ?? "", order.id, order.price].join("|") : null;
   const buyChanged = buying && buyingFor !== orderReviewKey;
   // An email account buys it here too, and makes offers on it, from its own address, where it can send on Ethereum.
-  const offersHere = useSendsOnEthereum(nft.chainId);
+  const offersHere = useSendsOnEthereum(nft);
   const onEthereum = useEthereumPay({
     token: web3 ? null : { chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId },
     listing:
@@ -1216,6 +1222,7 @@ function RentalHistory({
 }
 
 function BidList({
+  chainId,
   contractAddress,
   tokenId,
   account,
@@ -1224,11 +1231,12 @@ function BidList({
   failed,
   name,
 }: {
+  chainId: number;
   contractAddress: string;
   tokenId: string;
   account: string | null;
   /** The LAND's name, for the dialog that cancels an offer on it. */
-  name?: string | null;
+  name: string;
   /** Offers are locked (the Rentals contract holds the LAND, or a parcel is inside an estate): a bidder can still cancel, but not update or accept. */
   locked?: boolean;
   /** Shown once a read answers with no open offers. */
@@ -1240,7 +1248,7 @@ function BidList({
   // Updating, accepting and cancelling a LAND bid are Ethereum transactions (useLandActions).
   const actions = useLandActions();
   // An email account cancels its own from its address, in a dialog that says what it costs.
-  const pays = useSendsOnEthereum(landCategoryOf(contractAddress)?.network.chainId);
+  const pays = useSendsOnEthereum({ chainId, contractAddress });
   const [cancelling, setCancelling] = useState<Bid | null>(null);
   const rows: Bid[] = bids.data?.results ?? [];
   if (!rows.length) {
@@ -1304,7 +1312,7 @@ function BidList({
       </div>
       {cancelling ? (
         <EnsureQueryClient>
-          <CancelEthereumOffer bid={cancelling} item={{ name: name ?? "This LAND", kind: "LAND" }} onClose={() => setCancelling(null)} onCancelled={() => setCancelling(null)} />
+          <CancelEthereumOffer bid={cancelling} item={{ name, kind: landCategoryOf(contractAddress)?.category === "estate" ? "Estate" : "LAND" }} onClose={() => setCancelling(null)} onCancelled={() => setCancelling(null)} />
         </EnsureQueryClient>
       ) : null}
     </div>

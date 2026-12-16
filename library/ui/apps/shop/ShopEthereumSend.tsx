@@ -71,8 +71,11 @@ export type ShopEthereumSendState =
    */
   | { kind: 'complete'; item: ShopEthereumItem; price?: bigint; steps: ShopEthereumCompleteSteps }
 
-/** What is being sent: a purchase, the approval an offer needs, or the cancellation of an offer. */
-export type ShopEthereumPurpose = 'purchase' | 'offer' | 'cancel'
+/**
+ * What is being sent: a purchase, the approval an offer needs, the approval of the open offers alone, or the cancellation of
+ * an offer.
+ */
+export type ShopEthereumPurpose = 'purchase' | 'offer' | 'approval' | 'cancel'
 
 export type ShopEthereumSendProps = {
   state: ShopEthereumSendState
@@ -130,6 +133,13 @@ const TITLE = {
     unconfirmed: 'Not confirmed yet',
     complete: 'MANA authorized'
   },
+  approval: {
+    sending: 'Authorizing your MANA',
+    'fee-moved': 'The network fee went up',
+    failed: "Your MANA wasn't authorized",
+    unconfirmed: 'Not confirmed yet',
+    complete: 'MANA authorized'
+  },
   cancel: {
     sending: 'Cancelling your offer',
     'fee-moved': 'The network fee went up',
@@ -140,7 +150,7 @@ const TITLE = {
 } as const
 
 /** What is sent, inside a sentence. */
-const THING = { purchase: 'your purchase', offer: 'the authorization', cancel: 'the cancellation' } as const
+const THING = { purchase: 'your purchase', offer: 'the authorization', approval: 'the authorization', cancel: 'the cancellation' } as const
 
 const DONE = { approve: 'MANA authorized', buy: 'Bought', register: 'Registered', cancel: 'Offer cancelled' } as const
 const DOING = { approve: 'Authorizing MANA', buy: 'Buying', register: 'Registering', cancel: 'Cancelling the offer' } as const
@@ -187,10 +197,15 @@ const REFUSED: Record<ShopEthereumRefusal, string> = {
   accepted: 'The seller already accepted this offer'
 }
 
+const TURNED_DOWN_LEAD = {
+  offer: "The network turned the authorization down. Your offer wasn't sent and your MANA wasn't spent.",
+  approval: "The network turned the authorization down. Your offers are as they were and your MANA wasn't spent.",
+  cancel: 'The network turned the cancellation down, so your offer is still open.'
+} as const
+
 /** `charged`: a step before it went through, or reached Ethereum, and cost its fee (the steps list says which). */
 function failedLead(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, charged: boolean, purpose: ShopEthereumPurpose): string {
-  if (purpose !== 'purchase' && state.reason === 'reverted')
-    return purpose === 'offer' ? "The network turned the authorization down. Your offer wasn't sent and your MANA wasn't spent." : 'The network turned the cancellation down, so your offer is still open.'
+  if (purpose !== 'purchase' && state.reason === 'reverted') return TURNED_DOWN_LEAD[purpose]
   if (state.reason !== 'rejected')
     return state.reason === 'reverted'
       ? "The network turned the purchase down (someone may have bought it first). Your MANA wasn't spent."

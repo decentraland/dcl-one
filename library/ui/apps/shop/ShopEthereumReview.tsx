@@ -179,7 +179,7 @@ export function ShopEthereumReview({
         {openOffers && !blocked ? (
           <Alert tone="info">
             It uses the MANA you authorized for your open offers ({formatMana(openOffers as ManaWei, { group: true })} MANA). To keep them valid, authorize
-            them again in My offers after you buy.
+            them again after you buy, in My items, under Bids.
           </Alert>
         ) : null}
         <div className={dialog.action}>

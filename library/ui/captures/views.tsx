@@ -3,6 +3,7 @@
 import type { ReactNode } from 'react'
 import {
   ShopBuyManaDialog,
+  ShopApproveOffers,
   ShopCancelOffer,
   ShopEthereumChecks,
   ShopEthereumNotice,
@@ -678,9 +679,24 @@ const SHOP_OFFERS: readonly CaptureView[] = [
     )
   },
   {
+    id: 'shop/offers/ethereum-approve-again',
+    title: 'Authorizing the open offers again, after a purchase used their MANA',
+    shows: ['Authorize your offers again', 'stays in your account'],
+    render: () => (
+      <ShopApproveOffers
+        total="180"
+        contract={{ name: 'the Marketplace', href: 'https://etherscan.io/' }}
+        funds={held(0n, 20_000_000_000_000_000n).funds}
+        onRetry={noop}
+        onConfirm={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
     id: 'shop/ethereum/review-open-offers',
     title: 'A purchase that uses the MANA authorized for open offers',
-    shows: ['authorize them again in My offers'],
+    shows: ['in My items, under Bids'],
     render: () => (
       <ShopEthereumReview
         item={OFFERED}

@@ -25,6 +25,7 @@ import { shopPath } from "@shop/route-pages";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { useManaRate } from "../../credits/hooks";
+import { useEthereumFunding } from "../../mana/useEthereumFunding";
 import { oneAtATime } from "../ethereum/lock";
 import { useEthereumPurchase, type EthereumPurchaseEnv, type EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import type { EthereumPurchase } from "../ethereum/venue";
@@ -137,6 +138,12 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
   const enoughEth = funds !== "checking" && funds.eth !== null && funds.eth.balance !== null && funds.eth.balance >= funds.eth.maxFee;
   const ready = settled && enoughMana && (covered || (pays && enoughEth)) && !invalidDate && (!estate || parcels.isSuccess);
   const busy = stage.kind === "busy";
+  // Over the form, or where the network fee moved past the ETH there is: never over something being sent.
+  const funding = useEthereumFunding({
+    account: isOwner || existing ? null : account,
+    free: view.send ? view.send.kind === "fee-moved" : stage.kind === "form",
+    refresh: () => void latest.current.refresh(),
+  });
 
   /** What the offer rests on, read again: no other offer of the account on it, the same open ones, its date and its Estate. */
   const check = async (): Promise<`0x${string}` | undefined> => {
@@ -224,6 +231,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
   };
 
   if (cancelling) return <CancelEthereumOffer bid={cancelling} item={{ name: subject.name, kind, image: subject.image }} onClose={() => setCancelling(null)} onCancelled={() => setCancelling(null)} env={env} />;
+  if (funding.dialog) return funding.dialog;
   // The approval's own states: on its way, a fee that rose, turned down, not confirmed.
   if (view.send && (stage.kind !== "unsure" && stage.kind !== "sent"))
     return (
@@ -234,6 +242,8 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
         usd={view.usd}
         busy={view.busy}
         onConfirmFee={() => send(() => latest.current.confirmFee())}
+        onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
+        ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}
         onCheckAgain={view.send.kind === "unconfirmed" && !view.tryAgain ? () => void view.refresh() : undefined}
         onClose={close}
@@ -289,7 +299,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
                 onExpiresAt: setExpiresAt,
                 expiresAtError: expiresAt === "" ? "Choose an expiration date." : invalidDate ? "Choose a date after today." : undefined,
                 expiryNote: EXPIRY_NOTE,
-                ethereum: amount === null || openWei === null ? undefined : covered && enoughMana ? { kind: "covered" } : { kind: "pays", funds: settled ? funds : "checking", address: account ?? undefined, onRetry: () => void view.refresh() },
+                ethereum: amount === null || openWei === null ? undefined : covered && enoughMana ? { kind: "covered" } : { kind: "pays", funds: settled ? funds : "checking", address: account ?? undefined, onBuyMana: funding.onBuyMana, onBuyEth: funding.onBuyEth, onItsWay: funding.onItsWay, onRetry: () => void view.refresh() },
                 status: (
                   <>
                     {busy ? <p role="status">{stage.text}</p> : null}
