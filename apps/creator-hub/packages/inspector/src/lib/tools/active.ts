@@ -2,10 +2,10 @@ import { useSyncExternalStore } from 'react';
 
 import type { SdkContextValue } from '../sdk/context';
 import { getDataLayerInterface } from '../../redux/data-layer';
-import { getConfig } from '../logic/config';
 import type { ToolDataLayer } from './context';
 import { createToolContext } from './context';
 import { createToolCatalog } from './catalog';
+import { registerPendingWork } from './history';
 import type { EditorTool, ToolSession } from './types';
 
 /**
@@ -23,6 +23,11 @@ let session: ToolSession | null = null;
 let cleanup: (() => void) | null = null;
 /** Increments on every switch, so a slow activation that lost the race disposes itself. */
 let generation = 0;
+/** The last closed session's unfinished saves: the next one reads the files after them. */
+let closing: Promise<void> = Promise.resolve();
+
+// An undo or redo waits for the saves of the open tool and of one just closed.
+registerPendingWork(() => Promise.all([closing, session?.settled?.()]));
 const listeners = new Set<() => void>();
 
 const notify = () => {
@@ -46,7 +51,8 @@ export function deactivateTool(): void {
   generation++;
   cleanup?.();
   cleanup = null;
-  session?.dispose();
+  const settled = session?.dispose();
+  if (settled) closing = settled.catch(() => undefined);
   session = null;
   if (active) {
     active = null;
@@ -57,16 +63,16 @@ export function deactivateTool(): void {
 export function dataLayerFor(): ToolDataLayer {
   const dataLayer = getDataLayerInterface();
   if (!dataLayer) throw new Error('The data layer is not connected');
-  const onWsHost = !!getConfig().dataLayerRpcWsUrl;
   return {
     getFile: req => dataLayer.getFile(req),
     getFilesSizes: req => dataLayer.getFilesSizes(req),
     importAsset: req => dataLayer.importAsset(req),
     saveFile: req => dataLayer.saveFile(req),
-    // A WS host keeps its undo history across editor reloads, so an "orphan" there may
-    // still be what an undo step points back to; only while it has none is one safe to delete.
+    // An "orphan" may still be what an undo step points back to (a chunk replaced by a stroke
+    // before the tool was closed and opened again, or, on a WS host, before an editor reload),
+    // and the host deletes it for good: only while there is no undo history is one safe to delete.
     removeFiles: async req => {
-      if (onWsHost && !(await undoHistoryIsEmpty(dataLayer))) return undefined;
+      if (!(await undoHistoryIsEmpty(dataLayer))) return undefined;
       return dataLayer.removeFiles(req);
     },
     discardFiles: req => dataLayer.removeFiles(req),
@@ -99,10 +105,12 @@ export async function activateTool(tool: EditorTool, sdk: SdkContextValue): Prom
 
   sdk.operations.updateSelectedEntity(sdk.engine.RootEntity, false);
   await sdk.operations.dispatch();
+  await closing;
+  if (mine !== generation) return;
 
   const next = await tool.activate(ctx);
   if (mine !== generation) {
-    next.dispose();
+    void next.dispose();
     return;
   }
   session = next;

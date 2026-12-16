@@ -185,7 +185,6 @@ type GltfValue = {
 
 /** What the panel's tabs switch between; each gives the pointer its own job. */
 export type TerrainMode = 'sculpt' | 'paint' | 'scatter' | 'biome' | 'water' | 'generate';
-export const TERRAIN_MODES: TerrainMode[] = ['sculpt', 'paint', 'scatter', 'water', 'generate'];
 
 export type SculptKind = 'raise' | 'lower' | 'smooth' | 'flatten' | 'ramp' | 'stamp' | 'holes';
 export const SCULPT_KINDS: SculptKind[] = [
@@ -876,6 +875,8 @@ export async function startTerrainSession(
   let stampBase = 0;
   const blobUrls: string[] = [];
   let disposed = false;
+  /** Set by dispose: settles once the queued saves are done and the session is torn down. */
+  let closing: Promise<void> | null = null;
   let queue: Promise<void> = Promise.resolve();
   /** `terrain.json` as this session last read or wrote it; null before the first load. */
   let settingsText: string | null = null;
@@ -2067,7 +2068,7 @@ export async function startTerrainSession(
     previewFiles.clear();
     if (stale.length > 0) await ctx.files.removeUntracked(stale);
     // The saved models carry no analysis view: draw it again over them.
-    if (isAnalysisOn(state.analysis)) showAnalysis();
+    if (isAnalysisOn(state.analysis) && !closing) showAnalysis();
   };
 
   /** A put that lifts the spawn points this edit's ground buries, if any. */
@@ -2108,11 +2109,18 @@ export async function startTerrainSession(
     const written = encodeSettings(settings, newRevision());
     settingsText = textOf(written);
     const lift = await spawnLift(edits.files);
-    await ctx.commit({
-      ...edits,
-      ...(lift.length > 0 ? { ecs: [...(edits.ecs ?? []), ...lift] } : {}),
-      files: { ...edits.files, [SETTINGS_PATH]: written },
-    });
+    try {
+      await ctx.commit({
+        ...edits,
+        ...(lift.length > 0 ? { ecs: [...(edits.ecs ?? []), ...lift] } : {}),
+        files: { ...edits.files, [SETTINGS_PATH]: written },
+      });
+    } catch (e) {
+      // What the session took as saved (chunk files, models) may not be: read the scene
+      // again, so the next edit writes everything it needs instead of skipping it.
+      await loadOrFail();
+      throw e;
+    }
     if (edits.ecs?.some(e => e.op === 'createEntity')) {
       const baked = await readBaked();
       for (const [key, found] of baked.ground) {
@@ -2992,7 +3000,7 @@ export async function startTerrainSession(
           grass: grassEntities,
         });
       if (!unchanged) await enqueue(loadOrFail); // undo, redo, or an edit from elsewhere
-    })();
+    })().catch(e => setState({ error: e instanceof Error ? e.message : String(e) }));
   });
 
   /** A scatter model read from its file, with the settings a new one starts with. */
@@ -4001,31 +4009,42 @@ export async function startTerrainSession(
           return enqueue(actions.exportHeightmap);
       }
     },
+    settled: () => queue,
     dispose() {
-      if (disposed) return;
-      disposed = true;
-      engine.dispose();
-      if (countsTimer) clearTimeout(countsTimer);
-      if (wetWarm) clearTimeout(wetWarm);
+      if (closing) return closing;
+      // A stroke still held is saved like a released one, and saves already queued finish:
+      // closing the tool right after a stroke must not drop it.
+      endStroke();
       stroking = false;
       cancelAnimationFrame(frame);
       unsubscribePointer?.();
       unsubscribeKeys?.();
-      unsubscribeScene();
-      unsubscribeHistory();
       ctx.surface?.capturePointer(false);
       ctx.surface?.setOverlay('terrain:cursor', null);
       ctx.surface?.setOverlay('terrain:locks', null);
       for (const key of analysisShown) ctx.surface?.setPreviewMesh(`terrain-analysis:${key}`, null);
       analysisShown.clear();
-      clearPreviews();
-      for (const id of warmModels.keys()) ctx.surface?.setInstances?.(`scatter-warm:${id}`, null);
-      warmModels.clear();
-      hideForGenerate(false);
-      for (const entity of modelShown.values()) ctx.surface?.setPreviewModel?.(entity, null);
-      modelShown.clear();
-      for (const url of blobUrls.splice(0)) URL.revokeObjectURL(url);
-      listeners.clear();
+      closing = queue.then(async () => {
+        // Preview files are written outside the undo history: never leave them for a deploy.
+        if (modelShown.size > 0 || previewFiles.size > 0) {
+          await endModelPreview().catch(() => undefined);
+        }
+        disposed = true;
+        engine.dispose();
+        if (countsTimer) clearTimeout(countsTimer);
+        if (wetWarm) clearTimeout(wetWarm);
+        unsubscribeScene();
+        unsubscribeHistory();
+        clearPreviews();
+        for (const id of warmModels.keys()) ctx.surface?.setInstances?.(`scatter-warm:${id}`, null);
+        warmModels.clear();
+        hideForGenerate(false);
+        for (const entity of modelShown.values()) ctx.surface?.setPreviewModel?.(entity, null);
+        modelShown.clear();
+        for (const url of blobUrls.splice(0)) URL.revokeObjectURL(url);
+        listeners.clear();
+      });
+      return closing;
     },
   };
 

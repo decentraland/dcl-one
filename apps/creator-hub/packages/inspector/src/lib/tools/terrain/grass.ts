@@ -6,6 +6,7 @@ import type { GlbMaterial } from './glb';
 import { contentHash, writeGlb } from './glb';
 import { VISIBLE_LIFT, chunkOrigin, srgbToLinear } from './mesh';
 import { isUnderWater, waterLevels } from './water';
+import { fetchBytes } from './fetch-bytes';
 import grassCard from './textures/grass-card.png';
 
 /**
@@ -202,5 +203,5 @@ export function bakeGrass(
 }
 
 export async function grassCardBytes(): Promise<Uint8Array> {
-  return new Uint8Array(await (await fetch(GRASS_CARD_URL)).arrayBuffer());
+  return fetchBytes(GRASS_CARD_URL);
 }

@@ -3,6 +3,7 @@ import { WebIO } from '@gltf-transform/core';
 
 import { TerrainField, LEGACY_CELL_SIZE } from './field';
 import type { ScatterModel } from './codec';
+import { decodeScatter, encodeScatter } from './codec';
 import { writeGlb } from './glb';
 import {
   bakeScatter,
@@ -356,5 +357,17 @@ describe('scatter', () => {
     expect(fitsInScene(field, 8, 8, 6)).toBe(true);
     expect(fitsInScene(field, 8, 8, 15.6)).toBe(false);
     expect(fitsInScene(field, 2, 8, 6)).toBe(false);
+  });
+});
+
+describe('the scatter file', () => {
+  it('drops a damaged copy and reads a missing tilt as upright', () => {
+    const bytes = encodeScatter([
+      { model: 0, x: 1, z: 2, turn: 0, scale: 1, tilt: NaN, tiltDir: 0 },
+      { model: 0, x: NaN, z: 2, turn: 0, scale: 1, tilt: 0, tiltDir: 0 },
+    ]);
+    expect(decodeScatter(bytes)).toEqual([
+      { model: 0, x: 1, z: 2, turn: 0, scale: 1, tilt: 0, tiltDir: 0 },
+    ]);
   });
 });

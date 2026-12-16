@@ -555,15 +555,20 @@ export function decodeScatter(bytes: Uint8Array): ScatterCopy[] {
   const copies: ScatterCopy[] = [];
   for (let i = 0; i < count; i++) {
     const at = SCATTER_HEADER + i * record;
-    copies.push({
+    const tilt = version >= 2 ? dv.getFloat32(at + 20, true) : 0;
+    const tiltDir = version >= 2 ? dv.getFloat32(at + 24, true) : 0;
+    const copy: ScatterCopy = {
       model: dv.getUint16(at, true),
       x: dv.getFloat32(at + 4, true),
       z: dv.getFloat32(at + 8, true),
       turn: dv.getFloat32(at + 12, true),
       scale: dv.getFloat32(at + 16, true),
-      tilt: version >= 2 ? dv.getFloat32(at + 20, true) : 0,
-      tiltDir: version >= 2 ? dv.getFloat32(at + 24, true) : 0,
-    });
+      tilt: Number.isFinite(tilt) ? tilt : 0,
+      tiltDir: Number.isFinite(tiltDir) ? tiltDir : 0,
+    };
+    // A copy with no place or size is damaged: baked, it would reach the model as null.
+    if (![copy.x, copy.z, copy.turn, copy.scale].every(Number.isFinite)) continue;
+    copies.push(copy);
   }
   return copies;
 }

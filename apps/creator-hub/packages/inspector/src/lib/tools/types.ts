@@ -103,7 +103,13 @@ export interface ToolSession<State = unknown, Action = unknown> {
   getState(): State;
   onStateChange(cb: (state: State) => void): Unsubscribe;
   perform(action: Action): Promise<void>;
-  dispose(): void;
+  /** Settles once the edits already made are saved; an undo or redo waits for it. */
+  settled?(): Promise<unknown>;
+  /**
+   * Stop taking input at once. Work the creator already did (a stroke, a queued save) still
+   * finishes: the promise, if any, settles once it has.
+   */
+  dispose(): void | Promise<void>;
 }
 
 /**

@@ -13,6 +13,7 @@ import cobblestone from './textures/cobblestone.jpg';
 import darkCobblestone from './textures/dark-cobblestone.jpg';
 import type { LayerCover, LayerRule } from './codec';
 import { TEXTURE_DIR } from './paths';
+import { fetchBytes } from './fetch-bytes';
 
 /** A paint layer the editor ships, with the URL its texture loads from in the editor. */
 export type StarterLayer = { id: string; name: string; texture: string; url: string };
@@ -77,6 +78,5 @@ export const TEXTURE_TILE_METRES = 4;
 
 /** The bytes of a starter layer's texture, to copy into the scene. */
 export async function starterTextureBytes(layer: StarterLayer): Promise<Uint8Array> {
-  const response = await fetch(layer.url);
-  return new Uint8Array(await response.arrayBuffer());
+  return fetchBytes(layer.url);
 }

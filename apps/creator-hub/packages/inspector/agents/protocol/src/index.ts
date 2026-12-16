@@ -457,16 +457,6 @@ export interface EditorMeshData {
   }>;
 }
 
-/** New values for a vertex range of a mesh `put` drew; its triangles stay. */
-export interface EditorMeshPatch {
-  start: number;
-  count: number;
-  positions?: Float32Array;
-  normals?: Float32Array;
-  colors?: Float32Array;
-  uvs?: Float32Array;
-}
-
 /** UTF-8 bytes of `text`, without `TextEncoder`: the scene runtime that also builds this file lacks it. */
 function utf8(text: string): Uint8Array {
   const out: number[] = [];
@@ -562,39 +552,6 @@ export function encodeEditorMeshPut(mesh: EditorMeshData): Uint8Array {
       view.setUint32(at, part.indices[k], true);
     }
   });
-  return bytes;
-}
-
-/** The `patch` payload's bytes. */
-export function encodeEditorMeshPatch(patch: EditorMeshPatch): Uint8Array {
-  const n = patch.count;
-  const attrs: Array<[Float32Array | undefined, number]> = [
-    [patch.positions, 3],
-    [patch.normals, 3],
-    [patch.colors, 4],
-    [patch.uvs, 2],
-  ];
-  let mask = 0;
-  let size = 12;
-  attrs.forEach(([values, per], i) => {
-    if (!values) return;
-    if (values.length !== n * per) throw new Error('a patch attribute does not match its count');
-    mask |= 1 << i;
-    size += values.length * 4;
-  });
-  if (size > EDITOR_MESH_MAX_PAYLOAD_BYTES) {
-    throw new Error(`${size} bytes; at most ${EDITOR_MESH_MAX_PAYLOAD_BYTES}`);
-  }
-  const bytes = new Uint8Array(size);
-  const view = new DataView(bytes.buffer);
-  bytes.set([EDITOR_MESH_VERSION, 2, mask, 0]);
-  view.setUint32(4, patch.start, true);
-  view.setUint32(8, n, true);
-  let at = 12;
-  for (const [values] of attrs) {
-    if (!values) continue;
-    for (let i = 0; i < values.length; i++, at += 4) view.setFloat32(at, values[i], true);
-  }
   return bytes;
 }
 

@@ -12,7 +12,7 @@ const PreviewContext = createContext<(preview: Preview | null) => void>(() => {}
 /** Holds the preview the card's tiles ask for, and draws it under the card. */
 export const usePreviewSlot = () => {
   const [preview, setPreview] = useState<Preview | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
   const show = (next: Preview | null) => {
     clearTimeout(timer.current);

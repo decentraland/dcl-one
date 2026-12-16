@@ -51,7 +51,10 @@ export function createToolCatalog(dataLayer: Pick<ToolDataLayer, 'importAsset'>)
       for (const [file, hash] of Object.entries(asset.contents)) {
         if (file === ANIMATED_PREVIEW_PATH) continue;
         const response = await fetch(getContentsUrl(hash));
-        if (!response.ok) throw new Error(`Could not download "${file}" (HTTP ${response.status})`);
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new Error(`Could not download "${file}" (HTTP ${response.status})`);
+        }
         content.set(file, new Uint8Array(await response.arrayBuffer()));
       }
       const pkg = assetPackageName(asset.name);

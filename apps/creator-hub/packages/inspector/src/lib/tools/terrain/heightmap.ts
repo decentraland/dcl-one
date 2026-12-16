@@ -10,11 +10,29 @@ const CHANNELS: Record<number, number> = { 0: 1, 2: 3, 4: 2, 6: 4 };
 
 const isPng = (bytes: Uint8Array) => PNG_SIGNATURE.every((b, i) => bytes[i] === b);
 
-async function inflate(data: Uint8Array): Promise<Uint8Array> {
-  const stream = new Blob([data as BlobPart])
+/**
+ * Inflate at most `limit` bytes: a PNG's pixels need no more, and a crafted file that
+ * inflates far past its size (a scene's stamp, read every time the tool opens) stops there.
+ */
+async function inflate(data: Uint8Array, limit: number): Promise<Uint8Array> {
+  const reader = new Blob([data as BlobPart])
     .stream()
-    .pipeThrough(new DecompressionStream('deflate'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+    .pipeThrough(new DecompressionStream('deflate'))
+    .getReader();
+  const out = new Uint8Array(limit);
+  let at = 0;
+  try {
+    while (at < limit) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const take = Math.min(value.length, limit - at);
+      out.set(value.subarray(0, take), at);
+      at += take;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return out.subarray(0, at);
 }
 
 /**
@@ -70,9 +88,9 @@ export async function decodePngGrey(bytes: Uint8Array): Promise<GreyImage> {
     joined.set(part, at);
     at += part.length;
   }
-  const raw = await inflate(joined);
   const bytesPerPixel = channels * (depth / 8);
   const stride = width * bytesPerPixel;
+  const raw = await inflate(joined, height * (stride + 1));
   if (raw.length < height * (stride + 1)) throw new Error('The PNG is truncated');
 
   const data = new Float32Array(width * height);

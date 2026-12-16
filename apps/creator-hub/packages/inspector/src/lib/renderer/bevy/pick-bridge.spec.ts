@@ -166,6 +166,16 @@ describe('createPickBridge', () => {
       expect(fakeChannel.posted).toEqual([{ to: 'scene', msg: { kind: 'gizmo-ground', lift: 4 } }]);
     });
 
+    it('should keep a raised item as high above the ground as it stood', () => {
+      const remove = addGround({ heightAt: x => (x < 2 ? 4 : 5), raycast: () => null });
+      const at = (x: number) => [{ entity: 512, position: { x, y: 6, z: 3 } }];
+      emit({ to: 'page', msg: { kind: 'gizmoPreview', transforms: at(1), onGround: true } });
+      emit({ to: 'page', msg: { kind: 'gizmoCommit', transforms: at(3), onGround: true } });
+      remove();
+      expect(drags[0].transforms[0].position).toEqual({ x: 1, y: 6, z: 3 });
+      expect(commits[0].transforms[0].position).toEqual({ x: 3, y: 7, z: 3 });
+    });
+
     it('should emit gizmoCommitEnd', () => {
       emit({ to: 'page', msg: { kind: 'gizmoCommitEnd' } });
       expect(commitEnds).toBe(1);

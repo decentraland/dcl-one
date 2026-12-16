@@ -35,7 +35,7 @@ export const CommitRange: React.FC<{
   onCommit(value: number): void;
 }> = ({ label, value, min, max, step, disabled, onCommit }) => {
   const [local, setLocal] = useState(value);
-  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const commitRef = useRef(onCommit);
   commitRef.current = onCommit;
   useEffect(() => setLocal(value), [value]);

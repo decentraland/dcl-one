@@ -88,9 +88,9 @@ export interface PickBridgeOptions {
  * Translate agent reverse-channel messages into renderer events. Returns a
  * disconnect fn that detaches the listener and closes the channel.
  */
-function onGroundPosition(p: { x: number; y: number; z: number }) {
+function onGroundPosition(p: { x: number; y: number; z: number }, clearance = 0) {
   const height = groundHeightAt(p.x, p.z);
-  return height === null ? p : { ...p, y: height };
+  return height === null ? p : { ...p, y: height + clearance };
 }
 
 export function createPickBridge(options: PickBridgeOptions): () => void {
@@ -106,6 +106,19 @@ export function createPickBridge(options: PickBridgeOptions): () => void {
   // parent's offset when written to Transform.position.
   // A free move (`onGround`) first takes the height of the editor tools' ground (a terrain)
   // under its new world position, where there is one.
+  // A free move drags on a level plane at the item's starting height. Its height above the
+  // ground there, read at the drag's first step, is kept, so a raised or stacked item stays so.
+  const clearance = new Map<Entity, number>();
+  const clearanceOf = (entity: Entity, p: { x: number; y: number; z: number }) => {
+    let value = clearance.get(entity);
+    if (value === undefined) {
+      const height = groundHeightAt(p.x, p.z);
+      value = height === null ? 0 : Math.max(0, p.y - height);
+      clearance.set(entity, value);
+    }
+    return value;
+  };
+
   const toRendererTransform = (
     t: {
       entity: number;
@@ -116,7 +129,10 @@ export function createPickBridge(options: PickBridgeOptions): () => void {
     onGround = false,
   ) => {
     const entity = t.entity as Entity;
-    const world = t.position && onGround ? onGroundPosition(t.position) : t.position;
+    const world =
+      t.position && onGround
+        ? onGroundPosition(t.position, clearanceOf(entity, t.position))
+        : t.position;
     const position =
       world && options.worldToLocalPosition ? options.worldToLocalPosition(entity, world) : world;
     return { entity, position, rotation: t.rotation, scale: t.scale };
@@ -124,9 +140,13 @@ export function createPickBridge(options: PickBridgeOptions): () => void {
 
   // The agent draws the free handle on its drag plane; tell it how far the item was
   // lifted onto the ground so the handle stays on the item.
-  const postGroundLift = (position: { x: number; y: number; z: number } | undefined) => {
-    if (!position) return;
-    const lift = onGroundPosition(position).y - position.y;
+  const postGroundLift = (
+    first: { entity: number; position?: { x: number; y: number; z: number } } | undefined,
+  ) => {
+    const position = first?.position;
+    if (!first || !position) return;
+    const lift =
+      onGroundPosition(position, clearanceOf(first.entity as Entity, position)).y - position.y;
     const msg: PageToScene = { kind: 'gizmo-ground', lift };
     const envelope: BusEnvelope = { to: 'scene', msg };
     channel.postMessage?.(envelope);
@@ -160,6 +180,8 @@ export function createPickBridge(options: PickBridgeOptions): () => void {
         events.emit('gizmoCommit', {
           transforms: msg.transforms.map(t => toRendererTransform(t, msg.onGround)),
         });
+        // The drag is over: the next one reads its items' heights afresh.
+        clearance.clear();
         break;
       case 'gizmoPreview':
         // A live mid-drag update (same delta shape). The reverse-channel merges
@@ -168,9 +190,10 @@ export function createPickBridge(options: PickBridgeOptions): () => void {
         events.emit('gizmoDrag', {
           transforms: msg.transforms.map(t => toRendererTransform(t, msg.onGround)),
         });
-        if (msg.onGround) postGroundLift(msg.transforms[0]?.position);
+        if (msg.onGround) postGroundLift(msg.transforms[0]);
         break;
       case 'gizmoCommitEnd':
+        clearance.clear();
         events.emit('gizmoCommitEnd', undefined);
         break;
     }

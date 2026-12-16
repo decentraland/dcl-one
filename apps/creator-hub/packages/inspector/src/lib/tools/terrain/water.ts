@@ -6,6 +6,7 @@ import type { GlbAnimation, GlbMaterial } from './glb';
 import { contentHash, writeGlb } from './glb';
 import type { ChunkMesh } from './mesh';
 import { VISIBLE_LIFT } from './mesh';
+import { fetchBytes } from './fetch-bytes';
 import waterNormal from './textures/water-normal.png';
 
 /** The water's normal map in the scene, and the editor's copy of it. */
@@ -253,20 +254,26 @@ function simplify(line: Point2[]): Point2[] {
   return out;
 }
 
-/** The vertices under `level` connected to the body's point; empty if that point is above it. */
+/**
+ * The vertices under `level` connected to the body's point; empty if that point is above it.
+ * The flood stays on the scene's parcels: a parcel the scene doesn't own never holds water,
+ * whatever the level (a level raised later, or a rim sculpted down after the first click).
+ */
 export function floodRegion(
   field: TerrainField,
   body: Pick<WaterBody, 'x' | 'z' | 'level'>,
 ): Uint8Array {
   const region = new Uint8Array(field.heights.length);
+  const owned = (index: number) =>
+    field.ownsVertex(index % field.columns, Math.floor(index / field.columns));
   const seed = vertexAt(field, body.x, body.z);
-  if (seed < 0 || field.heights[seed] >= body.level) return region;
+  if (seed < 0 || field.heights[seed] >= body.level || !owned(seed)) return region;
   const stack = [seed];
   region[seed] = 1;
   while (stack.length > 0) {
     const index = stack.pop()!;
     for (const n of neighbours(field, index)) {
-      if (region[n] || field.heights[n] >= body.level) continue;
+      if (region[n] || field.heights[n] >= body.level || !owned(n)) continue;
       region[n] = 1;
       stack.push(n);
     }
@@ -313,6 +320,7 @@ export function depthColours(body: WaterBody) {
 export function waterMesh(field: TerrainField, body: WaterBody): WaterMesh | null {
   const region = floodRegion(field, body);
   const wet = (col: number, row: number) =>
+    field.ownsCell(col, row) &&
     !(field.flags[field.cellIndex(col, row)] & CELL_HOLE) &&
     (region[field.index(col, row)] === 1 ||
       region[field.index(col + 1, row)] === 1 ||
@@ -644,7 +652,7 @@ export function bakeWater(field: TerrainField, body: WaterBody): BakedWater | nu
 
 /** The water normal map's bytes, to copy into the scene. */
 export async function waterNormalBytes(): Promise<Uint8Array> {
-  return new Uint8Array(await (await fetch(WATER_NORMAL_URL)).arrayBuffer());
+  return fetchBytes(WATER_NORMAL_URL);
 }
 
 class MinHeap {

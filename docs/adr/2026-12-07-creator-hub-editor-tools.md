@@ -96,9 +96,8 @@ terrain is its first tool.
    (slope rules and covers) is kept up to date only around the changed parcels.
 6. **One edit is one undo step.** `ToolContext.commit` writes every file in one `importAsset`
    and then applies the component edits in one dispatch, inside the host's window that merges a
-   file entry with the following CRDT changes. A model file that no entity uses after the
-   commit is removed in the same step through the host's undoable asset removal, so an undo
-   writes it back and a redo removes it again.
+   file entry with the following CRDT changes. A commit removes no model file: the one it
+   replaces stays on disk, so an undo can point back at it (see the terrain section).
 7. **A tool can give the editor ground to place items on** (`EditorTool.ground`): its height at
    a point and where a ray meets it, from the tool's own data, in scene coordinates. Dropping an
    item from the asset panel puts it on the nearest ground under the pointer, and the free move
@@ -332,8 +331,9 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   them. The host joins a commit's file changes and its scene changes into one undo step only
   when the scene changes arrive within 100 ms of the last file change. A deletion sent with
   the save could land in a step of its own, and one undo would then show a deleted model.
-  Chunk files that no component points to are deleted once per editor load. A WS host's undo
-  history outlives the editor, so there this runs only while that history is empty.
+  Chunk files that no component points to are deleted when the tool opens, and only while the
+  host has no undo history, on either host: an undo step may still point at one, and the host
+  deletes it for good.
 - **Stroke and save:** the brush interpolates between pointer samples, so a fast drag leaves
   no gaps. Previews are baked by the worker one request at a time, for the parcels changed
   since the last one. On release the session takes a snapshot of the field and queues the

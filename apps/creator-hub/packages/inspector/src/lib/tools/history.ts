@@ -15,3 +15,19 @@ export function onHistoryApplied(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
+
+const pending = new Set<() => Promise<unknown>>();
+
+/**
+ * A tool's queued saves, which an undo or redo waits for: a save still queued holds the ground
+ * as it was before the undo, so an undo applied first would be partly written back over.
+ */
+export function registerPendingWork(work: () => Promise<unknown>): () => void {
+  pending.add(work);
+  return () => pending.delete(work);
+}
+
+/** Wait until every open tool's queued saves are done. */
+export async function settlePendingWork(): Promise<void> {
+  await Promise.all([...pending].map(work => work().catch(() => undefined)));
+}

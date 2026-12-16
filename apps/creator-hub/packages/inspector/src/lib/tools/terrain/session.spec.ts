@@ -331,6 +331,51 @@ describe('the terrain session with model previews', () => {
     session.dispose();
   });
 
+  it('should still save a stroke when the tool closes right after it', async () => {
+    const session = await start();
+    const commitsBefore = dataLayer.importAsset.mock.calls.length;
+    const before = new Set(chunkFiles());
+    pointer('move', 8, 8);
+    pointer('down', 8, 8);
+    await until(() => surface.setPreviewModel.mock.calls.length > 1);
+    pointer('up', 8, 8);
+    await session.dispose();
+
+    expect(dataLayer.importAsset.mock.calls.length).toBe(commitsBefore + 1);
+    const used = chunkSrcs();
+    const left = chunkFiles().filter(p => !before.has(p));
+    expect(left.length).toBeGreaterThan(0);
+    // Nothing the preview wrote is left for a deploy.
+    for (const path of left) expect(used.has(path)).toBe(true);
+  });
+
+  it('should save a stroke still held when the tool closes', async () => {
+    const session = await start();
+    const commitsBefore = dataLayer.importAsset.mock.calls.length;
+    pointer('move', 8, 8);
+    pointer('down', 8, 8);
+    await until(() => surface.setPreviewModel.mock.calls.length > 1);
+    await session.dispose();
+
+    expect(dataLayer.importAsset.mock.calls.length).toBe(commitsBefore + 1);
+  });
+
+  it('should say a save failed and save the next edit whole', async () => {
+    const session = await start();
+    dataLayer.importAsset.mockRejectedValueOnce(new Error('The disk is full'));
+    pointer('move', 8, 8);
+    pointer('down', 8, 8);
+    await until(() => surface.setPreviewModel.mock.calls.length > 1);
+    pointer('up', 8, 8);
+    await until(() => session.getState().error === 'The disk is full');
+    await until(() => !session.getState().saving);
+
+    await stroke(session, 8, 8, 200);
+    for (const src of chunkSrcs()) expect(files.has(src)).toBe(true);
+    expect(session.getState().error).toBeNull();
+    await session.dispose();
+  });
+
   it('should fill without a preview and without leaving files behind', async () => {
     const session = await start();
     await session.perform({ type: 'fill', height: 3 });
@@ -733,7 +778,8 @@ describe('the terrain session with model previews', () => {
       await first.perform({ type: 'addScatterModel', source: { src: 'assets/models/bush.glb' } });
       await first.perform({ type: 'setMode', mode: 'scatter' });
       await stroke(first, 8, 8, 200);
-      first.dispose();
+      // As the editor does, the next session opens once the last one's saves are done.
+      await first.dispose();
       // One copy hard against the west edge (the bush reaches 1 m), as an older brush left them.
       const path = `${TERRAIN_DIR}/src/0_0.scatter.bin`;
       files.set(
@@ -750,7 +796,7 @@ describe('the terrain session with model previews', () => {
       expect(session.getState().hint).toMatch(/Removed 1 scattered copy/);
       expect(dataLayer.importAsset.mock.calls.length).toBe(commits + 1);
       expect(session.getState().scatter[0].copies).toBe(1);
-      session.dispose();
+      await session.dispose();
 
       // Opening it again finds nothing more to remove.
       const again = await reopen();

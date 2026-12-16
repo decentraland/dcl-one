@@ -4,7 +4,9 @@ import type { ChunkMesh } from './mesh';
  * A minimal binary glTF (GLB) writer: named nodes, one mesh each, split into primitives
  * that share its vertices, each with a metallic-roughness material and an optional
  * external texture; optional vertex colours and texture coordinates. Enough for baked
- * terrain; no dependency.
+ * terrain. Every save bakes here, in the terrain worker, straight from typed arrays into one
+ * buffer; `@gltf-transform/core` (which scatter uses on the page to read a creator's models)
+ * would build a document per chunk first and add its size to the worker.
  *
  * Meshes come in scene axes. glTF is right-handed and every Decentraland client mirrors
  * x when it loads a model (Babylon's loader wraps it in a `__root__` that does exactly

@@ -12,7 +12,14 @@ const LIFT = 0.03;
 test.describe('Terrain tool', () => {
   test.beforeAll(async () => {
     // Specs share one page: start from the scene and camera a fresh load gives, so items
-    // and views earlier specs left can't move where a dropped item lands.
+    // and views earlier specs left can't move where a dropped item lands. Only this spec
+    // turns the experimental tool on; every other spec runs as creators have it today.
+    await page.goto(`${navUrl}&experimentalTools=dcl.terrain`, { timeout: 90_000 });
+    await App.waitUntilReady();
+  });
+
+  test.afterAll(async () => {
+    // Whatever a failure here left (a terrain, the tool open), later specs get a fresh scene.
     await page.goto(navUrl, { timeout: 90_000 });
     await App.waitUntilReady();
   });

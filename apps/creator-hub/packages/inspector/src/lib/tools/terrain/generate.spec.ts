@@ -317,6 +317,32 @@ describe('water', () => {
     expect(count).toBeGreaterThan(150);
   });
 
+  it('keeps the water on the parcels the scene owns', () => {
+    // An L of three parcels: (1,1) is not the scene's, though the bounding box holds it.
+    const f = new TerrainField({
+      base: { x: 0, y: 0 },
+      parcels: [
+        { x: 0, y: 0 },
+        { x: 1, y: 0 },
+        { x: 0, y: 1 },
+      ],
+    });
+    f.heights.fill(0);
+    const body: WaterBody = { id: 'a', x: 8, z: 8, level: 1, style: 'lake' };
+    const region = floodRegion(f, body);
+    const middle = f.index(f.columns - 3, f.rows - 3);
+    expect(region[middle]).toBe(0);
+    const mesh = waterMesh(f, body)!;
+    let corners = 0;
+    for (let i = 0; i < mesh.positions.length; i += 3) {
+      const x = mesh.positions[i] + mesh.origin.x;
+      const z = mesh.positions[i + 2] + mesh.origin.z;
+      expect(x > 16.01 && z > 16.01).toBe(false);
+      corners++;
+    }
+    expect(corners).toBeGreaterThan(0);
+  });
+
   it('covers the flooded cells with few flat rectangles at the level', () => {
     const f = bowl();
     const body: WaterBody = { id: 'a', x: 8, z: 8, level: 1.5, style: 'tropical' };
