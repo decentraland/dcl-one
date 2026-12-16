@@ -207,6 +207,46 @@ impl T {
     }
 }
 
+#[tokio::test]
+async fn timed_badge_handlers_keep_independent_eligibility() {
+    use std::sync::Arc;
+
+    use crate::badges;
+
+    for enabled in [false, true] {
+        let pool = PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+        let jobs = crate::jobs::Jobs::new();
+        let settings = badges::Settings {
+            processor: badges::jobs::ProcessorSettings {
+                enabled,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let state = Arc::new(badges::State::new(pool.clone(), settings));
+        badges::jobs::spawn(&state, &jobs);
+        // Expiry and pruning run even without occupancy checks.
+        super::spawn_jobs(
+            pool,
+            String::new(),
+            Arc::new(Seen(None)),
+            Settings {
+                sweeper_enabled: false,
+                ..Default::default()
+            },
+            &jobs,
+        );
+        let handlers = jobs.delivery_names();
+        assert_eq!(handlers.iter().any(|n| n == "badges-recount"), enabled);
+        assert!(handlers.iter().any(|n| n == "badges-presence"));
+        assert!(handlers.iter().any(|n| n == "badges-presence-sweep"));
+        jobs.start_notification_dispatcher();
+        assert_eq!(jobs.report().len(), 1);
+        assert_eq!(jobs.report()[0].name, "notification-dispatch");
+        jobs.shutdown(std::time::Duration::from_secs(1)).await;
+    }
+}
+
 struct Seen(Option<(i64, HashSet<String>)>);
 impl Occupancy for Seen {
     fn occupants(&self, _: &str, _: Option<&str>) -> Option<(i64, HashSet<String>)> {

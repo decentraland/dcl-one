@@ -392,7 +392,7 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-/// The two leased jobs; every process that receives webhooks stores events ([`EventSink`]).
+/// The two handlers hold separate leases. Every webhook receiver stores events ([`EventSink`]).
 pub fn spawn_jobs(
     pool: PgPool,
     asset_base: String,
@@ -419,7 +419,7 @@ pub fn spawn_jobs(
             }
         },
     );
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "badges-presence-sweep",
         crate::jobs::PeriodicCfg::every(settings.sweep_interval)
             .with_jitter(Duration::from_secs(10))

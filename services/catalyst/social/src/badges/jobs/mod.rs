@@ -1,4 +1,4 @@
-//! The badge processor: upstream's event consumer as leased periodic jobs
+//! The badge processor runs independently leased notification handlers
 //! over the tables that already hold its inputs, each feeding
 //! [`super::evaluators`] through [`super::apply_progress`].
 //!
@@ -626,7 +626,7 @@ where
     Ok(applied)
 }
 
-/// Spawns the processor's jobs under their individual fleet leases.
+/// Register one handler per source. The recount runs on its deadline alone.
 pub fn spawn(state: &SharedState, jobs: &crate::jobs::Jobs) {
     if !state.settings.processor.enabled {
         tracing::info!("BADGES_PROCESSOR_ENABLED=false: no badge processor");
@@ -701,9 +701,5 @@ fn spawn_one(
             Ok(())
         }
     };
-    if topics.is_empty() {
-        jobs.spawn_periodic_leased(name, cfg, handler);
-    } else {
-        jobs.register_delivery(name, cfg, handler);
-    }
+    jobs.register_delivery(name, cfg, handler);
 }

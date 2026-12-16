@@ -8,10 +8,12 @@ a range in a durable index. They register handlers for those inputs.
 The dispatcher runs the handlers when the shared PostgreSQL listener
 receives a topic or the next deadline arrives. No process starts per event.
 
-The 23 former periodic registrations are now handlers. Each has one
-pending signal and at most one pass in flight. A single scheduler polls
-the active passes concurrently and sleeps until the next deadline or
-signal. Asynchronous network waits, handler panics and retry delays leave
+The dispatcher supports 23 handlers with wake sources and five scheduled
+handlers for Credits reminders and summaries, badge recounts, presence
+sweeps and broadcast retention. Each handler has at most one pass in
+flight. A handler with a wake source can keep one pending signal.
+A single scheduler polls active passes concurrently and sleeps until
+the next deadline or signal. Network waits, panics and retry delays leave
 other handlers runnable. All handlers share a Tokio task. Synchronous
 blocking or CPU-heavy work would stall them all, so handlers must yield
 and move blocking computation to a blocking pool. On shutdown the

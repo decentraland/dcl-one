@@ -112,7 +112,7 @@ async fn a_failed_database_read_clears_previous_goal_policies() {
 }
 
 #[tokio::test]
-async fn readers_register_no_goal_jobs_even_with_a_flag_source() {
+async fn readers_skip_timed_notices_and_photo_goals_even_with_a_flag_source() {
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://localhost/credits_flags_test")
         .unwrap();
@@ -128,22 +128,103 @@ async fn readers_register_no_goal_jobs_even_with_a_flag_source() {
     );
     let jobs = Jobs::new();
     spawn_job(&state, &jobs);
+    crate::credits::daily_summary::spawn(
+        &jobs,
+        state.credits.clone(),
+        state.daily_summary.clone(),
+        state.settings.writes_enabled,
+    );
+    jobs.start_notification_dispatcher();
+    assert!(jobs.delivery_names().is_empty());
     assert!(jobs.report().is_empty());
     jobs.shutdown(Duration::from_secs(2)).await;
 }
 
 #[tokio::test]
-async fn writers_register_both_goal_jobs_without_a_flag_source() {
+async fn writers_share_a_dispatcher_for_timed_notices_without_a_flag_source() {
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://localhost/credits_flags_test")
         .unwrap();
     let state = fixture_state(pool, false);
     let jobs = Jobs::new();
     spawn_job(&state, &jobs);
+    crate::credits::daily_summary::spawn(
+        &jobs,
+        state.credits.clone(),
+        state.daily_summary.clone(),
+        state.settings.writes_enabled,
+    );
+    assert_eq!(
+        jobs.delivery_names(),
+        ["credits-reminders", "credits-daily-summary"]
+    );
+    jobs.start_notification_dispatcher();
     let mut names: Vec<_> = jobs.report().into_iter().map(|job| job.name).collect();
     names.sort();
-    assert_eq!(names, ["credits-photo-goals", "credits-reminders"]);
+    assert_eq!(names, ["credits-photo-goals", "notification-dispatch"]);
     jobs.shutdown(Duration::from_secs(2)).await;
+}
+
+#[tokio::test]
+async fn reminders_run_while_the_old_server_holds_the_daily_summary_lease() {
+    use crate::credits::daily_summary::{self, DailySummary, NoChain};
+    use crate::jobs::LeaseSettings;
+
+    let Some(db) = OwnDatabase::create("credits_timed").await else {
+        return;
+    };
+    let settings = LeaseSettings {
+        namespace: Uuid::new_v4().to_string(),
+        poll: Duration::from_millis(100),
+        keepalive: Duration::from_secs(5),
+    };
+    let old = Jobs::with_leases(db.another_pool(2).await, settings.clone());
+    let legacy = old
+        .leases()
+        .unwrap()
+        .try_acquire("credits-daily-summary")
+        .await
+        .unwrap()
+        .unwrap();
+    let jobs = Jobs::with_leases(db.pool.clone(), settings).with_first_pass_now(true);
+    let state = fixture_state(db.pool.clone(), false);
+    reminders::spawn(&state, &jobs);
+    daily_summary::spawn(
+        &jobs,
+        state.credits.clone(),
+        DailySummary {
+            hour_utc: 0,
+            chain: Arc::new(NoChain),
+        },
+        true,
+    );
+    jobs.start_notification_dispatcher();
+    let wait_for_pass = async |name: &str| {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(report) = jobs
+                    .delivery_reports()
+                    .iter()
+                    .find(|job| job.name == name && job.passes > 0)
+                {
+                    assert_eq!(report.last_error, None);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    wait_for_pass("credits-reminders").await;
+    let queued = "SELECT count(*) FROM credits.alerts WHERE kind = 'daily_summary'";
+    assert_eq!(count(&db.pool, queued).await, 0);
+    legacy.release().await;
+    wait_for_pass("credits-daily-summary").await;
+    assert_eq!(count(&db.pool, queued).await, 1);
+    for replica in [&old, &jobs] {
+        assert!(replica.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
 }
 
 fn fixture_state(pool: sqlx::PgPool, signing: bool) -> SharedState {

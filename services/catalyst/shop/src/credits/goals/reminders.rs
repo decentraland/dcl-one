@@ -314,7 +314,7 @@ pub(crate) async fn pass(
 pub fn spawn(state: &SharedState, jobs: &Jobs) {
     let state = Arc::clone(state);
     let ran: Arc<Ran> = Arc::default();
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "credits-reminders",
         PeriodicCfg::every(Duration::from_secs(5 * 60))
             .with_error_backoff(Duration::from_secs(30 * 60)),
