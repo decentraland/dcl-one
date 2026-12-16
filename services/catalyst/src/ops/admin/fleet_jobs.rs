@@ -156,6 +156,7 @@ impl Publisher {
     ) -> sqlx::Result<()> {
         let mut reports = jobs.report();
         reports.extend(jobs.file_maintenance_reports());
+        reports.extend(jobs.expiry_reports());
         reports.extend(jobs.delivery_reports());
         reports.extend(jobs.cache_reports());
         let mut held = jobs.leases().map(|l| l.observations()).unwrap_or_default();
@@ -187,7 +188,7 @@ impl Publisher {
             if prune {
                 sqlx::query("DELETE FROM ops.process_jobs WHERE process_id IN
                     (SELECT process_id FROM ops.process_jobs WHERE sampled_at < timezone('UTC', clock_timestamp()) - interval '24 hours'
-                     ORDER BY sampled_at LIMIT 128)").execute(&mut *tx).await?;
+                     ORDER BY sampled_at LIMIT 128 FOR UPDATE SKIP LOCKED)").execute(&mut *tx).await?;
             }
             tx.commit().await?;
             Ok::<_, sqlx::Error>(write_details)
@@ -212,11 +213,12 @@ fn samples(
 ) -> (Vec<JobSample>, bool) {
     let leases = jobs.leases();
     let by_name: HashMap<_, _> = held.iter().map(|h| (h.name.as_str(), h)).collect();
-    let file_handlers: HashSet<_> = jobs
+    let mut maintenance_handlers: HashSet<_> = jobs
         .file_maintenance_reports()
         .into_iter()
         .map(|r| r.name)
         .collect();
+    maintenance_handlers.extend(jobs.expiry_names());
     let mut matched = HashSet::new();
     let mut handlers = jobs.delivery_names();
     handlers.extend(jobs.cache_reports().into_iter().map(|r| r.name));
@@ -245,7 +247,7 @@ fn samples(
                 name: bounded_text(&j.name, 128),
                 state: match j.state {
                     JobState::Running
-                        if handlers.contains(&j.name) || file_handlers.contains(&j.name) =>
+                        if handlers.contains(&j.name) || maintenance_handlers.contains(&j.name) =>
                     {
                         "handler"
                     }
@@ -373,6 +375,45 @@ pub async fn read(pool: &PgPool) -> sqlx::Result<FleetReport> {
 mod tests {
     use super::*;
     use crate::jobs::LeaseSettings;
+
+    #[tokio::test]
+    async fn pruning_skips_an_in_flight_heartbeat_and_keeps_the_batch_bound() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let recovering = Uuid::new_v4();
+        sqlx::query("INSERT INTO ops.process_jobs(process_id, process_label, sampled_at, jobs, truncated)
+                     SELECT CASE WHEN n=0 THEN $1 ELSE gen_random_uuid() END, 'old',
+                            timezone('UTC', now()) - interval '48 hours' + n * interval '1 second', '[]', false
+                     FROM generate_series(0,129) n")
+            .bind(recovering).execute(&pool).await.unwrap();
+        let mut heartbeat = pool.begin().await.unwrap();
+        sqlx::query(
+            "UPDATE ops.process_jobs SET sampled_at=timezone('UTC', now()) WHERE process_id=$1",
+        )
+        .bind(recovering)
+        .execute(&mut *heartbeat)
+        .await
+        .unwrap();
+        let jobs = Jobs::new();
+        let id = Uuid::new_v4();
+        publish(&pool, &jobs, id, "publisher").await.unwrap();
+        heartbeat.commit().await.unwrap();
+        let remaining = || {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM ops.process_jobs WHERE process_label='old'",
+            )
+            .fetch_one(&pool)
+        };
+        assert_eq!(remaining().await.unwrap(), 2);
+        publish(&pool, &jobs, id, "publisher").await.unwrap();
+        let ids: Vec<Uuid> =
+            sqlx::query_scalar("SELECT process_id FROM ops.process_jobs WHERE process_label='old'")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(ids, [recovering]);
+    }
 
     #[tokio::test]
     async fn heartbeats_preserve_details_retry_failed_writes_and_restore_missing_rows() {
@@ -658,7 +699,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dispatch_reports_one_local_job_and_identifies_its_held_handler_lease() {
+    async fn dispatch_reports_local_jobs_and_identifies_their_held_handler_leases() {
         let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
             return;
         };
@@ -673,28 +714,38 @@ mod tests {
                 std::future::ready(Ok(()))
             },
         );
+        let expired = Arc::new(tokio::sync::Notify::new());
+        let signal = expired.clone();
+        jobs.register_expiry(
+            "test-expiry",
+            PeriodicCfg::every(Duration::from_secs(60)),
+            move |_| {
+                signal.notify_one();
+                std::future::ready(Ok(()))
+            },
+        );
+        jobs.start_expiry_dispatcher();
         jobs.start_notification_dispatcher();
-        tokio::time::timeout(Duration::from_secs(10), ran.notified())
-            .await
-            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            ran.notified().await;
+            expired.notified().await;
+        })
+        .await
+        .unwrap();
         publish(&pool, &jobs, Uuid::new_v4(), "replica")
             .await
             .unwrap();
         let report = read(&pool).await.unwrap();
-        let dispatcher = report
-            .jobs
-            .iter()
-            .find(|j| j.job.name == "notification-dispatch")
-            .unwrap();
-        assert!(!dispatcher.job.fleet_wide);
-        let handler = report
-            .jobs
-            .iter()
-            .find(|j| j.job.name == "test-email")
-            .unwrap();
-        assert_eq!(handler.job.state, "handler");
-        assert_eq!(handler.job.passes, 1);
-        assert_eq!(handler.lease_observation, "held");
+        for name in ["notification-dispatch", "expiry-dispatch"] {
+            let dispatcher = report.jobs.iter().find(|j| j.job.name == name).unwrap();
+            assert!(!dispatcher.job.fleet_wide);
+        }
+        for name in ["test-email", "test-expiry"] {
+            let handler = report.jobs.iter().find(|j| j.job.name == name).unwrap();
+            assert_eq!(handler.job.state, "handler");
+            assert_eq!(handler.job.passes, 1);
+            assert_eq!(handler.lease_observation, "held");
+        }
         assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 

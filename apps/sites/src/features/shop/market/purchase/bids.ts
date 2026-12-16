@@ -16,8 +16,9 @@ import { LEGACY_ACCEPT_BID_ABI, LEGACY_BID, LEGACY_BID_ABI, latestOffChainMarket
 import { ZERO_ADDRESS } from "@shop/market/lib/intentParts";
 import type { Bid } from "@shop/market/lib/api";
 import { ensureManaAllowance } from "../lib/mana";
-import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, postTrade, TRADE_ASSET, type CancelMode, type Trade } from "../lib/trades";
-import { sendCall, waitForReceipt, walletAccount, type WaitOptions } from "../lib/tx";
+import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, postTrade, TRADE_ASSET, TradeNotFoundError, type CancelMode, type Trade } from "../lib/trades";
+import { readContract } from "../lib/rpc";
+import { bounded, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, type WaitOptions } from "../lib/tx";
 import { approvingOnly, offerTotal, OfferTermsChangedError, oneOfferAtATime, readOpenOffers, type OfferTerms } from "./offerAllowance";
 
 export type BidTarget = { contractAddress: string; chainId: ChainId } & ({ tokenId: string } | { itemId: string });
@@ -106,6 +107,14 @@ export class OfferMismatchError extends Error {
   }
 }
 
+/** The offer can't be accepted any more: it was withdrawn, taken or expired. Nothing was asked of the wallet. */
+export class OfferClosedError extends Error {
+  override name = "OfferClosedError";
+  constructor() {
+    super("This offer isn't open any more, so nothing was sent.");
+  }
+}
+
 /**
  * Whether `trade` is `bid`, the offer its owner confirmed: the bidder pays its exact price in MANA, once, and gets that one
  * token. The two are read apart, and the marketplace takes whatever the trade says.
@@ -137,6 +146,30 @@ function isBidsTrade(trade: Trade, bid: Bid): boolean {
   );
 }
 
+/** A time in milliseconds as the contracts hold it. */
+const wholeSeconds = (ms: number) => Math.floor(ms / 1000);
+
+/**
+ * A legacy bid names itself by an id, and the Bid contract pays what it holds under it: that has to be the bidder, the price,
+ * the token and the expiry its owner confirmed, and still open.
+ */
+async function checkLegacyBid(bid: Bid, contract: string): Promise<void> {
+  const read = (functionName: "bidIndexByBidId" | "getBidByToken", args: readonly unknown[]) =>
+    bounded(readContract({ chainId: bid.chainId, address: contract, abi: LEGACY_BID_ABI, functionName, args }), READ_TIMEOUT_MS);
+  let held: readonly [string, string, bigint, bigint];
+  try {
+    const index = await read("bidIndexByBidId", [bid.blockchainId]);
+    held = (await read("getBidByToken", [bid.contractAddress, BigInt(bid.tokenId!), index])) as typeof held;
+  } catch {
+    // The contract refuses an index it doesn't hold the same way a failed read does.
+    throw new Error("We couldn't check this offer on chain, so nothing was sent. Try again in a moment.");
+  }
+  const [id, bidder, price, expiresAt] = held;
+  if (id.toLowerCase() !== bid.blockchainId!.toLowerCase() || !sameAddress(bidder, bid.bidder) || price !== acceptablePrice(bid)) throw new OfferMismatchError();
+  if (expiresAt <= BigInt(wholeSeconds(Date.now()))) throw new OfferClosedError();
+  if (!Number.isSafeInteger(bid.expiresAt) || expiresAt !== BigInt(wholeSeconds(bid.expiresAt))) throw new OfferMismatchError();
+}
+
 /**
  * ACCEPT_BID: the owner sends the token and receives the bid's MANA. An off-chain bid needs the marketplace
  * approved for the collection first (once); a legacy bid is accepted by transferring the token to the Bid
@@ -157,18 +190,25 @@ export async function acceptBid(opts: {
   // Nobody can have confirmed a price that can't be read.
   if (acceptablePrice(bid) === null) throw new Error("This offer's price can't be read, so it can't be accepted. Nothing was sent.");
   if (isBidTrade(bid)) {
-    const trade = await fetchTrade(bid.tradeId!);
+    const trade = await fetchTrade(bid.tradeId!).catch((e: unknown) => {
+      throw e instanceof TradeNotFoundError ? new OfferClosedError() : e;
+    });
     // Offers signed for an older marketplace are still open: that one takes the token, so that one is approved.
     const marketplace = marketplaceForTrade({ contract: trade.contract, chainId: trade.chainId });
     if (!marketplace || !sameAddress(marketplace.address, bid.tradeContractAddress) || !isBidsTrade(trade, bid)) throw new OfferMismatchError();
-    await ensureApproval({ provider: opts.provider, review: opts.review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace.address, wait: opts.wait });
+    // It may have expired while its owner confirmed it: the approval would be for nothing.
+    const { expiration } = trade.checks;
+    if (!Number.isSafeInteger(expiration)) throw new OfferMismatchError();
+    if (wholeSeconds(expiration) <= wholeSeconds(Date.now())) throw new OfferClosedError();
+    await ensureApproval({ provider: opts.provider, review: opts.review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait });
     return acceptTrade({ provider: opts.provider, review: opts.review, trade, onSubmitted: opts.onSubmitted, wait: opts.wait });
   }
   const owner = await walletAccount(opts.provider);
   // The token is sent to this contract, so it is the one the Shop knows and never another the bid names.
   const bidContract = LEGACY_BID[bid.chainId]?.address;
-  if (bid.bidAddress && !sameAddress(bid.bidAddress, bidContract)) throw new OfferMismatchError();
   if (!bidContract || !bid.tokenId || !bid.blockchainId) throw new Error("This bid cannot be accepted from the Shop: it names no Bid contract or bid id.");
+  if (bid.bidAddress && !sameAddress(bid.bidAddress, bidContract)) throw new OfferMismatchError();
+  await checkLegacyBid(bid, bidContract);
   const hash = await sendCall(opts.provider, { review: opts.review,
     chainId: bid.chainId,
     to: bid.contractAddress,

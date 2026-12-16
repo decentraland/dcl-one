@@ -364,7 +364,7 @@ impl WorldsState {
     /// resumes from its persisted cursor after a restart. Nothing is spawned
     /// without a mirror source.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
-        index::spawn_reload(self, jobs);
+        index::watch_index(self, jobs);
         let Some(mirror) = self.mirror.clone().filter(|m| m.scheduled) else {
             tracing::info!(
                 read_through = self.mirror.is_some(),
