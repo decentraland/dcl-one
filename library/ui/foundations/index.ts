@@ -12,5 +12,6 @@ export {
   GeneralGameplay,
   GeneralPaste,
   GeneralPinOutline,
-  GeneralShareOutline
+  GeneralShareOutline,
+  GeneralUser
 } from './icon-additions'

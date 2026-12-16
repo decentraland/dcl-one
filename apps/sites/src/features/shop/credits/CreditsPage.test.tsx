@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "../test-setup";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -69,12 +70,63 @@ describe("the credits page", () => {
     const packs = await screen.findAllByTestId("pack");
     expect(screen.queryByTestId("credits-balance")).toBeNull();
     expect(screen.queryByTestId("held-credits")).toBeNull();
-    expect(packs.map((p) => p.getAttribute("aria-label"))).toEqual([
-      "40 Credits for $5.99",
-      expect.stringMatching(/^100 Credits for \$11\.99/),
-      expect.stringMatching(/^260 Credits for \$29\.99/),
-      expect.stringMatching(/^540 Credits for \$59\.99/),
+    expect(packs.map((p) => within(p).getByRole("button").getAttribute("aria-label"))).toEqual([
+      "Buy 40 Credits, $5.99",
+      expect.stringMatching(/^Buy 100 Credits, .* more than .* at the entry rate, \$11\.99$/),
+      expect.stringMatching(/^Buy 260 Credits, .*\$29\.99$/),
+      expect.stringMatching(/^Buy 540 Credits, .*\$59\.99$/),
     ]);
+  });
+
+  it("goes from pack to pack with the keyboard without buying any, and buys one with its button", async () => {
+    const { openExternal, demo } = renderCredits();
+    const group = await screen.findByRole("group", { name: "Credits packs" });
+    const radios = within(group).getAllByRole("radio");
+    const user = userEvent.setup();
+    act(() => radios[0]!.focus());
+    for (const [key, at] of [["ArrowRight", 1], ["ArrowRight", 2], ["ArrowRight", 3], ["ArrowLeft", 2]] as const) {
+      await user.keyboard(`{${key}}`);
+      expect(radios[at]).toHaveFocus();
+      expect(radios.map((r) => (r as HTMLInputElement).checked)).toEqual(radios.map((_, i) => i === at));
+    }
+    await user.keyboard(" ");
+    expect(demo.shop.log.some((r) => r.name === "createPackOrder")).toBe(false);
+    expect(openExternal).not.toHaveBeenCalled();
+
+    await user.tab();
+    expect(within(group).getByRole("button", { name: /^Buy 260 Credits/ })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(openExternal).toHaveBeenCalledOnce());
+    expect(demo.shop.log.filter((r) => r.name === "createPackOrder").map((r) => (r.body as { packId: string }).packId)).toEqual(["pack_25"]);
+  });
+
+  it("orders once for a press on the card's face", async () => {
+    const { openExternal, demo } = renderCredits();
+    const pack = (await screen.findAllByTestId("pack"))[0]!;
+    await act(async () => fireEvent.click(within(pack).getByText("40")));
+    await waitFor(() => expect(openExternal).toHaveBeenCalledOnce());
+    expect(demo.shop.log.filter((r) => r.name === "createPackOrder")).toHaveLength(1);
+  });
+
+  it("shows the bundled picture when the node's fails to load", async () => {
+    renderCredits({ handlers: { packs: () => ({ packs: [{ id: "pack_5", usd: 5.99, credits: 40, order: 1, imageUrl: "https://node.test/gone.png" }] }) } });
+    const picture = (await screen.findByTestId("pack")).querySelector("img")!;
+    expect(picture.getAttribute("src")).toBe("https://node.test/gone.png");
+    fireEvent.error(picture);
+    expect(picture.getAttribute("src")).not.toBe("https://node.test/gone.png");
+    expect(picture.getAttribute("src")).toBeTruthy();
+  });
+
+  it("lists the questions, closed", async () => {
+    renderCredits();
+    const faq = await screen.findByRole("region", { name: "Learn More About Credits" });
+    const items = within(faq).getAllByTestId("faq-item");
+    expect(items).toHaveLength(6);
+    for (const item of items) {
+      expect(item.tagName).toBe("DETAILS");
+      expect(item).not.toHaveAttribute("open");
+    }
+    expect(within(items[4]!).getByText("Do Credits expire?").tagName).toBe("SUMMARY");
   });
 
   it("marks the pack the catalogue recommends with the featured tag", async () => {
@@ -140,6 +192,10 @@ describe("the credits page", () => {
     const success = (await screen.findByTestId("credits-success")).textContent;
     expect(success).toContain("Your purchase was successful!");
     expect(success).toContain("100 Credits Added to your account");
+    // One announcement, with the amount and without the buttons.
+    const said = within(screen.getByTestId("credits-success")).getAllByRole("status");
+    expect(said.map((n) => n.textContent)).toEqual(["Your purchase was successful! 100 Credits added to your account. You can find your Credits in your balance."]);
+    expect(within(said[0]!).queryByRole("button")).toBeNull();
   });
 
   it("Stripe return, credited, for a cart that ran short: back to the cart to resume it", async () => {

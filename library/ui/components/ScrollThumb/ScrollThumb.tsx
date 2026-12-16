@@ -15,8 +15,11 @@ export type ScrollThumbProps = {
    * `solid` is a white pill with no rim. `web` uses the 6px translucent web scrollbar.
    */
   tone?: 'outline' | 'dark' | 'solid' | 'web'
-  /** The `dark` tone's width, Figma's Scrollbar sizes: `lg` 16px (the default) or `md` 12px. The other tones have one. */
-  size?: 'md' | 'lg'
+  /**
+   * The `dark` tone's width, Figma's Scrollbar sizes: `lg` 16px (the default), `md` 12px or `sm` 10px, the one a
+   * white dropdown panel carries. The other tones have one.
+   */
+  size?: 'sm' | 'md' | 'lg'
   className?: string
 }
 
@@ -139,7 +142,7 @@ export function ScrollThumb({
         .join(' ')}
       data-axis={axis}
       data-tone={tone}
-      data-size={tone === 'dark' && size === 'md' ? 'md' : undefined}
+      data-size={tone === 'dark' && size !== 'lg' ? size : undefined}
       aria-hidden="true"
     >
       <span ref={thumb} className={styles.thumb} />

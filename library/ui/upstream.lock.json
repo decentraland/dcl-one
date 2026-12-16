@@ -4646,7 +4646,7 @@
         }
       },
       "icon-additions.tsx": {
-        "sha256": "931e47a4c8d9b4f5c8168250fa8c776ac1cb2d3c4a6d6e377d57bae5dfc5e64a",
+        "sha256": "6493007420a77b0b7cd08272707edab55704ed748d4a83dd5c6a728f9a9df787",
         "origin": {
           "kind": "source",
           "repository": "https://github.com/decentraland/dcl-one"
@@ -4765,7 +4765,7 @@
         }
       },
       "index.ts": {
-        "sha256": "ae564ad97682f8a1bb6bc391dcef8f6c2602c5fdce038aca6451561ca1fac6c6",
+        "sha256": "c3fe5f5fd6a07e43a982d719444c2d8763d4afffea08c9227193a808c6c6fd81",
         "origin": {
           "kind": "source",
           "repository": "https://github.com/decentraland/dcl-one"

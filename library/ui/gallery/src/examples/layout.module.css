@@ -18,6 +18,17 @@
   gap: var(--dcl-space-16);
 }
 
+/* A Shop card's actions row, as wide as a card: the first action takes what the square at its end leaves. */
+.actionsRow {
+  display: flex;
+  gap: var(--dcl-space-8);
+  width: 236px;
+}
+.actionsRow > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
 /* A filter section's checkboxes and radios, stacked with their 20px mark on the titles' line space/12 in: each
    mark's 32px box holds it 6px in. */
 .marks {

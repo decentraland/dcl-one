@@ -69,7 +69,8 @@ scene draws none.
   entity dies or the scene goes. The engine keeps the tag on the entity as `SystemSceneNametag`
   until it is taken away or the avatar's `AvatarShape` is removed, and makes it the avatar's
   `NametagContent` once the avatar is built: the name; for a claimed NAME the verified badge and
-  no suffix, else `#` and the end of the id; the given colour or the engine's for the name; and a
+  no suffix, else `#` and the end of the id; the given colour, read as a scene's plate colour is
+  (each channel held to 0..=1, one that isn't finite reading 0), or the engine's for the name; and a
   size, a multiple of a player's from 0.25 to 4, by which the tag's mesh is scaled. The tag shows
   for the camera that draws the avatar: it skips the range from the player's camera and inherits
   the avatar's render layers. The in-world Shop's NAMEs pages put the NAME on their preview avatar

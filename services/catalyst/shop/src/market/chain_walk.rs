@@ -1254,7 +1254,25 @@ pub async fn mark_folded(
     }
     owner.check(&mut tx).await?;
     tx.commit().await?;
+    // An empty range can advance evidence another projection was waiting
+    // for, or the published clock used by rentals and tip expiry.
+    if published && let Some(topic) = publication_topic(owner.indexer, owner.net) {
+        crate::jobs::notify(pool, topic).await;
+    }
     Ok(published)
+}
+
+fn publication_topic(indexer: &str, net: ChainNet) -> Option<&'static str> {
+    use crate::shared::notifications::wake;
+    match (indexer, net) {
+        (INDEXER_NFT, ChainNet::Matic) => Some(wake::NFT),
+        (INDEXER_SALES, ChainNet::Matic) => Some(wake::SALES),
+        (INDEXER_TRADE_EVENTS, _) => Some(wake::TRADES),
+        (INDEXER_MANA, ChainNet::Matic) => Some(wake::TIPS),
+        (crate::rentals::index::INDEXER_RENTALS, ChainNet::Ethereum) => Some(wake::RENTALS),
+        (INDEXER_COLLECTIONS, _) => Some(wake::CATALOGUE),
+        _ => None,
+    }
 }
 
 /// Withdraws the publish of the row still at `block`: a fold that may not
@@ -3285,6 +3303,32 @@ pub(crate) async fn test_owner(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn publication_wakes_only_consumers_of_that_chain() {
+        use super::{
+            ChainNet::{Ethereum, Matic},
+            INDEXER_COMMITTEE, INDEXER_MANA, INDEXER_NFT, INDEXER_SALES, INDEXER_TRADE_EVENTS,
+            publication_topic,
+        };
+        use crate::shared::notifications::wake;
+        for (indexer, net, topic) in [
+            (INDEXER_NFT, Matic, Some(wake::NFT)),
+            (INDEXER_SALES, Matic, Some(wake::SALES)),
+            (INDEXER_MANA, Matic, Some(wake::TIPS)),
+            (INDEXER_TRADE_EVENTS, Matic, Some(wake::TRADES)),
+            (INDEXER_TRADE_EVENTS, Ethereum, Some(wake::TRADES)),
+            (
+                crate::rentals::index::INDEXER_RENTALS,
+                Ethereum,
+                Some(wake::RENTALS),
+            ),
+            (INDEXER_NFT, Ethereum, None),
+            (INDEXER_COMMITTEE, Matic, None),
+        ] {
+            assert_eq!(publication_topic(indexer, net), topic);
+        }
+    }
+
     #[tokio::test]
     async fn only_an_incremental_fold_without_events_or_repairs_is_idle() {
         use super::{FoldPlan, FoldRange};
