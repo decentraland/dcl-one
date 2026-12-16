@@ -1588,10 +1588,12 @@ Workload (expected, not measured):
 - **Sweep.** Each server with the row queue registers
   `imposters-bake-sweep` in `file-maintenance`. Any of these servers,
   including an API replica without a renderer, can hold its independent
-  lease. On acquisition and hourly after completion the holder runs one
-  `DELETE` and one `UPDATE` over all realms in one transaction. It checks
-  the lease generation just before commit. A failed check rolls both writes
-  back. With `JOB_LEASES_ENABLED=false`, every server with the row queue
+  lease. On acquisition and hourly after completion the holder first deletes
+  obsolete rows, then requeues abandoned bakes. Each phase takes up to 16
+  batches of 256 rows in primary key order across realms. Each transaction
+  uses `FOR UPDATE SKIP LOCKED` and checks the lease generation before commit.
+  A failed check rolls back that batch. Skipped rows remain eligible on the
+  next pass. With `JOB_LEASES_ENABLED=false`, every server with the row queue
   runs the same pass without a fence on startup and hourly after completion,
   including API-only replicas. If passes overlap, PostgreSQL rechecks the
   state and age of a row changed by another transaction.
