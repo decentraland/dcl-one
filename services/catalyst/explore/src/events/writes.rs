@@ -203,13 +203,14 @@ fn normalize_integers(body: &mut Map<String, Value>) {
 const POSTER_FIELDS: [(&str, &str); 2] =
     [("image", "poster"), ("image_vertical", "poster-vertical")];
 
-fn absolute_schema_posters(
-    raw: &mut Map<String, Value>,
+fn validate_event_schema(
+    mut echo: Map<String, Value>,
     settings: &crate::Settings,
     previous: Option<&Map<String, Value>>,
-) {
+) -> Result<Value, ApiError> {
+    let mut relative_defaults = Vec::new();
     for (field, _) in POSTER_FIELDS {
-        let Some(value) = raw.get_mut(field) else {
+        let Some(value) = echo.get_mut(field) else {
             continue;
         };
         let Some(source) = value.as_str() else {
@@ -231,19 +232,32 @@ fn absolute_schema_posters(
                 .filter(|path| *path == crate::node_assets::DEFAULT_EVENT_IMAGE)
                 .unwrap_or(path);
             let asset_base = settings.events_asset_base_url.trim_end_matches('/');
-            let schema_base = if path == crate::node_assets::DEFAULT_EVENT_IMAGE
+            if path == crate::node_assets::DEFAULT_EVENT_IMAGE
                 && crate::Settings::parse_public_base(asset_base).is_none()
             {
-                // This URL lives only in the validation copy, even if PUBLIC_URL is malformed.
-                "https://node.invalid/events"
+                // The schema accepts a null poster. Authoring still checks the original asset.
+                relative_defaults.push(field);
+                *value = Value::Null;
             } else {
-                asset_base
-            };
-            *value = json!(format!("{schema_base}{path}"));
+                *value = json!(format!("{asset_base}{path}"));
+            }
         } else if path != source {
             *value = json!(path);
         }
     }
+    let mut echo = Value::Object(echo);
+    let errors = validate::errors(&validate::NEW_EVENT_BODY, &echo);
+    for field in relative_defaults {
+        echo[field] = json!(format!(
+            "{}{}",
+            crate::node_assets::EVENTS_MOUNT,
+            crate::node_assets::DEFAULT_EVENT_IMAGE
+        ));
+    }
+    if !errors.is_empty() {
+        return Err(validate::validation_error(errors, &echo, Flavour::Gatsby));
+    }
+    Ok(echo)
 }
 
 fn same_form_value(field: &str, value: &Value, stored: Option<&Value>) -> bool {
@@ -467,13 +481,7 @@ pub async fn create_event(
             )),
         );
     }
-    let mut schema_body = data.clone();
-    absolute_schema_posters(&mut schema_body, &state.settings, None);
-    validate::validate(
-        &validate::NEW_EVENT_BODY,
-        &Value::Object(schema_body),
-        Flavour::Gatsby,
-    )?;
+    validate_event_schema(data.clone(), &state.settings, None)?;
     validate::validate(
         &validate::EVENT_INTEGER_FIELDS,
         &Value::Object(data.clone()),
@@ -1010,18 +1018,8 @@ async fn update_event(
     let mut echo = updated.clone();
     echo.remove("_image_source");
     echo.remove(super::metadata::JUMP_URL_SOURCE);
-    absolute_schema_posters(&mut echo, &state.settings, Some(&before));
-    validate::validate(
-        &validate::NEW_EVENT_BODY,
-        &Value::Object(echo.clone()),
-        Flavour::Gatsby,
-    )?;
-    validate::validate(
-        &validate::EVENT_INTEGER_FIELDS,
-        &Value::Object(echo.clone()),
-        Flavour::Gatsby,
-    )?;
-    let echo = Value::Object(echo);
+    let echo = validate_event_schema(echo, &state.settings, Some(&before))?;
+    validate::validate(&validate::EVENT_INTEGER_FIELDS, &echo, Flavour::Gatsby)?;
     let refuse = |message: &str| ApiError::with_data(400, message, json!({ "body": echo }));
 
     // updateEvent.ts:256-258
@@ -2709,6 +2707,20 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::CREATED, "{projected}");
         assert_eq!(projected["data"]["image_vertical"], expected);
+        for (invalid, message) in [
+            (json!({"name":42}), validate::GATSBY_INVALID_DATA.to_owned()),
+            (
+                json!({"duration":MAX_EVENT_DURATION_MS + 1}),
+                max_duration_message(),
+            ),
+        ] {
+            let (status, rejected) =
+                call(&app, "PATCH", &path, Some("signed"), Some(invalid)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+            assert_eq!(rejected["error"], message);
+            assert_eq!(rejected["data"]["body"]["image"], expected);
+            assert_eq!(rejected["data"]["body"]["image_vertical"], expected);
+        }
         let (status, approved) = call(
             &app,
             "PATCH",
