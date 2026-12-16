@@ -1209,7 +1209,7 @@ pub(super) async fn upsert_page(
 }
 
 /// Poll the daily deadline independently of catalogue I/O in the same job.
-/// A new deadline supersedes any pending retry after a successful full sync.
+/// An update sent while a repair runs replaces the delay that repair returns.
 async fn repair_schedule<F, Fut>(
     mut updates: tokio::sync::watch::Receiver<tokio::time::Instant>,
     cancel: &tokio_util::sync::CancellationToken,

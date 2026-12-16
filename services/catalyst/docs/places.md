@@ -91,8 +91,9 @@ POI writer free.
 Only the daily sync has a 30-second client deadline and a transaction-local
 30-second PostgreSQL statement timeout. A successful unrestricted repair sets
 the deadline 24 hours ahead without startup jitter. A failed daily repair
-retries after an hour. Its pass metrics use the `places-poi-category` worker
-label and leave the derive report intact.
+retries after an hour unless a derive pass requested an earlier repair while
+it ran. Its pass metrics use the `places-poi-category` worker label and leave
+the derive report intact.
 
 ## Visits
 

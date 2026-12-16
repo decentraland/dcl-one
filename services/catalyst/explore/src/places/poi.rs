@@ -203,7 +203,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn waiting_for_the_legacy_lease_leaves_the_post_derive_writer_free() {
+    async fn lease_acquisition_leaves_the_post_derive_writer_free() {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
             return;
         };
@@ -228,19 +228,69 @@ mod tests {
         assert!(jobs.leases().unwrap().observations().is_empty());
     }
 
+    async fn seed_addition_and_removal(pool: &PgPool) {
+        store_base(pool, &["11,11"]).await;
+        place(pool, "added", &["11,11"], json!({})).await;
+        place(pool, "stale", &["12,12"], json!({})).await;
+        sqlx::query("UPDATE explore.place SET categories = ARRAY['poi'] WHERE id = 'stale'")
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn losing_the_lease_mid_removal_rolls_back_before_the_connection_is_reused() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        seed_addition_and_removal(&pool).await;
+        // Keep this connection checked out after unlocking the row so the
+        // next pool query must use the connection that ran the repair.
+        let mut connection = pool.acquire().await.unwrap();
+        let mut blocker = sqlx::Connection::begin(&mut *connection).await.unwrap();
+        sqlx::query("SELECT id FROM explore.place WHERE id = 'stale' FOR UPDATE")
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap();
+        let backend = || sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()").fetch_one(&pool);
+        let worker = backend().await.unwrap();
+        let lost = tokio_util::sync::CancellationToken::new();
+        let writer = Mutex::new(());
+        let revoke = async {
+            // The first UPDATE has already added the tag when the second
+            // UPDATE reaches the locked row. Cancel only at that point.
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))",
+            )
+            .bind(worker)
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            lost.cancel();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(repair_while_owned(&pool, &writer, &lost), revoke)
+        })
+        .await
+        .expect("the repair should stand down while its removal is blocked");
+        assert!(result.unwrap().is_none());
+        assert!(writer.try_lock().is_ok());
+        blocker.rollback().await.unwrap();
+
+        assert_eq!(backend().await.unwrap(), worker);
+        assert_eq!(categories(&pool, "added").await, ["art"]);
+        assert_eq!(categories(&pool, "stale").await, ["poi"]);
+    }
+
     #[tokio::test]
     async fn a_blocked_removal_times_out_on_the_server_and_rolls_back_additions() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
-        store_base(&pool, &["11,11"]).await;
-        place(&pool, "added", &["11,11"], json!({})).await;
-        place(&pool, "stale", &["12,12"], json!({})).await;
-        sqlx::query("UPDATE explore.place SET categories = ARRAY['poi'] WHERE id = 'stale'")
-            .execute(&pool)
-            .await
-            .unwrap();
-
+        seed_addition_and_removal(&pool).await;
         let mut blocker = pool.begin().await.unwrap();
         sqlx::query("SELECT id FROM explore.place WHERE id = 'stale' FOR UPDATE")
             .fetch_one(&mut *blocker)
