@@ -29,7 +29,15 @@ const RELAYED_CONTRACT_NAMES = { mana: "MANAToken", collection: "ERC721Collectio
 /** Upstream's branding: a relayed MANA transfer may be a tip, a relayed collection transfer a gift. */
 const RELAYED_BRANDING = { mana: "tip", collection: "gift_candidate" } as const;
 
-type KnownContract = { name: string; abi: Abi };
+/**
+ * A Decentraland contract: its registry name, its ABI and, where it verifies meta-transactions, the EIP-712 domain and
+ * MetaTransaction struct it hashes.
+ */
+type KnownContract = {
+  name: string;
+  abi: Abi;
+  domain?: { name: string; version: string; calldataField: "functionSignature" | "functionData" };
+};
 
 /**
  * Fuller ABIs than the registry's, which holds only the functions this site calls itself: a call to one of these
@@ -70,7 +78,13 @@ function registryContract(address: string, chainId: number): KnownContract | nul
   for (const name of Object.keys(ContractName) as ContractName[]) {
     try {
       const contract = getContract(name, chainId);
-      if (contract.address.toLowerCase() === wanted) return { name, abi: contract.abi as Abi };
+      if (contract.address.toLowerCase() === wanted) {
+        return {
+          name,
+          abi: contract.abi as Abi,
+          domain: { name: contract.name, version: contract.version, calldataField: contract.metaTransaction ?? "functionSignature" },
+        };
+      }
     } catch {
       // Not deployed on this chain.
     }
@@ -85,7 +99,12 @@ function registryContract(address: string, chainId: number): KnownContract | nul
 async function knownContract(address: string, chainId: number, context: DescribeContext): Promise<KnownContract | null> {
   const known = registryContract(address, chainId);
   if (known || chainId !== context.relayChainId) return known;
-  return (await context.isCollection(address, chainId)) ? { name: "ERC721CollectionV2", abi: COLLECTION_ABI as Abi } : null;
+  return (await context.isCollection(address, chainId)) ? {
+        name: "ERC721CollectionV2",
+        abi: COLLECTION_ABI as Abi,
+        domain: { name: "Decentraland Collection", version: "2", calldataField: "functionSignature" },
+      }
+    : null;
 }
 
 /** A positive chain id from a domain field (hex or decimal string, number or bigint). */
@@ -145,7 +164,33 @@ function readMetaTransaction(typedData: Record<string, unknown>) {
   if (fromSalt !== undefined && fromChainId !== undefined && fromSalt !== fromChainId) return null;
   const chainId = fromSalt ?? fromChainId;
   if (chainId === undefined) return null;
-  return { calldata, from, verifyingContract, chainId };
+  return { calldataField: schema.calldataField, calldata, from, verifyingContract, chainId };
+}
+
+/**
+ * Whether the typed data is the MetaTransaction `contract` hashes and nothing more: its struct, and exactly its domain
+ * (name, version, address and the chain's salt), with no other member or declared type.
+ */
+function signsAsTheContractHashes(
+  typedData: Record<string, unknown>,
+  contract: KnownContract,
+  meta: { calldataField: string; verifyingContract: string; chainId: number },
+): boolean {
+  const expected = contract.domain;
+  if (!expected || meta.calldataField !== expected.calldataField) return false;
+  const exactly = (value: unknown, keys: string[]) =>
+    isRecord(value) && Object.keys(value).length === keys.length && keys.every((key) => key in value);
+  if (!exactly(typedData, ["types", "domain", "primaryType", "message"])) return false;
+  if (!exactly(typedData.types, ["EIP712Domain", "MetaTransaction"])) return false;
+  const { domain } = typedData;
+  if (!exactly(domain, ["name", "version", "verifyingContract", "salt"]) || !isRecord(domain)) return false;
+  const salt = `0x${meta.chainId.toString(16).padStart(64, "0")}`;
+  return (
+    domain.name === expected.name &&
+    domain.version === expected.version &&
+    typeof domain.salt === "string" &&
+    domain.salt.toLowerCase() === salt
+  );
 }
 
 async function describeTransaction(
@@ -244,12 +289,15 @@ async function describeTypedData(params: unknown[], method: string, context: Des
   if (meta.chainId !== context.relayChainId) return unknown("other_chain");
   if (meta.from.toLowerCase() !== context.signer.toLowerCase()) return unknown("from_mismatch");
   if (!known) return { kind: "unknown_meta_transaction", reason: "unknown_contract" };
+  // A MetaTransaction for a known contract that isn't exactly what it hashes, or whose call doesn't read, upstream
+  // refuses unclassified.
+  if (!signsAsTheContractHashes(parsed, known, meta)) return null;
   const call = decodeKnownCall(known, meta.calldata);
-  if (call?.forwardsCall) return null;
+  if (!call || call.forwardsCall) return null;
   return {
     kind: "dcl_meta_transaction",
     contractName: known.name,
-    functionName: call?.functionName ?? null,
+    functionName: call.functionName,
     credits: "unrelated",
   };
 }

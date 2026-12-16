@@ -364,14 +364,26 @@ function originOf(url: string): string {
  * credential parameters and paths (withoutSensitiveParams).
  */
 export function reportedPageUrl(raw: string): string {
-  let pathname: string;
+  let url: URL | null = null;
   try {
-    pathname = new URL(raw, "http://local.invalid").pathname;
+    url = new URL(raw, "http://local.invalid");
   } catch {
-    pathname = raw.split(/[?#]/, 1)[0] ?? "";
+    // Not a URL at all: read as a path, below.
   }
-  if (!/^\/auth(\/|$)/i.test(pathname)) return withoutSensitiveParams(raw);
-  return `${originOf(raw)}${authPagePath(pathname)}`;
+  const pathname = url?.pathname ?? raw.split(/[?#]/, 1)[0] ?? "";
+  const origin = originOf(raw);
+  // Routes match the path as decoded (`/a%75th/login` is the sign-in page), so it is judged decoded too. A path that
+  // doesn't decode keeps neither its query nor its fragment: what it names can't be told.
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return `${origin}${withoutSensitivePath(pathname)}`;
+  }
+  if (/^\/auth(\/|$)/i.test(decoded)) return `${origin}${authPagePath(decoded)}`;
+  if (decoded === pathname || !url) return withoutSensitiveParams(raw);
+  // Any other page is cleaned from its decoded path, so an encoded credential path (`/c%61st/s/{key}`) is caught too.
+  return withoutSensitiveParams(`${origin}${decoded}${url.search}${url.hash}`);
 }
 
 /**

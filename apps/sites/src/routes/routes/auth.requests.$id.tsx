@@ -834,7 +834,9 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
         // The owner of this attempt's claim on the request's relayed call (auth-relayed-owner.ts): taken right before the
         // call is posted, it records the relayer's answer, tells the app, and lets go of the lock, whether or not this
         // page is still shown by then.
-        const submission: { owner: SubmissionOwner | null } = { owner: null };
+        // Whether the relayer's hash is this call's own: not another post's it already held for the request, from
+        // another device say. Only then is the outcome the node stored this page's to count.
+        const submission: { owner: SubmissionOwner | null; ownCall: boolean } = { owner: null, ownCall: false };
         try {
           const result =
             route?.kind === "relayed"
@@ -844,6 +846,9 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
                   // Named to the node's relay, which claims the request for this call before sending it: of the
                   // posts for one request, from any device, at most one is sent.
                   requestId: loaded.id,
+                  onRelayed: ({ deduplicated, sameCall }) => {
+                    submission.ownCall = !deduplicated || sameCall;
+                  },
                   // The relay reads the nonce and the account's code before it asks for the signature: the review, its
                   // lifetime and the wallet's account are checked again at that moment. An account the page signs for
                   // checks its own session in its provider, and a WalletConnect session is its own account.
@@ -892,7 +897,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
           // A relayed call's hash goes to its owner before anything else here can throw: the owner records it, tells the
           // app, and lets go of the lock (a report that doesn't get through is delivered again, from this page or after
           // a reload, and never by relaying the call a second time).
-          submission.owner?.settle({ outcome: { result: String(result) }, ending: "sent" });
+          submission.owner?.settle({ outcome: { result: String(result) }, ending: "sent" }, { storedByNode: submission.ownCall });
           // The page left, or the reader cancelled, while a phone wallet had a signature to give: its late answer is not
           // delivered. A relayed call that got this far was submitted, so its outcome still is.
           if (pairingAborted?.aborted && route?.kind !== "relayed") return;

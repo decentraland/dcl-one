@@ -745,20 +745,45 @@ describe("a relayed call's outcome in the page's analytics", () => {
     expect(tracker.outcomeSent).toHaveBeenCalledWith({ sender: ACCOUNT, result: TX_HASH });
   });
 
-  it("counts a call of unknown fate as an error outcome, though the node stored it first", async () => {
+  it("counts nothing the node stored for a call of unknown fate: it may be another post's", async () => {
     browserWallet();
     serve(tipRequest, undefined, {
       answer: () => ({
         status: 409,
-        body: { ok: false, code: "request_answered", message: "The approval request was already answered." },
+        body: { ok: false, code: "relay_unknown", message: "The approval request was relayed by another post whose outcome is unknown." },
       }),
       outcome: () => ({ status: 410, body: { error: `Request with id "${REQUEST_ID}" has already been fulfilled` } }),
     });
     open();
     await confirmTransfer();
     expect(await screen.findByText(/couldn't confirm/)).toBeTruthy();
+    await waitFor(() => expect(readRelayedSubmission(REQUEST_ID)?.delivered).toBe(true));
+    expect(tracker.outcomeSent).not.toHaveBeenCalled();
+  });
+
+  it("counts nothing for another device's hash the relayer answered this post with", async () => {
+    browserWallet();
+    serve(tipRequest, undefined, {
+      answer: () => ({ status: 200, body: { ok: true, txHash: TX_HASH, deduplicated: true, same_call: false } }),
+      outcome: alreadyAnswered,
+    });
+    open();
+    await confirmTransfer();
+    expect(await screen.findByText("Success! 10 MANA tip sent to")).toBeTruthy();
+    await waitFor(() => expect(readRelayedSubmission(REQUEST_ID)?.delivered).toBe(true));
+    expect(tracker.outcomeSent).not.toHaveBeenCalled();
+  });
+
+  it("counts this post's own call the relayer already held, a retry of the same signed call", async () => {
+    browserWallet();
+    serve(tipRequest, undefined, {
+      answer: () => ({ status: 200, body: { ok: true, txHash: TX_HASH, deduplicated: true, same_call: true } }),
+      outcome: alreadyAnswered,
+    });
+    open();
+    await confirmTransfer();
     await waitFor(() => expect(tracker.outcomeSent).toHaveBeenCalledTimes(1));
-    expect(tracker.outcomeSent.mock.calls[0]?.[0]).toMatchObject({ sender: ACCOUNT, error: { code: expect.any(Number) } });
+    expect(tracker.outcomeSent).toHaveBeenCalledWith({ sender: ACCOUNT, result: TX_HASH });
   });
 
   it("counts nothing for a call another device sent, which the page only shows", async () => {

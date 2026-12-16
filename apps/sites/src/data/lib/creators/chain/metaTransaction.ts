@@ -137,8 +137,18 @@ export async function sendMetaTransaction(
   {
     postTimeoutMs,
     bodyTimeoutMs = RELAY_BODY_TIMEOUT_MS,
-    headers
-  }: { postTimeoutMs?: number; bodyTimeoutMs?: number; headers?: Record<string, string> } = {}
+    headers,
+    onRelayed
+  }: {
+    postTimeoutMs?: number
+    bodyTimeoutMs?: number
+    headers?: Record<string, string>
+    /**
+     * Hears how the relayer answered with the hash: `deduplicated` when another post already held the request (the
+     * hash is that post's), `sameCall` when that post was this very signed call.
+     */
+    onRelayed?: (answer: { deduplicated: boolean; sameCall: boolean }) => void
+  } = {}
 ): Promise<string> {
   if (!contract.address.trim()) {
     throw new MetaTransactionError(
@@ -208,6 +218,8 @@ export async function sendMetaTransaction(
       code?: string
       txHash?: unknown
       not_sent?: unknown
+      deduplicated?: unknown
+      same_call?: unknown
     } | null
     if (body?.ok === false || !response.ok) {
       const notSent = body?.not_sent === true
@@ -224,6 +236,11 @@ export async function sendMetaTransaction(
     // Waiting on a missing hash would poll forever, and anything but 32 bytes names no transaction.
     if (typeof body?.txHash !== 'string' || !TX_HASH_RE.test(body.txHash)) {
       throw new Error('The relayer answered without a transaction hash')
+    }
+    try {
+      onRelayed?.({ deduplicated: body.deduplicated === true, sameCall: body.same_call === true })
+    } catch {
+      // Hearing the answer never changes it.
     }
     return body.txHash
   } catch (error) {

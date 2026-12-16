@@ -150,11 +150,10 @@ export function useRelayedSubmission({
   // Hands a claim on the request to its owner for this document, and shows it here.
   const own = useCallback(
     (claim: SubmissionClaim, sender: string) => {
-      // The node's relay stores a call's outcome as it settles, sent or indeterminate, before this owner posts it: the
-      // post then reads as already answered, and is still this page's outcome to count (auth-api-client.ts). A call the
-      // relayer refused is stored by nobody but this post.
-      const owner = ownSubmission(id, claim, sender, (to, outcome, ending) =>
-        authApi.deliverOutcome(id, { sender: to, ...outcome }, { storedByNode: ending === "sent" || ending === "unknown" }),
+      // The node's relay stores the hash of a call it sent before this owner posts it: the post then reads as already
+      // answered, and is still this page's outcome to count when the hash is this page's own call (auth-api-client.ts).
+      const owner = ownSubmission(id, claim, sender, (to, outcome, storedByNode) =>
+        authApi.deliverOutcome(id, { sender: to, ...outcome }, { storedByNode }),
       );
       if (mountedRef.current) {
         claimedRef.current?.();

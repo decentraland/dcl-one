@@ -1,7 +1,7 @@
 import { encodeFunctionData } from "viem";
 import { describe, expect, it } from "vitest";
 
-import { MANA_ABI } from "./auth-relay-abis";
+import { COLLECTION_ABI, MANA_ABI } from "./auth-relay-abis";
 import {
   acceptCall,
   BUYER,
@@ -47,7 +47,11 @@ const signTyped = (typedData: unknown, ctx = context()) =>
   describeRequest({ method: "eth_signTypedData_v4", params: [BUYER, JSON.stringify(typedData)], route: null }, ctx);
 
 /** A MetaTransaction as decentraland-transactions builds one for a `functionSignature` contract. */
-function metaTransaction(verifyingContract: string, functionSignature: string, { chainId = 137, from = BUYER } = {}) {
+function metaTransaction(
+  verifyingContract: string,
+  functionSignature: string,
+  { chainId = 137, from = BUYER, name = "(PoS) Decentraland MANA", version = "1", calldataField = "functionSignature" } = {},
+) {
   return {
     types: {
       EIP712Domain: [
@@ -59,17 +63,17 @@ function metaTransaction(verifyingContract: string, functionSignature: string, {
       MetaTransaction: [
         { name: "nonce", type: "uint256" },
         { name: "from", type: "address" },
-        { name: "functionSignature", type: "bytes" },
+        { name: calldataField, type: "bytes" },
       ],
     },
     domain: {
-      name: "Decentraland MANA(PoS)",
-      version: "1",
+      name,
+      version,
       verifyingContract,
       salt: `0x${chainId.toString(16).padStart(64, "0")}`,
     },
     primaryType: "MetaTransaction",
-    message: { nonce: 1, from, functionSignature },
+    message: { nonce: 1, from, [calldataField]: functionSignature },
   };
 }
 
@@ -150,16 +154,27 @@ describe("describeRequest: typed data", () => {
     });
   });
 
+  it("describes nothing for a known contract's MetaTransaction it wouldn't hash, as upstream refuses it", async () => {
+    // Another domain name, another struct, extra declared types, and a call MANA doesn't declare.
+    expect(await signTyped(metaTransaction(POLYGON_MANA, manaTransfer, { name: "Decentraland MANA" }))).toBeNull();
+    expect(await signTyped(metaTransaction(POLYGON_MANA, manaTransfer, { calldataField: "functionData" }))).toBeNull();
+    const extra = metaTransaction(POLYGON_MANA, manaTransfer);
+    expect(await signTyped({ ...extra, types: { ...extra.types, Mail: [] } })).toBeNull();
+    expect(await signTyped(metaTransaction(POLYGON_MANA, "0xdeadbeef"))).toBeNull();
+  });
+
   it("names a MetaTransaction for a factory collection by the collection template", async () => {
     const collection = "0x00000000000000000000000000000000000c011e";
     const ctx = context({ isCollection: async (address) => address.toLowerCase() === collection });
-    expect(await signTyped(metaTransaction(collection, manaTransfer), ctx)).toMatchObject({
+    const giftTransfer = encodeFunctionData({ abi: COLLECTION_ABI, functionName: "transferFrom", args: [BUYER, OTHER, 7n] });
+    const collectionDomain = { name: "Decentraland Collection", version: "2" };
+    expect(await signTyped(metaTransaction(collection, giftTransfer, collectionDomain), ctx)).toMatchObject({
       kind: "dcl_meta_transaction",
       contractName: "ERC721CollectionV2",
       credits: "unrelated",
     });
     const unavailable = context({ isCollection: async () => Promise.reject(new Error("rpc down")) });
-    expect(await signTyped(metaTransaction(collection, manaTransfer), unavailable)).toBeNull();
+    expect(await signTyped(metaTransaction(collection, giftTransfer, collectionDomain), unavailable)).toBeNull();
   });
 
   it("gives upstream's reason for a MetaTransaction Decentraland doesn't recognize", async () => {

@@ -15,7 +15,6 @@ import {
   forgetRelayedSubmission,
   markRelayedSubmissionDelivered,
   settleRelayedSubmission,
-  type Ending,
   type Settlement,
   type SubmissionClaim,
   type SubmissionOutcome,
@@ -42,8 +41,11 @@ export type SubmissionOwner = {
   view: () => OwnerView;
   /** Called with the view whenever it changes; returns the unsubscribe. */
   subscribe: (listener: (view: OwnerView) => void) => () => void;
-  /** Records the outcome and tells the app. Only the first settlement counts. */
-  settle: (settlement: Settlement) => void;
+  /**
+   * Records the outcome and tells the app. Only the first settlement counts. `storedByNode` when the relayer answered
+   * this page's own call with its hash, which the node stored as the request's outcome.
+   */
+  settle: (settlement: Settlement, options?: { storedByNode?: boolean }) => void;
   /** Tells the app again, when it hasn't been told and no attempt is under way. */
   deliver: () => void;
   /**
@@ -55,9 +57,9 @@ export type SubmissionOwner = {
 
 /**
  * Posts the outcome to the auth API: true when the request now has an answer (auth-api-client.ts `deliverOutcome`).
- * `ending` says how the call ended, so the post knows whether the node's relay already stored this outcome.
+ * `storedByNode` says the node's relay already stored this very outcome, for this page's own call.
  */
-export type Deliver = (sender: string, outcome: SubmissionOutcome, ending: Ending) => Promise<boolean>;
+export type Deliver = (sender: string, outcome: SubmissionOutcome, storedByNode: boolean) => Promise<boolean>;
 
 /** How long the owner waits before each further attempt once no page shows it. */
 const OWNER_RETRY_DELAYS_MS: readonly number[] = [2_000, 8_000];
@@ -87,6 +89,7 @@ export function ownSubmission(
   retryDelaysMs: readonly number[] = OWNER_RETRY_DELAYS_MS,
 ): SubmissionOwner {
   let settlement: Settlement | null = null;
+  let storedByNode = false;
   // Whether the record holds the outcome, so the lock can go before the app is told.
   let recorded = false;
   let delivery: OwnerDelivery = "pending";
@@ -131,7 +134,7 @@ export function ownSubmission(
     if (ended || !settlement || delivery === "delivering" || delivery === "delivered") return;
     delivery = "delivering";
     notify();
-    const told = await deliver(sender, settlement.outcome, settlement.ending).catch(() => false);
+    const told = await deliver(sender, settlement.outcome, storedByNode).catch(() => false);
     if (ended) return;
     if (told) {
       markRelayedSubmissionDelivered(requestId, settlement);
@@ -157,9 +160,10 @@ export function ownSubmission(
         whileUnshown();
       };
     },
-    settle: (next) => {
+    settle: (next, options) => {
       if (ended || settlement || abandoned) return;
       settlement = next;
+      storedByNode = options?.storedByNode === true;
       recorded = settleRelayedSubmission(requestId, next);
       if (recorded) letGo();
       notify();

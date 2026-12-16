@@ -49,6 +49,8 @@ export type RelayDeps = {
   postTimeoutMs?: number;
   /** The approval request the call answers, named to the relayer (AUTH_REQUEST_ID_HEADER). */
   requestId?: string;
+  /** Hears whether the hash is this call's own, or another post's the relayer already held (sendMetaTransaction). */
+  onRelayed?: (answer: { deduplicated: boolean; sameCall: boolean }) => void;
 };
 
 const UINT256_WORD_RE = /^0x[0-9a-fA-F]{64}$/;
@@ -95,6 +97,7 @@ export async function relayReviewedCall(
     {
       postTimeoutMs: deps.postTimeoutMs ?? RELAY_POST_DEADLINE_MS,
       ...(deps.requestId ? { headers: { [AUTH_REQUEST_ID_HEADER]: deps.requestId } } : {}),
+      ...(deps.onRelayed ? { onRelayed: deps.onRelayed } : {}),
     },
   );
 }
