@@ -30,7 +30,10 @@ pub struct PauseHiddenAvatarsPlugin;
 
 impl Plugin for PauseHiddenAvatarsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, pause_hidden_avatar_animation);
+        app.add_systems(
+            Update,
+            pause_hidden_avatar_animation.in_set(common::sets::SceneSets::PostLoop),
+        );
     }
 }
 

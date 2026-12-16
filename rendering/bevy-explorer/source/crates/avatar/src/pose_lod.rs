@@ -21,7 +21,8 @@ impl Plugin for PoseLodPlugin {
             .add_systems(
                 Update,
                 (
-                    collect_bones.before(crate::pause_hidden::pause_hidden_avatar_animation),
+                    collect_bones
+                        .before_ignore_deferred(crate::pause_hidden::pause_hidden_avatar_animation),
                     choose_poses
                         .after(crate::pause_hidden::pause_hidden_avatar_animation)
                         .after(remote_distance::measure),
@@ -34,7 +35,8 @@ impl Plugin for PoseLodPlugin {
                     hold_targets.before(animate_targets),
                     restore_targets.after(animate_targets),
                 )
-                    .in_set(bevy::app::Animation),
+                    .in_set(bevy::app::Animation)
+                    .run_if(|settings: Res<PoseLod>| settings.has_held_poses),
             )
             .add_console_command::<PoseCommand, _>(pose_command)
             .add_preview_debug_inputs(DebugSection {
@@ -53,11 +55,17 @@ impl Plugin for PoseLodPlugin {
 }
 
 #[derive(Resource)]
-struct PoseLod(bool);
+struct PoseLod {
+    enabled: bool,
+    has_held_poses: bool,
+}
 
 impl Default for PoseLod {
     fn default() -> Self {
-        Self(true)
+        Self {
+            enabled: true,
+            has_held_poses: false,
+        }
     }
 }
 
@@ -82,9 +90,9 @@ fn pose_command(
             command.reply_failed("pose overrides require preview mode");
             return;
         }
-        settings.0 = enabled;
+        settings.enabled = enabled;
     }
-    command.reply_ok(serde_json::json!({"enabled": settings.0}).to_string());
+    command.reply_ok(serde_json::json!({"enabled": settings.enabled}).to_string());
 }
 
 #[derive(Component, Default)]
@@ -155,7 +163,7 @@ impl PoseCadence {
 
 fn choose_poses(
     time: Res<Time>,
-    settings: Res<PoseLod>,
+    mut settings: ResMut<PoseLod>,
     mut avatars: Query<(
         Entity,
         &mut PoseCadence,
@@ -163,17 +171,21 @@ fn choose_poses(
         Has<PausedAnimation>,
     )>,
 ) {
+    settings.has_held_poses = false;
     for (entity, mut pose, distance, paused) in &mut avatars {
+        // Hidden builds already lack animation targets. Keep head tracking live so the
+        // first visible frame does not compensate for the entire hidden body rotation.
         if paused {
             pose.hz = 0;
-            pose.delta = None;
+            pose.delta = Some(time.delta_secs());
             pose.elapsed = 0.;
             continue;
         }
         let hz = distance
-            .filter(|_| settings.0)
+            .filter(|_| settings.enabled)
             .map_or(0, |d| frequency(d.0, pose.hz));
         pose.tick(hz, time.delta_secs(), entity.index());
+        settings.has_held_poses |= pose.delta.is_none();
     }
 }
 
@@ -287,10 +299,10 @@ mod tests {
             app.update();
             assert!((125..=142).contains(&sampled(&app)));
         }
-        app.world_mut().resource_mut::<PoseLod>().0 = false;
+        app.world_mut().resource_mut::<PoseLod>().enabled = false;
         app.update();
         assert_eq!(sampled(&app), 1000);
-        app.world_mut().resource_mut::<PoseLod>().0 = true;
+        app.world_mut().resource_mut::<PoseLod>().enabled = true;
         app.update();
         app.world_mut().despawn(camera);
         app.update();
@@ -462,6 +474,11 @@ mod tests {
             .insert(InheritedVisibility::HIDDEN);
         app.update();
         assert!(app.world().get::<AnimationTarget>(bone).is_none());
+        assert!(
+            pose(&app).is_some(),
+            "head yaw keeps tracking on hidden frames"
+        );
+        assert!(!app.world().resource::<PoseLod>().has_held_poses);
         app.world_mut()
             .entity_mut(old)
             .insert(InheritedVisibility::VISIBLE);
