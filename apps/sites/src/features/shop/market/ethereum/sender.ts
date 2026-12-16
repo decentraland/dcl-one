@@ -156,9 +156,11 @@ export function createEthereumSender(deps: SenderDeps) {
       // Simulated where every step of the account that was mined shows, whichever node answers.
       const block = await readable(() => headAtLeast(chainId, minedFloor(all, chainId), deps.sleep));
       if (block === null) throw new SendRefusedError("unreadable");
-      if (step === order[0] && step !== "buy") {
+      // Before the first step: a purchase's own call is simulated below, but a cancel's goes through even when it is late.
+      if (step === order[0] && (step !== "buy" || intent.venue.kind === "cancel")) {
         const state = await venueState(intent.venue, chainId, block, now, deps.sleep);
         if (state.kind === "ended") throw new SendRefusedError("simulation", pairedCause(state.cause, intent.venue));
+        if (state.kind === "over") throw new SendRefusedError("simulation");
         if (state.kind === "unknown") throw new SendRefusedError("unreadable");
       }
       // A price in USD is held to its cap by the allowance alone: one raised since the review would let it take more.
