@@ -17,9 +17,9 @@ The page counts such an account as one that holds MANA
 by the token's own row. It then shows what a holder of Polygon MANA sees there.
 
 The lists lead to those pages. Such an account browses LAND, as everyone does,
-and used NAMEs. Its MANA on Ethereum counts as MANA it holds, so the catalogue
-shows it resales. Some of those are sold on Polygon, where that MANA doesn't
-pay: their pages say what is missing, as for any holder who is short.
+and used NAMEs. An item on Ethereum, which the catalogue's search finds for
+everyone, shows it the copies on sale. Resales on Polygon stay for who holds
+MANA there.
 
 The account qualifies while the switch is on and this browser holds its in-app
 session. Accounts whose wallet cannot send here never qualify.

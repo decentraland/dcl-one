@@ -1489,6 +1489,32 @@ describe("latest sales and owners", () => {
     expect(within(activity).getAllByRole("tab").map((t) => t.textContent)).toEqual(["Listings", "Owners", "Offers"]);
   });
 
+  describe("for an email account with no MANA on Polygon", () => {
+    const item = (chainId: number) => ({ "/v1/items": { data: [{ ...ITEM_META, chainId, network: chainId === 1 ? "ETHEREUM" : "MATIC" }], total: 1 } });
+    const tabs = async (chainId: number, sends: boolean) => {
+      onTestFinished(marketplaceOn());
+      capability.on = sends;
+      onTestFinished(() => void (capability.on = false));
+      itemPage({ session: "web2", overrides: { ...answers({ sales: [], owners: [] }), ...item(chainId) } });
+      return () => within(screen.getByTestId("item-activity")).getAllByRole("tab").map((tab) => tab.textContent);
+    };
+
+    it("shows the copies on sale of an item on Ethereum where it can pay for one there", async () => {
+      const shown = await tabs(1, true);
+      await waitFor(() => expect(shown()).toEqual(["Listings", "Owners", "Offers"]));
+    });
+
+    it.each([
+      ["of an item on Polygon", 137, true],
+      ["where it can't pay on Ethereum", 1, false],
+    ])("shows its owners alone %s", async (_which, chainId, sends) => {
+      const shown = await tabs(chainId, sends);
+      await screen.findByTestId("item-activity");
+      await act(async () => {});
+      expect(shown()).toEqual(["Owners"]);
+    });
+  });
+
   it("the offers tab says there are none yet and links to making one on the item", async () => {
     const seen = { sales: [] as URL[], owners: [] as URL[] };
     itemPage({ overrides: { ...answers(seen), "/v1/bids": () => ({ results: [], total: 0 }) } });

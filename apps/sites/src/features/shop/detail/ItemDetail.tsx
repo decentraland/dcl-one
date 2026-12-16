@@ -361,9 +361,11 @@ export default function ItemDetail() {
   }, []);
 
   const tokenQ = useShopQuery(isTokenRoute && validContract ? ["token", contractAddress, routeTokenId] : null, (signal) => fetchTokenById(contractAddress, routeTokenId!, shopReads(signal)), { staleMs: 0 });
-  // The page of a token on Ethereum counts an email account that can pay for it here as one that holds MANA: by the
-  // token's own row, never by the placeholder shown until it is read.
-  const sendsOnEthereum = useSendsOnEthereum(isTokenRoute ? tokenQ.data?.chainId : null);
+  // The page of a token on Ethereum counts an email account that can pay for it here as one that holds MANA, and so does
+  // an item's, whose copies on sale lead to those pages: by the token's or the item's own row (the metadata's read
+  // below), never by the placeholder shown until it is read.
+  const itemQ = useShopQuery(!isTokenRoute && validContract && routeItemId ? ["item-meta", contractAddress, routeItemId] : null, (signal) => fetchItemMeta(contractAddress, routeItemId!, shopReads(signal)), { staleMs: 5 * 60_000 });
+  const sendsOnEthereum = useSendsOnEthereum(isTokenRoute ? tokenQ.data?.chainId : itemQ.data?.chainId);
   const marketplaceAccess = useMarketplaceAccess("mana", { sendsOnEthereum });
   const marketplace = marketplaceAccess === "on";
 

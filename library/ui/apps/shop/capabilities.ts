@@ -118,12 +118,12 @@ export function useMyStoreAccess(address: string | null, resolving: boolean): My
 }
 
 /**
- * Whether the signed-in web2 account holds MANA it can spend (the Marketplace's `mana` audience,
- * market/access-rule.ts). The host reads it and provides it, `null` while unread; where no host does, `false`.
+ * Whether the signed-in web2 account holds Polygon MANA it can spend through the relay (the Marketplace's `mana`
+ * audience, market/access-rule.ts). The host reads it and provides it, `null` while unread; where no host does, `false`.
  */
 export const ShopManaHeldContext = createContext<boolean | null>(false);
 
-/** `sendsOnEthereum`: only the page of one token on Ethereum and the used NAMEs pass it (market/access-rule.ts). */
+/** `sendsOnEthereum`: only what is sold on Ethereum passes it, a token's or an item's page and the used NAMEs (market/access-rule.ts). */
 export function useMarketplaceAccess(audience: MarketplaceAudience, { sendsOnEthereum = false }: { sendsOnEthereum?: boolean } = {}): MarketplaceAccess {
   // A host (the native shop, a journey) may declare the switch itself.
   const flag = hostOr("marketplaceFeatures", useRemoteFlagState(REMOTE_FLAG.marketplaceFeatures));

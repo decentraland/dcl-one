@@ -11,10 +11,10 @@ export type MarketplaceAccess = "pending" | "on" | "off";
 /**
  * Who a Marketplace feature is for, with its rollout flag on:
  * - `everyone`: what only reads (rankings, accounts, shared favorites lists, LAND's page) and transferring what one owns;
- * - `mana`: what shows or spends MANA (resales, offers): a web3 wallet session, or a web2 account holding MANA it can
- *   spend (`manaHeld`): on Polygon through the relay, or on Ethereum from its own address. A web2 account without MANA
- *   keeps the Credits Shop. The page of one token on Ethereum and the list of used NAMEs, sold there, count an account
- *   that can pay there as a holder (`sendsOnEthereum`);
+ * - `mana`: what shows or spends MANA on Polygon (resales, offers): a web3 wallet session, or a web2 account holding
+ *   Polygon MANA it can spend through the relay (`manaHeld`). A web2 account without MANA keeps the Credits Shop. What is
+ *   sold on Ethereum (the page of one token or item there, the used NAMEs) counts an account that can pay for it there,
+ *   from its own address, as a holder (`sendsOnEthereum`);
  * - `web3`: what a web3 wallet alone can do: anything else on Ethereum, which needs gas a web2 account cannot pay, and
  *   selling, accepting an offer and managing LAND.
  */
