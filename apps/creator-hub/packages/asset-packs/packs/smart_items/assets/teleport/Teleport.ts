@@ -40,6 +40,7 @@ export class Teleport {
 
   /**
    * Teleports the player to the configured world or coordinates
+   * @action
    */
   public teleport() {
     if (this.world) {

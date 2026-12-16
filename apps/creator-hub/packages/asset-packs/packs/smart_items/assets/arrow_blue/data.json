@@ -5,5 +5,5 @@
   "tags": ["arrow", "direction", "navigation", "pointer"],
   "description": "A directional arrow that bobs up and down that can be used to point to a location.",
   "author": "Decentraland Foundation",
-  "version": 2
+  "version": 1
 }

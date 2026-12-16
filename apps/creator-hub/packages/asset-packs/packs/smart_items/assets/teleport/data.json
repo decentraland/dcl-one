@@ -5,5 +5,5 @@
   "tags": ["teleport", "coordinates", "world", "portal", "map", "travel", "location"],
   "description": "A clickable item that can be used to teleport players to different coordinates or worlds in Decentraland.",
   "author": "Decentraland Foundation",
-  "version": 2
+  "version": 1
 }
