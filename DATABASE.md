@@ -1106,8 +1106,11 @@ that cannot be published is served without being kept.
   takes separate `ab-cdn-staging-sweep` and `imposters-staging-sweep`
   leases for the shared stores. Each holder removes regular files directly
   under `.staging/` older than 24 hours on acquisition and hourly thereafter.
-  Standalone opens sweep immediately. Without a fleet-enabled owner or a
-  working lease connection, serving nodes defer shared cleanup.
+  Standalone opens sweep immediately. With leases enabled, serving nodes
+  defer shared cleanup until an eligible process holds the lease. With
+  `JOB_LEASES_ENABLED=false`, each fleet-enabled server runs staging and
+  tombstone cleanup at startup and then hourly without a fence. Overlap is
+  safe because staging checks age and tombstone deletion skips locked rows.
   Since no live writer's file is older than 15 minutes, a sweep from any pod
   never removes one. It never touches `.quarantined/`. Keys never name a
   dot-prefixed segment, so neither directory is read or served.

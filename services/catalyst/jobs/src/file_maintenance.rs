@@ -68,6 +68,7 @@ impl FileMaintenance {
             });
             jobs.register_route(&jobs.files, fleet_wide, name.into(), cfg, body);
         }
+        jobs.files.lock().report_operations();
         jobs.start_dispatcher(NAME, &jobs.files);
     }
 }
@@ -200,6 +201,50 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn unleased_shared_cleanup_runs_on_start_and_then_hourly() {
+        let jobs = Jobs::new();
+        let mut files = FileMaintenance::default();
+        files.register_shared("staging", HOUR, |ctx| async move {
+            assert!(ctx.fence().is_none());
+            Ok("swept".into())
+        });
+        files.spawn(&jobs);
+        tick(Duration::ZERO).await;
+        assert_eq!(jobs.report()[0].passes, 1);
+        tick(HOUR - CACHE).await;
+        assert_eq!(jobs.report()[0].passes, 1);
+        tick(CACHE).await;
+        assert_eq!(jobs.report()[0].passes, 2);
+        assert!(jobs.shutdown(CACHE).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_a_shared_sweep_does_not_report_a_completed_pass() {
+        let jobs = Jobs::new();
+        let mut files = FileMaintenance::default();
+        let started = Arc::new(Notify::new());
+        let signal = started.clone();
+        files.register_shared("tombstones", HOUR, move |ctx| {
+            let signal = signal.clone();
+            async move {
+                signal.notify_one();
+                ctx.cancel.cancelled().await;
+                Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into())
+            }
+        });
+        files.spawn(&jobs);
+        started.notified().await;
+        assert!(jobs.shutdown(CACHE).await.is_empty());
+        let report = jobs
+            .file_maintenance_reports()
+            .into_iter()
+            .find(|r| r.name == "tombstones")
+            .unwrap();
+        assert_eq!(report.passes, 0);
+        assert!(report.last_error.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_slow_mount_does_not_overlap_or_block_peers_and_drains_at_shutdown() {
         let jobs = Jobs::new().with_first_pass_now(true);
         let mut files = FileMaintenance::default();
@@ -265,6 +310,7 @@ mod tests {
         );
         tick(CACHE).await;
         assert_eq!(jobs.report()[0].passes, 6);
+        assert!(jobs.report()[0].last_error.is_none());
         assert!(jobs.shutdown(CACHE).await.is_empty());
     }
 }

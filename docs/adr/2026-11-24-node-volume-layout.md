@@ -341,9 +341,9 @@ deadlines and reports. A slow mount delays only its own next pass.
   namespace (`ab-cdn-staging-sweep`, `imposters-staging-sweep`) and one
   manifest cleanup (`ab-cdn-tombstones`). Each has a separate PostgreSQL
   lease. The holder runs on acquisition and hourly after completion.
-  Serving nodes defer startup cleanup until acquisition. Standalone tools
-  still sweep on open. Staging cleanup removes only regular files directly
-  under `.staging/` older than 24 hours. A live writer's staged file is
+  When job leases are disabled, each fleet-enabled server sweeps at
+  startup and hourly without a fence. Standalone tools still sweep on open.
+  Staging cleanup removes only regular files directly under `.staging/` older than 24 hours. A live writer's staged file is
   never older than 15 minutes.
 
 All servers sharing a publication namespace must use the same underlying
@@ -356,7 +356,9 @@ missing-file handling and locked tombstone batches keep overlap safe.
 
 The admin fleet report shows the dispatcher and each operation separately.
 Cache reports include the scan reason, transient entries removed, files
-evicted, cache bytes freed and current estimated usage against budget.
+evicted, skipped entries, bytes removed from the store and estimated usage
+against budget. A scan retries skipped subtrees on the next timer. A failed
+unlink after eviction leaves the file in the transient area for cleanup.
 Periodic metrics record duration, outcome and last success and failure
 times per operation. Holding and baking retain their existing leases.
 

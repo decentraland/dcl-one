@@ -2292,7 +2292,7 @@ impl Cache {
                     async move {
                         let swept = tokio::select! {
                             result = manifests.sweep_tombstones(TOMBSTONE_RETENTION, ctx.fence()) => result?,
-                            _ = ctx.cancel.cancelled() => return Ok("cancelled".into()),
+                            _ = ctx.cancel.cancelled() => return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into()),
                         };
                         Ok(format!("removed {swept} old manifest tombstones"))
                     }
