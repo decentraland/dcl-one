@@ -167,6 +167,11 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
     opened.current = true;
     if (bid && !isBidExpired(bid)) setReviewing(bid);
   }, [owner, linkedId, bids.data, rows, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
+  // A bid picked by hand settles the link too: its bid, found later, never takes the place of this one or opens after it.
+  const review = (bid: Bid) => {
+    opened.current = true;
+    setReviewing(bid);
+  };
   const tokenHref = shopPath("tokenDetail", { contractAddress: token.contractAddress, tokenId: token.tokenId });
   const offerTo = shopPath("tokenBid", { contractAddress: token.contractAddress, tokenId: token.tokenId });
   const offerHref = useHref(offerTo);
@@ -192,7 +197,7 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
           { id: "published", header: "Published date", cell: (bid: Bid) => dateAndMonth(bid.createdAt) },
           { id: "expires", header: "Expiration date", cell: (bid: Bid) => (isBidExpired(bid) ? "Expired" : distanceToNow(bid.expiresAt, { addSuffix: true })) },
         ]),
-    { id: "offer", header: "Offer", cell: (bid) => <BidOffer bid={bid} canAccept={owner} isMine={isMine(bid)} onAccept={() => setReviewing(bid)} /> },
+    { id: "offer", header: "Offer", cell: (bid) => <BidOffer bid={bid} canAccept={owner} isMine={isMine(bid)} onAccept={() => review(bid)} /> },
   ];
 
   return (
@@ -254,7 +259,7 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
             </>
           )}
         </section>
-        {reviewing && !accepted ? <AcceptConfirm token={token} bid={reviewing} onBack={() => setReviewing(null)} onDone={() => setAccepted(true)} /> : null}
+        {reviewing && !accepted ? <AcceptConfirm key={reviewing.id} token={token} bid={reviewing} onBack={() => setReviewing(null)} onDone={() => setAccepted(true)} /> : null}
       </div>
     </TokenActionRoot>
   );

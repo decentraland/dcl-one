@@ -1244,6 +1244,45 @@ describe("Accept a bid", () => {
     expect(asked.slice(before)).toEqual(["100@100"]);
   });
 
+  it.each([
+    ["keeps the bid picked by hand when the linked one is found later, at the same price from someone else", false],
+    ["opens nothing when the linked bid is found after the review was closed", true],
+  ])("%s", async (_, back) => {
+    const wallet = fakeWallet();
+    chain();
+    const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
+    const all = Array.from({ length: 101 }, (_, i) => ({ ...RECEIVED_BIDS[0]!, id: `b${i}`, seller: wallet.address, bidder: i === 100 ? BOOK.creator : BOOK.reseller, price: String(5n * 10n ** 18n) }));
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    const bids: FakeRoute = {
+      method: "GET",
+      path: /^\/v1\/bids$/,
+      reply: async ({ url }) => {
+        const offset = Number(url.searchParams.get("offset"));
+        if (offset > 0) await held;
+        return { body: { ok: true, data: { results: all.slice(offset, offset + 100), total: 101 } } };
+      },
+    };
+    mountShop({ path: `/shop/token/${BOOK.collection}/105312/bids?bid=b100`, who: "web3", wallet, routes: [nfts([token]), bids] });
+    const first = (await screen.findAllByTestId("shop-token-bid"))[0]!.closest("tr")!;
+    fireEvent.click(within(first).getByRole("button", { name: "Accept" }));
+    const confirm = await screen.findByTestId("shop-accept-confirm");
+    const typed = within(confirm).getByLabelText("Confirm the price") as HTMLInputElement;
+    fireEvent.change(typed, { target: { value: "5" } });
+    if (back) fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+
+    await act(async () => answer());
+    await waitFor(() => expect(screen.getAllByTestId("shop-token-bid")).toHaveLength(101));
+    if (back) {
+      expect(screen.queryByTestId("shop-accept-confirm")).toBeNull();
+      return;
+    }
+    const still = screen.getByTestId("shop-accept-confirm");
+    expect(still).toHaveTextContent(`goes to ${BOOK.reseller.slice(0, 6)}…${BOOK.reseller.slice(-4)}`);
+    expect(within(still).getByLabelText("Confirm the price")).toHaveValue("5");
+    expect(within(still).getByRole("button", { name: "Proceed" })).toBeEnabled();
+  });
+
   it("keeps who offers and how much on a phone", async () => {
     vi.stubGlobal("matchMedia", (query: string) => ({ matches: /max-width: 767px/.test(query), media: query, addEventListener: () => {}, removeEventListener: () => {} }));
     onTestFinished(() => void vi.unstubAllGlobals());
