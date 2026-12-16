@@ -54,12 +54,12 @@ describe.skipIf(!FORK)("the pre-approve check on mainnet's newest marketplace, o
     expect(venue).toBeTruthy();
     // viem keeps a block number a few seconds; the check reads the head as it stands.
     const head = async () => chain.getBlockNumber({ cacheTime: 0 });
-    expect(await venueState(venue, 1, await head(), Date.now())).toEqual({ kind: "live" });
+    expect(await venueState(venue, 1, await head(), Date.now(), async () => {})).toEqual({ kind: "live" });
 
     const before = await test.snapshot();
     await send(trade.signer as Hex, market, encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args: [[onChainTrade(trade, BUYER)]] } as never));
     console.info("after cancelSignature, the slots:", JSON.stringify(await slots(trade), (_, v) => (typeof v === "bigint" ? v.toString() : v)));
-    expect(await venueState(venue, 1, await head(), Date.now())).toEqual({ kind: "ended", cause: "listing-ended" });
+    expect(await venueState(venue, 1, await head(), Date.now(), async () => {})).toEqual({ kind: "ended", cause: "listing-ended" });
     await test.revert({ id: before });
 
     const price = BigInt(trade.received[0] && "amount" in trade.received[0] ? trade.received[0].amount : "0");
@@ -67,6 +67,6 @@ describe.skipIf(!FORK)("the pre-approve check on mainnet's newest marketplace, o
     await send(BUYER, manaToken(1).address as Hex, encodeFunctionData({ abi: ERC20_ABI, functionName: "approve", args: [market, price] }));
     await send(BUYER, market, encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [[onChainTrade(trade, BUYER)]] } as never));
     console.info("after accept, the slots:", JSON.stringify(await slots(trade), (_, v) => (typeof v === "bigint" ? v.toString() : v)));
-    expect(await venueState(venue, 1, await head(), Date.now())).toEqual({ kind: "ended", cause: "sold" });
+    expect(await venueState(venue, 1, await head(), Date.now(), async () => {})).toEqual({ kind: "ended", cause: "sold" });
   });
 });

@@ -66,6 +66,18 @@
 .dark[data-size='md'] .thumb {
   border-color: var(--dcl-transparencies-white-60);
 }
+/* Figma's dark Scrollbar at size=sm: 10px, rimmed in Snow, on a white panel. Its width has no token. */
+.dark[data-size='sm']:not(.x),
+.dark[data-size='sm']:not(.x) .thumb {
+  width: 10px;
+}
+.dark[data-size='sm'].x,
+.dark[data-size='sm'].x .thumb {
+  height: 10px;
+}
+.dark[data-size='sm'] .thumb {
+  border-color: var(--dcl-neutrals-snow);
+}
 .solid,
 .solid .thumb {
   width: var(--scroll-thumb-w, 14px);

@@ -147,7 +147,7 @@ export {
 // The full-colour Credits coin (library/ui/assets), for an app's own Credits price.
 export { default as shopCreditsCoinUrl } from '../../assets/credits-coin.svg'
 // The design system's modal-illustration `error` (a red cross in a white ring), for an app's own failure screen; Modal's
-// illustration slot takes the caller's artwork. `illustration-error.png` beside it holds the set's `bug` art.
+// illustration slot takes the caller's artwork.
 export { default as shopModalIllustrationErrorUrl } from './assets/modal/illustration-error-cross.png'
 export { HolidayLights } from './holiday/HolidayLights'
 export { HolidaySnowflake } from './holiday/HolidaySnowflake'
@@ -176,14 +176,18 @@ export {
 } from './ShopItemActivity'
 export { ShopSuggestedReason, type ShopSuggestedReasonCategory } from './ShopSuggestedReason'
 export { ShopBuyGuideDialog, type ShopBuyGuideDialogProps, type ShopBuyGuideNetwork } from './ShopBuyGuideDialog'
+export { ShopApproveOffers, ShopOffersUnauthorized, type ShopApproveOffersProps, type ShopOffersUnauthorizedProps } from './ShopApproveOffers'
+export { ShopCancelOffer, ShopOfferCancelled, type ShopCancelOfferProps } from './ShopCancelOffer'
 export { ShopEthereumChecks, type ShopEthereumChecksProps } from './ShopEthereumChecks'
-export { ShopEthereumReview, type ShopEthereumItem, type ShopEthereumReviewProps, type ShopEthereumStep } from './ShopEthereumReview'
+export { ShopEthereumNotice, type ShopEthereumNoticeProps, type ShopEthereumNoticeReason } from './ShopEthereumNotice'
+export { ShopEthereumReview, type ShopEthereumBlock, type ShopEthereumItem, type ShopEthereumReviewProps, type ShopEthereumStep } from './ShopEthereumReview'
 export {
   ShopEthereumSend,
   type ShopEthereumCompleteSteps,
   type ShopEthereumDoneStep,
   type ShopEthereumFeeMovedStep,
   type ShopEthereumRefusal,
+  type ShopEthereumPurpose,
   type ShopEthereumSendProps,
   type ShopEthereumSendState,
   type ShopEthereumSentStep
@@ -208,6 +212,8 @@ export {
 } from './ShopStoreSettings'
 export {
   ShopSendOffer,
+  type ShopSendOfferApproval,
+  type ShopSendOfferEthereum,
   type ShopSendOfferItem,
   type ShopSendOfferNetwork,
   type ShopSendOfferProps,

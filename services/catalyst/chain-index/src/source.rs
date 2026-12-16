@@ -28,6 +28,9 @@ pub enum Source {
     LandAuthzIndex,
     /// `shop.nft*` after a published fold (`nft_index`).
     NftIndex,
+    /// The nft index, unpublished until an owed backfill folds: on, so
+    /// nothing to configure.
+    NftIndexBackfill,
     /// Polygon collection factories and creatorship events.
     CollectionsIndex,
     /// Historical Polygon curation committee membership.
@@ -62,7 +65,7 @@ impl Source {
             Self::ItemsMirror => "items-mirror",
             Self::TradesMirror => "trades-mirror",
             Self::LandAuthzIndex => "land-authz-index",
-            Self::NftIndex => "nft-index",
+            Self::NftIndex | Self::NftIndexBackfill => "nft-index",
             Self::SalesIndex => "sales-index",
             Self::CollectionsIndex => "collections-index",
             Self::CommitteeIndex => "committee-index",
@@ -77,7 +80,7 @@ impl Source {
     }
 
     /// The variable an operator sets to make the source available; `None`
-    /// for a deferred source (nothing to configure yet).
+    /// for a deferred source (nothing to configure yet) or an owed backfill.
     pub fn configure(self) -> Option<&'static str> {
         match self {
             Self::CollectionsSubgraph(graph::Network::Ethereum) => {
@@ -105,7 +108,7 @@ impl Source {
             Self::Transak => Some(
                 "TRANSAK_API_URL, TRANSAK_API_GATEWAY_URL, TRANSAK_API_KEY, TRANSAK_API_SECRET, TRANSAK_REFRESH_ACCESS_TOKEN_AUTH, TRANSAK_REFERRER_DOMAIN",
             ),
-            Self::Deferred(_) => None,
+            Self::NftIndexBackfill | Self::Deferred(_) => None,
         }
     }
 }
