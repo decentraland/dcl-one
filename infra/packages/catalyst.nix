@@ -66,13 +66,51 @@ let
     overrideVendorGitCheckout = crates: fetched:
       patchedSource.vendoredCrates craneLib.craneUtils fetched fetched.src crates;
   };
+  manifests = lib.fileset.toSource {
+    inherit root;
+    fileset = lib.fileset.unions [
+      (backend + /Cargo.lock)
+      (root + /.cargo/config.toml)
+      (lib.fileset.fileFilter (f: f.name == "Cargo.toml") backend)
+      (lib.fileset.fileFilter (f: f.name == "Cargo.toml") library)
+      (root + /apps/dcl-scene-cli/Cargo.toml)
+    ];
+  };
+  workspaceLints = (pkgs.formats.toml { }).generate "workspace-lints.toml" {
+    workspace.lints = manifest.workspace.lints;
+  };
+  # Minimal workspace source for a single member package: unused members become crane dummy stubs
+  # so edits to unrelated crates (shop, social, explore, ...) keep the member's derivation hash.
+  memberSource = { name, crane ? craneLib, files }:
+    let
+      dummyWorkspace = crane.mkDummySrc {
+        src = manifests;
+        cargoToml = backend + /Cargo.toml;
+        cargoLock = backend + /Cargo.lock;
+        inherit (common) postUnpack;
+      };
+      memberFiles = lib.fileset.toSource {
+        inherit root;
+        fileset = lib.fileset.unions ([
+          (backend + /Cargo.lock)
+          (root + /.cargo/config.toml)
+        ] ++ files);
+      };
+    in pkgs.runCommand name { } ''
+      cp -r ${dummyWorkspace} "$out"
+      chmod -R u+w "$out"
+      # crane.mkDummySrc strips [workspace.lints], which the real member manifests inherit.
+      cat ${workspaceLints} >> "$out/services/catalyst/Cargo.toml"
+      cp -r --no-preserve=mode ${memberFiles}/. "$out/"
+    '';
+
   cargoVendorDir = craneLib.vendorCargoDeps (common // vendorGit);
   cargoArtifacts = craneLib.buildDepsOnly (common // { inherit cargoVendorDir; cargoCheckCommand = "true"; });
 in craneLib.buildPackage (common // {
   inherit cargoArtifacts cargoVendorDir;
-  # `workspace`: what message-router.nix builds its member of this workspace from.
+  # `workspace`, `manifests` and `memberSource`: what sibling workspace members build from.
   passthru = {
-    inherit cargoArtifacts cargoVendorDir vendorGit;
+    inherit cargoArtifacts cargoVendorDir vendorGit manifests memberSource;
     workspace = { inherit (common) src version cargoToml cargoLock postUnpack; };
   };
   meta.mainProgram = "catalyst";

@@ -5,7 +5,7 @@ let
   message-router = import ./message-router.nix { inherit pkgs catalyst cast-bot; };
   multiplayer = import ./multiplayer.nix { inherit pkgs craneLib catalyst; };
   scene-insights = import ./scene-insights.nix { inherit pkgs craneLib catalyst; };
-  scene-cli = import ./scene-cli.nix { inherit pkgs craneLib; inherit (catalyst) vendorGit; };
+  scene-cli = import ./scene-cli.nix { inherit pkgs craneLib catalyst; };
   playWeb = pkgs.callPackage ./play.nix { };
   sites = pkgs.callPackage ./sites.nix { inherit playWeb; };
   # nginx 1.30.9 (stable), ahead of the flake's nixpkgs pin, which carries 1.30.6.
