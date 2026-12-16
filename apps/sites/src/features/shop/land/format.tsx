@@ -7,9 +7,10 @@ import accessibility from "../ShopAccessibility.module.css";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import "./land.css";
 
-/** Any amount, even one over what a contract takes: this only prints it, and a listing may carry one. */
+/** Any amount, even one over what a contract takes: this only prints it, and a listing may carry one. A negative one is none. */
 export function manaText(wei: bigint | string): string {
-  return formatMana((typeof wei === "string" ? BigInt(wei) : wei) as ManaWei, { group: true });
+  const amount = typeof wei === "string" ? BigInt(wei) : wei;
+  return amount < 0n ? "\u2014" : formatMana(amount as ManaWei, { group: true });
 }
 
 /**

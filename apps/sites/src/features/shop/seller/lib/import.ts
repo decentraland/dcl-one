@@ -25,7 +25,7 @@ import {
   type Trade,
   type TradeCreation,
 } from "../../market/lib/trades";
-import type { WaitOptions } from "../../market/lib/tx";
+import { declined, TxRevertedError, type WaitOptions } from "../../market/lib/tx";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 
 /** How long an imported listing stays up: six months from the seller's confirmation. */
@@ -127,6 +127,51 @@ export async function postListingWithRetry(
   }
 }
 
+/**
+ * What is known of an old listing's cancellation while it is sent. `may-be-sent`: the wallet signed it or was asked to send it,
+ * so from here a lost answer proves nothing. `not-sent`: it can't have taken effect. `confirmed`: it is down.
+ */
+export type CancellationStep = "may-be-sent" | "not-sent" | "confirmed";
+
+/** `provider`, unchanged in what it is asked and answers, telling what that says of a cancellation sent through it. */
+function watched(provider: Eip1193Provider, on: (step: CancellationStep) => void): { provider: Eip1193Provider; ended(e: unknown): void } {
+  let signatures = 0;
+  let sends = 0;
+  const request: Eip1193Provider["request"] = async (args) => {
+    if (args.method === "eth_sendTransaction") {
+      // The wallet sends this one itself, so it counts from the moment it is asked.
+      sends += 1;
+      on("may-be-sent");
+      try {
+        return await provider.request(args);
+      } catch (e) {
+        // The wallet's own answer to this very request, with no signature out: nothing was sent.
+        if (signatures === 0 && sends === 1 && declined(e)) on("not-sent");
+        throw e;
+      }
+    }
+    const answer = await provider.request(args);
+    if (args.method === "eth_signTypedData_v4") {
+      signatures += 1;
+      on("may-be-sent");
+    }
+    return answer;
+  };
+  return {
+    provider: new Proxy(provider, {
+      get(target, key, receiver) {
+        if (key === "request") return request;
+        const value = Reflect.get(target, key, receiver) as unknown;
+        return typeof value === "function" ? (value.bind(target) as unknown) : value;
+      },
+    }),
+    // A receipt that says it reverted, of the only one there was. Any other error says nothing of what went out.
+    ended(e) {
+      if (signatures + sends === 1 && e instanceof TxRevertedError) on("not-sent");
+    },
+  };
+}
+
 /** The old listing was taken down but the new one did not post: the item is now unlisted. */
 /** What a creator is told when the old listing is gone but the Shop listing failed. */
 export const RELIST_FAILED_MESSAGE = "Your old listing was removed, but listing it in the Shop failed. List it again from My Store.";
@@ -184,6 +229,8 @@ export async function importListing(
     /** When the listing expires, as the seller confirmed it; six months from signing when not given. */
     expiresAtMs?: number;
     onPhase?: (phase: ImportPhase) => void;
+    /** What is known of the old listing's cancellation, as it happens. */
+    onCancellation?: (step: CancellationStep) => void;
     now?: () => number;
     wait?: WaitOptions;
     sleep?: (ms: number) => Promise<void>;
@@ -200,10 +247,17 @@ export async function importListing(
     });
     if (old) {
       opts.onPhase?.({ step: "cancelling" });
-      const cancelled = cancelTrade({ provider: opts.provider, review: opts.review, trade: old, wait: opts.wait });
+      const watch = watched(opts.provider, (step) => opts.onCancellation?.(step));
+      const cancelled = cancelTrade({ provider: watch.provider, review: opts.review, trade: old, wait: opts.wait });
       opts.onPhase?.({ step: "confirming-cancel" });
-      await cancelled;
+      try {
+        await cancelled;
+      } catch (e) {
+        watch.ended(e);
+        throw e;
+      }
       removedOld = true;
+      opts.onCancellation?.("confirmed");
     }
   }
   try {

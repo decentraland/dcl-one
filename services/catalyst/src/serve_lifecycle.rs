@@ -156,7 +156,13 @@ pub(super) async fn run_http(
     .with_graceful_shutdown(async move {
         wait_for_shutdown(shutdown, catalog.badges.warn_ahead_of_code()).await;
         comms::archipelago::shutdown(&connector_lifecycle).await;
-        let aborted = shutdown_jobs.shutdown(JOBS_SHUTDOWN_TIMEOUT).await;
+        let (aborted, credits) = tokio::join!(
+            shutdown_jobs.shutdown(JOBS_SHUTDOWN_TIMEOUT),
+            tokio::time::timeout(JOBS_SHUTDOWN_TIMEOUT, connector_lifecycle.logins.shutdown()),
+        );
+        if credits.is_err() {
+            tracing::warn!("login credits exceeded the shutdown budget");
+        }
         if !aborted.is_empty() {
             tracing::warn!(?aborted, "jobs aborted at shutdown");
         }

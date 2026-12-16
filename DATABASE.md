@@ -8133,7 +8133,11 @@ every page, returns `mirroredTrades` and `localTrades`: the rows of
   row another transaction holds, so writers neither wait on each other nor
   fail to serialize under a REPEATABLE READ default, and an import batch
   holds only its own rows until it commits.
-- Fold: the `trades-count-fold` leased job, every 60 s in the index process.
+- The leased `trades-count-fold` job checks for a second visible journal row
+  every 60 seconds in the index process. An idle pass registers a zero
+  increment on the folded-delta counter and ends after this probe.
+  A concurrent commit is included in exact reads and the next probe.
+  When at least two rows are visible, the fold rechecks under its usual lock.
   One transaction pins READ COMMITTED, takes the advisory transaction lock
   keyed `hashtextextended('shop.trades_count_deltas', 0)`, then in one
   statement deletes the rows its snapshot sees, when there are two or more,
@@ -12489,7 +12493,11 @@ Socket.IO sessions hold the requests they create on the replica that owns
 the connection. The gateway consistently routes Engine.IO polling and
 upgrades by client address. While the replica has bound requests, it checks
 their live validation and outcome state through one primary-key batch query
-per 500 ms pass. The socket and HTTP poll share a row-locked outcome claim.
+per 500 ms pass. With no bindings, the worker checks the local registry
+once a minute without querying PostgreSQL. An insertion wakes it early.
+Idle time falls outside the measured pass, so the job reports completed
+checks without recording an idle minute as work.
+The socket and HTTP poll share a row-locked outcome claim.
 If the socket cannot queue the event, the claim rolls back for HTTP pickup.
 
 Workload: a sign-in is one create, one or two recover reads, a validation mark
@@ -16642,8 +16650,16 @@ no-argument triggers become inert. Steps and object installation commit in one
 transaction, so concurrent writers cannot observe partially installed triggers.
 Existing rows and revisions are preserved.
 
-Each replica probes these four scalar revisions every 5 seconds. Unchanged
-revisions cause no catalogue/page scans. A changed world-index or pick revision
+Each replica probes the world index, active packs and Camera every 5 seconds.
+For Shop, the first nonempty anonymous catalogue read with caching enabled
+checks the pick revision. All pages on the replica share this check for 5
+seconds from its start. The first read after expiry checks again before using
+cached counts, even after a long idle period. Idle replicas do no pick checks.
+Signed and uncached reads fetch counts directly. A failed check logs a warning,
+keeps the last revision and allows a retry in the next window. Cancelling the
+request during the check leaves it due. The gate releases before page refill.
+
+Unchanged revisions cause no catalogue/page scans. A changed world-index or pick revision
 makes existing pages eligible for request-driven refill; retained pages provide
 an outage fallback. In-flight fills retain the generation they started with and
 cannot become current after a later observed revision. Active packs reload their
@@ -16652,18 +16668,22 @@ share a mutex. Camera reloads the complete retained overlay only at startup or
 changed revision; local moderation/deletion callbacks re-read their touched hashes
 under the same reload gate, and do not acknowledge the full-set revision. SQL
 errors do not acknowledge a revision or destroy an existing
-display value. Cached hits do not acquire a SQL connection. Catalogue publication
+display value. Within the probe window a pick cache hit acquires no SQL
+connection for its counts. Catalogue publication
 and order-book keys continue to govern the other catalogue page inputs.
 
 The healthy convergence interval is the 5-second probe interval plus successful
-query and requested-page refill time. Probes have a 5-second timeout; this is a
-work budget, not a freshness guarantee under SQL outage or pool exhaustion.
+query and requested-page refill time under continuous demand. The pick probe
+has up to 2.5 seconds within the 5-second total wait and refill budget.
+Background probes have a 5-second timeout. SQL outages or pool exhaustion
+can delay convergence.
 World-index and pick refills coalesce requests for the same key; unrelated keys
 can fill concurrently through the existing pool. Their memos retain a bounded
 number of inactive entries and release excess entries after active fills settle
 or are cancelled. Active packs retain their domain reload gate. All three have
 a 5-second total wait/refill budget and a transaction-local SQL statement budget
-capped at 2.5 seconds, preserving a shorter configured budget. Existing job state reports follower errors. Public metadata projections can serve
+capped at 2.5 seconds, preserving a shorter configured budget. Existing job
+state reports background follower errors. Public metadata projections can serve
 retained data during an outage. Content and Explore denylist projections reload
 at 5-second intervals; remote denylist sources keep their independent schedules.
 
