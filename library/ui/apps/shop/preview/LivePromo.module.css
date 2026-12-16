@@ -77,56 +77,26 @@
   text-transform: uppercase;
   white-space: pre-line;
 }
+/* The design system's primary button, as the picture under it draws it. A span, since the whole card is the link. */
 .cta {
   pointer-events: auto;
-  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   height: 40px;
   padding: 0 18px;
   border-radius: var(--dcl-radius-sm);
-  background: linear-gradient(
-    180.93deg,
-    var(--dcl-primary-alt-primary-alt) 2.82%,
-    var(--dcl-primary-primary) 97.47%
-  );
+  background: var(--dcl-primary-primary);
   color: var(--dcl-neutrals-snow);
   font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.046em;
   text-transform: uppercase;
   white-space: nowrap;
-  transition: filter 0.15s ease;
-}
-.cta::before {
-  content: '';
-  position: absolute;
-  inset: -6px;
-  border-radius: calc(var(--dcl-radius-sm) + 6px);
-  padding: 2px;
-  background: linear-gradient(
-    180.93deg,
-    var(--dcl-primary-alt-primary-alt) 2.82%,
-    var(--dcl-primary-primary) 97.47%
-  );
-  -webkit-mask:
-    linear-gradient(var(--dcl-neutrals-white) 0 0) content-box,
-    linear-gradient(var(--dcl-neutrals-white) 0 0);
-  -webkit-mask-composite: xor;
-  mask:
-    linear-gradient(var(--dcl-neutrals-white) 0 0) content-box,
-    linear-gradient(var(--dcl-neutrals-white) 0 0);
-  mask-composite: exclude;
-  opacity: 0;
-  transition: opacity 0.15s ease;
-  pointer-events: none;
+  transition: background-color 0.15s ease;
 }
 .cta:hover {
-  filter: brightness(1.08);
-}
-.cta:hover::before {
-  opacity: 1;
+  background: var(--dcl-primary-primary-light-1);
 }
 .root:focus-visible {
   outline: 2px solid var(--dcl-primary-primary);
