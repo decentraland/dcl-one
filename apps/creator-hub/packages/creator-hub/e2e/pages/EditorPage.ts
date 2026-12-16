@@ -9,13 +9,22 @@ const IMPORT_TIMEOUT = 120_000;
 export class EditorPage {
   constructor(private readonly page: Page) {}
 
-  /** Waits until the editor and inspector iframe are interactive and the install backdrop is gone. */
+  /**
+   * Waits until the editor and inspector iframe are interactive: the dependencies are installed
+   * and the covers over the editor are gone.
+   */
   async waitReady() {
     await expect(this.page.locator('[data-testid="editor-page"]')).toBeVisible({
       timeout: SCENE_READY_TIMEOUT,
     });
-    await expect(this.page.locator('[data-testid="editor-page-iframe"]')).toBeVisible();
+    await expect(this.page.locator('[data-testid="editor-page-iframe"]')).toBeVisible({
+      timeout: SCENE_READY_TIMEOUT,
+    });
     await expect(this.page.locator('[data-testid="install-backdrop"]:visible')).toHaveCount(0, {
+      timeout: SCENE_READY_TIMEOUT,
+    });
+    // Opening a scene can switch the renderer; this covers the iframe until it is ready again.
+    await expect(this.page.locator('.reload-overlay')).toHaveCount(0, {
       timeout: SCENE_READY_TIMEOUT,
     });
   }
