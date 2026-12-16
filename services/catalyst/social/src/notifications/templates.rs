@@ -173,6 +173,15 @@ pub fn render(
         "shopEmailAssets": config.shop_email_assets_url,
     });
     super::assets::resolve_icon(&mut ctx["metadata"], &config.notifications_cdn_url);
+    // Same-origin poster paths are usable in the app, but email has no node origin.
+    if matches!(
+        kind,
+        "event_approved" | "event_rejected" | "events_started" | "events_starts_soon"
+    ) && let Some(image) = ctx["metadata"].get_mut("image")
+        && image.as_str().is_some_and(|url| url.starts_with('/'))
+    {
+        *image = Json::Null;
+    }
     let r = &*REGISTRIES;
     let subject = r
         .subjects
@@ -342,9 +351,11 @@ mod tests {
                 .unwrap()
                 .content
             };
-            let without_poster = render_event("");
-            assert!(without_poster.contains("Local event"), "{kind}");
-            assert!(!without_poster.contains("<img"), "{kind}");
+            for unavailable in ["", "/events-assets-099ac00/poster/a.webp"] {
+                let without_poster = render_event(unavailable);
+                assert!(without_poster.contains("Local event"), "{kind}");
+                assert!(!without_poster.contains("<img"), "{kind}: {unavailable}");
+            }
             assert!(
                 render_event(poster).contains(&format!("src=\"{poster}\"")),
                 "{kind}"

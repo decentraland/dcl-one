@@ -849,7 +849,7 @@ export interface components {
             finish_at?: string | null;
             highlighted: boolean;
             id: string;
-            /** @description Public event image. Generated default posters are absolute URLs under the configured events base URL, including any mount prefix. */
+            /** @description Public event image. The bundled World-event poster uses the node's events asset mount under `PUBLIC_URL`, including any mount prefix. Without `PUBLIC_URL`, it is the same-origin path `/events/assets/event-default.webp`. */
             image?: string | null;
             image_vertical?: string | null;
             latest_attendees: string[];
