@@ -58,7 +58,7 @@ const LANDING_SHED_LOG_INTERVAL: Duration = Duration::from_secs(60);
 pub struct FileCache {
     root: PathBuf,
     max_bytes: u64,
-    usage: Mutex<Usage>,
+    accounting: Mutex<Accounting>,
     // Only the final rename and the eviction check need to exclude each other.
     mutations: [Mutex<()>; 64],
     touched: Mutex<HashSet<String>>,
@@ -75,7 +75,7 @@ struct ScanState {
 
 #[derive(Default)]
 struct Scan {
-    entries: Vec<(PathBuf, SystemTime, u64)>,
+    entries: HashMap<PathBuf, (SystemTime, u64)>,
     skipped: usize,
 }
 
@@ -101,6 +101,42 @@ pub struct Usage {
     pub entries: u64,
 }
 
+#[derive(Default)]
+struct Accounting {
+    usage: Usage,
+    // Only active during inventory and eviction. The last mutation of each key
+    // supersedes whatever the walk saw, even if the walk missed the key.
+    changes: Option<HashMap<PathBuf, Option<u64>>>,
+}
+
+impl Accounting {
+    fn changed(&mut self, path: &Path, old: Option<u64>, new: Option<u64>) {
+        if let Some(changes) = &mut self.changes {
+            changes.insert(path.to_owned(), new);
+        }
+        if let Some(len) = old {
+            self.removed(len);
+        }
+        if let Some(len) = new {
+            self.usage.bytes += len;
+            self.usage.entries += 1;
+        }
+    }
+
+    fn removed(&mut self, len: u64) {
+        // Files on disk at startup can predate the first inventory.
+        self.usage.bytes = self.usage.bytes.saturating_sub(len);
+        self.usage.entries = self.usage.entries.saturating_sub(1);
+    }
+}
+
+fn file_size(path: &Path) -> Option<u64> {
+    std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|md| md.is_file())
+        .map(|md| md.len())
+}
+
 /// A relative key is a `/`-separated path of plain segments: no empty, `.`
 /// or `..` segment, no backslash, no NUL, at most `MAX_DEPTH` deep.
 pub fn valid_rel(rel: &str) -> bool {
@@ -118,7 +154,7 @@ impl FileCache {
         Self {
             root,
             max_bytes,
-            usage: Mutex::default(),
+            accounting: Mutex::default(),
             mutations: std::array::from_fn(|_| Mutex::new(())),
             touched: Mutex::new(HashSet::new()),
             maintenance: Arc::default(),
@@ -136,7 +172,7 @@ impl FileCache {
 
     /// Counters maintained by eviction passes and landings; no filesystem work.
     pub fn usage_snapshot(&self) -> Usage {
-        *self.usage.lock()
+        self.accounting.lock().usage
     }
 
     fn mutation(&self, path: &Path) -> &Mutex<()> {
@@ -149,10 +185,11 @@ impl FileCache {
 
     fn install(&self, tmp: &Path, target: &Path, len: usize) -> Result<()> {
         let _guard = self.mutation(target).lock();
+        let old = file_size(target);
         std::fs::rename(tmp, target).with_context(|| format!("landing {}", target.display()))?;
-        let mut usage = self.usage.lock();
-        usage.bytes += len as u64;
-        usage.entries += 1;
+        self.accounting
+            .lock()
+            .changed(target, old, Some(len as u64));
         Ok(())
     }
 
@@ -216,7 +253,7 @@ impl FileCache {
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        match std::fs::rename(&src, target) {
+        match self.move_out(&src, &target) {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e),
@@ -269,11 +306,19 @@ impl FileCache {
         false
     }
 
+    fn move_out(&self, path: &Path, target: &Path) -> std::io::Result<()> {
+        let _guard = self.mutation(path).lock();
+        let old = file_size(path);
+        std::fs::rename(path, target)?;
+        self.accounting.lock().changed(path, old, None);
+        Ok(())
+    }
+
     /// Moves whatever is at `path`, a file or a directory, out of the store
     /// and removes it.
     fn evict_path(&self, path: &Path) -> std::io::Result<()> {
         let target = self.evicted_dir().join(uuid::Uuid::new_v4().to_string());
-        std::fs::rename(path, &target)?;
+        self.move_out(path, &target)?;
         if target.is_dir() {
             let _ = std::fs::remove_dir_all(&target);
         } else {
@@ -364,21 +409,25 @@ impl FileCache {
 
     pub fn evict_file(&self, path: &Path) -> std::io::Result<()> {
         let target = self.evicted_dir().join(uuid::Uuid::new_v4().to_string());
-        std::fs::rename(path, &target)?;
+        self.move_out(path, &target)?;
+        Self::unlink_evicted(&target);
+        Ok(())
+    }
+
+    fn unlink_evicted(target: &Path) {
         // Once renamed, this entry no longer consumes the store budget.
         // A later transient sweep retries any failed unlink.
-        if let Err(error) = std::fs::remove_file(&target)
+        if let Err(error) = std::fs::remove_file(target)
             && error.kind() != std::io::ErrorKind::NotFound
         {
             tracing::warn!(path = %target.display(), %error, "cache eviction unlink deferred");
         }
-        Ok(())
     }
 
     #[cfg(test)]
     fn usage(&self) -> Usage {
         let mut usage = Usage::default();
-        for (_, _, len) in self.scan().unwrap().entries {
+        for (_, len) in self.scan().unwrap().entries.into_values() {
             usage.bytes += len;
             usage.entries += 1;
         }
@@ -412,78 +461,114 @@ impl FileCache {
                 } else if md.is_file()
                     && let Some(modified) = scan.readable(md.modified(), &path)
                 {
-                    scan.entries.push((path, modified, md.len()));
+                    scan.entries.insert(path, (modified, md.len()));
                 }
             }
         }
         Ok(scan)
     }
 
-    /// An entry already quarantined counts toward the budget reduction, but
-    /// only files removed by this pass count toward the reported savings.
-    fn evict_scanned(
-        &self,
-        mut entries: Vec<(PathBuf, SystemTime, u64)>,
-        before: Usage,
-    ) -> Result<Usage> {
-        let mut total: u64 = entries.iter().map(|e| e.2).sum();
-        let mut remaining = entries.len() as u64;
+    // The maintenance guard permits one inventory at a time. Never hold a
+    // mutation lock while walking or sorting the store.
+    fn inventory(&self) -> Result<Scan> {
+        self.accounting.lock().changes = Some(HashMap::new());
+        self.scan().inspect_err(|_| {
+            self.accounting.lock().changes = None;
+        })
+    }
+
+    fn evict_scanned(&self, mut entries: HashMap<PathBuf, (SystemTime, u64)>) -> Result<Usage> {
+        let mut total: u64 = entries.values().map(|e| e.1).sum();
+        {
+            // Finish any rename whose new file the scan could already see.
+            let _guards = self.mutations.each_ref().map(Mutex::lock);
+            let mut accounting = self.accounting.lock();
+            let mut count = entries.len() as u64;
+            for (path, current) in accounting.changes.take().unwrap_or_default() {
+                if let Some((_, old)) = entries.remove(&path) {
+                    total -= old;
+                    count -= 1;
+                }
+                if let Some(len) = current {
+                    total += len;
+                    count += 1;
+                }
+            }
+            accounting.usage = Usage {
+                bytes: total,
+                entries: count,
+            };
+            if total <= self.max_bytes {
+                return Ok(Usage::default());
+            }
+            // Writes and explicit removals during eviction update the live
+            // totals directly. Skip those paths when visiting old candidates.
+            accounting.changes = Some(HashMap::new());
+        }
+        let result = self.evict_candidates(entries);
+        self.accounting.lock().changes = None;
+        result
+    }
+
+    fn evict_candidates(&self, entries: HashMap<PathBuf, (SystemTime, u64)>) -> Result<Usage> {
         let mut freed = Usage::default();
+        let mut entries: Vec<_> = entries.into_iter().collect();
+        entries.sort_by_key(|(_, (mtime, _))| *mtime);
+        let now = SystemTime::now();
         let mut failure = None;
-        if total > self.max_bytes {
-            entries.sort_by_key(|e| e.1);
-            let now = SystemTime::now();
-            for (path, mtime, len) in entries {
-                if total <= self.max_bytes {
+        for (path, (mtime, len)) in entries {
+            if now.duration_since(mtime).unwrap_or_default() < EVICT_MIN_AGE {
+                break;
+            }
+            let guard = self.mutation(&path).lock();
+            {
+                let accounting = self.accounting.lock();
+                if accounting.usage.bytes <= self.max_bytes {
                     break;
                 }
-                if now.duration_since(mtime).unwrap_or_default() < EVICT_MIN_AGE {
-                    break;
+                if accounting
+                    .changes
+                    .as_ref()
+                    .is_some_and(|changes| changes.contains_key(&path))
+                {
+                    continue;
                 }
-                let _guard = self.mutation(&path).lock();
-                // A replacement landed after the scan. Its usage is already
-                // included in the landing delta below. Retire only the old entry.
-                match std::fs::symlink_metadata(&path) {
-                    Ok(md) if md.is_file() && md.len() == len && md.modified()? == mtime => {}
-                    Ok(_) => {
-                        total -= len;
-                        remaining -= 1;
-                        continue;
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        total -= len;
-                        remaining -= 1;
-                        continue;
-                    }
-                    Err(e) => {
-                        failure.get_or_insert_with(|| {
-                            anyhow::anyhow!("checking {}: {e}", path.display())
-                        });
-                        continue;
-                    }
+            }
+            match std::fs::symlink_metadata(&path) {
+                Ok(md) if md.is_file() && md.len() == len && md.modified()? == mtime => {}
+                Ok(md) if md.is_file() => continue,
+                Ok(_) => {
+                    self.accounting.lock().removed(len);
+                    continue;
                 }
-                match self.evict_file(&path) {
-                    Ok(()) => {
-                        freed.bytes += len;
-                        freed.entries += 1;
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.try_exists()? => {}
-                    Err(e) => {
-                        failure.get_or_insert_with(|| {
-                            anyhow::anyhow!("evicting {}: {e}", path.display())
-                        });
-                        continue;
-                    }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    self.accounting.lock().removed(len);
+                    continue;
                 }
-                total -= len;
-                remaining -= 1;
+                Err(e) => {
+                    failure
+                        .get_or_insert_with(|| anyhow::anyhow!("checking {}: {e}", path.display()));
+                    continue;
+                }
+            }
+            let target = self.evicted_dir().join(uuid::Uuid::new_v4().to_string());
+            match std::fs::rename(&path, &target) {
+                Ok(()) => {
+                    self.accounting.lock().removed(len);
+                    drop(guard);
+                    Self::unlink_evicted(&target);
+                    freed.bytes += len;
+                    freed.entries += 1;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.try_exists()? => {
+                    self.accounting.lock().removed(len);
+                }
+                Err(e) => {
+                    failure
+                        .get_or_insert_with(|| anyhow::anyhow!("evicting {}: {e}", path.display()));
+                }
             }
         }
-        // Preserve landings concurrent with the walk. As with replacements,
-        // over-counting is conservative and corrected by the next scan.
-        let mut usage = self.usage.lock();
-        usage.bytes = total + (usage.bytes - before.bytes);
-        usage.entries = remaining + (usage.entries - before.entries);
         failure.map_or(Ok(freed), Err)
     }
 
@@ -558,8 +643,8 @@ impl FileCache {
             if pressure {
                 state.last_pressure_attempt = Some(Instant::now());
             }
-            let scan = self.scan()?;
-            let freed = self.evict_scanned(scan.entries, before)?;
+            let scan = self.inventory()?;
+            let freed = self.evict_scanned(scan.entries)?;
             // An incomplete inventory must be retried on the next timer.
             state.last_success = (scan.skipped == 0).then(Instant::now);
             (
@@ -1324,14 +1409,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn landing_seen_by_the_walk_counts_once_even_after_replacement() {
+        let dir = tempdir("land-during-walk");
+        let store = cache(&dir, 15);
+        store.accounting.lock().changes = Some(HashMap::new());
+        store.land_blocking("new", &[0; 8]).unwrap();
+        store.land_blocking("new", &[0; 10]).unwrap();
+        let scan = store.scan().unwrap();
+        store.evict_scanned(scan.entries).unwrap();
+        let usage = store.usage_snapshot();
+        assert_eq!((usage.bytes, usage.entries), (10, 1));
+        assert_eq!(store.usage().bytes, usage.bytes);
+    }
+
+    #[test]
+    fn a_smaller_replacement_saves_the_older_entry_from_eviction() {
+        let dir = tempdir("shrink-after-walk");
+        let store = cache(&dir, 15);
+        let oldest = put(&store, "oldest", 10, EVICT_MIN_AGE * 3);
+        put(&store, "second", 10, EVICT_MIN_AGE * 2);
+        let scan = store.inventory().unwrap();
+        store.land_blocking("second", b"x").unwrap();
+        let freed = store.evict_scanned(scan.entries).unwrap();
+        assert_eq!(freed.entries, 0);
+        assert!(oldest.exists());
+        let usage = store.usage_snapshot();
+        assert_eq!((usage.bytes, usage.entries), (11, 2));
+        assert_eq!(store.usage().bytes, usage.bytes);
+    }
+
+    #[test]
     fn eviction_preserves_a_fresh_replacement_and_counts_it_once() {
         let dir = tempdir("evict-replaced");
         let store = cache(&dir, 4);
         let path = put(&store, "old", 10, EVICT_MIN_AGE * 2);
-        let before = store.usage_snapshot();
-        let scan = store.scan().unwrap();
+        let scan = store.inventory().unwrap();
         store.land_blocking("old", b"new").unwrap();
-        let freed = store.evict_scanned(scan.entries, before).unwrap();
+        let freed = store.evict_scanned(scan.entries).unwrap();
         assert_eq!(std::fs::read(path).unwrap(), b"new");
         assert_eq!((freed.bytes, freed.entries), (0, 0));
         let usage = store.usage_snapshot();
@@ -1344,11 +1458,11 @@ pub(crate) mod tests {
         let store = cache(&dir, 10);
         let old = put(&store, "old", 10, EVICT_MIN_AGE * 3);
         let keep = put(&store, "keep", 10, EVICT_MIN_AGE * 2);
-        let scan = store.scan().unwrap();
+        let scan = store.inventory().unwrap();
         // A directory in place of the file makes the unlink fail after rename.
         std::fs::remove_file(&old).unwrap();
         std::fs::create_dir(&old).unwrap();
-        let freed = store.evict_scanned(scan.entries, Usage::default()).unwrap();
+        let freed = store.evict_scanned(scan.entries).unwrap();
         assert_eq!((freed.entries, freed.bytes), (0, 0));
         assert!(old.is_dir());
         store.evict_file(&old).unwrap();
@@ -1407,9 +1521,9 @@ pub(crate) mod tests {
         let gone = put(&store, "0/a", 100, Duration::from_secs(4 * 3600));
         let kept = put(&store, "0/b", 100, Duration::from_secs(3 * 3600));
         put(&store, "1/c", 100, Duration::from_secs(2 * 3600));
-        let scanned = store.scan().unwrap().entries;
+        let scanned = store.inventory().unwrap().entries;
         std::fs::remove_file(&gone).unwrap();
-        let freed = store.evict_scanned(scanned, Usage::default()).unwrap();
+        let freed = store.evict_scanned(scanned).unwrap();
         assert_eq!(freed.bytes, 0);
         assert!(kept.exists());
         let usage = store.usage_snapshot();
