@@ -15,7 +15,7 @@ import { landChainId } from "@/data/lib/shop/land-chain";
 import { useEthereumByEmail } from "./capability";
 import { webSendLock } from "./lock";
 import { EthereumPurchaseStore, IDLE, type PurchaseDeps } from "./purchase";
-import { pageRecords, recordsOf, type RecordStore, type SendRecord } from "./records";
+import { pageRecords } from "./records";
 import { forgetWalletsExcept } from "./thirdweb";
 import { useEthereumUsd } from "./usd";
 import { purchaseKey, type EthereumPurchase } from "./venue";
@@ -99,9 +99,12 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
     const { signedInAs, ...base } = env ?? siteEnv();
     const signedIn = () => signedInAs()?.toLowerCase() === account!.toLowerCase();
     return purchaseStore(purchase!, account!, { ...base, chainId, signedIn, provider: () => host?.provider?.() ?? null });
-    // A purchase is the same purchase while its key is: a new object for the same item reuses its store.
+    // A purchase is the same purchase while its key is: a new object for the same item reuses its store, which adopts it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, account, chainId, purchase && chainId !== null ? purchaseKey(purchase, chainId) : null, host, env]);
+  useEffect(() => {
+    if (store && purchase) store.adopt(purchase);
+  }, [store, purchase]);
   useEffect(() => {
     if (!store) return;
     const { signedInAs } = env ?? siteEnv();
@@ -126,13 +129,4 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
     mustStayOpen: view.mustStayOpen,
     busy: view.busy,
   };
-}
-
-/**
- * This purchase's records as this browser keeps them, from storage alone (no RPC, no SDK): what the item page shows
- * after a reload, before the hook has read any receipt. Null when there are none.
- */
-export function persistedEthereumSend(account: string, purchase: EthereumPurchase, chainId: EthereumChainId = landChainId() as EthereumChainId, records: RecordStore = pageRecords): SendRecord[] | null {
-  const mine = recordsOf(records.show(account), purchaseKey(purchase, chainId)).filter((r) => r.outcome !== "refused");
-  return mine.length > 0 ? mine : null;
 }

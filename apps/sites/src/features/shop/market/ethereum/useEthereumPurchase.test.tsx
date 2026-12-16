@@ -3,15 +3,17 @@ import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
+import { parseAbi } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
-import { manaToken } from "@shop/market/lib/contracts";
+import { ERC721_ABI, LEGACY_MARKETPLACE, manaToken } from "@shop/market/lib/contracts";
 import { registerBoundSender } from "@shop/market/lib/intentProvider";
 import { NAME_PRICE_WEI, registrarAbi } from "@shop/names/name";
 import { clearIdentity } from "@/data/lib/auth/session";
 import { createEthereumSender } from "./sender";
 import { ERC20_READS, fakeChain, installChain, memoryRecords, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
+import { persistedEthereumSend } from "./persisted";
 import type { EthereumPurchase } from "./venue";
 
 const capability = vi.hoisted(() => ({ on: false }));
@@ -23,8 +25,9 @@ vi.mock("@dcl/one-ui/apps/shop/wallet-account", () => ({
   useShopWallet: () => ({ session: { kind: "web2", account: wallet.account }, host: wallet.host }),
 }));
 
-const { persistedEthereumSend, resetEthereumPurchasesForTests, useEthereumPurchase } = await import("./useEthereumPurchase");
+const { resetEthereumPurchasesForTests, useEthereumPurchase } = await import("./useEthereumPurchase");
 
+const ORDER = parseAbi(["function orderByAssetId(address,uint256) view returns (bytes32,address,address,uint256,uint256)"]);
 const NAME: EthereumPurchase = { kind: "name", name: "juanito", item: { name: "juanito", kind: "NAME" } };
 
 describe("useEthereumPurchase", () => {
@@ -104,6 +107,26 @@ describe("useEthereumPurchase", () => {
       expect(forgetWalletsExcept).toHaveBeenLastCalledWith(other);
       switchTo(null);
       expect(forgetWalletsExcept).toHaveBeenLastCalledWith(null);
+    });
+
+    it("should make its next review from the listing as the page holds it now", async () => {
+      const { env } = paying();
+      const parcel = (price: string): EthereumPurchase => ({ kind: "legacy", order: { contractAddress: landNetwork(TEST_CHAIN).land, tokenId: "7", price, chainId: TEST_CHAIN }, item: { name: "Parcel", kind: "LAND" } });
+      const listedAt = (price: bigint) => {
+        const book = LEGACY_MARKETPLACE[TEST_CHAIN]!.address;
+        const seller = `0x${"5e".repeat(20)}` as const;
+        scriptCall(chain, book, ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, seller, landNetwork(TEST_CHAIN).land, price, 4_000_000_000n]);
+        scriptCall(chain, landNetwork(TEST_CHAIN).land, ERC721_ABI, "ownerOf", seller);
+      };
+      listedAt(5n);
+      const { result, rerender } = renderHook(({ purchase }) => useEthereumPurchase(purchase, env), { wrapper, initialProps: { purchase: parcel("5") } });
+      await waitFor(() => expect(result.current.review?.price).toBe(5n));
+      listedAt(9n);
+      rerender({ purchase: parcel("9") });
+      // The one on screen is what it was made from, until the page asks again.
+      expect(result.current.review?.price).toBe(5n);
+      act(() => result.current.refresh());
+      await waitFor(() => expect(result.current.review?.price).toBe(9n));
     });
 
     it.each([

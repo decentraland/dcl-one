@@ -128,9 +128,17 @@ export class EthereumPurchaseStore {
   private turn = 0;
 
   constructor(
-    readonly purchase: EthereumPurchase,
+    private purchase: EthereumPurchase,
     private readonly deps: PurchaseDeps,
   ) {}
+
+  /**
+   * Takes the page's newer object for this same purchase: the listing's price, order, quote or fingerprint may have
+   * changed. The next review is made from it; a review on screen, and what was confirmed, keep the one they were made from.
+   */
+  adopt(purchase: EthereumPurchase): void {
+    this.purchase = purchase;
+  }
 
   get key(): string {
     return purchaseKey(this.purchase, this.deps.chainId);
