@@ -56,6 +56,7 @@ export function sendEthereumOffer({ account, chainId, turn, closed, check, appro
       closed.throwIfAborted();
       // The approval can take minutes: the offers and the allowance are read again, and nothing is signed unless they hold.
       await check();
+      closed.throwIfAborted();
       if (!(await covered())) throw new OfferStoppedError("Your MANA authorization changed, so the offer wasn't sent. Check the amounts and send it again.");
       closed.throwIfAborted();
       const trade = await sign();
@@ -77,18 +78,30 @@ async function postOnce(trade: TradeCreation, post: EthereumOfferSteps["post"]):
   }
 }
 
+/** The account's open offer on the token, as the node has it: the one that was signed here, another one, or none. */
+export type HeldOffer = "this" | "another" | "none";
+
 /**
- * Posts again an offer nobody answered for, unless `isOut` finds it among the account's open ones. Never signs. The node
- * takes one offer of an account on each token: a 409 to this same one says that the first post arrived.
+ * Posts again an offer nobody answered for, unless `held` finds that the first post arrived. Never signs. The node takes one
+ * offer of an account on each token, so a 409 says that it has one, and `held` which: another, made elsewhere, stops this one.
  */
-export function sendAgain({ account, chainId, turn, closed, trade, isOut, post }: Pick<EthereumOfferSteps, "account" | "chainId" | "turn" | "closed" | "post"> & { trade: TradeCreation; isOut(): Promise<boolean> }): Promise<EthereumOfferEnd> {
-  return turn(account, chainId, async () => {
-    if (await isOut()) return { kind: "sent" };
-    // Closed meanwhile, the turn is somebody else's: it isn't posted behind their back.
-    closed.throwIfAborted();
-    return postOnce(trade, post).catch((error: unknown) => {
-      if (error instanceof OfferRefusedError && error.status === 409) return { kind: "sent" };
-      throw error;
-    });
-  }, closed);
+export function sendAgain({ account, chainId, turn, closed, trade, held, post }: Pick<EthereumOfferSteps, "account" | "chainId" | "turn" | "closed" | "post"> & { trade: TradeCreation; held(): Promise<HeldOffer> }): Promise<EthereumOfferEnd> {
+  const another = () => new OfferStoppedError("You have another offer on this, so this one wasn't sent.");
+  return turn(
+    account,
+    chainId,
+    async () => {
+      const before = await held();
+      if (before === "this") return { kind: "sent" };
+      if (before === "another") throw another();
+      // Closed meanwhile, the turn is somebody else's: it isn't posted behind their back.
+      closed.throwIfAborted();
+      return postOnce(trade, post).catch(async (error: unknown) => {
+        if (!(error instanceof OfferRefusedError) || error.status !== 409) throw error;
+        if ((await held()) === "this") return { kind: "sent" };
+        throw another();
+      });
+    },
+    closed,
+  );
 }

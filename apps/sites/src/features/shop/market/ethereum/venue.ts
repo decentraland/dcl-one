@@ -20,7 +20,7 @@ import { onChain, type SendRecord } from "./records";
 export type LegacyOrderInput = { contractAddress: string; tokenId: string; price: string; chainId: number; marketplaceAddress?: string | null };
 
 export type EthereumPurchase =
-  /** `fingerprint`: an Estate's, read when its dialog opened (`readEstateFingerprint`); none for anything else. */
+  /** `fingerprint`: an Estate's, read when its dialog opened (`readEstateAsShown`); none for anything else. */
   | { kind: "legacy"; order: LegacyOrderInput; fingerprint?: Hex | null; item: ShopEthereumItem }
   /** `manaQuote`: the node's MANA quote for a USD-pegged trade, as the page holds it. */
   | { kind: "trade"; trade: Trade; manaQuote?: ManaWei | null; item: ShopEthereumItem }
