@@ -25,10 +25,17 @@ function ratio(a: RGB, b: RGB): number {
 const toHex = (rgb: RGB) =>
   '#' + rgb.map((c) => Math.round(c).toString(16).padStart(2, '0')).join('')
 
-/** `color` with `amount` (0 to 1) of white laid over it, as a hex color; a color that is not hex comes back as given. */
+/** Composite two opaque hex colours in sRGB, as the modal's layers do. */
+export function mixColors(color: string, overlay: string, amount: number): string {
+  const base = hexRGB(color)
+  const top = hexRGB(overlay)
+  if (!base || !top) return color
+  const mix = (i: 0 | 1 | 2) => base[i] + (top[i] - base[i]) * amount
+  return toHex([mix(0), mix(1), mix(2)])
+}
+
 export function mixWithWhite(color: string, amount: number): string {
-  const rgb = hexRGB(color)
-  return rgb ? toHex(rgb.map((c) => c + (255 - c) * amount) as unknown as RGB) : color
+  return mixColors(color, '#ffffff', amount)
 }
 
 /** The WCAG contrast ratio of two hex colors, or undefined when either is not a hex color. */
@@ -58,11 +65,8 @@ export function readableOnDark(
   return '#ffffff'
 }
 
-/** Whether light or dark text reads better on a hex background; light when it is not hex. */
-export function textToneOn(background: string, dark: string): 'light' | 'dark' {
-  const onWhite = contrastRatio('#ffffff', background),
-    onDark = contrastRatio(dark, background)
-  return onWhite !== undefined && onDark !== undefined && onWhite < 4.5 && onDark > onWhite
-    ? 'dark'
-    : 'light'
+/** Keep white when it passes. Black reaches 4.5:1 on every background where white falls short. */
+export function textToneOn(background: string): 'light' | 'dark' {
+  const contrast = contrastRatio('#ffffff', background)
+  return contrast !== undefined && contrast < 4.5 ? 'dark' : 'light'
 }

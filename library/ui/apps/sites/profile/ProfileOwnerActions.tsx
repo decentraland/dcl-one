@@ -15,7 +15,7 @@ import {
   MenusShare
 } from '../../../foundations/icons'
 import { palette } from '../../../foundations/colors/colors'
-import { mixWithWhite, readableOnDark } from '../../../components/ProfilePic/nameColor'
+import { mixColors, mixWithWhite, readableOnDark } from '../../../components/ProfilePic/nameColor'
 
 import {
   useEffect,
@@ -29,8 +29,12 @@ import {
 } from 'react'
 import styles from './ProfileOwnerActions.module.css'
 
-// The card's brand surface, and the same under a hovered row's White 10.
-const NAME_SURFACES = [palette.brand.purpleDark, mixWithWhite(palette.brand.purpleDark, 0.1)]
+// The titled modal's lower glow peaks at its bottom edge, 12% from the centre of a 30% radius.
+const glow = mixColors(palette.brand.purpleDark, palette.rarities.mythic, 0.42 * (1 - 12 / 30))
+const NAME_SURFACES = [palette.brand.purpleDark, glow].flatMap((surface) => [
+  surface,
+  mixWithWhite(surface, 0.1)
+])
 
 /** The member's colour, lifted toward white only as far as the name needs to read on the card and its hover. */
 function readableNameColor(color: string): string {

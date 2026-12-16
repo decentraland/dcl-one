@@ -24,6 +24,8 @@ describe('when loading more Profile friends on scroll fails', () => {
         innerScroll: number
         titleShift: number
         closeShift: number
+        fadeBottom: string
+        initialColor: string
         retryClipped: boolean
         rowsAfterRetry: number
       }>(`(async () => {
@@ -50,11 +52,16 @@ describe('when loading more Profile friends on scroll fails', () => {
       const dialogBox = dialog.getBoundingClientRect();
       dialog.scrollTop = 100;
       list.scrollTop = 100;
+      await settle();
+      const area = dialog.querySelector('[data-more-below]');
+
       const result = {
         outerScroll: dialog.scrollTop,
         innerScroll: list.scrollTop,
         titleShift: title.getBoundingClientRect().top - initialTitleTop,
         closeShift: close.getBoundingClientRect().top - initialCloseTop,
+        fadeBottom: getComputedStyle(area, '::after').bottom,
+        initialColor: getComputedStyle(list.querySelector('[data-initial-tone="dark"] [aria-hidden="true"]')).color,
         retryClipped: retryBox.bottom > Math.min(dialogBox.bottom, innerHeight)
       };
       retry.click();
@@ -66,12 +73,47 @@ describe('when loading more Profile friends on scroll fails', () => {
         outerScroll: 0,
         titleShift: 0,
         closeShift: 0,
+        fadeBottom: '0px',
+        initialColor: 'rgb(0, 0, 0)',
         retryClipped: false,
         rowsAfterRetry: 41
       })
       expect(geometry.innerScroll).toBeGreaterThan(0)
     }
   )
+})
+
+describe('when the viewport is shorter than the friends dialog', () => {
+  it('fits two rows and allows scrolling the list', async () => {
+    await browser.session.send('Emulation.setDeviceMetricsOverride', {
+      width: 844,
+      height: 300,
+      deviceScaleFactor: 1,
+      mobile: false
+    })
+    await browser.session.navigate(browser.origin)
+    const layout = await browser.evaluate<{
+      height: number
+      twoRows: number
+      scrolled: boolean
+      fadeBottom: string
+    }>(`(async () => {
+      const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      for (let i = 0; i < 120 && !document.querySelector('main button'); i++) await settle();
+      document.querySelector('main button').click();
+      await settle();
+      const list = document.querySelector('dialog[open] ul');
+      const rows = list.querySelectorAll('li');
+      const twoRows = rows[1].getBoundingClientRect().bottom - rows[0].getBoundingClientRect().top;
+      const fadeBottom = getComputedStyle(document.querySelector('[data-more-below]'), '::after').bottom;
+      list.scrollTop = list.scrollHeight;
+      return {height: list.clientHeight, twoRows, scrolled: list.scrollTop > 0, fadeBottom};
+    })()`)
+    expect(layout.twoRows).toBeGreaterThan(0)
+    expect(layout.height).toBeGreaterThanOrEqual(layout.twoRows)
+    expect(layout.scrolled).toBe(true)
+    expect(layout.fadeBottom).toBe('-24px')
+  })
 })
 
 describe('when a Profile friend row is hovered', () => {

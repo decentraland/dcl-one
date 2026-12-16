@@ -4,7 +4,8 @@ import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { contrastRatio, mixWithWhite } from '../../../components/ProfilePic/nameColor'
+import { palette } from '../../../foundations/colors/colors'
+import { contrastRatio, mixColors, mixWithWhite } from '../../../components/ProfilePic/nameColor'
 import { ProfileFriendsDialog } from './ProfileOwnerActions'
 
 function Link({ to, ...props }: ComponentProps<'a'> & { to: string }) {
@@ -74,8 +75,12 @@ describe('ProfileFriendsDialog', () => {
     const lee = screen.getByText('Lee').parentElement as HTMLElement
     const shown = lee.style.getPropertyValue('--name-color')
     expect(shown).not.toBe('#405eff')
-    expect(contrastRatio(shown, '#4c147c')).toBeGreaterThanOrEqual(4.5)
-    expect(contrastRatio(shown, mixWithWhite('#4c147c', 0.1))).toBeGreaterThanOrEqual(4.5)
+    const surface = palette.brand.purpleDark
+    const glow = mixColors(surface, palette.rarities.mythic, 0.252)
+    for (const background of [surface, glow]) {
+      expect(contrastRatio(shown, background)).toBeGreaterThanOrEqual(4.5)
+      expect(contrastRatio(shown, mixWithWhite(background, 0.1))).toBeGreaterThanOrEqual(4.5)
+    }
   })
 
   describe('with an IntersectionObserver', () => {

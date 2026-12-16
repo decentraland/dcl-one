@@ -23,11 +23,15 @@
 /* The fade over the card's last 80px while more of the list is below them, down to the card's bottom edge. */
 .listArea[data-more-below]::after {
   position: absolute;
-  inset: auto calc(-1 * var(--dcl-space-24)) calc(-1 * var(--dcl-space-24));
+  inset: auto calc(-1 * var(--dcl-space-24)) 0;
   block-size: 80px;
   background: linear-gradient(180deg, transparent, var(--dcl-transparencies-overlay-80));
   content: '';
   pointer-events: none;
+}
+
+.listArea[data-more-below]:last-child::after {
+  bottom: calc(-1 * var(--dcl-space-24));
 }
 
 .friends {
@@ -37,8 +41,8 @@
   min-block-size: 0;
   /* The titled card does not shrink its body, so the rows leave the viewport room for the rest of the card: its 16px
      margins, the 64px title bar, the gaps, the search, the bottom padding and a Try again under the rows (about
-     300px together). */
-  max-block-size: min(410px, calc(100dvh - 300px));
+     300px together). On short screens keep two rows and their gap, and let the card scroll. */
+  max-block-size: clamp(110px, 100dvh - 300px, 410px);
   margin: 0;
   padding: 0;
   overflow-y: auto;
