@@ -16,6 +16,14 @@
 .actions {
   gap: var(--dcl-space-24);
 }
+/* A title at the card's left edge, for a card that has no close-button: its buttons dismiss it. */
+.headingStart {
+  display: block;
+  font-size: var(--dcl-font-size-heading-3);
+  font-weight: var(--fw-semibold);
+  line-height: 1.25;
+  color: var(--dcl-text-primary);
+}
 /* The Explorer modal's title (heading/3): Inter SemiBold 22px, centred, clear of the close-button at its side. */
 .heading {
   display: block;
