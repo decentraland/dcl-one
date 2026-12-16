@@ -106,9 +106,10 @@ consumers the notifier fed over SNS read it next.
   the unblock (`user.unblock`) deletes it too. A notification reaches the
   listeners connected when it commits and nobody else: Postgres grants no
   privilege on `NOTIFY` or `LISTEN`, so every role that can connect to the
-  database can raise or release a flag while a writer is subscribed and
-  receives the identity columns announced on `social.client_events`; both
-  channels trust the database's roles, the node's own and the flagging
+  database can raise or release a flag on `credits.wallet_flags` while a
+  writer is subscribed. Each role can also receive the identity columns
+  announced on `social.client_events`. Both channels trust the database's
+  roles, the node's own and the flagging
   service's, and a flag raised while no listener is connected is not
   applied. A queue table under `GRANT INSERT` to one role, or a `SECURITY
   DEFINER` writer, would name the flag's writer and keep the flags raised

@@ -92,9 +92,19 @@ impl Subscribers {
 }
 
 impl Jobs {
+    // The listener captures its configuration once. Reject late builder calls
+    // instead of accepting settings that the running listener cannot see.
+    fn assert_wake_setup_open(&self) {
+        assert!(
+            self.wakes.observers.get().is_none(),
+            "wake listener already started"
+        );
+    }
+
     /// Supply the database for wake-ups in a single-process registry.
     /// [`Jobs::with_leases`] already uses its lease database.
     pub fn with_wake_pool(mut self, pool: PgPool) -> Self {
+        self.assert_wake_setup_open();
         self.wakes.pool = Some(pool);
         self
     }
@@ -102,14 +112,20 @@ impl Jobs {
     /// Map existing PostgreSQL channels to job topics. Each entry is a
     /// (channel, payload prefix, topic) tuple. Payloads stay in the listener.
     pub fn with_wake_channels(mut self, routes: Routes) -> Self {
+        self.assert_wake_setup_open();
         self.wakes.routes = routes;
         self
     }
 
     /// Observe real messages on one additional channel using the shared listener.
-    /// Configure after wake routes and before registering jobs. The callback runs
+    /// Configure after the pool and wake routes and before registering jobs. The callback runs
     /// inline, receives no payload and must never block.
     pub fn with_channel_observer(mut self, channel: &'static str, observe: fn()) -> Self {
+        self.assert_wake_setup_open();
+        assert!(
+            self.wakes.pool.is_some(),
+            "configure the wake pool before observing a channel"
+        );
         self.wakes.channel_observer = Some((channel, observe));
         self.start_listener();
         self
@@ -307,6 +323,20 @@ mod tests {
         jobs.wakes.subscribers.signal("busy");
         assert_eq!(passes.recv().await, Some(Duration::from_secs(6)));
         assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "configure the wake pool")]
+    async fn channel_observer_requires_a_pool() {
+        Jobs::new().with_channel_observer("observed", || {});
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "wake listener already started")]
+    async fn wake_routes_cannot_change_after_listener_start() {
+        let jobs = Jobs::new();
+        jobs.start_listener();
+        jobs.with_wake_channels(&[("late", "", "late")]);
     }
 
     #[tokio::test(start_paused = true)]
