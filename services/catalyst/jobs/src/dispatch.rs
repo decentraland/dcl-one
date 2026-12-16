@@ -257,7 +257,7 @@ async fn dispatch(
                 .is_some_and(|g| g.lost().is_cancelled())
             {
                 route.guard = None;
-                route.trace.lock().state = Some(super::JobState::Standby);
+                route.enter_standby(&ctx);
                 route.earliest_wake = None;
                 // A lost session must not shorten an outstanding retry delay.
                 if route.failures == 0 {
@@ -325,6 +325,29 @@ impl Route {
         )
     }
 
+    fn enter_standby(&self, ctx: &JobContext) {
+        self.trace.lock().state = Some(super::JobState::Standby);
+        self.refresh_parent_error(ctx);
+    }
+
+    fn refresh_parent_error(&self, ctx: &JobContext) {
+        let Some(operations) = &self.operations else {
+            return;
+        };
+        let outstanding = operations.iter().find_map(|handler| {
+            let trace = handler.trace.lock();
+            // Keep pass history on the operation. Only lease errors are
+            // actionable here while another replica owns the work.
+            let error = if trace.state == Some(super::JobState::Standby) {
+                trace.lease_error.as_ref()
+            } else {
+                trace.last_error.as_ref()
+            };
+            error.map(|error| format!("{}: {error}", handler.name))
+        });
+        ctx.trace.lock().last_error = outstanding;
+    }
+
     async fn run(mut self, ctx: JobContext, leases: Option<Arc<Leases>>) -> Self {
         self.earliest_wake = None;
         if self.fleet_wide
@@ -342,10 +365,12 @@ impl Route {
                 }
             }
             if self.guard.is_none() {
+                self.enter_standby(&ctx);
                 self.due = Instant::now() + leases.settings.standby_wait(&self.name);
                 return self;
             }
             self.trace.lock().state = None;
+            self.refresh_parent_error(&ctx);
             // Apply startup jitter on every acquisition, including takeover.
             let delay = self.cfg.first_delay(&self.name);
             if !delay.is_zero() {
@@ -404,7 +429,7 @@ impl Route {
                     "handler returned an error during lease loss");
             }
             measure.finish("interrupted", started.elapsed());
-            self.trace.lock().state = Some(super::JobState::Standby);
+            self.enter_standby(&ctx);
             if let Some(guard) = self.guard.take()
                 && !guard.lost().is_cancelled()
             {
@@ -438,15 +463,8 @@ impl Route {
                 trace.progress = Some(outcome.to_owned());
             }
         }
-        let detail = if let Some(operations) = &self.operations {
-            let outstanding = operations.iter().find_map(|handler| {
-                let trace = handler.trace.lock();
-                trace
-                    .last_error
-                    .as_ref()
-                    .map(|error| format!("{}: {error}", handler.name))
-            });
-            ctx.trace.lock().last_error = outstanding;
+        let detail = if self.operations.is_some() {
+            self.refresh_parent_error(&ctx);
             self.trace.lock().progress.clone().unwrap_or_default()
         } else {
             outcome.to_owned()
@@ -462,6 +480,47 @@ mod tests {
     use super::*;
     use crate::LeaseSettings;
     use tokio::sync::mpsc::unbounded_channel;
+
+    #[test]
+    fn standby_keeps_pass_history_without_reporting_it_as_a_parent_failure() {
+        let jobs = Jobs::new();
+        let cfg = PeriodicCfg::every(Duration::from_secs(60));
+        for name in ["shared", "local"] {
+            jobs.register_delivery(name, cfg.clone(), |_| async { Ok(()) });
+        }
+        let mut routes = jobs.deliveries.lock();
+        routes.report_operations();
+        let shared = &routes.pending[0];
+        let local = &routes.pending[1];
+        let ctx = JobContext {
+            cancel: jobs.root_token().child_token(),
+            trace: Arc::default(),
+            name: Arc::from("parent"),
+            lease: None,
+        };
+        shared.trace.lock().last_error = Some("failed".into());
+        local.trace.lock().last_error = Some("busy".into());
+        shared.refresh_parent_error(&ctx);
+        assert_eq!(
+            ctx.trace.lock().last_error.as_deref(),
+            Some("shared: failed")
+        );
+        shared.enter_standby(&ctx);
+        assert_eq!(ctx.trace.lock().last_error.as_deref(), Some("local: busy"));
+        local.trace.lock().last_error = None;
+        local.refresh_parent_error(&ctx);
+        assert!(ctx.trace.lock().last_error.is_none());
+        assert_eq!(shared.trace.lock().last_error.as_deref(), Some("failed"));
+        shared.trace.lock().lease_error = Some("offline".into());
+        shared.enter_standby(&ctx);
+        assert_eq!(
+            ctx.trace.lock().last_error.as_deref(),
+            Some("shared: offline")
+        );
+        shared.trace.lock().lease_error = None;
+        shared.enter_standby(&ctx);
+        assert!(ctx.trace.lock().last_error.is_none());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn one_dispatcher_handles_slow_and_failing_channels_independently() {

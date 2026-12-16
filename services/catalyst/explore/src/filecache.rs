@@ -534,35 +534,14 @@ impl FileCache {
                     continue;
                 }
             }
-            match std::fs::symlink_metadata(&path) {
-                Ok(md) if md.is_file() && md.len() == len && md.modified()? == mtime => {}
-                Ok(md) if md.is_file() => continue,
-                Ok(_) => {
-                    self.accounting.lock().removed(len);
-                    continue;
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    self.accounting.lock().removed(len);
-                    continue;
-                }
-                Err(e) => {
-                    failure
-                        .get_or_insert_with(|| anyhow::anyhow!("checking {}: {e}", path.display()));
-                    continue;
-                }
-            }
-            let target = self.evicted_dir().join(uuid::Uuid::new_v4().to_string());
-            match std::fs::rename(&path, &target) {
-                Ok(()) => {
-                    self.accounting.lock().removed(len);
+            match self.evict_candidate(&path, mtime, len) {
+                Ok(Some(target)) => {
                     drop(guard);
                     Self::unlink_evicted(&target);
                     freed.bytes += len;
                     freed.entries += 1;
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.try_exists()? => {
-                    self.accounting.lock().removed(len);
-                }
+                Ok(None) => {}
                 Err(e) => {
                     failure
                         .get_or_insert_with(|| anyhow::anyhow!("evicting {}: {e}", path.display()));
@@ -570,6 +549,36 @@ impl FileCache {
             }
         }
         failure.map_or(Ok(freed), Err)
+    }
+
+    // Called under the path lock. Errors here only skip this candidate.
+    // Return the renamed file so unlinking can happen outside the lock.
+    fn evict_candidate(
+        &self,
+        path: &Path,
+        mtime: SystemTime,
+        len: u64,
+    ) -> std::io::Result<Option<PathBuf>> {
+        let target = match std::fs::symlink_metadata(path) {
+            Ok(md) if md.is_file() => {
+                if md.len() != len || md.modified()? != mtime {
+                    return Ok(None);
+                }
+                let target = self.evicted_dir().join(uuid::Uuid::new_v4().to_string());
+                match std::fs::rename(path, &target) {
+                    Ok(()) => Some(target),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.try_exists()? => {
+                        None
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(_) => None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        self.accounting.lock().removed(len);
+        Ok(target)
     }
 
     fn sweep_transient(&self) -> Result<usize> {
@@ -1420,6 +1429,24 @@ pub(crate) mod tests {
         let usage = store.usage_snapshot();
         assert_eq!((usage.bytes, usage.entries), (10, 1));
         assert_eq!(store.usage().bytes, usage.bytes);
+    }
+
+    #[test]
+    fn an_unreadable_candidate_does_not_block_eviction_of_the_next_entry() {
+        let dir = tempdir("candidate-error");
+        let store = cache(&dir, 10);
+        let first = put(&store, "broken/first", 10, EVICT_MIN_AGE * 3);
+        let second = put(&store, "second", 10, EVICT_MIN_AGE * 2);
+        let scan = store.inventory().unwrap();
+        let parent = first.parent().unwrap();
+        std::fs::rename(parent, dir.0.join("moved")).unwrap();
+        std::fs::write(parent, b"not a directory").unwrap();
+
+        let error = store.evict_scanned(scan.entries).unwrap_err();
+        assert!(error.to_string().contains("broken/first"));
+        assert!(!second.exists());
+        assert!(store.accounting.lock().changes.is_none());
+        assert_eq!(store.usage_snapshot().bytes, 10);
     }
 
     #[test]
