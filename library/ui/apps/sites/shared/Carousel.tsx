@@ -50,7 +50,9 @@ function Carousel<T>({
   autoplayDelay = 0
 }: CarouselProps<T>) {
   const total = items.length
-  const [position, setPosition] = useState(total)
+  const multiple = total > 1
+  const [trackPosition, setPosition] = useState(total)
+  const position = multiple ? trackPosition : 0
   const [animated, setAnimated] = useState(false)
   const [dragOffset, setDragOffset] = useState(0)
   const [reduced, setReduced] = useState(true)
@@ -96,11 +98,18 @@ function Carousel<T>({
     observer.observe(element)
     return () => observer.disconnect()
   }, [])
+  const cancelDrag = useCallback(() => {
+    drag.current = null
+    dragged.current = false
+    setDragging(false)
+    setDragOffset(0)
+  }, [])
   useEffect(() => () => clearTimeout(clickReset.current), [])
   useEffect(() => {
     setAnimated(false)
     setPosition(total)
-  }, [total])
+    cancelDrag()
+  }, [total, cancelDrag])
 
   const move = useCallback(
     (offset: number, manual = true) => {
@@ -166,14 +175,8 @@ function Carousel<T>({
     ;(control ?? slide).focus()
   }, [current, position])
 
-  const cancelDrag = () => {
-    drag.current = null
-    dragged.current = false
-    setDragging(false)
-    setDragOffset(0)
-  }
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return
+    if (!multiple || event.button !== 0) return
     const control =
       event.target instanceof Element &&
       event.target.closest(
@@ -226,7 +229,7 @@ function Carousel<T>({
     event.stopPropagation()
   }
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+    if (!multiple || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return
     rememberFocus()
     move(event.key === 'ArrowLeft' ? -1 : 1)
     event.preventDefault()
@@ -234,6 +237,7 @@ function Carousel<T>({
   // A pressed hover arrow takes no focus, which would rest inside aria-hidden on an arrow that fades away.
   const keepFocusOff = (event: MouseEvent<HTMLButtonElement>) => event.preventDefault()
   if (!total) return null
+  const slides = multiple ? [...items, ...items, ...items] : items
   return (
     <div
       ref={root}
@@ -241,7 +245,7 @@ function Carousel<T>({
       role="group"
       aria-roledescription="carousel"
       aria-labelledby={labelledBy}
-      data-dragging={dragging}
+      data-dragging={multiple ? dragging : undefined}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -281,7 +285,7 @@ function Carousel<T>({
             if (event.target === event.currentTarget) settle()
           }}
         >
-          {[...items, ...items, ...items].map((item, index) => {
+          {slides.map((item, index) => {
             const active = index === position
             return (
               <div
@@ -310,7 +314,7 @@ function Carousel<T>({
           })}
         </div>
       </div>
-      {total > 1 ? (
+      {multiple ? (
         <>
           {/* The desktop hover arrows are pointer shortcuts. The controls below provide keyboard navigation. */}
           <div className={`${styles.arrow} ${styles.arrowStart}`} aria-hidden="true">

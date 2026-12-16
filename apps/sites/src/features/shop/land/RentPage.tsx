@@ -13,7 +13,7 @@ import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { tokenAsset } from "@shop/model/asset";
 import { evmAddress } from "@shop/model/address";
 import { chainLabel } from "@shop/model/chain";
-import { manaWei, type ManaWei } from "@shop/model/money";
+import { manaWei, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
 import { present, restrictions } from "@shop/payment/rule";
 import { presentPayment, presentUnpriced } from "@shop/payment/present";
@@ -453,7 +453,7 @@ function ConfirmRent({
     const frac = (total % 10n ** 18n).toString().padStart(18, "0").replace(/0+$/, "");
     return frac ? `${whole}.${frac}` : whole.toString();
   })();
-  const priceMatches = price.trim() !== "" && Number(price) === Number(totalText);
+  const priceMatches = parseTypedMana(price) === total;
   const operatorValid = /^0x[0-9a-fA-F]{40}$/.test(operator) && !/^0x0{40}$/.test(operator);
   return (
     <form
@@ -468,7 +468,7 @@ function ConfirmRent({
         <Mana wei={total} />.
       </p>
       <p>Please re-enter the price and the address who will have the operator permission to operate the LAND:</p>
-      <InputWebCreatorTools label="Price (MANA)" inputMode="decimal" placeholder={totalText} value={price} onChange={(e) => setPrice(e.target.value.replace(/[^0-9.]/g, ""))} />
+      <InputWebCreatorTools label="Price (MANA)" inputMode="decimal" placeholder={totalText} value={price} error={typedManaProblem(price)} onChange={(e) => setPrice(e.target.value)} />
       <InputWebCreatorTools
         label="Operator address"
         value={operator}
