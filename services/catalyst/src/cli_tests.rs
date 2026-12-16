@@ -125,6 +125,50 @@ fn the_profile_snapshot_repair_reads_the_sync_sources_in_batches() {
 }
 
 #[test]
+fn communities_mirror_requires_a_listing_source() {
+    on_a_wide_stack(|| {
+        let cli = crate::Cli::command();
+        let mirror = cli
+            .find_subcommand("communities")
+            .unwrap()
+            .find_subcommand("mirror")
+            .unwrap();
+        let source = mirror
+            .get_arguments()
+            .find(|arg| arg.get_id() == "upstream_url")
+            .unwrap();
+        assert!(source.is_required_set());
+        assert!(source.get_default_values().is_empty());
+        let source_key = "COMMUNITIES_UPSTREAM_URL";
+        assert_eq!(source.get_env().unwrap(), source_key);
+        let mirror_defaults = catalyst_config::posture::env_file(
+            catalyst_config::posture::Posture::Mirror,
+            &[source_key.to_owned()],
+        )
+        .unwrap();
+        assert_eq!(
+            mirror_defaults,
+            "COMMUNITIES_UPSTREAM_URL=https://social-api.decentraland.org\n"
+        );
+
+        let parsed = mirror
+            .clone()
+            .try_get_matches_from([
+                "mirror",
+                "--database-url",
+                "postgres:///catalyst",
+                "--upstream-url",
+                "https://node.example/social-api",
+            ])
+            .unwrap();
+        assert_eq!(
+            parsed.get_one::<String>("upstream_url").map(String::as_str),
+            Some("https://node.example/social-api")
+        );
+    });
+}
+
+#[test]
 fn schema_layout_prints_this_builds_stamp_and_steps() {
     on_a_wide_stack(|| {
         let cli =

@@ -1817,6 +1817,7 @@ async fn a_leftover_mirrored_trade_counts_under_local_authority_only_within_the_
 struct FakeUpstream {
     heads: Vec<Value>,
     fail_at_skip: std::sync::Mutex<Option<i64>>,
+    missing_list: std::sync::atomic::AtomicBool,
     requested_skips: std::sync::Mutex<Vec<i64>>,
     ignore_paging: bool,
 }
@@ -1826,6 +1827,7 @@ impl FakeUpstream {
         Arc::new(Self {
             heads,
             fail_at_skip: std::sync::Mutex::new(fail_at_skip),
+            missing_list: false.into(),
             requested_skips: std::sync::Mutex::new(Vec::new()),
             ignore_paging,
         })
@@ -1848,6 +1850,9 @@ async fn serve_fake(up: Arc<FakeUpstream>) -> String {
         up.requested_skips.lock().unwrap().push(skip as i64);
         if *up.fail_at_skip.lock().unwrap() == Some(skip as i64) {
             return (StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response();
+        }
+        if up.missing_list.load(std::sync::atomic::Ordering::Relaxed) {
+            return axum::Json(json!({"data": {}})).into_response();
         }
         let page: Vec<Value> = if up.ignore_paging {
             up.heads.clone()
@@ -1945,8 +1950,23 @@ async fn the_trades_mirror_completes_a_pass_resumes_after_a_failure_and_reports_
     assert!(m.last_error.as_deref().unwrap().contains("skip 100"));
     assert_eq!(mirrored_count(pool, &upstream).await, 100);
 
-    // Run 2 (a restart): resumes at the persisted cursor, never re-reads page 1, completes.
+    // A 200 without data.data must replace the HTTP error and keep the cursor.
     *up.fail_at_skip.lock().unwrap() = None;
+    up.missing_list
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    trades::run_pass(&state, &upstream, &ctx).await.unwrap_err();
+    let m = marker(pool).await;
+    assert_eq!((m.pass, m.next_skip, m.rows_inserted), (1, 100, 100));
+    assert!(m.in_progress() && m.completed_at.is_none());
+    let error = m.last_error.unwrap();
+    assert!(
+        error.contains("skip 100") && error.contains("missing field"),
+        "{error}"
+    );
+
+    // A restart resumes at the persisted cursor and never re-reads page 1.
+    up.missing_list
+        .store(false, std::sync::atomic::Ordering::Relaxed);
     up.requested_skips.lock().unwrap().clear();
     trades::run_pass(&state, &upstream, &ctx).await.unwrap();
     assert_eq!(*up.requested_skips.lock().unwrap(), vec![100, 200]);

@@ -20,7 +20,7 @@ export type TransakFollowHint = "failed" | "cancelled" | "closed" | null;
 export type FollowOutcome = ShopBuyManaOutcome | "none";
 
 /** What the node's signed order reads have said so far: a dialog shows only this. */
-export type TransakOrderRead = Pick<TransakOrderStatus, "cryptoAmount" | "network" | "transactionHash">;
+export type TransakOrderRead = Pick<TransakOrderStatus, "cryptoAmount" | "cryptoCurrency" | "network" | "transactionHash">;
 
 /**
  * Where the MANA lands: the node's order read once it says it, else what the widget said (the buyer may switch networks
@@ -36,6 +36,7 @@ export function manaLandedOn(read: TransakOrderRead, opened: TransakNetwork, wid
 export function mergeRead(known: TransakOrderRead, next: TransakOrderStatus): TransakOrderRead {
   return {
     cryptoAmount: next.cryptoAmount ?? known.cryptoAmount,
+    cryptoCurrency: next.cryptoCurrency ?? known.cryptoCurrency,
     network: next.network ?? known.network,
     transactionHash: next.transactionHash ?? known.transactionHash,
   };

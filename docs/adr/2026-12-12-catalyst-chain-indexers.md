@@ -131,7 +131,7 @@ five minutes total, including a solo retry after a shared read fails.
 A gate that never reports progress still times out after 60 seconds.
 
 Only Collections reports progress. It marks completed prerequisites,
-successful RPC results and committed hint chunks through
+validated headers, checked factory sizes and committed hint chunks through
 `chain_jobs::gate::completed` inside the solo gate future. A send,
 a refused batch or a retry cannot extend the deadline. The timestamp
 belongs to one invocation. Background tasks cannot refresh it. A gate
@@ -139,9 +139,10 @@ timeout prevents the walk from starting. Neither timer limits the walk
 after admission. Preserve committed progress and revalidate mutable
 prerequisites at the write boundary when required for correctness.
 
-Collections normally commits up to 200 factory hints together. If the
-provider forces smaller batches or individual reads, the first such
-response after 30 seconds of reading ends the group early. This leaves
+Collections normally commits up to 200 factory hints together. The first
+batch or individual response after 30 seconds of reading ends the group
+early. If a fallback call fails, the gate saves validated addresses from
+the preceding responses before reporting the error. This leaves
 time to save validated addresses before a gate timeout. A pending call
 keeps its position across these writes. Each write checks for a rewind
 under the reads lock. A retry skips saved finalized positions and reads
@@ -161,7 +162,7 @@ four setup requests and two batches of 100 addresses before its first
 commit. At 13 seconds per response that takes at least 78 seconds.
 A shared timeout can therefore leave no rows even when every request
 succeeds. Check the subsequent solo attempt for new finalized rows in
-`shop.collection_hint`. In a solo gate, a non-null RPC result can
+`shop.collection_hint`. In a solo gate, checked sizes and committed hints
 extend the idle timer within the five-minute cap. Only committed rows
 survive cancellation.
 

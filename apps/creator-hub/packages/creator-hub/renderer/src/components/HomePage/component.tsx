@@ -4,6 +4,7 @@ import { useDispatch, useSelector } from 'react-redux';
 import { cx } from '/@/lib/cx';
 import {
   ChevronRightIcon,
+  OpenInNewIcon,
   MovieOutlinedIcon,
   MenuBookOutlinedIcon,
   RocketLaunchOutlinedIcon,
@@ -28,6 +29,8 @@ import type { AppState } from '../../modules/store';
 import { UpdateAvailableModal } from '../Modals/UpdateAvailableModal';
 import { CreateProject } from '../Modals/CreateProject';
 import { Navbar, NavbarItem } from '../Navbar';
+import { CardAction } from '../ProjectCard';
+import { templateCodeAction } from '../TemplatesPage/code-action';
 import { Footer } from '../Footer';
 import { CreatorFundBanner } from './CreatorFundBanner';
 import { DOCS, LearnTab, VIDEOS } from './resources';
@@ -37,6 +40,9 @@ import './styles.css';
 
 /** Number of cards shown in each home row — one row's worth, no wrapping. */
 const ROW_SIZE = 4;
+
+/** Referenced by `fill: url(#…)` in styles.css. */
+const DOC_ICON_GRADIENT_ID = 'HomeDocIconGradient';
 
 const Row: React.FC<RowProps> = React.memo(({ title, description, children, onClickTitle }) => (
   <section className="HomeRow">
@@ -57,41 +63,63 @@ const Row: React.FC<RowProps> = React.memo(({ title, description, children, onCl
   </section>
 ));
 
+/** A Home row card (Figma scene-card, template-card, learn-video-card and learn-and-more-card). */
 const HomeCard: React.FC<HomeCardProps> = React.memo(
-  ({ title, description, imageUrl, videoUrl, icon, meta, onClick }) => (
-    <div
-      className="HomeCard"
-      onClick={onClick}
-    >
-      {icon ? (
-        <div className="HomeCardIcon">{icon}</div>
-      ) : videoUrl ? (
-        <video
-          className="HomeCardThumbnail"
-          src={videoUrl}
-          poster={imageUrl}
-          muted
-          loop
-        />
-      ) : (
-        <div
-          className="HomeCardThumbnail"
-          style={imageUrl ? { backgroundImage: `url(${imageUrl})` } : undefined}
-        />
-      )}
-      <div className="HomeCardInfo">
-        <Text
-          variant="subtitle2"
-          as="h6"
-          className="HomeCardTitle"
-        >
-          {title}
-        </Text>
-        {description && <p className="HomeCardDescription">{description}</p>}
-        {meta && <div className="HomeCardMeta">{meta}</div>}
+  ({ title, description, imageUrl, videoUrl, icon, meta, action, external, onClick }) => {
+    return (
+      <div
+        className={cx('HomeCard', { Doc: !!icon })}
+        onClick={onClick}
+      >
+        {icon ? (
+          <div className="HomeCardIcon">{icon}</div>
+        ) : (
+          <div className="HomeCardThumbnail">
+            {videoUrl ? (
+              <video
+                src={videoUrl}
+                poster={imageUrl}
+                muted
+                loop
+              />
+            ) : (
+              <div
+                className="HomeCardImage"
+                style={imageUrl ? { backgroundImage: `url(${imageUrl})` } : undefined}
+              />
+            )}
+          </div>
+        )}
+        <div className="HomeCardInfo">
+          <div className="HomeCardTitleRow">
+            <Text
+              variant="subtitle2"
+              as="h6"
+              className="HomeCardTitle"
+            >
+              {title}
+            </Text>
+            {action && (
+              <CardAction
+                {...action}
+                className="HomeCardAction"
+              />
+            )}
+            {external && <OpenInNewIcon className="HomeCardExternal" />}
+          </div>
+          {description && (
+            <p
+              className="HomeCardDescription"
+              title={description}
+            >
+              {description}
+            </p>
+          )}
+          {meta && <div className="HomeCardMeta">{meta}</div>}
+        </div>
       </div>
-    </div>
-  ),
+    );
+  },
 );
 
 const MyScenesRow: React.FC = React.memo(() => {
@@ -198,6 +226,7 @@ const TemplatesRow: React.FC = React.memo(() => {
               description={template.description}
               imageUrl={template.imageUrl}
               videoUrl={template.videoUrl}
+              action={templateCodeAction(template.repo)}
               onClick={handleClickTemplate(template.repo)}
             />
           ))}
@@ -257,6 +286,25 @@ const LearnRow: React.FC = React.memo(() => {
           {t('home.rows.learn.documentation')}
         </button>
       </div>
+      {/* The doc cards paint their icon with this gradient (Figma learn-and-more-card). */}
+      <svg
+        className="HomeDocIconGradient"
+        aria-hidden
+        focusable="false"
+      >
+        <defs>
+          <linearGradient
+            id={DOC_ICON_GRADIENT_ID}
+            x1="0"
+            y1="0"
+            x2="0"
+            y2="1"
+          >
+            <stop offset="0" />
+            <stop offset="1" />
+          </linearGradient>
+        </defs>
+      </svg>
       <div className="HomeCardList">
         {tab === LearnTab.VIDEOS
           ? VIDEOS.slice(0, ROW_SIZE).map(video => (
@@ -276,6 +324,7 @@ const LearnRow: React.FC = React.memo(() => {
                 title={doc.title}
                 description={doc.description}
                 icon={docIcons[idx % docIcons.length]}
+                external
                 onClick={handleClickResource(doc.url)}
               />
             ))}

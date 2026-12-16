@@ -2031,6 +2031,7 @@ pub async fn sync_range(
             &mut logs,
         )
         .inspect_err(|error| {
+            crate::chain_index::rpc::invalid_land_log_coverage();
             // Paths and query strings can contain provider credentials.
             let endpoint = url::Url::parse(rpc.url()).ok();
             tracing::warn!(host = endpoint.as_ref().and_then(url::Url::host_str), %error,
@@ -2546,6 +2547,11 @@ pub(crate) async fn run_pass_with_budget(
     // supply financial evidence until it publishes. Live refreshes are bounded
     // so their publication gap has a finite freshness allowance.
     let (mut outcome, repair) = publication_pass(refreshing, deadline, pass).await?;
+    // Outside the publication deadline and only after the owner-fenced
+    // commit. A missed hint leaves the consumer's recovery timer intact.
+    if outcome.published {
+        crate::jobs::notify(&state.pool, crate::shared::notifications::wake::LAND).await;
+    }
     if !repair {
         return Ok(outcome);
     }
