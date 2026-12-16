@@ -44,7 +44,10 @@ pub(super) async fn check(
 ) -> Result<(), ApiError> {
     let unavailable =
         || ApiError::service_unavailable("Apple signing certificate status unavailable");
-    let _slot = SLOTS.try_acquire().map_err(|_| unavailable())?;
+    let _slot = SLOTS.try_acquire().map_err(|_| {
+        tracing::warn!("App Store certificate status checks at capacity");
+        unavailable()
+    })?;
     let checks = async {
         outer.check(http).await?;
         if let Some(other) = inner.filter(|chain| *chain != outer) {
@@ -52,12 +55,14 @@ pub(super) async fn check(
         }
         Ok::<(), anyhow::Error>(())
     };
-    if matches!(tokio::time::timeout(DEADLINE, checks).await, Ok(Ok(()))) {
-        Ok(())
-    } else {
-        tracing::warn!("App Store certificate status could not be confirmed");
-        Err(unavailable())
+    match tokio::time::timeout(DEADLINE, checks).await {
+        Ok(Ok(())) => return Ok(()),
+        Ok(Err(error)) => {
+            tracing::warn!(error = %error, "App Store certificate status check failed")
+        }
+        Err(_) => tracing::warn!("App Store certificate status check timed out"),
     }
+    Err(unavailable())
 }
 
 fn allowed(url: &url::Url) -> bool {
@@ -90,7 +95,7 @@ async fn check_one(
         subject,
         issuer,
     )?)?;
-    let mut response = http
+    let response = http
         .post(responder)
         .max_redirects(0)
         .header("Content-Type", "application/ocsp-request")
@@ -99,12 +104,12 @@ async fn check_one(
         .body(request.to_der()?)
         .send()
         .await?;
-    ensure!(response.status() == reqwest::StatusCode::OK);
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        ensure!(chunk.len() <= MAX_RESPONSE - body.len());
-        body.extend_from_slice(&chunk);
-    }
+    ensure!(
+        response.status() == reqwest::StatusCode::OK,
+        "OCSP HTTP status {}",
+        response.status()
+    );
+    let body = crate::http::read_body_capped(response, MAX_RESPONSE).await?;
     verify(&body, subject, issuer, root)
 }
 
@@ -121,7 +126,15 @@ fn verify(body: &[u8], subject: &X509Ref, issuer: &X509Ref, root: &X509Ref) -> R
     let state = signed
         .find_status(&id)
         .context("missing certificate status")?;
-    ensure!(state.status == OcspCertStatus::GOOD && state.next_update().is_some());
+    ensure!(
+        state.status != OcspCertStatus::REVOKED,
+        "signing certificate revoked"
+    );
+    ensure!(
+        state.status == OcspCertStatus::GOOD,
+        "unknown signing certificate status"
+    );
+    ensure!(state.next_update().is_some(), "missing OCSP nextUpdate");
     state.check_validity(60, Some(7 * 24 * 3600))?;
     Ok(())
 }

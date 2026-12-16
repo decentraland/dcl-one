@@ -615,11 +615,11 @@ pub async fn admin_reversal(
     State(state): State<SharedState>,
     body: Result<Json<AdminReversalBody>, JsonRejection>,
 ) -> Result<Json<JsonValue>, ApiError> {
-    configured(&state)?;
+    let iap = configured(&state)?;
     let Json(b) = body.map_err(|e| ApiError::bad_request(e.body_text()))?;
     validate_id("appleTransactionId", &b.apple_transaction_id)?;
     validate_id("reversalId", &b.reversal_id)?;
-    if configured(&state)?.verifier.production() && b.expected_refund_id.is_none() {
+    if iap.verifier.production() && b.expected_refund_id.is_none() {
         return Err(ApiError::bad_request(
             "expectedRefundId is required in production",
         ));

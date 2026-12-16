@@ -1156,7 +1156,8 @@ fn leak(s: String) -> &'static str {
     }
 }
 
-/// Queues `credit_hash` for `revokeCredits`; a hash already queued keeps its row.
+/// Queue the hash once. Consumption supersedes an App Store refund
+/// so reversing that refund cannot withdraw a required revocation.
 pub async fn enqueue_revocation(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     credit_hash: &str,
@@ -1168,13 +1169,14 @@ pub async fn enqueue_revocation(
     let res = sqlx::query(
         "INSERT INTO credits.revocations (credit_hash, authorization_id, chain_id, contract, reason) VALUES ($1, $2, $3, $4, $5) \
          ON CONFLICT (credit_hash) DO UPDATE SET reason = EXCLUDED.reason \
-         WHERE EXCLUDED.reason = 'consumed' AND credits.revocations.reason LIKE 'reversed:apple-iap:%'",
+         WHERE EXCLUDED.reason = 'consumed' AND starts_with(credits.revocations.reason, $6)",
     )
     .bind(credit_hash)
     .bind(authorization_id)
     .bind(chain_id)
     .bind(contract)
     .bind(reason)
+    .bind(super::iap::revocation_reason(""))
     .execute(&mut **tx)
     .await?;
     Ok(res.rows_affected() == 1)

@@ -3099,8 +3099,13 @@ async fn an_operator_reversal_follows_apples_latest_decision() {
     notify(&app, refund_at(now_ms - 4_000)).await;
     let (_, out) = notify(&app, refund_at(now_ms - 2_000)).await;
     assert_eq!(out["action"], "already_refunded", "{out}");
-    let (status, out) = operator_reverse(&app, &id, "v-old", now_ms - 3_000).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{out}");
+    for _ in 0..2 {
+        let (status, out) = operator_reverse(&app, &id, "v-old", now_ms - 3_000).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{out}");
+        let consumed:i32=sqlx::query_scalar("SELECT cardinality(support_reversals) FROM credits.iap_transactions WHERE transaction_id=$1")
+            .bind(&id).fetch_one(&pool).await.unwrap();
+        assert_eq!(consumed, 0);
+    }
     assert_eq!(row(&pool, &id).await.unwrap().0, "refunded");
     assert_eq!(available(&pool, &w.address).await, "0");
     // A date ahead of the node's clock is refused.
@@ -3401,16 +3406,10 @@ async fn an_imported_purchase_follows_apples_latest_decision() {
         })
         .await
         .unwrap();
-    sqlx::query(
-        "INSERT INTO credits.iap_transactions (transaction_id, product_id, address, credits, amount_cents, status) \
-         VALUES ($1, $2, $3, 100, 1000, 'imported')",
-    )
-    .bind(&id)
-    .bind(PRODUCT)
-    .bind(&w.address)
-    .execute(&pool)
-    .await
-    .unwrap();
+    // Use the real loader for the frozen grant on both sides of each decision.
+    sqlx::query("UPDATE credits.ledger SET tx_ref='credits-server:credit:'||$2 WHERE address=$1 AND kind='grant'")
+        .bind(&w.address).bind(&id).execute(&pool).await.unwrap();
+    reload_import(&pool, &id, &w.address).await;
     let signed = c.transaction(&id, PRODUCT, Some(&w.address));
     let now_ms = chrono::Utc::now().timestamp_millis();
     let at = |kind: &str, ms: i64| {
@@ -3418,13 +3417,38 @@ async fn an_imported_purchase_follows_apples_latest_decision() {
     };
     let (_, out) = notify(&app, at("REFUND", now_ms - 2_000)).await;
     assert_eq!(out["action"], "refunded", "{out}");
+    reload_import(&pool, &id, &w.address).await;
+    assert_eq!(available(&pool, &w.address).await, "0");
     let (_, out) = notify(&app, at("REFUND_REVERSED", now_ms - 3_000)).await;
     assert_eq!(out["action"], "superseded", "{out}");
     assert_eq!(available(&pool, &w.address).await, "0");
     let (_, out) = notify(&app, at("REFUND_REVERSED", now_ms - 1_000)).await;
     assert_eq!(out["action"], "reinstated", "{out}");
+    reload_import(&pool, &id, &w.address).await;
     assert_eq!(row(&pool, &id).await.unwrap().0, "imported");
     assert_eq!(available(&pool, &w.address).await, "100");
+}
+
+async fn reload_import(pool: &PgPool, id: &str, wallet: &str) {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("CREATE TEMP TABLE stage(transaction_id text,product_id text,address text,amount_cents bigint,
+        created_at timestamptz,refunded_at timestamptz,refund_ref text,reversed_cents bigint,credit_id text,debit_id text) ON COMMIT DROP")
+        .execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO stage VALUES ($1,$2,$3,1000,'2026-01-01Z',NULL,NULL,NULL,$1,NULL)")
+        .bind(id)
+        .bind(PRODUCT)
+        .bind(wallet)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/tooling/migration/sources/credits-server/iap_transaction.load.sql"
+    )))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
 }
 
 #[tokio::test]
@@ -4222,4 +4246,48 @@ async fn prior_partial_refund_settles_only_against_its_reference_then_restores_o
             assert_eq!(available(pool, &w.address).await, "100");
         }
     }
+}
+
+#[tokio::test]
+async fn production_requires_signed_time_and_status_before_any_new_grant() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let c = chain(ChainSpec::default());
+    let prod = Arc::new(Iap {
+        verifier: c.verifier(Environment::Production),
+        catalog: HashMap::from([(PRODUCT.to_string(), 100)]),
+        limits: open_limits(),
+    });
+    let app = app(test_state(
+        pool.clone(),
+        StateCfg {
+            iap: Some(prod),
+            ..StateCfg::default()
+        },
+    ));
+    let w = scratch_wallet();
+    let id = tx_id();
+    let mut transaction =
+        super::apple::testkit::transaction_payload(&id, PRODUCT, Some(&account_token(&w.address)));
+    transaction["environment"] = json!("Production");
+    let path = "/credits/credits/iap/verify";
+    let body = |p: &Value| Some(json!({"jwsRepresentation":c.sign(p)}));
+    let mut unsigned_time = transaction.clone();
+    unsigned_time.as_object_mut().unwrap().remove("signedDate");
+    let (_, out) = call(&app, &w, "post", path, &[], body(&unsigned_time)).await;
+    assert_eq!(out["code"], "invalid_jws", "{out}");
+    // The test chain has no responder URI. The check fails without a network call.
+    let (status, out) = call(&app, &w, "post", path, &[], body(&transaction)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{out}");
+    let mut data = Chain::app_data();
+    data["environment"] = json!("Production");
+    let notice = c.notification_with("ONE_TIME_CHARGE", Some(c.sign(&transaction)), data);
+    let uuid = uuid_of(&notice);
+    let (status, out) = notify(&app, notice).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{out}");
+    assert!(row(&pool, &id).await.is_none());
+    assert_eq!(available(&pool, &w.address).await, "0");
+    assert!(!sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM credits.ledger WHERE address=$1) OR EXISTS(SELECT FROM credits.iap_notifications WHERE notification_uuid=$2)")
+        .bind(&w.address).bind(uuid).fetch_one(&pool).await.unwrap());
 }

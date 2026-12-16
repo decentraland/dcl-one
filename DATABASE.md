@@ -6297,7 +6297,11 @@ at 64 KiB, and limits each node to eight concurrent verification operations
 (up to sixteen simultaneous requests) with a
 five-second deadline per operation. An unavailable status returns 503
 before a ledger write. Monitor failures and reconcile missed notifications
-against App Store history before an operator recovery.
+against App Store history before an operator recovery. Before enabling
+production, demonstrate that device replays cannot exhaust verification
+capacity for webhook deliveries. There is no shared status cache or
+reserved webhook capacity. Exercise saturation, outage and recovery
+with both callers and require successful webhook progress.
 
 A refund carries a signed share in thousandths of one percent. Missing
 means full and zero means no debit. Reject invalid shares. A zero or
@@ -6352,9 +6356,13 @@ reason, unless an operator asked; a later delivery or an operator credit
 re-checks a held row and turns it `paid` in place (an operator credit with the
 held row's product and quantity only), keeping its account token, original
 transaction id and refund references; its `created_at` becomes the credit's
-time, so the 24-hour caps count it. A reversal takes the same transaction
-lock, then locks the wallet row before the transaction's row (the order of an
-operator block and a card reversal), flips the row to `refunded` (an
+time, so the 24-hour caps count it. Issuance upserts the new or uncredited
+transaction before locking the wallet for the grant. Wallet-first block
+writers only update App Store rows with `raised_block` set. Such a row
+already received a grant and cannot be issued again. Keep these sets
+disjoint to avoid a lock cycle. A refund or reversal takes the same
+transaction advisory lock, then locks the wallet row before the transaction
+row. A refund flips the row to `refunded` (an
 `imported` row keeps its status and `refunded_at` marks the refund), charges
 back the Credits or Apple's refunded share (`Credits::revoke_in_tx`), records
 its reference (notification uuid or operator refund id) in `refund_refs`,

@@ -45,8 +45,10 @@
 //! purchase never credited back into a `held` one, in its own transaction,
 //! before crediting it, so a failed credit leaves the purchase held.
 //!
-//! The paths that write both lock the wallet row before the transaction's
-//! row, as an operator block and a card reversal do.
+//! Refunds and reversals lock the wallet before the transaction row.
+//! Issuance upserts the purchase first, then locks the wallet for the grant.
+//! Only a new or uncredited row can be issued. Wallet-first block writers
+//! must continue to touch only rows that raised a block after issuance.
 //!
 //! A server notification's `notificationUUID` is recorded in
 //! `credits.iap_notifications` in the transaction of its effects, so a
@@ -533,8 +535,7 @@ async fn lock(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, key: &str) -> Resu
     Ok(())
 }
 
-/// Locks the wallet behind a transaction's row first, so the App Store paths
-/// take row locks in the same order as an operator block and a card reversal.
+/// Refund and reversal take row locks in the order of an operator block.
 async fn lock_wallet_of(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     transaction_id: &str,
@@ -659,12 +660,14 @@ async fn release(
     Ok(())
 }
 
+const GRANT_PREFIX: &str = "apple-iap:";
+
 fn grant_key(transaction_id: &str) -> String {
-    format!("apple-iap:{transaction_id}")
+    format!("{GRANT_PREFIX}{transaction_id}")
 }
 
 /// `credits.revocations.reason` of the revocations one refund queued.
-fn revocation_reason(transaction_id: &str) -> String {
+pub(super) fn revocation_reason(transaction_id: &str) -> String {
     format!("reversed:{}", grant_key(transaction_id))
 }
 
@@ -1349,7 +1352,10 @@ impl Credits {
         .await?
         {
             tracing::warn!(transaction_id = %transaction_id, reversal_ref = %reversal_ref, "app store refund reversal signed before the transaction's latest refund decision: not applied");
-            tx.commit().await?;
+            match by {
+                Reverser::Operator { .. } => tx.rollback().await?,
+                Reverser::Apple(_) => tx.commit().await?,
+            }
             return Ok(ReinstateOutcome::Superseded);
         }
         // The decision commits; the credit that follows records the notification.

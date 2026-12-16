@@ -9,13 +9,24 @@ BEGIN
            OR (s.address IS NULL AND (t.status <> 'refunded' OR t.refund_ref IS DISTINCT FROM 'credits-server'))
            OR (s.address IS NOT NULL AND (t.status <> 'imported'
                OR t.created_at IS DISTINCT FROM (s.created_at AT TIME ZONE 'UTC')
-               OR t.refund_ref IS DISTINCT FROM s.refund_ref
-               OR t.refunded_at IS DISTINCT FROM (s.refunded_at AT TIME ZONE 'UTC')
-               OR t.revoked_credits*10 <> COALESCE(s.reversed_cents,0)
-               OR t.refunded_cents <> COALESCE(s.reversed_cents,0)
                OR t.import_debit_id IS DISTINCT FROM s.debit_id
-               OR t.refund_from_import <> (s.refunded_at IS NOT NULL)))
+               -- A local refund appends a reference. Reversal retains the
+               -- references and clears refund_from_import, including when
+               -- support reversed the original imported refund.
+               OR ((t.refund_from_import OR cardinality(t.refund_refs) = 0) AND (
+                   t.refund_ref IS DISTINCT FROM s.refund_ref
+                   OR t.refunded_at IS DISTINCT FROM (s.refunded_at AT TIME ZONE 'UTC')
+                   OR t.revoked_credits*10 <> COALESCE(s.reversed_cents,0)
+                   OR t.refunded_cents <> COALESCE(s.reversed_cents,0)
+                   OR t.refund_from_import <> (s.refunded_at IS NOT NULL)))))
     ) THEN RAISE EXCEPTION 'App Store transaction differs from frozen source';
+    END IF;
+    IF EXISTS (
+        SELECT FROM stage WHERE debit_id IS NOT NULL GROUP BY debit_id HAVING count(*) > 1
+    ) OR EXISTS (
+        SELECT FROM stage s JOIN credits.iap_transactions t ON t.import_debit_id = s.debit_id
+        WHERE s.transaction_id <> t.transaction_id
+    ) THEN RAISE EXCEPTION 'One upstream refund debit matches multiple App Store transactions';
     END IF;
     IF EXISTS (
         SELECT FROM stage s WHERE s.address IS NOT NULL AND (

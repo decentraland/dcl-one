@@ -5996,6 +5996,17 @@ async fn apple_notices_use_wallet_time_and_never_promote_sandbox() {
         .unwrap();
         assert_eq!(count, if s.live { 3 } else { 4 });
     }
+    // Crash between card admission and acknowledging the source row. The
+    // overdue sweep must find the card by the alert ID used by intake.
+    let interrupted=sqlx::query("UPDATE credits.shop_activity_input SET processed=false WHERE live AND activity_owned AND processed")
+        .execute(pool).await.unwrap();
+    assert_eq!(interrupted.rows_affected(), 3);
+    ledger::intake(pool, &live, start, at + super::FINANCIAL_WINDOW + 1)
+        .await
+        .unwrap();
+    let acknowledged:i64=sqlx::query_scalar("SELECT count(*) FROM credits.shop_activity_input i JOIN credits.alerts a ON i.alert_id=a.id WHERE i.live AND i.processed AND a.status='skipped'")
+        .fetch_one(pool).await.unwrap();
+    assert_eq!(acknowledged, 3);
     for (kind, destination) in [
         ("iap_credited", "activity"),
         ("iap_refunded", "ops"),

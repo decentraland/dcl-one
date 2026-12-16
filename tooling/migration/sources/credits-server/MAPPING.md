@@ -46,8 +46,14 @@ stopped.
   The source has no direct refund-to-debit foreign key. Match a single
   non-card USD refund by wallet, exact recovered cents and second. Check
   that both source credit IDs match paid ledger rows and that each debit
-  is used at most once. Missing or inconsistent evidence, changed records
-  on a rescan or a token that does not derive from its wallet block import.
+  is used at most once. Reject missing or inconsistent ledger evidence
+  and a token that does not derive from its wallet. Each rescan checks the
+  transaction ID, product, owner, cents, purchase time and import debit ID.
+  Check the refund fields until the node applies a refund or reversal.
+  An empty reference list means no refund yet. A frozen refund retains
+  `refund_from_import` until reversed. A local refund adds a reference and
+  a reversal retains the references and clears that flag. Never replace
+  the resulting local settlement with the source snapshot.
   Historical refunds require reconciliation against Apple before an
   operator can restore the debit. Their local timestamps do not establish
   Apple’s decision order. MANA ones are not imported: any
@@ -56,10 +62,13 @@ stopped.
   credit an upstream purchase a second time.
 - **Order of the App Store cutover.** Stop upstream's App Store routes (the
   notification URL and `/credits/iap/*`) before freezing one consistent
-  snapshot for the ledger, transactions and token steps,
-  and set `APPLE_BUNDLE_ID` on the node only after the import: a purchase
-  upstream credits after the read is not recorded, so the node would credit
-  it again.
+  snapshot for the ledger, transactions and token steps. Require proof
+  that all writers including support tools have stopped. Read every step
+  from the same immutable snapshot. Compare the complete upstream IDs,
+  wallet mappings, grant and debit amounts and refund decisions against
+  that snapshot again before setting `APPLE_BUNDLE_ID`. Abort activation
+  on any difference. A recent-write check alone cannot exclude writes
+  between independent copies. A late missing grant can be issued twice.
 
 ## Money
 

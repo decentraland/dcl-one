@@ -537,6 +537,7 @@ pub(super) async fn intake(pool: &PgPool, s: &Settings, start: i64, now: i64) ->
               WHERE i.live AND i.epoch=$1 AND i.activity_owned AND NOT i.processed
               AND i.transition<=$2 AND a.id=i.alert_id
               RETURNING i.alert_id,CASE WHEN a.kind='daily_summary' THEN 'daily_financial:'||a.dedupe_key
+                  WHEN a.kind IN ('iap_credited','iap_refunded','iap_restored') THEN a.kind||':'||a.id::text
                   WHEN i.logical_key LIKE 'alert:%' THEN a.kind||':'||a.dedupe_key ELSE i.logical_key END AS card)
              UPDATE credits.alerts SET status='failed',finished_at=timezone('UTC',now()),last_error=$3
              WHERE id IN (SELECT alert_id FROM overdue WHERE NOT EXISTS (
