@@ -1701,7 +1701,7 @@ impl PublishedStore {
             std::fs::read_dir(&dir).with_context(|| format!("listing {}", dir.display()))?
         {
             if cancelled() {
-                break;
+                return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
             }
             let entry = entry?;
             let path = entry.path();
