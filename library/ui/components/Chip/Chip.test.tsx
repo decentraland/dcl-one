@@ -48,6 +48,14 @@ describe('Chip', () => {
       expect(screen.getByRole('button', { name: 'Hats' }).parentElement!.className).not.toMatch(/plain/)
     })
 
+    it("takes the design system's pill, pressed when selected", () => {
+      render(<Chip label="Music" variant="pill" icon={<img alt="" />} selected />)
+      const toggle = screen.getByRole('button', { name: 'Music' })
+      expect(toggle).toHaveAttribute('aria-pressed', 'true')
+      expect(toggle.parentElement!.className).toMatch(/pill/)
+      expect(toggle.parentElement!.className).not.toMatch(/dark/)
+    })
+
     it('draws its icon inside the toggle and calls onClick', () => {
       const onClick = vi.fn()
       render(<Chip label="Hats" icon={<i data-testid="icon" />} onClick={onClick} />)

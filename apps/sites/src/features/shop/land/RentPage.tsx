@@ -379,6 +379,7 @@ export default function RentPage(props: RentPageProps) {
                             periodIndex,
                             operator,
                             agreedWei: pricePerRent(rental.periods[periodIndex]!),
+                            parcels: d.kind === "estate" ? d.parcels : undefined,
                             client: props.client,
                             reader: props.reader,
                             poll: props.timing?.poll,

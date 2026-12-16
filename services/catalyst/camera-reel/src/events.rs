@@ -168,7 +168,7 @@ pub async fn delete_expired(
         let n = sqlx::query(
             "DELETE FROM camera_reel.photo_events WHERE id IN ( \
                  SELECT id FROM camera_reel.photo_events WHERE created_at < $1 \
-                 ORDER BY created_at LIMIT $2)",
+                 ORDER BY created_at LIMIT $2 FOR UPDATE SKIP LOCKED)",
         )
         .bind(cutoff)
         .bind(RETENTION_BATCH)
@@ -186,7 +186,7 @@ pub async fn delete_expired(
 /// The hourly retention pass, one process of the fleet at a time.
 pub fn spawn_retention_job(state: &Arc<crate::State>, jobs: &Jobs) {
     let pool = state.db.pool().clone();
-    jobs.spawn_periodic_leased(
+    jobs.register_expiry(
         "camera-photo-events-retention",
         PeriodicCfg::every(RETENTION_INTERVAL)
             .with_jitter(Duration::from_secs(60))

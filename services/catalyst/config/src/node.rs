@@ -4,6 +4,20 @@ use clap::Args;
 
 use crate::storage::StorageConfig;
 
+/// Capabilities an operator can require on every fleet contender.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum FleetRequirement {
+    WorldNames,
+    WorldEns,
+    NotificationMail,
+    PurchaseReceipts,
+    CreditsAlerts,
+    ShopActivity,
+    CreditsRevocation,
+    CreditsUsageFold,
+    CreditsUsageCollect,
+}
+
 /// The process: its database pool, HTTP listener and public URLs, and which jobs it runs.
 #[derive(Args, Clone)]
 pub struct NodeConfig {
@@ -200,14 +214,21 @@ pub struct NodeConfig {
     #[arg(long, env = "FLEET_JOBS_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub fleet_jobs_enabled: bool,
 
-    /// Let this API replica (FLEET_JOBS_ENABLED=false) contend for every
-    /// fleet-wide job lease, so the jobs resume here when the primary's
-    /// process ends. It serves no /ws and runs no island subscriber: those
+    /// Let this API replica (FLEET_JOBS_ENABLED=false) contend for eligible
+    /// fleet-wide job leases, so those jobs can resume here when the primary
+    /// stops. It serves no /ws and runs no island subscriber. Those
     /// stay with the primary. Needs job leases and NATS, and the settings,
     /// keys and storage mounts of the primary: a job that takes its lease
     /// here runs with this process's configuration.
     #[arg(long, env = "FLEET_JOBS_STANDBY", default_value_t = false, action = clap::ArgAction::Set)]
     pub fleet_jobs_standby: bool,
+    /// Comma-separated capabilities required on each serve that runs fleet jobs.
+    /// Use the same list on primary and standby. Leased standbys and nodes
+    /// with multiple API processes must declare a single world source or a
+    /// read-only usage index. Explicit requirements apply on every contender.
+    #[arg(long, env = "FLEET_JOBS_REQUIRE", value_delimiter = ',')]
+    pub fleet_jobs_require: Vec<FleetRequirement>,
+
     /// Hold the connector role of the primary under a job lease
     /// (`comms-connector-primary`): the process admits /ws and /ws/v4 sockets
     /// and runs the island subscriber only while it holds the lease. When it
@@ -293,6 +314,65 @@ impl NodeConfig {
     /// an API replica that stands by for them.
     pub fn runs_fleet_jobs(&self) -> bool {
         self.fleet_jobs_enabled || self.fleet_jobs_standby
+    }
+
+    /// Check the constructed provider before registering its job. API-only
+    /// replicas never hold these leases and need no provider credentials.
+    pub fn check_fleet_requirement(
+        &self,
+        capability: FleetRequirement,
+        ready: bool,
+    ) -> anyhow::Result<()> {
+        if self.runs_fleet_jobs() && !ready && self.fleet_jobs_require.contains(&capability) {
+            anyhow::bail!(
+                "FLEET_JOBS_REQUIRE requires {} on every fleet job contender",
+                clap::ValueEnum::to_possible_value(&capability)
+                    .expect("every fleet requirement is a CLI value")
+                    .get_name()
+            );
+        }
+        Ok(())
+    }
+
+    // A lone primary keeps its configured providers regardless of posture.
+    // Explicit capabilities are always checked separately, including during
+    // a rolling replacement where both processes may report a count of one.
+    fn requires_explicit_modes(&self) -> bool {
+        self.runs_fleet_jobs()
+            && self.job_leases_enabled
+            && (self.fleet_jobs_standby || self.fleet_api_processes > 1)
+    }
+
+    pub fn check_world_owner_sources(&self, names: bool, ens: bool) -> anyhow::Result<()> {
+        use FleetRequirement::{WorldEns, WorldNames};
+        self.check_fleet_requirement(WorldNames, names)?;
+        self.check_fleet_requirement(WorldEns, ens)?;
+        if self.requires_explicit_modes()
+            && names != ens
+            && !self.fleet_jobs_require.contains(&WorldNames)
+            && !self.fleet_jobs_require.contains(&WorldEns)
+        {
+            anyhow::bail!(
+                "partial world owner reconciliation requires an explicit world-names or world-ens in FLEET_JOBS_REQUIRE on every contender"
+            );
+        }
+        Ok(())
+    }
+
+    pub fn check_usage_mode(&self, configured: bool, writer: bool) -> anyhow::Result<()> {
+        use FleetRequirement::{CreditsUsageCollect, CreditsUsageFold};
+        self.check_fleet_requirement(CreditsUsageFold, configured && writer)?;
+        self.check_fleet_requirement(CreditsUsageCollect, configured && !writer)?;
+        if self.requires_explicit_modes()
+            && configured
+            && !writer
+            && !self.fleet_jobs_require.contains(&CreditsUsageCollect)
+        {
+            anyhow::bail!(
+                "a collection-only Credits fleet requires credits-usage-collect in FLEET_JOBS_REQUIRE on every contender"
+            );
+        }
+        Ok(())
     }
 
     /// Whether this `serve` is the one process that holds the connector
@@ -462,6 +542,94 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Config, clap::Error> {
         Config::parse_for_tests(args)
+    }
+
+    #[test]
+    fn fleet_requirements_apply_to_primaries_and_standbys_only() {
+        use super::FleetRequirement::*;
+        let node = |list: &str| {
+            parse(&[
+                "x",
+                "--database-url",
+                "postgres:///catalyst",
+                "--fleet-jobs-require",
+                list,
+            ])
+        };
+        assert!(node("missing-capability").is_err());
+        let mut cfg = node("credits-usage-fold,notification-mail").unwrap().node;
+        for (primary, standby) in [(true, false), (false, true), (false, false)] {
+            cfg.fleet_jobs_enabled = primary;
+            cfg.fleet_jobs_standby = standby;
+            for requirement in [CreditsUsageFold, NotificationMail] {
+                assert_eq!(
+                    cfg.check_fleet_requirement(requirement, false).is_err(),
+                    primary || standby
+                );
+                cfg.check_fleet_requirement(requirement, true).unwrap();
+            }
+            cfg.check_fleet_requirement(CreditsRevocation, false)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn fleet_requirements_disambiguate_partial_lease_holders() {
+        use super::FleetRequirement::*;
+        let mut cfg = parse(&["x", "--database-url", "postgres:///catalyst"])
+            .unwrap()
+            .node;
+        cfg.fleet_jobs_require.clear();
+        cfg.node_posture = None;
+        cfg.job_leases_enabled = false;
+        cfg.fleet_jobs_enabled = true;
+        cfg.fleet_jobs_standby = false;
+        cfg.check_usage_mode(true, false).unwrap();
+        cfg.check_world_owner_sources(true, false).unwrap();
+        cfg.job_leases_enabled = true;
+        for (standby, processes) in [(false, 1), (false, 2), (true, 1)] {
+            cfg.fleet_jobs_enabled = !standby;
+            cfg.fleet_jobs_standby = standby;
+            cfg.fleet_api_processes = processes;
+            cfg.fleet_jobs_require.clear();
+            let needs_mode = standby || processes > 1;
+            assert_eq!(
+                cfg.check_world_owner_sources(false, true).is_err(),
+                needs_mode
+            );
+            assert_eq!(
+                cfg.check_world_owner_sources(true, false).is_err(),
+                needs_mode
+            );
+            cfg.check_world_owner_sources(true, true).unwrap();
+            cfg.check_world_owner_sources(false, false).unwrap();
+            assert_eq!(cfg.check_usage_mode(true, false).is_err(), needs_mode);
+            cfg.check_usage_mode(true, true).unwrap();
+            cfg.fleet_jobs_require = vec![NotificationMail];
+            assert!(
+                cfg.check_fleet_requirement(NotificationMail, false)
+                    .is_err()
+            );
+            assert_eq!(
+                cfg.check_world_owner_sources(true, false).is_err(),
+                needs_mode
+            );
+            assert_eq!(cfg.check_usage_mode(true, false).is_err(), needs_mode);
+            cfg.check_usage_mode(false, false).unwrap();
+            cfg.fleet_jobs_require = vec![WorldNames, CreditsUsageCollect];
+            cfg.check_world_owner_sources(true, false).unwrap();
+            assert!(cfg.check_world_owner_sources(false, true).is_err());
+            cfg.check_usage_mode(true, false).unwrap();
+            assert!(cfg.check_usage_mode(true, true).is_err());
+            cfg.fleet_jobs_require = vec![WorldNames, WorldEns, CreditsUsageFold];
+            assert!(cfg.check_world_owner_sources(true, false).is_err());
+            assert!(cfg.check_usage_mode(true, false).is_err());
+        }
+        cfg.fleet_jobs_standby = false;
+        cfg.check_world_owner_sources(true, false).unwrap();
+        cfg.check_usage_mode(true, false).unwrap();
+        cfg.check_world_owner_sources(false, false).unwrap();
+        cfg.check_usage_mode(false, false).unwrap();
     }
 
     #[test]

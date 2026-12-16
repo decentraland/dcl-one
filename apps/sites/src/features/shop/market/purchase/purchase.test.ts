@@ -13,10 +13,10 @@ import type { Bid } from "@shop/market/lib/api";
 import { bid, LEGACY_BID_ROW, RECEIVED_BIDS, MANA } from "../fixtures";
 import { COLLECTION_V2_ABI, deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, LEGACY_ACCEPT_BID_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
 import { createBidTrade, createManaListing, createUsdPeggedListing, type Trade } from "../lib/trades";
-import { fakeChain, fakeWallet, noWait, STALL, type FakeWallet } from "../testing";
+import { fakeChain, fakeWallet, legacyBidStub, noWait, STALL, type FakeWallet } from "../testing";
 import { archiveBid, archivedBidIds, resetArchivedBidsForTests, unarchiveBid } from "../store/archivedBids";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
-import { acceptBid, cancelBid, isBidTrade, OfferMismatchError, placeBid } from "./bids";
+import { acceptBid, cancelBid, isBidTrade, OfferClosedError, OfferMismatchError, placeBid } from "./bids";
 import { approvingOnly, offerTotal, OfferLockUnavailableError, OfferTermsChangedError, OfferUnderWayError, readOfferTerms, readOpenOffers } from "./offerAllowance";
 import { buyTradeWithMana, executeLegacyOrder, manaAllowanceFor } from "./executeOrder";
 import { ensureManaAllowance, resetUnconfirmedApprovalsForTests } from "../lib/mana";
@@ -539,7 +539,7 @@ describe("bids are MANA only", () => {
       const trade: Trade = { ...signed, id: "t-9", contract: market };
       const { setShopClient } = await import("@play/shop/api");
       const { fakeShop } = await import("../testing");
-      setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/t-9$/, reply: () => ({ body: { ok: true, data: over(trade) } }) }]).client);
+      setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/t-9$/, reply: () => (over(trade) === null ? { status: 404, body: { ok: false, message: "not found" } } : { body: { ok: true, data: over(trade) } }) }]).client);
       const hash = await acceptBid({ review: reviewAttempt(), provider: owner, bid: offer, token: TOKEN, wait: noWait })
         .then((h) => ({ hash: h }), (error: unknown) => ({ error }))
         .finally(() => setShopClient(null));
@@ -579,6 +579,27 @@ describe("bids are MANA only", () => {
     ])("sends nothing when the offer on an Estate was confirmed with a fingerprint and carries %s", async (_, extra) => {
       const refused = await accept((t) => received(t, { extra }), { fingerprint: FINGERPRINT, approved: [] });
       expect((refused as { error?: unknown }).error).toBeInstanceOf(OfferMismatchError);
+      expect([refused.sends, refused.signs, refused.asked]).toEqual([0, 0, []]);
+    });
+
+    it.each<[string, unknown]>([
+      ["is missing", undefined],
+      ["is text", "soon"],
+      ["is a fraction", Date.now() + 86_400_000.5],
+      ["is past what a number holds", Number.MAX_SAFE_INTEGER + 1],
+    ])("asks for no approval when the trade's expiry %s", async (_, expiration) => {
+      const refused = await accept((t) => ({ ...t, checks: { ...t.checks, expiration } }), { approved: [] });
+      expect((refused as { error?: unknown }).error).toBeInstanceOf(OfferMismatchError);
+      expect([refused.sends, refused.signs, refused.asked]).toEqual([0, 0, []]);
+    });
+
+    it.each<[string, (t: Trade) => unknown]>([
+      ["expires within this very second", (t) => ({ ...t, checks: { ...t.checks, expiration: Math.floor(Date.now() / 1000) * 1000 + 999 } })],
+      ["expired while its owner confirmed it", (t) => ({ ...t, checks: { ...t.checks, expiration: Date.now() - 1 } })],
+      ["isn't there any more", () => null],
+    ])("asks for no approval when the offer %s", async (_, over) => {
+      const refused = await accept(over, { approved: [] });
+      expect((refused as { error?: unknown }).error).toBeInstanceOf(OfferClosedError);
       expect([refused.sends, refused.signs, refused.asked]).toEqual([0, 0, []]);
     });
 
@@ -627,7 +648,7 @@ describe("bids are MANA only", () => {
     const other = acceptBid({ review: reviewAttempt(), provider: wallet, bid: { ...row, bidAddress: BOOK.creator }, token: TOKEN, wait: noWait });
     await expect(other).rejects.toThrow(OfferMismatchError);
     expect([wallet.sent, wallet.signed]).toEqual([[], []]);
-    restore = fakeChain({ contracts: {} });
+    restore = fakeChain({ contracts: legacyBidStub(row) });
     for (const bidAddress of [undefined, getAddress(LEGACY_BID_ROW.bidAddress!)]) {
       await acceptBid({ review: reviewAttempt(), provider: wallet, bid: { ...row, bidAddress }, token: TOKEN, wait: noWait });
       const call = decodeFunctionData({ abi: LEGACY_ACCEPT_BID_ABI, data: wallet.sent.at(-1)!.data });
@@ -636,9 +657,30 @@ describe("bids are MANA only", () => {
     expect(wallet.sent).toHaveLength(2);
   });
 
+  it.each<[string, Parameters<typeof legacyBidStub>[1] | null, unknown]>([
+    ["pays one wei less", { price: BigInt(LEGACY_BID_ROW.price) - 1n }, OfferMismatchError],
+    ["is from another bidder", { bidder: BOOK.creator }, OfferMismatchError],
+    ["is another one", { id: `0x${"34".repeat(32)}` }, OfferMismatchError],
+    ["has expired", { expiresAt: 1n }, OfferClosedError],
+    ["ends at another time", { expiresAt: BigInt(Math.floor(LEGACY_BID_ROW.expiresAt / 1000)) + 1n }, OfferMismatchError],
+    ["can't be read", null, "couldn't check this offer on chain"],
+  ])("sends nothing when the legacy bid the Bid contract holds %s", async (_, held, error) => {
+    const wallet = fakeWallet();
+    restore = fakeChain({ contracts: held ? legacyBidStub(LEGACY_BID_ROW, held) : {} });
+    await expect(acceptBid({ review: reviewAttempt(), provider: wallet, bid: { ...LEGACY_BID_ROW, seller: wallet.address }, token: TOKEN, wait: noWait })).rejects.toThrow(error as string);
+    expect([wallet.sent, wallet.signed]).toEqual([[], []]);
+  });
+
+  it("refuses a legacy bid on a chain with no Bid contract, saying so", async () => {
+    const wallet = fakeWallet();
+    const chainId = 424242;
+    await expect(acceptBid({ review: reviewAttempt(), provider: wallet, bid: { ...LEGACY_BID_ROW, chainId }, token: { ...TOKEN, chainId }, wait: noWait })).rejects.toThrow("names no Bid contract");
+    expect(wallet.sent).toEqual([]);
+  });
+
   it("accepting a legacy bid sends the token to the Bid contract with the bid id; a trade bid accepts on the marketplace", async () => {
     const wallet = fakeWallet();
-    restore = fakeChain({});
+    restore = fakeChain({ contracts: legacyBidStub(LEGACY_BID_ROW) });
     // A price nobody could have confirmed never reaches the wallet.
     for (const price of ["invalid", "0", undefined as never]) {
       await expect(acceptBid({ review: reviewAttempt(), provider: wallet, bid: { ...LEGACY_BID_ROW, seller: wallet.address, price }, token: TOKEN, wait: noWait })).rejects.toThrow("can't be read");

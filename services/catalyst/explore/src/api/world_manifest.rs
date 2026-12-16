@@ -272,6 +272,7 @@ pub async fn pass_body(state: &Shared) -> anyhow::Result<Counts> {
             .fetch_one(&state.pool)
             .await
             .context("recording explore.world_manifest")?;
+            crate::jobs::notify(&state.pool, "explorer-manifest-reload").await;
             tracing::info!(
                 occupied = counts.occupied,
                 roads = counts.roads,

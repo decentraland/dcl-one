@@ -99,14 +99,18 @@ export function fetchWorlds(args: FetchPlacesArgs = {}): Promise<PlacesResponse>
 }
 
 // ---- destinations ----
-// The feed decentraland.org/places and the desktop client read: places AND worlds in one list,
-// ordered `highlighted DESC, user_count DESC`, with live presence when with_realms_detail is set.
-// It ignores every order_by but most_active, and only matches searches of 3+ characters.
+// The feed decentraland.org/places and the desktop client read: places AND worlds in one list, with
+// live presence when with_realms_detail is set. It orders by `most_active` (headcount) or `like_score`
+// (the desktop client's Trending), and only matches searches of 3+ characters.
+
+export type DestinationsOrderBy = 'most_active' | 'like_score'
 
 export interface FetchDestinationsArgs {
   limit?: number
   offset?: number
-  order_by?: 'most_active'
+  order_by?: DestinationsOrderBy
+  /** Scenes built with SDK 7 only: the desktop client's Compatible Only. */
+  only_sdk7?: boolean
   search?: string
   categories?: string[]
   owner?: string
@@ -123,6 +127,7 @@ export function fetchDestinations(args: FetchDestinationsArgs = {}, login?: Stor
   if (q && q.length >= 3) params.set('search', q)
   if (args.owner) params.set('owner', args.owner)
   if (args.only_highlighted) params.set('only_highlighted', 'true')
+  if (args.only_sdk7) params.set('only_sdk7', 'true')
   if (args.only_favorites) {
     if (!login || login.guest) return Promise.reject(new Error('Sign in to see your favourites.'))
     params.set('only_favorites', 'true')
@@ -134,7 +139,8 @@ export function fetchDestinations(args: FetchDestinationsArgs = {}, login?: Stor
   return args.only_favorites ? getPlaces('/destinations', params, login) : cachedGet('/destinations', params)
 }
 
-export const BROWSE_ARGS = { limit: 48, offset: 0, order_by: 'most_active' as const }
+/** The Places page's first read: Trending, Compatible Only. */
+export const BROWSE_ARGS = { limit: 48, offset: 0, order_by: 'like_score' as const, only_sdk7: true }
 
 /** Warm the default Places view during login so the picker paints from cache (the cache dedupes). */
 export function prefetchPlaces(): void {

@@ -1,0 +1,19 @@
+{
+  "secret": "example-validator-secret-0123456789abcdef",
+  "vectors": [
+    {
+      "timestamp": "1767225600000",
+      "method": "POST",
+      "path": "/v1/validator/claims",
+      "body": "{}",
+      "signature": "sha256=4d1121401188cbc0efa54170f2349db90874f36968b364e7ee293c631f55c42e"
+    },
+    {
+      "timestamp": "1767225600123",
+      "method": "POST",
+      "path": "/builder-api/v1/validator/claims/11111111-2222-4333-8444-555555555555/lease",
+      "body": "{\"claimId\":\"66666666-7777-4888-8999-aaaaaaaaaaaa\"}",
+      "signature": "sha256=d3c81a94a76c7cd94bcf5c696c466b575d8f1cb0c6140bc6605ff01fec9d4e79"
+    }
+  ]
+}
