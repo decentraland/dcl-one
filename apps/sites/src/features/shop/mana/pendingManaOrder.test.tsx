@@ -8,13 +8,14 @@ import { TRANSAK_FOLLOW_MS, TRANSAK_MAX_BACKOFF_POLLS } from "@shop/checkout/lib
 import { ORDER_POLL_MS } from "./BuyManaModal";
 
 import {
+  PENDING_KEEP_MS,
   PENDING_MANA_ORDER_PREFIX,
   claimManaFollow,
   clearPendingManaOrder,
   holdsManaFollow,
   MANA_FOLLOWER_MAX_HOLD_MS,
   PENDING_POLL_MS,
-  isPendingManaOrderLive,
+  isPendingManaOrderKept,
   manaFollowerKey,
   parsePendingManaOrder,
   pendingManaOrderKey,
@@ -71,10 +72,10 @@ describe("the pending MANA order record", () => {
     }
   });
 
-  it("knows when a record's follow window has passed", () => {
+  it("knows when a record has been kept for a day", () => {
     const now = Date.now();
-    expect(isPendingManaOrderLive(record({ startedAt: now - TRANSAK_FOLLOW_MS + 1 }), now)).toBe(true);
-    expect(isPendingManaOrderLive(record({ startedAt: now - TRANSAK_FOLLOW_MS }), now)).toBe(false);
+    expect(isPendingManaOrderKept(record({ startedAt: now - PENDING_KEEP_MS + 1 }), now)).toBe(true);
+    expect(isPendingManaOrderKept(record({ startedAt: now - PENDING_KEEP_MS }), now)).toBe(false);
   });
 
   it("removes a record only while it is still the named order's", () => {
@@ -85,15 +86,17 @@ describe("the pending MANA order record", () => {
     expect(readPendingManaOrder(LOWER)).toBeNull();
   });
 
-  it("sweeps other wallets' records whose window passed when it writes, and keeps their live ones", () => {
+  it("sweeps other wallets' records after a day when it writes, and keeps the ones that may still end", () => {
     const now = Date.now();
-    localStorage.setItem(pendingManaOrderKey("0xaaa"), JSON.stringify({ v: 1, ...record({ startedAt: now - TRANSAK_FOLLOW_MS - 1 }) }));
+    localStorage.setItem(pendingManaOrderKey("0xaaa"), JSON.stringify({ v: 1, ...record({ startedAt: now - PENDING_KEEP_MS }) }));
+    localStorage.setItem(pendingManaOrderKey("0xddd"), JSON.stringify({ v: 1, ...record({ startedAt: now - TRANSAK_FOLLOW_MS - 1 }) }));
     localStorage.setItem(pendingManaOrderKey("0xbbb"), JSON.stringify({ v: 1, ...record() }));
     localStorage.setItem(pendingManaOrderKey("0xccc"), "{broken");
     localStorage.setItem("unrelated", "kept");
     writePendingManaOrder(LOWER, record());
     expect(localStorage.getItem(pendingManaOrderKey("0xaaa"))).toBeNull();
     expect(localStorage.getItem(pendingManaOrderKey("0xbbb"))).not.toBeNull();
+    expect(localStorage.getItem(pendingManaOrderKey("0xddd"))).not.toBeNull();
     expect(localStorage.getItem(pendingManaOrderKey("0xccc"))).toBeNull();
     expect(localStorage.getItem("unrelated")).toBe("kept");
   });
@@ -278,8 +281,8 @@ describe("a Buy ETH order beside a Buy MANA one", () => {
     expect(claimManaFollow(LOWER, "m-1", "notice", 1_000, { tab: "c" })).toBe(false);
   });
 
-  it("is swept with the MANA ones once its window has passed, whichever is written", () => {
-    localStorage.setItem(pendingManaOrderKey("0xaaa", "ETH"), JSON.stringify({ v: 1, ...record({ startedAt: Date.now() - 10 * 60 * 60_000 }) }));
+  it("is swept with the MANA ones after a day, whichever is written", () => {
+    localStorage.setItem(pendingManaOrderKey("0xaaa", "ETH"), JSON.stringify({ v: 1, ...record({ startedAt: Date.now() - PENDING_KEEP_MS }) }));
     localStorage.setItem(pendingManaOrderKey("0xbbb", "ETH"), JSON.stringify({ v: 1, ...record() }));
     writePendingManaOrder(LOWER, mana);
     expect(localStorage.getItem(pendingManaOrderKey("0xaaa", "ETH"))).toBeNull();
