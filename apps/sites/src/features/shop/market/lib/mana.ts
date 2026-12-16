@@ -16,7 +16,7 @@ import { readNonce, sendMetaTransaction } from "./metaTx";
 import { readContract, rpc } from "./rpc";
 import { ApprovalBusyError, bounded, isTxPending, READ_TIMEOUT_MS, sendCall, TxPendingError, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "./tx";
 
-export { parseManaInput } from "@shop/model/money";
+export { parseManaInput, parseTypedMana, typedManaProblem } from "@shop/model/money";
 
 export async function readManaBalance(chainId: ChainId, owner: string): Promise<ManaWei> {
   const mana = manaToken(chainId);

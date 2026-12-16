@@ -1158,6 +1158,7 @@ Expectations:
   explorer-core `gridAge` through TanStack Query), and drawn in HUD styles matching the Shop LAND
   map's label, since the HUD keeps its own styles until its move to the shared library (its build
   admits only the foundations).
+- **Unknown counts:** a place's live number is the server's `user_count`, and it shows nothing (no number, no green dot, never 0) when the answer's `X-Population-State` is `unavailable`; the bridge and the HUD's reads blank the counts through `explorer-core/features/places/population.ts`. The event panel's live badge and the place panel's stats row are pinned in `library/ui/apps/hud/test/mapEventCounts.test.tsx`; `src/test/bridgePlaces.test.ts` runs the real header reader.
 - **Ids:** the map and the Events page both send `getEvents`; their ids come from one sequence
   (`engine/requestIds.ts`), so each takes only the answers to its own requests.
 - **Nothing draws per frame:** the camera writes custom properties on the viewport; the sea is one

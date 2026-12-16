@@ -10,7 +10,7 @@
 import type { ReviewToken } from "@shop/model/review";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { isPolygon, type ChainId } from "@shop/model/chain";
-import { parseManaWei } from "@shop/model/money";
+import { parseManaWei, type ManaWei } from "@shop/model/money";
 import { LEGACY_ACCEPT_BID_ABI, LEGACY_BID, LEGACY_BID_ABI, latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import type { Bid } from "@shop/market/lib/api";
 import { ensureManaAllowance } from "../lib/mana";
@@ -110,6 +110,8 @@ export async function acceptBid(opts: {
   wait?: WaitOptions;
 }): Promise<string> {
   const { bid } = opts;
+  // Nobody can have confirmed a price that can't be read.
+  if (acceptablePrice(bid) === null) throw new Error("This offer's price can't be read, so it can't be accepted. Nothing was sent.");
   if (isBidTrade(bid)) {
     const trade = await fetchTrade(bid.tradeId!);
     await ensureApproval({ provider: opts.provider, review: opts.review, contractAddress: bid.contractAddress, chainId: bid.chainId, wait: opts.wait });
@@ -161,6 +163,12 @@ export function checkFingerprint(bid: Pick<Bid, "fingerprint">, fingerprint: str
 /** The bid's MANA, exactly; null for a malformed row. */
 export function bidPrice(bid: Pick<Bid, "price">) {
   return parseManaWei(bid.price);
+}
+
+/** What its owner gets for accepting a bid: null for one whose price can't be read, or is nothing. It can't be accepted. */
+export function acceptablePrice(bid: Pick<Bid, "price">): ManaWei | null {
+  const price = bidPrice(bid);
+  return price !== null && price > 0n ? price : null;
 }
 
 /** Whether a bid has expired (`expiresAt` is milliseconds on the wire). */

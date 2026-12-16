@@ -40,7 +40,7 @@ export function PlaceCard({ place, onClick, onTravel, signedRow = false, keepDet
     coords: placeCoords(place),
     rating: placeRating(place),
     featured: placeIsFeatured(place),
-    players: placePlayers(place),
+    players: placePlayers(place) ?? undefined,
     keepDetails
   }
   return session && onTravel ? <BrowsablePlace place={place} card={card} onTravel={onTravel} signedRow={signedRow} /> : <SharedPlaceCard {...card} />
