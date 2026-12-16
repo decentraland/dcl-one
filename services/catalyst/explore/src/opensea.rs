@@ -24,7 +24,7 @@
 //! the request (chain as asked, lowercased contract, token id digits): an
 //! answer is fresh for 30 days (`proxy_cache_valid 200 30d`), a stale row is
 //! re-resolved on the next request and served when that fails
-//! (`proxy_cache_use_stale`), and a row unread past twice that window is
+//! (`proxy_cache_use_stale`), and a row not resolved for twice that window is
 //! deleted by the expiry handler on acquisition and hourly thereafter.
 //! When the resolver has no answer (or fails) the request goes to
 //! `OPENSEA_FALLBACK_URL` (`opensea.decentraland.org`, the old
