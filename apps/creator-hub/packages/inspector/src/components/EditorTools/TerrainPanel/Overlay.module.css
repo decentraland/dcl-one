@@ -1003,6 +1003,18 @@
   .side {
     left: 80px;
   }
+
+  /* Too short for the pictures to stay put: the whole card scrolls, so the
+   * settings under them never shrink out of reach. */
+  .card {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .cardBody {
+    flex-shrink: 0;
+    overflow-y: visible;
+  }
 }
 
 .changedDot {
