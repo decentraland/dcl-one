@@ -63,10 +63,10 @@ ts = ["dep:ts-rs", "catalyst-shared/ts", "catalyst-config/ts", "catalyst-storage
 test-support = ["catalyst-fed/test-support", "catalyst-shared/test-support", "catalyst-config/test-support", "catalyst-storage/test-support", "catalyst-price/test-support", "catalyst-chain-index/test-support", "catalyst-land-authz/test-support", "catalyst-content/test-support"]
 
 [dev-dependencies]
-catalyst-jobs = { path = "../jobs", features = ["test-support"] }
 base64.workspace = true
 catalyst-shared = { path = "../shared", features = ["test-support"] }
 catalyst-config = { path = "../config", features = ["test-support"] }
+catalyst-jobs = { path = "../jobs", features = ["test-support"] }
 catalyst-storage = { path = "../storage", features = ["test-support"] }
 catalyst-price = { path = "../price", features = ["test-support"] }
 catalyst-chain-index = { path = "../chain-index", features = ["test-support"] }
