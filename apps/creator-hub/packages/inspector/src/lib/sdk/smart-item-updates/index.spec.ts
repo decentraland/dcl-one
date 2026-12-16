@@ -155,6 +155,33 @@ describe('smart item updates', () => {
     },
   );
 
+  describe('when a newer copy left its composite beside the older one', () => {
+    const VERSIONED = 'assets/asset-packs/big_button/composite.v2.json';
+    const LATER = 'assets/asset-packs/big_button/composite.v3.json';
+
+    beforeEach(() => {
+      scene.place(NEW_BUTTON, OLD_BUTTON);
+      disk.set(VERSIONED, new Uint8Array([2]));
+      disk.set(LATER, new Uint8Array([3]));
+    });
+
+    it('should remove it, but not that of a version the catalog does not have', async () => {
+      await updateItems(sdk(), dataLayer(), await scene.find(NEW_BUTTON));
+
+      expect(removeAsset.mock.calls).toEqual([[{ path: VERSIONED }]]);
+      expect(disk.has(LATER)).toBe(true);
+    });
+
+    it('should put it back when the update fails', async () => {
+      dispatch.mockRejectedValueOnce(new Error('offline'));
+      const items = await scene.find(NEW_BUTTON);
+
+      await expect(updateItems(sdk(), dataLayer(), items)).rejects.toThrow('offline');
+      expect(disk.get(VERSIONED)).toEqual(new Uint8Array([2]));
+      expect(disk.get(BUTTON_COMPOSITE)).toEqual(new Uint8Array([7]));
+    });
+  });
+
   describe('when the scene changes while the files are written', () => {
     const changeDuringWrite = (change: () => void) =>
       importAsset.mockImplementationOnce(async request => {

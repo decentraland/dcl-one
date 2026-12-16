@@ -4,14 +4,14 @@ import { Transform as TransformEngine } from '@dcl/ecs';
 import type { DataLayerRpcClient } from '../../data-layer/types';
 import { DIRECTORY, withAssetDir } from '../../data-layer/host/fs-utils';
 import type { AssetPack } from '../../logic/catalog';
-import { getContentsUrl } from '../../logic/catalog';
+import { getContentsUrl, getVersionedCompositePath } from '../../logic/catalog';
 import type { SdkContextValue } from '../context';
 import { checkAssetCompatibility } from '../operations/add-asset/compatibility';
 import { getSdkRequirement } from '../operations/add-asset/scene-sdk';
 import { getScriptMethods } from '../script-params';
 import { getSceneFiles, isScript } from './edited-files';
 import type { PlacedItem } from './find';
-import { findOutdatedItems } from './find';
+import { findOutdatedItems, UNRECORDED_VERSION } from './find';
 import type { UpdateNotice } from './plan';
 import { applyUpdate, planUpdate } from './plan';
 
@@ -121,17 +121,17 @@ export class HalfUpdatedError extends Error {}
 const hasSameBytes = (a: Uint8Array, b: Uint8Array | undefined) =>
   a.length === b?.length && a.every((byte, index) => byte === b[index]);
 
-/** Reads what `paths` hold now, and returns what puts it back once `written` was written over it. */
+/** Reads what `paths` hold now. `restore` puts it back once `written` took their place. */
 async function backUpFiles(
   dataLayer: DataLayer,
   paths: string[],
-): Promise<(written?: Files) => Promise<void>> {
+): Promise<{ before: Files; restore: (written?: Files) => Promise<void> }> {
   const read = async (): Promise<Files> => {
     const { files } = await dataLayer.getFilesList({ paths });
     return new Map(files.filter(file => file.success).map(({ path, content }) => [path, content]));
   };
   const before = await read();
-  return async written => {
+  const restore = async (written?: Files) => {
     // Only what changed: a file that could not be written can't be written back either.
     const now = written ?? (await read());
     const content: Files = new Map(
@@ -140,6 +140,16 @@ async function backUpFiles(
     if (content.size) await dataLayer.importAsset({ content, basePath: '', assetPackageName: '' });
     for (const path of now.keys()) if (!before.has(path)) await dataLayer.removeAsset({ path });
   };
+  return { before, restore };
+}
+
+/**
+ * Where the copies of an item that were placed beside older ones may have left the composite of
+ * their version. Once all are updated, the composite of the folder says the same.
+ */
+function getVersionedComposites({ asset, folder }: PlacedItem): string[] {
+  const versions = Array.from({ length: asset.version ?? UNRECORDED_VERSION }, (_, i) => i + 1);
+  return versions.map(version => `${folder}/${getVersionedCompositePath(version)}`);
 }
 
 /**
@@ -181,7 +191,11 @@ export async function updateItems(
   const newFiles: Files = new Map(
     [...content].map(([path, file]) => [`${basePath}/${path}`, file]),
   );
-  const restoreFiles = await backUpFiles(dataLayer, [...newFiles.keys()]);
+  const versionedComposites = [...new Set(updated.flatMap(getVersionedComposites))];
+  const { before, restore: restoreFiles } = await backUpFiles(dataLayer, [
+    ...newFiles.keys(),
+    ...versionedComposites,
+  ]);
 
   let hasSceneChanged = false;
   const handleChange = () => {
@@ -196,6 +210,9 @@ export async function updateItems(
   try {
     await dataLayer.importAsset({ content, basePath, assetPackageName: '' });
     written = newFiles;
+    for (const path of versionedComposites) {
+      if (before.has(path)) await dataLayer.removeAsset({ path });
+    }
     if (hasSceneChanged) {
       updated = updated.filter(({ root }) => Transform.has(root));
       plans = planUpdate(engine, updated, methods);
