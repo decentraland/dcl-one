@@ -1235,6 +1235,7 @@ async fn update_event(
     )
     .await?;
     tx.commit().await?;
+    super::notifications::after_commit(&state.pool, &state.settings).await;
     match editor {
         Editor::Admin { .. } => answer_admin(state, event_id).await,
         Editor::Wallet { signer, .. } => answer(state, event_id, Some(&signer)).await,
@@ -1370,6 +1371,7 @@ pub async fn delete_event(
         .await?;
     }
     tx.commit().await?;
+    super::notifications::after_commit(&state.pool, &state.settings).await;
     match signer.as_deref() {
         None => answer_admin(&state, &event_id).await,
         Some(signer) => answer(&state, &event_id, Some(signer)).await,

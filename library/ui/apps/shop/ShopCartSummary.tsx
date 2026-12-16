@@ -3,7 +3,7 @@
 // below (PaymentCtas) are the choice, and the credits fallback opens the top-up.
 import { ShopManaAmount } from './ShopCurrencyAmount'
 import { chainLabel } from '../../../shop/model/chain'
-import { creditsFloor, formatUsd, type ManaWei, type UsdCents } from '../../../shop/model/money'
+import { creditsFloor, type ManaWei, type UsdCents } from '../../../shop/model/money'
 
 import { ShopCatalogueCreditsAmount as ShopCredits } from './ShopCataloguePrice'
 import styles from './ShopCartSummary.module.css'
@@ -41,9 +41,6 @@ export function ShopCartSummary({ partition, units }: CartSummaryProps) {
                 className={styles.amount}
                 coinClassName={styles.coin}
               />
-              {credits.quoted !== credits.charged ? (
-                <span className={styles.sub}>priced {formatUsd(credits.quoted)}</span>
-              ) : null}
             </span>
           ) : null}
           {[...manaByChain].map(([chainId, wei]) => (

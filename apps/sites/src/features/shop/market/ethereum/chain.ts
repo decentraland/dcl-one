@@ -1,0 +1,176 @@
+// The Ethereum reads and the one write an email account's purchase needs, over the Shop's own RPC (`../lib/rpc`), never
+// the wallet's: the head, block-pinned calls and gas estimates, the fee terms, the account's nonce, receipts, and the
+// broadcast of a transaction already signed. A broadcast's answer is sorted here (`broadcastOutcome`): only a pool's
+// definitive refusal means nothing was sent; anything else may have reached the network.
+import { decodeFunctionResult, encodeFunctionData, type Abi, type ContractFunctionName, type Hex } from "viem";
+
+import type { EthereumChainId } from "@shop/market/lib/sendIntent";
+import { MAX_PRIORITY_FEE_PER_GAS } from "@shop/market/lib/sendIntent";
+import { rpc as ask, RpcError } from "../lib/rpc";
+import { withDeadline } from "./deadline";
+
+/** How long one call may take: most are made holding the account's send lock. */
+export const RPC_DEADLINE_MS = 15_000;
+
+const rpc = <T = unknown>(chainId: EthereumChainId, method: string, params: unknown[]): Promise<T> => withDeadline(RPC_DEADLINE_MS, (signal) => ask<T>(chainId, method, params, signal));
+
+const QUANTITY = /^0x[0-9a-fA-F]+$/;
+
+function quantity(value: unknown, what: string): bigint {
+  if (typeof value !== "string" || !QUANTITY.test(value)) throw new RpcError(`RPC ${what} answered no quantity`, null);
+  return BigInt(value);
+}
+
+const blockTag = (block: bigint) => `0x${block.toString(16)}`;
+
+export async function headBlock(chainId: EthereumChainId): Promise<bigint> {
+  return quantity(await rpc(chainId, "eth_blockNumber", []), "eth_blockNumber");
+}
+
+/** Waits between two asks of the same thing: the browser's timer, or a test's. */
+export type Sleep = (ms: number) => Promise<void>;
+
+/** How often, and how many times, a block a node doesn't have yet is asked for again: about a block's time. */
+const BLOCK_WAIT_MS = 1_500;
+const BLOCK_TRIES = 8;
+
+/**
+ * The head, once it is `floor` or past it: the RPC answers from many nodes, and one that lags would show the chain before
+ * a transaction of ours that is already mined. Null when no answer got there.
+ */
+export async function headAtLeast(chainId: EthereumChainId, floor: bigint, sleep: Sleep): Promise<bigint | null> {
+  for (let tries = 1; ; tries++) {
+    const head = await headBlock(chainId);
+    if (head >= floor) return head;
+    if (tries >= BLOCK_TRIES) return null;
+    await sleep(BLOCK_WAIT_MS);
+  }
+}
+
+const NO_SUCH_BLOCK = /header not found|unknown block|block not found|block .*not (?:yet )?available|missing trie node/i;
+
+/** Whether an estimate failed because the call would revert, rather than because nobody answered it. */
+export const isRevert = (e: unknown): boolean => e instanceof RpcError && (e.code === 3 || /revert|always failing|gas required exceeds|out of gas|invalid opcode/i.test(e.message));
+
+/** `read`, asked again while the node that answers doesn't have the block it names yet. Any other failure is thrown. */
+export async function onceBlockIsThere<T>(read: () => Promise<T>, sleep: Sleep): Promise<T> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await read();
+    } catch (e) {
+      if (!(e instanceof RpcError) || !NO_SUCH_BLOCK.test(e.message) || tries >= BLOCK_TRIES) throw e;
+    }
+    await sleep(BLOCK_WAIT_MS);
+  }
+}
+
+/** A typed `eth_call` at `block`, so every read of one decision sees the same chain. */
+export async function callAt<const abi extends Abi, name extends ContractFunctionName<abi, "view" | "pure">>(
+  chainId: EthereumChainId,
+  block: bigint,
+  call: { address: string; abi: abi; functionName: name; args?: readonly unknown[] },
+): Promise<unknown> {
+  const data = encodeFunctionData({ abi: call.abi, functionName: call.functionName, args: call.args } as never);
+  const raw = await rpc<Hex>(chainId, "eth_call", [{ to: call.address, data }, blockTag(block)]);
+  return decodeFunctionResult({ abi: call.abi, functionName: call.functionName, data: raw } as never);
+}
+
+/** The gas `tx` takes at `block`; a revert there throws, which is the simulation of the step. */
+export async function estimateGasAt(chainId: EthereumChainId, tx: { from: string; to: string; data: Hex }, block: bigint): Promise<bigint> {
+  return quantity(await rpc(chainId, "eth_estimateGas", [{ from: tx.from, to: tx.to, data: tx.data, value: "0x0" }, blockTag(block)]), "eth_estimateGas");
+}
+
+export async function balanceAt(chainId: EthereumChainId, account: string, block: bigint): Promise<bigint> {
+  return quantity(await rpc(chainId, "eth_getBalance", [account, blockTag(block)]), "eth_getBalance");
+}
+
+/** Fee terms for the next blocks: the next base fee, a tip within the bound, and twice the base fee plus the tip. */
+export type FeeTerms = { baseFeePerGas: bigint; maxPriorityFeePerGas: bigint; maxFeePerGas: bigint };
+
+export async function quoteFeeTerms(chainId: EthereumChainId): Promise<FeeTerms> {
+  const [history, tip] = await Promise.all([
+    rpc<{ baseFeePerGas?: unknown[] }>(chainId, "eth_feeHistory", ["0x1", "latest", []]),
+    rpc(chainId, "eth_maxPriorityFeePerGas", []),
+  ]);
+  const bases = Array.isArray(history?.baseFeePerGas) ? history.baseFeePerGas : [];
+  // The last entry is the base fee of the block after the newest one.
+  const next = quantity(bases[bases.length - 1], "eth_feeHistory");
+  const suggested = quantity(tip, "eth_maxPriorityFeePerGas");
+  const maxPriorityFeePerGas = suggested > MAX_PRIORITY_FEE_PER_GAS ? MAX_PRIORITY_FEE_PER_GAS : suggested;
+  return { baseFeePerGas: next, maxPriorityFeePerGas, maxFeePerGas: 2n * next + maxPriorityFeePerGas };
+}
+
+/** The account's next nonce as the node's pool sees it (pending transactions included). */
+export async function pendingNonce(chainId: EthereumChainId, account: string): Promise<number> {
+  const count = quantity(await rpc(chainId, "eth_getTransactionCount", [account, "pending"]), "eth_getTransactionCount");
+  if (count > BigInt(Number.MAX_SAFE_INTEGER)) throw new RpcError("eth_getTransactionCount answered an impossible count", null);
+  return Number(count);
+}
+
+/** The account's mined transaction count at `block`. */
+export async function minedNonceAt(chainId: EthereumChainId, account: string, block: bigint): Promise<bigint> {
+  return quantity(await rpc(chainId, "eth_getTransactionCount", [account, blockTag(block)]), "eth_getTransactionCount");
+}
+
+/** Whether the node knows the transaction `hash`, in its pool or mined. */
+export async function knowsTransaction(chainId: EthereumChainId, hash: Hex): Promise<boolean> {
+  const raw = await rpc<{ hash?: unknown } | null>(chainId, "eth_getTransactionByHash", [hash]);
+  if (!raw) return false;
+  if (typeof raw.hash !== "string" || raw.hash.toLowerCase() !== hash.toLowerCase()) throw new RpcError("RPC answered another transaction", null);
+  return true;
+}
+
+export type Receipt = { status: "success" | "reverted"; fee: bigint | null; blockNumber: bigint };
+
+/** A transaction's receipt, or null while the node has none. */
+export async function receiptOf(chainId: EthereumChainId, hash: Hex): Promise<Receipt | null> {
+  const raw = await rpc<{ transactionHash?: unknown; status?: unknown; blockNumber?: unknown; gasUsed?: unknown; effectiveGasPrice?: unknown } | null>(
+    chainId,
+    "eth_getTransactionReceipt",
+    [hash],
+  );
+  if (!raw) return null;
+  if (typeof raw.transactionHash !== "string" || raw.transactionHash.toLowerCase() !== hash.toLowerCase()) throw new RpcError("RPC answered another transaction's receipt", null);
+  const status = quantity(raw.status, "eth_getTransactionReceipt");
+  if (status !== 0n && status !== 1n) throw new RpcError("RPC answered a receipt with no status", null);
+  const used = typeof raw.gasUsed === "string" && QUANTITY.test(raw.gasUsed) ? BigInt(raw.gasUsed) : null;
+  const price = typeof raw.effectiveGasPrice === "string" && QUANTITY.test(raw.effectiveGasPrice) ? BigInt(raw.effectiveGasPrice) : null;
+  return { status: status === 1n ? "success" : "reverted", fee: used !== null && price !== null ? used * price : null, blockNumber: quantity(raw.blockNumber, "eth_getTransactionReceipt") };
+}
+
+/**
+ * How the pool answered a broadcast: `sent` (it took the transaction, or already had it), `refused` (a definitive
+ * refusal: nothing was sent) or `unknown` (a transport error, a timeout, a server error, an answer it can't read: the
+ * transaction may be on its way and is watched, never sent again).
+ */
+export type BroadcastOutcome = { kind: "sent" } | { kind: "refused"; reason: string } | { kind: "unknown" };
+
+const DEFINITIVE = [
+  /insufficient funds/i,
+  /nonce too low/i,
+  /intrinsic gas too low/i,
+  /invalid sender/i,
+  /invalid signature/i,
+  /transaction type not supported/i,
+  /replacement transaction underpriced/i,
+];
+
+/** Sorts a broadcast's error into the outcomes above. "already known" means the pool has it: sent. */
+export function broadcastOutcome(error: unknown): BroadcastOutcome {
+  if (!(error instanceof RpcError)) return { kind: "unknown" };
+  // A JSON-RPC error carries a code; an HTTP failure carries the status, which says nothing of the transaction.
+  if (error.code !== null && error.code >= 100 && error.code < 600) return { kind: "unknown" };
+  if (/already known|\bknown transaction/i.test(error.message)) return { kind: "sent" };
+  const refusal = DEFINITIVE.find((pattern) => pattern.test(error.message));
+  return refusal ? { kind: "refused", reason: refusal.source } : { kind: "unknown" };
+}
+
+/** Broadcasts `raw` and sorts the answer. The raw transaction is never logged or kept. */
+export async function broadcast(chainId: EthereumChainId, raw: Hex, hash: Hex): Promise<BroadcastOutcome> {
+  try {
+    const answer = await rpc(chainId, "eth_sendRawTransaction", [raw]);
+    return typeof answer === "string" && answer.toLowerCase() === hash.toLowerCase() ? { kind: "sent" } : { kind: "unknown" };
+  } catch (e) {
+    return broadcastOutcome(e);
+  }
+}

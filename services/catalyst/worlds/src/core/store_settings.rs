@@ -313,6 +313,7 @@ pub async fn world_manifest(
 /// every occupied parcel, since a client asks for the scenes at exactly the
 /// parcels it is given. A world with no such scene has no parcel and a `total`
 /// of 0.
+/// Registry reads must use `registry_manifest` to keep ownership and parcels on one snapshot.
 pub async fn local_world_manifest(
     pool: &PgPool,
     world: &WorldName,
@@ -363,6 +364,7 @@ async fn read_manifest<'e>(
 /// `mirror_source`): whether an operator blocked it and the entity ids of its
 /// local scenes. `None` for a world not held here or held only as a mirrored
 /// copy.
+/// Registry reads must use `registry_manifest` to keep ownership and parcels on one snapshot.
 pub async fn held_world(
     pool: &PgPool,
     world: &WorldName,
@@ -397,11 +399,7 @@ pub(crate) async fn registry_manifest(
         .await?;
     let manifest = match held_world_on(&mut *tx, world).await? {
         None => None,
-        Some((true, _)) => Some(WorldManifest {
-            parcels: Vec::new(),
-            spawn_coordinates: None,
-            total: 0,
-        }),
+        Some((true, _)) => Some(WorldManifest::default()),
         Some((false, scenes)) => {
             let denied: Vec<_> = scenes.into_iter().filter(|id| excluded(id)).collect();
             Some(read_manifest(&mut *tx, world, i64::MAX, true, &denied).await?)

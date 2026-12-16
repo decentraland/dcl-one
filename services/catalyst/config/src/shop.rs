@@ -11,7 +11,7 @@ use clap::Args;
 use crate::config::{DEFAULT_MANA_PRICE_MAX_STALENESS_SECS, DEFAULT_WERT_SIGN_REQUESTS_PER_MINUTE};
 
 /// The marketplace's upstreams: the subgraph readers, the trades mirror and the profile CDN.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct MarketUpstreamsConfig {
     // marketplace: subgraph readers, the trades mirror and the profile CDN.
     /// L1 collections subgraph, read by the collections mirror and the
@@ -547,12 +547,6 @@ pub struct EconomyConfig {
     pub usd_pegged_slippage_bps: u64,
 }
 
-impl std::fmt::Debug for ShopConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ShopConfig").finish_non_exhaustive()
-    }
-}
-
 /// The shop: credits (Stripe, hCaptcha, the maintenance tick, the authorize signer), the
 /// shop-server fold and the CreditUsed index.
 #[derive(Args, Clone)]
@@ -812,7 +806,7 @@ pub struct ShopConfig {
     /// Credits' feature service; empty uses explicit node overrides only.
     #[arg(long, env = "CREDITS_FEATURE_FLAGS_URL", default_value = "")]
     pub credits_feature_flags_url: String,
-    /// Credits' own Referer context, normalized with https when no scheme is supplied.
+    /// Optional Credits flag audience. With CREDITS_FEATURE_FLAGS_URL it must match the shared site origin.
     #[arg(long, env = "CREDITS_SERVER_URL", default_value = "")]
     pub credits_server_url: String,
     #[arg(long, env = "CREDITS_FEATURE_FLAGS_REFRESH_SECS", default_value_t = 60)]
@@ -823,8 +817,8 @@ pub struct ShopConfig {
     #[arg(long, env = "SHOP_FEATURE_FLAGS_URL", default_value = "")]
     pub shop_feature_flags_url: String,
 
-    /// The site the flags are asked for: the service answers by Referer (as sites' `FEATURE_FLAGS_ORIGIN`).
-    /// The mirror posture asks as decentraland.org; empty asks as the origin of `SHOP_BASE_URL`.
+    /// Shared Referer for all feature flag documents, including Social and Credits.
+    /// Empty uses the origin of `SHOP_BASE_URL`, including for Explorer, Builder and Events.
     #[arg(long, env = "SHOP_FEATURE_FLAGS_ORIGIN", default_value = "")]
     pub shop_feature_flags_origin: String,
 
