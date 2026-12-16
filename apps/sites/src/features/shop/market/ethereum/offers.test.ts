@@ -437,7 +437,21 @@ describe("an account's offers on Ethereum", () => {
       expect(s.snapshot()).toMatchObject({ waitsForAnother: null, send: null, review: { steps: ["approve", "buy"] } });
     });
 
-    it("should leave an offer's approval to whoever holds its turn, and a cancel to none", async () => {
+    it("should not approve the open offers again, which has nothing after it to hold the turn for", async () => {
+      const end = busy();
+      const s = store(offer(0n, 20n * M));
+      await s.refresh();
+      expect(await s.confirm()).toBe(false);
+      expect(chain.sent).toEqual([]);
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: { hash: null }, send: { kind: "failed", reason: "rejected" } });
+      end();
+      await new Promise((r) => setTimeout(r, 0));
+      await s.refresh();
+      expect(await s.confirm()).toBe(true);
+      expect(mined).toEqual(["approve 20"]);
+    });
+
+    it("should leave a new offer's approval to whoever holds its turn, and a cancel to none", async () => {
       busy();
       const approving = store(offer(5n * M));
       await approving.refresh();

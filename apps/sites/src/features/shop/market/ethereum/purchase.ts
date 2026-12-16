@@ -306,12 +306,13 @@ export class EthereumPurchaseStore {
   };
 
   /**
-   * Runs a purchase's sending as the account's only one. An offer's turn is its dialog's, since it lasts until the offer is
-   * posted; a cancel takes none.
+   * Runs a purchase's sending as the account's only one, or the approval of the open offers again. A new offer's turn is its
+   * dialog's, since it lasts until the offer is posted; a cancel takes none.
    */
   private async inTurn(run: () => Promise<void>): Promise<void> {
     const { account, chainId, turn } = this.deps;
-    if (this.purchase.kind === "offer" || this.purchase.kind === "cancel") return run();
+    const { purchase } = this;
+    if ((purchase.kind === "offer" && purchase.price > 0n) || purchase.kind === "cancel") return run();
     try {
       await turn(account, chainId, run);
     } catch (e) {
