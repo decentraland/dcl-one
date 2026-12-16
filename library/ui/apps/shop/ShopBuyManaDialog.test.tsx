@@ -18,6 +18,9 @@ const status = (over: Partial<Extract<ShopBuyManaStep, { kind: 'status' }>> = {}
   ...over
 })
 
+/** The art above the dialog's text, which a screen reader skips. */
+const illustration = () => screen.getByRole('dialog').querySelector('img')?.getAttribute('src')
+
 describe('ShopBuyManaDialog', () => {
   describe('when it introduces buying MANA (buy-mana/introduction)', () => {
     it('should say what MANA is and how buying it works, on the titled modal, and continue to Transak', () => {
@@ -130,6 +133,16 @@ describe('ShopBuyManaDialog', () => {
       expect(screen.getByText('Card declined')).toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
       expect(onRetry).toHaveBeenCalled()
+    })
+
+    it.each(['failed', 'cancelled', 'refunded'] as const)('should draw the error illustration on an order that %s', (outcome) => {
+      render(<ShopBuyManaDialog step={status({ outcome })} onClose={() => undefined} />)
+      expect(illustration()).toMatch(/illustration-error-cross\.png$/)
+    })
+
+    it('should draw the pending illustration, not an error, once it stopped checking', () => {
+      render(<ShopBuyManaDialog step={status({ outcome: 'untracked' })} onClose={() => undefined} />)
+      expect(illustration()).toMatch(/illustration-pending\.png$/)
     })
 
     it('should say the MANA still arrives once it stopped checking, with no way to buy again', () => {

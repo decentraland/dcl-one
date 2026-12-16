@@ -42,7 +42,7 @@
 /* A card whose screen ends in buttons (the payment method step's included) is 16px deep under them, as `Modal`'s own
    actions are; 32px under a body without. */
 .shell:has(.ctas, .content[data-method]) {
-  padding-bottom: 16px;
+  padding-bottom: var(--dcl-space-16);
 }
 
 /* Figma `shop-purchase-modal` item no-funds: the card widens to 791px for the four credit packs in one row. */
@@ -71,11 +71,15 @@
   font-weight: inherit;
 }
 
+/* It scrolls, so it clips: the 4px at each side, given back by the margin, are room for a control's focus ring (a Credits
+   pack's reaches 4px out) with every row still on the card's 16px edge. */
 .body {
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: var(--dcl-space-24);
   min-height: 0;
+  margin-inline: calc(var(--dcl-space-4) * -1);
+  padding-inline: var(--dcl-space-4);
   overflow-y: auto;
 }
 /* Figma processing: the logo 24px over the bar's group, centred. */
@@ -103,7 +107,7 @@
 }
 .nameRow {
   display: flex;
-  gap: 8px;
+  gap: var(--dcl-space-8);
   align-items: baseline;
   min-width: 0;
 }
@@ -132,7 +136,7 @@
 .packs {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
-  gap: 12px;
+  gap: var(--dcl-space-12);
   min-width: 0;
   margin: 0;
   padding: 0;
@@ -142,8 +146,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-top: 8px;
+  gap: var(--dcl-space-8);
+  margin-top: var(--dcl-space-8);
 }
 .totalUsd {
   font-size: var(--dcl-font-size-body-md-strong);
@@ -153,15 +157,15 @@
   white-space: nowrap;
 }
 .total + .ctas {
-  margin-top: -12px;
+  margin-top: calc(var(--dcl-space-12) * -1);
 }
 
 /* Figma `shop-purchase-modal`'s Buttons: 32px under the body (its 24px gap and 8px more), side by side at the same
    width, 12px apart. The card ends 16px under them (`.shell` below). */
 .ctas {
   display: flex;
-  gap: 12px;
-  margin-top: 8px;
+  gap: var(--dcl-space-12);
+  margin-top: var(--dcl-space-8);
 }
 .ctas > * {
   flex: 1 1 0;
@@ -307,7 +311,7 @@
   }
   /* One CTA per row where both labels are long, the primary on top. */
   .ctas[data-stack] {
-    flex-direction: column-reverse;
+    flex-direction: column;
   }
   .ctas[data-stack] > * {
     flex: none;

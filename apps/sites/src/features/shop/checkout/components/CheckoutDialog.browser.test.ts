@@ -182,7 +182,7 @@ describe("the checkout dialog's buttons in a short window", () => {
 });
 
 describe("a row whose label is too long to share a phone's row", () => {
-  type Fit = { label: string; inside: boolean; stacked: boolean; first: string; reached: boolean };
+  type Fit = { label: string; inside: boolean; stacked: boolean; first: string; firstInDocument: string; reached: boolean };
   /** Each control's label within its own box, the two one over the other with the main one first, both reachable. */
   const fit = () =>
     page.evaluate<Fit>(`(() => {
@@ -205,6 +205,7 @@ describe("a row whose label is too long to share a phone's row", () => {
         inside,
         stacked: a.bottom <= b.top + 0.5,
         first: a.top < b.top ? "long" : "cancel",
+        firstInDocument: long.compareDocumentPosition(cancel) & Node.DOCUMENT_POSITION_FOLLOWING ? "long" : "cancel",
         reached: now.top >= card.top && now.bottom <= card.bottom,
       };
     })()`);
@@ -218,9 +219,9 @@ describe("a row whose label is too long to share a phone's row", () => {
         seen.push(await fit());
       }
       expect(seen).toEqual([
-        { label: "Switch to Ethereum", inside: true, stacked: true, first: "long", reached: true },
-        { label: "Confirm in your wallet…", inside: true, stacked: true, first: "long", reached: true },
-        { label: "View transaction", inside: true, stacked: true, first: "long", reached: true },
+        { label: "Switch to Ethereum", inside: true, stacked: true, first: "long", firstInDocument: "long", reached: true },
+        { label: "Confirm in your wallet…", inside: true, stacked: true, first: "long", firstInDocument: "long", reached: true },
+        { label: "View transaction", inside: true, stacked: true, first: "long", firstInDocument: "long", reached: true },
       ]);
       expect(await page.evaluate<string>("document.querySelector('[data-testid=long]').tagName")).toBe("A");
     } finally {
@@ -232,17 +233,50 @@ describe("a row whose label is too long to share a phone's row", () => {
     await page.send("Emulation.setDeviceMetricsOverride", { width, height: 640, deviceScaleFactor: 1, mobile: false });
     try {
       await open("labels=credits");
-      expect(await fit()).toEqual({ label: "Buy Credits", inside: true, stacked: false, first: "cancel", reached: true });
+      expect(await fit()).toEqual({ label: "Buy Credits", inside: true, stacked: false, first: "cancel", firstInDocument: "cancel", reached: true });
     } finally {
       await page.send("Emulation.clearDeviceMetricsOverride");
     }
   }, 30_000);
 
+  it("follows the order on screen with Tab and Shift+Tab, and keeps the focus on its button as the width changes", async () => {
+    const size = (width: number) => page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+    const walk = async (back: boolean) => {
+      const seen: string[] = [];
+      for (let n = 0; n < 6; n++) {
+        await key("Tab", back);
+        const at = await focused();
+        if (at === "long" || at === "cancel") seen.push(at);
+      }
+      return seen.slice(0, 2);
+    };
+    try {
+      await size(390);
+      await open("labels=switch");
+      expect(await walk(false)).toEqual(["long", "cancel"]);
+      await open("labels=switch");
+      expect(await walk(true)).toEqual(["cancel", "long"]);
+      for (const which of ["long", "cancel"]) {
+        await page.evaluate(`(document.querySelector("[data-testid=${which}]").focus(), true)`);
+        for (const [width, first] of [[1440, "cancel"], [390, "long"]] as const) {
+          await size(width);
+          await page.until(`document.querySelector("[data-testid=${first}]").nextElementSibling !== null`);
+          expect(await focused()).toBe(which);
+        }
+      }
+      await size(1440);
+      await open("labels=switch");
+      expect(await walk(false)).toEqual(["cancel", "long"]);
+    } finally {
+      await page.send("Emulation.clearDeviceMetricsOverride");
+    }
+  }, 60_000);
+
   it("keeps the two side by side on a desktop", async () => {
     await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     try {
       await open("labels=switch");
-      expect(await fit()).toEqual({ label: "Switch to Ethereum", inside: true, stacked: false, first: "cancel", reached: true });
+      expect(await fit()).toEqual({ label: "Switch to Ethereum", inside: true, stacked: false, first: "cancel", firstInDocument: "cancel", reached: true });
     } finally {
       await page.send("Emulation.clearDeviceMetricsOverride");
     }
@@ -368,6 +402,47 @@ describe("the processing screen's bar", () => {
     } finally {
       await page.send("Emulation.setEmulatedMedia", { features: [] });
     }
+  }, 30_000);
+});
+
+describe("a Credits pack's focus ring", () => {
+  it.each([360, 390, 1440])("at %i px shows whole on every pack inside the scrolling body, the rows still on the card's edge", async (width) => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+    try {
+      await open("labels=body-packs");
+      const got = await page.evaluate<{ room: number[]; edges: number[]; overflow: boolean }>(`(() => {
+        const card = document.querySelector("[data-testid=checkout]").getBoundingClientRect();
+        const packs = document.querySelector("[data-testid=packs]");
+        const body = packs.parentElement;
+        const clip = body.getBoundingClientRect();
+        const boxes = [...packs.children].map((pack) => pack.getBoundingClientRect());
+        return {
+          room: boxes.map((r) => Math.round(Math.min(r.left - clip.left, clip.right - r.right, r.top - clip.top, clip.bottom - r.bottom))),
+          edges: [Math.round(Math.min(...boxes.map((r) => r.left)) - card.left), Math.round(card.right - Math.max(...boxes.map((r) => r.right)))],
+          overflow: body.scrollWidth > body.clientWidth,
+        };
+      })()`);
+      // The ring reaches 4px out: 2px wide, 2px away.
+      expect(got.room.every((space) => space >= 4)).toBe(true);
+      expect(got.edges).toEqual([16, 16]);
+      expect(got.overflow).toBe(false);
+    } finally {
+      await page.send("Emulation.clearDeviceMetricsOverride");
+    }
+  }, 30_000);
+});
+
+describe("an item row's creator", () => {
+  it("has a 20px picture 8px before the name", async () => {
+    await open(`labels=asset&creator=0x${"a1".repeat(20)}`);
+    await page.until("document.querySelector('[data-testid=asset]').textContent.includes('0xa1a1')");
+    const got = await page.evaluate<{ size: number[]; gap: number; label: string | null }>(`(() => {
+      const picture = document.querySelector("[data-testid=asset] [aria-hidden=true] [data-fallback]") ?? document.querySelector("[data-testid=asset] [data-fallback]");
+      const slot = picture.parentElement;
+      const r = picture.getBoundingClientRect();
+      return { size: [Math.round(r.width), Math.round(r.height)], gap: Math.round(slot.nextElementSibling.getBoundingClientRect().left - r.right), label: picture.getAttribute("aria-label") };
+    })()`);
+    expect(got).toEqual({ size: [20, 20], gap: 8, label: null });
   }, 30_000);
 });
 

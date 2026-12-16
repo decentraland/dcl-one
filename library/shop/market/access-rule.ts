@@ -12,15 +12,17 @@ export type MarketplaceAccess = "pending" | "on" | "off";
  * Who a Marketplace feature is for, with its rollout flag on:
  * - `everyone`: what only reads (rankings, accounts, shared favorites lists, LAND's page) and transferring what one owns;
  * - `mana`: what shows or spends MANA on Polygon (resales, offers): a web3 wallet session, or a web2 account holding
- *   Polygon MANA it can spend through the relay (`manaHeld`). A web2 account without MANA keeps the Credits Shop;
- * - `web3`: what a web3 wallet alone can do: anything on Ethereum, which needs gas a web2 account cannot pay, and
+ *   Polygon MANA it can spend through the relay (`manaHeld`). A web2 account without MANA keeps the Credits Shop. The
+ *   page of one token on Ethereum counts an account that can pay for it there, from its own address, as a holder
+ *   (`sendsOnEthereum`);
+ * - `web3`: what a web3 wallet alone can do: anything else on Ethereum, which needs gas a web2 account cannot pay, and
  *   selling, accepting an offer and managing LAND.
  */
 export type MarketplaceAudience = "everyone" | "mana" | "web3";
 
 export function marketplaceAccess(
   flag: boolean | null,
-  wallet: { session: Session; resolving: boolean; manaHeld?: boolean | null },
+  wallet: { session: Session; resolving: boolean; manaHeld?: boolean | null; sendsOnEthereum?: boolean },
   offered: boolean,
   audience: MarketplaceAudience,
 ): MarketplaceAccess {
@@ -29,12 +31,13 @@ export function marketplaceAccess(
   // A session that can never qualify is off at once, without waiting for the flag.
   const kind = wallet.session.kind;
   const broad = audience === "everyone" || kind === "web3";
-  if (!broad && (audience !== "mana" || kind !== "web2" || wallet.manaHeld === false)) return "off";
+  const manaHeld = wallet.sendsOnEthereum ? true : wallet.manaHeld;
+  if (!broad && (audience !== "mana" || kind !== "web2" || manaHeld === false)) return "off";
   if (flag === null) return "pending";
   if (broad) return "on";
   // A web2 account's MANA still being read is pending, not none: a gate holding the page then waits one balance read
   // instead of sending a holder away. A failed read is a `false` (mana-held.tsx), and inline actions hide while pending.
-  return wallet.manaHeld === true ? "on" : wallet.manaHeld === null ? "pending" : "off";
+  return manaHeld === true ? "on" : manaHeld === null ? "pending" : "off";
 }
 
 /** A cart line the Marketplace sells: a resale (an existing token, LAND and NAME resale included) or a rental. A
