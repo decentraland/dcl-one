@@ -184,8 +184,16 @@
   gap: var(--dcl-space-12);
 }
 
+/* A price and what it is for, kept together. */
+.price {
+  display: inline-flex;
+  align-items: baseline;
+  white-space: nowrap;
+}
+
 .per {
   color: var(--dcl-text-secondary);
+  font-size: var(--dcl-font-size-body-sm);
   font-weight: 400;
 }
 

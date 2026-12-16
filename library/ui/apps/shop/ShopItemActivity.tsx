@@ -680,7 +680,7 @@ function HistoryTable({
     r.mana === null ? (
       '—'
     ) : (
-      <>
+      <span className={styles.price}>
         <ShopCatalogueManaAmount
           wei={r.mana}
           network={r.network}
@@ -689,7 +689,7 @@ function HistoryTable({
           namesNetwork
         />
         {r.per ? <span className={styles.per}>{r.per}</span> : null}
-      </>
+      </span>
     )
   const user = (address: string | null) =>
     address ? <UserCell address={address} profiles={profiles} Link={Link} accountHref={accountHref} /> : '—'
