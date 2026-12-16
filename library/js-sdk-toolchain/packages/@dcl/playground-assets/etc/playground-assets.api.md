@@ -5096,7 +5096,7 @@ export enum ProcessMessageResultType {
 
 // @public
 export interface PushOptions {
-    legacy?: boolean;
+    physics?: '1.0' | '2.0';
 }
 
 // @public (undocumented)

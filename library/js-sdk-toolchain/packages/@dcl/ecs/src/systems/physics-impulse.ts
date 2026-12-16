@@ -22,12 +22,12 @@ export enum KnockbackFalloff {
  */
 export interface PushOptions {
   /**
-   * Under the legacy push rules (the default), the ones deployed scenes rely on: an impulse adds to a push velocity
-   * of its own that fades over time, and a force's vertical part acts against gravity. `false`: a push that changes
-   * the player's velocity as a physical one would, alongside gravity. An explorer that does not read the physics
-   * pushes applies only legacy ones.
+   * Physics 1.0 (default) adds impulses to a separate push velocity that fades over time.
+   * The vertical component of a force acts against gravity.
+   * Physics 2.0 changes the player's velocity directly alongside gravity.
+   * Explorers that only support Physics 1.0 ignore Physics 2.0 pushes.
    */
-  legacy?: boolean
+  physics?: '1.0' | '2.0'
 }
 
 /** @internal */
@@ -35,7 +35,7 @@ export type PushField = 'vector' | 'physicsVector'
 
 /** @internal */
 export function pushField(options?: PushOptions): PushField {
-  return options?.legacy === false ? 'physicsVector' : 'vector'
+  return options?.physics === '2.0' ? 'physicsVector' : 'vector'
 }
 
 /** @internal the magnitude and options of a call whose magnitude may be left out */

@@ -135,7 +135,7 @@ describe('Physics impulse helper system should', () => {
   })
 
   it('not throw on first call (no prior state)', async () => {
-    const { engine, physics, tick } = setup()
+    const { physics, tick } = setup()
 
     await tick()
     expect(() => {
@@ -163,13 +163,14 @@ describe('Physics impulse helper system should', () => {
     expect(frame2.eventId).toBe(2)
   })
 
-  it('write a new-style impulse to physicsVector, apart from the legacy ones of the same frame', async () => {
+  it('sum default and explicit Physics 1.0 impulses separately from Physics 2.0', async () => {
     const { engine, physics, PhysicsCombinedImpulse, tick } = setup()
 
     await tick()
-    physics.applyImpulseToPlayer({ x: 0, y: 4, z: 0 })
-    physics.applyImpulseToPlayer({ x: 0, y: 1, z: 0 }, 6, { legacy: false })
-    physics.applyImpulseToPlayer({ x: 2, y: 0, z: 0 }, { legacy: false })
+    physics.applyImpulseToPlayer({ x: 0, y: 3, z: 0 })
+    physics.applyImpulseToPlayer({ x: 0, y: 1, z: 0 }, { physics: '1.0' })
+    physics.applyImpulseToPlayer({ x: 0, y: 1, z: 0 }, 6, { physics: '2.0' })
+    physics.applyImpulseToPlayer({ x: 2, y: 0, z: 0 }, { physics: '2.0' })
 
     const impulse = PhysicsCombinedImpulse.get(engine.PlayerEntity)
     expect(impulse.vector).toEqual({ x: 0, y: 4, z: 0 })
@@ -182,29 +183,29 @@ describe('Physics impulse helper system should', () => {
 
     await tick()
     const applyImpulse = physics.applyImpulseToPlayer as (...args: unknown[]) => void
-    applyImpulse({ x: 0, y: 3, z: 0 }, undefined, { legacy: false })
+    applyImpulse({ x: 0, y: 3, z: 0 }, undefined, { physics: '2.0' })
 
     const impulse = PhysicsCombinedImpulse.get(engine.PlayerEntity)
     expect(impulse.vector).toBeUndefined()
     expect(impulse.physicsVector).toEqual({ x: 0, y: 3, z: 0 })
   })
 
-  it('write a new-style impulse alone with no legacy vector', async () => {
+  it('leave vector unset for a Physics 2.0 impulse', async () => {
     const { engine, physics, PhysicsCombinedImpulse, tick } = setup()
 
     await tick()
-    physics.applyImpulseToPlayer({ x: 0, y: 3, z: 0 }, { legacy: false })
+    physics.applyImpulseToPlayer({ x: 0, y: 3, z: 0 }, { physics: '2.0' })
 
     const impulse = PhysicsCombinedImpulse.get(engine.PlayerEntity)
     expect(impulse.vector).toBeUndefined()
     expect(impulse.physicsVector).toEqual({ x: 0, y: 3, z: 0 })
   })
 
-  it('start a new event with only the next tick style when the style changes between ticks', async () => {
+  it('start a new event when the physics version changes between ticks', async () => {
     const { engine, physics, PhysicsCombinedImpulse, tick } = setup()
 
     await tick()
-    physics.applyImpulseToPlayer({ x: 0, y: 4, z: 0 }, { legacy: false })
+    physics.applyImpulseToPlayer({ x: 0, y: 4, z: 0 }, { physics: '2.0' })
     const first = PhysicsCombinedImpulse.get(engine.PlayerEntity)
     expect(first.physicsVector).toEqual({ x: 0, y: 4, z: 0 })
     expect(first.eventId).toBe(1)
