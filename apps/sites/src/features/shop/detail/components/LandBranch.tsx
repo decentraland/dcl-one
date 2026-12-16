@@ -10,9 +10,9 @@
 // components/Table/{TableContainer,TableContent}/*.tsx; icons vendored from webapp/src/images into landbranch-assets/.
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
-import { Button, CopyFeedback, EmptyState, GeneralCalendar, GeneralEthereum, GeneralInfoButton, GeneralMapPin, MenusShare, ShopManaMark, ShopOffer, Tabs, TabsBar, Tag, useShopQuery } from "@dcl/one-ui";
+import { Button, CopyFeedback, Dropdown, EmptyState, GeneralCalendar, GeneralEthereum, GeneralInfoButton, GeneralMapPin, MenusShare, ShopActivityFooter, ShopManaMark, ShopOffer, Tabs, TabsBar, Tag, useShopQuery } from "@dcl/one-ui";
 import { useContext, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
-import { Link, useNavigate } from "react-router";
+import { Link, useNavigate, useHref, useLinkClickHandler } from "react-router";
 import { QueryClientContext } from "@tanstack/react-query";
 
 import type { NftResult } from "@catalyst-api/market/NftResult";
@@ -22,7 +22,7 @@ import { fetchNftResult, indexOutage, landData, landParcels, type LandNftData } 
 import { landChainId } from "@/data/lib/shop/land-chain";
 import { landCategoryOf, landNetwork } from "@shop/land/contracts";
 import { isEstateListingAffectedByUpgrade } from "@shop/land/estate";
-import { dateText, epochMs, manaText } from "../../land/format";
+import { dateText, epochMs, ManaName, manaText } from "../../land/format";
 import { distanceText, estateProximity, parcelProximity, proximityIndex, type Proximity } from "@shop/land/proximity";
 import {
   canBeClaimed,
@@ -43,6 +43,7 @@ import { fetchTiles } from "../../land/tiles";
 import { sameAddress, shortAddress } from "@shop/model/address";
 import { parseManaWei, type ManaWei } from "@shop/model/money";
 import { SHOP_BASE } from "@shop/route-aliases";
+import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { shopPath } from "@shop/route-pages";
 import { useProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useSeo } from "../../discovery/catalogue-document";
@@ -63,6 +64,10 @@ import estateTagIcon from "./landbranch-assets/estate-tag.svg";
 import plazaPinIcon from "./landbranch-assets/plaza-pin.svg";
 import roadLanesIcon from "./landbranch-assets/road-lanes.svg";
 import userIcon from "./landbranch-assets/user.svg";
+import { CancelEthereumOffer } from "../../market/components/CancelEthereumOffer";
+import { useCancelledOffers } from "../../market/store/cancelledOffers";
+import { EnsureQueryClient } from "../../market/components/kit";
+import { useEthereumPay, useSendsOnEthereum } from "../lib/useEthereumPay";
 import { useReadOnClose } from "../lib/useReadOnClose";
 import backIcon from "./landbranch-assets/onBack.png";
 import pinIcon from "./landbranch-assets/pin-land.svg";
@@ -82,6 +87,69 @@ export function isLandToken(contractAddress: string | null | undefined, tokenId:
 
 export function jumpInHref(x: number, y: number): string {
   return `/play/?position=${x},${y}`;
+}
+
+/** The most parcels the Explorer walls in (its `BOUNDS_MAX_PARCELS`), and the furthest coordinate it takes. */
+const BOUNDS_MAX_PARCELS = 4096;
+const BOUNDS_MAX_COORD = 32_766;
+/** The longest Scene View link offered: well under what servers and CDNs take in a request line. */
+const SCENE_HREF_MAX = 4000;
+
+/**
+ * A set of parcels as the Explorer's `bounds`: `;`-separated rectangles `x1,y1,x2,y2` (a lone parcel as `x,y`), each
+ * row's runs merged with the same run in the rows above it, so an estate of any size that is a rectangle is one entry.
+ */
+export function boundsParam(parcels: readonly { x: number; y: number }[]): string {
+  const rows = new Map<number, Set<number>>();
+  for (const { x, y } of parcels) rows.set(y, (rows.get(y) ?? new Set()).add(x));
+  type Rect = { x1: number; x2: number; y1: number; y2: number };
+  const done: Rect[] = [];
+  let open = new Map<string, Rect>();
+  for (const y of [...rows.keys()].sort((a, b) => a - b)) {
+    const xs = [...rows.get(y)!].sort((a, b) => a - b);
+    const next = new Map<string, Rect>();
+    for (let i = 0; i < xs.length; ) {
+      let j = i;
+      while (j + 1 < xs.length && xs[j + 1] === xs[j]! + 1) j++;
+      const [x1, x2] = [xs[i]!, xs[j]!];
+      const above = open.get(`${x1},${x2}`);
+      if (above && above.y2 === y - 1) {
+        above.y2 = y;
+        next.set(`${x1},${x2}`, above);
+        open.delete(`${x1},${x2}`);
+      } else next.set(`${x1},${x2}`, { x1, x2, y1: y, y2: y });
+      i = j + 1;
+    }
+    done.push(...open.values());
+    open = next;
+  }
+  done.push(...open.values());
+  return done.map((r) => (r.x1 === r.x2 && r.y1 === r.y2 ? `${r.x1},${r.y1}` : `${r.x1},${r.y1},${r.x2},${r.y2}`)).join(";");
+}
+
+/** The LAND's north-west parcel, the one its coordinates name: the northernmost row's westernmost parcel. */
+export function northWestOf<T extends { x: number; y: number }>(parcels: readonly T[]): T | null {
+  return [...parcels].sort((a, b) => b.y - a.y || a.x - b.x)[0] ?? null;
+}
+
+/**
+ * The web Explorer page Scene View frames: the engine alone (`hud=0`) on the LAND's north-west parcel, the one its
+ * coordinates and Jump In name, walled in to its parcels (`bounds`). Always as a guest (`guest=1`), signed in or not: the
+ * visitor's own account would join the scene's rooms as them, ending a session they have open elsewhere (a second
+ * connection under the same identity), and a page with no HUD has no sign-in screen to fall back on. None for a
+ * LAND the Explorer would not wall in (too many parcels, or out of its range) or whose link would be too long: the
+ * page then keeps its map rather than offer a view without walls.
+ */
+export function sceneViewHref(parcels: readonly { x: number; y: number }[]): string | null {
+  const first = northWestOf(parcels);
+  if (!first) return null;
+  const distinct = new Set(parcels.map((p) => `${p.x},${p.y}`));
+  if (distinct.size > BOUNDS_MAX_PARCELS) return null;
+  if (parcels.some((p) => !Number.isInteger(p.x) || !Number.isInteger(p.y) || Math.abs(p.x) > BOUNDS_MAX_COORD || Math.abs(p.y) > BOUNDS_MAX_COORD)) return null;
+  // Written as is, not through URLSearchParams: every value is digits, `-`, `,` and `;`, which a query may hold
+  // unencoded, and encoding `,` and `;` (`%2C`, `%3B`) would spend about 40% of the budget on them.
+  const href = `/play/?hud=0&position=${first.x},${first.y}&bounds=${boundsParam(parcels)}&guest=1`;
+  return href.length > SCENE_HREF_MAX ? null : href;
 }
 
 const DESCRIPTION_MAX = 148;
@@ -129,9 +197,9 @@ export default function LandBranch({ contractAddress: rawContract, tokenId, view
             <div className="shop-landtoken__notice" role={nft.error ? "alert" : "status"}>
               <p>{nft.error ? (outage?.message ?? "This LAND could not be loaded.") : "This LAND was not found."}</p>
               {nft.error ? (
-                <button type="button" className="shop-landtoken__link" onClick={() => nft.refetch()}>
-                  TRY AGAIN
-                </button>
+                <Button variant="secondary" size="md" onClick={() => nft.refetch()}>
+                  Try again
+                </Button>
               ) : (
                 <Link className="shop-landtoken__link" to={backTo}>
                   BROWSE LAND
@@ -184,11 +252,9 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
   const isEstate = land.kind === "estate";
   const dissolved = land.kind === "estate" && land.size === 0;
   const description = land.kind === "parcel" || land.kind === "estate" ? land.description : null;
-  // A parcel's own coordinates; an estate's first parcel, north-west first.
-  const coordinates = useMemo(() => {
-    if (land.kind === "parcel") return { x: land.x, y: land.y };
-    return [...parcels].sort((a, b) => b.y - a.y || a.x - b.x)[0] ?? null;
-  }, [land, parcels]);
+  // A parcel's own coordinates; an estate's north-west parcel.
+  const coordinates = useMemo(() => (land.kind === "parcel" ? { x: land.x, y: land.y } : northWestOf(parcels)), [land, parcels]);
+  const sceneHref = useMemo(() => (dissolved ? null : sceneViewHref(parcels)), [dissolved, parcels]);
   const ownEstateId = land.kind === "estate" ? nft.tokenId : land.kind === "parcel" ? (land.estate?.tokenId ?? null) : null;
   const estateId = isEstate ? nft.tokenId : null;
   // The estate as the map draws it, so the Near and Road access rows and the nearby cards describe what it highlights.
@@ -216,6 +282,7 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
           name={nft.name}
           coordinates={dissolved ? null : coordinates}
           jumpInHref={coordinates && !dissolved ? jumpInHref(coordinates.x, coordinates.y) : null}
+          sceneHref={sceneHref}
           dissolved={dissolved}
         />
         <div className="shop-landpdp__info">
@@ -239,14 +306,14 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
           </div>
           <p className="shop-landpdp__note">
             <GeneralInfoButton size={16} aria-hidden="true" />
-            LAND can only be purchased with MANA on Ethereum.
+            {hasNoLand(land) ? NO_LAND_LINE : "LAND can only be purchased with MANA on Ethereum."}
           </p>
         </div>
       </div>
       <LandNearby tiles={tiles} parcels={footprint} ownEstateId={ownEstateId} chainId={nft.chainId} />
       <LandUses />
       {land.kind === "estate" && land.size > 0 ? <ParcelCoordinates parcels={land.parcels} total={land.size} /> : null}
-      <LandActivity contractAddress={nft.contractAddress} tokenId={nft.tokenId} account={account} owner={isOwner ? "you" : heldByRentals ? "unknown" : "someone-else"} partOfEstate={partOfEstateOf(land)} />
+      <LandActivity chainId={nft.chainId} contractAddress={nft.contractAddress} tokenId={nft.tokenId} account={account} owner={isOwner ? "you" : heldByRentals ? "unknown" : "someone-else"} partOfEstate={partOfEstateOf(land)} name={nft.name} />
       <TransactionHistory contractAddress={nft.contractAddress} tokenId={nft.tokenId} />
     </div>
   );
@@ -383,22 +450,28 @@ function LandAttributes({
 
 /** Figma pdp-activity on the LAND page: the open offers, and the LAND's rentals. */
 function LandActivity({
+  chainId,
   contractAddress,
   tokenId,
   account,
   owner,
   partOfEstate,
+  name,
 }: {
+  chainId: number;
   contractAddress: string;
   tokenId: string;
   account: string | null;
   /** Whose LAND it is to the visitor, as the owner row reads it: unknown while the Rentals contract holds it. */
   owner: "you" | "someone-else" | "unknown";
   partOfEstate: boolean;
+  name: string;
 }) {
   const [tab, setTab] = useState<"offers" | "rentals">("offers");
   const params = { contractAddress, tokenId };
-  const invite = useLandActions() && !partOfEstate && owner === "someone-else";
+  const actions = useLandActions();
+  const offersHere = useSendsOnEthereum({ chainId, contractAddress });
+  const invite = (actions || offersHere) && !partOfEstate && owner === "someone-else";
   const offersLine = partOfEstate
     ? "This parcel is part of an Estate and can't receive offers on its own."
     : owner === "you"
@@ -415,9 +488,11 @@ function LandActivity({
       <div className="shop-landpdp__activity-panel" role="tabpanel" id="land-activity-panel" aria-labelledby={`land-activity-${tab}`}>
         {tab === "offers" ? (
           <BidList
+            chainId={chainId}
             contractAddress={contractAddress}
             tokenId={tokenId}
             account={account}
+            name={name}
             locked={owner === "unknown" || partOfEstate}
             empty={
               <ActivityEmpty
@@ -441,6 +516,10 @@ function LandActivity({
     </section>
   );
 }
+
+/** An Estate with no parcels. The registry doesn't transfer one: a purchase or an offer on it can only fail. */
+const hasNoLand = (land: LandNftData): boolean => land.kind === "estate" && land.size === 0;
+const NO_LAND_LINE = "This Estate has no parcels, so it can't be bought or receive offers.";
 
 /** Why a LAND the Rentals contract holds takes no offers, in the sale box and the activity alike. */
 const HELD_OFFERS_LINE = "Offers open again once this LAND is back from its rental.";
@@ -496,9 +575,9 @@ function Description({ text }: { text: string | null }) {
       <h2 className="shop-landtoken__subheader">Description</h2>
       <div className="shop-landtoken__description-text">{text ? (long && !more ? `${text.substring(0, DESCRIPTION_MAX)}...` : text) : "No description"}</div>
       {long ? (
-        <button type="button" className="shop-landtoken__link" onClick={() => setMore((m) => !m)} aria-expanded={more}>
-          {more ? "READ LESS" : "READ MORE"}
-        </button>
+        <Button className="shop-landtoken__more" variant="text" size="sm" onClick={() => setMore((m) => !m)} aria-expanded={more}>
+          {more ? "Read less" : "Read more"}
+        </Button>
       ) : null}
     </div>
   );
@@ -608,6 +687,7 @@ type SaleRentBoxProps = { result: NftResult; land: LandNftData; account: string 
 
 function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBoxProps) {
   const web3 = useLandActions();
+  const navigate = useNavigate();
   const { nft, order, rental } = result;
   const asset = { chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId, owner: nft.owner };
   // The LAND as its buy dialog shows it: its name, its map picture (from the node, as its card draws it) and whether it
@@ -617,13 +697,14 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
   const isOwner = isOwnedBy(asset, account, rental);
   // Offers are locked while the Rentals contract holds the LAND (rented, or waiting to be claimed back): the activity's
   // empty state says the same.
-  const offersLocked = partOfEstateOf(land) || isHeldByRentals(asset);
-  const lockedReason = partOfEstateOf(land) ? "This parcel is part of an Estate and can't receive offers on its own." : HELD_OFFERS_LINE;
+  const noLand = hasNoLand(land);
+  const offersLocked = noLand || partOfEstateOf(land) || isHeldByRentals(asset);
+  const lockedReason = noLand ? NO_LAND_LINE : partOfEstateOf(land) ? "This parcel is part of an Estate and can't receive offers on its own." : HELD_OFFERS_LINE;
   const lockedReasonId = useId();
   const isTenant = !!rental?.tenant && !!account && sameAddress(rental.tenant, account);
   const brokenListing = isEstateListingAffectedByUpgrade(land.kind === "estate" ? land.size : 0, order?.createdAt);
   const maxPrice = rental ? maxPriceOfPeriods(rental) : null;
-  const [view, setView] = useState<"sale" | "rent">(!!order || !rentalOpen ? "sale" : "rent");
+  const [picked, setView] = useState<"sale" | "rent" | null>(null);
   // The order the buyer opened Buy on: its network, LAND, listing and price. The dialog it opened buys only that one; when
   // the page shows another (a replaced trade, a new price), the dialog is told (`changed`) and its token is revoked.
   const [buyingFor, setBuyingFor] = useState<string | null>(null);
@@ -636,6 +717,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
     readIfBought();
   };
   const [period, setPeriod] = useState<number | null>(null);
+  const viewsId = useId();
   const partOfEstate = partOfEstateOf(land);
   const executed = isRentalExecuted(rental);
   const endDate = executed && rental ? rentalEndDate(rental) : null;
@@ -643,24 +725,36 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
   const params = { contractAddress: nft.contractAddress, tokenId: nft.tokenId };
   const assetType = land.kind === "estate" ? "estate" : "parcel";
   const priceWei = order ? parseManaWei(order.price) : null;
-  const buyable = !!order && !!priceWei && !brokenListing;
+  const buyable = !!order && !!priceWei && !brokenListing && !noLand;
   const orderReviewKey = order ? [nft.chainId, nft.contractAddress.toLowerCase(), nft.tokenId, order.tradeId ?? "", order.id, order.price].join("|") : null;
   const buyChanged = buying && buyingFor !== orderReviewKey;
+  // An email account buys it here too, and makes offers on it, from its own address, where it can send on Ethereum.
+  const offersHere = useSendsOnEthereum(nft);
+  const onEthereum = useEthereumPay({
+    token: web3 ? null : { chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId },
+    listing:
+      buyable && !web3
+        ? { tradeId: order.tradeId ?? null, chainId: order.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId, orderId: order.tradeId ? null : order.id, price: priceWei as ManaWei, quoted: priceWei as ManaWei, marketplaceAddress: order.marketplaceAddress, parcels: land.kind === "estate" ? land.parcels : undefined }
+        : null,
+    subject: land.kind === "estate" ? "This Estate" : "This LAND",
+    item: { name: nft.name ?? "", kind: land.kind === "estate" ? "Estate" : "LAND", image: landDisplay.thumbnail },
+    onRead: onChanged,
+    onMyItems: () => navigate(myItemsRouteFor([nft.category ?? undefined])),
+  });
+
+  // Sale comes first while there is something in it: an order, or a purchase this account sent and hasn't seen end.
+  const view = picked ?? (order || !rentalOpen || onEthereum.underWay ? "sale" : "rent");
 
   return (
     <div className="shop-landtoken__sale" data-testid="land-sale-box">
       {order ? <EstateUpgradeWarning result={result} listingCreatedAt={order.createdAt} isOwnListing={isOwner} /> : null}
       {rentalOpen && maxPrice ? (
-        <div className="shop-landtoken__views" role="tablist">
-          <button type="button" role="tab" aria-selected={view === "sale"} disabled={view === "sale"} className="shop-landtoken__view" onClick={() => setView("sale")}>
-            Sale
-          </button>
-          <button type="button" role="tab" aria-selected={view === "rent"} disabled={view === "rent"} className="shop-landtoken__view" onClick={() => setView("rent")}>
-            Rent
-          </button>
-        </div>
+        <TabsBar className="shop-landtoken__views" variant="pill" label="Sale or rent">
+          <Tabs variant="pill" id={`${viewsId}-sale`} aria-controls={viewsId} label="Sale" selected={view === "sale"} onClick={() => setView("sale")} />
+          <Tabs variant="pill" id={`${viewsId}-rent`} aria-controls={viewsId} label="Rent" selected={view === "rent"} onClick={() => setView("rent")} />
+        </TabsBar>
       ) : null}
-      <div className="shop-landtoken__actions">
+      <div className="shop-landtoken__actions" {...(rentalOpen && maxPrice ? { id: viewsId, role: "tabpanel", tabIndex: 0, "aria-labelledby": `${viewsId}-${view}` } : {})}>
         {view === "rent" && rentalOpen && maxPrice ? (
           <>
             <div className="shop-landtoken__price">
@@ -668,22 +762,21 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
               <div className="shop-landtoken__price-value">
                 <ShopManaMark size={18} network="ethereum" />
                 <span className="shop-landtoken__price-mana">{manaText(maxPrice)}</span>
+                <ManaName network="ethereum" />
                 <span className="shop-landtoken__per-day">/day</span>
                 <FiatPrice wei={maxPrice} suffix="/day" />
               </div>
             </div>
             {rental ? <PeriodPicker periods={rental.periods} value={period} onChange={setPeriod} /> : null}
             {!isOwner && web3 ? (
-              <Link
-                className="shop-landtoken__primary"
+              <LinkButton
                 to={`${shopPath("tokenRent", params)}${period !== null ? `?period=${period}` : ""}`}
-                data-testid="land-rent"
-                aria-disabled={partOfEstate || period === null || undefined}
+                testId="land-rent"
+                unavailable={partOfEstate || period === null}
                 title={partOfEstate ? "This parcel is part of an Estate and can't be rented on its own." : undefined}
-                onClick={partOfEstate || period === null ? (e) => e.preventDefault() : undefined}
               >
                 Rent
-              </Link>
+              </LinkButton>
             ) : null}
           </>
         ) : (
@@ -694,6 +787,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
                 <div className="shop-landtoken__price-value" data-testid="land-price">
                   <ShopManaMark size={18} network={order.network === "MATIC" ? "polygon" : "ethereum"} />
                   <span className="shop-landtoken__price-mana">{manaText(order.price)}</span>
+                  <ManaName network={order.network === "MATIC" ? "polygon" : "ethereum"} />
                   <FiatPrice wei={order.price} />
                 </div>
               </div>
@@ -720,35 +814,47 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
             {!isOwner ? (
               <>
                 {isTenant && !ended ? (
-                  <a className="shop-landtoken__primary shop-landtoken__primary--builder" href="/download/creator-hub">
+                  <Button className="shop-landtoken__wide shop-landtoken__builder" contentLayout="center" href="/download/creator-hub">
                     Manage in Creator Hub
-                  </a>
+                  </Button>
                 ) : null}
                 <div className="shop-landtoken__sale-buttons">
-                  {buyable && web3 ? (
-                    <button type="button" className="shop-landtoken__primary" onClick={() => (account ? setBuyingFor(orderReviewKey) : onSignIn?.())} data-testid="land-buy">
-                      <ShopManaMark size={16} network="ethereum" />
-                      <span>Buy with MANA</span>
-                    </button>
+                  {(buyable && web3) || onEthereum.offered ? (
+                    <Button
+                      className="shop-landtoken__wide"
+                      contentLayout="center"
+                      startIcon={<ShopManaMark size={24} network="ethereum" />}
+                      onClick={!web3 ? onEthereum.open : () => (account ? setBuyingFor(orderReviewKey) : onSignIn?.())}
+                      data-testid="land-buy"
+                    >
+                      {onEthereum.underWay ? "View purchase" : "Buy with MANA"}
+                    </Button>
                   ) : null}
-                  {!web3 ? null : offersLocked ? (
+                  {!web3 && !offersHere ? null : offersLocked ? (
                     // A button that does nothing, so no menu or new tab reaches the bid page, yet it takes the focus and
                     // its reason is read with it.
                     <>
-                      <button type="button" className="shop-landtoken__bid" aria-disabled="true" aria-describedby={lockedReasonId} data-testid="make-offer" title={lockedReason}>
-                        <img src={offerIcon} alt="" aria-hidden />
+                      <Button
+                        className="shop-landtoken__wide"
+                        variant="secondary"
+                        contentLayout="center"
+                        startIcon={<img src={offerIcon} alt="" width={24} height={24} />}
+                        aria-disabled="true"
+                        aria-describedby={lockedReasonId}
+                        data-testid="make-offer"
+                        title={lockedReason}
+                      >
                         Make an offer
-                      </button>
+                      </Button>
                       {/* hidden: read once, as the button's description, not again in the reading order */}
                       <span id={lockedReasonId} hidden>
                         {lockedReason}
                       </span>
                     </>
                   ) : (
-                    <Link className="shop-landtoken__bid" to={shopPath("tokenBid", params)} data-testid="make-offer">
-                      <img src={offerIcon} alt="" aria-hidden />
+                    <LinkButton to={shopPath("tokenBid", params)} testId="make-offer" variant="secondary" icon={<img src={offerIcon} alt="" width={24} height={24} />}>
                       Make an offer
-                    </Link>
+                    </LinkButton>
                   )}
                 </div>
               </>
@@ -756,9 +862,9 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
           </>
         )}
         {isOwner && web3 ? (
-          <Link className="shop-landtoken__manage" to={shopPath("tokenManage", params)} data-testid="land-manage">
+          <LinkButton to={shopPath("tokenManage", params)} testId="land-manage" variant="secondary">
             Manage
-          </Link>
+          </LinkButton>
         ) : null}
       </div>
       {executed && endDate && !ended && !isTenant && !isOwner ? (
@@ -766,6 +872,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
           This LAND is rented until <span className="shop-landtoken__rented-until">{dateText(endDate.getTime())}</span>
         </div>
       ) : null}
+      {onEthereum.dialog}
       {buying && order && priceWei && order.tradeId ? (
         <LandTradeBuy
           name={nft.name}
@@ -773,6 +880,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
           tradeId={order.tradeId}
           quoted={priceWei as ManaWei}
           land={{ contractAddress: nft.contractAddress.toLowerCase(), tokenId: nft.tokenId }}
+          parcels={land.kind === "estate" ? land.parcels : undefined}
           changed={buyChanged}
           onClose={closeBuy}
           onDone={readAgainOnClose}
@@ -787,6 +895,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
           tokenId={nft.tokenId}
           order={{ id: order.id, marketplaceAddress: order.marketplaceAddress, price: order.price, chainId: order.chainId }}
           quoted={priceWei as ManaWei}
+          parcels={land.kind === "estate" ? land.parcels : undefined}
           changed={buyChanged}
           onClose={closeBuy}
           onDone={readAgainOnClose}
@@ -873,9 +982,9 @@ function ParcelCoordinates({ parcels: unsorted, total }: { parcels: { x: number;
       </div>
       {parcels.length > PARCELS_ONE_ROW ? (
         <div className="shop-landtoken__show-more">
-          <button type="button" className="shop-landtoken__link" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
-            {open ? "SHOW LESS" : "SHOW MORE"}
-          </button>
+          <Button variant="text" size="sm" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+            {open ? "Show less" : "Show more"}
+          </Button>
         </div>
       ) : null}
     </div>
@@ -884,32 +993,33 @@ function ParcelCoordinates({ parcels: unsorted, total }: { parcels: { x: number;
 
 const SHORT_DAY = new Intl.DateTimeFormat("en-US", { month: "short", day: "2-digit" });
 
+/** A full-width Button that goes to a page of the Shop; `unavailable` keeps it in reach, with its reason, going nowhere. */
+function LinkButton({ to, testId, variant = "primary", icon, unavailable = false, title, children }: { to: string; testId: string; variant?: "primary" | "secondary"; icon?: ReactNode; unavailable?: boolean; title?: string; children: string }) {
+  const href = useHref(to);
+  const onClick = useLinkClickHandler<HTMLAnchorElement>(to);
+  return (
+    <Button className="shop-landtoken__wide" variant={variant} contentLayout="center" startIcon={icon} href={href} onClick={onClick} aria-disabled={unavailable || undefined} title={title} data-testid={testId}>
+      {children}
+    </Button>
+  );
+}
+
 function PeriodPicker({ periods, value, onChange }: { periods: RentalListing["periods"]; value: number | null; onChange(i: number | null): void }) {
   const start = Date.now();
   return (
-    <>
-      <div className="shop-landtoken__period-title">Period</div>
-      <select
-        className="shop-landtoken__period"
-        value={value ?? ""}
-        onChange={(e) => onChange(e.target.value === "" ? null : Number(e.target.value))}
-        aria-label="Select period"
-        data-testid="land-rent-period"
-      >
-        <option value="" disabled>
-          Select period
-        </option>
-        {periods.map((p, i) => {
-          const total = (BigInt(p.pricePerDay) * BigInt(p.maxDays)).toString();
-          const until = `${SHORT_DAY.format(new Date(start))} - ${SHORT_DAY.format(new Date(start + p.maxDays * 86_400_000))}`;
-          return (
-            <option key={i} value={i}>
-              {`${p.maxDays} days (${until}) · ${manaText(total)} MANA`}
-            </option>
-          );
-        })}
-      </select>
-    </>
+    <Dropdown
+      className="shop-landtoken__period"
+      variant="dark"
+      label="Period"
+      placeholder="Select period"
+      options={periods.map((p, i) => {
+        const total = (BigInt(p.pricePerDay) * BigInt(p.maxDays)).toString();
+        const until = `${SHORT_DAY.format(new Date(start))} - ${SHORT_DAY.format(new Date(start + p.maxDays * 86_400_000))}`;
+        return { value: String(i), label: `${p.maxDays} days (${until}) · ${manaText(total)} MANA` };
+      })}
+      value={value === null ? null : String(value)}
+      onChange={(i) => onChange(Number(i))}
+    />
   );
 }
 
@@ -923,10 +1033,12 @@ function LinkedProfile({ address }: { address: string }) {
 }
 
 function InlineMana({ wei, network }: { wei: string; network?: string }) {
+  const chain = network === "MATIC" || network === "polygon" ? "polygon" : "ethereum";
   return (
     <span className="shop-landtoken__inline-mana">
-      <ShopManaMark size={14} network={network === "MATIC" || network === "polygon" ? "polygon" : "ethereum"} />
+      <ShopManaMark size={14} network={chain} />
       {manaText(wei)}
+      <ManaName network={chain} />
     </span>
   );
 }
@@ -977,21 +1089,7 @@ function HistoryTable({ title, columns, rows, page, total, perPage, onPage, test
         </tbody>
       </table>
       {pages > 1 ? (
-        <div className="shop-landtoken__pagination">
-          <span>{`Showing ${(page - 1) * perPage + 1}-${Math.min(page * perPage, total)}  of ${total}`}</span>
-          <nav className="shop-landtoken__pages" aria-label={`${title} pages`}>
-            {Array.from({ length: pages }, (_, i) => i + 1)
-              .filter((p) => p === 1 || p === pages || Math.abs(p - page) <= 1)
-              .map((p, i, shown) => (
-                <span key={p}>
-                  {i > 0 && p - shown[i - 1]! > 1 ? <span className="shop-landtoken__page-gap">…</span> : null}
-                  <button type="button" className="shop-landtoken__page" aria-current={p === page ? "page" : undefined} onClick={() => onPage(p)}>
-                    {p}
-                  </button>
-                </span>
-              ))}
-          </nav>
-        </div>
+        <ShopActivityFooter page={page - 1} total={total} pageSize={perPage} label={`${title} pages`} onPage={(p) => onPage(p + 1)} />
       ) : null}
     </div>
   );
@@ -1050,7 +1148,7 @@ function TransactionHistory({ contractAddress, tokenId }: { contractAddress: str
           {sales.error ? (
             <ActivityFailed what="sales" onRetry={sales.refetch} />
           ) : (
-            <ActivityEmpty icon={<ShopManaMark size={32} network="ethereum" />} title="No sales yet" subtitle="This LAND's sales will show here." action={null} />
+            <ActivityEmpty icon={<ShopManaMark size={32} network="ethereum" tip={false} />} title="No sales yet" subtitle="This LAND's sales will show here." action={null} />
           )}
         </div>
       </div>
@@ -1137,16 +1235,21 @@ function RentalHistory({
 }
 
 function BidList({
+  chainId,
   contractAddress,
   tokenId,
   account,
   locked = false,
   empty = null,
   failed,
+  name,
 }: {
+  chainId: number;
   contractAddress: string;
   tokenId: string;
   account: string | null;
+  /** The LAND's name, for the dialog that cancels an offer on it. */
+  name: string;
   /** Offers are locked (the Rentals contract holds the LAND, or a parcel is inside an estate): a bidder can still cancel, but not update or accept. */
   locked?: boolean;
   /** Shown once a read answers with no open offers. */
@@ -1157,6 +1260,10 @@ function BidList({
   const bids = useShopQuery(["land-bids", contractAddress, tokenId], () => fetchBidsByAsset(shopClient(), { contractAddress, tokenId }, { status: "open" }));
   // Updating, accepting and cancelling a LAND bid are Ethereum transactions (useLandActions).
   const actions = useLandActions();
+  // An email account cancels its own from its address, in a dialog that says what it costs.
+  const pays = useSendsOnEthereum({ chainId, contractAddress });
+  const [cancelling, setCancelling] = useState<Bid | null>(null);
+  const cancelled = useCancelledOffers();
   const rows: Bid[] = bids.data?.results ?? [];
   if (!rows.length) {
     if (bids.error) return failed ? <>{failed(bids.refetch)}</> : null;
@@ -1172,6 +1279,8 @@ function BidList({
           const isSeller = !!account && sameAddress(account, bid.seller);
           // While offers are locked a bidder can still withdraw, but nobody updates or accepts.
           const canUpdate = actions && isBidder && !bid.tradeId && !locked;
+          const cancels = !actions && pays && isBidder && !!bid.tradeId;
+          const gone = cancels && cancelled.has(bid.tradeId!);
           const answer = !actions ? null : isSeller && !locked ? "Accept" : isBidder ? "Cancel" : null;
           return (
             <div key={bid.id} className="shop-landtoken__bid-row">
@@ -1193,7 +1302,7 @@ function BidList({
                 <div className="shop-landtoken__stat-sub">Time Left</div>
                 <div className="shop-landtoken__stat-value">{relativeTime(epochMs(bid.expiresAt)).replace(/^in /, "")}</div>
               </div>
-              {canUpdate || answer ? (
+              {canUpdate || answer || cancels ? (
                 <div className="shop-landtoken__bid-actions">
                   {canUpdate ? (
                     <Link className="shop-landtoken__small shop-landtoken__small--primary" to={shopPath("tokenBid", params)}>
@@ -1205,12 +1314,23 @@ function BidList({
                       {answer}
                     </Link>
                   ) : null}
+                  {gone ? <span className="shop-landtoken__stat-sub">Cancelled</span> : null}
+                  {cancels && !gone ? (
+                    <Button size="sm" variant="secondary" onClick={() => setCancelling(bid)}>
+                      Cancel
+                    </Button>
+                  ) : null}
                 </div>
               ) : null}
             </div>
           );
         })}
       </div>
+      {cancelling ? (
+        <EnsureQueryClient>
+          <CancelEthereumOffer bid={cancelling} item={{ name, kind: landCategoryOf(contractAddress)?.category === "estate" ? "Estate" : "LAND" }} onClose={() => setCancelling(null)} />
+        </EnsureQueryClient>
+      ) : null}
     </div>
   );
 }

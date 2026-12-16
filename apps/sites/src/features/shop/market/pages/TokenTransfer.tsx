@@ -4,9 +4,10 @@
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace, shop), Apache-2.0.
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 
+import { Alert, Button, InputWebCreatorTools } from "@dcl/one-ui";
 import { relayedTransfer } from "@shop/market/access-rule";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { shopPath } from "@shop/route-pages";
@@ -15,7 +16,7 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { EnsureQueryClient, NetworkNotice, shortAddr, useShopProvider, useWrite, WalletGate, WriteStatus } from "../components/kit";
 import { TokenFrame, useIsOwner, WithRouteToken, type TokenRecord } from "../components/TokenAction";
 import { transferItem, transferProblem, type TransferProblem } from "../purchase/transfer";
-import { categoryLabel, ConfirmValueModal, RequireSignIn, TaButton, TaField, TokenActionRoot } from "./tokenActionUi";
+import { categoryLabel, ConfirmValueModal, RequireSignIn, TokenActionRoot } from "./tokenActionUi";
 
 const PROBLEM_TEXT: Record<TransferProblem, string> = {
   invalidAddress: "That's not a valid address",
@@ -32,7 +33,6 @@ export function TransferForm({ token, blocked = null }: { token: TokenRecord; bl
   // A Polygon collection's transfer is relayed, so a web2 account's in-app signer may sign it (relayedTransfer).
   const collection = relayedTransfer(token);
   const provider = useShopProvider({ managed: collection });
-  const id = useId();
   const [to, setTo] = useState("");
   const [confirming, setConfirming] = useState(false);
   const write = useWrite();
@@ -76,33 +76,27 @@ export function TransferForm({ token, blocked = null }: { token: TokenRecord; bl
     >
       {canTransfer && !collection ? <NetworkNotice chainId={token.chainId} /> : null}
       <div className="shop-ta-fields">
-        <TaField label="Recipient address" htmlFor={`${id}-to`} invalid={!!problem} message={problem ? PROBLEM_TEXT[problem] : undefined}>
-          <input
-            id={`${id}-to`}
-            value={to}
-            onChange={(e) => setTo(e.target.value)}
-            placeholder="0x..."
-            autoComplete="off"
-            spellCheck={false}
-            disabled={!canTransfer || write.busy}
-            aria-invalid={problem ? true : undefined}
-          />
-        </TaField>
+        <InputWebCreatorTools
+          label="Recipient address"
+          value={to}
+          onChange={(e) => setTo(e.target.value)}
+          placeholder="0x..."
+          autoComplete="off"
+          spellCheck={false}
+          disabled={!canTransfer || write.busy}
+          error={problem ? PROBLEM_TEXT[problem] : undefined}
+        />
       </div>
       {canTransfer ? (
-        <p className="shop-ta-warning">
-          Remember that transferring is an irreversible operation.
-          <br />
-          Please check the address carefully.
-        </p>
+        <Alert tone="warning">Remember that transferring is an irreversible operation. Please check the address carefully.</Alert>
       ) : null}
       <div className="shop-ta-buttons">
-        <TaButton disabled={write.busy} onClick={() => navigate(tokenHref)}>
+        <Button variant="secondary" size="lg" viewport="responsive" disabled={write.busy} onClick={() => navigate(tokenHref)}>
           Cancel
-        </TaButton>
-        <TaButton type="submit" primary disabled={!canTransfer || !to.trim() || !!problem || write.busy}>
+        </Button>
+        <Button type="submit" size="lg" viewport="responsive" disabled={!canTransfer || !to.trim() || !!problem || write.busy}>
           {write.busy ? "Transferring…" : "Transfer"}
-        </TaButton>
+        </Button>
       </div>
       <WriteStatus state={write.state} />
       {confirming ? (

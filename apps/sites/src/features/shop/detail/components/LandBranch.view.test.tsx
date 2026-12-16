@@ -3,12 +3,15 @@ import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { CurrencyTips, type CurrencyTipChains } from "@dcl/one-ui";
 
 import { BOOK } from "@shop/payment/fixtures";
 import { landNetwork } from "@shop/land/contracts";
 import { evmAddress, type EvmAddress } from "@shop/model/address";
 import { catalogClient, fixtureHost, RESELLER, ShopHarness, type CatalogAnswers } from "../../discovery/fixtures";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
+import { textWithoutHidden } from "../../../test-utils/visible-text";
 import LandBranch, { LandTokenDetails } from "./LandBranch";
 import type { NftResult } from "@catalyst-api/market/NftResult";
 
@@ -79,15 +82,17 @@ function atlasFetch() {
   );
 }
 
-function renderLand({ nft = parcel(), answers = NO_ACTIVITY, account }: { nft?: ReturnType<typeof parcel>; answers?: CatalogAnswers; account?: EvmAddress } = {}) {
+function renderLand({ nft = parcel(), answers = NO_ACTIVITY, account, chains }: { nft?: { nft: object; order: object | null; rental: unknown }; answers?: CatalogAnswers; account?: EvmAddress; chains?: CurrencyTipChains } = {}) {
   const client = catalogClient("ok", { "/v1/nfts": { data: [nft], total: 1 }, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 }, ...answers });
-  render(
+  const page = (
     <ShopHarness session="web3" client={client} host={account ? fixtureHost("web3", account) : undefined}>
       <QueryClientProvider client={new QueryClient()}>
         <LandBranch contractAddress={BOOK.land} tokenId="77" viewer={account ?? null} />
       </QueryClientProvider>
-    </ShopHarness>,
+    </ShopHarness>
   );
+  // `chains`: the currency tips of the Sites root, on those chains.
+  render(chains ? <CurrencyTips chains={chains}>{page}</CurrencyTips> : page);
   return client;
 }
 
@@ -316,6 +321,36 @@ describe("the LAND page", () => {
     const rows = await screen.findByTestId("land-attributes");
     expect(await within(rows).findByText("Genesis Plaza (≈ 1 parcel)")).toBeInTheDocument();
     expect(within(rows).getByText("Yes (North)")).toBeInTheDocument();
+  });
+
+  it("rents for the period chosen in the sale box's Rent tab, and not before one is", async () => {
+    const user = userEvent.setup();
+    const rental = { ...listing("open", RESELLER), periods: [{ minDays: 7, maxDays: 7, pricePerDay: "2000000000000000000" }, { minDays: 30, maxDays: 30, pricePerDay: "1000000000000000000" }] };
+    renderLand({ nft: parcel({ rental }), account: BOOK.buyer });
+    const box = await screen.findByTestId("land-sale-box");
+    await user.click(within(box).getByRole("tab", { name: "Sale" }));
+    expect(within(box).getByRole("tabpanel", { name: "Sale" })).toBeInTheDocument();
+    expect(within(box).queryByTestId("land-rent")).toBeNull();
+    await user.keyboard("{ArrowRight}{Enter}");
+    expect(within(box).getByRole("tabpanel", { name: "Rent" })).toBeInTheDocument();
+    const rent = within(box).getByTestId("land-rent");
+    expect(rent).toHaveAttribute("aria-disabled", "true");
+    await user.click(within(box).getByRole("combobox", { name: /Period/ }));
+    await user.click(await screen.findByRole("option", { name: /^30 days .* · 30 MANA$/ }));
+    expect(rent).not.toHaveAttribute("aria-disabled");
+    expect(rent).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/rent?period=1`);
+  });
+
+  it("sends its owner to the page that manages it", async () => {
+    renderLand({ nft: parcel({ owner: BOOK.buyer }), account: BOOK.buyer });
+    const manage = await screen.findByRole("link", { name: "Manage" });
+    expect(manage).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/manage`);
+    expect(screen.queryByTestId("make-offer")).toBeNull();
+  });
+
+  it("sends its tenant to the Creator Hub while the rental runs", async () => {
+    renderLand({ nft: parcel({ owner: RENTALS, rental: listing("executed", LESSOR) }), account: BOOK.buyer });
+    expect(await screen.findByRole("link", { name: "Manage in Creator Hub" })).toHaveAttribute("href", "/download/creator-hub");
   });
 
   it("locks the sale box's offer while the Rentals contract holds the LAND, as the activity says", async () => {
@@ -604,5 +639,58 @@ describe("a LAND page for a web3 kind the host only guessed (a sign-in it never 
     expect(await screen.findByTestId("land-attributes")).toBeInTheDocument();
     expect(screen.queryByTestId("make-offer")).toBeNull();
     expect(screen.queryByTestId("land-buy")).toBeNull();
+  });
+
+});
+
+describe("a LAND page's MANA amounts, for a reader before any hover", () => {
+  /** A test build's chains, where each network's MANA has its own name. */
+  const TEST_CHAINS = { ethereum: 11155111, polygon: 80002 };
+  const listed = (network: "ETHEREUM" | "MATIC") => ({
+    ...parcel(),
+    nft: { ...parcel().nft, activeOrderId: "order-77" },
+    order: { id: "order-77", marketplaceAddress: `0x${"8".repeat(40)}`, contractAddress: BOOK.land, tokenId: "77", owner: RESELLER, buyer: null, price: "1500000000000000000000", status: "open", expiresAt: 1_900_000_000_000, createdAt: 1_780_000_000_000, updatedAt: 1_780_000_000_000, network, chainId: network === "MATIC" ? 80002 : 11155111, issuedId: null, tradeId: null },
+  });
+
+  it.each([
+    ["ETHEREUM", "MANA on Sepolia"],
+    ["MATIC", "MANA on Polygon Amoy"],
+  ] as const)("reads a listing's price on %s with the MANA its mark names", async (network, name) => {
+    renderLand({ nft: listed(network), chains: TEST_CHAINS });
+    const price = await screen.findByTestId("land-price");
+    expect(textWithoutHidden(price)).toMatch(new RegExp(`^1,500 ${name}\\b`));
+    await userEvent.hover(price.querySelector("svg")!);
+    expect(screen.getAllByRole("tooltip").map((tip) => tip.textContent)).toEqual([name]);
+  });
+
+  it("draws no tip on the empty sales' illustration, while the listing's price still names its MANA", async () => {
+    renderLand({ nft: listed("ETHEREUM"), answers: { ...NO_ACTIVITY, "/v1/sales": { data: [], total: 0 } }, chains: TEST_CHAINS });
+    const sales = await screen.findByTestId("land-sales");
+    await within(sales).findByText("No sales yet");
+    await userEvent.hover(sales.querySelector("svg")!);
+    expect(screen.queryAllByRole("tooltip")).toEqual([]);
+    await userEvent.hover((await screen.findByTestId("land-price")).querySelector("svg")!);
+    expect(screen.getAllByRole("tooltip").map((tip) => tip.textContent)).toEqual(["MANA on Sepolia"]);
+  });
+
+  it("reads the rental price per day with its MANA", async () => {
+    renderLand({ nft: parcel({ rental: listing("open", EARLIER_OWNER) }), chains: TEST_CHAINS });
+    const price = (await screen.findByText("/day")).parentElement!;
+    expect(textWithoutHidden(price)).toMatch(/^1 MANA on Sepolia\/day/);
+  });
+
+  it("reads each sale's price with its own network's MANA", async () => {
+    const sale = (i: number, network: string) => ({ id: `sale-${i}`, seller: RESELLER, buyer: BOOK.buyer, type: "order", timestamp: Date.now() - i * 60_000, price: "1000000000000000000", network, chainId: 1, contractAddress: BOOK.land, tokenId: "77", itemId: null, txHash: "0x" });
+    renderLand({ answers: { ...NO_ACTIVITY, "/v1/sales": { data: [sale(0, "ETHEREUM"), sale(1, "MATIC")], total: 2 } }, chains: TEST_CHAINS });
+    const sales = await screen.findByTestId("land-sales");
+    await waitFor(() => expect(within(sales).getAllByRole("row")).toHaveLength(3));
+    const [, first, second] = within(sales).getAllByRole("row").map(textWithoutHidden);
+    expect(first).toContain("1 MANA on Sepolia");
+    expect(second).toContain("1 MANA on Polygon Amoy");
+  });
+
+  it("names the MANA on the production chains with no host", async () => {
+    renderLand({ nft: listed("ETHEREUM") });
+    expect(textWithoutHidden(await screen.findByTestId("land-price"))).toMatch(/^1,500 MANA on Ethereum\b/);
   });
 });

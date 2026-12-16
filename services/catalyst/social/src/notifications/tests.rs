@@ -170,7 +170,15 @@ async fn unsigned_scene_signed_and_missigned_requests_are_refused() {
 
 #[tokio::test]
 async fn signed_list_read_subscription_and_opt_outs_round_trip() {
-    let Some(state) = state(Settings::default()).await else {
+    let Some(state) = state(Settings {
+        email: super::EmailConfig {
+            notifications_cdn_url: "https://node.example.org/notifications/assets".into(),
+            ..Settings::default().email
+        },
+        ..Settings::default()
+    })
+    .await
+    else {
         return;
     };
     let pool = state.store.pool().clone();
@@ -180,7 +188,14 @@ async fn signed_list_read_subscription_and_opt_outs_round_trip() {
     let base = chrono::Utc::now().timestamp_millis()
         + (Uuid::new_v4().as_u128() % 1_000_000_000) as i64
         + 1_000_000_000_000;
-    let older = seed_notification(&pool, &me, base + 1, false).await;
+    let older = super::store::test_support::seed_notification_with_metadata(
+        &pool,
+        &me,
+        base + 1,
+        false,
+        json!({"image": "/notifications/assets/streaming/streaming-notification.png"}),
+    )
+    .await;
     let newer = seed_notification(&pool, &me, base + 2, false).await;
     seed_notification(&pool, &fresh_address(), base + 3, false).await;
 
@@ -201,6 +216,10 @@ async fn signed_list_read_subscription_and_opt_outs_round_trip() {
             .map(|i| i["id"].as_str().unwrap().to_string())
             .collect::<Vec<_>>(),
         vec![newer.to_string(), older.to_string()]
+    );
+    assert_eq!(
+        items[1]["metadata"]["image"],
+        "https://node.example.org/notifications/assets/streaming/streaming-notification.png"
     );
     assert_eq!(items[0]["timestamp"], json!((base + 2).to_string()));
     assert_eq!(items[0]["type"], json!("bid_received"));
@@ -421,6 +440,61 @@ async fn signed_list_read_subscription_and_opt_outs_round_trip() {
     )
     .await;
     assert_eq!(body["optedOut"], json!(false));
+}
+
+#[tokio::test]
+async fn a_stored_credits_row_with_the_retired_icon_lists_without_an_image() {
+    let Some(state) = state(Settings::default()).await else {
+        return;
+    };
+    let pool = state.store.pool().clone();
+    let wallet = alloy::signers::local::PrivateKeySigner::random();
+    let me = Address::parse(&format!("{:#x}", wallet.address())).unwrap();
+    let stored = json!({
+        "image": "/notifications/assets/credits/notification-icon.png",
+        "title": "Weekly Goal Completed!",
+    });
+    let now = chrono::Utc::now().timestamp_millis();
+    let id = super::store::test_support::seed_notification_with_metadata(
+        &pool,
+        &me,
+        now,
+        false,
+        stored.clone(),
+    )
+    .await;
+    sqlx::query("UPDATE social.notifications SET type = 'credits_goal_completed' WHERE id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let path = "/notifications/notifications";
+    let headers = signed_headers_by(
+        &wallet,
+        "get",
+        path,
+        r#"{"signer":"dcl:explorer"}"#,
+        true,
+        &now.to_string(),
+    )
+    .await;
+    let (status, body) = send(app(state), "GET", path, headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let items = body["notifications"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{body}");
+    assert_eq!(items[0]["id"], json!(id.to_string()));
+    assert_eq!(items[0]["type"], json!("credits_goal_completed"));
+    assert_eq!(
+        items[0]["metadata"],
+        json!({ "title": "Weekly Goal Completed!" })
+    );
+    let kept: Value = sqlx::query_scalar("SELECT metadata FROM social.notifications WHERE id = $1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, stored, "the stored row stays as it was");
 }
 
 #[tokio::test]

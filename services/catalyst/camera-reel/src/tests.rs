@@ -4021,11 +4021,28 @@ async fn retention_deletes_only_events_past_thirty_days() {
         .unwrap();
         ids.push((days, id));
     }
+    // A slow reader keeps its snapshot even as retention removes old events.
+    let mut reader = s.db().pool().begin().await.unwrap();
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+    let before = crate::events::read_after(&mut *reader, ids[0].1 - 1, 4)
+        .await
+        .unwrap();
+    assert_eq!(before.len(), 4);
     let deleted =
         crate::events::delete_expired(s.db().pool(), chrono::Utc::now() - crate::events::RETENTION)
             .await
             .unwrap();
     assert!(deleted >= 2);
+    assert_eq!(
+        crate::events::read_after(&mut *reader, ids[0].1 - 1, 4)
+            .await
+            .unwrap(),
+        before
+    );
+    reader.commit().await.unwrap();
     let left: Vec<i64> = events_of(&s, &owner)
         .await
         .into_iter()

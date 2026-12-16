@@ -80,7 +80,6 @@ export const ENDPOINTS = {
   deleteListPick: mk("DELETE", "/v1/lists/{id}/picks/{itemId}", "signed"),
   grantListAccess: mk("POST", "/v1/lists/{id}/access", "signed"),
   revokeListAccess: mk("DELETE", "/v1/lists/{id}/access", "signed"),
-  itemPicks: mk("GET", "/v1/picks/{itemId}", "optional"),
   itemPickStats: mk("GET", "/v1/picks/{itemId}/stats", "optional"),
   picksStats: mk("GET", "/v1/picks/stats"),
   pickUnpick: mk("POST", "/v1/picks/{itemId}", "signed"),

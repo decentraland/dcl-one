@@ -32,29 +32,37 @@ function resolveChainId(typedData: TypedDataInput): number {
   return DEFAULT_CHAIN_ID;
 }
 
+/** Signs with this browser's thirdweb in-app session for `from`; null when it has none, with nothing asked of anyone. */
+export function signWithInAppSession(
+  typedData: TypedDataInput,
+  from: string,
+): Promise<string> | null {
+  const tw = getThirdwebSession();
+  if (!tw || tw.address.toLowerCase() !== from.toLowerCase()) return null;
+  const types: Record<string, Array<{ name: string; type: string }>> = {
+    ...typedData.types,
+  };
+  delete types.EIP712Domain;
+  const enclaveTyped: Eip712TypedData = {
+    domain: typedData.domain,
+    types,
+    primaryType: typedData.primaryType,
+    message: typedData.message,
+  };
+  return proxySignTypedData(
+    tw.token,
+    from,
+    enclaveTyped,
+    resolveChainId(typedData),
+  );
+}
+
 export async function signTypedData(
   typedData: TypedDataInput,
   from: string,
 ): Promise<string> {
-  const tw = getThirdwebSession();
-  if (tw && tw.address.toLowerCase() === from.toLowerCase()) {
-    const types: Record<string, Array<{ name: string; type: string }>> = {
-      ...typedData.types,
-    };
-    delete types.EIP712Domain;
-    const enclaveTyped: Eip712TypedData = {
-      domain: typedData.domain,
-      types,
-      primaryType: typedData.primaryType,
-      message: typedData.message,
-    };
-    return proxySignTypedData(
-      tw.token,
-      from,
-      enclaveTyped,
-      resolveChainId(typedData),
-    );
-  }
+  const inApp = signWithInAppSession(typedData, from);
+  if (inApp) return inApp;
   const key = magicSigningKeyFor(from);
   if (key) {
     const magic = await magicClient(key);

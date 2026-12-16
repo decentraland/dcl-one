@@ -16,7 +16,9 @@ import {
 import { NavbarCredits } from '../../foundations/icons/navbar'
 import { ShopCredits } from '../../foundations/icons/shop'
 import { imageSource } from '../../link.helpers'
+import { CurrencyTips } from '../CurrencyTip/CurrencyTip'
 import { FavoriteCounter } from '../FavoriteCounter/FavoriteCounter'
+import { RarityTag, rarityTagPalette } from '../RarityTag/RarityTag'
 import thumbShadow from '../../assets/thumb-shadow.svg'
 import styles from './ShopCard.module.css'
 
@@ -124,9 +126,9 @@ export type ShopCardProps = {
   /**
    * `shop` is the in-world Shop's card, its actions on hover or focus. `catalogue` is a web grid's, whose
    * actions a touch screen always shows. In both, a price too long to share the meta row wraps under the label.
-   * `tile` is a profile grid's short card: the name and the rarity label under the thumbnail, and, when it has
-   * a price or actions, a lift on hover or focus that shows them in a framed panel under the card, over the
-   * cards beside and below it.
+   * `tile` is a profile grid's card, the design's explorer-shop-card at size=md: under the thumbnail the name, the
+   * rarity as a `RarityTag` and the price below it. Hover or focus swaps the tag and the price for its 32px actions;
+   * a tile without actions does not answer the pointer.
    */
   variant?: 'shop' | 'catalogue' | 'tile'
   /** Renders the name as a heading of this level, so a grid of cards can be navigated by heading. */
@@ -134,6 +136,8 @@ export type ShopCardProps = {
 }
 
 const RARITIES = new Set<string>(TINTED)
+/** Narrows a rarity to the ones the card tints, so what it hands to `RarityTag` is checked by the compiler. */
+const isTinted = (rarity: string): rarity is (typeof TINTED)[number] => RARITIES.has(rarity)
 
 /**
  * Whether the image failed. A server-rendered page can fail it before React attaches `onError`, so
@@ -153,9 +157,18 @@ function useFailedImage(src: string | undefined) {
  * A catalogue item (a wearable, emote, NAME or LAND) in a grid: the thumbnail on its rarity's glow with
  * the category flap, then the name, the creator and a row with the rarity label, badges and price.
  * Hover or keyboard focus swaps the creator and that row for the actions and draws the ring, as does
- * `selected`. Presentational: the caller decides the price, the actions and where the card goes.
+ * `selected`. Presentational: the caller decides the price, the actions and where the card goes. Its currency marks name
+ * no currency on hover (CurrencyTips off): a card's price stays as it is drawn.
  */
-export function ShopCard({
+export function ShopCard(props: ShopCardProps) {
+  return (
+    <CurrencyTips on={false}>
+      <ShopCardBody {...props} />
+    </CurrencyTips>
+  )
+}
+
+function ShopCardBody({
   name,
   'data-testid': testId,
   'aria-label': label,
@@ -199,13 +212,14 @@ export function ShopCard({
   const { failed, ref, onError } = useFailedImage(thumbnail)
   const faceImage = useFailedImage(face)
   const normalizedRarity = rarity?.toLowerCase()
-  const tint = normalizedRarity && RARITIES.has(normalizedRarity) ? normalizedRarity : 'base'
+  const tint: ShopCardRarity = normalizedRarity && isTinted(normalizedRarity) ? normalizedRarity : 'base'
+  // A tile's corner, glow and rim take the colours its RarityTag draws, as the design binds both to one variable;
+  // the base tile has its own ground (see the stylesheet).
+  const tilePalette = variant === 'tile' && tint !== 'base' ? rarityTagPalette(tint) : undefined
   const classes = [
     styles.card,
     variant === 'catalogue' && styles.catalogue,
     variant === 'tile' && styles.tile,
-    variant === 'tile' && (price != null || actions != null) && styles.lifts,
-    variant === 'tile' && price != null && styles.priced,
     selected && styles.selected,
     actions != null && styles.hasActions
   ]
@@ -255,6 +269,9 @@ export function ShopCard({
   return (
     <article
       {...articleAttributes}
+      {...(tilePalette && {
+        style: { '--shop-card-rarity': tilePalette[0], '--shop-card-rarity-light': tilePalette[1] } as CSSProperties
+      })}
       className={classes}
       aria-label={label}
       data-testid={testId}
@@ -350,25 +367,25 @@ export function ShopCard({
           data-price-status={priceStatus || undefined}
         >
           <span className={styles.tags}>
-            {rarity != null && (
-              <span className={styles.rarity} title={rarityDescription}>
-                {rarityLabel ?? rarity}
-              </span>
-            )}
+            {rarity != null &&
+              (variant === 'tile' ? (
+                <span className={styles.rarityTag} title={rarityDescription}>
+                  <RarityTag
+                    rarity={tint}
+                    label={rarityLabel ?? rarity}
+                    appearance="semi-transparent"
+                  />
+                </span>
+              ) : (
+                <span className={styles.rarity} title={rarityDescription}>
+                  {rarityLabel ?? rarity}
+                </span>
+              ))}
             {badges != null && <span className={styles.badges}>{badges}</span>}
           </span>
-          {price != null && variant !== 'tile' && priceLine}
+          {price != null && priceLine}
         </span>
-        {variant === 'tile' ? (
-          (price != null || actions != null) && (
-            <span className={styles.panel}>
-              {price != null && priceLine}
-              {actions != null && <span className={styles.actions}>{actions}</span>}
-            </span>
-          )
-        ) : (
-          actions != null && <span className={styles.actions}>{actions}</span>
-        )}
+        {actions != null && <span className={styles.actions}>{actions}</span>}
         {compactAction != null && <span className={styles.compactAction}>{compactAction}</span>}
         {footer}
       </div>

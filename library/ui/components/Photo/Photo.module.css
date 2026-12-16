@@ -120,6 +120,7 @@
   }
 
   .menuOpen::after,
+  .selected::after,
   .ready:has(:focus-visible)::after {
     opacity: 1;
   }
@@ -128,6 +129,47 @@
   .menu:focus-visible {
     outline: 2px solid var(--dcl-transparencies-white-60);
     outline-offset: -2px;
+  }
+
+  /* The Explorer HUD's tile, Figma's photo-entry: the photo fills its frame and the Cerise outline, 3px here, is
+     drawn over its edge. The 3px has no token. */
+  .root[data-appearance='hud'] {
+    padding: 0;
+  }
+
+  .root[data-appearance='hud']::after {
+    border-width: 3px;
+    transition: none;
+  }
+
+  .root[data-appearance='hud'] button.open::after {
+    inset: 0;
+  }
+
+  .root[data-appearance='hud'] .media .skeleton {
+    background: rgba(229, 184, 255, 0.05); /* the HUD's loading plate; no token */
+    --skeleton-band: rgba(255, 255, 255, 0.05);
+  }
+
+  /* The trigger keeps the default tile's 32px square, 10px in from the photo's corner, on Figma's darker
+     button-icon fill (Squared Dark: 60% black, 80% under the pointer). */
+  .root[data-appearance='hud'] .menu {
+    background: var(--dcl-transparencies-black-60);
+    transition: background-color 100ms linear;
+  }
+
+  /* The frame is the hover's too: the keyboard's focus adds a ring inside it, drawn over the photo. */
+  .root[data-appearance='hud'] button.open:focus-visible::after {
+    outline: 2px solid var(--dcl-neutrals-snow);
+    outline-offset: -5px;
+  }
+
+  .root[data-appearance='hud'] .menu:hover {
+    background: rgba(0, 0, 0, 0.8); /* no token */
+  }
+
+  .root[data-appearance='hud'] .menu:active {
+    background: rgba(0, 0, 0, 0.7); /* no token */
   }
 
   @media (hover: hover) and (pointer: fine) {
@@ -158,7 +200,8 @@
 
   @media (prefers-reduced-motion: reduce) {
     .root::after,
-    .menu {
+    .menu,
+    .root[data-appearance='hud'] .menu {
       transition: none;
     }
   }
