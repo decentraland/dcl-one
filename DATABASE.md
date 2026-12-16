@@ -2662,9 +2662,12 @@ What could break it:
   at every start before the queue followed a chain of active rows only.
 
 The queue and its drain are the guard for these cases, now that no pass runs
-at every start. A drain that supersedes a queued row
-(`content_deleter_superseded_total{source="queue"}` above 0) means a writer
-skipped the pointer locks. The one-time repair of older rows
+at every start. When `content_deleter_superseded_total{source="queue"}`
+increases, check for skipped pointer locks and older writers. The superseded
+`content.unpublish_scene_be255dae6005(text)` takes the locks but can restore
+an older deployment while its successor still exists. The update trigger
+queues that row. The current `content.unpublish_scene_47d21316abf2(text,text)`
+leaves the parcels empty. The one-time repair of older rows
 (`source="older_rows"`) checks what the old pass left.
 
 `content.deleter_pending` (`deployment` primary key, `queued_at`) names
@@ -2766,6 +2769,51 @@ finishes its bootstrap (the sync status then stays `Bootstrapping`).
 `content_deleter_pending_rows` and `content_deleter_pending_oldest_age_seconds`
 report the queue, and `content_deleter_superseded_total` reports the rows it
 superseded.
+
+#### Auditing retained deployments and recovering offline
+
+Run the audit from the repository root in a fresh psql session with the
+target selected through libpq. It uses a read-only repeatable-read snapshot.
+Budget for a scan and sort of all retained deployment pointers and temporary
+disk space for spills. A timeout leaves the result unknown.
+
+```sh
+psql -X -f tooling/migration/content-deleters.sql
+```
+
+- `active_with_successor` counts active rows that the drain would supersede.
+  `different_stored_successor` counts existing non-null links that differ
+  from the nearest retained successor. Investigate history pruning and
+  out-of-order writes separately. Recovery preserves those links.
+- `ambiguous_links` counts adjacent ties on one pointer and ties between
+  distinct nearest successors across pointers after case folding. Resolve
+  ties before recovery.
+- `repair_version` records the previous one-time walk. `legacy_unpublish`
+  reports whether the older function is installed. Check callers and
+  rollback binaries before the schema owner retires a function. A clean
+  scan only describes rows still present at the time of the scan.
+
+For recovery when the drain is unavailable, stop writers including sync,
+pruning, snapshot generation and any drain. Repeat the audit and review
+the count. For example, if it reports exactly three active rows with
+successors and zero ties, run the following once.
+
+```sh
+psql -X -v repair_count=3 -f tooling/migration/content-deleters.sql
+```
+
+Recovery takes the snapshot publication lock and table locks that exclude
+concurrent writes. It aborts on contention acquiring those locks and rolls
+back on a count mismatch or a tie. It fills missing deleters, removes the
+corresponding active pointers, marks overlapping snapshot windows outdated
+and increments `deleter_repair_runs` once if it repaired any row. It leaves
+the queue and the version marker untouched. Verify zero active rows with
+successors on a fresh audit before resuming. Check snapshot regeneration
+after restart.
+
+Keep the drain running while queue producers are enabled. Before retiring
+the consumer, verify every writer and rollback version, stop producers,
+drain outstanding entries and check the retained rows again.
 
 ## Place visits workload
 
