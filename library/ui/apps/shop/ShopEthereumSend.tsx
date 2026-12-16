@@ -99,6 +99,8 @@ export type ShopEthereumSendProps = {
    * nothing to try again: stop showing the purchase.
    */
   onDismiss?: () => void
+  /** The purchase couldn't be put away: the browser didn't keep it. */
+  dismissFailed?: boolean
   /** `complete` only: open My Items. Without it the purchase complete offers only Continue shopping. */
   onMyItems?: () => void
   /** ETH/USD: the new fee shows about what it is in USD. */
@@ -203,6 +205,7 @@ function Body({
   onTryAgain,
   onCheckAgain,
   onDismiss,
+  dismissFailed,
   onMyItems,
   usd,
   onClose
@@ -346,9 +349,12 @@ function Body({
         {onTryAgain
           ? "Ethereum doesn't have your purchase anymore, so it probably won't go through. If you try again, the new purchase takes its place: you can't be charged for both."
           : onDismiss
-            ? "Ethereum doesn't have your purchase anymore, so it probably won't go through. It's no longer on sale here, so there is nothing to try again."
+            ? "Ethereum doesn't have your purchase anymore, so it probably won't go through. There is nothing on sale here to try again with."
             : "Ethereum hasn't confirmed your purchase yet. It can still go through: check Etherscan before trying again."}
       </Status>
+      {dismissFailed ? (
+        <Alert tone="error">This browser couldn&apos;t save that. Try again, or allow site data for this page.</Alert>
+      ) : null}
       <div className={dialog.action}>
         <ShopEthereumExplorer txUrl={txUrl} />
         {onTryAgain ? (

@@ -503,8 +503,14 @@ describe("EthereumPay", () => {
       show({ review: null, send: { kind: "unconfirmed" }, lost: true, dismiss: vi.fn(async () => Promise.reject(new Error("storage"))) });
       const { onClose } = mount({ listing: null, gone: true, kept });
       fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
-      await act(async () => {});
+      expect(await screen.findByText(/This browser couldn't save that/)).toBeInTheDocument();
       expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("should offer to put it away when the token's listing can't be bought here", async () => {
+      show({ review: null, send: { kind: "unconfirmed" }, lost: true, dismiss: vi.fn(async () => {}) });
+      mount({ listing: { ...LISTING, tradeId: "trade-1", orderId: null }, loadTrade: async () => Promise.reject(new Error("gone")), kept });
+      expect(await screen.findByRole("button", { name: "Dismiss" })).toBeInTheDocument();
     });
 
     it("should not offer to put it away while the page still has a listing to read", () => {

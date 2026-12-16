@@ -29,6 +29,7 @@ import { invalidateAfterManaDelivered } from "@/data/lib/shop/transak";
 import { followTransakOrder, manaLandedOn, mergeRead, type TransakFollowHint, type TransakOrderRead } from "./followTransakOrder";
 import {
   PENDING_KEEP_MS,
+  PENDING_POLL_MS,
   claimManaFollow,
   clearPendingManaOrder,
   releaseManaFollow,
@@ -112,6 +113,7 @@ export default function BuyManaModal({
   returnFocusLanded,
   pollMs = ORDER_POLL_MS,
   followMs = TRANSAK_FOLLOW_MS,
+  slowPollMs = PENDING_POLL_MS,
 }: {
   account: string;
   currency?: TransakCurrency;
@@ -139,6 +141,8 @@ export default function BuyManaModal({
   pollMs?: number;
   /** How long one order is followed before the dialog stops checking (tests shorten it). */
   followMs?: number;
+  /** The wait between reads once the order is past that window. */
+  slowPollMs?: number;
 }) {
   const queryClient = useContext(QueryClientContext);
   const [phase, setPhase] = useState<Phase>(() => initialPhase(resume));
@@ -307,10 +311,6 @@ export default function BuyManaModal({
     if (startedRef.current?.orderId !== orderId) startedRef.current = { orderId, at: Date.now() };
     return startedRef.current.at;
   };
-  // Opened from the page on an order already past its window: only slow. It is read while the buyer watches, and its
-  // record stays, so closing this offers no second purchase.
-  const [lateOrder] = useState(() => (resume && !resume.end && Date.now() >= resume.startedAt + followMs ? resume.orderId : null));
-  const late = following !== null && following === lateOrder;
   // The order is kept from the moment it is followed, not only on close, so a reload while this dialog follows still
   // finds it; with the widget's hint, so whoever reads it next ends it the same way.
   const followNetwork = phase.kind === "status" ? phase.network : network;
@@ -326,8 +326,11 @@ export default function BuyManaModal({
       setPhase((now) => (now.kind === "status" && now.order?.id === following ? change(now) : now));
     const stop = followTransakOrder({
       orderId: following,
-      until: startedAt(following) + (late ? PENDING_KEEP_MS : followMs),
+      // Past its window an order is only slow: it is read less often while the buyer watches, and its record stays, so
+      // closing this offers no second purchase.
+      until: startedAt(following) + PENDING_KEEP_MS,
       pollMs,
+      slow: { after: startedAt(following) + followMs, pollMs: slowPollMs },
       // The buyer is watching this dialog: it always reads, and other tabs' notices hold off while it does. A read has
       // no bound here and the node's can run near a minute when Transak is slow (a timed-out call retried, a token
       // wait), so its claim holds for the longest backoff plus a poll, 13 polls (65 s). That bound is best effort, and
@@ -339,7 +342,7 @@ export default function BuyManaModal({
       // took a lapsed lease meanwhile finds it gone after its own read and leaves the end to this dialog.
       holds: () => claimManaFollow(account, following, "dialog", pollMs * (TRANSAK_MAX_BACKOFF_POLLS + 1), { currency }),
       // Nobody paid an order that still awaits it past its window: no purchase, as for one the buyer closed.
-      hint: () => (phaseRef.current.kind === "status" ? phaseRef.current.hint : null) ?? (late ? "closed" : null),
+      hint: () => (phaseRef.current.kind === "status" ? phaseRef.current.hint : null) ?? (Date.now() >= startedAt(following) + followMs ? "closed" : null),
       onRead: (order, outcome) => {
         // A closed-on order (resumed from the notice) still awaiting payment: no purchase, as when the widget closes.
         if (outcome === "none") {
@@ -371,7 +374,7 @@ export default function BuyManaModal({
       releaseManaFollow(account, following, "dialog", { currency });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `retry` only sets state
-  }, [following, account, currency, network, queryClient, pollMs, followMs, late]);
+  }, [following, account, currency, network, queryClient, pollMs, slowPollMs, followMs]);
 
   let step: ShopBuyManaStep;
   if (phase.kind === "intro") {

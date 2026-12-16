@@ -15,7 +15,7 @@ import {
   holdsManaFollow,
   MANA_FOLLOWER_MAX_HOLD_MS,
   PENDING_POLL_MS,
-  isPendingManaOrderLive,
+  isPendingManaOrderKept,
   manaFollowerKey,
   parsePendingManaOrder,
   pendingManaOrderKey,
@@ -72,10 +72,10 @@ describe("the pending MANA order record", () => {
     }
   });
 
-  it("knows when a record's follow window has passed", () => {
+  it("knows when a record has been kept for a day", () => {
     const now = Date.now();
-    expect(isPendingManaOrderLive(record({ startedAt: now - TRANSAK_FOLLOW_MS + 1 }), now)).toBe(true);
-    expect(isPendingManaOrderLive(record({ startedAt: now - TRANSAK_FOLLOW_MS }), now)).toBe(false);
+    expect(isPendingManaOrderKept(record({ startedAt: now - PENDING_KEEP_MS + 1 }), now)).toBe(true);
+    expect(isPendingManaOrderKept(record({ startedAt: now - PENDING_KEEP_MS }), now)).toBe(false);
   });
 
   it("removes a record only while it is still the named order's", () => {
