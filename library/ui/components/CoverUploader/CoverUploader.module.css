@@ -47,6 +47,11 @@
   }
   .root[data-disabled] {
     opacity: 0.4;
+    cursor: not-allowed;
+  }
+  /* A disabled button keeps a drag over it to itself in some browsers, and the file would open in place of the page. */
+  .root[data-disabled] :is(.pick, .actions) {
+    pointer-events: none;
   }
   .pick {
     display: flex;
@@ -62,9 +67,6 @@
     color: inherit;
     font: inherit;
     cursor: pointer;
-  }
-  .pick:disabled {
-    cursor: not-allowed;
   }
   .pick:focus-visible {
     outline: 2px solid var(--dcl-neutrals-white);

@@ -1,0 +1,112 @@
+// @vitest-environment jsdom
+// A wallet's offer on an Estate, on its page: signed for the parcels on screen, with the fingerprint the registry asks for.
+import "@/features/shop/test-setup";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { resetShopQueries } from "@shop/discovery/queryCache";
+import { landNetwork } from "@shop/land/contracts";
+import { readEstateAsShown } from "@shop/land/estate";
+import { ERC20_ABI, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
+import { MANA, nftRow } from "@/features/shop/market/fixtures";
+import { fakeChain, fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
+import { BOOK } from "@shop/payment/fixtures";
+import { mountShop } from "./market-test-harness";
+
+vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
+
+const { estate, land } = landNetwork(1);
+const FINGERPRINT = `0x${"ab".repeat(32)}` as const;
+const PARCELS = [{ x: 12, y: -4 }, { x: 13, y: -4 }, { x: 14, y: -4 }];
+const SEND = /^(Send offer|Offer [\d.,]+ MANA)$/;
+let restore: () => void;
+let posted: { received: { extra: string }[] }[];
+
+beforeEach(() => {
+  resetShopQueries();
+  posted = [];
+  vi.mocked(readEstateAsShown).mockReset().mockResolvedValue({ fingerprint: FINGERPRINT, asShown: true } as never);
+  restore = fakeChain({
+    contracts: {
+      [latestOffChainMarketplace(1).address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+      [manaToken(1).address]: { abi: ERC20_ABI, answer: () => 10n ** 30n },
+    },
+  });
+});
+afterEach(() => restore());
+
+const bids: FakeRoute = { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0, page: 0, pages: 0, limit: 1000 } } }) };
+const trades: FakeRoute = {
+  method: "POST",
+  path: /^\/v1\/trades$/,
+  reply: ({ body }) => {
+    posted.push(body as (typeof posted)[number]);
+    return { status: 201, body: { ok: true, data: { ...(body as object), id: "bid-1", contract: latestOffChainMarketplace(1).address } } };
+  },
+};
+
+/** The offer dialog of `contractAddress`'s token 7, over its page, for a wallet on Ethereum. */
+function show(contractAddress: string, parcels = PARCELS) {
+  const row = nftRow({ tokenId: "7", itemId: "7", name: "Dragon City", owner: BOOK.reseller });
+  const isEstate = contractAddress === estate;
+  const data = isEstate ? { estate: { size: parcels.length, parcels, description: null } } : { parcel: { x: "12", y: "-4", description: null, estate: null } };
+  const nft = { ...row.nft, contractAddress, itemId: null, chainId: 1, network: "ETHEREUM", category: isEstate ? "estate" : "parcel", data };
+  const nfts: FakeRoute = { method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [{ ...row, nft }], total: 1 } }) };
+  const wallet = fakeWallet({ chainId: 1 });
+  mountShop({ path: `/shop/token/${contractAddress}/7/bid`, who: "web3", wallet, routes: [nfts, bids, trades] });
+  return wallet;
+}
+
+/** The same, with a price typed. */
+async function open(contractAddress: string) {
+  const wallet = show(contractAddress);
+  fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "2.5" } });
+  const dialog = screen.getByRole("dialog", { name: "Make an offer" });
+  return { wallet, dialog, send: () => within(dialog).getByRole("button", { name: SEND }) };
+}
+
+describe("a wallet's offer on an Estate", () => {
+  it("should say how many parcels it is for, and sign and post it with their fingerprint", async () => {
+    const { wallet, dialog, send } = await open(estate);
+    expect(await within(dialog).findByText("Estate · 3 parcels")).toBeInTheDocument();
+    await waitFor(() => expect(send()).toBeEnabled());
+    fireEvent.click(send());
+    expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+    expect(readEstateAsShown).toHaveBeenCalledWith(expect.anything(), expect.stringMatching(new RegExp(estate, "i")), "7", PARCELS, expect.anything());
+    expect(posted).toEqual([expect.objectContaining({ sent: [expect.objectContaining({ amount: MANA("2.5") })], received: [expect.objectContaining({ extra: FINGERPRINT })] })]);
+    expect(wallet.signed).toHaveLength(1);
+    expect(JSON.stringify(wallet.signed[0])).toContain(FINGERPRINT);
+  });
+
+  it.each([
+    ["its parcels changed", async () => ({ fingerprint: FINGERPRINT, asShown: false }), "This Estate's parcels changed"],
+    ["they can't be read", async () => Promise.reject(new Error("down")), "We couldn't read this Estate's parcels"],
+  ])("should ask the wallet for nothing when %s", async (_why, read, says) => {
+    vi.mocked(readEstateAsShown).mockImplementation(read as never);
+    const { wallet, dialog, send } = await open(estate);
+    await waitFor(() => expect(send()).toBeEnabled());
+    fireEvent.click(send());
+    expect(await within(dialog).findByText(new RegExp(says))).toBeInTheDocument();
+    expect(wallet.signed).toEqual([]);
+    expect(wallet.sent).toEqual([]);
+    expect(posted).toEqual([]);
+  });
+
+  it("should take no offer on one with no parcels", async () => {
+    show(estate, []);
+    expect(await screen.findByText("This Estate has no parcels, so there is no land to make an offer for.")).toBeInTheDocument();
+    expect(within(screen.getByRole("dialog", { name: "Make an offer" })).queryByRole("button", { name: SEND })).toBeNull();
+    expect(screen.queryByLabelText("Price")).toBeNull();
+    expect(readEstateAsShown).not.toHaveBeenCalled();
+  });
+
+  it("should read no fingerprint for a parcel", async () => {
+    const { wallet, send } = await open(land);
+    await waitFor(() => expect(send()).toBeEnabled());
+    fireEvent.click(send());
+    expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+    expect(readEstateAsShown).not.toHaveBeenCalled();
+    expect(wallet.signed).toHaveLength(1);
+    expect(posted[0]!.received[0]!.extra).not.toContain("ab");
+  });
+});

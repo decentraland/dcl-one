@@ -3419,15 +3419,19 @@ inserted row. That is about 2,000 rows a day, deleted by the drain.
 - `content_deleter_checked_total{source}`: queue rows (`queue`) and older
   rows (`older_rows`) whose chains a chunk read;
 - `content_deleter_superseded_total{source}`: rows a chunk gave a deleter.
-  Under `queue` that means a writer skipped the pointer locks (DATABASE.md,
-  "The deleter queue"); under `older_rows`, a row the old whole-table pass
-  left active;
+  For `queue`, check for skipped pointer locks and old unpublish callers.
+  For `older_rows`, check the rows the previous repair left active.
 - `content_deleter_pending_rows` and
   `content_deleter_pending_oldest_age_seconds`: the queue, as read by the
   process draining it before and after every pass, and once per tick during
   a pass that runs longer (the repair of older rows runs for about 45 minutes
   on dev, and before this the gauges kept their value from before the pass
   for all of it). They are `NaN` in a process that does not drain.
+
+After explicit retirement (DATABASE.md, "Retiring and resuming the queue"),
+the job is absent and the gauges stay `NaN`. The stuck-queue alert cannot
+detect re-enabled producers on a running retired fleet. Check the database
+directly after a restore or a mode change.
 
 **Job progress** (`deleter-drain`):
 - each chunk shows "queue: last chunk R rows, D dirty keys, E extra keys,

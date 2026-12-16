@@ -53,7 +53,7 @@ const CASES: GuardCase[] = [
     guard: isRenderablePlace,
     minimal: { id: "", base_position: "", positions: [], categories: [] },
     map: (row) => {
-      return toPlaceView(normalizePlace(row as never));
+      return toPlaceView(normalizePlace(row as never, null));
     },
     edges: [
       { id: "", base_position: "", positions: [], categories: [] },
