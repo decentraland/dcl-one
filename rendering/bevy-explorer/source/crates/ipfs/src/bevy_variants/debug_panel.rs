@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 use super::{
     Base, ContentFileVariantManifests, ContentFileVariantSession, ContentFileVariantsConfig,
-    ManifestState,
+    ManifestState, SUPPORTED_FORMATS,
 };
 use crate::IpfsResource;
 
@@ -30,7 +30,7 @@ impl Plugin for BevyVariantsDebugPanelPlugin {
                     ("Scene manifests", "manifests"),
                     ("Variants served (downloaded / from cache)", "served"),
                     (
-                        "Texture and model reads from a variant, by content type",
+                        "Texture, model and audio reads from a variant, by content type",
                         "loadsByKind",
                     ),
                     ("Variants served by format", "servedByFormat"),
@@ -124,8 +124,15 @@ pub(super) fn snapshot(
         (Base::Pending(_), _, _) => "waiting for the endpoint flag".to_owned(),
         (Base::On(..), Some(reason), _) => format!("off for this session: {reason}"),
         (Base::On(..), None, None) => "on, waiting for the renderer's texture formats".to_owned(),
+        // the web build's table has rows that need no BC textures (`glb-br`, `ogg-mono`); the
+        // native one has none
         (Base::On(..), None, Some(false)) => {
-            "on, but the GPU has no BC textures: nothing is replaced".to_owned()
+            let replaced = if SUPPORTED_FORMATS.iter().any(|row| !row.needs_bc) {
+                "only formats that need none are replaced"
+            } else {
+                "nothing is replaced"
+            };
+            format!("on, but the GPU has no BC textures: {replaced}")
         }
         (Base::On(..), None, Some(true)) => "on".to_owned(),
     };

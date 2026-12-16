@@ -36,6 +36,19 @@ fn person(s: &Settings, e: &Event) -> String {
     format!("<{}/shop/accounts/{address}|{label}>", s.site)
 }
 
+// These labels describe where checkout started. A generic client declaration
+// cannot identify a particular application or the device that funded a wallet.
+fn origin(e: &Event) -> &'static str {
+    match e.field("source") {
+        "website" | "web" => "  ·  Web",
+        "client" => "  ·  Client",
+        "mobile" => "  ·  Mobile",
+        "in_world" => "  ·  In-world Shop",
+        "builder" => "  ·  Builder",
+        _ => "",
+    }
+}
+
 fn cents(c: i64) -> String {
     if c % 100 == 0 {
         format!("${}", c / 100)
@@ -137,7 +150,8 @@ fn sale(s: &Settings, e: &Event, batch: bool) -> (String, String, String) {
             title,
             format!("{names}  ·  *{price}*"),
             format!(
-                "{kind}  ·  {who}{}",
+                "{kind}  ·  {who}{}{}",
+                origin(e),
                 tx(e, &format!("{network} transaction"))
             ),
         )
@@ -151,8 +165,9 @@ fn sale(s: &Settings, e: &Event, batch: bool) -> (String, String, String) {
             title,
             format!("{names}\n{text}"),
             format!(
-                "{}  ·  {network}{}",
+                "{}  ·  {network}{}{}",
                 e.field("surface"),
+                origin(e),
                 tx(e, "View transaction")
             ),
         )
@@ -213,18 +228,13 @@ fn details(s: &Settings, e: &Event) -> (String, String, String) {
                 Ok(t) if n > 1 && t % n == 0 => format!("{n} × {} Credits packs", t / n),
                 _ => format!("{n} pack(s)"),
             };
-            let source = safe(e.field("source"), 30);
             (
                 "💳 Credits pack purchased".into(),
                 format!(
                     "*{total} Credits* added to {who}\n{packs}  ·  *{}* paid via Stripe",
                     money("chargedCents")
                 ),
-                if source.is_empty() {
-                    "Order complete".into()
-                } else {
-                    format!("{source}  ·  Order complete")
-                },
+                format!("Order complete{}", origin(e)),
             )
         }
         alerts::PACK_REVERSED => {

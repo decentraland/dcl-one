@@ -138,8 +138,7 @@
   height: 60px;
   border-radius: 100px;
 }
-.credits,
-.error {
+.credits {
   left: 0;
   top: 1px;
   width: 60px;
@@ -157,7 +156,8 @@
   width: 59px;
   height: 61px;
 }
-.pending {
+.pending,
+.error {
   inset: 0;
   width: 60px;
   height: 60px;

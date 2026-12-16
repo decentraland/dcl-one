@@ -43,6 +43,7 @@ import { fetchTiles } from "../../land/tiles";
 import { sameAddress, shortAddress } from "@shop/model/address";
 import { parseManaWei, type ManaWei } from "@shop/model/money";
 import { SHOP_BASE } from "@shop/route-aliases";
+import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { shopPath } from "@shop/route-pages";
 import { useProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useSeo } from "../../discovery/catalogue-document";
@@ -63,6 +64,7 @@ import estateTagIcon from "./landbranch-assets/estate-tag.svg";
 import plazaPinIcon from "./landbranch-assets/plaza-pin.svg";
 import roadLanesIcon from "./landbranch-assets/road-lanes.svg";
 import userIcon from "./landbranch-assets/user.svg";
+import { useEthereumPay } from "../lib/useEthereumPay";
 import { useReadOnClose } from "../lib/useReadOnClose";
 import backIcon from "./landbranch-assets/onBack.png";
 import pinIcon from "./landbranch-assets/pin-land.svg";
@@ -670,6 +672,7 @@ type SaleRentBoxProps = { result: NftResult; land: LandNftData; account: string 
 
 function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBoxProps) {
   const web3 = useLandActions();
+  const navigate = useNavigate();
   const { nft, order, rental } = result;
   const asset = { chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId, owner: nft.owner };
   // The LAND as its buy dialog shows it: its name, its map picture (from the node, as its card draws it) and whether it
@@ -708,6 +711,17 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
   const buyable = !!order && !!priceWei && !brokenListing;
   const orderReviewKey = order ? [nft.chainId, nft.contractAddress.toLowerCase(), nft.tokenId, order.tradeId ?? "", order.id, order.price].join("|") : null;
   const buyChanged = buying && buyingFor !== orderReviewKey;
+  // An email account buys it here too, from its own address, where it can send on Ethereum.
+  const onEthereum = useEthereumPay({
+    listing:
+      buyable && !web3
+        ? { tradeId: order.tradeId ?? null, chainId: order.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId, price: priceWei as ManaWei, quoted: priceWei as ManaWei, marketplaceAddress: order.marketplaceAddress }
+        : null,
+    subject: "This LAND",
+    item: { name: nft.name ?? "", kind: "LAND", image: landDisplay.thumbnail },
+    onRead: onChanged,
+    onMyItems: () => navigate(myItemsRouteFor([nft.category ?? undefined])),
+  });
 
   return (
     <div className="shop-landtoken__sale" data-testid="land-sale-box">
@@ -789,10 +803,15 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
                   </a>
                 ) : null}
                 <div className="shop-landtoken__sale-buttons">
-                  {buyable && web3 ? (
-                    <button type="button" className="shop-landtoken__primary" onClick={() => (account ? setBuyingFor(orderReviewKey) : onSignIn?.())} data-testid="land-buy">
+                  {(buyable && web3) || onEthereum.offered ? (
+                    <button
+                      type="button"
+                      className="shop-landtoken__primary"
+                      onClick={!web3 ? onEthereum.open : () => (account ? setBuyingFor(orderReviewKey) : onSignIn?.())}
+                      data-testid="land-buy"
+                    >
                       <ShopManaMark size={16} network="ethereum" />
-                      <span>Buy with MANA</span>
+                      <span>{onEthereum.underWay ? "View purchase" : "Buy with MANA"}</span>
                     </button>
                   ) : null}
                   {!web3 ? null : offersLocked ? (
@@ -830,6 +849,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
           This LAND is rented until <span className="shop-landtoken__rented-until">{dateText(endDate.getTime())}</span>
         </div>
       ) : null}
+      {onEthereum.dialog}
       {buying && order && priceWei && order.tradeId ? (
         <LandTradeBuy
           name={nft.name}

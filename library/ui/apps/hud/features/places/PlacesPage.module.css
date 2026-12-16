@@ -39,6 +39,17 @@
   gap: 14px;
   margin-left: auto;
 }
+/* In the lobby's section modal the row ends clear of its close button. */
+.compact .header {
+  padding-right: 86px;
+  background: var(--lobby-black-40);
+}
+.compact .title {
+  margin-right: 20px;
+}
+.compact .tools {
+  gap: 20px;
+}
 .sortWrap {
   position: relative;
 }

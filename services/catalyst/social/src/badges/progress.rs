@@ -322,7 +322,9 @@ where
             Vec::new()
         };
         if !notices.is_empty() {
-            notified = crate::notifications::insert_notifications(&mut *conn, &notices).await?;
+            notified =
+                crate::notifications::insert_notifications_without_wake(&mut *conn, &notices)
+                    .await?;
         }
     }
 

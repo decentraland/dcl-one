@@ -2019,6 +2019,29 @@ describe('in-world shop', () => {
     expect(within(armor).getByRole('button', { name: 'TAKE OFF' })).toBeInTheDocument()
   })
 
+  it('leaves the item tried on, the emote playing and the open card when a HUD surface asks for a section while the Shop is open', async () => {
+    serve({ listings: [[listingRow(), listingRow({ itemId: '2', category: 'emote', wearableCategory: null, name: 'Moonwalk' })]], trending: [] })
+    const { props, rerender } = renderShop()
+    await openTab('All')
+    const armor = (await findCard()).closest('article') as HTMLElement
+    await userEvent.click(within(armor).getByRole('button', { name: 'TRY ON' }))
+    const moonwalk = (await findCard('Moonwalk')).closest('article') as HTMLElement
+    await userEvent.click(within(moonwalk).getByRole('button', { name: 'TRY ON' }))
+    expect(within(moonwalk).getByRole('button', { name: 'Moonwalk' })).toHaveAttribute('aria-pressed', 'true')
+    // CLAIM NAME's and the Backpack's SHOP ask as this does: a section, for a Shop that may be open already
+    const ask = { section: 'overview' as const }
+    rerender({ shop: { ...props.shop, request: ask } })
+    expect(props.preview).toHaveBeenLastCalledWith(null)
+    expect(props.emote).toHaveBeenLastCalledWith(null)
+    expect(within(armor).getByRole('button', { name: 'TRY ON' })).toBeInTheDocument()
+    expect(within(armor).queryByRole('button', { name: 'TAKE OFF' })).toBeNull()
+    expect(within(moonwalk).getByRole('button', { name: 'Moonwalk' })).toHaveAttribute('aria-pressed', 'false')
+    // the same ask drawn again leaves what the player picks after it
+    await userEvent.click(within(armor).getByRole('button', { name: 'TRY ON' }))
+    rerender({ shop: { ...props.shop, request: ask } })
+    expect(within(armor).getByRole('button', { name: 'TAKE OFF' })).toBeInTheDocument()
+  })
+
   it('waits for the look before trying anything on', async () => {
     serve({ listings: [[listingRow()]] })
     const { props } = renderShop({ equipped: [] })
