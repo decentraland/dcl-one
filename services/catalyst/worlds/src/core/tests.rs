@@ -1626,11 +1626,22 @@ async fn admin_block_and_unblock_wake_the_world_index_after_commit() {
         .await
         .unwrap();
     listener.listen("catalyst_jobs").await.unwrap();
+    let revision = || async {
+        sqlx::query_scalar::<_, i64>("SELECT revision FROM worlds.index_revision WHERE singleton")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    };
     for blocked in [true, false] {
+        let before = revision().await;
         assert!(
             store::admin_set_world_blocked(&db.pool, &world, blocked)
                 .await
                 .unwrap()
+        );
+        assert!(
+            revision().await > before,
+            "the fallback revision must advance"
         );
         let message = tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv())
             .await
@@ -8788,6 +8799,64 @@ async fn a_quota_block_spares_the_personal_and_mirrored_worlds() {
         .execute(&f.pool)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn unlimited_quota_skips_the_catalogue_only_while_there_are_no_blocks() {
+    let Some(database) = crate::db::scratch::OwnedDatabase::new(
+        "unlimited-quota",
+        crate::db::scratch::Schema::Full,
+        2,
+    )
+    .await
+    else {
+        return;
+    };
+    let f = fixture_on_pool(
+        database.pool.clone(),
+        PersonalWorldsPolicy::disabled(),
+        None,
+        None,
+        test_settings(),
+        "",
+    )
+    .await;
+    f.allowance
+        .unconfigured
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut held = f.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE worlds.worlds IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), f.state.quota_pass())
+        .await
+        .expect("an unlimited pass with no blocks does not read worlds")
+        .unwrap();
+    held.rollback().await.unwrap();
+
+    let owner = Wallet::random().address;
+    let old = chrono::Utc::now().naive_utc() - chrono::TimeDelta::days(1);
+    sqlx::query(
+        "INSERT INTO worlds.quota_blocks (wallet, created_at, updated_at) VALUES ($1, $2, $2)",
+    )
+    .bind(&owner)
+    .bind(old)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    f.state.quota_pass().await.unwrap();
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM worlds.quota_blocks")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 0);
+    f.state.quota_pass().await.unwrap();
+    assert_eq!(
+        notices_of(&f, super::notices::ACCESS_RESTORED, &owner).len(),
+        1
+    );
+    database.drop().await;
 }
 
 #[tokio::test]

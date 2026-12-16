@@ -2254,4 +2254,6 @@ const MAIN_STEP_LOCKS: &str = r#"
 0137 credits.usage_settlements constraint usage_settlements_route_name_check
 0137 credits.usage_settlements ACCESS EXCLUSIVE
 0138 explore_api.feature_flags ACCESS EXCLUSIVE
+0139 credits.usage_settlements constraint usage_settlements_kind_check
+0139 credits.usage_settlements ACCESS EXCLUSIVE
 "#;

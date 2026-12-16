@@ -31,8 +31,22 @@ await ready();
 const home = await get("/", "text/html");
 await get("/docs/", "text/html");
 await get("/docs/manifest.json", "application/json");
-const script = /\/assets\/[^"']+\.js/.exec(home.body)?.[0];
-if (!script) throw new Error("The home page names no client script");
-const file = await get(script, "javascript");
-if (!file.response.headers.get("cache-control")?.includes("immutable")) throw new Error(`${script} is not immutable`);
+const script = /\/assets\/entry\.client-[^"']+\.js/.exec(home.body)?.[0];
+const style = /\/assets\/root-[^"']+\.css/.exec(home.body)?.[0];
+if (!script || !style) throw new Error("The home page must name a client entry and root stylesheet");
+const [entry, css, copied] = await Promise.all([
+  get(script, "javascript"),
+  get(style, "text/css"),
+  get("/assets/event-default.webp", "image/webp"),
+]);
+for (const { response } of [entry, css]) {
+  if (!response.headers.get("cache-control")?.includes("immutable")) throw new Error(`${response.url} is not immutable`);
+}
+const cache = copied.response.headers.get("cache-control");
+if (!cache?.includes("max-age=0") || cache.includes("immutable")) throw new Error(`Copied assets must revalidate, got ${cache}`);
+const missing = await fetch(`${base}/assets/missing-preview-file.js`, { signal: AbortSignal.timeout(60_000) });
+await missing.body?.cancel();
+if (missing.status !== 404 || missing.headers.get("cache-control")?.includes("immutable")) {
+  throw new Error(`Expected a non-immutable 404 for a missing bundle, got ${missing.status} ${missing.headers.get("cache-control")}`);
+}
 await get("/about", "application/json");

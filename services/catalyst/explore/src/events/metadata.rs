@@ -13,8 +13,8 @@ use sqlx::PgConnection;
 
 use crate::shared::errors::ApiError;
 
-/// `JUMP_IN_SITE_URL` (`Event/utils.ts:25-28`).
-pub(super) const JUMP_IN_SITE_URL: &str = "https://decentraland.org/jump";
+const LEGACY_JUMP_BASE: &str = "https://decentraland.org/jump";
+pub(super) const JUMP_URL_SOURCE: &str = "_jump_url_source";
 /// gatsby `Land` (`utils/api/Land`): `LAND_URL` default, the parcel and
 /// estate map images upstream stored as the default poster
 /// (`createEvent.ts:215-219`).
@@ -30,9 +30,23 @@ fn text<'a>(raw: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
 /// with `position=x,y` and, when the event names a server, `realm=server`
 /// (URLSearchParams encoding). Fixtures `events.create.minimal_success`,
 /// `.world_success`.
-pub(super) fn jump_in_url(server: Option<&str>, x: i64, y: i64) -> String {
+pub(super) fn jump_in_url(base: &str, server: Option<&str>, x: i64, y: i64) -> String {
+    let base = base.trim().trim_end_matches('/');
+    // Persisted event targets must pass the same public HTTP(S) link policy
+    // as an organizer-provided link.
+    let base = if crate::sanitize::is_safe_link_target(base)
+        && url::Url::parse(base).is_ok_and(|url| {
+            url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+        }) {
+        base
+    } else {
+        LEGACY_JUMP_BASE
+    };
     let mut url = format!(
-        "{JUMP_IN_SITE_URL}/events?position={}",
+        "{base}/events?position={}",
         urlencoding::encode(&format!("{x},{y}"))
     );
     if let Some(server) = server.filter(|s| !s.is_empty()) {
@@ -42,8 +56,9 @@ pub(super) fn jump_in_url(server: Option<&str>, x: i64, y: i64) -> String {
     url
 }
 
-fn target(raw: &Map<String, Value>) -> String {
+fn target(base: &str, raw: &Map<String, Value>) -> String {
     jump_in_url(
+        base,
         text(raw, "server"),
         raw.get("x").and_then(Value::as_i64).unwrap_or(0),
         raw.get("y").and_then(Value::as_i64).unwrap_or(0),
@@ -68,14 +83,43 @@ fn legacy_targets(previous: &Map<String, Value>) -> Vec<String> {
     legacy
 }
 
-/// `updateEvent.ts:238-243`: an empty url or one under `JUMP_IN_SITE_URL`
-/// is regenerated from the merged attributes; a custom link is kept.
-pub(super) fn refresh_target(raw: &mut Map<String, Value>, previous: &Map<String, Value>) {
-    let legacy = legacy_targets(previous);
-    if text(raw, "url").is_none_or(|value| {
-        value.starts_with(JUMP_IN_SITE_URL) || legacy.iter().any(|old| old == value)
-    }) {
-        raw.insert("url".into(), json!(target(raw)));
+pub(super) fn set_jump_url_source(raw: &mut Map<String, Value>, generated: bool) {
+    let source = if generated { "generated" } else { "explicit" };
+    raw.insert(JUMP_URL_SOURCE.into(), json!(source));
+}
+
+/// Use stored provenance, or an exact match for a known legacy-generated URL.
+pub(super) fn is_generated_target(event: &Map<String, Value>, value: &str) -> bool {
+    match text(event, JUMP_URL_SOURCE) {
+        Some(source) => source == "generated",
+        None => {
+            value == target(LEGACY_JUMP_BASE, event)
+                || legacy_targets(event).iter().any(|old| old == value)
+        }
+    }
+}
+
+/// The generated target follows a change in coordinates or realm. An
+/// accepted edit to the URL takes precedence over any previous source marker.
+pub(super) fn refresh_target(
+    base: &str,
+    raw: &mut Map<String, Value>,
+    previous: &Map<String, Value>,
+) {
+    match text(raw, "url") {
+        None => {
+            raw.insert("url".into(), json!(target(base, raw)));
+            set_jump_url_source(raw, true);
+        }
+        Some(value) if text(previous, "url") != Some(value) => set_jump_url_source(raw, false),
+        Some(value) if is_generated_target(previous, value) => {
+            let next = target(base, raw);
+            if next != target(base, previous) {
+                raw.insert("url".into(), json!(next));
+                set_jump_url_source(raw, true);
+            }
+        }
+        Some(_) => {}
     }
 }
 
@@ -121,13 +165,9 @@ pub(super) async fn enrich(
     conn: &mut PgConnection,
     raw: &mut Map<String, Value>,
     previous: Option<&Map<String, Value>>,
-    refresh_url: bool,
     events_base_url: &str,
     places: Option<&crate::places::PlacesComponent>,
 ) -> Result<(), ApiError> {
-    if refresh_url && let Some(previous) = previous {
-        refresh_target(raw, previous);
-    }
     if let Some(user) = text(raw, "user").map(str::to_lowercase) {
         // The deployers store a profile's metadata under `v`; the bare
         // shape is the older rows'.
@@ -240,14 +280,14 @@ mod tests {
             .as_object()
             .unwrap()
             .clone();
-        enrich(&mut tx, &mut raw, None, true, EVENTS, Some(&places))
+        enrich(&mut tx, &mut raw, None, EVENTS, Some(&places))
             .await
             .unwrap();
         assert_eq!(raw["estate_id"], "500");
         assert_eq!(raw["estate_name"], Value::Null);
         sqlx::query(r#"UPDATE explore.place SET raw=raw || '{"estate_id":"500","estate_name":"Known estate"}' WHERE id=$1"#)
             .bind(&id).execute(&mut *tx).await.unwrap();
-        enrich(&mut tx, &mut raw, None, true, EVENTS, Some(&places))
+        enrich(&mut tx, &mut raw, None, EVENTS, Some(&places))
             .await
             .unwrap();
         assert_eq!(
@@ -261,7 +301,7 @@ mod tests {
             .execute(&mut *tx)
             .await
             .unwrap();
-        enrich(&mut tx, &mut raw, None, true, EVENTS, Some(&places))
+        enrich(&mut tx, &mut raw, None, EVENTS, Some(&places))
             .await
             .unwrap();
         assert_eq!(
@@ -270,7 +310,7 @@ mod tests {
             "published non-membership removes stale metadata"
         );
         sqlx::query("UPDATE land_authz.index_cursor SET folded_at=timezone('UTC',now())-interval '31 minutes' WHERE network=$1").bind(&settings.network).execute(&mut *tx).await.unwrap();
-        enrich(&mut tx, &mut raw, None, true, EVENTS, Some(&places))
+        enrich(&mut tx, &mut raw, None, EVENTS, Some(&places))
             .await
             .unwrap();
         assert_eq!(
@@ -290,16 +330,9 @@ mod tests {
         raw.remove("place_id");
         raw.insert("estate_id".into(), json!("unchanged-world-fact"));
         let previous = raw.clone();
-        enrich(
-            &mut tx,
-            &mut raw,
-            Some(&previous),
-            true,
-            EVENTS,
-            Some(&places),
-        )
-        .await
-        .unwrap();
+        enrich(&mut tx, &mut raw, Some(&previous), EVENTS, Some(&places))
+            .await
+            .unwrap();
         assert_eq!(
             raw["estate_id"], "unchanged-world-fact",
             "world enrichment never consults a fresh parcel index at the same coordinates"
@@ -315,7 +348,7 @@ mod tests {
         let mut conn = pool.acquire().await.unwrap();
         let mut raw=json!({"user":"missing-profile","place_id":"missing-place","user_name":"Stored creator","scene_name":"Stored scene","estate_id":"stored-estate","estate_name":"Stored estate","x":1,"y":2,"image":"/poster/kept.webp"}).as_object().unwrap().clone();
         let previous = raw.clone();
-        enrich(&mut conn, &mut raw, Some(&previous), true, EVENTS, None)
+        enrich(&mut conn, &mut raw, Some(&previous), EVENTS, None)
             .await
             .unwrap();
         for key in [
@@ -330,7 +363,7 @@ mod tests {
         let previous = raw.clone();
         raw.insert("x".into(), json!(5));
         raw.insert("place_id".into(), Value::Null);
-        enrich(&mut conn, &mut raw, Some(&previous), true, EVENTS, None)
+        enrich(&mut conn, &mut raw, Some(&previous), EVENTS, None)
             .await
             .unwrap();
         assert_eq!(raw["user_name"], "Stored creator");
@@ -341,7 +374,7 @@ mod tests {
         // Empty keys have no source; they must not replace stored facts.
         raw.insert("user".into(), json!(""));
         let previous = raw.clone();
-        enrich(&mut conn, &mut raw, Some(&previous), true, EVENTS, None)
+        enrich(&mut conn, &mut raw, Some(&previous), EVENTS, None)
             .await
             .unwrap();
         assert_eq!(raw["user_name"], "Stored creator");
@@ -351,7 +384,7 @@ mod tests {
         );
         raw.insert("_image_source".into(), json!("generated"));
         let previous = raw.clone();
-        enrich(&mut conn, &mut raw, Some(&previous), true, EVENTS, None)
+        enrich(&mut conn, &mut raw, Some(&previous), EVENTS, None)
             .await
             .unwrap();
         assert_eq!(
@@ -360,7 +393,7 @@ mod tests {
         );
         let previous = raw.clone();
         raw.insert("x".into(), json!(8));
-        enrich(&mut conn, &mut raw, Some(&previous), true, EVENTS, None)
+        enrich(&mut conn, &mut raw, Some(&previous), EVENTS, None)
             .await
             .unwrap();
         assert_eq!(
@@ -369,16 +402,16 @@ mod tests {
         );
     }
 
-    /// `eventTargetUrl` (`Event/utils.ts:65-76`) and the old local targets.
     #[test]
-    fn jump_in_targets_follow_upstream_and_legacy_local_targets_refresh() {
+    fn authored_targets_use_the_configured_base_and_legacy_local_targets_refresh() {
+        const BASE: &str = "https://node.example.org/gateway/jump/";
         assert_eq!(
-            jump_in_url(None, 0, 0),
-            "https://decentraland.org/jump/events?position=0%2C0"
+            jump_in_url(BASE, None, 0, 0),
+            "https://node.example.org/gateway/jump/events?position=0%2C0"
         );
         assert_eq!(
-            jump_in_url(Some("myworld.dcl.eth"), 0, 0),
-            "https://decentraland.org/jump/events?position=0%2C0&realm=myworld.dcl.eth"
+            jump_in_url(BASE, Some("myworld.dcl.eth"), 0, 0),
+            "https://node.example.org/gateway/jump/events?position=0%2C0&realm=myworld.dcl.eth"
         );
         let body: super::super::moderation::CreateEvent=serde_json::from_value(json!({"name":"World","start_at":"2099-06-01T18:00:00Z","duration":3600000,"world":true,"server":"hello.dcl.eth&position=1,2","x":0,"y":0})).unwrap();
         let now = chrono::Utc::now();
@@ -389,25 +422,29 @@ mod tests {
             None,
             true,
             now,
+            BASE,
         )
         .unwrap();
         assert_eq!(
             doc["url"],
-            "https://decentraland.org/jump/events?position=0%2C0&realm=hello.dcl.eth%26position%3D1%2C2"
+            "https://node.example.org/gateway/jump/events?position=0%2C0&realm=hello.dcl.eth%26position%3D1%2C2"
         );
         for url in [
-            doc["url"].as_str().unwrap(),
+            "https://decentraland.org/jump/events?position=0%2C0&realm=hello.dcl.eth%26position%3D1%2C2",
             "https://decentraland.org/play/?realm=hello.dcl.eth%26position%3D1%2C2",
             "https://decentraland.org/play/?realm=hello.dcl.eth&position=1,2",
         ] {
             let mut previous = doc.as_object().unwrap().clone();
             previous.insert("url".into(), json!(url));
             let mut edited = previous.clone();
+            edited.insert("name".into(), json!("Renamed world"));
+            refresh_target(BASE, &mut edited, &previous);
+            assert_eq!(edited["url"], url);
             edited.insert("server".into(), json!("new.dcl.eth&position=3,4"));
-            refresh_target(&mut edited, &previous);
+            refresh_target(BASE, &mut edited, &previous);
             assert_eq!(
                 edited["url"],
-                "https://decentraland.org/jump/events?position=0%2C0&realm=new.dcl.eth%26position%3D3%2C4"
+                "https://node.example.org/gateway/jump/events?position=0%2C0&realm=new.dcl.eth%26position%3D3%2C4"
             );
         }
     }
@@ -418,8 +455,11 @@ mod tests {
             .as_object()
             .unwrap()
             .clone();
-        let previous = json!({"x":1,"y":2}).as_object().unwrap().clone();
-        refresh_target(&mut raw, &previous);
+        let previous = json!({"url":raw["url"],"x":1,"y":2})
+            .as_object()
+            .unwrap()
+            .clone();
+        refresh_target(LEGACY_JUMP_BASE, &mut raw, &previous);
         assert_eq!(
             raw["url"],
             "https://decentraland.org/jump/events?position=4%2C-5"
@@ -427,23 +467,63 @@ mod tests {
         let previous = raw.clone();
         raw.insert("world".into(), json!(true));
         raw.insert("server".into(), json!("hello.dcl.eth&position=1,2"));
-        refresh_target(&mut raw, &previous);
+        refresh_target(LEGACY_JUMP_BASE, &mut raw, &previous);
         assert_eq!(
             raw["url"],
             "https://decentraland.org/jump/events?position=4%2C-5&realm=hello.dcl.eth%26position%3D1%2C2"
         );
         raw.insert("url".into(), json!("https://example.org/event"));
-        refresh_target(&mut raw, &previous);
+        refresh_target(LEGACY_JUMP_BASE, &mut raw, &previous);
         assert_eq!(raw["url"], "https://example.org/event");
         raw.insert(
             "url".into(),
             json!("https://decentraland.org/play/?realm=custom.dcl.eth&position=1,2"),
         );
-        refresh_target(&mut raw, &previous);
+        refresh_target(LEGACY_JUMP_BASE, &mut raw, &previous);
         assert_eq!(
             raw["url"], "https://decentraland.org/play/?realm=custom.dcl.eth&position=1,2",
             "a play link that was never this node's generated target is custom"
         );
+    }
+
+    #[test]
+    fn external_targets_and_operator_replacements_are_preserved() {
+        const BASE: &str = "https://node.example.org/jump";
+        for url in [
+            "https://decentraland.org/jump/worlds?position=0%2C0",
+            "https://decentraland.org/jump/events?position=0%2C0&other=custom",
+            "https://decentraland.org/jump-lookalike/events?position=0%2C0",
+            "https://node.example.org.example.net/jump/events?position=0%2C0",
+            "https://node.example.org/jump/events?position=0%2C0",
+        ] {
+            let before = Map::from_iter([("url".into(), json!(url))]);
+            let mut edited = before.clone();
+            edited.insert("x".into(), json!(2));
+            refresh_target(BASE, &mut edited, &before);
+            assert_eq!(edited["url"], url);
+        }
+        let before = Map::from_iter([("url".into(), json!("https://organizer.example.org/"))]);
+        let replacement = jump_in_url(BASE, None, 0, 0);
+        let mut edited =
+            Map::from_iter([("url".into(), json!(replacement)), ("x".into(), json!(2))]);
+        refresh_target(BASE, &mut edited, &before);
+        assert_eq!(edited["url"], replacement);
+    }
+
+    #[test]
+    fn persisted_event_urls_require_a_public_destination() {
+        for base in [
+            "",
+            "/jump",
+            "http://127.0.0.1:1234/jump",
+            "https://node.example.org/jump?q=1",
+            "https://test-user@node.example.org/jump",
+        ] {
+            assert_eq!(
+                jump_in_url(base, None, 0, 0),
+                "https://decentraland.org/jump/events?position=0%2C0"
+            );
+        }
     }
 
     /// `createEvent.ts:209-224`: the land map or the events site's default.
@@ -483,7 +563,6 @@ mod tests {
             &mut pool.acquire().await.unwrap(),
             &mut raw,
             Some(&previous),
-            true,
             EVENTS,
             None,
         )

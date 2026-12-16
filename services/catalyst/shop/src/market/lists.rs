@@ -301,6 +301,29 @@ pub async fn get_picks_by_list_id<'e>(
     ))
 }
 
+async fn begin_pick_read(
+    pool: &PgPool,
+) -> sqlx::Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('statement_timeout', CASE
+        WHEN current_setting('statement_timeout')::interval = interval '0' THEN '2500ms'
+        ELSE LEAST(EXTRACT(EPOCH FROM current_setting('statement_timeout')::interval) * 1000, 2500)::bigint::text || 'ms'
+        END, true)")
+        .execute(&mut *tx).await?;
+    Ok(tx)
+}
+
+pub(super) async fn picks_revision(pool: &PgPool) -> sqlx::Result<i64> {
+    let mut tx = begin_pick_read(pool).await?;
+    let revision = sqlx::query_scalar(
+        "SELECT COALESCE((SELECT revision FROM shop.picks_revision WHERE singleton), 0)",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(revision)
+}
+
 /// One row per requested id (never-picked ids at zero), `picked_by_user`
 /// only when a checking address was given.
 pub async fn picks_stats(
@@ -311,12 +334,7 @@ pub async fn picks_stats(
     if item_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT set_config('statement_timeout', CASE
-        WHEN current_setting('statement_timeout')::interval = interval '0' THEN '2500ms'
-        ELSE LEAST(EXTRACT(EPOCH FROM current_setting('statement_timeout')::interval) * 1000, 2500)::bigint::text || 'ms'
-        END, true)")
-        .execute(&mut *tx).await?;
+    let mut tx = begin_pick_read(pool).await?;
     let rows = sqlx::query(
         "SELECT items_to_find.item_id AS item_id, COUNT(DISTINCT p.user_address)::int8 AS count, \
                 CASE WHEN $2::text IS NULL THEN CAST(NULL AS boolean) ELSE COALESCE(BOOL_OR(p.user_address = $2), false) END AS picked_by_user \
@@ -774,7 +792,6 @@ async fn pick_inner(
     let picked_by_user =
         pick_and_unpick_in_bulk(&state.pool, item_id, &user, &pick_ids, &unpick_ids).await?;
     state.catalog_cache.invalidate();
-    crate::jobs::shared_cache::hint(&state.pool, "catalogue-picks-reload");
     Ok(ok(serde_json::json!({ "pickedByUser": picked_by_user })))
 }
 
@@ -803,7 +820,6 @@ pub async fn unpick_everywhere(
         return e.into_response();
     }
     state.catalog_cache.invalidate();
-    crate::jobs::shared_cache::hint(&state.pool, "catalogue-picks-reload");
     ok(serde_json::json!({ "pickedByUser": false }))
 }
 
@@ -1546,7 +1562,6 @@ async fn delete_list_inner(
     let user = authenticate(state, headers, "delete", &format!("/v1/lists/{id}")).await?;
     delete_list(&state.pool, id, &user).await?;
     state.catalog_cache.invalidate();
-    crate::jobs::shared_cache::hint(&state.pool, "catalogue-picks-reload");
     Ok(Json(serde_json::json!({ "ok": true })).into_response())
 }
 
@@ -1584,7 +1599,6 @@ async fn add_pick_inner(
     require_uuid(id)?;
     let pick = add_pick_to_list(state, id, &body.item_id.to_lowercase(), &user).await?;
     state.catalog_cache.invalidate();
-    crate::jobs::shared_cache::hint(&state.pool, "catalogue-picks-reload");
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({ "ok": true, "data": pick })),
@@ -1623,7 +1637,6 @@ async fn delete_pick_inner(
     .await?;
     delete_pick_in_list(&state.pool, id, &item_id.to_lowercase(), &user).await?;
     state.catalog_cache.invalidate();
-    crate::jobs::shared_cache::hint(&state.pool, "catalogue-picks-reload");
     Ok(Json(serde_json::json!({ "ok": true })).into_response())
 }
 

@@ -239,6 +239,17 @@ impl Credits {
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         grant: GrantRequest<'_>,
     ) -> Result<(GrantOutcome, Option<i64>), ApiError> {
+        self.credit_split_in_tx(tx, grant, "0").await
+    }
+
+    /// The earned part is the exact amount removed from that bucket by the
+    /// refund being undone. Ordinary grants and purchases are entirely paid.
+    pub(super) async fn credit_split_in_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        grant: GrantRequest<'_>,
+        earned: &str,
+    ) -> Result<(GrantOutcome, Option<i64>), ApiError> {
         let GrantRequest {
             address,
             amount,
@@ -305,14 +316,15 @@ impl Credits {
         }
 
         let row = sqlx::query(
-            "INSERT INTO credits.wallets (address, available, has_started_program, updated_at) \
-             VALUES ($1, $2::numeric, FALSE, timezone('UTC', now())) \
+            "INSERT INTO credits.wallets (address, available, earned_available, has_started_program, updated_at) \
+             VALUES ($1, $2::numeric,$3::numeric, FALSE, timezone('UTC', now())) \
              ON CONFLICT (address) DO UPDATE \
-                 SET available = credits.wallets.available + $2::numeric, updated_at = timezone('UTC', now()) \
+                 SET available = credits.wallets.available + $2::numeric, earned_available = credits.wallets.earned_available + $3::numeric, updated_at = timezone('UTC', now()) \
              RETURNING available::text AS available",
         )
         .bind(address)
         .bind(amount)
+        .bind(earned)
         .fetch_one(&mut **tx)
         .await?;
         let available: String = row.get("available");
@@ -331,14 +343,16 @@ impl Credits {
                  VALUES ($5, 'credits', 'grant', $1, $6, 'ok') RETURNING id \
              ), l AS ( \
                  INSERT INTO credits.ledger (address, kind, amount, bucket, captcha_ok, admin_audit_id) \
-                 SELECT $1, $3, $2::numeric, 'paid', FALSE, a.id FROM a RETURNING id \
+                 SELECT $1, $3, v.amount, v.bucket, FALSE, a.id FROM a,
+                    (VALUES ('paid'::text,$2::numeric-$8::numeric),('earned'::text,$8::numeric)) v(bucket,amount)
+                  WHERE v.amount > 0 RETURNING id \
              ), i AS ( \
                  UPDATE credits.idempotency \
                  SET available = $4::numeric, applied = $2::numeric \
                  WHERE scope = 'grant' AND idempotency_key = $7 \
              ) \
              SELECT a.id, CASE WHEN c = trunc(c) AND c < 9e18 THEN c::int8 END, l.id \
-             FROM a, l, (SELECT $2::numeric * 10 AS c) cents",
+             FROM a, l, (SELECT $2::numeric * 10 AS c) cents ORDER BY l.id LIMIT 1",
         )
         .bind(address)
         .bind(amount)
@@ -347,6 +361,7 @@ impl Credits {
         .bind(actor)
         .bind(&detail)
         .bind(idempotency_key)
+        .bind(earned)
         .fetch_one(&mut **tx)
         .await?;
 
@@ -478,6 +493,13 @@ impl Credits {
         )
         .bind(address)
         .bind(blocked)
+        .execute(&mut *tx)
+        .await?;
+        // The operator now owns the block: a reversed App Store refund no longer lifts it.
+        sqlx::query(
+            "UPDATE credits.iap_transactions SET raised_block = false WHERE address = $1 AND raised_block",
+        )
+        .bind(address)
         .execute(&mut *tx)
         .await?;
         if !blocked {

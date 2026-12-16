@@ -136,10 +136,16 @@ describe("LivePromo", () => {
     const posted = vi.spyOn(frame()!.contentWindow!, "postMessage");
     fromPreview({ type: "ready" });
     expect(fallback().hasAttribute("data-hidden")).toBe(false);
+    // The card writes its title and its button once, whatever it shows beside them.
+    const words = screen.getByTestId("promo").textContent;
+    expect(words).toMatch(/Express/);
+    // Drawn over the picture, not under it.
+    const title = screen.getByText(/Express/);
+    expect(fallback().compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     fromPreview({ type: "load", payload: { renderer: "babylon" } });
     expect(fallback().hasAttribute("data-hidden")).toBe(true);
-    expect(screen.getByTestId("promo").hasAttribute("data-crest")).toBe(true);
+    expect(screen.getByTestId("promo").textContent).toBe(words);
     fromPreview({ type: "emote_event", payload: { type: "animation_end" } });
     const methods = posted.mock.calls.map(([message]) => (message as { payload?: { method?: string } }).payload?.method);
     expect(methods).toEqual(["disableSound", "play"]);

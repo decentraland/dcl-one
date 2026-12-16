@@ -32,6 +32,8 @@ pub struct Credits {
     /// sweep waits for the index to read past a pledge's expiry, and with
     /// none it releases no pledge.
     pub(crate) usage_chain: Option<i64>,
+    /// Only a production App Store verifier can produce live Shop activity.
+    pub(crate) apple_production: bool,
     /// The grant notification's link (`SHOP_BASE_URL`).
     pub(crate) shop_base_url: Arc<str>,
     /// Where the revenue events go (`events.rs`), attached by the node once
@@ -84,6 +86,7 @@ impl Credits {
             packs: Arc::new(TtlMap::new(PACKS_CACHE_TTL)),
             packs_revision: Arc::default(),
             usage_chain: None,
+            apple_production: false,
             shop_base_url: crate::subscriptions::DEFAULT_SHOP_BASE_URL.into(),
             revenue_events: Arc::default(),
             scene_evidence: Arc::default(),

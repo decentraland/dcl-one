@@ -437,8 +437,9 @@ type CatalogPageKey = (CatalogFilters, String, Option<BookCopy>);
 pub struct Cache {
     enabled: bool,
     pages: TtlMap<CatalogPageKey, Page>,
-    picks: TtlMap<Vec<String>, (u64, Arc<Vec<PickStats>>)>,
-    picks_revision: crate::jobs::shared_cache::LazyRevision,
+    picks: TtlMap<Vec<String>, (i64, Arc<Vec<PickStats>>)>,
+    picks_revision: std::sync::atomic::AtomicI64,
+    next_pick_probe: tokio::sync::Mutex<tokio::time::Instant>,
 }
 
 const CACHE_ENTRIES: usize = 256;
@@ -454,7 +455,8 @@ impl Cache {
             enabled: !ttl.is_zero(),
             pages: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES),
             picks: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES),
-            picks_revision: Default::default(),
+            picks_revision: std::sync::atomic::AtomicI64::new(0),
+            next_pick_probe: tokio::sync::Mutex::new(tokio::time::Instant::now()),
         }
     }
 
@@ -489,43 +491,61 @@ impl Cache {
         super::readers::shared_response_holding(&self.pages, key, held, fetch).await
     }
 
+    // All anonymous pages share one probe window. Only the probe holds
+    // the gate. A cancelled leader leaves the check due for its successor.
+    async fn check_pick_revision(&self, probe: impl Future<Output = sqlx::Result<i64>>) {
+        let mut next = self.next_pick_probe.lock().await;
+        let now = tokio::time::Instant::now();
+        if now < *next {
+            return;
+        }
+        match tokio::time::timeout(Duration::from_millis(2500), probe).await {
+            Ok(Ok(revision)) => self
+                .picks_revision
+                .store(revision, std::sync::atomic::Ordering::Release),
+            Ok(Err(error)) => tracing::warn!(%error, "catalogue pick revision unavailable"),
+            Err(_) => tracing::warn!("catalogue pick revision timed out"),
+        }
+        *next = now + Duration::from_secs(5);
+    }
+
     async fn picks_or_fetch<F, Fut>(
         &self,
         ids: Vec<String>,
+        probe: impl Future<Output = sqlx::Result<i64>>,
         fetch: F,
     ) -> Result<Arc<Vec<PickStats>>, ApiError>
     where
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<Arc<Vec<PickStats>>, ApiError>>,
     {
-        if !self.enabled {
+        if !self.enabled || ids.is_empty() {
             return fetch().await;
         }
         let refreshed = tokio::time::timeout(Duration::from_secs(5), async {
-            if let Some(hit) = self
-                .picks_revision
-                .check_or_hit(|generation| {
-                    self.picks
-                        .get_fresh(&ids)
-                        .filter(|entry| entry.0 == generation)
-                })
-                .await
-            {
-                return Ok(hit);
-            }
-            // Avoid cloning the whole page of item IDs on a hot hit.
+            self.check_pick_revision(probe).await;
             if let Some(hit) = self.picks.get_fresh(&ids)
-                && hit.0 == self.picks_revision.generation()
+                && hit.0
+                    == self
+                        .picks_revision
+                        .load(std::sync::atomic::Ordering::Acquire)
             {
                 return Ok(hit);
             }
             self.picks
                 .get_or_fetch_shared_if(
                     ids.clone(),
-                    |(generation, _)| *generation == self.picks_revision.generation(),
+                    |(revision, _)| {
+                        *revision
+                            == self
+                                .picks_revision
+                                .load(std::sync::atomic::Ordering::Acquire)
+                    },
                     || async {
-                        let generation = self.picks_revision.generation();
-                        fetch().await.map(|value| (generation, value))
+                        let revision = self
+                            .picks_revision
+                            .load(std::sync::atomic::Ordering::Acquire);
+                        fetch().await.map(|value| (revision, value))
                     },
                 )
                 .await
@@ -541,17 +561,6 @@ impl Cache {
                 .map(|(_, value)| value)
                 .ok_or(error),
         }
-    }
-}
-
-pub(crate) fn watch_picks(state: &MarketplaceState, jobs: &crate::jobs::Jobs) {
-    if state.catalog_cache.enabled() {
-        state.catalog_cache.picks_revision.watch(
-            jobs,
-            &state.pool,
-            "catalogue-picks-reload",
-            "COALESCE((SELECT revision FROM shop.picks_revision WHERE singleton), 0)",
-        );
     }
 }
 
@@ -3737,9 +3746,11 @@ async fn catalog_inner(
         },
         None => match state
             .catalog_cache
-            .picks_or_fetch(ids.clone(), || async {
-                picks_stats(&state.pool, &ids, None).await.map(Arc::new)
-            })
+            .picks_or_fetch(
+                ids.clone(),
+                super::lists::picks_revision(&state.pool),
+                || async { picks_stats(&state.pool, &ids, None).await.map(Arc::new) },
+            )
             .await
         {
             Ok(s) => s.as_ref().clone(),
@@ -3851,9 +3862,106 @@ mod tests {
         assert!(!sql.contains("o.contract_address = ANY("), "{sql}");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn pick_probe_is_shared_across_pages_and_idle_time_does_no_work() {
+        let cache = Cache::new(Duration::from_secs(300));
+        let probes = std::sync::atomic::AtomicUsize::new(0);
+        let read = |key: usize| {
+            cache.picks_or_fetch(
+                vec![key.to_string()],
+                async {
+                    probes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    tokio::task::yield_now().await;
+                    Ok(7)
+                },
+                || async { Ok(Arc::new(Vec::new())) },
+            )
+        };
+        let pages = futures::future::try_join_all((0..32).map(read))
+            .await
+            .unwrap();
+        assert_eq!(probes.load(std::sync::atomic::Ordering::Relaxed), 1);
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert_eq!(probes.load(std::sync::atomic::Ordering::Relaxed), 1);
+        let hits = futures::future::try_join_all((0..32).map(read))
+            .await
+            .unwrap();
+        assert_eq!(probes.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert!(pages.iter().zip(hits).all(|(a, b)| Arc::ptr_eq(a, &b)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pick_probe_failure_keeps_the_last_generation_and_retries_next_window() {
+        let cache = Cache::new(Duration::from_secs(300));
+        let ids = vec!["fixture".into()];
+        let old = cache
+            .picks_or_fetch(ids.clone(), async { Ok(7) }, || async {
+                Ok(Arc::new(Vec::new()))
+            })
+            .await
+            .unwrap();
+        tokio::time::advance(Duration::from_secs(5)).await;
+        let fallback = cache
+            .picks_or_fetch(ids.clone(), std::future::pending(), || async {
+                panic!("probe timeout must retain the last generation")
+            })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&old, &fallback));
+        let hit = cache
+            .picks_or_fetch(ids.clone(), async { panic!("retry too soon") }, || async {
+                panic!("hot hit")
+            })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&old, &hit));
+        tokio::time::advance(Duration::from_secs(5)).await;
+        let new = cache
+            .picks_or_fetch(ids, async { Ok(8) }, || async { Ok(Arc::new(Vec::new())) })
+            .await
+            .unwrap();
+        assert!(!Arc::ptr_eq(&old, &new));
+    }
+
     #[tokio::test]
+    async fn pick_remote_commit_reaches_the_next_due_read_and_uncached_reads_immediately() {
+        let Some(db) = super::super::tests::support::OwnDb::create("pick_demand").await else {
+            return;
+        };
+        let cache = Cache::new(Duration::from_secs(300));
+        let off = Cache::new(Duration::ZERO);
+        let ids = vec!["fixture".to_owned()];
+        let fetch = || async { picks_stats(&db.pool, &ids, None).await.map(Arc::new) };
+        let cached = || {
+            cache.picks_or_fetch(
+                ids.clone(),
+                super::super::lists::picks_revision(&db.pool),
+                fetch,
+            )
+        };
+        let direct = || off.picks_or_fetch(ids.clone(), async { panic!("cache disabled") }, fetch);
+        assert_eq!(cached().await.unwrap()[0].count, 0);
+        assert_eq!(direct().await.unwrap()[0].count, 0);
+        sqlx::query(
+            "INSERT INTO shop.picks (item_id, user_address, list_id) VALUES ($1, $2, $3::uuid)",
+        )
+        .bind(&ids[0])
+        .bind("0x0000000000000000000000000000000000000001")
+        .bind(super::super::lists::DEFAULT_LIST_ID)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(direct().await.unwrap()[0].count, 1);
+        *cache.next_pick_probe.lock().await = tokio::time::Instant::now();
+        assert_eq!(cached().await.unwrap()[0].count, 1);
+        db.drop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn pick_revision_does_not_accept_an_old_inflight_fill_and_keeps_outage_fallback() {
         let cache = Arc::new(Cache::new(Duration::from_secs(300)));
+        cache.check_pick_revision(async { Ok(0) }).await;
+        tokio::time::advance(Duration::from_secs(4)).await;
         let ids = vec!["urn:fixture".to_owned()];
         let old = Arc::new(Vec::new());
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
@@ -3864,7 +3972,7 @@ mod tests {
             let old = old.clone();
             tokio::spawn(async move {
                 cache
-                    .picks_or_fetch(ids, || async {
+                    .picks_or_fetch(ids, async { Ok(0) }, || async {
                         started_tx.send(()).unwrap();
                         release_rx.await.unwrap();
                         Ok(old)
@@ -3874,11 +3982,12 @@ mod tests {
             })
         };
         started_rx.await.unwrap();
-        cache.picks_revision.invalidate_for_test();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        cache.check_pick_revision(async { Ok(1) }).await;
         release_tx.send(()).unwrap();
         filling.await.unwrap();
         let fallback = cache
-            .picks_or_fetch(ids.clone(), || async {
+            .picks_or_fetch(ids.clone(), async { Ok(0) }, || async {
                 Err(ApiError::bad_request("database unavailable"))
             })
             .await
@@ -3886,12 +3995,12 @@ mod tests {
         assert!(Arc::ptr_eq(&old, &fallback));
         let new = Arc::new(Vec::new());
         let current = cache
-            .picks_or_fetch(ids.clone(), || async { Ok(new.clone()) })
+            .picks_or_fetch(ids.clone(), async { Ok(0) }, || async { Ok(new.clone()) })
             .await
             .unwrap();
         assert!(Arc::ptr_eq(&new, &current));
         let hit = cache
-            .picks_or_fetch(ids, || async {
+            .picks_or_fetch(ids, async { Ok(0) }, || async {
                 panic!("hot display hit must not query SQL")
             })
             .await
@@ -3904,7 +4013,7 @@ mod tests {
         let cache = Cache::new(Duration::from_secs(300));
         let ids = vec!["urn:fixture".to_owned()];
         cache
-            .picks_or_fetch(ids.clone(), || async {
+            .picks_or_fetch(ids.clone(), async { Ok(0) }, || async {
                 cache.invalidate();
                 Ok(Arc::new(Vec::new()))
             })
@@ -3921,7 +4030,7 @@ mod tests {
             let cache = cache.clone();
             tokio::spawn(async move {
                 cache
-                    .picks_or_fetch(vec!["slow".into()], || async {
+                    .picks_or_fetch(vec!["slow".into()], async { Ok(0) }, || async {
                         started_tx.send(()).unwrap();
                         std::future::pending().await
                     })
@@ -3931,7 +4040,9 @@ mod tests {
         started_rx.await.unwrap();
         tokio::time::timeout(
             Duration::from_millis(100),
-            cache.picks_or_fetch(vec!["cold".into()], || async { Ok(Arc::new(Vec::new())) }),
+            cache.picks_or_fetch(vec!["cold".into()], async { Ok(0) }, || async {
+                Ok(Arc::new(Vec::new()))
+            }),
         )
         .await
         .expect("unrelated keys fill concurrently")
@@ -3939,7 +4050,9 @@ mod tests {
         slow.abort();
         let _ = slow.await;
         cache
-            .picks_or_fetch(vec!["slow".into()], || async { Ok(Arc::new(Vec::new())) })
+            .picks_or_fetch(vec!["slow".into()], async { Ok(0) }, || async {
+                Ok(Arc::new(Vec::new()))
+            })
             .await
             .expect("cancelled leader releases its key");
     }

@@ -542,8 +542,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             .trim_end_matches('/')
             .to_string(),
         jump_in_site_url: config
-            .explore
-            .jump_in_site_url
+            .jump_in_site_url()
             .trim()
             .trim_end_matches('/')
             .to_string(),
@@ -1396,8 +1395,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     shop::coupons::favorites::spawn_job(&market, config.shop.shop_base_url.clone(), &jobs);
     explore
         .live
-        .set_participants(Arc::new(adapters::CommsParticipants(
-            comms_stage.gatekeeper.clone(),
+        .set_population(Arc::new(adapters::CommsPopulation::new(
+            comms_stage.archipelago.statistics.population(),
         )));
     social
         .communities
@@ -1502,15 +1501,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     ));
     presence.spawn_jobs(&jobs);
     social.notifications.spawn_jobs(&jobs);
-    let catalog = social.badges.clone();
-    jobs.spawn("badges-catalog-check", move |ctx| async move {
-        tokio::select! {
-            _ = ctx.cancel.cancelled() => Ok(()),
-            checked = catalog.badges.warn_ahead_of_code() => {
-                checked.map(drop).context("badge catalog check failed")
-            }
-        }
-    });
     comms_stage.gatekeeper.spawn_jobs(&jobs);
     authority::spawn(
         &jobs,
@@ -1630,14 +1620,14 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                  development only, never a readiness signal"
             );
             worker::serve_unsynced(&config, &sync_status);
-            worker::spawn_deleter_drain(&jobs, pool.clone());
+            worker::spawn_deleter_drain(&jobs, pool.clone()).await;
             None
         }
         None => {
             tracing::info!(
                 "SYNC_ENABLED=false: no sync worker; the node reports the sync leader's state from the database, Bootstrapping until one has written it"
             );
-            worker::spawn_deleter_drain(&jobs, pool.clone());
+            worker::spawn_deleter_drain(&jobs, pool.clone()).await;
             None
         }
     };
@@ -1766,7 +1756,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     );
     jobs.verify_lease_names().await?;
     jobs.start_notification_dispatcher();
-    run_http(addr, app, connector_lifecycle, &jobs).await
+    run_http(addr, app, connector_lifecycle, &jobs, social.badges.clone()).await
 }
 
 /// Shared rate limit buckets that are full again, deleted by one process.
@@ -1811,21 +1801,14 @@ fn spawn_handoff_pin_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
     );
 }
 
-/// Staging files of blob writers that died before their rename, swept by one
-/// process per store on every CID tree it binds (the content and item-files
-/// trees): every pod sharing the store would otherwise list all of its shards.
+/// A new lease holder checks each CID tree's last completed walk before listing shards.
 fn spawn_staging_sweep(jobs: &jobs::Jobs, storage: Arc<storage::Storage>) {
-    jobs.spawn_periodic_leased(
+    jobs.spawn_periodic_leased_with_delay(
         storage::STAGING_SWEEP_JOB,
         jobs::PeriodicCfg::every(storage::STAGING_SWEEP_INTERVAL),
-        move |_ctx| {
+        move |ctx| {
             let storage = storage.clone();
-            async move {
-                for tree in storage.cid_trees() {
-                    tree.sweep_stale_staging().await;
-                }
-                Ok(())
-            }
+            async move { Ok(storage.sweep_due_staging(ctx.cancel).await) }
         },
     );
 }

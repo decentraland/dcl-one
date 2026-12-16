@@ -23,8 +23,13 @@ are rejected before SQL; authority errors return noncacheable server errors.
 Server cancellation prevents a dropped locked read from retaining a pool slot
 for the pool's longer default statement timeout.
 
-Serve hot display values from memory between revision checks. Every replica
-follows display changes even when fleet jobs or mirrors are disabled. Serialize small
+Keep public display memos independent of SQL on fresh hits. Every serve runs
+5-second followers for background projections even when fleet jobs or mirrors
+are disabled. Anonymous pick counts use a shared 5-second freshness window
+per serving replica. The first nonempty cached catalogue request after expiry
+checks the SQL revision before reusing counts. This removes idle polling.
+Concurrent readers share the check and can incur its latency once per window.
+Signed and cache-disabled reads still fetch counts directly. Serialize small
 Explorer projection read-and-install operations with startup and manual reload.
 Manifest startup failure leaves the document unavailable and permits background
 repair. Read a replacement before swapping the held document; clear the previous
@@ -38,7 +43,7 @@ skip empty or unchanged display projections before taking a singleton lock, and
 conservatively invalidate on TRUNCATE in the source transaction. A transactional singleton increment orders
 concurrent commits and disappears on rollback.
 
-World index pages, anonymous pick counts and the active pack list use lazy
+World index pages and the active pack list use lazy
 invalidation. Each replica keeps one pending signal per domain. The first
 request, the next eligible request after a signal, or the first request after
 five seconds checks the domain revision. A signal that prompts an early
@@ -61,15 +66,16 @@ for their own inputs.
 
 ## Shared refresh on serving replicas
 
-Each serving process uses the existing database listener for changes to the
-eight display caches. Writers signal the corresponding reader after commit
-in a separate statement so queue saturation cannot abort the source edit. Every five seconds the
-listener checks the five eager markers together for each pool. The three
-lazy caches check their markers on demand, including when the listener is
-unavailable. Each pending signal survives until a request consumes it or the
-process exits. A cancelled check requires the next request to retry.
+Each serving process uses the existing database listener for seven topics.
+Anonymous pick counts remain independent of this listener. Selected writers
+signal the corresponding reader after commit in a separate statement so queue
+saturation cannot abort the source edit. Every five seconds the listener
+checks the five background markers together for each pool. The two
+on-demand readers check their markers when requested, even if the listener
+is unavailable. Each pending signal survives until a request consumes it or
+the process exits. A cancelled check requires the next request to retry.
 
-Each probe has a 500 ms total budget and a 400 ms server statement cap.
+Each shared-cache probe has a 500 ms total budget and a 400 ms server statement cap.
 On failure, an eager reader checks its source independently. A lazy
 reader keeps the last marker and retries on demand after one second.
 Concurrent requests can use an unexpired display of the current generation
@@ -78,13 +84,15 @@ read can supply the new data. Eager readers keep individual metrics and job repo
 
 ## Consequences
 
-An idle lazy cache does no SQL work. A busy replica may perform three extra
+Idle world index, pack and pick caches do no SQL work. A busy replica may perform two extra
 revision queries in a five-second interval, plus any checks prompted by
 signals. The first request pays for the check and any needed refill. Under
 healthy SQL, a missed signal is detected on the first request after the
 five-second check interval. SQL outages can extend that delay. Display requests
 can use retained data while purchases still require an authoritative read.
-The lazy readers reuse the existing listener and cache implementation. Owner revision rows serialize writes within their domain and add one
+The world index and pack readers reuse the existing listener. The independent
+pick check adds up to one query per five seconds under continuous demand.
+Owner revision rows serialize writes within their domain and add one
 small row update per statement that changes its display projection. Readers add scalar probes, while
 strict value/blob reads add SQL work on the request path. Production throughput
 and latency must be measured for the deployment workload.

@@ -77,6 +77,9 @@ pub const PURCHASE_SETTLED: &str = "purchase_settled";
 /// A credit spent through a NAME route that was not issued for it
 /// (`settlement::NAME_ROUTE_OTHER_CREDIT`).
 pub const NAME_ROUTE_OTHER_CREDIT: &str = "name_route_other_credit";
+/// A credit spent on something other than what it was authorized for
+/// (`settlement::SPENT_ELSEWHERE`).
+pub const SPENT_ELSEWHERE: &str = "spent_elsewhere";
 
 /// Stripe's published card rate (2.9% plus 30 cents), the estimate of what a
 /// pack payment cost: the real fee is on Stripe's balance transaction, which
@@ -1083,6 +1086,16 @@ pub(crate) fn render(kind: &str, payload: &Value, shop: &str) -> String {
                 )),
             text("debitedCredits"),
             text("dataHash"),
+        ),
+        SPENT_ELSEWHERE => format!(
+            ":warning: Credits: credit {salt} was authorized for the NAME {} and spent on something else. Wallet {address} was debited {} credits, and this use was not reported as a NAME purchase{}; tx {tx}.",
+            payload["name"].as_str().unwrap_or("(unknown)"),
+            text("debitedCredits"),
+            if payload["nameBought"] == true {
+                ". Its NAME was bought before"
+            } else {
+                ""
+            },
         ),
         PURCHASE_SETTLED => settled_message(&[payload], shop),
         super::daily_summary::DAILY_SUMMARY => super::daily_summary::message(payload),
