@@ -1,4 +1,12 @@
-import React, { useEffect, useLayoutEffect, useCallback, useMemo, useState, useRef } from 'react';
+import React, {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useCallback,
+  useMemo,
+  useState,
+  useRef,
+} from 'react';
 
 import DclLogomark from '@atoms/DclLogomark';
 
@@ -38,9 +46,6 @@ const EMPTY_AUTHOR_DATA: AuthorData = {
 };
 
 const SMART_TOOLTIP_DELAY = 500;
-// Names the name tooltip's element, which is drawn in a portal on the body, so its tile can measure it.
-const NAME_TOOLTIP_CLASS = 'AssetNameTooltip';
-
 type NamePosition = 'top center' | 'bottom center' | 'left center';
 
 // A tile scrolled to the top of the list has no room above it under the catalog header: a tip
@@ -235,6 +240,9 @@ const AssetContainer: React.FC<AssetContainerProps> = ({ value, onAddToFilesyste
   const [hiddenByScroll, setHiddenByScroll] = useState(false);
   const [namePosition, setNamePosition] = useState<NamePosition>('top center');
   const assetRef = useRef<HTMLDivElement>(null);
+  // The name tooltip is drawn in a portal on the body: a class of this tile's own (its id, less the
+  // colons a class selector can't hold) finds it there, and no other tile's tip.
+  const nameTooltipClass = `AssetNameTooltip-${useId().replace(/:/g, '')}`;
   const timeoutRef = useRef<NodeJS.Timeout>();
 
   const handleInfoTooltipOpen = useCallback(() => {
@@ -272,10 +280,10 @@ const AssetContainer: React.FC<AssetContainerProps> = ({ value, onAddToFilesyste
   const isNameOpen = isHovered && !hiddenByScroll;
   useLayoutEffect(() => {
     if (!isNameOpen) return;
-    const tip = document.querySelector(`.${NAME_TOOLTIP_CLASS}`);
+    const tip = document.getElementsByClassName(nameTooltipClass)[0];
     if (!tip) return;
     setNamePosition(getNameTooltipPosition(assetRef.current, tip.getBoundingClientRect().height));
-  }, [isNameOpen]);
+  }, [isNameOpen, nameTooltipClass]);
 
   useEffect(() => {
     return () => {
@@ -314,7 +322,7 @@ const AssetContainer: React.FC<AssetContainerProps> = ({ value, onAddToFilesyste
         onClose={handleInfoTooltipClose}
         trigger={assetElement}
         open={isNameOpen}
-        className={NAME_TOOLTIP_CLASS}
+        className={nameTooltipClass}
         hideOnScroll={false}
         position={namePosition}
         hoverable={false}

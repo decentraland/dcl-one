@@ -131,6 +131,34 @@ describe('AssetContainer', () => {
     });
   });
 
+  describe("when another tile's taller name tooltip is still open", () => {
+    it('should place the name by its own tooltip', () => {
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+        this: HTMLElement,
+      ) {
+        if (this.classList.contains('assets-catalog-header')) return boxAt(40, 60);
+        if (this.dataset.testid !== 'name-tip') return boxAt(160, 80);
+        return boxAt(0, this.parentElement?.textContent === 'Gate' ? 52 : 200);
+      });
+      const tile = (name: string) =>
+        ({ ...smartItem('someone'), composite: undefined, name }) as unknown as AssetType;
+      render(
+        <div className="assets-catalog">
+          <div className="assets-catalog-header" />
+          <AssetContainer value={tile('Door')} />
+          <AssetContainer value={tile('Gate')} />
+        </div>,
+      );
+      const [door, gate] = screen.getAllByTestId('asset-tile');
+
+      fireEvent.mouseEnter(door);
+      fireEvent.mouseEnter(gate);
+
+      expect(door.dataset.position).toBe('bottom center');
+      expect(gate.dataset.position).toBe('top center');
+    });
+  });
+
   describe('when a tile scrolled up against the catalog header is hovered', () => {
     it('should show the name below the tile, clear of the asset pack path', () => {
       expect(hoverTileInList(104)).toBe('bottom center');
