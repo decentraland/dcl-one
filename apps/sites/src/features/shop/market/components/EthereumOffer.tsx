@@ -97,9 +97,9 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
   const provider = useShopProvider({ managed: true });
   const attempts = useReviewAttempts(isOwner || !account);
   const closed = useRef<AbortController | null>(null);
-  closed.current ??= new AbortController();
   useEffect(() => {
-    const stop = closed.current!;
+    const stop = new AbortController();
+    closed.current = stop;
     return () => stop.abort(new OfferStoppedError("The offer dialog was closed."));
   }, []);
 
@@ -233,7 +233,10 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
       },
       post: (trade) => postTrade(trade, { review }),
     }).then(finish, (error: unknown) => {
-      if (!closed.current!.signal.aborted) setStage({ kind: "form", error: failureText(error) });
+      if (closed.current!.signal.aborted) return;
+      setStage({ kind: "form", error: failureText(error) });
+      // From the fee that moved: the form takes its place, with a review of its own.
+      if (latest.current.send) void latest.current.refresh();
     });
   };
 
@@ -265,7 +268,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
   if (cancelling) return <CancelEthereumOffer bid={cancelling} item={{ name: subject.name, kind, image: subject.image }} onClose={() => setCancelling(null)} env={env} />;
   if (funding.dialog) return funding.dialog;
   // The approval's own states: on its way, a fee that rose, turned down, not confirmed.
-  if (view.send && (stage.kind !== "unsure" && stage.kind !== "sent"))
+  if (view.send && (stage.kind === "busy" || (stage.kind === "form" && !stage.error)))
     return (
       <ShopEthereumSend
         purpose="offer"

@@ -75,7 +75,16 @@ async function postOnce(trade: TradeCreation, post: EthereumOfferSteps["post"]):
   }
 }
 
-/** Posts again an offer nobody answered for, unless `isOut` finds it among the account's open ones. Never signs. */
+/**
+ * Posts again an offer nobody answered for, unless `isOut` finds it among the account's open ones. Never signs. The node
+ * takes one offer of an account on each token: a 409 to this same one says that the first post arrived.
+ */
 export function sendAgain({ account, chainId, turn, closed, trade, isOut, post }: Pick<EthereumOfferSteps, "account" | "chainId" | "turn" | "closed" | "post"> & { trade: TradeCreation; isOut(): Promise<boolean> }): Promise<EthereumOfferEnd> {
-  return turn(account, chainId, async () => ((await isOut()) ? { kind: "sent" } : postOnce(trade, post)), closed);
+  return turn(account, chainId, async () => {
+    if (await isOut()) return { kind: "sent" };
+    return postOnce(trade, post).catch((error: unknown) => {
+      if (error instanceof OfferRefusedError && error.status === 409) return { kind: "sent" };
+      throw error;
+    });
+  }, closed);
 }

@@ -15,6 +15,7 @@ import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, LEGACY_ACCEPT_BID_ABI, LEGACY
 import { createManaListing, createUsdPeggedListing, type Trade } from "../lib/trades";
 import { fakeChain, fakeWallet, noWait, STALL, type FakeWallet } from "../testing";
 import { archiveBid, archivedBidIds, resetArchivedBidsForTests, unarchiveBid } from "../store/archivedBids";
+import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
 import { acceptBid, cancelBid, isBidTrade, placeBid } from "./bids";
 import { approvingOnly, offerTotal, OfferLockUnavailableError, OfferTermsChangedError, OfferUnderWayError, readOfferTerms, readOpenOffers } from "./offerAllowance";
 import { buyTradeWithMana, executeLegacyOrder, manaAllowanceFor } from "./executeOrder";
@@ -314,6 +315,22 @@ describe("bids are MANA only", () => {
     const placed = await place(none, 0n, { later: { made } });
     expect(placed.error?.message).toMatch(/couldn't check your other offers. Nothing was sent/);
     nothingSent(placed);
+  });
+
+  it("leaves out the ones cancelled on the chain while the server still lists them", async () => {
+    const wallet = fakeWallet().address.toLowerCase();
+    const bids = [mine("a", 5)(wallet), mine("b", 7)(wallet)];
+    const { setShopClient } = await import("@play/shop/api");
+    setShopClient({ market: { bids: async () => ({ ok: true, data: { results: bids, total: 2 } }) } } as never);
+    const open = () => readOpenOffers({ account: wallet, chainId: CHAIN.POLYGON, spender: MARKET });
+    try {
+      expect(await open()).toBe(manaFromWhole(12));
+      markOfferCancelled(bids[0]!.tradeId!);
+      expect(await open()).toBe(manaFromWhole(7));
+    } finally {
+      resetCancelledOffersForTests();
+      setShopClient(null);
+    }
   });
 
   it("stops asking for pages once it is out of time", async () => {

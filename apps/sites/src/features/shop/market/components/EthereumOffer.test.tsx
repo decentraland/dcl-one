@@ -2,6 +2,7 @@
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
@@ -55,7 +56,7 @@ beforeEach(() => {
   api.estate.mockResolvedValue({ fingerprint: FINGERPRINT, asShown: true });
 });
 
-async function mount(over: Partial<BidSubject> = {}, props: { isOwner?: boolean; restMs?: number } = {}) {
+async function mount(over: Partial<BidSubject> = {}, { strict = false, ...props }: { isOwner?: boolean; restMs?: number; strict?: boolean } = {}) {
   const onClose = vi.fn();
   const subject = { target: { contractAddress: net.land, chainId: 1, tokenId: "42" }, name: "Parcel 1,2", image: "", owner: null, href: "/x", ...over } as Parameters<typeof EthereumOffer>[0]["subject"];
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -66,7 +67,7 @@ async function mount(over: Partial<BidSubject> = {}, props: { isOwner?: boolean;
       </MemoryRouter>
     </QueryClientProvider>
   );
-  const view = render(tree);
+  const view = render(strict ? <StrictMode>{tree}</StrictMode> : tree);
   await act(async () => {});
   return { onClose, unmount: view.unmount, update: () => view.rerender(<QueryClientProvider client={client}><MemoryRouter><EthereumOffer subject={subject} isOwner={false} restMs={0} {...props} onClose={onClose} now={() => NOW} /></MemoryRouter></QueryClientProvider>) };
 }
@@ -177,6 +178,29 @@ describe("EthereumOffer", () => {
     expect(api.post).toHaveBeenCalledOnce();
   });
 
+  it("should go back to the form with the reason when something changed while the new fee waited", async () => {
+    did.confirm.mockResolvedValue(false);
+    const { update } = await mount();
+    await type();
+    await send();
+    show({ review: null, send: { kind: "fee-moved", steps: [{ step: "approve", state: "waiting" }], confirmedMax: 1n, fee: { likely: 1n, max: 2n }, ethBalance: 10n } });
+    update();
+    api.open.mockResolvedValue(5n * MANA);
+    did.refresh.mockClear();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Confirm the new fee" })));
+    expect(await screen.findByText(/Your open offers changed/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Price")).toHaveValue("80");
+    expect(did.confirmFee).not.toHaveBeenCalled();
+    expect(did.refresh).toHaveBeenCalled();
+  });
+
+  it("should send in development too, where React mounts it twice", async () => {
+    await mount({}, { strict: true });
+    await type();
+    await send();
+    expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+  });
+
   it("should sign nothing once it was closed", async () => {
     let approved: (value: boolean) => void = () => {};
     did.confirm.mockImplementation(() => new Promise((resolve) => (approved = resolve)));
@@ -212,6 +236,15 @@ describe("EthereumOffer", () => {
     expect(await screen.findByText(/We couldn't check, so it may still be out/)).toBeInTheDocument();
     expect(screen.queryByText(/wasn't sent/)).not.toBeInTheDocument();
     expect(api.post).toHaveBeenCalledOnce();
+  });
+
+  it("should take the node's having one already as this one's arrival", async () => {
+    api.post.mockRejectedValueOnce(new Error("network")).mockRejectedValueOnce(new ShopApiError("You have one.", 409, "/v1/trades"));
+    await mount();
+    await type();
+    await send();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Check again" })));
+    expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
   });
 
   it("should go back to the form when the node refuses the same offer the second time", async () => {
