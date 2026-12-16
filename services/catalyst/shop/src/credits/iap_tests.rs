@@ -173,6 +173,21 @@ async fn a_signed_purchase_credits_once_and_its_refund_charges_it_back() {
     assert_eq!(order["credits"], 100);
     assert_eq!(order["usdCents"], 1000);
     assert_eq!(order["packId"], PRODUCT);
+    let alerts: Vec<(String, String, bool)> = sqlx::query_as(
+        "SELECT kind,status,(payload->>'production')::boolean FROM credits.alerts
+         WHERE payload->>'address'=$1 AND kind LIKE 'iap_%' ORDER BY id",
+    )
+    .bind(&w.address)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        alerts,
+        vec![
+            ("iap_credited".into(), "skipped".into(), false),
+            ("iap_refunded".into(), "skipped".into(), false),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -526,12 +541,7 @@ async fn the_operator_routes_credit_by_product_and_refund_once() {
 
 #[tokio::test]
 async fn a_node_without_app_store_configuration_answers_503() {
-    let state = test_state(
-        sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://nobody:nowhere@127.0.0.1:1/never")
-            .unwrap(),
-        StateCfg::default(),
-    );
+    let state = test_state(super::tests::lazy_pool(), StateCfg::default());
     let (status, _, _) = send(
         &app(state),
         "POST",
@@ -1090,7 +1100,7 @@ async fn a_partial_refund_charges_back_its_share() {
     assert_eq!(available(&pool, &w.address).await, "75");
     let orders = test_state(pool.clone(), StateCfg::default())
         .credits
-        .credit_orders_history(&w.address, 10, 0)
+        .credit_orders_history(&w.address, 10, 0, 0, 0)
         .await
         .unwrap();
     assert_eq!(orders.orders[0].status, "partially_reversed");
@@ -1272,7 +1282,7 @@ async fn credit_orders_page_through_card_and_app_store_rows_once_each() {
     for offset in 0..7 {
         let page = state
             .credits
-            .credit_orders_history(&w.address, 1, offset)
+            .credit_orders_history(&w.address, 1, offset, 0, 0)
             .await
             .unwrap();
         assert_eq!(page.total, 7);
@@ -1557,6 +1567,7 @@ fn signed_field(signed: &str, field: &str) -> String {
 /// An operator reversal signed now.
 fn operator_reversal(uuid: &str) -> super::iap::Reverser<'_> {
     super::iap::Reverser::Operator {
+        expected_refund: None,
         notice: super::iap::Notice {
             uuid,
             signed_date_ms: chrono::Utc::now().timestamp_millis(),
@@ -1621,10 +1632,10 @@ async fn pledge(
     .bind(&id)
     .bind(address)
     .bind(cents)
-    .bind(expires_in_secs as f64)
+    .bind(f64::from(i32::try_from(expires_in_secs).unwrap()))
     .bind("0x00000000000000000000000000000000000000c2")
     .bind(&hash)
-    .bind(age_secs as f64)
+    .bind(f64::from(i32::try_from(age_secs).unwrap()))
     .execute(pool)
     .await
     .unwrap();
@@ -2053,6 +2064,14 @@ async fn a_second_refund_of_a_refunded_purchase_charges_nothing_back() {
     assert_eq!(out["action"], "already_refunded", "{out}");
     assert_eq!(records(&pool, &second).await, 1);
     assert_eq!(available(&pool, &w.address).await, "150");
+    let shares: (i64, i64) = sqlx::query_as(
+        "SELECT refund_share,disputed_share FROM credits.iap_transactions WHERE transaction_id=$1",
+    )
+    .bind(signed_field(&bought[0], "transactionId"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(shares, (50_000, 100_000));
 }
 
 #[tokio::test]
@@ -2352,14 +2371,18 @@ async fn a_reversed_refund_keeps_a_revocation_the_job_claimed() {
     let c = chain(ChainSpec::default());
     let app = setup(&pool, &c, open_limits());
 
-    // The job claimed the revocation before the reversal: it may be on chain.
+    // A persisted send can reach the chain even after a crash.
+    let signed = crate::evm::signer::SignedTx {
+        hash: format!("0x{}", "ab".repeat(32)),
+        raw: "0x01".into(),
+    };
     let w = scratch_wallet();
     let bought = buy(&app, &c, &w, 1).await;
     let claimed = pledge(&pool, &w.address, 400, 0, 300).await;
     let (_, out) = notify(&app, c.notification("REFUND", Some(bought[0].clone()))).await;
     assert_eq!(out["revocations"], 1, "{out}");
     assert!(
-        super::settlement::claim_revocation(&pool, &claimed, 0)
+        super::settlement::record_revocation_send(&pool, &claimed, &signed)
             .await
             .unwrap()
     );
@@ -2384,46 +2407,10 @@ async fn a_reversed_refund_keeps_a_revocation_the_job_claimed() {
     .await;
     assert_eq!(out["revocationsWithdrawn"], 1, "{out}");
     assert!(
-        !super::settlement::claim_revocation(&pool, &withdrawn, 0)
+        !super::settlement::record_revocation_send(&pool, &withdrawn, &signed)
             .await
             .unwrap()
     );
-}
-
-#[tokio::test]
-async fn a_sent_revocation_keeps_its_failure_budget_for_polling() {
-    let Some(pool) = pool().await else { return };
-    let c = chain(ChainSpec::default());
-    let app = setup(&pool, &c, open_limits());
-    let w = scratch_wallet();
-    let bought = buy(&app, &c, &w, 1).await;
-    let hash = pledge(&pool, &w.address, 400, 0, 300).await;
-    notify(&app, c.notification("REFUND", Some(bought[0].clone()))).await;
-    let last = super::settlement::REVOCATION_MAX_ATTEMPTS - 1;
-    sqlx::query("UPDATE credits.revocations SET attempts = $2 WHERE credit_hash = $1")
-        .bind(&hash)
-        .bind(last)
-        .execute(&pool)
-        .await
-        .unwrap();
-    // The last allowed broadcast succeeds: the row is still polled for its receipt.
-    assert!(
-        super::settlement::claim_revocation(&pool, &hash, last)
-            .await
-            .unwrap()
-    );
-    let tx = format!("0x{}", "ab".repeat(32));
-    super::settlement::mark_revocation(&pool, &hash, "sent", Some(&tx), None, -1)
-        .await
-        .unwrap();
-    let (status, attempts): (String, i32) =
-        sqlx::query_as("SELECT status, attempts FROM credits.revocations WHERE credit_hash = $1")
-            .bind(&hash)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!((status.as_str(), attempts), ("sent", last));
-    assert!(attempts < super::settlement::REVOCATION_MAX_ATTEMPTS);
 }
 
 async fn unblock_audits(pool: &PgPool, address: &str) -> i64 {
@@ -2595,7 +2582,7 @@ async fn refunds_and_reversals_lock_the_wallet_before_the_transaction_row() {
                 credits
                     .refund_iap(
                         &id2,
-                        Some(PRODUCT),
+                        None,
                         "r1",
                         "apple_refund:test",
                         None,
@@ -2949,14 +2936,21 @@ async fn an_operator_reversal_undoes_a_refund_and_holds_a_purchase_never_credite
     assert_eq!(status, StatusCode::CONFLICT, "{out}");
     assert_eq!(available(&pool, &w.address).await, "100");
 
-    // Refunded before it was credited: held, then the operator credits it.
+    // The refund arrives first. Preserve the signed quantity and recipient
+    // through a support reversal even without a registered token.
     let id = tx_id();
-    let signed = c.transaction(&id, PRODUCT, Some(&w.address));
+    let mut payload =
+        super::apple::testkit::transaction_payload(&id, PRODUCT, Some(&account_token(&w.address)));
+    payload["quantity"] = json!(3);
+    let signed = c.sign(&payload);
     notify(&app, c.notification("REFUND", Some(signed))).await;
     let (status, out) = reverse(&id, "v-2").await;
     assert_eq!(status, StatusCode::OK, "{out}");
     assert_eq!(out["held"], true, "{out}");
     assert_eq!(row(&pool, &id).await.unwrap().0, "held");
+    let (wrong,_,_)=send(&app,"POST","/credits/credits/iap",bearer(),
+        Some(json!({"userAddress":scratch_wallet().address,"appleTransactionId":id,"appleProductId":PRODUCT}))).await;
+    assert_eq!(wrong, StatusCode::CONFLICT);
     let (status, _, out) = send(
         &app,
         "POST",
@@ -2966,7 +2960,7 @@ async fn an_operator_reversal_undoes_a_refund_and_holds_a_purchase_never_credite
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{out}");
-    assert_eq!(available(&pool, &w.address).await, "200");
+    assert_eq!(available(&pool, &w.address).await, "400");
 }
 
 /// Posts an operator reversal of `id` signed at `ms`.
@@ -3466,6 +3460,59 @@ async fn a_revoked_transaction_signed_before_a_reversal_leaves_the_purchase_held
     assert_eq!(row(&pool, &id).await.unwrap().0, "refunded");
 }
 
+#[tokio::test]
+async fn device_refunds_of_one_purchase_have_distinct_support_references() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let c = chain(ChainSpec::default());
+    let app = setup_with_admin(&pool, &c, open_limits());
+    let id = tx_id();
+    let w = scratch_wallet();
+    let now = chrono::Utc::now().timestamp_millis();
+    let mut payload = super::apple::testkit::transaction_payload(&id, PRODUCT, Some(&w.address));
+    payload["revocationPercentage"] = json!(25_000);
+    let mut refs = vec![];
+    for ms in [now - 2_000, now] {
+        payload["revocationDate"] = json!(ms);
+        payload["signedDate"] = json!(ms);
+        let body = json!({"jwsRepresentation":c.sign(&payload)});
+        let (_, out) = call(
+            &app,
+            &w,
+            "post",
+            "/credits/credits/iap/verify",
+            &[],
+            Some(body),
+        )
+        .await;
+        assert_eq!(out["code"], "revoked_transaction", "{out}");
+        let reference: String = sqlx::query_scalar(
+            "SELECT refund_ref FROM credits.iap_transactions WHERE transaction_id=$1",
+        )
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        refs.push(reference);
+        if ms < now {
+            assert_eq!(
+                operator_reverse(&app, &id, "first", now - 1000).await.0,
+                StatusCode::OK
+            );
+        }
+    }
+    assert_ne!(refs[0], refs[1]);
+    let body = json!({"appleTransactionId":id,"appleProductId":PRODUCT,"userAddress":w.address,"expectedRefundId":refs[0]});
+    assert_eq!(
+        send(&app, "POST", "/credits/credits/iap", bearer(), Some(body))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(available(&pool, &w.address).await, "0");
+}
+
 /// `(action, actor, source)` of the credits audit rows about `id`, by action.
 async fn audits_of(pool: &PgPool, id: &str) -> Vec<(String, String, String)> {
     sqlx::query_as(
@@ -3731,4 +3778,388 @@ async fn an_operator_reversal_of_an_imported_purchase_needs_a_refund_to_undo() {
     assert_eq!(decisions(&pool, &refunded).await, 1);
     assert_eq!(row(&pool, &refunded).await.unwrap().0, "imported");
     assert_eq!(available(&pool, &w.address).await, "100");
+}
+
+#[tokio::test]
+async fn a_verified_device_and_apple_can_race_for_the_last_slot() {
+    let Some(db) = super::tests::OwnDatabase::create("iap_final_slot").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let c = chain(ChainSpec::default());
+    let app = setup(
+        pool,
+        &c,
+        Limits {
+            wallet_total_cents: 1000,
+            wallet_daily_cents: 1000,
+            daily_cents: 2000,
+        },
+    );
+    let w = scratch_wallet();
+    let token = register(&app, &w).await;
+    let signed = c.transaction(&tx_id(), PRODUCT, Some(&token));
+    let event = c.notification("ONE_TIME_CHARGE", Some(signed.clone()));
+    let (a, b) = tokio::join!(
+        call(
+            &app,
+            &w,
+            "post",
+            "/credits/credits/iap/verify",
+            &[],
+            Some(json!({"jwsRepresentation":signed}))
+        ),
+        notify(&app, event)
+    );
+    assert_eq!((a.0, b.0), (StatusCode::OK, StatusCode::OK));
+    assert_ne!(a.1["data"]["alreadyExisted"], b.1["alreadyExisted"]);
+    assert_eq!(available(pool, &w.address).await, "100");
+    let other = scratch_wallet();
+    let last = scratch_wallet();
+    let grant = |addr: &str| {
+        c.notification(
+            "ONE_TIME_CHARGE",
+            Some(c.transaction(&tx_id(), PRODUCT, Some(addr))),
+        )
+    };
+    let _ = tokio::join!(
+        notify(&app, grant(&other.address)),
+        notify(&app, grant(&last.address)),
+        notify(&app, grant(&w.address))
+    );
+    let (paid,held):(i64,i64)=sqlx::query_as("SELECT count(*) FILTER(WHERE status='paid'),count(*) FILTER(WHERE status='held') FROM credits.iap_transactions").fetch_one(pool).await.unwrap();
+    assert_eq!((paid, held), (2, 2));
+    assert_eq!(available(pool, &w.address).await, "100");
+    let notices: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM credits.alerts WHERE kind='iap_credited'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(notices, 2);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn refund_percentages_are_safe_on_both_sides_of_the_grant() {
+    let Some(db) = super::tests::OwnDatabase::create("iap_refund_matrix").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let c = chain(ChainSpec::default());
+    let app = setup_with_admin(pool, &c, open_limits());
+    let closed = setup(
+        pool,
+        &c,
+        Limits {
+            daily_cents: 0,
+            ..open_limits()
+        },
+    );
+    let at = chrono::Utc::now().timestamp_millis() - 2000;
+    for share in [Some(0), Some(25_000), Some(100_000), None, Some(100_001)] {
+        for phase in ["before", "held", "paid"] {
+            let w = scratch_wallet();
+            let id = tx_id();
+            let mut payload =
+                super::apple::testkit::transaction_payload(&id, PRODUCT, Some(&w.address));
+            let original = c.sign(&payload);
+            let charge = || c.notification("ONE_TIME_CHARGE", Some(original.clone()));
+            if phase != "before" {
+                notify(if phase == "held" { &closed } else { &app }, charge()).await;
+            }
+            if let Some(n) = share {
+                payload["revocationPercentage"] = json!(n);
+            }
+            let refund =
+                c.notification_signed_at("REFUND", Some(c.sign(&payload)), Chain::app_data(), at);
+            let (status, _) = notify(&app, refund.clone()).await;
+            if share == Some(100_001) {
+                assert_eq!(status, StatusCode::BAD_REQUEST);
+                notify(&app, charge()).await;
+                assert_eq!(available(pool, &w.address).await, "100");
+                continue;
+            }
+            assert_eq!(status, StatusCode::OK);
+            notify(&app, refund).await;
+            notify(&app, charge()).await;
+            let expected = match (phase, share) {
+                ("paid", Some(0)) => "100",
+                ("paid", Some(25_000)) => "75",
+                _ => "0",
+            };
+            assert_eq!(
+                available(pool, &w.address).await,
+                expected,
+                "{phase} {share:?}"
+            );
+            let residual = share.is_some_and(|p| p < 100_000) && phase != "paid";
+            assert_eq!(held_ids(&app).await.contains(&id), residual);
+            if residual {
+                let actual: Option<i64> = sqlx::query_scalar(
+                    "SELECT refund_share FROM credits.iap_transactions WHERE transaction_id=$1",
+                )
+                .bind(&id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+                assert_eq!(actual, share);
+            }
+            let reversal = c.notification_signed_at(
+                "REFUND_REVERSED",
+                Some(original.clone()),
+                Chain::app_data(),
+                at + 1000,
+            );
+            notify(&app, reversal.clone()).await;
+            notify(&app, reversal).await;
+            assert_eq!(
+                available(pool, &w.address).await,
+                "100",
+                "{phase} {share:?}"
+            );
+            assert!(!blocked(pool, &w.address).await);
+            let net:bool=sqlx::query_scalar("SELECT sum(CASE WHEN kind='consume' THEN -amount ELSE amount END)=100 FROM credits.ledger WHERE address=$1").bind(&w.address).fetch_one(pool).await.unwrap();
+            assert!(net);
+        }
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM credits.revocations")
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        0
+    );
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_historical_refund_needs_specific_reconciliation_and_a_retry_cannot_undo_an_override() {
+    let Some(pool) = pool().await else { return };
+    let c = chain(ChainSpec::default());
+    let app = setup_with_admin(&pool, &c, open_limits());
+    let w = scratch_wallet();
+    let id = tx_id();
+    let at = chrono::Utc::now().timestamp_millis();
+    sqlx::query("INSERT INTO credits.iap_transactions
+        (transaction_id,product_id,address,status,credits,amount_cents,refund_ref,refund_refs,refunded_at,revoked_credits,refund_from_import)
+        VALUES ($1,$2,$3,'imported',100,1000,'prior',ARRAY['prior'],now(),50.1,true)")
+        .bind(&id).bind(PRODUCT).bind(&w.address).execute(&pool).await.unwrap();
+    let stale = c.notification_signed_at(
+        "REFUND_REVERSED",
+        Some(c.transaction(&id, PRODUCT, Some(&w.address))),
+        Chain::app_data(),
+        at - 2000,
+    );
+    notify(&app, stale).await;
+    assert_eq!(available(&pool, &w.address).await, "0");
+    let path = "/credits/credits/iap/reversal";
+    let reconcile = |reference: &str| json!({"appleTransactionId":id,"reversalId":"reviewed","expectedRefundId":reference,"signedDate":at});
+    assert_eq!(
+        send(&app, "POST", path, bearer(), Some(reconcile("other")))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        send(&app, "POST", path, bearer(), Some(reconcile("prior")))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(available(&pool, &w.address).await, "50.1");
+    let forced = json!({"appleTransactionId":id,"refundId":"current","reason":"support","overrideReversal":true});
+    assert_eq!(
+        send(
+            &app,
+            "POST",
+            "/credits/credits/iap/refund",
+            bearer(),
+            Some(forced)
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(&app, "POST", path, bearer(), Some(reconcile("current")))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(available(&pool, &w.address).await, "0");
+}
+
+#[tokio::test]
+async fn a_consumption_always_survives_refund_withdrawal() {
+    let Some(pool) = pool().await else { return };
+    let c = chain(ChainSpec::default());
+    let app = setup(&pool, &c, open_limits());
+    for first in [true, false] {
+        let w = scratch_wallet();
+        let receipt = buy(&app, &c, &w, 1).await;
+        let hash = pledge(&pool, &w.address, 400, 0, 300).await;
+        notify(&app, c.notification("REFUND", Some(receipt[0].clone()))).await;
+        let consume = || async {
+            let mut tx = pool.begin().await.unwrap();
+            let (id, contract): (String, String) = sqlx::query_as(
+                "SELECT id,contract FROM credits.authorizations WHERE credit_hash=$1",
+            )
+            .bind(&hash)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            super::settlement::enqueue_revocation(&mut tx, &hash, &id, 137, &contract, "consumed")
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        };
+        if first {
+            consume().await;
+        }
+        notify(
+            &app,
+            c.notification("REFUND_REVERSED", Some(receipt[0].clone())),
+        )
+        .await;
+        if !first {
+            consume().await;
+        }
+        assert_eq!(
+            sqlx::query_scalar::<_, String>(
+                "SELECT reason FROM credits.revocations WHERE credit_hash=$1"
+            )
+            .bind(&hash)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            "consumed"
+        );
+    }
+}
+
+#[tokio::test]
+async fn restoring_a_mixed_balance_preserves_both_buckets() {
+    let Some(pool) = pool().await else { return };
+    let c = chain(ChainSpec::default());
+    let app = setup(&pool, &c, open_limits());
+    let w = scratch_wallet();
+    let receipt = buy(&app, &c, &w, 1).await;
+    sqlx::query("UPDATE credits.wallets SET earned_available=40 WHERE address=$1")
+        .bind(&w.address)
+        .execute(&pool)
+        .await
+        .unwrap();
+    notify(&app, c.notification("REFUND", Some(receipt[0].clone()))).await;
+    notify(
+        &app,
+        c.notification("REFUND_REVERSED", Some(receipt[0].clone())),
+    )
+    .await;
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT available=100 AND earned_available=40 FROM credits.wallets WHERE address=$1"
+        )
+        .bind(&w.address)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    );
+    assert!(sqlx::query_scalar::<_,bool>("SELECT sum(amount) FILTER(WHERE bucket='earned')=40 AND sum(amount) FILTER(WHERE bucket='paid')=60 FROM credits.ledger WHERE address=$1 AND kind='refund'").bind(&w.address).fetch_one(&pool).await.unwrap());
+}
+
+#[tokio::test]
+async fn app_store_routes_never_credit_while_writes_are_disabled() {
+    let c = chain(ChainSpec::default());
+    let app = app(test_state(
+        super::tests::lazy_pool(),
+        StateCfg {
+            iap: Some(iap(&c, open_limits())),
+            writes_enabled: false,
+            ..StateCfg::default()
+        },
+    ));
+    for path in [
+        "/credits/apple/webhook",
+        "/credits/credits/iap/verify",
+        "/credits/credits/iap/register",
+        "/credits/credits/iap",
+        "/credits/credits/iap/refund",
+        "/credits/credits/iap/reversal",
+    ] {
+        assert_eq!(
+            send(&app, "POST", path, HeaderMap::new(), Some(json!({})))
+                .await
+                .0,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn prior_partial_refund_settles_only_against_its_reference_then_restores_once() {
+    let Some(db) = super::tests::OwnDatabase::create("iap_prior_share").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let c = chain(ChainSpec::default());
+    let app = setup_with_admin(pool, &c, open_limits());
+    let at = chrono::Utc::now().timestamp_millis() - 2000;
+    for (share, net) in [(25_000, "75"), (0, "100")] {
+        let w = scratch_wallet();
+        let id = tx_id();
+        let mut payload =
+            super::apple::testkit::transaction_payload(&id, PRODUCT, Some(&w.address));
+        let original = c.sign(&payload);
+        payload["revocationPercentage"] = json!(share);
+        let refund =
+            c.notification_signed_at("REFUND", Some(c.sign(&payload)), Chain::app_data(), at);
+        let reference = uuid_of(&refund);
+        assert_eq!(notify(&app, refund).await.0, StatusCode::OK);
+        let body = json!({"userAddress":w.address,"appleTransactionId":id,"appleProductId":PRODUCT,"expectedRefundId":reference});
+        for (field, bad) in [
+            ("expectedRefundId", "wrong".to_string()),
+            ("userAddress", scratch_wallet().address),
+            ("appleOriginalTransactionId", "wrong".to_string()),
+        ] {
+            let mut other = body.clone();
+            other[field] = json!(bad);
+            assert_eq!(
+                send(&app, "POST", "/credits/credits/iap", bearer(), Some(other))
+                    .await
+                    .0,
+                StatusCode::CONFLICT
+            );
+        }
+        let settle = || {
+            send(
+                &app,
+                "POST",
+                "/credits/credits/iap",
+                bearer(),
+                Some(body.clone()),
+            )
+        };
+        let (status, _, out) = settle().await;
+        assert_eq!(status, StatusCode::OK, "{out}");
+        assert_eq!(out["netCredits"], net);
+        assert_eq!(settle().await.0, StatusCode::CONFLICT);
+        notify(
+            &app,
+            c.notification("ONE_TIME_CHARGE", Some(original.clone())),
+        )
+        .await;
+        assert_eq!(available(pool, &w.address).await, net);
+        let reversal = c.notification_signed_at(
+            "REFUND_REVERSED",
+            Some(original),
+            Chain::app_data(),
+            at + 1000,
+        );
+        for _ in 0..2 {
+            assert_eq!(notify(&app, reversal.clone()).await.0, StatusCode::OK);
+            assert_eq!(settle().await.0, StatusCode::CONFLICT);
+            assert_eq!(available(pool, &w.address).await, "100");
+        }
+    }
 }

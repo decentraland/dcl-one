@@ -8,14 +8,7 @@ const APP = path.join(SITES, "src");
 const CORE = path.join(APP, "core");
 const EVENTS_DIR = path.join(CORE, "lib", "telemetry", "events");
 const EVENTS_ENTRY = path.join(CORE, "lib", "telemetry", "events.ts");
-const LOADING_PROTOCOL = path.resolve(SITES, "../ui3/src/overlay/loadingTelemetryProtocol.ts");
-const ENGINE_PROTOCOL = path.resolve(SITES, "../ui3/src/overlay/engineTelemetryProtocol.ts");
-// Maintained protocols emitted outside the sites package (the engine host and the
-// engine itself): the file and the type alias whose members are the events.
-const PROTOCOLS: Array<[file: string, typeName: string]> = [
-  [LOADING_PROTOCOL, "LoadingTelemetryEvents"],
-  [ENGINE_PROTOCOL, "EngineTelemetryEvents"],
-];
+const TRACK_FILE = path.join(CORE, "lib", "telemetry", "track.ts");
 const CONTRACT_PATH = path.join(CORE, "lib", "telemetry", "telemetry-contract.json");
 
 const mode = process.argv.includes("--check")
@@ -66,9 +59,17 @@ function loadProgram(): ts.Program {
   const parsed = ts.getParsedCommandLineOfConfigFile(configPath, {}, host);
   if (!parsed) throw new Error(`failed to parse ${configPath}`);
   return ts.createProgram({
-    rootNames: [...parsed.fileNames, ...PROTOCOLS.map(([file]) => file)],
+    rootNames: parsed.fileNames,
     options: parsed.options,
   });
+}
+
+/** `page()` and `identify()` in telemetry/track.ts: they take a TrackContext but send no event. */
+function isPageOrIdentify(sig: ts.Signature): boolean {
+  const decl = sig.getDeclaration();
+  if (!decl || !ts.isFunctionDeclaration(decl) || !decl.name) return false;
+  if (decl.name.text !== "page" && decl.name.text !== "identify") return false;
+  return decl.getSourceFile().fileName === TRACK_FILE;
 }
 
 function calleeName(node: ts.CallExpression): string | null {
@@ -120,10 +121,6 @@ function typeText(checker: ts.TypeChecker, t: ts.Type): string {
   return checker.typeToString(t, undefined, ts.TypeFormatFlags.NoTruncation);
 }
 
-function protocolEventName(name: ts.PropertyName, sf: ts.SourceFile): string {
-  return ts.isIdentifier(name) || ts.isStringLiteral(name) ? name.text : name.getText(sf);
-}
-
 function propsShape(checker: ts.TypeChecker, expr: ts.Node): Shape {
   const t = checker.getWidenedType(checker.getTypeAtLocation(expr));
   if (checker.getIndexInfosOfType(t).length > 0) return { loose: true, props: [] };
@@ -169,17 +166,6 @@ function harvest(program: ts.Program): HarvestResult {
 
   for (const sf of program.getSourceFiles()) {
     const file = sf.fileName;
-    // The engine host and the engine emit outside the sites package; their
-    // maintained protocols are the source of truth, never the generated catalog.
-    const protocol = PROTOCOLS.find(([f]) => f === file);
-    if (protocol) {
-      for (const node of sf.statements) {
-        if (!ts.isTypeAliasDeclaration(node) || node.name.text !== protocol[1] || !ts.isTypeLiteralNode(node.type)) continue;
-        for (const member of node.type.members) {
-          if (ts.isPropertySignature(member) && member.name && member.type) record([protocolEventName(member.name, sf)], propsShape(checker, member.type), path.relative(SITES, file));
-        }
-      }
-    }
     if (!file.startsWith(APP + path.sep)) continue;
     if (/\.test\.tsx?$/.test(file)) continue;
     if (file.startsWith(EVENTS_DIR + path.sep) || file === EVENTS_ENTRY) continue;
@@ -198,6 +184,8 @@ function harvest(program: ts.Program): HarvestResult {
       const site = `${rel}:${line + 1}`;
 
       if (sig.parameters.length < 3 || !isTrackContextParam(checker, sig, 2)) return;
+      // A Segment page name or an identified user id is not an event of the contract.
+      if (isPageOrIdentify(sig)) return;
       if (isForwardedParam(checker, node.arguments[0]!)) return;
       const names =
         node.arguments[0] &&

@@ -1,9 +1,9 @@
 import type { MouseEvent } from 'react'
+import type { EventCardTime } from '../../../components/EventCard/EventCard'
 
 /**
- * The data the /events page hands its sections. `cards.tsx` maps it onto the public cards: PlaceCard
- * (live variant) for Live Now, EventCard (small) for Upcoming and the phone's day list, EventCard (day)
- * for the day columns.
+ * The /events sections use the large EventCard for Live Now (Genesis Plaza included) and day
+ * columns, and the small EventCard for Upcoming and the phone's day list.
  */
 type EventCardCreator = {
   name: string
@@ -34,17 +34,19 @@ type RemindControl = {
   onToggle: () => void
 }
 
-/** A start time already formatted for the viewer, and its machine-readable instant. */
-type EventCardTime = { label: string; dateTime?: string }
-
 type JumpIn = {
   href: string
   onJumpIn?: (event: MouseEvent<HTMLAnchorElement>) => void
 }
 
-/** Live Now: a live event, or a busy place (`live: false`). */
+/** A currently running event in Live Now. */
 type LiveEventCardProps = EventCardData & {
-  live: boolean
+  time?: EventCardTime
+  jumpIn?: JumpIn
+}
+
+/** Live Now's place when no event qualifies (Genesis Plaza): a large card without LIVE or a count. */
+type LivePlaceCardProps = Omit<EventCardData, 'users' | 'usersLabel'> & {
   jumpIn?: JumpIn
 }
 
@@ -84,6 +86,7 @@ export type {
   DayListCardProps,
   JumpIn,
   LiveEventCardProps,
+  LivePlaceCardProps,
   MyEventCardProps,
   RemindControl,
   UpcomingEventCardProps

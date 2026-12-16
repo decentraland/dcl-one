@@ -9,6 +9,8 @@ export type AssetSelection =
       path: string;
       /** Built-in animations are listed in the folder tree but have no file to read. */
       builtInEmote?: { name: string; thumbnailUrl: string; previewUrl?: string };
+      /** A file with nothing to preview (code, configuration), which hides the preview pane. */
+      previewless?: boolean;
     }
   | { source: 'catalog'; id: string; name: string; asset: Asset }
   | { source: 'custom'; id: string; name: string; asset: CustomAsset };

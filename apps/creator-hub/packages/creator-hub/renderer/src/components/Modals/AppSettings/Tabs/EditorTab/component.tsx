@@ -1,14 +1,16 @@
 import { useCallback, useId } from 'react';
-import Checkbox from '@ui/atoms/Checkbox';
-import IconButton from '@ui/atoms/IconButton';
-import Select, { SelectOption } from '@ui/atoms/Select';
-import Spinner from '@ui/atoms/Spinner';
-import Text from '@ui/atoms/Text';
+import Checkbox from '/@/atoms/Checkbox';
+import IconButton from '/@/atoms/IconButton';
+import Select, { SelectOption } from '/@/atoms/Select';
+import Spinner from '/@/atoms/Spinner';
+import Text from '/@/atoms/Text';
 
-import { CheckIcon, DeleteIcon } from '@ui/atoms/icons-material';
+import { CheckIcon, DeleteOutlineIcon, KeyboardArrowDownIcon } from '/@/atoms/icons-material';
 
 import type { EditorConfig } from '/shared/types/config';
+import { RENDERER } from '/shared/types/settings';
 import { t } from '/@/modules/store/translation/utils';
+import { ToggleRow } from '../../ToggleRow';
 import type { EditorTabProps } from '../../types';
 
 import './styles.css';
@@ -61,12 +63,20 @@ const EditorTab: React.FC<EditorTabProps> = ({
     [settings, updateSettings],
   );
 
+  const handleRendererChange = useCallback(
+    (bevy: boolean) => {
+      updateSettings({ ...settings, renderer: bevy ? RENDERER.BEVY : RENDERER.BABYLON });
+    },
+    [settings, updateSettings],
+  );
+
   return (
     <div className="FormContainer">
       <div className="FormGroup CodeEditorFormGroup">
         <Text
           variant="body1"
           id={editorLabelId}
+          className="SettingsSectionTitle"
         >
           {t('modal.app_settings.fields.code_editor.label')}
         </Text>
@@ -85,6 +95,7 @@ const EditorTab: React.FC<EditorTabProps> = ({
               menuClassName="CodeEditorMenu"
               aria-labelledby={editorLabelId}
               placeholder={placeholder}
+              icon={<KeyboardArrowDownIcon />}
               value={(editors && editors.find(e => e.isDefault)?.path) || ''}
               renderValue={value =>
                 (editors && editors.find(e => e.path === value)?.name) || placeholder
@@ -96,16 +107,36 @@ const EditorTab: React.FC<EditorTabProps> = ({
                   key={editor.path}
                   value={editor.path}
                   label={editor.name}
-                  className="editor-select"
+                  className="CodeEditorOption"
                 >
-                  <span>{editor.name}</span>
-                  {editor.isDefault && <CheckIcon className="default-icon menu-only" />}
+                  <span
+                    className="CodeEditorOptionCheck"
+                    aria-hidden="true"
+                  >
+                    {editor.isDefault && <CheckIcon />}
+                  </span>
+                  <span className="CodeEditorOptionLabel">{editor.name}</span>
                 </SelectOption>
               ))}
+              {editors && editors.length > 0 && (
+                <div
+                  className="CodeEditorMenuDivider"
+                  aria-hidden="true"
+                />
+              )}
               <SelectOption
                 value={ADD_EDITOR}
                 label={t('modal.app_settings.fields.code_editor.choose_device')}
-              />
+                className="CodeEditorOption"
+              >
+                <span
+                  className="CodeEditorOptionCheck"
+                  aria-hidden="true"
+                />
+                <span className="CodeEditorOptionLabel">
+                  {t('modal.app_settings.fields.code_editor.choose_device')}
+                </span>
+              </SelectOption>
             </Select>
             {editors && editors.length > 0 && (
               <ul
@@ -122,7 +153,7 @@ const EditorTab: React.FC<EditorTabProps> = ({
                       })}
                       onClick={() => onRemoveEditor(editor.path)}
                     >
-                      <DeleteIcon fontSize="small" />
+                      <DeleteOutlineIcon />
                     </IconButton>
                   </li>
                 ))}
@@ -132,7 +163,12 @@ const EditorTab: React.FC<EditorTabProps> = ({
         )}
       </div>
       <div className="FormGroup PreviewOptionsFormGroup">
-        <Text variant="body1">{t('editor.header.actions.preview_options.title')}</Text>
+        <Text
+          variant="body1"
+          className="SettingsSectionTitle"
+        >
+          {t('editor.header.actions.preview_options.title')}
+        </Text>
         <Checkbox
           className="SettingsCheckbox"
           checked={!!settings.previewOptions.debugger}
@@ -156,14 +192,39 @@ const EditorTab: React.FC<EditorTabProps> = ({
         </Checkbox>
       </div>
       <div className="FormGroup AppWarningsFormGroup">
-        <Text variant="body1">{t('modal.app_settings.fields.app_warnings.label')}</Text>
+        <Text
+          variant="body1"
+          className="SettingsSectionTitle"
+        >
+          {t('modal.app_settings.fields.app_warnings.label')}
+        </Text>
         <Checkbox
-          className="SettingsCheckbox"
+          className="SettingsCheckbox SettingsCheckboxTop"
           checked={!!settings.previewOptions.showWarnings}
           onChange={checked => handlePreviewOptionChange('showWarnings', checked)}
         >
           {t('modal.app_settings.fields.app_warnings.show_warnings')}
         </Checkbox>
+      </div>
+      <div className="FormGroup RendererFormGroup">
+        <Text
+          variant="body1"
+          className="SettingsSectionTitle"
+        >
+          {t('modal.app_settings.fields.renderer.label')}
+        </Text>
+        <ToggleRow
+          option
+          checked={settings.renderer === RENDERER.BEVY}
+          label={t('modal.app_settings.fields.renderer.toggle')}
+          onChange={handleRendererChange}
+        />
+        <Text
+          variant="body2"
+          className="SettingsHint"
+        >
+          {t('modal.app_settings.fields.renderer.help')}
+        </Text>
       </div>
     </div>
   );

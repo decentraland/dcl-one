@@ -21,6 +21,17 @@ the node's own write paths' rows, not a mirror's:
   rating) and `place_ranking` (`ranking` ≠ 0, `exclude_from_ranking`), with
   `set_by = 'migration:places'`. A decision taken on the node (any other
   `set_by`) is never overwritten and wins over the imported row's fields.
+- Upstream's `highlighted_image` stays in `raw`; the import writes no
+  `highlighted_image` overlay. An image an operator set or cleared on the node
+  is a `place_ranking` overlay key with the operator's `set_by`, so a
+  re-import keeps it. That row holds the place's ranking keys too, under one
+  `set_by`, so the whole row is the operator's: later imports neither refresh
+  nor remove a `ranking` or `exclude_from_ranking` it already held, and that
+  value wins over the imported row's. Where the row holds no such key, the
+  imported row's own `ranking` and `exclude_from_ranking` stay in `raw`, but
+  no overlay records them. An operator changes them with the ranking routes.
+  Keeping the migration's `set_by` on an image write instead would let the
+  next import replace the row's overlay and drop the image.
 
 Run with `PLACES_MIRROR_UPSTREAM` unset. A mirror pass upserts every id
 upstream still lists back to `origin = 'upstream'` with upstream's counters,
@@ -73,14 +84,19 @@ which then count twice with the imported facts. Rows upstream does not list
   `world_deployment_position_watermarks` (upstream ingestion state), `users`
   (admins come from `PLACES_ADMIN_ADDRESSES`), and the `content_ratings`
   history.
-- `explore.moderators` is written by the events import (events moderators).
+- `explore.moderators` (events moderators) is seeded by `catalyst explore moderators-add`, not by an import.
   Upstream places has no report table, so `explore.place_reports` gets nothing.
 
 ## Left to the node
 
 - `explore.place_removal_pending` / `place_removal_state`: the catalogue
-  triggers fill them. A moderation-disabled place enqueues one removal, as
-  the schema's own seed does for an existing disabled catalogue.
+  triggers fill them. An imported place that arrives already
+  moderation-disabled, in a catalogue leg that did not hold it and with no
+  row in the other leg, enqueues one removal with `notify=false`, as the
+  schema's own seed does for an existing disabled catalogue: its credentials
+  and grants are cleaned up, but nobody is notified of that historical
+  removal. A later disable (an UPDATE, including one re-importing an enabled
+  place as disabled) or a deletion notifies normally.
 - `explore.place_indexed` (view), `mirror_state`, `signed_actions`,
   `seen_nonces`.
 
@@ -90,3 +106,13 @@ The `place` load deletes only overlays it wrote whose upstream decision is
 gone. Rows that disappear upstream are not detected. That includes
 unfavorites, a world losing its last scene, and a place becoming
 overwritten. Run the final pass with upstream writes stopped.
+
+The `place` load initializes `removal_admin_keys` empty for new rows and
+preserves existing local evidence on re-import. Identity import alone never
+clears that evidence; a backing world scene insertion does.
+
+Identity updates and retirements also write `explore.world_scene_binding`
+through its schema trigger. Exact displaced `(world_name, entity_id, identity)`
+facts survive replay, retirement and deletion; imports never clear them.
+These facts support deferred legacy streaming notices without assigning
+a sibling scene or inferring authority from parcel overlap.

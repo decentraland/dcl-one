@@ -9,7 +9,7 @@ use super::helpers::{
     page_friends, page_of, upsert_internal_error,
 };
 use crate::auth::is_eth_address;
-use crate::notifications::{NewNotification, insert_notifications};
+use crate::notifications::store::{NewNotification, insert_and_notify};
 use crate::rpc::context::{Context, PairScope};
 use crate::rpc::db::{
     DbError, friendship_probe_on, lock_friendship_pair, record_friendship_action,
@@ -115,9 +115,12 @@ pub(crate) async fn apply_friendship_action(
 /// guards recheck them before delivery. A wallet the profile source holds no
 /// profile for is skipped, as upstream's live loop skips it.
 pub(crate) async fn announce_accepted_connectivity(ctx: &Context, me: &str, other: &str) {
-    let snapshot = ctx.topology().snapshot();
     for (recipient, friend) in [(other, me), (me, other)] {
-        if !snapshot.is_online(friend) {
+        let (online, generation) = {
+            let snapshot = ctx.topology().snapshot();
+            (snapshot.is_online(friend), snapshot.generation)
+        };
+        if !online {
             continue;
         }
         let Some(profile) = ctx.profiles().existing_friend_profile(friend).await else {
@@ -126,7 +129,7 @@ pub(crate) async fn announce_accepted_connectivity(ctx: &Context, me: &str, othe
         let mut friend_profile = profile;
         friend_profile.address = friend.to_string();
         ctx.topology()
-            .deliver_if_current(snapshot.generation, friend, true, || {
+            .deliver_if_current(generation, friend, true, || {
                 ctx.pubsub().publish(
                     recipient,
                     SocialEvent::TopologyFriendConnectivity(
@@ -135,7 +138,7 @@ pub(crate) async fn announce_accepted_connectivity(ctx: &Context, me: &str, othe
                             friend: Some(friend_profile),
                             status: ConnectivityStatus::Online as i32,
                         },
-                        snapshot.generation,
+                        generation,
                     ),
                 );
             });
@@ -194,7 +197,7 @@ async fn notify_friendship_action(
         id: action_id,
         ..NewNotification::now(address, kind, metadata)
     };
-    if let Err(error) = insert_notifications(ctx.db().pool(), &[notification]).await {
+    if let Err(error) = insert_and_notify(ctx.db().pool(), &[notification]).await {
         tracing::warn!(%error, kind, "friendship notification not written");
     }
 }
@@ -251,7 +254,7 @@ impl SocialServiceImpl {
         Ok(PaginatedFriendsProfilesResponse {
             friends: profiles,
             pagination_data: Some(PaginatedResponse {
-                total: total as i32,
+                total: crate::casts::clamp_i32(total),
                 page: page_of(limit, offset),
             }),
         })
@@ -291,7 +294,7 @@ impl SocialServiceImpl {
         Ok(PaginatedFriendsProfilesResponse {
             friends: profiles,
             pagination_data: Some(PaginatedResponse {
-                total: total as i32,
+                total: crate::casts::clamp_i32(total),
                 page: page_of(limit, offset),
             }),
         })

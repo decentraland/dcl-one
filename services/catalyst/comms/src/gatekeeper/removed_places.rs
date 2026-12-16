@@ -17,6 +17,11 @@ pub struct RemovedPlace {
     pub positions: serde_json::Value,
     pub removed_at: NaiveDateTime,
     pub cleaned_at: Option<NaiveDateTime>,
+    pub admin_keys: Vec<String>,
+    pub recipients: Vec<crate::Address>,
+    pub recipients_resolved: bool,
+    pub recipient_cursor: i32,
+    pub notify: bool,
 }
 #[derive(Debug, Clone, sqlx::FromRow, serde::Serialize, serde::Deserialize)]
 pub struct PlaceContext {
@@ -35,8 +40,12 @@ impl RemovedPlaces {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
+    /// A Genesis place Explore derived answers its signed deployer
+    /// (`raw.deployer`), as the removal trigger records it: its `raw.owner`
+    /// can be scene-authored text. Either way a Genesis notice goes to the LAND
+    /// owner (`notifications::owner`), never to this value.
     pub async fn place(&self, id: &str) -> Result<Option<PlaceContext>, sqlx::Error> {
-        sqlx::query_as("SELECT id AS place_id, CASE WHEN world THEN COALESCE(raw->>'owner', creator_address) ELSE raw->>'owner' END AS owner_address, world, world_name, base_position, COALESCE(raw->'positions', jsonb_build_array(base_position)) AS positions FROM explore.place_indexed WHERE id = $1 ORDER BY (raw->>'local' = 'true') DESC NULLS LAST LIMIT 1").bind(id).fetch_optional(&self.pool).await
+        sqlx::query_as("SELECT id AS place_id, CASE WHEN world THEN COALESCE(raw->>'owner', creator_address) WHEN raw ? 'deployer' THEN raw->>'deployer' ELSE raw->>'owner' END AS owner_address, world, world_name, base_position, COALESCE(raw->'positions', jsonb_build_array(base_position)) AS positions FROM explore.place_indexed WHERE id = $1 ORDER BY (raw->>'local' = 'true') DESC NULLS LAST LIMIT 1").bind(id).fetch_optional(&self.pool).await
     }
     /// Enrich an already established world identity. A Place's base parcel
     /// does not identify a world deployment: sibling scenes may stand elsewhere.
@@ -92,7 +101,7 @@ impl RemovedPlaces {
         }
     }
     pub async fn pending(&self) -> Result<Vec<RemovedPlace>, sqlx::Error> {
-        sqlx::query_as("SELECT event_id, place_id, owner_address, world, world_name, base_position, positions, removed_at, cleaned_at FROM explore.place_removal_pending WHERE retry_at <= timezone('UTC', now()) ORDER BY retry_at, event_id LIMIT 100").fetch_all(&self.pool).await
+        sqlx::query_as("SELECT event_id, place_id, owner_address, world, world_name, base_position, positions, removed_at, cleaned_at, admin_keys, recipients, recipients_resolved, recipient_cursor, notify FROM explore.place_removal_pending WHERE retry_at <= timezone('UTC', now()) ORDER BY retry_at, event_id LIMIT 100").fetch_all(&self.pool).await
     }
     pub async fn save_owner(&self, id: Uuid, owner: &str) -> Result<(), sqlx::Error> {
         sqlx::query("UPDATE explore.place_removal_pending SET owner_address = $2 WHERE event_id = $1 AND owner_address IS NULL").bind(id).bind(owner).execute(&self.pool).await?;
@@ -109,7 +118,7 @@ impl RemovedPlaces {
     }
     pub async fn acknowledge(&self, id: Uuid) -> Result<(), sqlx::Error> {
         let mut tx = self.pool.begin().await?;
-        let place: Option<String> = sqlx::query_scalar("DELETE FROM explore.place_removal_pending WHERE event_id = $1 AND cleaned_at IS NOT NULL RETURNING place_id").bind(id).fetch_optional(&mut *tx).await?;
+        let place: Option<String> = sqlx::query_scalar("DELETE FROM explore.place_removal_pending WHERE event_id = $1 AND cleaned_at IS NOT NULL AND (NOT notify OR (recipients_resolved AND recipient_cursor = cardinality(recipients))) RETURNING place_id").bind(id).fetch_optional(&mut *tx).await?;
         if let Some(place) = place {
             sqlx::query("DELETE FROM explore.place_removal_state s WHERE place_id = $1 AND NOT EXISTS (SELECT 1 FROM explore.place WHERE id = s.place_id) AND NOT EXISTS (SELECT 1 FROM explore.place_world_local WHERE id = s.place_id) AND NOT EXISTS (SELECT 1 FROM explore.place_removal_pending WHERE place_id = s.place_id)").bind(place).execute(&mut *tx).await?;
         }
@@ -125,7 +134,7 @@ mod tests {
         sqlx::query("INSERT INTO explore.place (id, base_position, disabled, raw) VALUES ($1, '0,0', $2, $3)").bind(id).bind(disabled).bind(json!({"positions":["0,0"],"owner":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","disabled_reason":reason})).execute(pool).await.unwrap();
     }
     async fn events(pool: &PgPool, id: &str) -> Vec<RemovedPlace> {
-        sqlx::query_as("SELECT event_id, place_id, owner_address, world, world_name, base_position, positions, removed_at, cleaned_at FROM explore.place_removal_pending WHERE place_id = $1 ORDER BY removed_at, event_id").bind(id).fetch_all(pool).await.unwrap()
+        sqlx::query_as("SELECT event_id, place_id, owner_address, world, world_name, base_position, positions, removed_at, cleaned_at, admin_keys, recipients, recipients_resolved, recipient_cursor, notify FROM explore.place_removal_pending WHERE place_id = $1 ORDER BY removed_at, event_id").bind(id).fetch_all(pool).await.unwrap()
     }
     #[tokio::test]
     async fn opt_out_is_not_removal_and_delete_preserves_owner_context() {
@@ -154,6 +163,37 @@ mod tests {
         );
         assert_eq!(rows[0].positions, json!(["0,0"]));
         assert!(rows[0].cleaned_at.is_none());
+    }
+    #[tokio::test]
+    async fn a_derived_genesis_place_answers_its_signed_deployer_not_the_owner_its_scene_names() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let deployer = "0xdddddddddddddddddddddddddddddddddddddddd";
+        let claimed = "0xcccccccccccccccccccccccccccccccccccccccc";
+        let derived = format!("removed-{}", Uuid::new_v4());
+        sqlx::query("INSERT INTO explore.place (id, base_position, creator_address, raw) VALUES ($1, '0,0', $2, $3)")
+            .bind(&derived).bind(claimed)
+            .bind(json!({"source":"content","positions":["0,0"],"owner":claimed,"creator_address":claimed,"deployer":deployer}))
+            .execute(&pool).await.unwrap();
+        let mirrored = format!("removed-{}", Uuid::new_v4());
+        insert(&pool, &mirrored, false, None).await;
+        let feed = RemovedPlaces::new(pool.clone());
+        for (id, owner) in [
+            (&derived, deployer),
+            (&mirrored, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        ] {
+            let context = feed.place(id).await.unwrap().unwrap();
+            assert_eq!(context.owner_address.as_deref(), Some(owner), "{id}");
+            sqlx::query("UPDATE explore.place SET disabled = true WHERE id = $1")
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let rows = events(&pool, id).await;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].owner_address.as_deref(), Some(owner), "{id}");
+        }
     }
     #[tokio::test]
     async fn disable_rewrites_deduplicate_but_readd_starts_a_new_removal() {
@@ -225,6 +265,27 @@ mod tests {
             .await
             .unwrap();
         tx.commit().await.unwrap();
+        feed.acknowledge(event.event_id).await.unwrap();
+        assert_eq!(
+            events(&pool, &id).await.len(),
+            1,
+            "cleaned removal retains unresolved notification authority"
+        );
+        sqlx::query("UPDATE explore.place_removal_pending SET recipients=ARRAY['0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'],recipients_resolved=true WHERE event_id=$1")
+            .bind(event.event_id).execute(&pool).await.unwrap();
+        feed.acknowledge(event.event_id).await.unwrap();
+        assert_eq!(
+            events(&pool, &id).await.len(),
+            1,
+            "complete recipient snapshot still requires delivery progress"
+        );
+        sqlx::query(
+            "UPDATE explore.place_removal_pending SET recipient_cursor=1 WHERE event_id=$1",
+        )
+        .bind(event.event_id)
+        .execute(&pool)
+        .await
+        .unwrap();
         feed.acknowledge(event.event_id).await.unwrap();
         assert!(events(&pool, &id).await.is_empty());
     }

@@ -1,7 +1,7 @@
 //! Voice webhook transitions, notifications and expiry cleanup.
 use super::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DisconnectReason {
     UnknownReason,
     ClientInitiated,
@@ -125,7 +125,7 @@ async fn finish_webhook_community(
         let key = format!("community-streaming-ended-{event_id}");
         let event = community_streaming_ended_event(
             &community_id.to_string(),
-            users.len() as i64,
+            crate::casts::len_i64(users.len()),
             &key,
             now.and_utc().timestamp_millis(),
         );
@@ -138,7 +138,7 @@ async fn finish_webhook_community(
         .voice_db
         .delete_community_voice_chat(community_id)
         .await?;
-    state.social.community_voice_room_closed(community_id).await;
+    state.social.community_voice_rooms_closed().await;
     Ok(())
 }
 
@@ -283,7 +283,7 @@ pub(in crate::gatekeeper) async fn destroy_community_voice_chat(
     }
     let participant_count = deleted?;
     notify_community_streaming_ended(state, &[(community_id, participant_count)]).await;
-    state.social.community_voice_room_closed(community_id).await;
+    state.social.community_voice_rooms_closed().await;
     Ok(())
 }
 
@@ -414,8 +414,8 @@ pub async fn expire_community_voice_chats(state: &CommsState) -> Result<(), ApiE
         delete_livekit_rooms(state, &rooms, "expired community voice room"),
         notify_community_streaming_ended(state, &ended)
     );
-    for id in &expired {
-        state.social.community_voice_room_closed(*id).await;
+    if !expired.is_empty() {
+        state.social.community_voice_rooms_closed().await;
     }
     Ok(())
 }

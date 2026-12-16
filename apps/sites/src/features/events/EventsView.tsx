@@ -1,26 +1,28 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import { useNavigate, useSearchParams } from "react-router";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 
-import { AllEvents, type AllEventsDay } from "@dcl/one-ui/apps/sites/events/AllEvents";
-import { EventDetailModal, PlaceDetailModal } from "@dcl/one-ui/apps/sites/events/DetailModal";
-import { EventsPage } from "@dcl/one-ui/apps/sites/events/EventsPage";
-import { HostBanner } from "@dcl/one-ui/apps/sites/events/HostBanner";
-import { LiveNow } from "@dcl/one-ui/apps/sites/events/LiveNow";
-import { Upcoming } from "@dcl/one-ui/apps/sites/events/Upcoming";
-import type {
-  ExperienceCardProps,
-  JumpIn,
-  LiveEventCardProps,
-  RemindControl,
-  UpcomingEventCardProps,
-} from "@dcl/one-ui/apps/sites/events/types";
+import {
+  AllEvents,
+  type AllEventsDay,
+  PlaceDetailModal,
+  EventsPage,
+  HostBanner,
+  EventsLiveNow as LiveNow,
+  Upcoming,
+  type ExperienceCardProps,
+  type JumpIn,
+  type LiveEventCardProps,
+  type LivePlaceCardProps,
+  type UpcomingEventCardProps,
+  useEventsCopy,
+} from "@dcl/one-ui";
 
 import { useAuth } from "@/data/lib/auth/context";
 import { siteUrl } from "@/data/lib/catalyst/bases";
 import type { JumpPlaceRecord } from "@/data/lib/catalyst/jump/jump";
+import { eventOccurrence } from "@/data/lib/catalyst/places/events";
 import type { AuthIdentity } from "@/data/lib/auth/types";
-import type { Event } from "@/data/lib/catalyst/places/events";
 import {
   calendarQuery,
   DEFAULT_MIN_USERS,
@@ -37,25 +39,26 @@ import type { StoryId } from "@/core/lib/telemetry/story-id";
 import { openSignIn } from "../components/auth/signin-store";
 import { useSignInRequired } from "../components/auth/useSignInRequired";
 import type { DetectedPlatform } from "../download/options";
-import { jumpInFor, mobileLaunch } from "../jump/mobileLaunch";
-import { useEventsCopy } from "@dcl/one-ui/apps/sites/events/locale";
+import { EventDetail, eventJumpIn, isPlainClick, remindControl } from "./EventDetail";
 import { useCreatorProfiles } from "./useCreatorProfiles";
-import { REMIND_FAILED, useEventReminders, type Reminder } from "./useEventReminders";
+import { REMIND_FAILED, useEventReminders } from "./useEventReminders";
 import { myEventCards, myEventsQuery } from "./my-events";
 import type { CreatorProfiles } from "@/data/lib/catalyst/social/creator-profiles";
-import { formatTime, heroWhen, scheduleLine, type Zone } from "../components/event-schedule";
+import { formatHomeStarted } from "../home/locale";
+import { formatTime, type Zone } from "../components/event-schedule";
 import {
   bucketByDay,
   creatorWallets,
   calendarHref,
   closedHref,
   DAY_PARAM,
+  dayKey,
   EVENTS_PATH,
-  MAX_DAY_OFFSET,
   dayFullLabel,
   dayLabel,
   eventCreator,
   eventHref,
+  eventImage,
   eventPageShareUrl,
   eventTarget,
   eventUsers,
@@ -66,17 +69,29 @@ import {
   placeHref,
   placeShareUrl,
   placeTarget,
-  playHref,
   readDayOffset,
+  GENESIS_PLAZA,
   relativeStart,
   TAB_PARAM,
   usersLabel,
   visibleDays,
   type Target,
 } from "./view";
+import {
+  addDays,
+  calendarBound,
+  DATE_PARAM,
+  dayBounds,
+  daysBetween,
+  MAX_DAY_COLUMNS,
+  readDateRange,
+  readStartDate,
+  withPagedDate,
+  withStartDate,
+} from "./date-range";
+import { EventsDatePicker } from "./EventsDatePicker";
 
 const STORY: StoryId = "admin/whats-on";
-const DETAIL_STORY: StoryId = "admin/whats-on-detail";
 const LEARN_MORE_PATH = "/blog/about-decentraland/how-to-make-and-run-an-event-in-decentraland";
 const CREATE_HREF = "/events/new-event";
 /** The All Events section, which arriving at My Events scrolls to. */
@@ -87,65 +102,68 @@ export type EventsViewProps = {
   platform: DetectedPlatform;
   /** The public origin share links and calendar entries point at. */
   origin: string;
+  /** The origin the browser loaded the page from: the request's on the server, the window's in the browser. */
+  pageOrigin: string;
   /** The loader's clock and its required-data outcome; null after a client navigation. */
   initial: { now: number; unavailable: boolean } | null;
 };
 
-/** Day columns: five on wide screens (source's 1536px), four from 1024px, two from 768px, a list below. */
-export function columnsFor(width: number): number {
-  if (width >= 1536) return 5;
-  if (width >= 1024) return 4;
-  if (width >= 768) return 2;
-  return 1;
+/** As many day columns as the calendar's measured width fits; the pager steps by the same count. */
+export function columnsFor(viewport: number, available = viewport): number {
+  const maximum = viewport >= 1536 ? MAX_DAY_COLUMNS : viewport >= 768 ? 4 : 1;
+  // Narrow EventCards shrink their side padding to 8px. Three 48px controls, two 12px gaps,
+  // 16px of card padding and a 20px column inset need 204px. Keep 4px of extra room.
+  const columnWidth = 208;
+  const gap = 16;
+  return Math.max(1, Math.min(maximum, Math.floor((available + gap) / (columnWidth + gap))));
 }
 
 /** The server renders UTC at its own clock and a width guess; the page moves to the viewer's after hydration. */
 function useViewer(initialNow: number, platform: DetectedPlatform) {
+  const calendarRef = useRef<HTMLElement>(null);
   const [zone, setZone] = useState<Zone>("UTC");
   const [now, setNow] = useState(initialNow);
-  const [columns, setColumns] = useState(platform.kind === "mobile" ? 1 : 4);
-  useEffect(() => {
+  const [measuredColumns, setColumns] = useState<number | null>(null);
+  const columns = measuredColumns ?? (platform.kind === "mobile" ? 1 : 4);
+  useLayoutEffect(() => {
     setZone(undefined);
     setNow(Date.now());
-    const update = () => setColumns(columnsFor(window.innerWidth));
+    const section = calendarRef.current;
+    const update = () => setColumns(columnsFor(window.innerWidth, section?.clientWidth || window.innerWidth));
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    if (section) observer?.observe(section);
     update();
     window.addEventListener("resize", update);
     const tick = setInterval(() => setNow(Date.now()), 60_000);
     return () => {
+      observer?.disconnect();
       window.removeEventListener("resize", update);
       clearInterval(tick);
     };
   }, []);
-  return { zone, now, columns };
+  const layout = columns === 1 ? "list" : measuredColumns === null ? "responsive" : "columns";
+  return { zone, now, columns, layout, calendarRef } as const;
 }
 
-/** A plain click opens the detail in place; a modified click keeps the browser's own behaviour. */
-function isPlainClick(event: MouseEvent<HTMLAnchorElement>): boolean {
-  return !(
-    event.defaultPrevented ||
-    event.button !== 0 ||
-    event.metaKey ||
-    event.ctrlKey ||
-    event.shiftKey ||
-    event.altKey
-  );
-}
-
-function remindControl(reminder: Reminder): RemindControl {
-  return { active: reminder.active, pending: reminder.pending, onToggle: reminder.toggle };
-}
-
-export function EventsView({ sid, platform, origin, initial }: EventsViewProps) {
+export function EventsView({ sid, platform, origin, pageOrigin, initial }: EventsViewProps) {
   const { locale, text } = useEventsCopy();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const search = params.toString();
   const { identity } = useAuth();
-  const { zone, now, columns } = useViewer(initial?.now ?? Date.now(), platform);
+  const { zone, now, columns, layout, calendarRef } = useViewer(initial?.now ?? Date.now(), platform);
 
   const live = useQuery({ ...liveNowQuery(), refetchInterval: LIVE_NOW_REFRESH_MS });
   const upcoming = useQuery(upcomingQuery());
-  const calendar = useQuery(calendarQuery());
+  // A `?from=&to=` range shows the viewer's days (UTC's on the server render, the zone's after hydration), and
+  // its read is keyed the same in every zone.
+  const today = dayKey(now, zone);
+  const start = readStartDate(params, today);
+  const range = start ? null : readDateRange(params, today);
+  // A range already over in the viewer's zone reads the undated calendar, though another zone's would bound it.
+  // Pager steps inside one read block keep the same key, so they show the cached days without a new read.
+  const calendar = useQuery(calendarQuery(start || range ? calendarBound(params, now) : undefined));
 
   const eventId = readEventId(params);
   const placeTargetParam = eventId ? null : readPlaceTarget(params);
@@ -155,13 +173,7 @@ export function EventsView({ sid, platform, origin, initial }: EventsViewProps) 
     enabled: Boolean(placeTargetParam),
   });
 
-  const jumpIn = useCallback(
-    (target: Target): JumpIn => {
-      const { jumpInHref, onJumpIn } = jumpInFor(playHref(target), mobileLaunch(platform, target));
-      return { href: jumpInHref ?? playHref(target), onJumpIn };
-    },
-    [platform],
-  );
+  const jumpIn = useCallback((target: Target): JumpIn => eventJumpIn(target, platform), [platform]);
 
   const open = useCallback(
     (href: string, eventIdForTelemetry?: string) => (event: MouseEvent<HTMLAnchorElement>) => {
@@ -169,14 +181,21 @@ export function EventsView({ sid, platform, origin, initial }: EventsViewProps) 
       event.preventDefault();
       if (eventIdForTelemetry && sid)
         track("lp_event_card_clicked", { event_id: eventIdForTelemetry }, { sid, story: STORY });
-      void navigate(href, { preventScrollReset: true });
+      void navigate(href, {
+        preventScrollReset: true,
+        state: { eventsDetailFromList: true },
+      });
     },
     [navigate, sid],
   );
 
   const close = useCallback(() => {
+    if (location.state?.eventsDetailFromList === true) {
+      void navigate(-1);
+      return;
+    }
     void navigate(closedHref(search), { replace: true, preventScrollReset: true });
-  }, [navigate, search]);
+  }, [location.state, navigate, search]);
 
   // A link to an event or place the catalogue does not know closes, as source; an outage keeps the URL.
   const missing =
@@ -186,9 +205,12 @@ export function EventsView({ sid, platform, origin, initial }: EventsViewProps) 
     if (missing) close();
   }, [missing, close]);
 
-  // All Events: the visible days and their occurrences.
-  const offset = readDayOffset(params);
-  const days = useMemo(() => visibleDays(now, zone, offset, columns), [now, zone, offset, columns]);
+  // All Events: the visible days and their occurrences, inside the range when the URL names one.
+  const bounds = dayBounds(range, today);
+  const offset = start ? daysBetween(today, start) : Math.min(bounds.max, Math.max(bounds.min, readDayOffset(params)));
+  // Without a range the pager is the page's own: a full row of days, up to an offset of a year.
+  const dayCount = range ? Math.min(columns, bounds.max - offset + 1) : columns;
+  const days = useMemo(() => visibleDays(now, zone, offset, dayCount), [now, zone, offset, dayCount]);
   const buckets = useMemo(
     () =>
       bucketByDay(
@@ -217,59 +239,66 @@ export function EventsView({ sid, platform, origin, initial }: EventsViewProps) 
   // One batched profile read per section, each asking only for wallets an earlier section did not.
   const creatorGroups = useMemo(
     () => [
-      creatorWallets(liveItems.map((item) => (item.kind === "event" ? item.event : item.place))),
-      creatorWallets(upcomingEvents),
-      creatorWallets(buckets.flat().map((occurrence) => occurrence.event)),
+      creatorWallets(liveItems.map(({ event }) => event)),
       creatorWallets(detail.data ? [detail.data] : place.data ? [place.data] : []),
-      creatorWallets(mine.events ?? []),
     ],
-    [liveItems, upcomingEvents, buckets, detail.data, place.data, mine.events],
+    [liveItems, detail.data, place.data],
   );
   const profiles = useCreatorProfiles(creatorGroups);
-  // Counted once both reads settled, so a client navigation never reports the empty first render.
-  // Genesis Plaza shown because nothing is live is not a live item.
-  const liveCount = liveItems.filter((item) => !(item.kind === "place" && item.fallback)).length;
-  useViewedOnce(sid, !live.isPending && !upcoming.isPending, liveCount, upcomingEvents.length, offset);
-  const liveCards: LiveEventCardProps[] = liveItems.map((item): LiveEventCardProps => {
-    if (item.kind === "event") {
-      const href = eventHref(item.event.id, search);
-      return {
-        id: item.event.id,
-        title: item.event.name ?? text("Untitled event"),
-        image: item.event.image,
-        href,
-        onOpen: open(href, item.event.id),
-        users: item.users,
-        usersLabel: item.users === undefined ? undefined : usersLabel(item.users, locale),
-        creator: eventCreator(item.event, profiles, locale),
-        live: true,
-        jumpIn: jumpIn(eventTarget(item.event)),
-      };
-    }
-    const target = placeTarget(item.place);
-    const href = placeHref(target, search);
+  // Count once both reads settle, so a client navigation never reports the empty first render.
+  useViewedOnce(sid, !live.isPending && !upcoming.isPending, liveItems.length, upcomingEvents.length, offset);
+  const liveCards: LiveEventCardProps[] = liveItems.map(({ event, users }) => {
+    const href = eventHref(event.id, search);
+    const { start } = eventOccurrence(event);
+    const startTime = start ? Date.parse(start) : NaN;
     return {
-      id: item.place.id,
-      title: item.place.title ?? text("Untitled place"),
-      image: item.place.image,
+      id: event.id,
+      title: event.name ?? text("Untitled event"),
+      image: eventImage(event.image, pageOrigin),
       href,
-      onOpen: open(href),
-      users: item.users,
-      usersLabel: usersLabel(item.users, locale),
-      creator: placeCreator(item.place, profiles, locale),
-      live: false,
-      jumpIn: jumpIn(target),
+      onOpen: open(href, event.id),
+      users,
+      usersLabel: users === undefined ? undefined : usersLabel(users, locale),
+      creator: eventCreator(event, profiles, locale),
+      time:
+        start && startTime <= now
+          ? { label: formatHomeStarted(locale, Math.floor((now - startTime) / 60_000)), dateTime: start }
+          : undefined,
+      jumpIn: jumpIn(eventTarget(event)),
     };
   });
+
+  // Genesis Plaza takes the rail whenever the settled live read shows nothing: no qualifying event, or the
+  // read failed. It waits for the first read to settle, so it never flashes before live events; it is not a live item.
+  const plazaTarget = placeTarget(GENESIS_PLAZA);
+  const plazaHref = placeHref(plazaTarget, search);
+  const fallbackCard: LivePlaceCardProps | undefined =
+    !live.isPending && !liveItems.length
+      ? {
+          id: GENESIS_PLAZA.id,
+          title: GENESIS_PLAZA.title ?? text("Untitled place"),
+          image: GENESIS_PLAZA.image,
+          href: plazaHref,
+          onOpen: open(plazaHref),
+          creator: placeCreator(GENESIS_PLAZA, profiles, locale),
+          jumpIn: jumpIn(plazaTarget),
+        }
+      : undefined;
 
   const upcomingCards: UpcomingEventCardProps[] = upcomingEvents.map((event) => {
     const href = eventHref(event.id, search);
     return {
-      ...upcomingCardProps(event, { href, now, zone, origin, profiles, locale }),
+      ...upcomingCardProps(event, { href, now, zone, origin, pageOrigin, profiles, locale }),
       onOpen: open(href, event.id),
       remind: remindControl(reminders.get(event.id)),
     };
   });
+
+  // The calendar read carries no occupancy, so a live day card takes its count from the live read.
+  const liveUsers = useMemo(
+    () => new Map((live.data?.events ?? []).map((event) => [event.id, eventUsers(event)])),
+    [live.data],
+  );
 
   const allDays: AllEventsDay[] = days.map((day, i) => ({
     key: day.key,
@@ -279,11 +308,11 @@ export function EventsView({ sid, platform, origin, initial }: EventsViewProps) 
     cards: (buckets[i] ?? []).map((occurrence): ExperienceCardProps => {
       const { event } = occurrence;
       const href = eventHref(event.id, search);
-      const users = occurrence.live ? eventUsers(event) : undefined;
+      const users = occurrence.live ? (eventUsers(event) ?? liveUsers.get(event.id)) : undefined;
       return {
         id: `${event.id}@${occurrence.start}`,
         title: event.name ?? text("Untitled event"),
-        image: event.image,
+        image: eventImage(event.image, pageOrigin),
         href,
         onOpen: open(href, event.id),
         users,
@@ -291,7 +320,11 @@ export function EventsView({ sid, platform, origin, initial }: EventsViewProps) 
         creator: eventCreator(event, profiles, locale),
         live: occurrence.live,
         time: {
-          label: columns === 1 ? relativeStart(occurrence.start, now, zone, locale) : formatTime(occurrence.start, zone, locale),
+          label: occurrence.live
+            ? formatHomeStarted(locale, Math.max(0, Math.floor((now - Date.parse(occurrence.start)) / 60_000)))
+            : columns === 1
+              ? relativeStart(occurrence.start, now, zone, locale)
+              : formatTime(occurrence.start, zone, locale),
           dateTime: occurrence.start,
         },
         remind: occurrence.live ? undefined : remindControl(reminders.get(event.id)),
@@ -304,7 +337,10 @@ export function EventsView({ sid, platform, origin, initial }: EventsViewProps) 
   const setDayOffset = (next: number) =>
     setParams(
       (prev) => {
+        if (start) return withPagedDate(prev, addDays(today, next), today);
         const out = new URLSearchParams(prev);
+        // A date already past for this viewer is not their date mode: drop it with the step.
+        out.delete(DATE_PARAM);
         if (next > 0) out.set(DAY_PARAM, String(next));
         else out.delete(DAY_PARAM);
         return out;
@@ -314,11 +350,16 @@ export function EventsView({ sid, platform, origin, initial }: EventsViewProps) 
 
   const myCards = useMemo(
     () =>
-      identity && mine.events ? myEventCards(mine.events, { signer: identity.signer, now, zone, profiles, locale }) : [],
-    [identity, mine.events, now, zone, profiles, locale],
+      identity && mine.events ? myEventCards(mine.events, { signer: identity.signer, now, zone, pageOrigin, profiles, locale }) : [],
+    [identity, mine.events, now, zone, pageOrigin, profiles, locale],
   );
 
-  const calendarStatus = calendar.data ? "ready" : calendar.isError || initial?.unavailable ? "unavailable" : "loading";
+  // The loader's failure stands for its own read only: a range chosen later is loading until its read settles.
+  const calendarStatus = calendar.data
+    ? "ready"
+    : calendar.isError || (initial?.unavailable && !calendar.isFetching)
+      ? "unavailable"
+      : "loading";
 
   return (
     <EventsPage
@@ -328,13 +369,16 @@ export function EventsView({ sid, platform, origin, initial }: EventsViewProps) 
         <>
           {eventId && detail.data ? (
             <EventDetail
+              mobileNavigation
               sid={sid}
               event={detail.data}
               zone={zone}
               origin={origin}
+              pageOrigin={pageOrigin}
               jumpIn={jumpIn}
               reminder={detail.data.live ? undefined : reminders.get(detail.data.id)}
               profiles={profiles}
+              desktopDetailClose="cover"
               onClose={close}
             />
           ) : null}
@@ -351,16 +395,17 @@ export function EventsView({ sid, platform, origin, initial }: EventsViewProps) 
         </>
       }
     >
-      <LiveNow cards={liveCards} />
+      <LiveNow cards={liveCards} fallback={fallbackCard} loading={live.isPending} />
       <Upcoming cards={upcomingCards} />
       <AllEvents
+        sectionRef={calendarRef}
         id={ALL_EVENTS_ID}
         days={allDays}
-        layout={columns === 1 ? "list" : "columns"}
-        canGoBack={offset > 0}
-        canGoForward={offset < MAX_DAY_OFFSET}
-        onPrevious={() => setDayOffset(Math.max(0, offset - columns))}
-        onNext={() => setDayOffset(Math.min(MAX_DAY_OFFSET, offset + columns))}
+        layout={layout}
+        canGoBack={offset > bounds.min}
+        canGoForward={range ? offset + dayCount - 1 < bounds.max : offset < bounds.max}
+        onPrevious={() => setDayOffset(Math.max(bounds.min, offset - columns))}
+        onNext={() => setDayOffset(Math.min(bounds.max, offset + columns))}
         views={
           identity
             ? {
@@ -385,74 +430,16 @@ export function EventsView({ sid, platform, origin, initial }: EventsViewProps) 
         }}
         status={calendarStatus}
         onRetry={() => void calendar.refetch()}
+        controls={mine.active ? undefined : (
+          <EventsDatePicker
+            today={today}
+            value={days[0]?.key ?? today}
+            onSelect={(date) => setParams((prev) => withStartDate(prev, date, today), { preventScrollReset: true })}
+          />
+        )}
       />
       <HostBanner createHref={CREATE_HREF} learnMoreHref={siteUrl(LEARN_MORE_PATH)} />
     </EventsPage>
-  );
-}
-
-function EventDetail({
-  sid,
-  event,
-  zone,
-  origin,
-  jumpIn,
-  reminder,
-  profiles,
-  onClose,
-}: {
-  profiles: CreatorProfiles;
-  sid: string;
-  event: Event;
-  zone: Zone;
-  origin: string;
-  jumpIn: (target: Target) => JumpIn;
-  reminder?: Reminder;
-  onClose: () => void;
-}) {
-  const { locale, text } = useEventsCopy();
-  const target = eventTarget(event);
-  const share = eventPageShareUrl(origin, event);
-  const viewed = useRef<string | null>(null);
-  useEffect(() => {
-    if (!sid || viewed.current === event.id) return;
-    viewed.current = event.id;
-    track("lp_event_viewed", { event_id: event.id, live: event.live }, { sid, story: DETAIL_STORY });
-  }, [sid, event.id, event.live]);
-  const travel = jumpIn(target);
-  const tracked: JumpIn = {
-    href: travel.href,
-    onJumpIn: (click) => {
-      if (sid) {
-        track(
-          "lp_event_jump_in",
-          { event_id: event.id, position: target.realm ? null : `(${target.coordinates.join(",")})` },
-          { sid, story: DETAIL_STORY },
-        );
-      }
-      travel.onJumpIn?.(click);
-    },
-  };
-  return (
-    <EventDetailModal
-      title={event.name ?? text("Untitled event")}
-      image={event.image}
-      live={event.live}
-      when={event.live ? undefined : heroWhen(event, zone, locale)}
-      creator={eventCreator(event, profiles, locale)}
-      location={{
-        label: locationLabel(target, event.scene_name ?? event.estate_name),
-        world: Boolean(target.realm),
-        jumpIn: tracked,
-      }}
-      description={event.description ?? undefined}
-      schedule={scheduleLine(event, zone, locale)}
-      jumpIn={tracked}
-      remind={reminder ? remindControl(reminder) : undefined}
-      calendarHref={calendarHref(event, share, undefined, locale)}
-      shareUrl={share}
-      onClose={onClose}
-    />
   );
 }
 
@@ -485,6 +472,7 @@ function PlaceDetail({
       users={place.user_count ?? undefined}
       jumpIn={jumpIn(target)}
       shareUrl={placeShareUrl(origin, target)}
+      desktopDetailClose="cover"
       onClose={onClose}
     />
   );
@@ -501,7 +489,9 @@ function useMyEventsTab(identity: AuthIdentity | null) {
   useSignInRequired(wanted && !hadIdentity, Boolean(identity));
   useEffect(() => {
     if (identity) setHadIdentity(true);
-    else if (wanted && hadIdentity)
+    // Once the tab is dropped after a sign-out, a later link to it asks to sign in again.
+    else if (!wanted) setHadIdentity(false);
+    else if (hadIdentity)
       setParams(
         (prev) => {
           const next = new URLSearchParams(prev);

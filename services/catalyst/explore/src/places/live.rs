@@ -2,13 +2,16 @@
 //! `most_active` and fill `user_count`, and the wallets `with_connected_users`
 //! lists. The old service asked two services of its fleet over HTTP; here
 //! both are in the process. Headcounts are the presence collector's latest
-//! snapshot (`presence.scene_occupancy` by pointer, its realms summed,
+//! snapshot (`presence.hot_scene_snapshots` by base parcel,
 //! `presence.world_membership`
 //! by world name, `live_users` when known), read once per 30 s. Connected
 //! wallets come from the comms module's LiveKit rooms through
 //! [`Participants`], attached once comms is up (`main`), cached 30 s (15 s
 //! for an unknown answer), at most 16 lookups in flight; without comms the
-//! answer is `null` ("unknown"), never an empty room.
+//! answer is `null` ("unknown"), never an empty room. Comms reads the
+//! participants only of rooms one shared `ListRooms` lists, whatever count it
+//! reports; when that listing or a listed room's read fails the answer is
+//! unknown.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -18,7 +21,7 @@ use futures::future::BoxFuture;
 use sqlx::PgPool;
 
 use super::rows::{PlaceListFilters, PlaceRow};
-use crate::shared::cache::TtlMap;
+use crate::shared::cache::{Coalesce, TtlMap};
 
 const COUNTS_TTL: Duration = Duration::from_secs(30);
 const PARTICIPANTS_TTL: Duration = Duration::from_secs(30);
@@ -65,6 +68,7 @@ pub struct Live {
     pool: PgPool,
     counts: TtlMap<(), Arc<LiveUserCounts>>,
     participants: OnceLock<Arc<dyn Participants>>,
+    lookups: Coalesce<(bool, String), Option<Vec<String>>>,
     known: TtlMap<(bool, String), Option<Vec<String>>>,
     unknown: TtlMap<(bool, String), Option<Vec<String>>>,
 }
@@ -75,6 +79,7 @@ impl Live {
             pool,
             counts: TtlMap::bounded(COUNTS_TTL, 1),
             participants: OnceLock::new(),
+            lookups: Coalesce::new(),
             known: TtlMap::bounded(PARTICIPANTS_TTL, 10_000),
             unknown: TtlMap::bounded(UNKNOWN_TTL, 10_000),
         }
@@ -88,35 +93,52 @@ impl Live {
     /// The latest presence snapshot's headcounts; empty when no snapshot
     /// exists or the read fails (the old client's empty answer).
     pub async fn live_user_counts(&self) -> Arc<LiveUserCounts> {
-        if let Some(v) = self.counts.get_fresh(&()) {
-            return v;
+        if let Some(counts) = self.counts.get_fresh(&()) {
+            return counts;
         }
-        let counts = Arc::new(read_counts(&self.pool).await.unwrap_or_else(|e| {
-            tracing::debug!(error = %e, "presence headcounts read failed");
-            LiveUserCounts::default()
-        }));
-        self.counts.insert((), Arc::clone(&counts));
+        let result = self
+            .counts
+            .get_or_fetch((), || async {
+                let counts = read_counts(&self.pool).await.unwrap_or_else(|e| {
+                    tracing::debug!(error = %e, "presence headcounts read failed");
+                    LiveUserCounts::default()
+                });
+                Ok::<_, std::convert::Infallible>(Arc::new(counts))
+            })
+            .await;
+        let Ok(counts) = result;
         counts
     }
 
     async fn participants_of(&self, world: bool, key: String) -> Option<Vec<String>> {
         let cache_key = (world, key);
-        if let Some(v) = self
-            .known
-            .get_fresh(&cache_key)
-            .or_else(|| self.unknown.get_fresh(&cache_key))
-        {
-            return v;
-        }
-        let answer = match self.participants.get() {
-            Some(p) => p.participants(world, &cache_key.1).await,
-            None => None,
+        let cached = || {
+            self.known
+                .get_fresh(&cache_key)
+                .or_else(|| self.unknown.get_fresh(&cache_key))
         };
-        match &answer {
-            Some(_) => self.known.insert(cache_key, answer.clone()),
-            None => self.unknown.insert(cache_key, answer.clone()),
+        if let Some(answer) = cached() {
+            return answer;
         }
-        answer
+        self.lookups
+            .run(cache_key.clone(), || async {
+                // A previous lookup may have finished between the miss and this flight.
+                if let Some(answer) = cached() {
+                    return answer;
+                }
+                let answer = match self.participants.get() {
+                    Some(p) => p.participants(world, &cache_key.1).await,
+                    None => None,
+                };
+                let memo = if answer.is_some() {
+                    &self.known
+                } else {
+                    &self.unknown
+                };
+                memo.insert(cache_key.clone(), answer.clone());
+                answer
+            })
+            .await
     }
 
     /// One lookup per distinct location, at most 16 in flight.
@@ -124,19 +146,21 @@ impl Live {
         self: &Arc<Self>,
         keys: Vec<(bool, String)>,
     ) -> HashMap<(bool, String), Option<Vec<String>>> {
-        let sem = Arc::new(tokio::sync::Semaphore::new(COMMS_CONCURRENCY));
+        let mut keys = keys.into_iter();
         let mut set = tokio::task::JoinSet::new();
-        for (world, key) in keys {
-            let (me, sem) = (self.clone(), sem.clone());
-            set.spawn(async move {
-                let _permit = sem.acquire_owned().await.ok();
-                let addresses = me.participants_of(world, key.clone()).await;
-                ((world, key), addresses)
-            });
-        }
         let mut out = HashMap::new();
-        while let Some(res) = set.join_next().await {
-            if let Ok((key, addresses)) = res {
+        loop {
+            for (world, key) in keys.by_ref().take(COMMS_CONCURRENCY - set.len()) {
+                let live = self.clone();
+                set.spawn(async move {
+                    let addresses = live.participants_of(world, key.clone()).await;
+                    ((world, key), addresses)
+                });
+            }
+            let Some(result) = set.join_next().await else {
+                break;
+            };
+            if let Ok((key, addresses)) = result {
                 out.insert(key, addresses);
             }
         }
@@ -145,26 +169,33 @@ impl Live {
 }
 
 async fn read_counts(pool: &PgPool) -> Result<LiveUserCounts, sqlx::Error> {
-    let snapshot: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM presence.snapshots)")
-        .fetch_one(pool)
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
         .await?;
-    if !snapshot {
-        return Ok(LiveUserCounts::default());
-    }
-    let places: Vec<(String, i32)> = sqlx::query_as(
-        "SELECT pointer, sum(count)::int4 FROM presence.scene_occupancy \
-         WHERE snapshot_id = (SELECT id FROM presence.snapshots ORDER BY taken_at DESC, id DESC LIMIT 1) AND pointer <> '' \
-         GROUP BY pointer",
+    let snapshot_id: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM presence.snapshots ORDER BY taken_at DESC, id DESC LIMIT 1",
     )
-    .fetch_all(pool)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let places: Vec<(String, i32)> = sqlx::query_as(
+        "SELECT base_x::text || ',' || base_y::text, max(users_count) \
+         FROM presence.hot_scene_snapshots \
+         WHERE snapshot_id = $1 AND base_x IS NOT NULL AND base_y IS NOT NULL AND users_count > 0 \
+         GROUP BY base_x, base_y",
+    )
+    .bind(snapshot_id)
+    .fetch_all(&mut *tx)
     .await?;
     let worlds: Vec<(String, i32)> = sqlx::query_as(
         "SELECT world_name, COALESCE(live_users, count) FROM presence.world_membership \
-         WHERE snapshot_id = (SELECT id FROM presence.snapshots ORDER BY taken_at DESC, id DESC LIMIT 1) AND world_name <> ''",
+         WHERE snapshot_id = $1 AND world_name <> ''",
     )
-    .fetch_all(pool)
+    .bind(snapshot_id)
+    .fetch_all(&mut *tx)
     .await?;
-    Ok(LiveUserCounts::new(places, worlds, true))
+    tx.commit().await?;
+    Ok(LiveUserCounts::new(places, worlds, snapshot_id.is_some()))
 }
 
 /// `most_active` orders by the live headcounts (the old
@@ -242,7 +273,10 @@ pub async fn fill_connected(live: &Arc<Live>, rows: &mut [PlaceRow]) {
         let addresses = comms_key(d)
             .and_then(|k| connected.get(&k).cloned())
             .flatten();
-        let seen = addresses.as_ref().map(|a| a.len() as i32).unwrap_or(0);
+        let seen = addresses
+            .as_ref()
+            .map(|a| crate::casts::len_i32(a.len()))
+            .unwrap_or(0);
         if seen > d.user_count.unwrap_or(0) {
             d.user_count = Some(seen);
         }
@@ -267,6 +301,117 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn overlapping_participant_lookups_share_known_and_unknown_answers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Rooms(AtomicUsize);
+        impl Participants for Rooms {
+            fn participants<'a>(
+                &'a self,
+                world: bool,
+                _: &'a str,
+            ) -> BoxFuture<'a, Option<Vec<String>>> {
+                Box::pin(async move {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                    tokio::task::yield_now().await;
+                    world.then(Vec::new)
+                })
+            }
+        }
+        let live = Live::new(PgPool::connect_lazy("postgres://localhost/unused").unwrap());
+        let rooms = Arc::new(Rooms(AtomicUsize::new(0)));
+        live.set_participants(rooms.clone());
+        for world in [true, false] {
+            let read = || live.participants_of(world, "same-key".to_owned());
+            let expected = world.then(Vec::new);
+            assert_eq!(
+                tokio::join!(read(), read()),
+                (expected.clone(), expected.clone())
+            );
+            assert_eq!(read().await, expected);
+        }
+        tokio::time::advance(Duration::from_secs(14)).await;
+        assert_eq!(live.participants_of(false, "same-key".into()).await, None);
+        assert_eq!(rooms.0.load(Ordering::Relaxed), 2);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert_eq!(
+            live.participants_of(true, "same-key".into()).await,
+            Some(vec![])
+        );
+        assert_eq!(rooms.0.load(Ordering::Relaxed), 2);
+        assert_eq!(live.participants_of(false, "same-key".into()).await, None);
+        assert_eq!(rooms.0.load(Ordering::Relaxed), 3);
+    }
+
+    #[tokio::test]
+    async fn a_waiter_retries_when_the_participant_lookup_is_cancelled() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Rooms(AtomicBool);
+        impl Participants for Rooms {
+            fn participants<'a>(
+                &'a self,
+                _: bool,
+                _: &'a str,
+            ) -> BoxFuture<'a, Option<Vec<String>>> {
+                Box::pin(async move {
+                    if self.0.swap(false, Ordering::Relaxed) {
+                        std::future::pending::<()>().await;
+                    }
+                    Some(vec!["wallet".into()])
+                })
+            }
+        }
+        let live = Live::new(PgPool::connect_lazy("postgres://localhost/unused").unwrap());
+        live.set_participants(Arc::new(Rooms(AtomicBool::new(true))));
+        let read = || Box::pin(live.participants_of(true, "room".into()));
+        let mut leader = read();
+        let mut waiter = read();
+        assert!(futures::poll!(&mut leader).is_pending());
+        assert!(futures::poll!(&mut waiter).is_pending());
+        drop(leader);
+        let answer = tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .unwrap();
+        assert_eq!(answer, Some(vec!["wallet".into()]));
+        assert_eq!(read().await, answer);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn connected_lookups_bound_spawned_tasks_and_keep_results_after_one_lookup_panics() {
+        struct Rooms;
+        impl Participants for Rooms {
+            fn participants<'a>(
+                &'a self,
+                _: bool,
+                key: &'a str,
+            ) -> BoxFuture<'a, Option<Vec<String>>> {
+                Box::pin(async move {
+                    assert_ne!(key, "0", "injected lookup panic");
+                    Some(vec![key.to_string()])
+                })
+            }
+        }
+        let pool = PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+        let live = Arc::new(Live::new(pool));
+        live.set_participants(Arc::new(Rooms));
+        let keys = || (0..100).map(|i| (false, i.to_string())).collect();
+        let runtime = tokio::runtime::Handle::current().metrics();
+        let baseline = runtime.num_alive_tasks();
+        let mut cancelled = Box::pin(live.connected_by_key(keys()));
+        assert!(futures::poll!(&mut cancelled).is_pending());
+        assert_eq!(runtime.num_alive_tasks() - baseline, COMMS_CONCURRENCY);
+        drop(cancelled);
+        assert!(crate::shared::test_wait::until(async || Arc::strong_count(&live) == 1).await);
+
+        let connected = live.connected_by_key(keys()).await;
+        assert_eq!(connected.len(), 99);
+        assert!(!connected.contains_key(&(false, "0".to_string())));
+        for i in 1..100 {
+            let key = i.to_string();
+            assert_eq!(connected[&(false, key.clone())], Some(vec![key]));
+        }
+    }
+
     fn row(world: bool, id: &str, pos: &str, name: Option<&str>, count: Option<i32>) -> PlaceRow {
         PlaceRow {
             id: id.into(),
@@ -276,6 +421,50 @@ mod tests {
             user_count: count,
             ..PlaceRow::default()
         }
+    }
+
+    #[tokio::test]
+    async fn genesis_counts_use_the_latest_hot_scene_population() {
+        use crate::db::scratch::{OwnedDatabase, Schema};
+
+        let Some(db) = OwnedDatabase::new("places_hot_counts", Schema::Blank, 1).await else {
+            return;
+        };
+        sqlx::raw_sql(include_str!(concat!(
+            env!("DCL_ONE_ROOT"),
+            "/schemas/34_presence.sql"
+        )))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        assert!(!read_counts(&db.pool).await.unwrap().snapshot);
+
+        sqlx::raw_sql(
+            "INSERT INTO presence.snapshots (taken_at) VALUES ('2026-01-01'), ('2026-01-02');
+             INSERT INTO presence.hot_scene_snapshots (snapshot_id, scene_id, base_x, base_y, users_count)
+             VALUES (1, 'old', 8, 9, 7), (2, 'current', -3, -2, 2), (2, 'no-base', NULL, -2, 4),
+                    (2, 'unknown', 1, 2, NULL), (2, 'empty', 2, 3, 0), (2, 'same-base', -3, -2, 1);
+             INSERT INTO presence.scene_occupancy (snapshot_id, taken_at, pointer, addresses, count)
+             VALUES (2, '2026-01-02', '-3,-2', '[]', 0);
+             INSERT INTO presence.world_membership (snapshot_id, taken_at, world_name, addresses, count, live_users)
+             VALUES (2, '2026-01-02', 'world.dcl.eth', '[]', 0, 3);",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let counts = read_counts(&db.pool).await.unwrap();
+        assert!(counts.snapshot);
+        assert_eq!(counts.places, [("-3,-2".into(), 2)]);
+        assert_eq!(counts.worlds, [("world.dcl.eth".into(), 3)]);
+
+        sqlx::query("INSERT INTO presence.snapshots (taken_at) VALUES ('2026-01-03')")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let quiet = read_counts(&db.pool).await.unwrap();
+        assert!(quiet.snapshot);
+        assert!(quiet.places.is_empty() && quiet.worlds.is_empty());
+        db.drop().await;
     }
 
     #[test]

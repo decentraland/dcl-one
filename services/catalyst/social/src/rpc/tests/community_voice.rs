@@ -1065,6 +1065,92 @@ async fn the_profile_reaches_the_room_metadata() {
     rig.drop().await;
 }
 
+#[tokio::test]
+async fn community_voice_poll_reports_sql_failures_and_finishes_independent_work() {
+    let Some(database) =
+        super::fanout::OwnedDatabase::new("voice_poll_errors", crate::db::scratch::Schema::Full, 4)
+            .await
+    else {
+        return;
+    };
+    let pool = &database.pool;
+    let ctx = test_ctx(
+        Db::new(pool.clone()),
+        Arc::new(FakeVoiceRooms::new(pool.clone())),
+    );
+    let mut communities = [
+        seed_community(pool, true, &addr("first"), "owner").await,
+        seed_community(pool, true, &addr("second"), "owner").await,
+        seed_community(pool, true, &addr("third"), "owner").await,
+    ];
+    communities.sort();
+    let [first, second, third] = communities.map(|id| id.to_string());
+    for (id, raw) in communities.into_iter().zip([&first, &second, &third]) {
+        ctx.db()
+            .record_voice_notification(id, raw, crate::rpc::fanout::Scope::All)
+            .await
+            .unwrap();
+    }
+    sqlx::query("UPDATE social.community_voice_notifications SET expires_at = timezone('UTC',now()) - interval '1 day'")
+        .execute(pool).await.unwrap();
+    sqlx::query("CREATE TABLE social.protected_notification (id text REFERENCES social.community_voice_notifications(raw_community_id))")
+        .execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO social.protected_notification VALUES ($1), ($2)")
+        .bind(&first)
+        .bind(&second)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let error = ctx.poll_community_voice_notifications().await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("2 community voice sweep failure")
+    );
+    assert!(error.to_string().contains(&first));
+    assert!(
+        ctx.db()
+            .voice_notification(&second)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(ctx.db().voice_notification(&first).await.unwrap().is_some());
+    assert!(ctx.db().voice_notification(&third).await.unwrap().is_none());
+
+    sqlx::query("DROP TABLE social.protected_notification")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE social.event_payloads RENAME TO unavailable_payloads")
+        .execute(pool)
+        .await
+        .unwrap();
+    let error = ctx.poll_community_voice_notifications().await.unwrap_err();
+    assert!(error.to_string().contains("expire social event payloads"));
+    assert!(ctx.db().voice_notification(&first).await.unwrap().is_none());
+
+    sqlx::query("ALTER TABLE social.unavailable_payloads RENAME TO event_payloads")
+        .execute(pool)
+        .await
+        .unwrap();
+    ctx.poll_community_voice_notifications().await.unwrap();
+    sqlx::query(
+        "ALTER TABLE social.community_voice_notifications RENAME TO unavailable_notifications",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let error = ctx.poll_community_voice_notifications().await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("read community voice notification page")
+    );
+    database.drop().await;
+}
+
 /// Upstream's community-voice polling (`community-voice-polling.ts:104-130`):
 /// a room that ends without the end procedure (expired, finished) reaches
 /// the audience its start recorded as ENDED on the next poll, once. A canonical
@@ -1086,8 +1172,7 @@ async fn a_room_closed_out_of_band_reaches_its_audience_as_ended() {
     assert_eq!(rig.start(&rig.owner).await, "Ok");
     voice_updates(&mut to_member);
     voice_updates(&mut to_guest);
-    let id = crate::CommunityId::from_uuid(rig.community);
-    directory.community_voice_room_closed(id).await;
+    directory.community_voice_rooms_closed().await;
     assert!(voice_updates(&mut to_member).is_empty());
     assert!(voice_updates(&mut to_guest).is_empty());
     assert!(
@@ -1098,8 +1183,35 @@ async fn a_room_closed_out_of_band_reaches_its_audience_as_ended() {
             .unwrap()
             .is_some()
     );
+    // Start the actual dispatcher while the room is still active. Only a
+    // committed close signal should advance the next check before its timer.
+    let jobs = crate::jobs::Jobs::new().with_wake_pool(rig.pool.clone());
+    crate::rpc::register_voice_notifications(&jobs, rig.ctx.clone(), 60_000);
+    jobs.start_notification_dispatcher();
+    async fn wait_for_dispatch(jobs: &crate::jobs::Jobs, after: u64) -> u64 {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let reports = jobs.report();
+                if reports.iter().any(|job| {
+                    job.name == "job-wakes" && job.progress.as_deref() == Some("listening")
+                }) && let Some(job) = reports
+                    .iter()
+                    .find(|job| job.name == "notification-dispatch" && job.passes > after)
+                {
+                    assert_eq!(job.last_error, None);
+                    return job.passes;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+    let initial = wait_for_dispatch(&jobs, 0).await;
+    assert!(voice_updates(&mut to_member).is_empty());
     rig.voice.live.lock().clear();
-    rig.ctx.poll_community_voice_notifications().await;
+    directory.community_voice_rooms_closed().await;
+    let closed = wait_for_dispatch(&jobs, initial).await;
     for rx in [&mut to_member, &mut to_guest] {
         let ended = voice_updates(rx);
         assert_eq!(ended.len(), 1, "{ended:?}");
@@ -1109,15 +1221,20 @@ async fn a_room_closed_out_of_band_reaches_its_audience_as_ended() {
         );
         assert!(ended[0].ended_at.is_some());
     }
-    directory.community_voice_room_closed(id).await;
-    rig.ctx.poll_community_voice_notifications().await;
+    directory.community_voice_rooms_closed().await;
+    wait_for_dispatch(&jobs, closed).await;
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(5))
+            .await
+            .is_empty()
+    );
     assert!(voice_updates(&mut to_member).is_empty(), "once");
 
     // ended by the procedure: the runtime's closed-room report adds nothing
     rig.voice.live.lock().clear();
     assert_eq!(rig.start(&rig.owner).await, "Ok");
     assert_eq!(rig.end(&rig.owner).await, "Ok");
-    directory.community_voice_room_closed(id).await;
+    directory.community_voice_rooms_closed().await;
     let seen = voice_updates(&mut to_member);
     assert_eq!(seen.len(), 2, "STARTED and one ENDED: {seen:?}");
     rig.drop().await;

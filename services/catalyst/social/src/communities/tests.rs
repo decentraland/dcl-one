@@ -223,6 +223,8 @@ struct Rig {
     app: Router,
     state: Arc<State>,
     storage_dir: std::path::PathBuf,
+    /// The node's DCL NAME source.
+    names: Arc<super::test_names::Held>,
 }
 
 impl Rig {
@@ -262,10 +264,8 @@ impl Rig {
             &crate::http::Outbound::for_tests(),
             explore(&pool),
         ));
-        state.set_chain_index(Arc::new(crate::chain_index::ChainIndex::new(
-            crate::http::Outbound::for_tests(),
-            crate::chain_index::IndexSettings::for_tests(),
-        )));
+        let names = Arc::new(super::test_names::Held::default());
+        state.set_name_authority(names.clone());
         let app = Router::new().merge(router(state.clone())).nest(
             "/social-api",
             crate::social_api_gateway(router(state.clone())),
@@ -275,6 +275,7 @@ impl Rig {
             app,
             state,
             storage_dir,
+            names,
         }
     }
 
@@ -384,15 +385,7 @@ impl Rig {
     }
 
     fn name_owner(&self, wallet: &Wallet, name: &str) {
-        self.state.chain_index.get().unwrap().graph.names.insert(
-            wallet.address.as_str().to_string(),
-            Arc::new(vec![crate::chain_index::graph::OwnedName {
-                name: name.to_string(),
-                contract_address: "0x0000000000000000000000000000000000000001".to_string(),
-                token_id: "1".to_string(),
-                price: None,
-            }]),
-        );
+        self.names.grant(wallet.address.as_str(), name);
     }
 
     async fn voice(&self, id: CommunityId, w: &Wallet, status: &str, moderator: bool) {
@@ -487,6 +480,39 @@ fn assert_forged_401(status: StatusCode, body: &Value, what: &str) {
         "{what}: {body}"
     );
     assert_eq!(body["message"], ADR44_MESSAGE, "{what}");
+}
+
+#[tokio::test]
+async fn mute_pages_order_tied_addresses_consistently() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let user = wallet();
+    sqlx::query(
+        "INSERT INTO social.user_mutes(muter_address, muted_address, muted_at)
+         SELECT $1, '0x' || lpad(to_hex(i), 40, '0'), timestamp '2026-01-01'
+         FROM generate_series(1, 4) i ORDER BY i DESC",
+    )
+    .bind(&user.address)
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    for offset in [0, 2] {
+        let (status, body) = hit(
+            &rig.app,
+            Case::new("get", format!("/v1/mutes?limit=2&offset={offset}"))
+                .signed(&user)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"]["total"], 4);
+        let rows = body["data"]["results"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for (row, i) in rows.iter().zip(offset + 1..=offset + 2) {
+            assert_eq!(row["address"], format!("0x{i:040x}"));
+        }
+    }
 }
 
 #[tokio::test]

@@ -21,8 +21,9 @@
 //!   old and at most [`NOTIFICATION_MAX_FUTURE_SECS`] ahead, and it carries a
 //!   `notificationUUID`.
 //!
-//! OCSP revocation checks of the chain are not performed.
+//! Production handlers also require signed OCSP status for each chain before applying a purchase.
 
+use super::apple_ocsp::Chain as SigningChain;
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde_json::Value as JsonValue;
@@ -127,6 +128,7 @@ impl VerifyError {
 /// The fields of a verified transaction the credits flow reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transaction {
+    pub(super) chain: SigningChain,
     pub transaction_id: String,
     pub original_transaction_id: Option<String>,
     pub product_id: String,
@@ -143,6 +145,7 @@ pub struct Transaction {
 /// A verified notification; `transaction` is `None` for one that carries none (TEST, summaries).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notification {
+    pub(super) chain: SigningChain,
     pub notification_type: String,
     pub subtype: Option<String>,
     pub notification_uuid: String,
@@ -182,7 +185,7 @@ impl Verifier {
         if bundle_id.trim().is_empty() {
             anyhow::bail!("APPLE_BUNDLE_ID is required");
         }
-        if environment == Environment::Production && app_apple_id.is_none() {
+        if environment == Environment::Production && app_apple_id.is_none_or(|id| id <= 0) {
             anyhow::bail!("APPLE_APP_APPLE_ID is required when APPLE_ENVIRONMENT is production");
         }
         Ok(Self {
@@ -195,7 +198,7 @@ impl Verifier {
 
     /// Verifies a server notification and its nested transaction.
     pub fn notification(&self, signed: &str, now: i64) -> Result<Notification, VerifyError> {
-        let payload = self.verify_jws(signed, now)?;
+        let (payload, chain) = self.verify_jws(signed, now)?;
         let signed_date_ms = payload
             .get("signedDate")
             .and_then(JsonValue::as_i64)
@@ -238,6 +241,7 @@ impl Verifier {
             None => None,
         };
         Ok(Notification {
+            chain,
             notification_type: str_field(&payload, "notificationType")
                 .ok_or(VerifyError::Malformed)?
                 .to_string(),
@@ -248,9 +252,13 @@ impl Verifier {
         })
     }
 
+    pub(super) fn production(&self) -> bool {
+        self.environment == Environment::Production
+    }
+
     /// Verifies a StoreKit transaction (`signedTransactionInfo` or a device's `jwsRepresentation`).
     pub fn transaction(&self, signed: &str, now: i64) -> Result<Transaction, VerifyError> {
-        let p = self.verify_jws(signed, now)?;
+        let (p, chain) = self.verify_jws(signed, now)?;
         if str_field(&p, "bundleId") != Some(self.bundle_id.as_str()) {
             return Err(VerifyError::App);
         }
@@ -263,23 +271,39 @@ impl Verifier {
                 .map(str::to_string)
                 .ok_or(VerifyError::Malformed)
         };
+        if str_field(&p, "type") != Some("Consumable") {
+            return Err(VerifyError::Malformed);
+        }
+        let quantity = p
+            .get("quantity")
+            .and_then(JsonValue::as_i64)
+            .filter(|q| *q > 0)
+            .ok_or(VerifyError::Malformed)?;
+        let revocation_percentage = match p.get("revocationPercentage") {
+            None => None,
+            Some(value) => Some(
+                value
+                    .as_i64()
+                    .filter(|v| (0..=100_000).contains(v))
+                    .ok_or(VerifyError::Malformed)?,
+            ),
+        };
         Ok(Transaction {
+            chain,
             transaction_id: required("transactionId")?,
             original_transaction_id: str_field(&p, "originalTransactionId").map(str::to_string),
             product_id: required("productId")?,
-            quantity: p.get("quantity").and_then(JsonValue::as_i64).unwrap_or(1),
+            quantity,
             app_account_token: str_field(&p, "appAccountToken").map(str::to_string),
-            revoked: !p.get("revocationDate").is_none_or(JsonValue::is_null)
+            revoked: revocation_percentage.is_some()
+                || !p.get("revocationDate").is_none_or(JsonValue::is_null)
                 || !p.get("revocationReason").is_none_or(JsonValue::is_null),
-            revocation_percentage: p
-                .get("revocationPercentage")
-                .and_then(JsonValue::as_i64)
-                .filter(|v| (1..100_000).contains(v)),
+            revocation_percentage,
             signed_date_ms: p.get("signedDate").and_then(JsonValue::as_i64),
         })
     }
 
-    fn verify_jws(&self, jws: &str, now: i64) -> Result<JsonValue, VerifyError> {
+    fn verify_jws(&self, jws: &str, now: i64) -> Result<(JsonValue, SigningChain), VerifyError> {
         let mut parts = jws.split('.');
         let (Some(header_b64), Some(payload_b64), Some(sig_b64), None) =
             (parts.next(), parts.next(), parts.next(), parts.next())
@@ -287,7 +311,10 @@ impl Verifier {
             return Err(VerifyError::Malformed);
         };
         let header: JsonValue = decode_json(header_b64)?;
-        if str_field(&header, "alg") != Some("ES256") {
+        if str_field(&header, "alg") != Some("ES256")
+            || header.get("crit").is_some()
+            || header.get("b64").is_some()
+        {
             return Err(VerifyError::Malformed);
         }
         let chain = header
@@ -344,7 +371,26 @@ impl Verifier {
         )
         .verify(signing_input.as_bytes(), &signature)
         .map_err(|_| VerifyError::Signature)?;
-        decode_json(payload_b64)
+        let payload = decode_json(payload_b64)?;
+        if let Some(date) = payload.get("signedDate") {
+            let at = date.as_i64().ok_or(VerifyError::Malformed)?;
+            if ![&leaf, &intermediate, &root]
+                .iter()
+                .all(|c| valid_at(c, at.div_euclid(1000)))
+            {
+                return Err(VerifyError::Chain);
+            }
+        } else if self.production() {
+            return Err(VerifyError::Malformed);
+        }
+        Ok((
+            payload,
+            SigningChain {
+                leaf: leaf_der,
+                issuer: intermediate_der,
+                root: root.as_raw().to_vec(),
+            },
+        ))
     }
 }
 
@@ -593,6 +639,7 @@ pub(crate) mod testkit {
             "environment": "Sandbox",
             "quantity": 1,
             "type": "Consumable",
+            "signedDate":chrono::Utc::now().timestamp_millis(),
         });
         if let Some(t) = token {
             p["appAccountToken"] = JsonValue::String(t.to_string());
@@ -633,6 +680,22 @@ mod tests {
             .transaction(&other.transaction("1", "p", None), now())
             .unwrap_err();
         assert_eq!(err, VerifyError::Chain);
+    }
+
+    #[test]
+    fn non_consumables_and_ambiguous_quantities_never_grant() {
+        let c = chain(ChainSpec::default());
+        let v = c.verifier(Environment::Sandbox);
+        for (field, value) in [
+            ("type", serde_json::json!("Non-Consumable")),
+            ("quantity", serde_json::json!(0)),
+            ("quantity", serde_json::json!(1.5)),
+            ("quantity", JsonValue::Null),
+        ] {
+            let mut p = transaction_payload("tx", "credits", None);
+            p[field] = value;
+            assert!(v.transaction(&c.sign(&p), now()).is_err());
+        }
     }
 
     #[test]
@@ -810,8 +873,36 @@ mod tests {
             v.transaction(&c.sign(&p), now())
                 .unwrap()
                 .revocation_percentage,
-            None
+            Some(100_000)
         );
+        p["revocationPercentage"] = 0.into();
+        assert_eq!(
+            v.transaction(&c.sign(&p), now())
+                .unwrap()
+                .revocation_percentage,
+            Some(0)
+        );
+        for value in [
+            serde_json::json!(-1),
+            serde_json::json!(100001),
+            serde_json::json!("25"),
+            JsonValue::Null,
+        ] {
+            p["revocationPercentage"] = value;
+            assert!(v.transaction(&c.sign(&p), now()).is_err());
+        }
+    }
+
+    #[test]
+    fn a_valid_chain_today_must_also_cover_the_signed_instant() {
+        let c = chain(ChainSpec::default());
+        let v = c.verifier(Environment::Sandbox);
+        let mut p = transaction_payload("1", "credits", None);
+        p["signedDate"] = serde_json::json!(-2208988800000_i64);
+        assert!(matches!(
+            v.transaction(&c.sign(&p), now()),
+            Err(VerifyError::Chain)
+        ));
     }
 
     #[test]

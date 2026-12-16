@@ -67,7 +67,7 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct WebhookBody {
     #[serde(rename = "signedPayload")]
     signed_payload: Option<String>,
@@ -120,6 +120,14 @@ pub async fn webhook(
         tracing::info!(notification_uuid = %uuid, "app store notification already applied");
         return Ok(Json(json!({ "ok": true, "duplicate": true })));
     }
+    if iap.verifier.production() {
+        crate::credits::apple_ocsp::check(
+            &state.apple_http,
+            &notification.chain,
+            notification.transaction.as_ref().map(|t| &t.chain),
+        )
+        .await?;
+    }
     let Some(t) = notification.transaction else {
         tracing::info!(notification_uuid = %uuid, kind = %notification.notification_type, "app store notification without a transaction");
         return Ok(Json(json!({ "ok": true, "skipped": true })));
@@ -135,7 +143,7 @@ pub async fn webhook(
                 .credits
                 .refund_iap(
                     &t.transaction_id,
-                    Some(&t.product_id),
+                    Some(&t),
                     uuid,
                     &reason,
                     t.revocation_percentage,
@@ -225,6 +233,8 @@ async fn charge(
                 product_id: &t.product_id,
                 quantity: Some(t.quantity),
                 revoked: t.revoked,
+                refund_share: t.revocation_percentage,
+                expected_refund: None,
                 channel: Channel::Notification,
                 notice,
                 signed_date_ms: t.signed_date_ms,
@@ -236,7 +246,9 @@ async fn charge(
             json!({ "ok": true, "action": "minted", "creditId": t.transaction_id, "alreadyExisted": already }),
         )),
         CreditOutcome::Revoked => Ok(Json(json!({ "ok": true, "error": "revoked_transaction" }))),
-        CreditOutcome::Refunded => Ok(Json(json!({ "ok": true, "error": "refunded_transaction" }))),
+        CreditOutcome::Residual(_) | CreditOutcome::Refunded => {
+            Ok(Json(json!({ "ok": true, "error": "refunded_transaction" })))
+        }
         CreditOutcome::Held(HoldReason::UnknownProduct) => {
             tracing::error!(notification_uuid = %uuid, transaction_id = %t.transaction_id, product_id = %t.product_id, "app store purchase of a product outside IAP_PRODUCT_CATALOG_USD: held, answered for a later retry");
             Err(ApiError::service_unavailable("unknown_product"))
@@ -260,7 +272,7 @@ async fn charge(
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct VerifyBody {
     #[serde(rename = "jwsRepresentation")]
     jws_representation: Option<String>,
@@ -302,6 +314,9 @@ pub async fn verify(
         tracing::warn!(wallet = %wallet, transaction_id = %t.transaction_id, "app store transaction bought for another account");
         return Ok(refused("token_mismatch"));
     }
+    if iap.verifier.production() {
+        crate::credits::apple_ocsp::check(&state.apple_http, &t.chain, None).await?;
+    }
     let outcome = state
         .credits
         .credit_iap(
@@ -314,6 +329,8 @@ pub async fn verify(
                 product_id: &t.product_id,
                 quantity: Some(t.quantity),
                 revoked: t.revoked,
+                refund_share: t.revocation_percentage,
+                expected_refund: None,
                 channel: Channel::Device,
                 notice: None,
                 signed_date_ms: t.signed_date_ms,
@@ -326,7 +343,7 @@ pub async fn verify(
             "data": { "credited": true, "creditId": t.transaction_id, "alreadyExisted": already },
         })),
         CreditOutcome::Revoked => refused("revoked_transaction"),
-        CreditOutcome::Refunded => refused("refunded_transaction"),
+        CreditOutcome::Residual(_) | CreditOutcome::Refunded => refused("refunded_transaction"),
         CreditOutcome::Held(HoldReason::Capped(CapReason::ServiceDailyLimit)) => {
             refused("service_daily_limit")
         }
@@ -387,7 +404,14 @@ pub async fn quote(
         None => Some(state.credits.link_iap_token(wallet).await?),
         Some(_) => None,
     };
-    let remaining = |cap: i64, used: i64| (cap > 0).then(|| (cap - used).max(0) as f64 / 100.0);
+    // Only the legacy JSON display uses dollars. All authorization checks use integer cents.
+    let dollars = |cents: i64| {
+        format!("{}.{:02}", cents / 100, cents % 100)
+            .parse::<serde_json::Number>()
+            .map_err(|_| ApiError::Internal("invalid USD quote".into()))
+    };
+    let remaining =
+        |cap: i64, used: i64| (cap > 0).then(|| dollars((cap - used).max(0))).transpose();
     // Upstream's USD-rail shape: `denomination` names the rail, `amount` is whole Credits, `balance` dollars.
     let data = json!({
         "productId": product_id,
@@ -395,9 +419,9 @@ pub async fn quote(
         "amount": credits,
         "credits": credits,
         "appAccountToken": token,
-        "balance": totals.total_cents as f64 / 100.0,
-        "totalRemaining": remaining(iap.limits.wallet_total_cents, totals.total_cents),
-        "dailyRemaining": remaining(iap.limits.wallet_daily_cents, totals.daily_cents),
+        "balance": dollars(totals.total_cents)?,
+        "totalRemaining": remaining(iap.limits.wallet_total_cents, totals.total_cents)?,
+        "dailyRemaining": remaining(iap.limits.wallet_daily_cents, totals.daily_cents)?,
     });
     Ok(Json(match refusal {
         None => json!({ "ok": true, "data": data }),
@@ -420,6 +444,8 @@ pub struct AdminCreditBody {
     apple_original_transaction_id: Option<String>,
     #[serde(rename = "appleProductId")]
     apple_product_id: String,
+    #[serde(rename = "expectedRefundId")]
+    expected_refund_id: Option<String>,
     /// Omitted: a held purchase's own quantity, else 1.
     quantity: Option<i64>,
 }
@@ -444,6 +470,9 @@ pub async fn admin_credit(
     let address = normalize_address(&b.user_address)?;
     validate_id("appleTransactionId", &b.apple_transaction_id)?;
     validate_id("appleProductId", &b.apple_product_id)?;
+    if let Some(id) = &b.expected_refund_id {
+        validate_id("expectedRefundId", id)?;
+    }
     let actor = admin.audit_actor_description();
     let outcome = state
         .credits
@@ -457,6 +486,8 @@ pub async fn admin_credit(
                 product_id: &b.apple_product_id,
                 quantity: b.quantity,
                 revoked: false,
+                refund_share: None,
+                expected_refund: b.expected_refund_id.as_deref(),
                 channel: Channel::Operator(&actor),
                 notice: None,
                 signed_date_ms: None,
@@ -479,6 +510,9 @@ pub async fn admin_credit(
                 "credits": credits, "alreadyExisted": already,
             })))
         }
+        CreditOutcome::Residual(net) => Ok(Json(
+            json!({"appleTransactionId":b.apple_transaction_id,"netCredits":net}),
+        )),
         CreditOutcome::Refunded => Err(ApiError::conflict("this transaction was refunded")),
         CreditOutcome::Revoked => Err(ApiError::conflict("this transaction was revoked")),
         CreditOutcome::Held(HoldReason::Capped(r)) => Err(ApiError::unprocessable(format!(
@@ -567,6 +601,8 @@ pub struct AdminReversalBody {
     /// Names this reversal.
     #[serde(rename = "reversalId")]
     reversal_id: String,
+    #[serde(rename = "expectedRefundId")]
+    expected_refund_id: Option<String>,
     /// The `REFUND_REVERSED` notification's `signedDate`, in milliseconds.
     #[serde(rename = "signedDate")]
     signed_date: i64,
@@ -583,6 +619,14 @@ pub async fn admin_reversal(
     let Json(b) = body.map_err(|e| ApiError::bad_request(e.body_text()))?;
     validate_id("appleTransactionId", &b.apple_transaction_id)?;
     validate_id("reversalId", &b.reversal_id)?;
+    if configured(&state)?.verifier.production() && b.expected_refund_id.is_none() {
+        return Err(ApiError::bad_request(
+            "expectedRefundId is required in production",
+        ));
+    }
+    if let Some(expected) = &b.expected_refund_id {
+        validate_id("expectedRefundId", expected)?;
+    }
     // A future date would make every later Apple decision stale.
     if signed_ahead(b.signed_date, now().saturating_mul(1000)) {
         return Err(ApiError::bad_request(format!(
@@ -593,6 +637,7 @@ pub async fn admin_reversal(
     let uuid = format!("operator:{}", b.reversal_id);
     let actor = admin.audit_actor_description();
     let by = Reverser::Operator {
+        expected_refund: b.expected_refund_id.as_deref(),
         notice: Notice {
             uuid: &uuid,
             signed_date_ms: b.signed_date,
@@ -653,6 +698,9 @@ pub async fn admin_held(
                 "userAddress": h.address,
                 "appAccountToken": h.app_account_token,
                 "reason": h.reason,
+                "refundShare": h.refund_share,
+                "refundId": h.refund_ref,
+                "disputedShare": h.disputed_share,
                 "createdAt": h.created_at.and_utc().to_rfc3339(),
             })
         })

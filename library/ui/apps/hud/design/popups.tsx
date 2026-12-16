@@ -1,10 +1,13 @@
-import { Component, useRef, useSyncExternalStore, type ReactNode } from 'react'
+import { Component, createContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { ModalShell } from './Modal'
-import { Button } from './Button'
 import { useFocusTrap } from '../lib/useFocusTrap'
 import { isInputLocked, subscribeInputLock } from '@explorer-core/lib/inputLock'
 import { nextLayerOrder } from '@explorer-core/lib/cancelLayers'
-import styles from './popups.module.css'
+import { subscribeHudScale } from '@explorer-core/lib/hudScale'
+import { OVER_EVERY_POPUP, useEngineWindow, windowClip, type EngineWindow } from '../lib/engineWindow'
+import { Button, ModalBackdrop } from '@dcl/one-ui'
+import { ConfirmationDialog, type ConfirmationDialogProps } from './ConfirmationDialog'
+import confirmation from './ConfirmationDialog.module.css'
 
 /** A popup is a render function given its own `close` callback; it returns the overlay to render. */
 type PopupRender = (close: () => void) => ReactNode
@@ -147,10 +150,33 @@ const getSnapshot = (): typeof stack => stack
 /** One rendered popup layer. The topmost popup with a backdrop owns the focus trap: it focuses itself
  *  on open, cycles Tab/Shift+Tab within its content, and restores focus to the opener on close — so no
  *  popup needs its own trap. A `backdrop:false` popup renders bare, with no trap of its own. */
-function PopupLayer({ node, isTop, locked }: { node: PopupNode; isTop: boolean; locked: boolean }): React.JSX.Element {
+/** The popup a component is rendered in (its id in the stack); -1 outside one. */
+export const PopupIdContext = createContext(-1)
+
+/** `hole`: the engine's window (lib/engineWindow) cut out of this layer whole (`under`: a popup
+ *  below the one that owns the window) or out of its scrim alone (`own`: the owner's, whose content over the
+ *  window keeps the pointer). The owner's scrim class draws it from `--popup-hole`. */
+function PopupLayer({ node, isTop, locked, hole }: { node: PopupNode; isTop: boolean; locked: boolean; hole?: { window: EngineWindow; own: boolean } }): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
+  const [cut, setCut] = useState<string>()
+  // The scrim is the reference canvas, scaled from the screen's top left: the window, in screen pixels,
+  // is cut in the layer's own.
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (hole == null || el == null) {
+      setCut(undefined)
+      return
+    }
+    const measure = (): void => {
+      const box = el.getBoundingClientRect()
+      setCut(windowClip(hole.window, { x: box.left, y: box.top }, el.offsetWidth > 0 ? box.width / el.offsetWidth : 1))
+    }
+    measure()
+    return subscribeHudScale(measure)
+  }, [hole?.window, hole == null])
+  const holeStyle = cut == null || hole == null ? undefined : hole.own ? ({ '--popup-hole': cut } as React.CSSProperties) : { clipPath: cut }
   const close = (): void => requestCloseById(node.id)
-  const content = node.render(close)
+  const content = <PopupIdContext.Provider value={node.id}>{node.render(close)}</PopupIdContext.Provider>
 
   // Only the top backdrop popup traps focus (bare content, if any, has no ref → the hook no-ops).
   // Stands down while a fatal error modal holds input: it registers its own Tab-cycling trap after
@@ -158,20 +184,23 @@ function PopupLayer({ node, isTop, locked }: { node: PopupNode; isTop: boolean; 
   // leak focus out of the crash modal's trap instead of staying put — see inputLock.
   useFocusTrap(ref, isTop && !locked)
 
-  // No backdrop → the content owns its own scrim (dialogs). Otherwise the popup layer draws it:
-  // `.dim` is the shared dimmed+blurred modal scrim; without `dim` it's a transparent click-catcher
-  // for an anchored popover (the profile card).
+  // No backdrop → the content owns its own scrim (dialogs). Otherwise the shared ModalBackdrop draws the layer:
+  // the dimmed+blurred modal scrim that scales its content in, or, without `dim`, a transparent click-catcher
+  // for an anchored popover (the profile card), which just appears.
   if (!node.options.backdrop) return <>{content}</>
-  let className = styles.backdrop
-  if (node.options.dim) className += ` ${styles.dim}`
-  if (node.options.dim && node.options.fixed) className += ` ${styles.fixed}`
-  if (node.options.dim && node.options.deep) className += ` ${styles.deep}`
-  if (node.options.className) className += ` ${node.options.className}`
+  const tone = !node.options.dim ? 'clear' : node.options.deep ? 'deep' : 'dim'
   return (
-    <div ref={ref} className={className} tabIndex={-1} onClick={() => { if (closesOnBackdrop(node.options)) close() }}>
-      {/* dim popups scale in via the pop layer; an anchored popover (dim:false) just appears. */}
-      {node.options.dim ? <div className={styles.pop}>{content}</div> : content}
-    </div>
+    <ModalBackdrop
+      ref={ref}
+      tone={tone}
+      fixed={node.options.fixed}
+      className={node.options.className}
+      style={holeStyle}
+      tabIndex={-1}
+      onClick={() => { if (closesOnBackdrop(node.options)) close() }}
+    >
+      {content}
+    </ModalBackdrop>
   )
 }
 
@@ -199,6 +228,9 @@ class PopupBoundary extends Component<{ id: number; children: ReactNode }, { fai
 export function PopupHost(): React.JSX.Element {
   const snap = useSyncExternalStore(subscribe, getSnapshot)
   const locked = useSyncExternalStore(subscribeInputLock, isInputLocked)
+  const engineWindow = useEngineWindow()
+  // A window over every popup (the shell's dialog) cuts every layer whole: each is under its owner.
+  const owner = engineWindow == null ? -1 : engineWindow.popup === OVER_EVERY_POPUP ? snap.length : snap.findIndex((n) => n.id === engineWindow.popup)
   // No DOM cancel handler here: the cancel key flows to the engine like any other input,
   // resolves to the 'Cancel' system action, and the session closes the top popup from the
   // action stream (one layered close for keyboard and gamepad alike). Pre-world, where the
@@ -207,13 +239,14 @@ export function PopupHost(): React.JSX.Element {
     <>
       {snap.map((n, i) => (
         <PopupBoundary key={n.id} id={n.id}>
-          <PopupLayer node={n} isTop={i === snap.length - 1} locked={locked} />
+          <PopupLayer node={n} isTop={i === snap.length - 1} locked={locked} hole={engineWindow != null && i <= owner ? { window: engineWindow, own: i === owner } : undefined} />
         </PopupBoundary>
       ))}
     </>
   )
 }
 
+// `secondary` is the Explorer modal's secondary-dark button (Figma explorer-modal): the HUD Button's `dark` fill.
 type DialogButtonVariant = 'primary' | 'secondary' | 'ghost'
 
 export interface DialogAction {
@@ -265,9 +298,9 @@ export function showDialog(opts: DialogOptions): Promise<string | null> {
           width={opts.width ?? 420}
           actionsEqual={opts.actionsEqual ?? opts.actions.length === 2}
           actions={opts.actions.map((a) => (
-            <Button
+            <Button appearance="hud"
               key={a.id}
-              variant={a.variant ?? 'primary'}
+              variant={a.variant === 'secondary' ? 'dark' : (a.variant ?? 'primary')}
               onClick={() => {
                 settle(a.id)
                 close()
@@ -286,23 +319,47 @@ export function showDialog(opts: DialogOptions): Promise<string | null> {
   })
 }
 
+export type ConfirmationOptions = Omit<ConfirmationDialogProps, 'onCancel' | 'onConfirm'>
+
+/** Open the ConfirmationDialog. Resolves `true` for the answer, `false` for Cancel, the scrim or Escape. */
+export function showConfirmation(opts: ConfirmationOptions): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false
+    const settle = (value: boolean): void => {
+      if (settled) return
+      settled = true
+      resolve(value)
+    }
+    openPopup(
+      (close) => (
+        <ConfirmationDialog
+          {...opts}
+          onCancel={close}
+          onConfirm={() => {
+            settle(true)
+            close()
+          }}
+        />
+      ),
+      { className: confirmation.scrim, onClose: () => settle(false) }
+    )
+  })
+}
+
 export interface ConfirmOptions {
   title: string
   body?: ReactNode
   confirmLabel?: string
   cancelLabel?: string
-  /** Variant of the confirm button (e.g. a destructive action). Defaults to primary. */
-  confirmVariant?: DialogButtonVariant
 }
 
-/** Sugar over showDialog for a two-button confirm. Resolves `true` if confirmed, `false` otherwise. */
+/** showConfirmation with no picture: `body` is the line under `title`, laid out as a block. */
 export function showConfirm(opts: ConfirmOptions): Promise<boolean> {
-  return showDialog({
-    title: opts.title,
-    body: opts.body,
-    actions: [
-      { id: 'cancel', label: opts.cancelLabel ?? 'Cancel', variant: 'ghost' },
-      { id: 'confirm', label: opts.confirmLabel ?? 'Confirm', variant: opts.confirmVariant ?? 'primary' }
-    ]
-  }).then((r) => r === 'confirm')
+  return showConfirmation({
+    text: opts.title,
+    subText: opts.body,
+    subTextBlock: true,
+    cancelLabel: opts.cancelLabel ?? 'Cancel',
+    confirmLabel: opts.confirmLabel ?? 'Confirm'
+  })
 }

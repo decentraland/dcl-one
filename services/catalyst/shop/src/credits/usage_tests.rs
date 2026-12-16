@@ -8,6 +8,14 @@
 //! over a ready and a stale index and the reconciler's CreditUsed pass. The
 //! old test's `sql_capture` lock count is not carried (no capture hook).
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
+
 use std::sync::Arc;
 
 use axum::http::{HeaderMap, StatusCode};
@@ -17,8 +25,8 @@ use sqlx::PgPool;
 use super::errors::ApiError;
 use super::store::Credits;
 use super::tests::{
-    MockBroker, OwnDatabase, app, assert_reconciles, available, call, scratch_wallet, seed_wallet,
-    send, signed_headers,
+    MockPayments, OwnDatabase, app, assert_reconciles, available, call, scratch_wallet,
+    seed_wallet, send, signed_headers,
 };
 use super::{RawSettings, Settings, SharedState, State};
 use crate::http::Outbound;
@@ -35,6 +43,8 @@ struct ChainStub {
     t_base: i64,
     logs: Vec<Value>,
     get_logs: usize,
+    /// The `address` and `topics` of the last `eth_getLogs`.
+    last_filter: Option<(Value, Value)>,
 }
 
 type SharedChain = Arc<std::sync::Mutex<ChainStub>>;
@@ -68,11 +78,15 @@ async fn chain_rpc(
                     json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32602, "message": format!("range {} exceeds limit of {}", to - from + 1, c.limit) } }),
                 );
             }
-            let address = req["params"][0]["address"][0].as_str().unwrap().to_string();
+            let filter = &req["params"][0];
+            c.last_filter = Some((filter["address"].clone(), filter["topics"].clone()));
+            let addresses = filter["address"].as_array().unwrap();
+            let topics = filter["topics"][0].as_array().unwrap();
             json!(
                 c.logs
                     .iter()
-                    .filter(|l| l["address"] == address.as_str()
+                    .filter(|l| addresses.contains(&l["address"])
+                        && topics.contains(&l["topics"][0])
                         && (from..=to).contains(&parse(&l["blockNumber"])))
                     .cloned()
                     .collect::<Vec<_>>()
@@ -110,11 +124,11 @@ fn credit_used_log(
     })
 }
 
-fn salt() -> String {
+pub(super) fn salt() -> String {
     format!("0x{}", uuid::Uuid::new_v4().simple().to_string().repeat(2))
 }
 
-fn usage_settings(
+pub(super) fn usage_settings(
     rpc: &str,
     chain_id: i64,
     contract: &str,
@@ -131,7 +145,7 @@ fn usage_settings(
     }
 }
 
-async fn authorization(
+pub(super) async fn authorization(
     pool: &PgPool,
     id: &str,
     addr: &str,
@@ -159,7 +173,7 @@ async fn balance_is(pool: &PgPool, addr: &str, want: &str) -> bool {
         .unwrap()
 }
 
-async fn auth_status(pool: &PgPool, id: &str) -> String {
+pub(super) async fn auth_status(pool: &PgPool, id: &str) -> String {
     sqlx::query_scalar("SELECT status FROM credits.authorizations WHERE id = $1")
         .bind(id)
         .fetch_one(pool)
@@ -259,6 +273,7 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
             ),
         ],
         get_logs: 0,
+        last_filter: None,
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let rpc = format!("http://{}", listener.local_addr().unwrap());
@@ -459,7 +474,7 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
             .await
             .unwrap(),
         0,
-        "without an index the clock alone decides"
+        "without an index no pledge is released"
     );
 
     // The authorize lane over the ready index, then the reconciler's CreditUsed pass.
@@ -484,7 +499,7 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
             Outbound::for_tests(),
             settings,
             Arc::new(market),
-            Arc::new(MockBroker::configured()),
+            Arc::new(MockPayments::default()),
             None,
         )
         .with_gate(Arc::new(super::settlement::FixedGate(Ok(())))),
@@ -768,11 +783,177 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
     db.drop().await;
 }
 
+/// Records that the CreditUsed index of chain 137 has folded past now, so a
+/// sweep bound to it (`Credits::with_usage_index(137)`) lapses every pledge
+/// already past its expiry. It writes the database's one cursor row of that
+/// chain (a manager's row already there keeps its contract): only on a
+/// database of the test's own.
+pub(super) async fn index_folded_past_now(pool: &PgPool) {
+    sqlx::query(
+        "INSERT INTO credits.usage_index_cursor \
+             (chain_id, contract, last_block, folded_block, folded_block_time, folded_at, full_replay_started) \
+         VALUES (137, $1, 100, 100, timezone('UTC', now()) + interval '1 hour', timezone('UTC', now()), true) \
+         ON CONFLICT (chain_id) DO UPDATE SET folded_block_time = EXCLUDED.folded_block_time",
+    )
+    .bind(format!("0x{}", "c".repeat(40)))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// The cursor row of a CreditUsed index of `contract` on chain 137 that has
+/// folded through block 1,000 of [`used_credit_index`]'s chain, whose time it
+/// carries.
+async fn folded_through_block_1000(pool: &PgPool, contract: &str) {
+    sqlx::query(
+        "INSERT INTO credits.usage_index_cursor \
+             (chain_id, contract, last_block, folded_block, folded_block_time, folded_at, full_replay_started) \
+         VALUES (137, $1, 1000, 1000, $2, $2, true)",
+    )
+    .bind(contract)
+    .bind(super::store::now() - chrono::Duration::seconds(18_000))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A pledge stays held until the CreditUsed index has read past its expiry;
+/// with no index it is never released by the clock. The credit here was
+/// signed while the index ran and used on chain shortly before it expired;
+/// the node then runs without the index. The maintenance tick keeps the
+/// pledge, so its cents stay unspendable, and once the index is back its fold
+/// debits the use in full.
+#[tokio::test]
+async fn a_pledge_signed_under_the_index_stays_held_while_the_node_runs_without_it() {
+    let Some(db) = OwnDatabase::create("usage_unindexed").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let buyer = scratch_wallet();
+    seed_wallet(&pool, &buyer.address, "0", "100").await;
+    let pledge = salt();
+    let expired = super::store::now() - chrono::Duration::minutes(1);
+    authorization(&pool, &pledge, &buyer.address, 1_000, "authorized", expired).await;
+    // Its use sits at block 1,500; the index had folded through block 1,000.
+    let index = one_used_credit_index(&pool, &buyer.address, &pledge).await;
+    folded_through_block_1000(&pool, index.settings.contract.as_deref().unwrap()).await;
+
+    let unindexed = Credits::new(pool.clone());
+    super::maintenance::run_once(&unindexed).await.unwrap();
+    assert_eq!(unindexed.expire_stale_authorizations().await.unwrap(), 0);
+    assert_eq!(
+        auth_status(&pool, &pledge).await,
+        "authorized",
+        "past its expiry by the clock, but nothing has read the chain past it"
+    );
+    let held = unindexed.spendable(&buyer.address).await.unwrap();
+    assert_eq!((held.held_cents, held.spendable_cents()), (1_000, 0));
+
+    let out = index.run_pass(None, true).await.unwrap();
+    assert!(
+        out.published && out.consumed == 1 && out.failed == 0,
+        "{out:?}"
+    );
+    assert_eq!(auth_status(&pool, &pledge).await, "consumed");
+    assert!(
+        balance_is(&pool, &buyer.address, "0").await,
+        "the use is debited in full: {}",
+        available(&pool, &buyer.address).await
+    );
+    let unpaid: i64 = sqlx::query_scalar("SELECT count(*) FROM credits.alerts WHERE kind = $1")
+        .bind(super::alerts::UNPAID_CONSUMPTION)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(unpaid, 0);
+    db.drop().await;
+}
+
+/// The bound the sweep reads moves only with a published fold. A pass with
+/// operator-plane writes off reads a use but neither folds nor publishes, a
+/// stop block short of the finalized block folds without publishing, and a
+/// replay clears the published fold: in each case a pledge past its expiry
+/// stays held. A complete pass then publishes, and the pledge lapses.
+#[tokio::test]
+async fn only_a_published_fold_moves_the_expiry_bound() {
+    let Some(db) = OwnDatabase::create("usage_bound").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let buyer = scratch_wallet();
+    seed_wallet(&pool, &buyer.address, "0", "150").await;
+    let (used, unused) = (salt(), salt());
+    // Both expire between the chain times of blocks 1,500 and 1,800.
+    let expiry = super::store::now() - chrono::Duration::seconds(16_700);
+    authorization(&pool, &used, &buyer.address, 1_000, "authorized", expiry).await;
+    authorization(&pool, &unused, &buyer.address, 500, "authorized", expiry).await;
+    let index = one_used_credit_index(&pool, &buyer.address, &used).await;
+    folded_through_block_1000(&pool, index.settings.contract.as_deref().unwrap()).await;
+    let sweep = || async {
+        Credits::new(pool.clone())
+            .with_usage_index(137)
+            .expire_stale_authorizations()
+            .await
+            .unwrap()
+    };
+    let folded = || async {
+        super::usage::cursor(&pool, 137)
+            .await
+            .unwrap()
+            .unwrap()
+            .folded_block
+    };
+
+    let out = index.run_pass(None, false).await.unwrap();
+    assert!(
+        !out.published && out.indexed_to == 1_990 && out.consumed == 0,
+        "{out:?}"
+    );
+    assert_eq!(folded().await, Some(1_000), "writes off: nothing folded");
+    assert_eq!(sweep().await, 0, "the use is read, not folded: both held");
+
+    let stopped = super::usage::UsageIndex::new(
+        Credits::new(pool.clone()).with_usage_index(137),
+        Outbound::for_tests(),
+        super::usage::Settings {
+            stop_block: Some(1_800),
+            ..index.settings.clone()
+        },
+    );
+    let out = stopped.run_pass(None, true).await.unwrap();
+    assert!(!out.published && out.consumed == 1, "{out:?}");
+    assert_eq!(auth_status(&pool, &used).await, "consumed");
+    assert_eq!(
+        folded().await,
+        Some(1_000),
+        "a stop block publishes nothing"
+    );
+    assert_eq!(sweep().await, 0);
+    assert_eq!(auth_status(&pool, &unused).await, "authorized");
+
+    super::usage::begin_replay(
+        &pool,
+        &index.settings,
+        index.settings.contract.as_deref().unwrap(),
+        1_000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(folded().await, None);
+    assert_eq!(sweep().await, 0, "a replay holds every pledge");
+    assert_eq!(auth_status(&pool, &unused).await, "authorized");
+
+    let out = index.run_pass(None, true).await.unwrap();
+    assert!(out.published, "{out:?}");
+    assert_eq!(sweep().await, 1, "folded past its expiry: now it lapses");
+    assert_eq!(auth_status(&pool, &unused).await, "expired");
+    assert_eq!(auth_status(&pool, &used).await, "consumed");
+    db.drop().await;
+}
+
 #[test]
 fn the_tick_and_the_sweep_share_one_expiry_bound() {
-    assert!(
-        super::fulfillment::OUTBOX_TICK_SQL.contains(&super::usage::expiry_bound_sql("$2", "$5"))
-    );
+    assert!(super::maintenance::TICK_SQL.contains(&super::usage::expiry_bound_sql("$1", "$4")));
 }
 
 /// `cargo test --lib credits::tests::live -- --ignored`: the CreditUsed
@@ -860,6 +1041,7 @@ async fn the_usage_pass_folds_and_publishes_only_while_the_switch_lets_it() {
             10u128.pow(19),
         )],
         get_logs: 0,
+        last_filter: None,
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let rpc = format!("http://{}", listener.local_addr().unwrap());
@@ -937,10 +1119,20 @@ async fn the_usage_pass_folds_and_publishes_only_while_the_switch_lets_it() {
 
 /// A usage index over a chain stub holding one CreditUsed log of `pledge`
 /// (10 MANA at block 1_500), for `wallet`.
-async fn one_used_credit_index(
+pub(super) async fn one_used_credit_index(
     pool: &PgPool,
     wallet: &str,
     pledge: &str,
+) -> super::usage::UsageIndex {
+    used_credit_index(pool, wallet, pledge, 10u128.pow(19)).await
+}
+
+/// [`one_used_credit_index`] with `used` wei consumed.
+pub(super) async fn used_credit_index(
+    pool: &PgPool,
+    wallet: &str,
+    pledge: &str,
+    used: u128,
 ) -> super::usage::UsageIndex {
     let chain_id: i64 = 137;
     let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
@@ -957,9 +1149,10 @@ async fn one_used_credit_index(
             wallet,
             pledge,
             10u128.pow(19),
-            10u128.pow(19),
+            used,
         )],
         get_logs: 0,
+        last_filter: None,
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let rpc = format!("http://{}", listener.local_addr().unwrap());
@@ -1018,6 +1211,128 @@ async fn a_used_credit_above_half_the_balance_debits_once_in_one_pass() {
         "the second pass debits nothing"
     );
     assert_eq!(credit_used_spends(&pool, &pledge).await, 1);
+    db.drop().await;
+}
+
+/// A job context under a lease another process has since claimed: what a
+/// pass still running after its lease moved holds.
+pub(super) async fn superseded_ctx(
+    pool: &PgPool,
+    name: &'static str,
+) -> (crate::jobs::Jobs, crate::jobs::JobContext) {
+    let namespace = format!("test-{}", uuid::Uuid::new_v4().simple());
+    let jobs = crate::jobs::Jobs::with_leases(
+        pool.clone(),
+        crate::jobs::LeaseSettings {
+            namespace: namespace.clone(),
+            ..Default::default()
+        },
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    jobs.spawn_leased(name, move |ctx: crate::jobs::JobContext| {
+        let tx = tx.clone();
+        async move {
+            let _ = tx.send(ctx.clone());
+            ctx.cancel.cancelled().await;
+            Ok(())
+        }
+    });
+    let ctx = rx.recv().await.expect("the leased body ran");
+    let claimed = sqlx::query(
+        "UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE namespace = $1 AND name = $2",
+    )
+    .bind(&namespace)
+    .bind(name)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(claimed.rows_affected(), 1);
+    (jobs, ctx)
+}
+
+/// A pass still running after another process took its lease commits no
+/// window, settles no usage and publishes no fold, and a window read on top
+/// of a block the cursor left is refused.
+#[tokio::test]
+async fn a_stale_usage_pass_commits_no_window() {
+    let Some(db) = OwnDatabase::create("usage_stale").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let wallet = scratch_wallet();
+    seed_wallet(&pool, &wallet.address, "0", "100").await;
+    let pledge = salt();
+    let later = super::store::now() + chrono::Duration::minutes(10);
+    authorization(&pool, &pledge, &wallet.address, 600, "authorized", later).await;
+    let index = one_used_credit_index(&pool, &wallet.address, &pledge).await;
+    let cursor = async || -> Option<(String, i64)> {
+        sqlx::query_as(
+            "SELECT contract, last_block FROM credits.usage_index_cursor WHERE chain_id = 137",
+        )
+        .fetch_optional(&pool)
+        .await
+        .unwrap()
+    };
+
+    let (jobs, stale) = superseded_ctx(&pool, "credits-usage-index").await;
+    let refused = format!(
+        "{:#}",
+        index.run_pass(Some(&stale), true).await.unwrap_err()
+    );
+    assert!(refused.contains("was taken again"), "{refused}");
+    let (contract, standing) = cursor().await.expect("the pass created its cursor");
+    assert!(standing < 1_500, "no window was committed: {standing}");
+    assert_eq!(auth_status(&pool, &pledge).await, "authorized");
+    assert_eq!(credit_used_spends(&pool, &pledge).await, 0);
+
+    // A window read on top of another block than the cursor's.
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(matches!(
+        super::usage::set_cursor(&mut conn, 137, &contract, standing + 7, standing + 9).await,
+        Err(sqlx::Error::RowNotFound)
+    ));
+    drop(conn);
+    assert_eq!(cursor().await, Some((contract, standing)));
+
+    // The log is indexed but not settled (the operator plane's writes held):
+    // the cursor stands at the target with an unsettled usage behind it.
+    let out = index.run_pass(None, false).await.unwrap();
+    assert!(!out.published && out.consumed == 0, "{out:?}");
+    let (_, caught_up) = cursor().await.unwrap();
+    assert!(
+        caught_up >= 1_500,
+        "the log's block is indexed: {caught_up}"
+    );
+
+    // A stale pass with nothing to index goes straight to the fold: it
+    // settles nothing and publishes nothing.
+    let refused = format!(
+        "{:#}",
+        index.run_pass(Some(&stale), true).await.unwrap_err()
+    );
+    assert!(refused.contains("was taken again"), "{refused}");
+    assert_eq!(auth_status(&pool, &pledge).await, "authorized");
+    assert_eq!(credit_used_spends(&pool, &pledge).await, 0);
+    assert!(balance_is(&pool, &wallet.address, "100").await);
+    let folded: Option<i64> = sqlx::query_scalar(
+        "SELECT folded_block FROM credits.usage_index_cursor WHERE chain_id = 137",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(folded, None, "nothing was published");
+
+    let out = index.run_pass(None, true).await.unwrap();
+    assert!(out.published && out.consumed == 1, "{out:?}");
+    assert_eq!(auth_status(&pool, &pledge).await, "consumed");
+
+    // With every log settled, the stale pass still publishes nothing.
+    let refused = format!(
+        "{:#}",
+        index.run_pass(Some(&stale), true).await.unwrap_err()
+    );
+    assert!(refused.contains("was taken again"), "{refused}");
+    jobs.shutdown(std::time::Duration::from_secs(5)).await;
     db.drop().await;
 }
 
@@ -1087,11 +1402,11 @@ async fn the_credits_jobs_carry_the_usage_index_when_it_is_configured() {
                 Outbound::for_tests(),
                 settings,
                 Arc::new(super::tests::FakeMarket::default()),
-                Arc::new(MockBroker::configured()),
+                Arc::new(MockPayments::default()),
                 None,
             ));
             let jobs = crate::jobs::Jobs::new();
-            state.spawn_jobs(&jobs);
+            state.spawn_jobs(&jobs).await;
             let names: Vec<String> = jobs.report().into_iter().map(|j| j.name).collect();
             jobs.shutdown(std::time::Duration::from_secs(5)).await;
             names
@@ -1102,4 +1417,548 @@ async fn the_credits_jobs_carry_the_usage_index_when_it_is_configured() {
     let off = names(false).await;
     assert!(!off.iter().any(|n| n == super::usage::JOB_NAME), "{off:?}");
     db.drop().await;
+}
+
+/// An index over a stub chain holding `logs` of `contract`, and the stub.
+async fn stub_index(
+    pool: &PgPool,
+    chain_id: i64,
+    contract: &str,
+    logs: Vec<Value>,
+) -> (super::usage::UsageIndex, SharedChain) {
+    let chain: SharedChain = Arc::new(std::sync::Mutex::new(ChainStub {
+        chain_id,
+        head: 2_000,
+        finalized: 1_990,
+        limit: 1_000,
+        t_base: chrono::Utc::now().timestamp() - 20_000,
+        logs,
+        get_logs: 0,
+        last_filter: None,
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rpc = format!("http://{}", listener.local_addr().unwrap());
+    let stub = axum::Router::new()
+        .route("/", axum::routing::post(chain_rpc))
+        .with_state(chain.clone());
+    tokio::spawn(async move { axum::serve(listener, stub).await.unwrap() });
+    let index = super::usage::UsageIndex::new(
+        Credits::new(pool.clone()).with_usage_index(chain_id),
+        Outbound::for_tests(),
+        usage_settings(&rpc, chain_id, contract, 50),
+    );
+    (index, chain)
+}
+
+/// `log` in transaction `tx`.
+fn in_tx(mut log: Value, tx: &str) -> Value {
+    log["transactionHash"] = json!(tx);
+    log
+}
+
+/// The NAME executor's `Executed` of a route carrying `swap` and `fee`, as
+/// the executor emits it.
+fn executed_log(executor: &str, block: u64, index: u64, tx: &str, swap: &[u8], fee: u128) -> Value {
+    use alloy_sol_types::SolValue;
+    let call = super::name_route::route::ExecutorCall {
+        target: super::name_route::route::POLYGON_TO_ETHEREUM.periphery,
+        data: swap.to_vec().into(),
+        extra: alloy_primitives::U256::from(fee).abi_encode().into(),
+    };
+    json!({
+        "address": executor,
+        "topics": [super::usage::EXECUTED_TOPIC],
+        "data": format!("0x{}", alloy_primitives::hex::encode(call.abi_encode())),
+        "blockNumber": format!("0x{block:x}"),
+        "logIndex": format!("0x{index:x}"),
+        "transactionHash": tx,
+        "blockTimestamp": null,
+        "removed": false
+    })
+}
+
+/// The manager's `CreditsUsed` closing a `useCredits` of `sender`.
+fn credits_used_log(contract: &str, block: u64, index: u64, tx: &str, sender: &str) -> Value {
+    json!({
+        "address": contract,
+        "topics": [super::usage::CREDITS_USED_TOPIC, format!("0x{:0>64}", sender.trim_start_matches("0x"))],
+        "data": format!("0x{}{}", word(10u128.pow(20)), word(10u128.pow(20))),
+        "blockNumber": format!("0x{block:x}"),
+        "logIndex": format!("0x{index:x}"),
+        "transactionHash": tx,
+        "blockTimestamp": null,
+        "removed": false
+    })
+}
+
+/// A credit spent through a NAME route issued for another authorization (or
+/// by a route this node never issued) settles as `name_route_other_credit`:
+/// debited and consumed as its purchase, with the route's NAME when known,
+/// an alert, and no feed line or purchase event. The route's own credit, and
+/// an honest purchase in a second `useCredits` of the same transaction,
+/// settle as purchases. Each reader of the settlements treats the kind as
+/// written, and a second pass moves nothing. Settlement reads only the
+/// executions, stamped with their routes when indexed: the routes' rows are
+/// purged between the index and the fold.
+#[tokio::test]
+async fn a_credit_spent_through_a_name_route_not_issued_for_it_is_flagged_not_bought() {
+    let Some(db) = OwnDatabase::create("usage_name_route").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let wallet = scratch_wallet();
+    seed_wallet(&pool, &wallet.address, "0", "3000").await;
+    let later = super::store::now() + chrono::Duration::minutes(10);
+    let (route_credit, other, honest, foreign) = (salt(), salt(), salt(), salt());
+    for (id, cents) in [
+        (&route_credit, 1_000),
+        (&other, 500),
+        (&honest, 300),
+        (&foreign, 200),
+    ] {
+        authorization(&pool, id, &wallet.address, cents, "authorized", later).await;
+        sqlx::query(
+            "INSERT INTO credits.authorization_lines (authorization_id, position, quoted_cents, charged_cents, sale_kind, asset_kind, asset_chain_id, asset_contract, contract_address, item_id) \
+             VALUES ($1, 0, $2, $2, 'primary_mint', 'wearable', 137, '0x00000000000000000000000000000000000000c1', '0x00000000000000000000000000000000000000c1', '7')",
+        )
+        .bind(id)
+        .bind(cents)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let chain_id = 137i64;
+    // The manager the registry pairs with the (test) executor.
+    let contract = format!("{:#x}", crate::policy_entry::DCL_ONE_POLYGON_MANAGER);
+    let executor = format!("{:#x}", super::name_route::TEST_EXECUTOR);
+    let (swap, fee) = (vec![7u8; 100], 12_505_475_327_361_825_191u128);
+    let data = super::name_route::route::execute_data(
+        super::name_route::route::POLYGON_TO_ETHEREUM.periphery,
+        &swap,
+        alloy_primitives::U256::from(fee),
+    );
+    let data_hash = format!("{:#x}", super::name_route::route::data_hash(&data));
+    sqlx::query(
+        "INSERT INTO credits.name_routes (call_hash, sender, chain_id, manager, name, quote_id, expires_at, authorization_id, data_hash) \
+         VALUES ($1, $2, 137, $3, 'routename', 'q-1', $4, $5, $6)",
+    )
+    .bind(format!("0x{}", "ab".repeat(32)))
+    .bind(&wallet.address)
+    .bind(&contract)
+    .bind(later)
+    .bind(&route_credit)
+    .bind(&data_hash)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let tx = |n: u64| format!("0x{n:064x}");
+    let used = |block: u64, index: u64, credit: &str, t: u64| {
+        in_tx(
+            credit_used_log(
+                &contract,
+                block,
+                index,
+                &wallet.address,
+                credit,
+                10u128.pow(20),
+                10u128.pow(19),
+            ),
+            &tx(t),
+        )
+    };
+    let logs = vec![
+        // One transaction, two useCredits: the route paid with another
+        // credit, then an honest purchase.
+        executed_log(&executor, 1_500, 0, &tx(1), &swap, fee),
+        used(1_500, 1, &other, 1),
+        credits_used_log(&contract, 1_500, 2, &tx(1), &wallet.address),
+        used(1_500, 3, &honest, 1),
+        credits_used_log(&contract, 1_500, 4, &tx(1), &wallet.address),
+        // The route paid with the credit it was issued for.
+        executed_log(&executor, 1_501, 0, &tx(2), &swap, fee),
+        used(1_501, 1, &route_credit, 2),
+        credits_used_log(&contract, 1_501, 2, &tx(2), &wallet.address),
+        // A route this node never issued.
+        executed_log(&executor, 1_502, 0, &tx(3), &[8u8; 100], fee),
+        used(1_502, 1, &foreign, 3),
+        credits_used_log(&contract, 1_502, 2, &tx(3), &wallet.address),
+    ];
+    let (index, chain) = stub_index(&pool, chain_id, &contract, logs).await;
+    let mut captured = super::events::capture::events();
+    assert!(index.credits.attach_revenue_events(captured.events.clone()));
+
+    // Indexed, not folded yet.
+    let out = index.run_pass(None, false).await.unwrap();
+    assert!(!out.published && out.consumed == 0, "{out:?}");
+    let (addresses, topics) = chain.lock().unwrap().last_filter.clone().unwrap();
+    assert_eq!(addresses, json!([contract, executor]));
+    assert_eq!(
+        topics,
+        json!([[
+            super::usage::CREDIT_USED_TOPIC,
+            super::usage::CREDITS_USED_TOPIC,
+            super::usage::EXECUTED_TOPIC
+        ]])
+    );
+    let stamps: Vec<(Vec<String>, Option<String>)> = sqlx::query_as(
+        "SELECT route_authorizations, route_name FROM credits.name_route_executions ORDER BY block_number",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stamps,
+        [
+            (vec![route_credit.clone()], Some("routename".to_string())),
+            (vec![route_credit.clone()], Some("routename".to_string())),
+            (vec![], None),
+        ],
+        "each execution carries the routes issued for its call, and none for a call this node never signed"
+    );
+    // The tick purges a route a day past its expiry: settlement no longer
+    // needs its row.
+    sqlx::query("DELETE FROM credits.name_routes")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let out = index.run_pass(None, true).await.unwrap();
+    assert!(
+        out.published && out.consumed == 4 && out.failed == 0,
+        "{out:?}"
+    );
+    let executions: Vec<(i64, i32, String, i32, String, String)> = sqlx::query_as(
+        "SELECT block_number, log_index, sender, credits_used_log_index, data_hash, fee_wei::text \
+         FROM credits.name_route_executions ORDER BY block_number",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(executions.len(), 3);
+    assert_eq!(
+        executions[0],
+        (
+            1_500,
+            0,
+            wallet.address.clone(),
+            2,
+            data_hash.clone(),
+            fee.to_string()
+        ),
+        "the execution is closed by its own call's CreditsUsed, not the second call's"
+    );
+    let settled: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT authorization_id, kind, route_name FROM credits.usage_settlements ORDER BY block_number, log_index",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let flagged = super::settlement::NAME_ROUTE_OTHER_CREDIT.to_string();
+    assert_eq!(
+        settled,
+        vec![
+            (
+                other.clone(),
+                flagged.clone(),
+                Some("routename".to_string())
+            ),
+            (honest.clone(), "purchase".to_string(), None),
+            (route_credit.clone(), "purchase".to_string(), None),
+            (foreign.clone(), flagged, None),
+        ]
+    );
+    // Every credit is debited as its purchase: 100 + 50 + 30 + 20 credits.
+    assert!(balance_is(&pool, &wallet.address, "2800").await);
+    for id in [&route_credit, &other, &honest, &foreign] {
+        assert_eq!(auth_status(&pool, id).await, "consumed");
+    }
+    let alerted = |kind: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let mut salts: Vec<String> =
+                sqlx::query_scalar("SELECT payload->>'salt' FROM credits.alerts WHERE kind = $1")
+                    .bind(kind)
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            salts.sort();
+            salts
+        }
+    };
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v
+    };
+    assert_eq!(
+        alerted(super::alerts::NAME_ROUTE_OTHER_CREDIT).await,
+        sorted(vec![other.clone(), foreign.clone()])
+    );
+    assert_eq!(
+        alerted(super::alerts::PURCHASE_SETTLED).await,
+        sorted(vec![honest.clone(), route_credit.clone()]),
+        "the feed reports only what was bought"
+    );
+    let mut fired = Vec::new();
+    while let Some(event) = captured.next(std::time::Duration::from_millis(300)).await {
+        assert_eq!(event["event"], super::events::USD_PURCHASE_SETTLED);
+        fired.push(event["body"]["salt"].as_str().unwrap().to_string());
+    }
+    assert_eq!(
+        sorted(fired),
+        sorted(vec![honest.clone(), route_credit.clone()])
+    );
+
+    // The readers.
+    let history = index
+        .credits
+        .purchases_history(&wallet.address, true, 200, 0)
+        .await
+        .unwrap();
+    let line = |id: &str| {
+        history
+            .purchases
+            .iter()
+            .find(|p| p.salt == id)
+            .cloned()
+            .unwrap()
+    };
+    let paid_route = line(&other);
+    assert_eq!(
+        (
+            paid_route.registered_name.as_deref(),
+            paid_route.trade_id.as_deref(),
+            paid_route.contract_address.as_deref(),
+            paid_route.item_id.as_deref(),
+            paid_route.status
+        ),
+        (Some("routename"), None, None, None, "SETTLED"),
+        "the credit reads as the NAME registration it paid, not as its item"
+    );
+    assert_eq!(line(&foreign).registered_name, None, "a route of no row's");
+    let day = super::store::now().date();
+    let figures = super::daily_summary::figures(&index.credits, day, super::store::now())
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            &figures["purchases"]["items"],
+            &figures["purchases"]["checkouts"],
+            &figures["purchases"]["buyers"],
+            &figures["purchases"]["credits"]
+        ),
+        (&json!(2), &json!(2), &json!(1), &json!("200")),
+        "a flagged spend is no item, checkout or buyer, but its credits are spent: {figures}"
+    );
+    let (audit, _) = index
+        .credits
+        .report_purchase_audit(
+            Some(&wallet.address),
+            super::purchase_audit::AuditSort::SettledAt,
+            false,
+            50,
+            0,
+        )
+        .await
+        .unwrap();
+    let reserved: i64 = audit.iter().map(|t| t.reserved_usd_cents).sum();
+    assert_eq!(
+        reserved, 2_000,
+        "the audit sums every debit, the flagged ones too"
+    );
+    let snapshot = super::metrics::Snapshot::read(&index.credits)
+        .await
+        .unwrap();
+    assert_eq!(snapshot.usages_unpaid, 0, "a flagged log is settled");
+    assert_eq!(
+        alerted(super::alerts::CAP_NEAR_LIMIT).await.len(),
+        4,
+        "the cap alert sums the flagged spend's MANA too"
+    );
+
+    let again = index.run_pass(None, true).await.unwrap();
+    assert!(again.published && again.consumed == 0, "{again:?}");
+    assert!(balance_is(&pool, &wallet.address, "2800").await);
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM credits.usage_settlements")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 4, "a second pass settles nothing again");
+    assert_eq!(
+        alerted(super::alerts::NAME_ROUTE_OTHER_CREDIT).await.len(),
+        2
+    );
+    db.drop().await;
+}
+
+/// Without a NAME executor in the registry the request is the manager's
+/// CreditUsed logs alone, as before routes.
+#[tokio::test]
+async fn without_a_listed_executor_the_index_asks_for_credit_used_alone() {
+    let Some(db) = OwnDatabase::create("usage_no_executor").await else {
+        return;
+    };
+    let contract = format!("{:#x}", crate::policy_entry::DCL_ONE_POLYGON_MANAGER);
+    let (index, chain) = stub_index(&db.pool, 137, &contract, vec![]).await;
+    let index = index.with_name_executors(vec![]);
+    index.run_pass(None, true).await.unwrap();
+    let (addresses, topics) = chain.lock().unwrap().last_filter.clone().unwrap();
+    assert_eq!(addresses, json!([contract]));
+    assert_eq!(topics, json!([[super::usage::CREDIT_USED_TOPIC]]));
+    db.drop().await;
+}
+
+/// The index reads the executor the registry pairs with its own manager, and
+/// none for another manager on the same chain: that executor's `Executed`
+/// would arrive in calls whose `CreditsUsed` this index never asks for.
+#[tokio::test]
+async fn the_index_reads_only_the_executor_paired_with_its_manager() {
+    let paired = format!("{:#x}", crate::policy_entry::DCL_ONE_POLYGON_MANAGER);
+    let other = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let executor = format!("{:#x}", super::name_route::TEST_EXECUTOR);
+    for (contract, addresses, topics) in [
+        (
+            &paired,
+            json!([paired, executor]),
+            json!([[
+                super::usage::CREDIT_USED_TOPIC,
+                super::usage::CREDITS_USED_TOPIC,
+                super::usage::EXECUTED_TOPIC
+            ]]),
+        ),
+        (
+            &other,
+            json!([other]),
+            json!([[super::usage::CREDIT_USED_TOPIC]]),
+        ),
+    ] {
+        let Some(db) = OwnDatabase::create("usage_paired_executor").await else {
+            return;
+        };
+        let (index, chain) = stub_index(&db.pool, 137, contract, vec![]).await;
+        index.run_pass(None, true).await.unwrap();
+        let filter = chain.lock().unwrap().last_filter.clone().unwrap();
+        assert_eq!(filter, (addresses, topics), "{contract}");
+        db.drop().await;
+    }
+}
+
+/// The tick purges a route only once the index has read past its expiry: a
+/// route whose expiry the index hasn't reached is kept, so its execution,
+/// indexed after, still carries it, and its own credit settles as the purchase.
+#[tokio::test]
+async fn the_tick_keeps_a_route_the_index_has_not_read_past() {
+    let Some(db) = OwnDatabase::create("usage_name_route_purge").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let wallet = scratch_wallet();
+    seed_wallet(&pool, &wallet.address, "0", "3000").await;
+    let later = super::store::now() + chrono::Duration::minutes(10);
+    let route_credit = salt();
+    authorization(
+        &pool,
+        &route_credit,
+        &wallet.address,
+        1_000,
+        "authorized",
+        later,
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO credits.authorization_lines (authorization_id, position, quoted_cents, charged_cents, sale_kind, asset_kind, asset_chain_id, asset_contract, contract_address, item_id) \
+         VALUES ($1, 0, 1000, 1000, 'primary_mint', 'wearable', 137, '0x00000000000000000000000000000000000000c1', '0x00000000000000000000000000000000000000c1', '7')",
+    )
+    .bind(&route_credit)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let contract = format!("{:#x}", crate::policy_entry::DCL_ONE_POLYGON_MANAGER);
+    let executor = format!("{:#x}", super::name_route::TEST_EXECUTOR);
+    let (swap, fee) = (vec![7u8; 100], 12_505_475_327_361_825_191u128);
+    let data = super::name_route::route::execute_data(
+        super::name_route::route::POLYGON_TO_ETHEREUM.periphery,
+        &swap,
+        alloy_primitives::U256::from(fee),
+    );
+    // Expired two days ago: past the purge's day, not past what the index has read.
+    sqlx::query(
+        "INSERT INTO credits.name_routes (call_hash, sender, chain_id, manager, name, quote_id, expires_at, authorization_id, data_hash) \
+         VALUES ($1, $2, 137, $3, 'routename', 'q-1', timezone('UTC', now()) - interval '2 days', $4, $5)",
+    )
+    .bind(format!("0x{}", "ab".repeat(32)))
+    .bind(&wallet.address)
+    .bind(&contract)
+    .bind(&route_credit)
+    .bind(format!("{:#x}", super::name_route::route::data_hash(&data)))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let tx = format!("0x{:064x}", 1);
+    let logs = vec![
+        executed_log(&executor, 1_501, 0, &tx, &swap, fee),
+        in_tx(
+            credit_used_log(
+                &contract,
+                1_501,
+                1,
+                &wallet.address,
+                &route_credit,
+                10u128.pow(20),
+                10u128.pow(19),
+            ),
+            &tx,
+        ),
+        credits_used_log(&contract, 1_501, 2, &tx, &wallet.address),
+    ];
+    let (index, _chain) = stub_index(&pool, 137, &contract, logs).await;
+
+    let routes = async || -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM credits.name_routes")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    super::maintenance::run_once(&index.credits).await.unwrap();
+    assert_eq!(
+        routes().await,
+        1,
+        "kept: the index has read nothing past its expiry"
+    );
+
+    let out = index.run_pass(None, true).await.unwrap();
+    assert!(out.consumed >= 1, "{out:?}");
+    let settled: Vec<(String, String)> =
+        sqlx::query_as("SELECT authorization_id, kind FROM credits.usage_settlements")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        settled,
+        [(route_credit.clone(), "purchase".to_string())],
+        "its own credit settles as the purchase"
+    );
+
+    // A cursor of another manager speaks for nothing here: nothing is purged.
+    sqlx::query("UPDATE credits.usage_index_cursor SET contract = '0x00000000000000000000000000000000000000ff', folded_block_time = timezone('UTC', now())")
+        .execute(&pool)
+        .await
+        .unwrap();
+    super::maintenance::run_once(&index.credits).await.unwrap();
+    assert_eq!(
+        routes().await,
+        1,
+        "a cursor of another manager purges nothing"
+    );
+
+    // Once its own index has read past it, the route goes.
+    sqlx::query("UPDATE credits.usage_index_cursor SET contract = $1, folded_block_time = timezone('UTC', now())")
+        .bind(&contract)
+        .execute(&pool)
+        .await
+        .unwrap();
+    super::maintenance::run_once(&index.credits).await.unwrap();
+    assert_eq!(
+        routes().await,
+        0,
+        "purged once the index read a day past its expiry"
+    );
 }

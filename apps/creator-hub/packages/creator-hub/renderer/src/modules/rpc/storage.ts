@@ -3,10 +3,11 @@ import { RPC, type Transport } from '@dcl/mini-rpc';
 import { debounceByKey } from '/shared/utils';
 import { fs } from '#preload';
 
-import { type Callbacks, getPath, type RPCInfo } from './';
+import { type Callbacks, getPath, getWritablePath, type RPCInfo } from './';
 
 export enum Method {
   READ_FILE = 'read_file',
+  READ_FILE_RANGE = 'read_file_range',
   WRITE_FILE = 'write_file',
   EXISTS = 'exists',
   DELETE = 'delete',
@@ -18,6 +19,11 @@ export enum Method {
 export type Params = {
   [Method.READ_FILE]: {
     path: string;
+  };
+  [Method.READ_FILE_RANGE]: {
+    path: string;
+    offset: number;
+    length: number;
   };
   [Method.WRITE_FILE]: {
     path: string;
@@ -42,6 +48,7 @@ export type Params = {
 
 export type Result = {
   [Method.READ_FILE]: Buffer;
+  [Method.READ_FILE_RANGE]: Buffer;
   [Method.WRITE_FILE]: void;
   [Method.DELETE]: void;
   [Method.RMDIR]: void;
@@ -61,7 +68,7 @@ export class StorageRPC extends RPC<Method, Params, Result> {
 
     // Common write function
     const writeFile = async ({ path, content }: Params[Method.WRITE_FILE]) => {
-      await fs.writeFile(await getPath(path, params.project), content as any);
+      await fs.writeFile(await getWritablePath(path, params.project), content as any);
       await cbs.writeFile?.(params, { path, content });
     };
 
@@ -85,16 +92,20 @@ export class StorageRPC extends RPC<Method, Params, Result> {
       return file;
     });
 
+    this.handle('read_file_range', async ({ path, offset, length }) => {
+      return fs.readFileRange(await getPath(path, params.project), offset, length);
+    });
+
     this.handle('exists', async ({ path }) => {
       return fs.exists(await getPath(path, params.project));
     });
 
     this.handle('delete', async ({ path }) => {
-      await fs.rm(await getPath(path, params.project));
+      await fs.rm(await getWritablePath(path, params.project));
     });
 
     this.handle('rmdir', async ({ path }) => {
-      await fs.rmdir(await getPath(path, params.project));
+      await fs.rmdir(await getWritablePath(path, params.project));
     });
 
     this.handle('list', async ({ path }) => {

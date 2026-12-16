@@ -173,7 +173,8 @@ pub(super) async fn record(
             WHERE h.channel='events' AND h.subject=$2 AND h.kind='edited' AND h.edit_bucket>=date_trunc('minute',$6::timestamp)-interval '1 minute' \
               AND h.created_at>$6-interval '60 seconds')) ON CONFLICT DO NOTHING")
         .bind(Uuid::new_v4()).bind(event_id).bind(kind).bind(event)
-        .bind(creator).bind(at).execute(&mut **tx).await?;
+        .bind(creator).bind(at)
+        .execute(&mut **tx).await?;
     Ok(())
 }
 
@@ -519,6 +520,7 @@ mod tests {
         Endpoints {
             events: endpoint.map(str::to_owned),
             places: None,
+            places_ingestion: None,
         }
     }
 

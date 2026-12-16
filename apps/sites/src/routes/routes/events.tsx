@@ -3,7 +3,7 @@ import { useState } from "react";
 import { type ShouldRevalidateFunctionArgs } from "react-router";
 import { HydrationBoundary } from "@tanstack/react-query";
 import SitesLayout from "@/features/components/chrome/SitesLayout";
-import type { SitesLocaleHandle } from "@dcl/one-ui/apps/sites/chrome/sites-locale";
+import type { SitesLocaleHandle } from "@dcl/one-ui";
 
 import { detectPlatform } from "@/features/download/options";
 import { EventsLocaleProvider, useEventsFooterCopy } from "@/features/events/locale";
@@ -123,6 +123,9 @@ function EventsRoute({ loaderData }: Route.ComponentProps) {
     origin:
       loaderData?.origin ??
       (typeof window === "undefined" ? "" : window.location.origin),
+    pageOrigin:
+      loaderData?.pageOrigin ??
+      (typeof window === "undefined" ? "" : window.location.origin),
     initial: loaderData
       ? { now: loaderData.now, unavailable: loaderData.unavailable }
       : null,
@@ -130,12 +133,13 @@ function EventsRoute({ loaderData }: Route.ComponentProps) {
   // My Events (`?tab=my`) is a view of this page: EventsView swaps the All Events section for it.
   return (
     <HydrationBoundary state={loaderData?.dehydratedState ?? undefined}>
-      <SitesLayout active="whatson" headerSurface="overlay" overlayNav footerCopy={footerCopy}>
+      <SitesLayout active="whatson" shadeOnScroll headerSurface="overlay" overlayNav footerCopy={footerCopy}>
         <EventAdminTabs active="events" />
         <EventsView
           sid={first.sid}
           platform={first.platform}
           origin={first.origin}
+          pageOrigin={first.pageOrigin}
           initial={first.initial}
         />
       </SitesLayout>

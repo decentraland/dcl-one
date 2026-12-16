@@ -145,11 +145,18 @@ pub struct Limits {
 
 impl Iap {
     /// `None` without `APPLE_BUNDLE_ID`; a partial configuration refuses to start.
-    pub fn parse(raw: RawSettings) -> anyhow::Result<Option<Arc<Self>>> {
+    pub fn parse(raw: RawSettings, chain_id: i64) -> anyhow::Result<Option<Arc<Self>>> {
         let Some(bundle_id) = raw.bundle_id.filter(|s| !s.trim().is_empty()) else {
             return Ok(None);
         };
         let environment = Environment::parse(raw.environment.as_deref())?;
+        let required = match environment {
+            Environment::Production => super::usage::CHAIN_POLYGON,
+            Environment::Sandbox => super::usage::CHAIN_AMOY,
+        };
+        if chain_id != required {
+            anyhow::bail!("APPLE_ENVIRONMENT does not match the credits chain");
+        }
         let dir = raw
             .root_certs_dir
             .filter(|s| !s.trim().is_empty())
@@ -324,6 +331,7 @@ pub enum Reverser<'a> {
     /// its own id and Apple's `signedDate`, audited as `actor`.
     Operator {
         notice: Notice<'a>,
+        expected_refund: Option<&'a str>,
         actor: &'a str,
     },
 }
@@ -361,6 +369,8 @@ pub struct Purchase<'a> {
     /// `None` (an operator credit only): the held row's quantity, else 1.
     pub quantity: Option<i64>,
     pub revoked: bool,
+    pub refund_share: Option<i64>,
+    pub expected_refund: Option<&'a str>,
     pub channel: Channel<'a>,
     /// The notification that delivered it, if any.
     pub notice: Option<Notice<'a>>,
@@ -424,6 +434,8 @@ pub enum CreditOutcome {
         credits: i64,
         already: bool,
     },
+    /// An operator settled the unissued part of a specific partial refund.
+    Residual(String),
     /// Apple's signed transaction is revoked.
     Revoked,
     /// The transaction was refunded; it is never credited.
@@ -480,6 +492,9 @@ pub struct HeldPurchase {
     pub address: Option<String>,
     pub app_account_token: Option<String>,
     pub reason: String,
+    pub refund_ref: Option<String>,
+    pub disputed_share: Option<i64>,
+    pub refund_share: Option<i64>,
     pub created_at: chrono::NaiveDateTime,
 }
 
@@ -654,6 +669,26 @@ fn revocation_reason(transaction_id: &str) -> String {
 }
 
 impl Credits {
+    // Shop is the sole consumer. Never put these in the legacy webhook's
+    // pending queue, including on an older replica during a rolling upgrade.
+    async fn apple_activity(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        kind: &str,
+        key: &str,
+        address: &str,
+        credits: &str,
+        shortfall: &str,
+    ) -> Result<(), ApiError> {
+        sqlx::query("INSERT INTO credits.alerts (kind, dedupe_key, payload, status, finished_at)
+            VALUES ($1,$2,$3,'skipped',timezone('UTC', now()))")
+            .bind(kind)
+            .bind(key)
+            .bind(json!({"address":address,"credits":credits,"production":self.apple_production,"shortfall":shortfall}))
+            .execute(conn).await?;
+        Ok(())
+    }
+
     /// Purchases credited by this node or imported, refunded or not; held ones are not counted.
     pub async fn iap_totals<'e, E: sqlx::PgExecutor<'e>>(
         executor: E,
@@ -693,18 +728,40 @@ impl Credits {
         lock(&mut tx, &grant_key(p.transaction_id)).await?;
         claim(&mut tx, p.notice).await?;
         let existing = sqlx::query(
-            "SELECT status, address, floor(credits)::bigint AS credits, product_id, quantity, \
+            "SELECT status, address, floor(credits)::bigint AS credits, product_id, quantity, app_account_token,
+                    refund_ref, original_transaction_id, (status='refunded' AND credited_by IS NULL
+                    AND NOT refund_from_import AND disputed_share IS NULL AND COALESCE(refund_share,100000)<100000) AS residual, \
                     refunded_at IS NOT NULL AS refunded \
              FROM credits.iap_transactions WHERE transaction_id = $1",
         )
         .bind(p.transaction_id)
         .fetch_optional(&mut *tx)
         .await?;
+        // A stale request must never become an ordinary operator grant.
+        if let Some(reference) = p.expected_refund
+            && (!matches!(p.channel, Channel::Operator(_))
+                || !existing.as_ref().is_some_and(|r| {
+                    r.get::<bool, _>("residual")
+                        && r.get::<Option<String>, _>("refund_ref").as_deref() == Some(reference)
+                }))
+        {
+            return Err(ApiError::conflict(
+                "no unsettled partial refund matches this reference",
+            ));
+        }
         let mut held_for = None;
         let mut held_as: Option<(String, Option<i64>)> = None;
         if let Some(row) = existing {
             let status: String = row.get("status");
             let address: Option<String> = row.get("address");
+            if matches!(status.as_str(), "paid" | "imported")
+                && let (Some(expected), Some(actual)) = (p.address, address.as_deref())
+                && expected != actual
+            {
+                return Err(ApiError::conflict(
+                    "App Store transaction has another owner",
+                ));
+            }
             let settled = match (status.as_str(), address) {
                 ("paid" | "imported", Some(_)) if p.revoked => Some(CreditOutcome::Revoked),
                 ("imported", Some(_)) if row.get::<bool, _>("refunded") => {
@@ -715,7 +772,25 @@ impl Credits {
                     credits: row.get::<Option<i64>, _>("credits").unwrap_or(0),
                     already: true,
                 }),
-                ("held", address) => {
+                ("held" | "refunded", address)
+                    if status == "held" || p.expected_refund.is_some() =>
+                {
+                    if let (Some(stored), Some(given)) = (
+                        row.get::<Option<String>, _>("original_transaction_id"),
+                        p.original_transaction_id,
+                    ) && stored != given
+                    {
+                        return Err(ApiError::conflict("original transaction id does not match"));
+                    }
+                    if let (Some(wallet), Some(token)) =
+                        (p.address, row.get::<Option<String>, _>("app_account_token"))
+                        && !token.eq_ignore_ascii_case(wallet)
+                        && !token.eq_ignore_ascii_case(&super::apple::account_token(wallet))
+                    {
+                        return Err(ApiError::conflict(
+                            "the signed transaction names another wallet",
+                        ));
+                    }
                     held_for = address;
                     held_as = Some((row.get("product_id"), row.get("quantity")));
                     None
@@ -739,18 +814,31 @@ impl Credits {
                 tx.commit().await?;
                 return Ok(CreditOutcome::Revoked);
             }
-            // Recorded, so a later delivery of the same purchase is not credited either.
+            if let Some(ms) = p.signed_date_ms {
+                let evidence = Notice {
+                    uuid: "apple-device",
+                    signed_date_ms: ms,
+                };
+                if !record_decision(&mut tx, p.transaction_id, Decision::Refund, Some(evidence))
+                    .await?
+                {
+                    tx.commit().await?;
+                    return Ok(CreditOutcome::Revoked);
+                }
+            }
+            // Partial revocations remain visible for reconciliation even before a grant.
             sqlx::query(
                 "INSERT INTO credits.iap_transactions AS t \
-                     (transaction_id, original_transaction_id, product_id, status, refund_ref, refund_reason, refunded_at) \
-                 VALUES ($1, $2, $3, 'refunded', 'apple', 'revoked when received', timezone('UTC', now())) \
+                     (transaction_id, original_transaction_id, product_id, status, refund_ref, refund_reason, refunded_at, refund_share, address, app_account_token, quantity) \
+                 VALUES ($1, $2, $3, 'refunded', 'device:' || gen_random_uuid()::text, 'revoked when received', timezone('UTC', now()),$4,$5,$6,$7) \
                  ON CONFLICT (transaction_id) DO UPDATE SET status = 'refunded', held_reason = NULL, \
-                     refund_ref = EXCLUDED.refund_ref, refund_reason = EXCLUDED.refund_reason, \
+                     refund_ref = EXCLUDED.refund_ref, refund_reason = EXCLUDED.refund_reason, refund_share=EXCLUDED.refund_share, \
                      refunded_at = EXCLUDED.refunded_at, updated_at = timezone('UTC', now())",
             )
             .bind(p.transaction_id)
             .bind(p.original_transaction_id)
             .bind(p.product_id)
+            .bind(p.refund_share).bind(p.address).bind(p.app_account_token).bind(p.quantity)
             .execute(&mut *tx)
             .await?;
             tx.commit().await?;
@@ -768,7 +856,9 @@ impl Credits {
         };
         // An operator credits a held purchase as Apple signed it, never as the request names it.
         if let (Channel::Operator(_), Some((product, quantity))) = (p.channel, &held_as)
-            && (product != p.product_id || p.quantity.is_some_and(|q| Some(q) != *quantity))
+            && (quantity.is_none()
+                || product != p.product_id
+                || p.quantity.is_some_and(|q| Some(q) != *quantity))
         {
             return Err(ApiError::conflict(format!(
                 "this transaction is held for {product} with quantity {}",
@@ -811,12 +901,12 @@ impl Credits {
                  (transaction_id, original_transaction_id, product_id, address, credits, amount_cents, quantity, status, credited_by) \
              VALUES ($1, $2, $3, $4, $5::numeric, $6, $7, 'paid', $8) \
              ON CONFLICT (transaction_id) DO UPDATE SET \
-                 original_transaction_id = COALESCE(EXCLUDED.original_transaction_id, t.original_transaction_id), \
+                 original_transaction_id = COALESCE(t.original_transaction_id, EXCLUDED.original_transaction_id), \
                  product_id = EXCLUDED.product_id, address = EXCLUDED.address, credits = EXCLUDED.credits, \
-                 amount_cents = EXCLUDED.amount_cents, quantity = EXCLUDED.quantity, status = 'paid', \
+                 amount_cents = EXCLUDED.amount_cents, quantity = EXCLUDED.quantity, status = CASE WHEN $9::text IS NULL THEN 'paid' ELSE 'refunded' END, \
                  credited_by = EXCLUDED.credited_by, held_reason = NULL, \
                  created_at = timezone('UTC', now()), updated_at = timezone('UTC', now()) \
-             WHERE t.status = 'held'",
+             WHERE t.status = 'held' OR (t.status='refunded' AND t.credited_by IS NULL AND t.refund_ref=$9)",
         )
         .bind(p.transaction_id)
         .bind(p.original_transaction_id)
@@ -826,6 +916,7 @@ impl Credits {
         .bind(cents)
         .bind(quantity)
         .bind(p.channel.as_str())
+        .bind(p.expected_refund)
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -838,23 +929,67 @@ impl Credits {
             "productId": p.product_id,
             "quantity": quantity,
             "creditedBy": p.channel.as_str(),
+            "expectedRefundId": p.expected_refund,
         });
         let key = grant_key(p.transaction_id);
-        self.admin_grant_credits_in_tx(
-            &mut tx,
-            GrantRequest {
-                address: &address,
-                amount: &credits.to_string(),
-                kind: "purchase",
-                reason: Some("app store purchase"),
-                actor: Some(p.channel.actor().name()),
-                idempotency_key: Some(&key),
-                detail: &detail,
-                studio_name: None,
-            },
-        )
-        .await?;
+        let grant = self
+            .admin_grant_credits_in_tx(
+                &mut tx,
+                GrantRequest {
+                    address: &address,
+                    amount: &credits.to_string(),
+                    kind: "purchase",
+                    reason: Some("app store purchase"),
+                    actor: Some(p.channel.actor().name()),
+                    idempotency_key: Some(&key),
+                    detail: &detail,
+                    studio_name: None,
+                },
+            )
+            .await?;
+        if grant.replayed {
+            return Err(ApiError::conflict("App Store grant key is already in use"));
+        }
+        let mut net = credits.to_string();
+        if p.expected_refund.is_some() {
+            // Keep the gross grant for reconciliation. Record the original refund
+            // in the same commit, so a later reversal restores only this debit.
+            let (debit, remaining): (String, String) = sqlx::query_as(
+                "UPDATE credits.iap_transactions SET
+                   revoked_credits=trim_scale(round(credits*refund_share/100000,2)),
+                   refunded_cents=round(amount_cents::numeric*refund_share/100000.0)::bigint
+                 WHERE transaction_id=$1
+                 RETURNING revoked_credits::text, trim_scale(credits-revoked_credits)::text",
+            )
+            .bind(p.transaction_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if debit != "0" {
+                let revoked = self
+                    .revoke_in_tx(
+                        &mut tx,
+                        &address,
+                        &debit,
+                        &key,
+                        "prior App Store refund",
+                        &detail,
+                        p.channel.actor().name(),
+                    )
+                    .await?;
+                if revoked.has_shortfall || revoked.uncovered {
+                    return Err(ApiError::conflict("cannot settle prior App Store refund"));
+                }
+            }
+            net = remaining;
+        }
+        if net != "0" {
+            self.apple_activity(&mut tx, "iap_credited", &key, &address, &net, "0")
+                .await?;
+        }
         tx.commit().await?;
+        if p.expected_refund.is_some() {
+            return Ok(CreditOutcome::Residual(net));
+        }
         Ok(CreditOutcome::Credited {
             address,
             credits,
@@ -871,7 +1006,7 @@ impl Credits {
     pub async fn refund_iap(
         &self,
         transaction_id: &str,
-        product_id: Option<&str>,
+        signed: Option<&super::apple::Transaction>,
         refund_ref: &str,
         reason: &str,
         percentage: Option<i64>,
@@ -914,16 +1049,21 @@ impl Credits {
             return Ok(RefundOutcome::Superseded);
         }
         let Some(row) = row else {
-            if let Some(product_id) = product_id {
+            if let Some(receipt) = signed {
                 sqlx::query(
                     "INSERT INTO credits.iap_transactions \
-                         (transaction_id, product_id, status, refund_ref, refund_reason, refunded_at, refund_refs) \
-                     VALUES ($1, $2, 'refunded', $3, $4, timezone('UTC', now()), ARRAY[$3])",
+                         (transaction_id, product_id, status, refund_ref, refund_reason, refunded_at, refund_refs, refund_share, \
+                         original_transaction_id, app_account_token, quantity) \
+                     VALUES ($1, $2, 'refunded', $3, $4, timezone('UTC', now()), ARRAY[$3], $5,$6,$7,$8)",
                 )
                 .bind(transaction_id)
-                .bind(product_id)
+                .bind(&receipt.product_id)
                 .bind(refund_ref)
                 .bind(reason)
+                .bind(percentage)
+                .bind(&receipt.original_transaction_id)
+                .bind(receipt.app_account_token.as_ref().map(|t|t.to_ascii_lowercase()))
+                .bind(receipt.quantity)
                 .execute(&mut *tx)
                 .await?;
             }
@@ -938,7 +1078,7 @@ impl Credits {
             ("held", address) => {
                 sqlx::query(
                     "UPDATE credits.iap_transactions \
-                     SET status = 'refunded', held_reason = NULL, refund_ref = $2, refund_reason = $3, \
+                     SET status = 'refunded', held_reason = NULL, refund_ref = $2, refund_reason = $3, refund_share = $4, \
                          refund_refs = array_append(refund_refs, $2), \
                          refunded_at = timezone('UTC', now()), updated_at = timezone('UTC', now()) \
                      WHERE transaction_id = $1",
@@ -946,6 +1086,7 @@ impl Credits {
                 .bind(transaction_id)
                 .bind(refund_ref)
                 .bind(reason)
+                .bind(percentage)
                 .execute(&mut *tx)
                 .await?;
                 // Nothing was credited, so no revoke records the operator's refund.
@@ -970,10 +1111,10 @@ impl Credits {
                 let charged: String = sqlx::query_scalar(
                     "UPDATE credits.iap_transactions \
                      SET status = CASE WHEN status = 'paid' THEN 'refunded' ELSE status END, \
-                         revoked_credits = CASE WHEN $4::bigint IS NULL THEN credits \
+                         refund_share=$4, revoked_credits = CASE WHEN $4::bigint IS NULL THEN credits \
                                                 ELSE trim_scale(round(credits * $4::bigint / 100000, 2)) END, \
                          refunded_cents = CASE WHEN $4::bigint IS NULL THEN amount_cents \
-                                               ELSE round(amount_cents * $4::bigint / 100000.0)::bigint END, \
+                                               ELSE round(amount_cents::numeric * $4::bigint / 100000.0)::bigint END, \
                          refund_ref = $2, refund_reason = $3, refund_refs = array_append(refund_refs, $2), \
                          refunded_at = timezone('UTC', now()), updated_at = timezone('UTC', now()) \
                      WHERE transaction_id = $1 RETURNING revoked_credits::text",
@@ -998,6 +1139,18 @@ impl Credits {
             // One refund per transaction, as credits-server: another reference
             // of a refunded credit is recorded, not charged back again.
             _ => {
+                if notice.is_some() && refunded {
+                    // A correction needs reconciliation. Keep the actual debit
+                    // and the new signed share, without another automatic charge.
+                    sqlx::query("UPDATE credits.iap_transactions
+                        SET disputed_share=COALESCE($2::bigint,100000),
+                            refund_refs=array_append(refund_refs,$3),
+                            updated_at=timezone('UTC',now())
+                        WHERE transaction_id=$1 AND COALESCE(refund_share,100000)<>COALESCE($2::bigint,100000)
+                          AND refund_ref IS DISTINCT FROM $4")
+                        .bind(transaction_id).bind(percentage).bind(refund_ref).bind(UPSTREAM_REFUND_REF)
+                        .execute(&mut *tx).await?;
+                }
                 if credited {
                     tracing::warn!(transaction_id = %transaction_id, refund_ref = %refund_ref, "app store refund of a transaction already refunded under another reference: recorded, nothing charged back");
                 }
@@ -1070,12 +1223,13 @@ impl Credits {
             .await?;
         // What was actually removed: a reversed refund grants back this, not the shortfall.
         sqlx::query(
-            "UPDATE credits.iap_transactions SET revoked_credits = $2::numeric, raised_block = $3 \
+            "UPDATE credits.iap_transactions SET revoked_credits = $2::numeric, raised_block = $3, revoked_earned = $4::numeric \
              WHERE transaction_id = $1",
         )
         .bind(transaction_id)
         .bind(&revoked.removed)
         .bind(revoked.uncovered && was_blocked != Some(true))
+        .bind(&revoked.earned_removed)
         .execute(&mut *tx)
         .await?;
         let revocations = if revoked.uncovered {
@@ -1089,6 +1243,15 @@ impl Credits {
         } else {
             0
         };
+        self.apple_activity(
+            &mut tx,
+            "iap_refunded",
+            &json!([transaction_id, refund_ref]).to_string(),
+            &address,
+            &revoked.removed,
+            &revoked.shortfall,
+        )
+        .await?;
         tx.commit().await?;
         if revoked.has_shortfall {
             tracing::error!(address = %address, transaction_id = %transaction_id, shortfall = %revoked.shortfall, "app store refund could not charge back every credit: the rest was already spent");
@@ -1125,7 +1288,7 @@ impl Credits {
         claim(&mut tx, notification).await?;
         let row = sqlx::query(
             "SELECT status, address, credited_by IS NOT NULL AS credited, revoked_credits::text AS revoked, \
-                    raised_block, refunded_at IS NOT NULL AS refunded, refund_ref AS undone_refund_ref, \
+                    revoked_earned::text AS earned, refund_from_import OR disputed_share IS NOT NULL AS review, raised_block, refunded_at IS NOT NULL AS refunded, refund_ref AS undone_refund_ref, \
                     refund_ref IS NOT DISTINCT FROM $2 AS upstream \
              FROM credits.iap_transactions WHERE transaction_id = $1 FOR UPDATE",
         )
@@ -1134,6 +1297,16 @@ impl Credits {
         .fetch_optional(&mut *tx)
         .await?;
         let undo = Undo::of(row.as_ref());
+        let earned = row
+            .as_ref()
+            .map(|r| r.get::<String, _>("earned"))
+            .unwrap_or_default();
+        let review = row.as_ref().is_some_and(|r| r.get::<bool, _>("review"));
+        if review && matches!(by, Reverser::Apple(_)) {
+            tracing::warn!("App Store refund needs reconciliation before reversal");
+            tx.commit().await?;
+            return Ok(ReinstateOutcome::Superseded);
+        }
         // An operator reversal that would change nothing records no decision,
         // so it never makes a later Apple refund stale. Apple's is recorded
         // either way: a reversal delivered before its refund must still order it.
@@ -1145,6 +1318,26 @@ impl Credits {
                 Undo::Unknown => ReinstateOutcome::Unknown,
                 _ => ReinstateOutcome::NotRefunded,
             });
+        }
+        if let Reverser::Operator {
+            expected_refund,
+            notice,
+            ..
+        } = by
+        {
+            // A previously successful support request never applies to another refund.
+            let key = json!([notice.uuid, notice.signed_date_ms]).to_string();
+            let applied = sqlx::query("UPDATE credits.iap_transactions
+                SET support_reversals=array_append(support_reversals,$2)
+                WHERE transaction_id=$1 AND NOT ($2=ANY(support_reversals))
+                AND (refund_ref=$3 OR ($3::text IS NULL AND NOT refund_from_import AND disputed_share IS NULL
+                      AND NOT EXISTS (SELECT FROM credits.iap_refund_decisions d WHERE d.transaction_id=$1 AND d.decision='reversal')))")
+                .bind(transaction_id).bind(key).bind(expected_refund).execute(&mut *tx).await?;
+            if applied.rows_affected() != 1 {
+                return Err(ApiError::conflict(
+                    "confirm the current refund reference and use a new support decision",
+                ));
+            }
         }
         // Signed before the latest decision (a refund or reversal): it applies nothing.
         if !record_decision(
@@ -1177,7 +1370,7 @@ impl Credits {
                 // Held, not deleted: a failed credit after this commit leaves the purchase held.
                 sqlx::query(
                     "UPDATE credits.iap_transactions \
-                     SET status = 'held', held_reason = $2, refund_ref = NULL, refund_reason = NULL, \
+                     SET status = 'held', held_reason = $2, disputed_share=NULL, refund_share = NULL, refund_ref = NULL, refund_reason = NULL, \
                          refunded_at = NULL, updated_at = timezone('UTC', now()) \
                      WHERE transaction_id = $1",
                 )
@@ -1224,7 +1417,7 @@ impl Credits {
         })?;
         sqlx::query(
             "UPDATE credits.iap_transactions \
-             SET status = CASE WHEN status = 'refunded' THEN 'paid' ELSE status END, revoked_credits = 0, refunded_cents = 0, refund_ref = NULL, refund_reason = NULL, \
+             SET status = CASE WHEN status = 'refunded' THEN 'paid' ELSE status END, revoked_credits = 0, revoked_earned = 0, refund_share = NULL, disputed_share=NULL, refund_from_import = false, refunded_cents = 0, refund_ref = NULL, refund_reason = NULL, \
                  refunded_at = NULL, raised_block = false, updated_at = timezone('UTC', now()) \
              WHERE transaction_id = $1",
         )
@@ -1237,8 +1430,8 @@ impl Credits {
                 grant_key(transaction_id)
             );
             let detail = json!({ "source": by.actor().source(), "transactionId": transaction_id, "refundRef": undone_refund_ref, "reversalRef": reversal_ref });
-            let granted = self
-                .admin_grant_credits_in_tx(
+            let (granted, _) = self
+                .credit_split_in_tx(
                     &mut tx,
                     GrantRequest {
                         address: &address,
@@ -1250,6 +1443,7 @@ impl Credits {
                         detail: &detail,
                         studio_name: None,
                     },
+                    &earned,
                 )
                 .await?;
             // Unreachable unless the grant key was already used: `refund_iap` applies a
@@ -1309,6 +1503,15 @@ impl Credits {
                 .await?;
             }
         }
+        self.apple_activity(
+            &mut tx,
+            "iap_restored",
+            &json!([transaction_id, undone_refund_ref]).to_string(),
+            &address,
+            &credits,
+            "0",
+        )
+        .await?;
         tx.commit().await?;
         Ok(ReinstateOutcome::Reinstated {
             address,
@@ -1320,8 +1523,11 @@ impl Credits {
     /// Paid purchases not credited yet, oldest first.
     pub async fn held_iap(&self, limit: i64, offset: i64) -> Result<Vec<HeldPurchase>, ApiError> {
         let rows = sqlx::query(
-            "SELECT transaction_id, product_id, quantity, address, app_account_token, held_reason, created_at \
-             FROM credits.iap_transactions WHERE status = 'held' \
+            "SELECT transaction_id, product_id, quantity, address, app_account_token, refund_share, refund_ref, disputed_share,
+             COALESCE(held_reason,CASE WHEN disputed_share IS NOT NULL THEN 'changed_refund_share' WHEN refund_from_import THEN 'historical_refund' ELSE 'partial_refund_before_grant' END) AS held_reason, created_at
+             FROM credits.iap_transactions WHERE status = 'held'
+             OR (status='refunded' AND credited_by IS NULL AND refund_share < 100000)
+             OR refund_from_import OR disputed_share IS NOT NULL \
              ORDER BY created_at, transaction_id LIMIT $1 OFFSET $2",
         )
         .bind(limit)
@@ -1337,6 +1543,9 @@ impl Credits {
                 address: r.get("address"),
                 app_account_token: r.get("app_account_token"),
                 reason: r.get("held_reason"),
+                refund_share: r.get("refund_share"),
+                refund_ref: r.get("refund_ref"),
+                disputed_share: r.get("disputed_share"),
                 created_at: r.get("created_at"),
             })
             .collect())
@@ -1376,12 +1585,18 @@ impl Credits {
         {
             return Ok(Some(token));
         }
-        Ok(
+        let owner: Option<String> =
             sqlx::query_scalar("SELECT address FROM credits.iap_account_tokens WHERE token = $1")
                 .bind(&token)
                 .fetch_optional(&self.pool)
-                .await?,
-        )
+                .await?;
+        if owner
+            .as_deref()
+            .is_some_and(|addr| super::apple::account_token(addr) != token)
+        {
+            return Err(ApiError::conflict("App Store account mapping mismatch"));
+        }
+        Ok(owner)
     }
 }
 
@@ -1537,14 +1752,34 @@ mod tests {
 
     #[test]
     fn a_bundle_id_without_an_environment_refuses_to_start() {
-        let err = Iap::parse(RawSettings {
-            bundle_id: Some("org.example.app".into()),
-            daily_limit_cents: Some(0),
-            ..RawSettings::default()
-        })
+        let err = Iap::parse(
+            RawSettings {
+                bundle_id: Some("org.example.app".into()),
+                daily_limit_cents: Some(0),
+                ..RawSettings::default()
+            },
+            super::super::usage::CHAIN_POLYGON,
+        )
         .err()
         .expect("APPLE_ENVIRONMENT is required");
         assert!(err.to_string().contains("APPLE_ENVIRONMENT"), "{err}");
+    }
+
+    #[test]
+    fn sandbox_cannot_issue_mainnet_credits_and_production_cannot_use_testnet() {
+        for (environment, chain) in [
+            ("sandbox", super::super::usage::CHAIN_POLYGON),
+            ("production", super::super::usage::CHAIN_AMOY),
+            ("sandbox", 1),
+        ] {
+            let raw = RawSettings {
+                bundle_id: Some("org.example.app".into()),
+                environment: Some(environment.into()),
+                ..RawSettings::default()
+            };
+            let err = Iap::parse(raw, chain).err().expect("incompatible chain");
+            assert!(err.to_string().contains("does not match the credits chain"));
+        }
     }
 
     #[test]

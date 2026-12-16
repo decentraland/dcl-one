@@ -110,8 +110,9 @@ upstream. Private and unlisted communities, which the mirror never sees, are imp
   replacement keeps the replacement. A pending request the node already holds wins, a status
   the node made terminal is never reopened, and no pending request is added for a wallet the
   node bans there.
-- Kept on the node: `suspended*`. A local edit newer than upstream's `updated_at` is kept.
-  Ranking is the next section.
+- The node owns suspension. Suspending or unsuspending a community preserves the
+  metadata edit timestamp. A newer local metadata edit is kept. Editor's Choice is
+  imported metadata, so a local change to that flag advances `updated_at`.
 - Imported communities have no `social.community_signed_actions` entries, so they appear
   in the federation feeds only from their next signed action.
 
@@ -142,6 +143,28 @@ there too.
 Order: `run` (communities before community_ranking_metrics), then `blobs social-service-ea`,
 then start or restart the node, whose ranking job scores on acquiring its lease and daily.
 
+### Reconcile timestamps from earlier ranking passes
+
+Earlier ranking passes and suspension changes could advance `updated_at`, causing
+the importer to skip upstream metadata edits. The same timestamp also records real
+local edits. Identify the affected imported community IDs and their last genuine
+metadata edit timestamps from a pre-change backup or audit history. Verify the
+current metadata against that evidence, including ownership and Editor's Choice.
+Leave ambiguous rows for manual reconciliation.
+
+Deploy the timestamp-preserving ranking and suspension code before the repair.
+Pause community metadata writes and imports. For the verified IDs, restore only
+`updated_at` and condition each update on the current timestamp matching the
+value observed during review. Then replay the communities step from the beginning
+so it reads edits behind the saved checkpoint.
+
+```sh
+python3 tooling/migration/migrate.py run social-service-ea --step communities --restart
+```
+
+Verify that the skipped upstream edits now appear and that newer local edits and
+suspensions were preserved before resuming writes.
+
 ## Community places
 
 A place id resolves to a full row through the node's own catalogue (`explore.place`),
@@ -157,9 +180,8 @@ undeployed), which the places import skips, so it is reported too.
 
 ## Community thumbnails
 
-Upstream keeps a community's picture on its CDN bucket, not in this database, at
-`social/communities/<id>/raw-thumbnail.png`; the import moves the rows, and the takeover
-deletes the mirror row that pointed at upstream's copy. `migrate.py blobs social-service-ea`
+Upstream keeps a community's picture on its CDN bucket at
+`social/communities/<id>/raw-thumbnail.png`. `migrate.py blobs social-service-ea`
 copies them after `run`: for each community this source holds that the node has as `local` with
 no `social.community_thumbnails` row, it reads that object (by default from
 `https://assets-cdn.decentraland.org/`), checks it is a PNG, JPEG, GIF or WebP image, stores it
@@ -188,8 +210,24 @@ consistent; completed progress does not regress on repeat imports. The first ref
 and existing IP and transition timestamps are retained. The older referral-server only fills
 gaps for the same referrer. Reward images retain their IDs and historical snapshots.
 No reward requests, retry state or deliveries are created; existing target reward execution
-fields are untouched. Redis login-day counters are not in this PostgreSQL database and
-require a separate cutover decision before referral logins are enabled.
+fields are untouched.
+
+Legacy login state outside PostgreSQL is not imported. At cutover, in this order:
+
+1. Drain: let the legacy login consumer empty its queue, then stop it and every other
+   legacy referral writer. Undrained messages are lost: they carry no user signature to
+   replay.
+2. Final import: run the `referral_progress` step, so grants made during the drain arrive.
+3. Merge login days: for each Redis set `referral:invited-user:<wallet>`, add its days to
+   `social.referral_progress.login_days` (a set union with the days this node already
+   counted), only where `tier_granted` is false and the status is not
+   `rejected_ip_match`. Skipped, those invitees count again from the node's own days.
+
+Before step 1 ends, the legacy consumer still grants. Keep `SOCIAL_WRITES_ENABLED` off until
+step 2: with it off, neither `client-login` nor the `/ws` handshake credits a login. With it on,
+a login for an invitee an earlier `referral_progress` import already brought in counts here,
+and the same invitee can be granted on both sides, with two accepted notifications and two
+reward requests. Invitees not yet imported have no progress row and are not counted.
 
 After upgrading an earlier import, restart `referral_progress` to populate fields whose
 source watermark has not changed. The reward-image step has its own checkpoint.

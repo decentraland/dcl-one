@@ -1,0 +1,327 @@
+/* from: shop@3a322cf9:app/src/components/BuyModal/modal.styles.ts (Modal, Scrim, Card, Head, HeadRow, Title, X, Balance*,
+         Body, Asset*, Warning*, Packs, Pack*, Total*, Ctas, Btn, Logo, BuyError*, ProcessingText, Progress*, Success*
+         and the confetti layer: the pending screen and "Purchase complete!"),
+         app/src/components/CreditPackPicker/CreditPackPicker.styles.ts (PackTile),
+         app/src/components/CartCheckoutModal/CartCheckoutModal.styles.ts (Scroll, QtyTag),
+         app/src/styles/index.css (cart-pop-in, .spinner), app/src/styles/theme.ts (the colours below).
+   The checkout dialogs' shell (CheckoutDialog.tsx), shared by Buy now's and the cart's as upstream's modal.styles is: a
+   scrim over the whole viewport and a card holding a header (title, close, the Credits balance) and one body per phase.
+   Upstream draws both on its dark surface, which is the only one ported here. The dialogs render in a portal outside
+   `.shop-chrome`; their root carries `data-shop-tokens`, which gives them the same token scope (shoptheme.css). */
+
+/* The dialog is `Modal`'s purchase layout (its card, header, close button and backdrop). Its content and the screens
+   below carry the kit's own colours, read from the Shop's tokens (`data-shop-tokens` on the dialog). */
+.content {
+  --ckm-soft-white: var(--shop-soft-white, #fcfcfc);
+  --ckm-gray4: var(--shop-gray-4, #cfcdd4);
+  --ckm-glass: var(--shop-glass, rgba(255, 255, 255, 0.2));
+  --ckm-glass-strong: var(--shop-glass-strong, rgba(255, 255, 255, 0.3));
+  --ckm-overlay: var(--shop-overlay, rgba(0, 0, 0, 0.4));
+  --ckm-modal-tile: var(--shop-modal-tile, #3f1365);
+  --ckm-red: var(--shop-dcl-red, #ff2d55);
+  --ckm-progress: linear-gradient(90deg, var(--ckm-red) 0%, var(--shop-flare-amber, #ffbc5b) 100%);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+  color: var(--ckm-soft-white);
+  font-family: var(--shop-sans, "Inter", system-ui, sans-serif);
+}
+.content *,
+.content *::before,
+.content *::after {
+  box-sizing: border-box;
+}
+/* The processing and loading screens keep Figma processing's content height (the 48px logo, 24px, the heading and the
+   bar), so the card does not jump between them: 252px with the header and the card's padding. */
+.content[data-tall] {
+  min-height: 115px;
+  justify-content: center;
+}
+
+/* A card whose screen ends in buttons (the payment method step's included) is 16px deep under them, as `Modal`'s own
+   actions are; 32px under a body without. */
+.shell:has(.ctas, .content[data-method]) {
+  padding-bottom: var(--dcl-space-16);
+}
+
+/* Figma `shop-purchase-modal` item no-funds: the card widens to 791px for the four credit packs in one row. */
+.wide {
+  width: min(791px, calc(100vw - 32px));
+}
+
+/* The balance line in the header (Figma `shop-modal-header`): the label in the header's secondary text and the amount
+   in the primary one, both body/sm-strong, its icon 12px. */
+.balance {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.balanceIco {
+  width: 12px;
+  height: 12px;
+}
+.balanceValue {
+  color: var(--dcl-text-primary);
+}
+/* A Credits balance is the shared amount (ShopCatalogueCreditsAmount): its coin sits 4px from the figure, in the line's
+   own weight. */
+.balanceAmount {
+  gap: 4px;
+  font-weight: inherit;
+}
+
+/* It scrolls, so it clips: the 4px at each side, given back by the margin, are room for a control's focus ring (a Credits
+   pack's reaches 4px out) with every row still on the card's 16px edge. */
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-24);
+  min-height: 0;
+  margin-inline: calc(var(--dcl-space-4) * -1);
+  padding-inline: var(--dcl-space-4);
+  overflow-y: auto;
+}
+/* Figma processing: the logo 24px over the bar's group, centred. */
+.body[data-processing] {
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+}
+
+/* The item is the design system's CartItem (Figma `cart-item`); its item-card (ItemThumb) fills the row's 137px slot to
+   the row's height, in the card's radius/lg, and the name gives way to the units. */
+.thumb {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: var(--dcl-radius-lg);
+}
+/* The units past one: never cut, whatever the name's length. */
+.qty {
+  flex: none;
+  font-size: var(--dcl-font-size-body-sm-strong);
+  font-weight: 600;
+  color: var(--dcl-text-secondary-on-brand);
+}
+.nameRow {
+  display: flex;
+  gap: var(--dcl-space-8);
+  align-items: baseline;
+  min-width: 0;
+}
+.name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* DialogNote: Figma body/md (16/24) in the secondary text colour, centred under the item. */
+.note {
+  margin: 0;
+  text-align: center;
+  font-size: 16px;
+  line-height: 1.5;
+  color: var(--ckm-gray4);
+}
+.note b {
+  font-weight: 600;
+  color: var(--ckm-soft-white);
+}
+
+/* Figma `shop-purchase-modal` no-funds: the credits-packs share one row (Fill), 12px apart, 32px over the total, which
+   sits 12px over the buttons: the Credits at price lg on the left, the dollars in body/md-strong on the right. */
+.packs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  gap: var(--dcl-space-12);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dcl-space-8);
+  margin-top: var(--dcl-space-8);
+}
+.totalUsd {
+  font-size: var(--dcl-font-size-body-md-strong);
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--dcl-text-primary);
+  white-space: nowrap;
+}
+.total + .ctas {
+  margin-top: calc(var(--dcl-space-12) * -1);
+}
+
+/* Figma `shop-purchase-modal`'s Buttons: 32px under the body (its 24px gap and 8px more), side by side at the same
+   width, 12px apart. The card ends 16px under them (`.shell` below). */
+.ctas {
+  display: flex;
+  gap: var(--dcl-space-12);
+  margin-top: var(--dcl-space-8);
+}
+.ctas > * {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.spinner {
+  width: 30px;
+  height: 30px;
+  margin-top: 14px;
+  border-radius: 50%;
+  border: 3px solid var(--ckm-glass);
+  border-top-color: var(--ckm-soft-white);
+  animation: spin 0.8s linear infinite;
+}
+
+/* Figma processing: the heading 8px over the bar (the shared ProgressBar, indeterminate, across the card). */
+.progressGroup {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dcl-space-8);
+  width: 100%;
+}
+.processing {
+  font-size: var(--dcl-font-size-heading-4);
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--dcl-text-primary);
+  text-align: center;
+}
+.progress {
+  align-self: stretch;
+}
+
+/* Figma error and the pending screen: the art (the modal illustration, or the logo) 24px over a centred body/md line. */
+.outcome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dcl-space-24);
+}
+.illustration {
+  display: block;
+  width: 60px;
+  height: 60px;
+}
+.outcomeText {
+  margin: 0;
+  font-size: var(--dcl-font-size-body-md);
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--dcl-text-secondary-on-brand);
+  text-align: center;
+}
+/* A page that can clear the failure (another item's purchase still confirming). */
+.errorLink {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.334;
+  color: var(--ckm-soft-white);
+  text-decoration: underline;
+}
+.errorLink:hover {
+  color: var(--ckm-gray4);
+}
+.errorLink:focus-visible {
+  outline: 1px solid currentColor;
+  outline-offset: 2px;
+}
+/* "Purchase complete!" (CompleteBody): the celebration over the whole viewport, behind the card's content. */
+.confetti {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.complete {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dcl-space-24);
+}
+/* Figma `purchased-items`: 148px item-cards 12px apart, centred and wrapping; on a narrow phone two to a row share the
+   width. */
+.purchased {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--dcl-space-12);
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.purchasedLine {
+  position: relative;
+  width: min(148px, calc((100% - var(--dcl-space-12)) / 2));
+}
+.purchasedThumb {
+  inline-size: 100%;
+  block-size: auto;
+  aspect-ratio: 1;
+}
+/* Figma item-label: NEW 6px in from the card's bottom-left corner; the units at the bottom-right, clear of it and of the
+   category flap at the top. */
+.newLabel,
+.amountLabel {
+  position: absolute;
+  bottom: 6px;
+}
+.newLabel {
+  left: 6px;
+}
+.amountLabel {
+  right: 6px;
+}
+
+/* Read out, not drawn: a figure's unit for screen readers. */
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-width: 768px) {
+  /* Phones get a fixed 2x2 of the 64px packs (Figma credits-pack viewport=mobile). */
+  .packs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  /* One CTA per row where both labels are long, the primary on top. */
+  .ctas[data-stack] {
+    flex-direction: column;
+  }
+  .ctas[data-stack] > * {
+    flex: none;
+    width: 100%;
+  }
+}
+
+/* The spinner holds still for a reader who asked for less motion (the progress bar does so itself). */
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
+}

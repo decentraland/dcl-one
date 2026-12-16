@@ -46,6 +46,19 @@ pub struct WorldsContentConfig {
     #[arg(long, env = "WORLDS_CONTENT_MIRROR_NAMES", default_value = "")]
     pub worlds_content_mirror_names: String,
 
+    /// Further restrict scheduled scene passes to these comma-separated names.
+    #[arg(
+        long,
+        env = "WORLDS_CONTENT_MIRROR_SCHEDULED_NAMES",
+        default_value = ""
+    )]
+    pub worlds_content_mirror_scheduled_names: String,
+
+    /// Only mirror worlds the source serves and explicitly marks unrestricted.
+    /// Applies to scheduled passes and on-demand world fills.
+    #[arg(long, env = "WORLDS_CONTENT_MIRROR_PUBLIC_ONLY", default_value_t = false, action = clap::ArgAction::Set)]
+    pub worlds_content_mirror_public_only: bool,
+
     /// A world read through from WORLDS_CONTENT_MIRROR_SOURCE whose scene was
     /// signed by someone other than the NAME holder is accepted when the
     /// upstream lists the signer on the world's deployment allow-list and names
@@ -74,7 +87,7 @@ pub struct WorldsContentConfig {
 }
 
 /// Worlds: the write surface, world and player storage, the scene host and archipelago.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct WorldsConfig {
     // worlds: the stage-5 worlds bundle (the old catalyrst-worlds write
     // surface, catalyrst-world-storage, catalyrst-scene-state, archipelago's
@@ -84,9 +97,10 @@ pub struct WorldsConfig {
     // is turned on; back up first (DATABASE.md, "Bootstrap, schema versions
     // and local writes"); the reads, the admission mints and the sockets serve.
     /// Accept world publishes, permission and settings edits and storage
-    /// writes. Needs `MARKETPLACE_SUBGRAPH_URL` (the DCL NAME owner reader)
-    /// unless `IGNORE_BLOCKCHAIN_ACCESS_CHECKS=true`, where only personal
-    /// worlds take owner writes.
+    /// writes. DCL NAME owners read the nft index where the node walks it
+    /// (`MARKETPLACE_NFT_INDEX_ENABLED` on mainnet); elsewhere this needs
+    /// `MARKETPLACE_SUBGRAPH_URL` unless `IGNORE_BLOCKCHAIN_ACCESS_CHECKS=true`,
+    /// where only personal worlds take owner writes.
     #[arg(long, env = "WORLDS_WRITES_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub worlds_writes_enabled: bool,
 
@@ -115,7 +129,7 @@ pub struct WorldsConfig {
     pub worlds_personal_world_max_size_bytes: u64,
 
     /// Parcels a world scene may span unless `worlds.world_limit_overrides` says otherwise.
-    #[arg(long, env = "MAX_PARCELS", default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(long, env = "MAX_PARCELS", default_value_t = 90_000, value_parser = clap::value_parser!(u32).range(1..))]
     pub max_parcels: u32,
 
     /// Publish and own ENS (`*.eth`) worlds, their holder read on chain over ETH_RPC_URL.
@@ -527,9 +541,21 @@ pub struct WorldsConfig {
     #[arg(long, env = "BLOCKED_WORLD_NAMES", default_value = "")]
     pub blocked_world_names: String,
 
-    /// The NATS broker `serve` (comms' one link) and `catalyst pulse` meet on; unset, no island is ever delivered.
+    /// The NATS broker shared by Serve and Pulse. Required by Serve unless standalone mode is enabled.
     #[arg(long, env = "NATS_URL")]
     pub nats_url: Option<String>,
+
+    /// Permit one Serve process to run without a broker. A configured broker still carries fanout.
+    #[arg(
+        long,
+        env = "SERVE_STANDALONE",
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value_t = false
+    )]
+    pub serve_standalone: bool,
 
     #[arg(
         long,
@@ -618,7 +644,7 @@ pub fn parse_island_changed_dedup_ms(input: &str) -> Result<f64, String> {
 pub fn parse_ban_sweep_interval_ms(input: &str) -> Result<u64, String> {
     let ms = parse_numeric_prefix(input, "BAN_SWEEP_INTERVAL_MS")?;
     Ok(if (1.0..=2_147_483_647.0).contains(&ms) {
-        ms as u64
+        catalyst_shared::casts::f64_to_u64(ms)
     } else {
         1
     })
@@ -679,6 +705,33 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Config, clap::Error> {
         Config::parse_for_tests(args)
+    }
+
+    #[test]
+    fn scene_parcel_limit_allows_large_worlds_and_remains_configurable() {
+        let config = parse(&["catalyst", "--database-url", "postgres:///test"]).unwrap();
+        assert_eq!(config.worlds.max_parcels, 90_000);
+        for cap in ["4", "100"] {
+            let config = parse(&[
+                "catalyst",
+                "--database-url",
+                "postgres:///test",
+                "--max-parcels",
+                cap,
+            ])
+            .unwrap();
+            assert_eq!(config.worlds.max_parcels, cap.parse::<u32>().unwrap());
+        }
+        assert!(
+            parse(&[
+                "catalyst",
+                "--database-url",
+                "postgres:///test",
+                "--max-parcels",
+                "0",
+            ])
+            .is_err()
+        );
     }
 
     #[test]

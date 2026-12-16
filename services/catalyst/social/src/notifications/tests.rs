@@ -29,7 +29,6 @@ async fn state(settings: Settings) -> Option<SharedState> {
         settings,
         crate::http::Outbound::for_tests(),
         None,
-        None,
     )))
 }
 
@@ -171,7 +170,15 @@ async fn unsigned_scene_signed_and_missigned_requests_are_refused() {
 
 #[tokio::test]
 async fn signed_list_read_subscription_and_opt_outs_round_trip() {
-    let Some(state) = state(Settings::default()).await else {
+    let Some(state) = state(Settings {
+        email: super::EmailConfig {
+            notifications_cdn_url: "https://node.example.org/notifications/assets".into(),
+            ..Settings::default().email
+        },
+        ..Settings::default()
+    })
+    .await
+    else {
         return;
     };
     let pool = state.store.pool().clone();
@@ -181,7 +188,14 @@ async fn signed_list_read_subscription_and_opt_outs_round_trip() {
     let base = chrono::Utc::now().timestamp_millis()
         + (Uuid::new_v4().as_u128() % 1_000_000_000) as i64
         + 1_000_000_000_000;
-    let older = seed_notification(&pool, &me, base + 1, false).await;
+    let older = super::store::test_support::seed_notification_with_metadata(
+        &pool,
+        &me,
+        base + 1,
+        false,
+        json!({"image": "/notifications/assets/streaming/streaming-notification.png"}),
+    )
+    .await;
     let newer = seed_notification(&pool, &me, base + 2, false).await;
     seed_notification(&pool, &fresh_address(), base + 3, false).await;
 
@@ -202,6 +216,10 @@ async fn signed_list_read_subscription_and_opt_outs_round_trip() {
             .map(|i| i["id"].as_str().unwrap().to_string())
             .collect::<Vec<_>>(),
         vec![newer.to_string(), older.to_string()]
+    );
+    assert_eq!(
+        items[1]["metadata"]["image"],
+        "https://node.example.org/notifications/assets/streaming/streaming-notification.png"
     );
     assert_eq!(items[0]["timestamp"], json!((base + 2).to_string()));
     assert_eq!(items[0]["type"], json!("bid_received"));
@@ -734,7 +752,16 @@ async fn broadcast_is_bearer_gated_and_validated() {
             .unwrap();
     assert_eq!(rows, 1, "the retry inserted no second row");
 
+    let reserved_recipient = fresh_address();
     let cases = [
+        (
+            json!({ "type": "bid_received", "broadcastId": "event-notice:events_started:series" }),
+            "broadcastId prefix event-notice: is reserved",
+        ),
+        (
+            json!({ "type": "bid_received", "addresses": [reserved_recipient.as_str()], "broadcastId": "  event-notice:event_rejected:series  " }),
+            "broadcastId prefix event-notice: is reserved",
+        ),
         (
             json!({ "type": "made_up" }),
             "unknown notification type: made_up",
@@ -774,6 +801,16 @@ async fn broadcast_is_bearer_gated_and_validated() {
             (StatusCode::BAD_REQUEST, Some(message))
         );
     }
+    let rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM social.notifications WHERE address=$1")
+            .bind(&reserved_recipient)
+            .fetch_one(state.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        rows, 0,
+        "reserved broadcast IDs must never write a notification"
+    );
 }
 
 #[tokio::test]
@@ -2284,7 +2321,6 @@ mod ingest {
                 ..Settings::default()
             },
             crate::http::Outbound::for_tests(),
-            None,
             None,
         )))
     }

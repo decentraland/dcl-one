@@ -26,6 +26,23 @@ only creates a builder FDW table and a view over it (no owned rows).
 - **Conflicts.** If the node already holds a signature (or a coupon state key)
   under another id, the node's row is kept and the upstream row is skipped. If
   an id is already held with another signature, that row is left alone.
+- **Signed asset values.** Types 1 and 2 require `amount`, type 3 requires
+  `token_id`, and type 4 requires `item_id`. Each must be a canonical decimal
+  uint256, with ASCII digits and no leading zero except for `0` itself.
+  A missing or invalid value, unsupported type or asset id already owned by
+  another trade skips the entire signed trade before promotion. Existing
+  copies remain untouched. Other trades continue in the same batch.
+- Capture stderr during rehearsal and import. Each `marketplace-server/trades:
+  skipped trade` warning identifies one excluded trade and the reason. The
+  checkpoint counts source rows including exclusions. Review the warnings
+  against the frozen source before routing traffic. Keep invalid signatures
+  and their original asset values intact. For an order that must still be
+  active, obtain a new valid signed order from the signer. For an asset id
+  conflict, verify ownership against the authoritative export. To replay a
+  verified export including earlier rows, run
+  `python3 tooling/migration/migrate.py run marketplace-server --step trades --restart`.
+  An unchanged invalid trade will be reported again. Review remaining mirrored
+  copies separately before switching off the mirror.
 - **Asset normalization** follows the mirror: `extra` NULL/''/'0x' becomes '',
   an empty beneficiary becomes NULL. A trade with no assets is skipped (the
   mirror refuses those too).
@@ -43,11 +60,16 @@ squid. In the node they come from the `trade_events` index (`shop.trade_event`)
 and its fold into `shop.trade_chain_state`. That fold compares
 `checks.contractSignatureIndex`/`signerSignatureIndex` with the indexed bumps.
 It picks up every imported trade that has no folded row, so an invalidated
-trade folds to `cancelled`. Until the index is published for a network, the
-routes ignore chain verdicts there, which is the node's normal pre-ready
-behaviour. `trade_digest` is not copied because the fold recomputes the V3
-digest from the row. Nothing is written to `shop.trade_cancellations`, which
-holds only cancellations signed into the node.
+trade folds to `cancelled`. Until the index is current for every network, the
+routes over `shop.trades` answer the unavailable envelope naming it, which
+is the node's normal pre-ready behaviour. `trade_digest`, the V3
+cancellation key upstream stored at creation, is copied when it is a 32-byte
+hex value (lowercase), and replaces a mirrored copy's only when upstream has
+one. The fold keys a V3 cancellation on it once the signature recovers the
+signer over it, else on the digest it rebuilds from the row; a V3 trade with
+neither is left out of the open listings. Nothing is written to
+`shop.trade_cancellations`, which holds only cancellations signed into the
+node.
 
 ## Not migrated
 

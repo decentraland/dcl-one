@@ -1,62 +1,25 @@
-// KebabMenu — a kebab (⋮) button that opens a ContextMenu below it, right-aligned. Closes on an
-// outside click, Cancel, or when an entry asks it to (`close`, handed to `items`).
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
-import { ContextMenu, type ContextMenuItem } from './ContextMenu'
-import { ControlButton } from './ControlButton'
-import { Kebab } from './Glyphs'
-import styles from './KebabMenu.module.css'
+// KebabMenu — the shared KebabMenu. While open it is a cancel layer, so the engine's Cancel action closes it. A
+// pointer press on its button keeps no focus there, as for every HUD control (lib/pressedWith.ts), so the next key is
+// the game's; a keyboard press keeps it, and the menu's own rules move it. The menu opens right after its button, so a
+// Tab after a pointer press still enters it: the browser moves on from where the released focus was.
 
-export function KebabMenu({
-  label,
-  items,
-  size = 'md',
-  onClosed
-}: {
-  label: string
-  /** `close` shuts the menu; an entry calls it before its action. */
-  items: (close: () => void) => ContextMenuItem[]
-  size?: 'sm' | 'md'
-  /** However the menu closed (e.g. to reset a submenu page). */
-  onClosed?: () => void
-}): React.JSX.Element {
-  const [open, setOpen] = useState(false)
-  const ref = useRef<HTMLDivElement>(null)
-  const onClosedRef = useRef(onClosed)
-  onClosedRef.current = onClosed
-  const close = useCallback(() => {
-    setOpen(false)
-    onClosedRef.current?.()
-  }, [])
-  useEffect(() => {
-    if (!open) return
-    const onDown = (e: PointerEvent): void => {
-      if (ref.current != null && !ref.current.contains(e.target as Node)) close()
-    }
-    document.addEventListener('pointerdown', onDown, true)
-    const off = registerCancelLayer(close)
-    return () => {
-      document.removeEventListener('pointerdown', onDown, true)
-      off()
-    }
-  }, [open, close])
+import { KebabMenu as SharedKebabMenu, type KebabMenuProps } from '@dcl/one-ui'
+import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
+import { pressedWith } from '../lib/pressedWith'
+
+export function KebabMenu(props: Omit<KebabMenuProps, 'whileOpen'>): React.JSX.Element {
   return (
-    <div ref={ref} className={styles.wrap}>
-      <ControlButton
-        variant="faint"
-        size={size}
-        aria-label={label}
-        aria-expanded={open}
-        active={open}
-        onClick={() => (open ? close() : setOpen(true))}
-      >
-        <Kebab vertical size={size === 'sm' ? 16 : 18} r={2} />
-      </ControlButton>
-      {open && (
-        <div className={styles.menu}>
-          <ContextMenu items={items(close)} />
-        </div>
-      )}
+    // `display: contents` keeps the box out of the layout: the menu's button sits where the caller puts it.
+    <div
+      style={{ display: 'contents' }}
+      onClick={(event) => {
+        if (pressedWith(event) !== 'pointer' || !(event.target instanceof Element)) return
+        const button = event.target.closest('button[aria-haspopup="menu"]')
+        // The menu's own rows (a submenu's opener among them) keep their rules.
+        if (button instanceof HTMLElement && button.closest('[role="menu"]') == null) button.blur()
+      }}
+    >
+      <SharedKebabMenu {...props} whileOpen={registerCancelLayer} />
     </div>
   )
 }

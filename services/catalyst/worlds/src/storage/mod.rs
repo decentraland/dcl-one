@@ -107,10 +107,8 @@ pub struct RawSettings {
     pub authoritative_server_address: Option<String>,
     /// `AUTHORIZED_ADDRESSES`: comma-separated wallets always authorized.
     pub authorized_addresses: String,
-    /// `STORAGE_CACHE_ENABLED` (anything but exactly `false`, unset included,
-    /// enables the process-local cache, as upstream's),
-    /// `STORAGE_CACHE_TTL_SECONDS` (60), `STORAGE_CACHE_MAX` (8000, LRU),
-    /// `STORAGE_CACHE_MAX_VALUE_BYTES` (32768).
+    /// Accepted configuration keys for rolling upgrades. Value reads always use SQL;
+    /// `STORAGE_CACHE_*` cannot enable a process-local authority cache.
     pub storage_cache_enabled: Option<String>,
     pub storage_cache_ttl_seconds: u64,
     pub storage_cache_max: u64,
@@ -252,7 +250,7 @@ impl Settings {
                 enabled: raw.storage_cache_enabled.as_deref() != Some("false"),
                 ttl_seconds: raw.storage_cache_ttl_seconds,
                 max_entries: raw.storage_cache_max,
-                max_value_bytes: raw.storage_cache_max_value_bytes as usize,
+                max_value_bytes: crate::shared::casts::to_usize(raw.storage_cache_max_value_bytes),
             },
             env_limits: NamespaceLimits {
                 max_value_size_bytes: positive(
@@ -713,7 +711,7 @@ async fn has_logs_access(
         .await?,
         RealmId::Shared(_) => sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM content.deployments WHERE entity_id = $1 AND deleter_deployment IS NULL \
-             AND CASE WHEN $2 = ANY(worlds.logs_permissions_decoded((entity_metadata -> 'logsPermissions')::text)) \
+             AND CASE WHEN $2 = ANY(worlds.logs_permissions_decoded((entity_metadata -> 'v' -> 'logsPermissions')::text)) \
                  THEN land_authz.scene_collaborators_current($3, $4, $5, entity_pointers, entity_timestamp) \
                  ELSE false END)",
         )
@@ -819,6 +817,8 @@ async fn authorize(
         match has_scene_permission(state, target, deployment, signer).await {
             Ok(true) => return Ok(()),
             Ok(false) => {}
+            // The land-authz index not being published is no failed lookup.
+            Err(e @ ApiError::Unavailable(_)) => return Err(e),
             Err(e) => {
                 tracing::warn!(world = target.realm.storage_realm(), error = %e, "world storage: unable to verify world permissions");
                 return Err(ApiError::not_authorized(FAILED_TO_VERIFY_MSG));

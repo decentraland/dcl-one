@@ -1,8 +1,9 @@
 // The cards an event shows as: small and big in a calendar column, big in a day's grid, the
 // banner in the highlighted carousel, and the empty slot that offers to create one.
 
+import { Button, CardActionButton, MaskIcon, Skeleton, Tooltip } from '@dcl/one-ui'
 import { useState, type CSSProperties } from 'react'
-import { Button, Avatar, ContextMenu, MaskIcon, Skeleton, Tooltip, openPopup } from '../../design'
+import { Avatar, ContextMenu, openPopup } from '../../design'
 import type { EventData, Friend } from '@explorer-core/engine/protocol'
 import type { EventCommunity } from '../session/useEngineSession'
 import addGradientIcon from '../../assets/events/add-icn-gradient.png'
@@ -81,7 +82,7 @@ export function FriendFaces({ friends, tip = 'top' }: { friends: Friend[]; tip?:
   return (
     <span className={styles.friends}>
       {friends.slice(0, FRIEND_FACES).map((f) => (
-        <Tooltip key={f.address} label={f.name} side={tip} className={styles.friend}>
+        <Tooltip appearance="hud" key={f.address} label={f.name} side={tip} className={styles.friend}>
           <Avatar src={f.picture} name={f.name} size={26} />
         </Tooltip>
       ))}
@@ -167,19 +168,36 @@ export function EventActionButtons({
   actions: EventActions
   size: ActionsSize
   remindLabel?: boolean
-  /** `detail` sits over the detail's picture: its own fill, and a reminder of a set width. */
-  variant?: 'card' | 'detail'
+  /** `detail` sits over the detail's picture: its own fill, and a reminder of a set width. `row` has no calendar
+   *  button. */
+  variant?: 'card' | 'detail' | 'row'
   className?: string
 }): React.JSX.Element {
   const radius = size === 'small' ? 'button' : 'md'
   const icon = 24
+  const actionSize = size === 'small' ? 'sm' : 'lg'
+  // The event card's design nests a 24px glyph in its 32px small actions too.
+  const actionIconSize = 24
   const tone = variant === 'detail' ? 'veil' : 'faint'
-  const box = size === 'small' ? styles.actionSmall : styles.actionLarge
-  const remind = variant === 'detail' ? styles.remindDetail : remindLabel ? styles.remindWide : box
+  const remind = variant === 'detail' ? styles.remindDetail : variant === 'row' ? styles.remindRow : styles.remindWide
+  const jumpInClass = variant === 'detail' ? styles.jumpInDetail : variant === 'row' ? styles.jumpInRow : styles.jumpIn
   return (
     <span className={`${styles.actions} ${size === 'small' ? styles.actionsSmall : styles.actionsLarge} ${className}`.trim()}>
-      {!event.live && (
-        <Button size="bare"
+      {!event.live && !remindLabel && (
+        <CardActionButton
+          appearance="toggle"
+          size={actionSize} iconSize={actionIconSize}
+          aria-label="Remind me"
+          aria-pressed={event.attending}
+          aria-busy={actions.reminding(event)}
+          disabled={actions.reminding(event)}
+          onClick={() => actions.remind(event)}
+          icon={<MaskIcon src={reminderOffIcon} size={actionIconSize} />}
+          pressedIcon={<MaskIcon src={reminderOnIcon} size={actionIconSize} />}
+        />
+      )}
+      {!event.live && remindLabel && (
+        <Button appearance="hud" size="bare"
           radius={radius}
           variant={tone}
           className={`${remind} ${styles.remind}`}
@@ -190,23 +208,19 @@ export function EventActionButtons({
           onClick={() => actions.remind(event)}
         >
           <MaskIcon src={event.attending ? reminderOnIcon : reminderOffIcon} size={icon} />
-          {remindLabel && <span>REMIND ME</span>}
+          <span>REMIND ME</span>
         </Button>
       )}
-      {!event.live && (
-        <Button size="bare" radius={radius} variant={tone} className={box} aria-label="Add to calendar" onClick={() => actions.addToCalendar(event)}>
-          <MaskIcon src={calendarAddIcon} size={icon} />
-        </Button>
+      {!event.live && variant !== 'row' && (
+        <CardActionButton appearance="toggle" size={actionSize} iconSize={actionIconSize} aria-label="Add to calendar" onClick={() => actions.addToCalendar(event)} icon={<MaskIcon src={calendarAddIcon} size={actionIconSize} />} />
       )}
       {event.live && (
-        <Button size="bare" radius={radius} variant="primary" className={variant === 'detail' ? styles.jumpInDetail : styles.jumpIn} onClick={() => actions.jumpIn(event)}>
+        <Button appearance="hud" size="bare" radius={radius} variant="primary" className={jumpInClass} onClick={() => actions.jumpIn(event)}>
           <span>JUMP IN</span>
           <MaskIcon src={jumpInIcon} size={24} />
         </Button>
       )}
-      <Button size="bare" radius={radius} variant={tone} className={box} aria-label="Share" aria-haspopup="menu" onClick={(e) => openShareMenu(e.currentTarget, event, actions)}>
-        <MaskIcon src={shareIcon} size={icon} />
-      </Button>
+      <CardActionButton appearance="toggle" size={actionSize} iconSize={actionIconSize} aria-label="Share" aria-haspopup="menu" onClick={(e) => openShareMenu(e.currentTarget, event, actions)} icon={<MaskIcon src={shareIcon} size={actionIconSize} />} />
     </span>
   )
 }
@@ -218,8 +232,9 @@ function CommunityThumb({ src }: { src: string }): React.JSX.Element {
 
 const cardState = (event: EventData): string => (event.live ? styles.live : event.attending ? styles.reminded : '')
 
-function OpenButton({ event, onOpen }: { event: EventData; onOpen: () => void }): React.JSX.Element {
-  return <button type="button" className={styles.open} aria-label={`Event: ${event.name}`} onClick={onOpen} />
+/** The press that opens an event's detail, over its whole card or row; it draws no fill of its own. */
+export function OpenButton({ event, onOpen, className = '' }: { event: EventData; onOpen: () => void; className?: string }): React.JSX.Element {
+  return <button type="button" className={`${styles.open} ${className}`.trim()} aria-label={`Event: ${event.name}`} onClick={onOpen} />
 }
 
 
@@ -274,7 +289,7 @@ export function EventCardBig({ event, friends, community, actions, onOpen, wide 
         <SocialInfo event={event} friends={friends} />
       </span>
       {community != null && (
-        <Tooltip label={community.name} side="top" className={styles.community}>
+        <Tooltip appearance="hud" label={community.name} side="top" className={styles.community}>
           <CommunityThumb src={community.thumbnail} />
         </Tooltip>
       )}

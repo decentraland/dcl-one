@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
 
+use crate::chain_index::names::{NamesError, Purpose};
 use crate::land_authz::{LandNetwork, land_network};
 use crate::shared::http_util::{fetcher_error, lambdas_internal_error};
 use crate::shared::query_params::{
@@ -26,9 +27,8 @@ use crate::shared::query_params::{
     parse_pagination_with, parse_query_string,
 };
 
-use super::chain_walk::{ChainNet, INDEXER_NFT, cursor, is_ready, ready_cursor};
+use super::chain_walk::{ChainNet, INDEXER_NFT, cursor, fresh_fold_on};
 use super::graph::{self, OwnedLand};
-use super::nft_index::DCL_REGISTRAR;
 use super::nft_reads::land_snapshot;
 use super::{SharedState, Source, bad_request, unavailable};
 
@@ -63,20 +63,15 @@ fn land_index_unavailable() -> Response {
     )
 }
 
-async fn nft_index_ready(pool: &sqlx::PgPool) -> bool {
-    ready_cursor(pool, INDEXER_NFT, ChainNet::Ethereum, Utc::now())
-        .await
-        .is_some()
-}
-
 /// [`nft_index_ready`] on the caller's connection: the land snapshot a
 /// LAND read already holds, so the check takes no second connection from the
 /// pool and sees the state the read does. A database error is an error, not
 /// an index that is not ready.
-async fn nft_index_ready_on(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
+async fn nft_index_ready_on(conn: &mut PgConnection, chain_id: i64) -> Result<bool, sqlx::Error> {
     Ok(cursor(conn, INDEXER_NFT, ChainNet::Ethereum)
         .await?
-        .is_some_and(|c| is_ready(&c, Utc::now())))
+        .and_then(|c| fresh_fold_on(&c, chain_id, Utc::now()))
+        .is_some())
 }
 
 /// The owner's parcels and estates, newest transfer first (the old
@@ -156,10 +151,13 @@ fn land_element(base: &str, land: &OwnedLand) -> Value {
     if let Some(p) = &land.price {
         obj["price"] = json!(p);
     }
-    let image = land
-        .image
-        .clone()
-        .or_else(|| land_image(base, &land.category, &land.token_id, land.x, land.y));
+    // The reader can supply the same map PNG as the index, with the
+    // upstream host attached. Keep custom and signed images verbatim.
+    let map = |base: &str| land_image(base, &land.category, &land.token_id, land.x, land.y);
+    let image = match &land.image {
+        Some(url) if map("https://api.decentraland.org").as_ref() != Some(url) => Some(url.clone()),
+        _ => map(base),
+    };
     if let Some(img) = image {
         obj["image"] = json!(img);
     }
@@ -171,7 +169,7 @@ fn lands_page(base: &str, lands: &[OwnedLand], page: JsPagination) -> Response {
         .iter()
         .map(|l| land_element(base, l))
         .collect();
-    Json(json!({ "elements": elements, "totalAmount": lands.len() as i64, "pageNum": page.page_num, "pageSize": page.page_size })).into_response()
+    Json(json!({ "elements": elements, "totalAmount": crate::market::casts::len_i64(lands.len()), "pageNum": page.page_num, "pageSize": page.page_size })).into_response()
 }
 
 /// The owner's lands from the marketplace subgraph, paged here (the reader
@@ -215,9 +213,15 @@ pub async fn user_lands(
     };
     let land_ready = land.is_some();
     let nft_ready = match land.as_mut() {
-        Some(snapshot) => match nft_index_ready_on(&mut snapshot.tx).await {
+        Some(snapshot) => match nft_index_ready_on(
+            &mut snapshot.tx,
+            state.settings.market.indexes.chain_id_ethereum,
+        )
+        .await
+        {
             Ok(ready) => ready,
             Err(e) => {
+                crate::db::read_scope::observe(&e);
                 tracing::error!(error = %e, "user lands: cannot read the nft index cursor");
                 return lambdas_internal_error();
             }
@@ -242,10 +246,15 @@ pub async fn user_lands(
         Some((offset, limit)) => (offset, limit, None),
         None => match user_lands_count(&mut land.tx, net, &owner).await {
             Ok(total) => {
-                let r = page.range(total.max(0) as usize);
-                (r.start as i64, r.len() as i64, Some(total))
+                let r = page.range(crate::market::casts::page(total));
+                (
+                    crate::market::casts::len_i64(r.start),
+                    crate::market::casts::len_i64(r.len()),
+                    Some(total),
+                )
             }
             Err(e) => {
+                crate::db::read_scope::observe(&e);
                 tracing::error!(error = %e, "user lands count failed");
                 return lambdas_internal_error();
             }
@@ -262,6 +271,7 @@ pub async fn user_lands(
     {
         Ok(rows) => rows,
         Err(e) => {
+            crate::db::read_scope::observe(&e);
             tracing::error!(error = %e, "user lands query failed");
             return lambdas_internal_error();
         }
@@ -269,9 +279,14 @@ pub async fn user_lands(
     let total: i64 = match (counted, rows.first()) {
         (Some(total), _) => total,
         (None, Some(r)) => r.get("total"),
-        (None, None) => user_lands_count(&mut land.tx, net, &owner)
-            .await
-            .unwrap_or(0),
+        (None, None) => match user_lands_count(&mut land.tx, net, &owner).await {
+            Ok(total) => total,
+            Err(e) => {
+                crate::db::read_scope::observe(&e);
+                tracing::error!(error = %e, "user lands count failed");
+                return lambdas_internal_error();
+            }
+        },
     };
     let base = &state.settings.land_image_base_url;
     let elements: Vec<Value> = rows
@@ -284,8 +299,8 @@ pub async fn user_lands(
                 name: r.get("name"),
                 x: r.get("x"),
                 y: r.get("y"),
-                // `parse_land_data` stores an empty and a missing
-                // description alike (NULL), so a data record answers `""`.
+                // For parcels, parse_land_data stores empty and missing
+                // descriptions as NULL; has_data makes that answer an empty string.
                 description: r.get::<bool, _>("has_data").then(|| {
                     Some(
                         r.get::<Option<String>, _>("description")
@@ -386,6 +401,7 @@ pub async fn user_genesis_parcels(
     {
         Ok(page) => page,
         Err(err) => {
+            crate::db::read_scope::observe(&err);
             tracing::warn!(owner = %owner, error = %err, "owned Genesis parcels lookup failed");
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
@@ -405,14 +421,13 @@ pub async fn user_genesis_parcels(
 }
 
 /// `GET /lambdas/names/{name}/owner`: the holder of the DCL name (`.dcl.eth`
-/// optional), matched case-insensitively; 404 when nobody holds it.
+/// optional), matched case-insensitively, from the node's NAME source as a
+/// display read; 404 when nobody holds it.
 pub async fn name_owner(State(state): State<SharedState>, Path(name): Path<String>) -> Response {
-    // Preserve the public route's existing fallback posture on cursor faults.
-    let ready = nft_index_ready(&state.pool).await;
-    match read_name_owner(&state, &name, ready).await {
+    match read_name_owner(&state, &name, Purpose::Display).await {
         Ok(Some(owner)) => Json(json!({"owner":owner.as_str()})).into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(NameOwnerError::Unavailable(source, message)) => unavailable(source, message),
+        Err(NameOwnerError::Unavailable(source, message)) => unavailable(source, &message),
         Err(NameOwnerError::Fetcher(name)) => fetcher_error(&name),
         Err(NameOwnerError::Store(error)) => {
             tracing::error!(%error, "name owner query failed");
@@ -422,78 +437,62 @@ pub async fn name_owner(State(state): State<SharedState>, Path(name): Path<Strin
 }
 
 enum NameOwnerError {
-    Unavailable(Source, &'static str),
-    /// The marketplace subgraph failed for this (normalized) name: lamb2's 502.
+    /// The source cannot answer for this purpose now.
+    Unavailable(Source, String),
+    /// The NAME source failed for this (normalized) name: lamb2's 502.
     Fetcher(String),
     Store(String),
 }
 
-/// One source-complete owner lookup shared by the public lambdas route and
-/// comms. Shop retains ownership of its NFT SQL and source selection.
+/// One owner lookup through the node's NAME source, shared by the public
+/// lambdas route (a display read) and comms' Admin Toolkit (an
+/// authorization: it picks the target of a moderation write). The index
+/// reads a published database whether or not this process walks it.
 async fn read_name_owner(
     state: &super::MarketplaceState,
     name: &str,
-    ready: bool,
+    purpose: Purpose,
 ) -> Result<Option<crate::shared::identity::Address>, NameOwnerError> {
     let normalized = name.trim().to_lowercase();
     let dcl_name = normalized.strip_suffix(".dcl.eth").unwrap_or(&normalized);
-    if !ready {
-        if state.settings.marketplace_subgraph_url.is_none() {
-            return Err(NameOwnerError::Unavailable(
-                Source::NftIndex,
-                "DCL names read the ethereum nft index, which is not published yet",
-            ));
+    let source = state.name_source();
+    let authority = state
+        .names()
+        .map_err(|e| NameOwnerError::Unavailable(source, e.to_string()))?;
+    match authority.name_owner(dcl_name, purpose).await {
+        Ok(answer) => answer
+            .value
+            .map(|owner| {
+                crate::shared::identity::Address::parse(&owner)
+                    .map_err(|error| NameOwnerError::Store(error.to_string()))
+            })
+            .transpose(),
+        Err(NamesError::NotEstablished(message) | NamesError::Ambiguous(message)) => {
+            Err(NameOwnerError::Unavailable(source, message))
         }
-        return match graph::name_owner(&state.index, dcl_name).await {
-            Ok(Some(owner)) => crate::shared::identity::Address::parse(&owner)
-                .map(Some)
-                .map_err(|error| NameOwnerError::Store(error.to_string())),
-            Ok(None) => Ok(None),
-            Err(e) => {
-                tracing::warn!(name = %dcl_name, error = %e, "marketplace names reader failed");
-                Err(NameOwnerError::Fetcher(dcl_name.to_string()))
-            }
-        };
-    }
-    let owner: Result<Option<String>, sqlx::Error> = sqlx::query_scalar(
-        "SELECT n.owner FROM shop.nft n \
-         WHERE lower(n.ens_subdomain) = lower($1) AND n.ens_subdomain IS NOT NULL \
-           AND n.network = 'ethereum' AND n.contract_address = $2 AND n.owner IS NOT NULL \
-         ORDER BY n.token_id LIMIT 1",
-    )
-    .bind(dcl_name)
-    .bind(DCL_REGISTRAR)
-    .fetch_optional(&state.pool)
-    .await
-    .map(Option::flatten);
-    match owner {
-        Ok(Some(owner)) if !owner.is_empty() => crate::shared::identity::Address::parse(&owner)
-            .map(Some)
-            .map_err(|error| NameOwnerError::Store(error.to_string())),
-        Ok(_) => Ok(None),
-        Err(error) => Err(NameOwnerError::Store(error.to_string())),
+        // A failed read, of either source, is lamb2's 502 for the name.
+        Err(NamesError::Failed(e) | NamesError::Transient(e)) => {
+            tracing::warn!(name = %dcl_name, error = %e, "DCL NAME source failed");
+            Err(NameOwnerError::Fetcher(dcl_name.to_string()))
+        }
     }
 }
 
 impl super::MarketplaceState {
     /// The owner of `name` as the gatekeeper's Admin Toolkit asks it (`serve`
-    /// hands it to comms as its `NameOwnerReader`).
+    /// hands it to comms as its `NameOwnerReader`): an authorization, so the
+    /// index must be current, and an unavailable source is an error, never a
+    /// verified absence.
     pub async fn name_owner(
         &self,
         name: &str,
     ) -> Result<Option<crate::shared::identity::Address>, String> {
-        // A moderation write cannot infer an absent/unready source from a
-        // failed readiness read, even when a subgraph fallback is configured.
-        let ready = super::chain_walk::cursor(&self.pool, INDEXER_NFT, ChainNet::Ethereum)
-            .await
-            .map_err(|error| error.to_string())?
-            .is_some_and(|cursor| super::chain_walk::is_ready(&cursor, Utc::now()));
-        read_name_owner(self, name, ready)
+        read_name_owner(self, name, Purpose::Authorize)
             .await
             .map_err(|error| match error {
-                NameOwnerError::Unavailable(_, message) => message.to_string(),
+                NameOwnerError::Unavailable(_, message) => message,
                 NameOwnerError::Fetcher(name) => {
-                    format!("the marketplace names reader did not answer for {name}")
+                    format!("the DCL NAME source did not answer for {name}")
                 }
                 NameOwnerError::Store(error) => error,
             })
@@ -537,6 +536,40 @@ mod tests {
             Some("https://maps.example/v1/estates/42/map.png")
         );
         assert!(land_image("https://x", "parcel", "1", None, None).is_none());
+    }
+
+    #[test]
+    fn reader_land_images_use_the_same_base_as_indexed_land() {
+        let base = "https://node.example/prefix/api/";
+        let mut land = OwnedLand {
+            contract_address: "0xabc".into(),
+            token_id: "42".into(),
+            category: "parcel".into(),
+            name: None,
+            x: Some(-3),
+            y: Some(12),
+            description: None,
+            price: None,
+            image: Some("https://api.decentraland.org/v1/parcels/-3/12/map.png".into()),
+            transferred_at: 0,
+        };
+        assert_eq!(
+            land_element(base, &land)["image"],
+            "https://node.example/prefix/api/v1/parcels/-3/12/map.png"
+        );
+        land.category = "estate".into();
+        land.image = Some("https://api.decentraland.org/v1/estates/42/map.png".into());
+        assert_eq!(
+            land_element(base, &land)["image"],
+            "https://node.example/prefix/api/v1/estates/42/map.png"
+        );
+        for other in [
+            "https://other.example/custom.png",
+            "https://api.decentraland.org/v1/estates/42/map.png?signed=1",
+        ] {
+            land.image = Some(other.into());
+            assert_eq!(land_element(base, &land)["image"], other);
+        }
     }
 
     #[test]

@@ -13,6 +13,7 @@ crate::shared::send_sync_once! {
         #[cfg(feature = "test-support")]
         pub ws_ping_gate: super::ws::assignment_test_support::PingGate,
         pub settings: Settings,
+        pub(super) primary: bool,
         pub sockets: Arc<tokio::sync::Semaphore>,
         /// Sockets that have not completed the handshake; released at the welcome.
         pub pending_handshakes: Arc<PendingHandshakes>,
@@ -20,11 +21,10 @@ crate::shared::send_sync_once! {
         pub pending_handshakes_per_ip: Arc<IpSlots>,
         pub sockets_per_ip: Arc<IpSlots>,
         pub handlers: Arc<tokio::sync::Semaphore>,
-        pub restart: tokio_util::sync::CancellationToken,
+        pub restart: Restart,
         pub enforcement: Arc<Enforcement>,
         pub statistics: Arc<crate::stats::Reader>,
         pub(crate) _statistics_subscription: crate::gatekeeper::bus::NatsSubscription,
-        pub connector_metrics: Arc<crate::stats::runtime::Metrics>,
         pub observations: super::observations::Observations,
         pub started_at: std::time::Instant,
         pub started: std::sync::atomic::AtomicBool,
@@ -41,10 +41,82 @@ crate::shared::send_sync_once! {
 
         pub ban_checker: Arc<BanChecker>,
         pub deny_list: Arc<DenyList>,
+        /// Credits each completed handshake as a login of its wallet.
+        pub logins: crate::archipelago::logins::LoginCredits,
     }
 }
 
 pub type AppState = Arc<AppStateInner>;
+
+impl AppStateInner {
+    /// The serve listener has started and has not begun draining.
+    pub fn listener_ready(&self) -> bool {
+        self.started.load(std::sync::atomic::Ordering::Acquire) && !self.restart.shutting_down()
+    }
+}
+
+/// Whether the connector admits sockets, and the signal that closes the ones it holds.
+///
+/// A term is a span in which this process is the connector primary. It is cancelled when the
+/// term ends: upgrades are refused with 503 and every socket closes with 1012. Without a leased
+/// role there is one term, from startup to shutdown. With one, a term opens each time the
+/// process takes the role's lease and closes when it loses it. A new term opens only after the
+/// previous term's sockets are gone ([`super::begin_term`]), so a socket never outlives its term
+/// by reading the next one's signal.
+pub struct Restart {
+    shutdown: tokio_util::sync::CancellationToken,
+    term: parking_lot::Mutex<tokio_util::sync::CancellationToken>,
+}
+
+impl Default for Restart {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Restart {
+    /// One open term.
+    pub fn new() -> Self {
+        Self {
+            shutdown: tokio_util::sync::CancellationToken::new(),
+            term: parking_lot::Mutex::new(tokio_util::sync::CancellationToken::new()),
+        }
+    }
+
+    /// No term is open, or the process is shutting down.
+    pub fn is_cancelled(&self) -> bool {
+        self.term.lock().is_cancelled()
+    }
+
+    /// Resolves when the term that is current at the call ends.
+    pub fn cancelled(&self) -> tokio_util::sync::WaitForCancellationFutureOwned {
+        self.term.lock().clone().cancelled_owned()
+    }
+
+    /// Process shutdown: ends the term for good.
+    pub fn cancel(&self) {
+        let term = self.term.lock();
+        self.shutdown.cancel();
+        term.cancel();
+    }
+
+    pub fn shutting_down(&self) -> bool {
+        self.shutdown.is_cancelled()
+    }
+
+    /// Ends the current term. A later [`Self::open_term`] starts another.
+    pub fn close_term(&self) {
+        self.term.lock().cancel();
+    }
+
+    /// Starts a term unless one is open or the process is shutting down.
+    pub fn open_term(&self) {
+        let mut term = self.term.lock();
+        if term.is_cancelled() && !self.shutdown.is_cancelled() {
+            *term = tokio_util::sync::CancellationToken::new();
+        }
+    }
+}
 
 /// A socket's hold on the pending-handshake share, global and per source; released at the
 /// welcome or when the socket ends.
@@ -58,7 +130,7 @@ pub(crate) struct PendingHandshake {
 /// new joins: a client that completes its handshake promptly is never the oldest for long.
 pub struct PendingHandshakes {
     max: usize,
-    inner: std::sync::Mutex<PendingInner>,
+    inner: parking_lot::Mutex<PendingInner>,
 }
 
 #[derive(Default)]
@@ -84,7 +156,7 @@ impl PendingHandshakes {
 
     /// Takes a place for a new socket, evicting the oldest pending socket when the share is full.
     pub fn admit(self: &Arc<Self>) -> PendingSlot {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inner = self.inner.lock();
         if inner.held.len() >= self.max
             && let Some((_, oldest)) = inner.held.pop_first()
         {
@@ -106,17 +178,13 @@ impl PendingHandshakes {
 
     /// Sockets currently holding a place.
     pub fn held(&self) -> usize {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .held
-            .len()
+        self.inner.lock().held.len()
     }
 }
 
 impl Drop for PendingSlot {
     fn drop(&mut self) {
-        let mut inner = self.set.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inner = self.set.inner.lock();
         if inner.held.remove(&self.id).is_some() {
             crate::gatekeeper::admission::cluster::metrics::ws_pending_handshakes(inner.held.len());
         }
@@ -127,7 +195,7 @@ impl Drop for PendingSlot {
 /// that cannot be attributed to one client is not counted.
 pub struct IpSlots {
     max: usize,
-    held: std::sync::Mutex<std::collections::HashMap<String, usize>>,
+    held: parking_lot::Mutex<std::collections::HashMap<String, usize>>,
 }
 
 /// One socket's share of its source; released on drop.
@@ -145,13 +213,13 @@ impl IpSlots {
     }
 
     /// `Err` when the address already holds its limit; `Ok(None)` when it is not counted.
-    #[allow(clippy::result_unit_err)]
+    #[allow(clippy::result_unit_err, reason = "the only refusal is a full address")]
     pub fn try_acquire(self: &Arc<Self>, client_ip: Option<&str>) -> Result<Option<IpSlot>, ()> {
         let Some(ip) = client_ip.filter(|_| self.max > 0) else {
             return Ok(None);
         };
         let source = crate::shared::client_ip::source_key(ip);
-        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        let mut held = self.held.lock();
         let count = held.entry(source.clone()).or_default();
         if *count >= self.max {
             return Err(());
@@ -171,7 +239,7 @@ impl IpSlots {
 
 impl Drop for IpSlot {
     fn drop(&mut self) {
-        let mut held = self.slots.held.lock().unwrap_or_else(|e| e.into_inner());
+        let mut held = self.slots.held.lock();
         if let Some(count) = held.get_mut(&self.source) {
             *count -= 1;
             if *count == 0 {

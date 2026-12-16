@@ -1,8 +1,7 @@
 //! `GET /v1/contracts` and `GET /v1/collections` over the `collections`
 //! mirror (`shop.collections`, the `collections-mirror` job; the old
-//! routes read `squid_marketplace.collection`). Both answer the unavailable
-//! envelope until the mirror has a complete pass for every configured
-//! network. The L1 marketplace contracts (LAND, estates, names, the v1
+//! routes read `squid_marketplace.collection`). Each read waits for the
+//! catalogue networks it serves. The L1 marketplace contracts (LAND, estates, names, the v1
 //! wearable collections) are the static list the old crate carried.
 
 use axum::Json;
@@ -11,8 +10,9 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use sqlx::Row;
 
-use super::mirrors::{Mirror, require_ready};
-use super::readers::{Ttl, cached};
+use super::catalogue::{self, Access, CatalogueRead, Purpose};
+use super::mirrors::Mirror;
+use super::readers::{Ttl, memoized_holding};
 use super::wire::{
     ApiError, ChainId, Contract, DataTotal, NETWORK_VALUES, NFT_CATEGORY_VALUES, Network,
     NftCategory, Params, clamp_first, clamp_skip, ethereum_chain_id, network_and_chain,
@@ -30,8 +30,8 @@ pub struct ContractFilters {
 pub fn parse_contract_filters(pairs: &[(String, String)]) -> ContractFilters {
     let p = Params::new(pairs);
     ContractFilters {
-        first: p.get_number("first", None).map(|f| f as i64),
-        skip: p.get_number("skip", None).map(|f| f as i64),
+        first: p.get_integer("first"),
+        skip: p.get_integer("skip"),
         category: p
             .get_value("category", NFT_CATEGORY_VALUES, None)
             .and_then(|s| NftCategory::parse(&s)),
@@ -275,38 +275,56 @@ pub fn marketplace_contracts(chain_id: ChainId) -> Vec<Contract> {
     ]
 }
 
-/// Every approved collection as a `Contract` (category wearable), name order
-/// (`COLLATE "C"`, the old sort), memoized 15 min: the old route cached the
-/// whole list for an hour and the mirror moves every 15 min anyway.
-pub async fn all_collection_contracts(state: &MarketplaceState) -> Result<Vec<Contract>, ApiError> {
-    let value = cached(state, Ttl::M15, "collections:contracts".into(), || async {
-        let rows = sqlx::query(
-            "SELECT contract_address, name, chain_id, network FROM shop.collections \
-             WHERE is_approved ORDER BY name COLLATE \"C\" ASC, contract_address ASC",
-        )
-        .fetch_all(&state.pool)
-        .await
-        .map_err(|e| e.to_string())?;
-        let out: Vec<Contract> = rows
-            .iter()
-            .map(|r| {
-                let (network, chain_id) = network_and_chain(&r.get::<String, _>("network"));
-                Contract {
-                    name: r.get("name"),
-                    address: r.get("contract_address"),
-                    category: NftCategory::Wearable,
-                    network,
-                    chain_id,
-                }
-            })
-            .collect();
-        serde_json::to_value(out).map_err(|e| e.to_string())
-    })
+/// Every approved Polygon collection as a `Contract` (category wearable), name order
+/// (`COLLATE "C"`, the old sort), read in `read`'s snapshot and memoized
+/// 15 min under what it read: the old route cached the whole list for an
+/// hour and the mirror moves every 15 min anyway. The memo holds the read
+/// only in the request that computes it; a failed computation reaches the
+/// requests that waited on it. `Ok(None)`: the computation this request
+/// waited on ended with no outcome (its request went away), and it opens a
+/// new read and asks again.
+async fn all_collection_contracts(
+    state: &MarketplaceState,
+    held: &mut Option<CatalogueRead>,
+) -> Result<Option<std::sync::Arc<serde_json::Value>>, ApiError> {
+    let copy = held.as_ref().expect("a request holds its read").key();
+    let key = format!("collections:contracts:{copy}");
+    memoized_holding(
+        state,
+        Ttl::M15,
+        key,
+        held,
+        async |read: &mut CatalogueRead| {
+            let rows = sqlx::query(
+                "SELECT contract_address, name, network FROM shop.collections \
+             WHERE network = 'matic' AND is_approved ORDER BY name COLLATE \"C\" ASC, contract_address ASC",
+            )
+            .fetch_all(&mut *read.tx)
+            .await
+            .map_err(|e| e.to_string())?;
+            let out: Vec<Contract> = rows
+                .iter()
+                .map(|r| {
+                    let (network, chain_id) = network_and_chain(&r.get::<String, _>("network"));
+                    Contract {
+                        name: r.get("name"),
+                        address: r.get("contract_address"),
+                        category: NftCategory::Wearable,
+                        network,
+                        chain_id,
+                    }
+                })
+                .collect();
+            serde_json::to_value(out).map_err(|e| e.to_string())
+        },
+    )
     .await
-    .map_err(ApiError::internal)?;
-    serde_json::from_value((*value).clone()).map_err(|e| ApiError::internal(e.to_string()))
+    .map_err(ApiError::internal)
 }
 
+/// Lists the curated Ethereum contracts and approved Polygon wearable collections.
+/// An unfiltered request combines the two sources. Ethereum mirror rows do not
+/// extend the curated list or contribute to its total.
 pub async fn get_contracts(
     State(state): State<SharedState>,
     Query(pairs): Query<Vec<(String, String)>>,
@@ -321,23 +339,53 @@ pub async fn get_contracts(
     }
     let should_fetch_all = filters.category.is_none_or(|c| c == NftCategory::Wearable)
         && filters.network.is_none_or(|n| n == Network::Matic);
-    if should_fetch_all {
-        if let Err(envelope) = require_ready(&state, Mirror::Collections).await {
-            return envelope;
+    let collections = if should_fetch_all {
+        loop {
+            let read = match catalogue::preflight(
+                &state,
+                Purpose::Describe,
+                &[Mirror::Collections],
+                Some(Network::Matic.graph()),
+            )
+            .await
+            {
+                Ok(read) => read,
+                Err(envelope) => return envelope,
+            };
+            let stamp = read.stamp();
+            match all_collection_contracts(&state, &mut Some(read)).await {
+                Ok(Some(collections)) => {
+                    stamp.note(&state);
+                    break Some(collections);
+                }
+                Ok(None) => continue,
+                Err(e) => return e.into_response(),
+            }
         }
-        match all_collection_contracts(&state).await {
-            Ok(collections) => all.extend(collections),
-            Err(e) => return e.into_response(),
+    } else {
+        None
+    };
+    let dynamic = match collections.as_deref() {
+        Some(serde_json::Value::Array(rows)) => rows.as_slice(),
+        Some(_) => {
+            return ApiError::internal("invalid cached collection contracts").into_response();
+        }
+        None => &[],
+    };
+    let total = crate::market::casts::len_i64(all.len() + dynamic.len());
+    let skip = crate::market::casts::page(filters.skip.unwrap_or(0));
+    let limit = filters
+        .first
+        .filter(|n| *n > 0)
+        .map_or(usize::MAX, crate::market::casts::page);
+    let dynamic_skip = skip.saturating_sub(all.len());
+    let mut data: Vec<Contract> = all.into_iter().skip(skip).take(limit).collect();
+    for row in dynamic.iter().skip(dynamic_skip).take(limit - data.len()) {
+        match serde_json::from_value(row.clone()) {
+            Ok(contract) => data.push(contract),
+            Err(e) => return ApiError::internal(e.to_string()).into_response(),
         }
     }
-    let total = all.len() as i64;
-    let first = filters.first.unwrap_or(0);
-    let skip = filters.skip.unwrap_or(0).max(0) as usize;
-    let data: Vec<Contract> = if first <= 0 {
-        all.into_iter().skip(skip).collect()
-    } else {
-        all.into_iter().skip(skip).take(first as usize).collect()
-    };
     Json(DataTotal { data, total }).into_response()
 }
 
@@ -386,8 +434,8 @@ pub fn parse_collection_filters(pairs: &[(String, String)]) -> CollectionFilters
             _ => CollectionSortBy::Name,
         });
     CollectionFilters {
-        first: p.get_number("first", None).map(|f| f as i64),
-        skip: p.get_number("skip", None).map(|f| f as i64),
+        first: p.get_integer("first"),
+        skip: p.get_integer("skip"),
         sort_by,
         name: p.get_string("name", None),
         search: p.get_string("search", None),
@@ -444,7 +492,7 @@ pub fn from_seconds_to_milliseconds(time: i64) -> i64 {
 }
 
 pub async fn list_collections(
-    state: &MarketplaceState,
+    conn: &mut sqlx::PgConnection,
     f: &CollectionFilters,
 ) -> Result<(Vec<Collection>, i64), ApiError> {
     let limit = clamp_first(f.first, 1000);
@@ -504,7 +552,7 @@ pub async fn list_collections(
     for b in &binds {
         q = q.bind(b);
     }
-    let rows = q.bind(limit).bind(offset).fetch_all(&state.pool).await?;
+    let rows = q.bind(limit).bind(offset).fetch_all(&mut *conn).await?;
     let total = match rows.first() {
         Some(r) => r.get::<i64, _>("total"),
         None if offset > 0 => {
@@ -514,7 +562,7 @@ pub async fn list_collections(
             for b in &binds {
                 cq = cq.bind(b);
             }
-            cq.fetch_one(&state.pool).await.unwrap_or(0)
+            cq.fetch_one(&mut *conn).await?
         }
         None => 0,
     };
@@ -547,26 +595,23 @@ pub async fn get_collections(
     State(state): State<SharedState>,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
-    if let Err(envelope) = require_ready(&state, Mirror::Collections).await {
-        return envelope;
-    }
     let filters = parse_collection_filters(&pairs);
-    match list_collections(&state, &filters).await {
+    let mut read = match catalogue::begin(
+        &state,
+        Purpose::Describe,
+        &[Mirror::Collections],
+        filters.network.map(Network::graph),
+        Access::ReadOnly,
+    )
+    .await
+    {
+        Ok(read) => read,
+        Err(envelope) => return envelope,
+    };
+    match list_collections(&mut read.tx, &filters).await {
         Ok((data, total)) => Json(DataTotal { data, total }).into_response(),
         Err(e) => e.into_response(),
     }
-}
-
-/// Whether `address` is a mirrored collection on any network: the economy
-/// relay's contract allowlist probe (the old `squid.collection` read).
-pub async fn is_collection_address(
-    pool: &sqlx::PgPool,
-    address: &str,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM shop.collections WHERE contract_address = $1)")
-        .bind(address.to_lowercase())
-        .fetch_one(pool)
-        .await
 }
 
 #[cfg(test)]

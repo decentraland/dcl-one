@@ -1,5 +1,5 @@
 use bevy::prelude::*;
-use common::structs::AppConfig;
+use common::structs::{AppConfig, ConfigField, UNCAPPED_FPS};
 
 use super::{AppSetting, EnumAppSetting};
 
@@ -8,11 +8,11 @@ pub struct FpsTargetSetting(usize);
 
 impl EnumAppSetting for FpsTargetSetting {
     fn variants() -> Vec<Self> {
-        vec![Self(30), Self(60), Self(120), Self(144), Self(999)]
+        vec![Self(30), Self(60), Self(120), Self(144), Self(UNCAPPED_FPS)]
     }
 
     fn name(&self) -> String {
-        if self.0 == 999 {
+        if self.0 == UNCAPPED_FPS {
             "Max".to_owned()
         } else {
             format!("{} fps", self.0)
@@ -36,6 +36,11 @@ impl AppSetting for FpsTargetSetting {
 
     fn load(config: &AppConfig) -> Self {
         Self(config.graphics.fps_target)
+    }
+
+    /// Rests while a `--fps` launch flag, `/fps` or the host sets it for this run.
+    fn is_disabled(config: &AppConfig) -> bool {
+        config.is_overridden(ConfigField::Fps)
     }
 
     fn category() -> super::SettingCategory {

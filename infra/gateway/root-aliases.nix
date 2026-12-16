@@ -273,6 +273,15 @@
     ];
   }
   {
+    key = "^~ /v1/historical/";
+    to = "/marketplace-api$uri";
+    probe = [
+      "POST"
+      "/v1/historical/head"
+      "/marketplace-api/v1/historical/head"
+    ];
+  }
+  {
     key = "^~ /v1/nfts";
     to = "/marketplace-api$uri";
     probe = [
@@ -333,6 +342,15 @@
       "GET"
       "/v1/owners"
       "/marketplace-api/v1/owners"
+    ];
+  }
+  {
+    key = "= /v1/rates/mana-usd";
+    to = "/marketplace-api$uri";
+    probe = [
+      "GET"
+      "/v1/rates/mana-usd"
+      "/marketplace-api/v1/rates/mana-usd"
     ];
   }
   {
@@ -477,15 +495,6 @@
       "GET"
       "/camera-reel/api/users/0x1234567890abcdef1234567890abcdef12345678"
       "/camera-reel-service/api/users/0x1234567890abcdef1234567890abcdef12345678"
-    ];
-  }
-  {
-    key = "^~ /builder-items/";
-    rewrite = "^/builder-items/(.*)$ /builder-api/contents/$1";
-    probe = [
-      "GET"
-      "/builder-items/QmNotStoredAnywhere"
-      "/builder-api/contents/QmNotStoredAnywhere"
     ];
   }
   {

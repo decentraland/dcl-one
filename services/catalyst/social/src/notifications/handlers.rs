@@ -133,10 +133,16 @@ pub async fn get_notifications(
 ) -> Result<Json<NotificationsListResponse>, NotificationsError> {
     let signer = signer(&state, &headers, "get", &uri, &local).await?;
     let (limit, from, only_unread) = list_params(query.as_deref());
-    let items = state
+    let mut items = state
         .store
         .list_and_touch(&signer, limit, from, only_unread)
         .await?;
+    for item in &mut items {
+        super::assets::resolve_icon(
+            &mut item.metadata,
+            &state.settings.email.notifications_cdn_url,
+        );
+    }
     Ok(Json(NotificationsListResponse {
         notifications: items,
     }))
@@ -481,6 +487,7 @@ pub struct BroadcastBody {
     /// The idempotency key of this broadcast (`notifications_broadcast_uidx`):
     /// a retried POST with the same id reaches no recipient twice. Absent, the
     /// server mints a uuid per request, as the old admin route did.
+    /// The `event-notice:` prefix is reserved for event delivery.
     #[serde(rename = "broadcastId", default)]
     pub broadcast_id: Option<String>,
 }
@@ -532,6 +539,11 @@ pub async fn post_broadcast(
     };
     let broadcast_id = match body.broadcast_id.as_deref().map(str::trim) {
         None => Uuid::new_v4().to_string(),
+        Some(id) if id.starts_with("event-notice:") => {
+            return Err(
+                ApiError::bad_request("broadcastId prefix event-notice: is reserved").into(),
+            );
+        }
         Some(id) if !id.is_empty() && id.chars().count() <= MAX_BROADCAST_ID_CHARS => {
             id.to_string()
         }

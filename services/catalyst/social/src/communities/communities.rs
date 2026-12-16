@@ -131,38 +131,16 @@ fn membership_filter_error(e: MembershipFilterError) -> CommError {
     }
 }
 
-/// A local thumbnail is served here; otherwise the query's value stands (a
-/// mirrored community's upstream thumbnail URL), else no key: production's
-/// rows carry no thumbnail field, and ui3 reads a missing one as none.
-fn thumbnail_for(
-    cdn_url: &str,
-    id: &uuid::Uuid,
-    has_thumbnail: bool,
-    mirrored: Option<String>,
-) -> Option<String> {
-    if has_thumbnail {
-        Some(super::thumbnail_url(cdn_url, &id.to_string()))
-    } else {
-        mirrored
-    }
-}
-
 fn set_thumbnail_list(cdn_url: &str, item: &mut CommunityListItem) {
-    item.thumbnail_url = thumbnail_for(
-        cdn_url,
-        &item.id,
-        item.has_thumbnail,
-        item.thumbnail_url.take(),
-    );
+    item.thumbnail_url = item
+        .has_thumbnail
+        .then(|| super::thumbnail_url(cdn_url, &item.id.to_string()));
 }
 
 fn set_thumbnail_detail(cdn_url: &str, item: &mut CommunityDetail) {
-    item.thumbnail_url = thumbnail_for(
-        cdn_url,
-        &item.id,
-        item.has_thumbnail,
-        item.thumbnail_url.take(),
-    );
+    item.thumbnail_url = item
+        .has_thumbnail
+        .then(|| super::thumbnail_url(cdn_url, &item.id.to_string()));
 }
 
 fn enrich_list_v1(
@@ -1099,14 +1077,15 @@ pub async fn update_community(
             json!({"community_id":id,"requests_ids":accepted_request_ids}),
         );
     }
-    let detail = match queries::get_by_id(
-        &state.pool,
-        uuid,
-        Some(&signer),
-        state.voice_presence_config(),
-    )
-    .await
-    {
+    let detail = match map_db(
+        queries::get_by_id(
+            &state.pool,
+            uuid,
+            Some(&signer),
+            state.voice_presence_config(),
+        )
+        .await,
+    ) {
         Ok(Some(mut obj)) => {
             if obj.has_thumbnail {
                 obj.thumbnail_url = Some(state.thumbnail_url(uuid));
@@ -1114,7 +1093,7 @@ pub async fn update_community(
             obj
         }
         Ok(None) => return err_json(StatusCode::NOT_FOUND, "Community not found"),
-        Err(e) => return *map_db::<()>(Err(e)).unwrap_err(),
+        Err(refusal) => return *refusal,
     };
     let mut data = json!({
         "id": detail.id, "name": detail.name, "description": detail.description,

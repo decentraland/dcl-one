@@ -6,14 +6,14 @@ use bevy::{
 };
 use bevy_console::ConsoleCommand;
 use common::{
-    gpu_time::GPU_FRAME_TIME,
+    gpu_time::{GpuFrameTimeUnreliable, GPU_FRAME_TIME},
     memory::MemoryStatus,
     perf::{
         FrameTimeBreakdown, FrameTimeSampleSummary, PerformanceSnapshot, SamplingStatus,
         PERF_FRAME_LIMITER_SLEEP_MS, PERF_MAIN_WORLD_SCHEDULES_MS, PERF_RENDER_WORLD_CPU_MS,
         PERF_SCENE_RUNTIME_LOOP_MS, PERF_SWAPCHAIN_PRESENT_WAIT_MS,
     },
-    structs::{AppConfig, SessionGraphics},
+    structs::{AppConfig, ConfigField},
 };
 use scene_runner::SceneLoopTiming;
 use serde_json::json;
@@ -22,6 +22,7 @@ use super::{frame_inputs::FrameInputs, populating_sample::PerformancePopulatingS
 
 const BYTES_PER_MIB: u64 = 1 << 20;
 const WAITING_FOR_FIRST_SNAPSHOT: &str = "Waiting for the first 15 s of sampled time.";
+const GPU_FRAME_TIME_UNRELIABLE: &str = "GPU frame time is unreliable on this platform.";
 
 /// Report the live engine readings, the latest performance snapshot, the frame-time breakdown
 /// and the effective session frame-rate target as JSON.
@@ -33,7 +34,6 @@ pub(super) fn performance_state(
     mut input: ConsoleCommand<PerformanceStateCommand>,
     diagnostics: Res<DiagnosticsStore>,
     time: Res<Time<Real>>,
-    session: Res<SessionGraphics>,
     config: Res<AppConfig>,
     memory: Res<MemoryStatus>,
     sample: Res<PerformancePopulatingSample>,
@@ -41,6 +41,7 @@ pub(super) fn performance_state(
     snapshot: Option<Res<PerformanceSnapshot>>,
     breakdown: Res<FrameTimeBreakdown>,
     scene_loop: Option<Res<SceneLoopTiming>>,
+    gpu_frame_time_unreliable: Option<Res<GpuFrameTimeUnreliable>>,
     #[cfg(all(feature = "performance-profiler", any(windows, target_os = "linux")))]
     system_info: Option<Res<bevy::diagnostic::SystemInfo>>,
 ) {
@@ -120,19 +121,19 @@ pub(super) fn performance_state(
     };
     #[cfg(not(all(feature = "performance-profiler", any(windows, target_os = "linux"))))]
     let system = serde_json::Value::Null;
+    let override_fps = config
+        .is_overridden(ConfigField::Fps)
+        .then_some(config.graphics.fps_target);
     input.reply_ok(
         json!({
             "version": crate::version(),
             "frameMs": tenths(time.delta_secs_f64() * 1000.0),
             "fps": fps.map(f64::round),
             // the rate the scene loop paces to, so with VSync on and Max picked, the monitor's
-            "targetFps": SessionGraphics::shown_fps(
-                Some(&session),
-                &config,
-                scene_loop.and_then(|timing| timing.refresh_hz),
-            ),
-            "overrideFps": session.fps_target,
-            "limit30": session.fps_target == Some(30),
+            "targetFps": config.shown_fps(scene_loop.and_then(|timing| timing.refresh_hz)),
+            "vsync": config.graphics.vsync,
+            "overrideFps": override_fps,
+            "limit30": override_fps == Some(30),
             "gpuFrameMs": gpu_ms.map(tenths),
             "sampling": {
                 "status": match sample.status() { SamplingStatus::Sampling => "sampling", SamplingStatus::Paused(_) => "paused" },
@@ -157,9 +158,9 @@ pub(super) fn performance_state(
                 "sampling.pausedReason": "Sampling.",
                 "snapshot": WAITING_FOR_FIRST_SNAPSHOT,
                 "cpuFrameTimes": WAITING_FOR_FIRST_SNAPSHOT,
-                "gpuFrameTimes": if gpu.is_some() { WAITING_FOR_FIRST_SNAPSHOT } else { "GPU timestamps are unavailable on this renderer." },
+                "gpuFrameTimes": if gpu_frame_time_unreliable.is_some() { GPU_FRAME_TIME_UNRELIABLE } else if gpu.is_some() { WAITING_FOR_FIRST_SNAPSHOT } else { "GPU timestamps are unavailable on this renderer." },
                 "gpuFrameMs": if gpu.is_some() { "Waiting for a GPU timestamp sample." } else { "GPU timestamps are unavailable on this renderer." },
-                "bottleneck": "Waiting for the GPU and present readings the classification needs.",
+                "bottleneck": if gpu_frame_time_unreliable.is_some() { GPU_FRAME_TIME_UNRELIABLE } else { "Waiting for the GPU and present readings the classification needs." },
                 "hudMainThreadCost": "-",
                 "entityCount": "Waiting for the first entity count.",
                 "system": if !cfg!(any(windows, target_os = "linux")) {

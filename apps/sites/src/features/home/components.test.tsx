@@ -2,12 +2,10 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Hero } from "@dcl/one-ui/apps/sites/home/Hero";
-import { ComeHangOut } from "@dcl/one-ui/apps/sites/home/ComeHangOut";
-import { WhatsOn } from "@dcl/one-ui/apps/sites/home/WhatsOn";
-import { Carousel, type CarouselLabels } from "@dcl/one-ui/apps/sites/shared/Carousel";
+import { Hero, ComeHangOut, WhatsOn, Carousel, type CarouselLabels } from "@dcl/one-ui";
 import { downloadActions } from "../download/actions";
 import { homeDownloadActions } from "./actions";
+import { homeCopy } from "./locale";
 
 vi.hoisted(() =>
   Object.assign(window, { __vite_plugin_react_preamble_installed__: true }),
@@ -82,6 +80,75 @@ describe("home sections", () => {
     );
   });
 
+  describe.each(["en", "es", "fr", "zh", "ko", "ja"] as const)(
+    "when the Home language is %s",
+    (locale) => {
+      const label = homeCopy[locale].download.onStore;
+      beforeEach(() => {
+        const { hero, hangOut, store, alternateStore } = homeDownloadActions(
+          { kind: "unknown" },
+          "+438K",
+          true,
+          homeCopy[locale].download,
+        );
+        render(
+          <>
+            <Hero
+              title="Home"
+              imageAlt="Decentraland"
+              actions={hero}
+              mobile={{
+                title: "Mobile",
+                subtitle: "Mobile",
+                store,
+                alternateStore,
+              }}
+            />
+            <ComeHangOut
+              title="Come Hang Out"
+              actions={hangOut}
+              store={store}
+            />
+          </>,
+        );
+      });
+
+      it("should label the store buttons in both sections with the local action and original brand", () => {
+        const brands = screen
+          .getAllByText(label)
+          .map((text) =>
+            within(text.closest("a")!)
+              .getByRole("img", { hidden: true })
+              .getAttribute("aria-label"),
+          );
+        expect(brands.sort()).toEqual([
+          "App Store",
+          "App Store",
+          "Epic Games",
+          "Epic Games",
+          "Google Play",
+        ]);
+      });
+
+      it("should name each icon-only store link in the same language", () => {
+        for (const brand of ["App Store", "Google Play"]) {
+          expect(screen.getAllByLabelText(`${label} ${brand}`)).toHaveLength(2);
+        }
+      });
+    },
+  );
+
+  describe("when selecting a non-English Home language", () => {
+    it.each(["es", "fr", "zh", "ko", "ja"] as const)(
+      "should define a localized store action for %s",
+      (locale) => {
+        expect(homeCopy[locale].download.onStore).not.toBe(
+          homeCopy.en.download.onStore,
+        );
+      },
+    );
+  });
+
   describe("when the hero and the closing section render with a download count", () => {
     let html: string;
 
@@ -117,7 +184,8 @@ describe("home sections", () => {
     });
 
     it("should offer the App Store", () => {
-      expect(html).toContain("Download on the App Store");
+      expect(html).toContain("App Store");
+      expect(html).toContain("Download on");
     });
   });
 
