@@ -1078,6 +1078,43 @@ fn a_mirror_refuses_a_blank_nft_worker() {
 /// A mirror walks the chain every 30 s and keeps tracking open MANA
 /// executions every 5 s; island and journey keep the binary's pace.
 #[test]
+fn mirror_fleet_defaults_follow_writes_only_on_a_single_primary() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    let mirror = (ENV, "mirror");
+    for writes in [false, true] {
+        let mut settings = vec![db, mirror];
+        if writes {
+            settings.push(("OPS_WRITES_ENABLED", "true"));
+        }
+        let config = parsed(&settings);
+        assert!(config.node.job_leases_enabled && config.node.fleet_jobs_enabled);
+        assert!(walks_catalogue(&config) && !config.worlds.allow_ens_domains);
+        assert!(config.shop.credits_usage_index_enabled);
+        assert_eq!(config.ops.ops_writes_enabled, writes);
+        config.node.check_world_owner_sources(true, false).unwrap();
+        config.node.check_usage_mode(true, writes).unwrap();
+        assert!(config.node.check_world_owner_sources(false, true).is_err());
+    }
+    for config in [
+        parsed(&[db, mirror, ("FLEET_API_PROCESSES", "2")]),
+        parsed(&[
+            db,
+            mirror,
+            ("FLEET_JOBS_ENABLED", "false"),
+            ("FLEET_JOBS_STANDBY", "true"),
+        ]),
+        parsed(&[
+            db,
+            mirror,
+            ("FLEET_JOBS_REQUIRE", "world-ens,credits-usage-fold"),
+        ]),
+    ] {
+        assert!(config.node.check_world_owner_sources(true, false).is_err());
+        assert!(config.node.check_usage_mode(true, false).is_err());
+    }
+}
+
+#[test]
 fn a_mirror_walks_the_chain_every_30_seconds() {
     let db = ("DATABASE_URL", "postgres:///catalyst");
     let mirror = parsed(&[db, (ENV, "mirror")]);

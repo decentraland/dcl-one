@@ -223,7 +223,9 @@ pub struct NodeConfig {
     #[arg(long, env = "FLEET_JOBS_STANDBY", default_value_t = false, action = clap::ArgAction::Set)]
     pub fleet_jobs_standby: bool,
     /// Comma-separated capabilities required on each serve that runs fleet jobs.
-    /// Use the same list on primary and standby. Empty preserves optional delivery.
+    /// Use the same list on primary and standby. A single world source or
+    /// read-only usage index needs an explicit mode on lease contenders,
+    /// except for the built-in single-primary mirror defaults.
     #[arg(long, env = "FLEET_JOBS_REQUIRE", value_delimiter = ',')]
     pub fleet_jobs_require: Vec<FleetRequirement>,
 
@@ -337,12 +339,24 @@ impl NodeConfig {
         self.runs_fleet_jobs() && self.job_leases_enabled
     }
 
+    // The mirror preset selects NAME ownership and follows OPS_WRITES_ENABLED
+    // for usage. Preserve these defaults on a standalone primary. A standby,
+    // multiple API processes or any explicit list requires the fleet contract.
+    fn uses_mirror_defaults(&self) -> bool {
+        self.fleet_jobs_enabled
+            && !self.fleet_jobs_standby
+            && self.fleet_api_processes == 1
+            && self.fleet_jobs_require.is_empty()
+            && self.node_posture.as_deref().map(str::trim) == Some("mirror")
+    }
+
     pub fn check_world_owner_sources(&self, names: bool, ens: bool) -> anyhow::Result<()> {
         use FleetRequirement::{WorldEns, WorldNames};
         self.check_fleet_requirement(WorldNames, names)?;
         self.check_fleet_requirement(WorldEns, ens)?;
         if self.contends_for_fleet_leases()
             && names != ens
+            && !(names && self.uses_mirror_defaults())
             && !self.fleet_jobs_require.contains(&WorldNames)
             && !self.fleet_jobs_require.contains(&WorldEns)
         {
@@ -360,6 +374,7 @@ impl NodeConfig {
         if self.contends_for_fleet_leases()
             && configured
             && !writer
+            && !self.uses_mirror_defaults()
             && !self.fleet_jobs_require.contains(&CreditsUsageCollect)
         {
             anyhow::bail!(
@@ -574,6 +589,7 @@ mod tests {
             .unwrap()
             .node;
         cfg.fleet_jobs_require.clear();
+        cfg.node_posture = None;
         cfg.job_leases_enabled = false;
         cfg.fleet_jobs_enabled = true;
         cfg.fleet_jobs_standby = false;
