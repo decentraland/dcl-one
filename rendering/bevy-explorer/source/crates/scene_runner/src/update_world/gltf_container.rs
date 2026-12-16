@@ -318,10 +318,8 @@ pub struct GltfProcessed {
 #[derive(Component, Default)]
 pub(crate) struct GltfProcessing {
     /// The instance's nodes before this position, in `iter_instance_entities` order, are
-    /// processed or gone. A nonzero cursor or completed node pass gives this model priority.
+    /// processed or gone. A nonzero cursor gives this model priority. usize::MAX means only pending shapes remain.
     next: usize,
-    /// All nodes have been visited. Only pending collider shapes remain, even if next is zero.
-    nodes_complete: bool,
     /// Collider indices handed out so far, per collider name.
     collider_counter: HashMap<Option<String>, u32>,
     has_animations: bool,
@@ -1685,7 +1683,7 @@ pub(crate) fn update_ready_gltfs(
         ) in models.iter_mut()
         {
             let part = part.copied();
-            if (processing.nodes_complete || processing.next > 0) != in_progress {
+            if (processing.next > 0) != in_progress {
                 continue;
             }
             let Some(instance) = loaded.0 else {
@@ -1739,7 +1737,7 @@ pub(crate) fn update_ready_gltfs(
                 part,
             };
 
-            if !processing.nodes_complete {
+            if processing.next != usize::MAX {
                 // resume where the last frame stopped
                 let started = Instant::now();
                 let mut processed_now = 0;
@@ -1785,7 +1783,7 @@ pub(crate) fn update_ready_gltfs(
                 }
                 if !processing.waiting_nodes.is_empty() {
                     // the pending colliders are inserted through commands: they show next frame
-                    processing.nodes_complete = true;
+                    processing.next = usize::MAX;
                     continue;
                 }
             }
@@ -2053,21 +2051,16 @@ pub fn mesh_to_parry_shape(mesh_data: &Mesh) -> Option<SharedShape> {
     collider_shape_input(mesh_data).map(build_collider_shape)
 }
 
-/// A mesh's vertices and triangles, copied for [`build_collider_shape`].
-pub(crate) type ColliderShapeInput = (Vec<Point<f64>>, Vec<[u32; 3]>);
+/// Borrowed vertices and validated triangles for [`build_collider_shape`].
+pub(crate) type ColliderShapeInput<'a> = (&'a [[f32; 3]], Vec<[u32; 3]>);
 
-/// The copy of a mesh a collision shape is built from; None as [`mesh_to_parry_shape`].
-pub(crate) fn collider_shape_input(mesh_data: &Mesh) -> Option<ColliderShapeInput> {
+/// The mesh data a collision shape is built from; None as [`mesh_to_parry_shape`].
+pub(crate) fn collider_shape_input(mesh_data: &Mesh) -> Option<ColliderShapeInput<'_>> {
     let Some(VertexAttributeValues::Float32x3(positions_ref)) =
         mesh_data.attribute(Mesh::ATTRIBUTE_POSITION)
     else {
         return None;
     };
-
-    let positions_parry: Vec<_> = positions_ref
-        .iter()
-        .map(|pos| Point::from([pos[0] as f64, pos[1] as f64, pos[2] as f64]))
-        .collect();
 
     // Parry indexes positions directly and can panic on out-of-range indices.
     fn triangles<T: Copy + Into<u32>>(src: &[T], vertex_count: u32) -> (usize, Vec<[u32; 3]>) {
@@ -2101,7 +2094,7 @@ pub(crate) fn collider_shape_input(mesh_data: &Mesh) -> Option<ColliderShapeInpu
         );
     }
 
-    Some((positions_parry, indices_parry))
+    Some((positions_ref, indices_parry))
 }
 
 pub(crate) fn placeholder_collider() -> SharedShape {
@@ -2109,7 +2102,11 @@ pub(crate) fn placeholder_collider() -> SharedShape {
 }
 
 /// The collision shape of a mesh's triangles: the costly part, which needs no world access.
-pub(crate) fn build_collider_shape((positions, indices): ColliderShapeInput) -> SharedShape {
+pub(crate) fn build_collider_shape((positions, indices): ColliderShapeInput<'_>) -> SharedShape {
+    let positions = positions
+        .iter()
+        .map(|p| Point::from(p.map(f64::from)))
+        .collect();
     SharedShape::trimesh_with_flags(
         positions,
         indices,

@@ -193,7 +193,7 @@ impl ColliderShapes {
     fn build_inline(
         &mut self,
         mesh: AssetId<Mesh>,
-        input: Option<ColliderShapeInput>,
+        input: Option<ColliderShapeInput<'_>>,
     ) -> SharedShape {
         let shape = input.map(build_collider_shape).unwrap_or_else(|| {
             warn!("missing or invalid collider positions, using placeholder");
@@ -263,23 +263,30 @@ fn main_world_mesh(meshes: &Assets<Mesh>, mesh: AssetId<Mesh>) -> Option<&Mesh> 
     })
 }
 
-fn start_build(input: ColliderShapeInput) -> ShapeBuild {
+fn complete_build(built: Weak<OnceLock<SharedShape>>, build: impl FnOnce() -> SharedShape) {
+    if let Some(built) = built.upgrade() {
+        let _ = built.set(build());
+    }
+}
+
+fn start_build((positions, indices): ColliderShapeInput<'_>) -> ShapeBuild {
+    // Queue f32 vertices. Widen only after the worker verifies someone still wants the shape.
+    let positions = positions.to_vec();
     let shape = Arc::new(OnceLock::new());
     let built = Arc::downgrade(&shape);
     let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
         // Web workers detach queued tasks. Skip builds abandoned before the worker starts.
-        let Some(built) = built.upgrade() else {
-            return;
-        };
-        // a build that panicked would leave its model hidden for good. Native only: the web build
-        // aborts on panic, and the page's crash watchdog reports it
-        let shape =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build_collider_shape(input)))
-                .unwrap_or_else(|_| {
-                    warn!("building a collision shape failed; using placeholder collider");
-                    placeholder_collider()
-                });
-        let _ = built.set(shape);
+        complete_build(built, || {
+            // a build that panicked would leave its model hidden for good. Native only: the web build
+            // aborts on panic, and the page's crash watchdog reports it
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                build_collider_shape((&positions, indices))
+            }))
+            .unwrap_or_else(|_| {
+                warn!("building a collision shape failed; using placeholder collider");
+                placeholder_collider()
+            })
+        });
     });
     ShapeBuild { shape, _task: task }
 }
@@ -3340,14 +3347,11 @@ pub(crate) mod scaled_shape_tests {
     }
 
     #[test]
-    fn a_small_mesh_gets_its_shape_at_once() {
-        let mut meshes = Assets::<Mesh>::default();
-        let (h_mesh, _) = triangle(&mut meshes);
-        let mut shapes = ColliderShapes::default();
-
-        let request = shapes.request(h_mesh.id(), &meshes);
-
-        assert!(matches!(request, ShapeRequest::Ready(_)));
+    fn abandoned_build_skips_mesh_conversion() {
+        let shape = Arc::new(OnceLock::new());
+        let target = Arc::downgrade(&shape);
+        drop(shape);
+        super::complete_build(target, || panic!("abandoned build ran"));
     }
 
     #[test]

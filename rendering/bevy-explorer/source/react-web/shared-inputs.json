@@ -13647,7 +13647,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
-      "sha256": "76fc3647b41dd2f916e8c1bf09507df5bbbbbe587774560e78f013d5500f72b2"
+      "sha256": "24a043a409f5b37bc80c93e8bd03436298240e2094cc89e29a9ff67abc6c9e66"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/content_cache.js",
@@ -14565,7 +14565,7 @@
     },
     {
       "path": "library/explorer-core/engine/engineRpc.ts",
-      "sha256": "028f1ae3759a9996010198043ce943200028b76f7018c4e33d819f569403076a"
+      "sha256": "eacbc744df80ea1b4f03de39e16b8344dc4d17f39de5d6edc15248eb1870e841"
     },
     {
       "path": "library/explorer-core/engine/featureFlags.ts",
@@ -14749,7 +14749,7 @@
     },
     {
       "path": "library/explorer-core/features/error/fatalError.ts",
-      "sha256": "a1d5a3432d2de55429b1cb0003451634191d43b6164ec555fcfa9288796f4274"
+      "sha256": "7cc689a6b3d57dbd230c7fe801368b088859ea442573a8be4d0b71c1bb2a25ff"
     },
     {
       "path": "library/explorer-core/features/events/eventsApi.ts",
@@ -18441,7 +18441,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "8aa7ac7b6da1e4aea13e265057d461a9f79145e28596d66308a9c51ab0c39e43"
+      "sha256": "8a0641675dbe23b6d58194130bab0c7465502341c51262495346fe6e72ddd13a"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -50682,6 +50682,21 @@
     {
       "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
       "to": "library/explorer-core/features/editorHost/source.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/explorer-core/features/error/fatalError.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/explorer-core/features/error/fatalError.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/explorer-core/features/error/fatalError.ts",
       "kind": "test:runtime"
     },
     {

@@ -151,12 +151,19 @@ publish()
   }
 
   // `endsRun` (a reason for endRun) also ends the benchmark run; a crash without one leaves it going.
+  function crashPriority(source) {
+    if (source === 'panic') return 3
+    if (source === 'gpu' || source === 'runtime') return 2
+    return 1
+  }
+
   function crash(err, source, latch, endsRun) {
     // the engine ended its own run (an `AppExit`: the benchmark autopilot), so its frames stopping is no crash
     if (window.__engineExited) return
     // A lost device supersedes a recoverable stall. A panic also supersedes a
     // device loss or error flood, even when the previous modal is still open.
-    if (shown && !(source === 'panic' && latchedSource !== 'panic') && !(source === 'gpu' && !latchedSource)) return
+    const canEscalate = source === 'panic' || source === 'gpu'
+    if (shown && (!canEscalate || crashPriority(source) <= crashPriority(latchedSource))) return
     shown = true
     if (latch) latchedSource = source
     const msg = errMessage(err)

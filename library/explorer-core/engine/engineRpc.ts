@@ -8,27 +8,9 @@
 /** Options the host decides for one launch (delivery `host` in the web param table, never a link's). */
 export type LaunchHostOptions = { holdWorld?: boolean; sessionId?: string; campaignAnonUserId?: string }
 
-/** Crash sources emitted by boot.js, engine.js and headless.js in deploy/web/engine. */
-export type EngineCrashSource =
-  | 'panic'
-  | 'gpu'
-  | 'watchdog'
-  | 'runtime'
-  | 'boot'
-  | 'error'
-  | 'unhandledrejection'
-  | 'sandbox policy'
-  | 'preview sandbox policy'
-  | 'sandbox worker'
-  | 'asset loader worker'
-  | 'asset processor worker'
-  | 'render worker'
-  | 'engine worker'
-  | `compute ${number} worker`
-  | `async ${number} worker`
-
+/** The worker supplies a free-form source label for diagnostics. The HUD only displays the message. */
 export type EngineCrashHost = Window & {
-  __onEngineCrash?: (message: string, source: EngineCrashSource) => void
+  __onEngineCrash?: (message: string, source: string) => void
 }
 
 type EngineWindow = EngineCrashHost & {
