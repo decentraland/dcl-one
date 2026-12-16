@@ -5,6 +5,8 @@ import type {
   AiProvider,
   AiProviderInfo,
   AiAssetMention,
+  AiPendingRecording,
+  AiRecorderState,
 } from '/shared/types/ai';
 
 export type AiRating = 'up' | 'down';
@@ -39,7 +41,7 @@ export interface AiMessage {
 }
 
 // One saved conversation for a scene, shown in the history picker. `title` is the first
-// user prompt (empty for a brand-new, not-yet-used session — rendered as "New chat").
+// user prompt (empty for a brand-new, not-yet-used session — rendered as "New Chat").
 export interface AiSessionMeta {
   id: string;
   title: string;
@@ -47,6 +49,12 @@ export interface AiSessionMeta {
   // The creator turned conversation sharing off for this conversation only.
   shareExcluded?: boolean;
 }
+
+/**
+ * How a seeded draft meets what the composer already holds. `quick_action` replaces it with a
+ * quick action's prompt and puts the caret on its first blank, as the quick action buttons do.
+ */
+export type DraftPromptMode = 'append' | 'replace' | 'quick_action';
 
 export interface AiState {
   // Backends reported by main (Claude/Codex), with availability + reason.
@@ -78,6 +86,12 @@ export interface AiState {
   // inspector's Local Assets panel. Shown beside the selection and attached as context to the
   // next turn only, then cleared.
   assetMentions: AiAssetMention[];
+  // A session recording (Record button) to attach to the next turn, then cleared. Shown as a
+  // composer chip; the transcript is seeded into the input separately.
+  recording: AiPendingRecording | null;
+  // The Record button's live state, owned by the editor's recorder (useSessionRecorder) and
+  // shown in the assistant panel and the detached window.
+  recorder: AiRecorderState;
   // Whether the chat is showing anywhere (inline panel or detached window). Mentions are only
   // accepted while it is, so a double-click with the assistant closed does nothing.
   chatVisible: boolean;
@@ -85,5 +99,8 @@ export interface AiState {
   // "describe a reaction" buttons (inspector→host `prompt_assistant` RPC). EditorPage opens
   // the panel on it and the composer seeds its input from `text`, then clears it. `nonce`
   // makes the same text fire again (a second click on the same button).
-  draftPrompt: { text: string; nonce: number } | null;
+  /** Text for the composer; with `send`, the composer sends it as soon as it can (a recording). */
+  draftPrompt: { text: string; nonce: number; mode: DraftPromptMode; send?: boolean } | null;
+  /** Only ever counts up, so a composer can tell a draft it already applied from a new one. */
+  draftNonce: number;
 }

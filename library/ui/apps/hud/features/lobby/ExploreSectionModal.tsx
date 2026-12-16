@@ -2,17 +2,19 @@
 // over from the modal.
 
 import { useEffect } from 'react'
-import { Button, MaskIcon, openPopup } from '../../design'
-import closeIcon from '../../assets/events/close-icn-thin.png'
+import { sectionOpened } from '@explorer-core/features/lobby/lobbyAnalytics'
+import { openPopup } from '../../design'
 import { CommunitiesPage } from '../communities/CommunitiesPage'
 import { EventsPage } from '../events/EventsPage'
 import { GalleryPage } from '../gallery/GalleryPage'
+import { travelToPhoto } from '../gallery/reelActions'
 import { MapPage } from '../map/MapPage'
 import { PlacesPage } from '../places/PlacesPage'
 import { openPassport } from '../profile/Passport'
 import { useSession } from '../session/SessionContext'
 import { SettingsPanel } from '../settings/SettingsPanel'
 import styles from './ExploreSectionModal.module.css'
+import { CloseButton } from '@dcl/one-ui'
 
 export type ExploreSection = 'map' | 'places' | 'events' | 'communities' | 'gallery' | 'settings'
 
@@ -37,7 +39,7 @@ function ExploreSectionModal({ section, onClose }: { section: ExploreSection; on
   )
   return (
     <div className={styles.panel} role="dialog" aria-modal="true" aria-label={LABEL[section]} onClick={(e) => e.stopPropagation()}>
-      <div className={section === 'places' ? `${styles.host} ${styles.places}` : section === 'communities' ? `${styles.host} ${styles.communities}` : styles.host}>
+      <div className={section === 'communities' ? `${styles.host} ${styles.communities}` : styles.host}>
         {section === 'map' && <MapPage map={session.map} minimap={session.minimap} profile={session.profile} gallery={session.gallery} compact={compact} onNavigate={ignore} />}
         {section === 'places' && (
           <PlacesPage
@@ -58,15 +60,13 @@ function ExploreSectionModal({ section, onClose }: { section: ExploreSection; on
             profile={session.profile}
             compact={compact}
             onNavigate={ignore}
-            onTeleport={(x, y) => session.map.teleport(x, y)}
+            onJumpIn={(place) => travelToPhoto(place, session.map)}
             onViewProfile={(u) => openPassport(u.address)}
           />
         )}
         {section === 'settings' && <SettingsPanel settings={session.settings} bindings={session.bindings} profile={session.profile} lobbyStage={session.lobbyStage} compact />}
       </div>
-      <Button size="bare" radius="md" variant="shade" className={styles.close} aria-label={`Close ${LABEL[section]}`} onClick={onClose}>
-        <MaskIcon src={closeIcon} size={14} />
-      </Button>
+      <CloseButton className={styles.close} aria-label={`Close ${LABEL[section]}`} onClick={onClose} />
     </div>
   )
 }
@@ -74,6 +74,7 @@ function ExploreSectionModal({ section, onClose }: { section: ExploreSection; on
 export function openExploreSection(section: ExploreSection): void {
   if (shown != null) return
   shown = section
+  if (section === 'places' || section === 'events') sectionOpened(section)
   openPopup((close) => <ExploreSectionModal section={section} onClose={close} />, {
     className: styles.scrim,
     onClose: () => {

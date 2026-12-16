@@ -193,44 +193,6 @@
   outline-offset: 2px;
 }
 
-.tooltip.tooltip {
-  font-family: var(--font-family);
-  font-optical-sizing: none;
-  font-size: var(--type-h7-regular-size);
-  font-weight: var(--type-h7-regular-weight);
-  line-height: normal;
-  padding: 16px 20px;
-  border-radius: var(--shape-borderRadiusLarge);
-  background: var(--onyx);
-  color: var(--gray);
-  box-shadow: var(--shadow-tooltip);
-  overflow-wrap: break-word;
-}
-
-/* 14px from the anchor (the Tooltip gives 12px), with an arrow 14px wide and 7px high. */
-.tooltip.tooltip:global(.tt__tip--top) {
-  margin-top: -2px;
-}
-
-.tooltip.tooltip:global(.tt__tip--bottom) {
-  margin-top: 2px;
-}
-
-.tooltip.tooltip:global(.tt__tip--arrow)::before {
-  width: 9.9px;
-  height: 9.9px;
-}
-
-.tooltip.tooltip:global(.tt__tip--top)::before {
-  bottom: -4.95px;
-  left: calc(50% - 4.95px);
-}
-
-.tooltip.tooltip:global(.tt__tip--bottom)::before {
-  top: -4.95px;
-  left: calc(50% - 4.95px);
-}
-
 .tooltipLine {
   display: block;
 }
@@ -475,4 +437,39 @@
   opacity: 0.2;
   cursor: default;
   pointer-events: none;
+}
+
+.setupButton.setupButton.setupButton.setupButton {
+  flex-shrink: 0;
+  min-width: 0;
+  height: 40px;
+  box-sizing: border-box;
+  padding: 0 16px;
+  border-radius: var(--shape-borderRadiusLarge);
+  box-shadow: none;
+  font-family: var(--font-family);
+  font-optical-sizing: none;
+  font-size: var(--ctl-fs-md);
+  font-weight: var(--fw-bold);
+  line-height: 1.25;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: var(--palette-neutral-softWhite);
+  background-color: var(--primary);
+}
+
+.setupButton.setupButton.setupButton.setupButton:focus-visible {
+  outline: 2px solid var(--palette-info-light);
+  outline-offset: 2px;
+}
+
+.setupButton.setupButton.setupButton.setupButton:hover:not(:disabled) {
+  background-color: var(--primary-hover);
+}
+
+.setupButton.setupButton.setupButton.setupButton:disabled {
+  color: var(--palette-neutral-softWhite);
+  opacity: 0.4;
+  cursor: default;
+  background-color: var(--primary);
 }

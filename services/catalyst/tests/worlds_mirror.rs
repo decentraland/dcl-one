@@ -10,7 +10,7 @@
 //! setting a pass copies, also for a world whose scenes are all held.
 //! Needs CATALYST_TEST_DATABASE_URL; skipped without it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use alloy::signers::{Signer, local::PrivateKeySigner};
@@ -35,8 +35,7 @@ use catalyst::worlds::mirror::{MirrorSettings, run_pass};
 use catalyst::worlds::policy::{PersonalWorldsPolicy, Policy};
 use catalyst::worlds::{Settings, WorldsState, ZERO_ADDRESS};
 
-#[path = "support/db.rs"]
-mod db;
+use crate::db;
 
 // ── the fake upstream ──────────────────────────────────────────────────────
 
@@ -72,7 +71,10 @@ struct Upstream {
     /// name -> scenes; a world with none is not in the index.
     worlds: BTreeMap<String, Vec<Scene>>,
     blobs: HashMap<String, Vec<u8>>,
+    content_calls: HashSet<String>,
+    restrict_on_content: Option<(String, String)>,
     about_calls: BTreeMap<String, usize>,
+    blocked_about: HashSet<String>,
     /// Scene base URL override per world (the loop-guard check).
     base_override: HashMap<String, String>,
     /// While set, /about for this world cancels `hold_token` and then waits on `hold`.
@@ -138,7 +140,7 @@ fn scene_entity(
         "version": "v3",
         "type": "scene",
         "pointers": [base],
-        "timestamp": 1_700_000_000_000i64 + state.blobs.len() as i64,
+        "timestamp": 1_700_000_000_000i64 + i64::try_from(state.blobs.len()).unwrap(),
         "content": content,
         "metadata": {
             "display": {"title": title, "navmapThumbnail": files.first().map(|f| f.0)},
@@ -220,6 +222,9 @@ async fn fake_about(
     let (urns, held) = {
         let mut st = s.lock();
         *st.about_calls.entry(name.clone()).or_default() += 1;
+        if st.blocked_about.contains(&name) {
+            return StatusCode::NOT_FOUND.into_response();
+        }
         let Some(scenes) = st.worlds.get(&name).filter(|s| !s.is_empty()) else {
             return StatusCode::NOT_FOUND.into_response();
         };
@@ -350,7 +355,20 @@ async fn fake_contents(
     State((s, _)): State<(Shared, String)>,
     Path(hash): Path<String>,
 ) -> axum::response::Response {
-    match s.lock().blobs.get(&hash) {
+    let mut st = s.lock();
+    st.content_calls.insert(hash.clone());
+    if st
+        .restrict_on_content
+        .as_ref()
+        .is_some_and(|(cid, _)| cid == &hash)
+    {
+        let (_, world) = st.restrict_on_content.take().unwrap();
+        st.permissions.insert(
+            world,
+            json!({"permissions": {"access": {"type": "shared-secret"}}}),
+        );
+    }
+    match st.blobs.get(&hash) {
         Some(bytes) => (StatusCode::OK, bytes.clone()).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
@@ -1123,6 +1141,275 @@ async fn a_mirror_pass_keeps_a_storage_identity_per_scene() {
     assert_eq!(identities(&node.pool, "keep.dcl.eth").await.len(), 1);
 }
 
+/// A job context under a lease of the mirror's name, in its own namespace,
+/// and that namespace: bumping its fence stands for another process taking
+/// the lease.
+async fn leased_ctx(pool: &PgPool) -> (Jobs, JobContext, String) {
+    let namespace = format!("test-{}", uuid::Uuid::new_v4().simple());
+    let leased = Jobs::with_leases(
+        pool.clone(),
+        catalyst::jobs::LeaseSettings {
+            namespace: namespace.clone(),
+            ..Default::default()
+        },
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    leased.spawn_leased("worlds-content-mirror", move |ctx: JobContext| {
+        let tx = tx.clone();
+        async move {
+            let _ = tx.send(ctx.clone());
+            ctx.cancel.cancelled().await;
+            Ok(())
+        }
+    });
+    let ctx = rx.recv().await.unwrap();
+    (leased, ctx, namespace)
+}
+
+async fn take_lease(pool: &PgPool, namespace: &str) {
+    sqlx::query("UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE namespace = $1")
+        .bind(namespace)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// A pass that starts after another process took the mirror's lease read an
+/// older index: it unlists no world, replaces no scene, retires no storage
+/// identity, and leaves the passes' records to its successor.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_mirror_pass_that_lost_its_lease_changes_no_world() {
+    let Some(scratch) = db::scratch_database().await else {
+        eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
+        return;
+    };
+    let fake = start_fake().await;
+    let node = Node::new(scratch.pool.clone(), &fake.base, "fenced").await;
+    set_scenes(
+        &mut fake.state.lock(),
+        "m.dcl.eth",
+        &[("M1", "0,0", &[("m1.txt", b"m1")])],
+    );
+    set_scenes(
+        &mut fake.state.lock(),
+        "w.dcl.eth",
+        &[("W1", "9,9", &[("w1.txt", b"w1")])],
+    );
+    let ctx = node.ctx().await;
+    node.pass(&ctx).await;
+    let stored = node.scene_rows("m.dcl.eth").await;
+    let identity = identities(&node.pool, "m.dcl.eth").await;
+    assert_eq!((stored.len(), identity.len()), (1, 1));
+    let listed_scenes = node.scene_rows("w.dcl.eth").await;
+    let pass_records = async || -> Vec<(String, i64, Option<String>, Option<String>)> {
+        sqlx::query_as(
+            "SELECT mirror, pass_number, cursor, last_error FROM worlds.mirror_passes ORDER BY mirror",
+        )
+        .fetch_all(&node.pool)
+        .await
+        .unwrap()
+    };
+    let unlisted = async || -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT world_name FROM worlds.remote_worlds WHERE unlisted_at IS NOT NULL",
+        )
+        .fetch_all(&node.pool)
+        .await
+        .unwrap()
+    };
+    let recorded = pass_records().await;
+
+    // The index the stale pass reads no longer lists W and has a new M: the
+    // pass would unlist W, replace M1 and retire it.
+    fake.state.lock().worlds.remove("w.dcl.eth");
+    set_scenes(
+        &mut fake.state.lock(),
+        "m.dcl.eth",
+        &[("M2", "5,5", &[("m2.txt", b"m2")])],
+    );
+    let (leased, stale, namespace) = leased_ctx(&node.pool).await;
+    take_lease(&node.pool, &namespace).await;
+    let refused = run_pass(
+        &node.client,
+        &node.pool,
+        &node.storage,
+        &node.settings,
+        None,
+        &stale,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("catalogue pass lost its lease"),
+        "{refused:#}"
+    );
+    assert!(
+        unlisted().await.is_empty(),
+        "the stale index unlists nothing"
+    );
+    assert_eq!(node.scene_rows("w.dcl.eth").await, listed_scenes);
+    assert_eq!(node.scene_rows("m.dcl.eth").await, stored);
+    assert_eq!(identities(&node.pool, "m.dcl.eth").await, identity);
+    assert_eq!(pass_records().await, recorded, "no pass record written");
+
+    // The holder's pass takes the new index.
+    node.pass(&ctx).await;
+    let catalogue: Vec<String> =
+        sqlx::query_scalar("SELECT world_name FROM worlds.remote_worlds ORDER BY world_name")
+            .fetch_all(&node.pool)
+            .await
+            .unwrap();
+    assert_eq!(catalogue, vec!["m.dcl.eth".to_string()], "W is retired");
+    assert!(node.scene_rows("w.dcl.eth").await.is_empty());
+    let now = node.scene_rows("m.dcl.eth").await;
+    assert_eq!(now.len(), 1);
+    assert_ne!(now, stored);
+    leased.shutdown(std::time::Duration::from_secs(5)).await;
+}
+
+/// The lease moves while a pass is fetching a world: the world's commit, its
+/// record and the walk's cursor all stay as the pass found them, and the
+/// pass ends without an error on the record its successor owns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lease_taken_mid_walk_stops_the_pass_before_its_next_commit() {
+    let Some(scratch) = db::scratch_database().await else {
+        eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
+        return;
+    };
+    let fake = start_fake().await;
+    let node = Node::new(scratch.pool.clone(), &fake.base, "fenced-mid").await;
+    set_scenes(
+        &mut fake.state.lock(),
+        "m.dcl.eth",
+        &[("M1", "0,0", &[("m1.txt", b"m1")])],
+    );
+    let ctx = node.ctx().await;
+    node.pass(&ctx).await;
+    let stored = node.scene_rows("m.dcl.eth").await;
+    let identity = identities(&node.pool, "m.dcl.eth").await;
+    let walk = async || -> (Option<String>, Option<String>, i64) {
+        sqlx::query_as(
+            "SELECT cursor, last_error, pass_number FROM worlds.mirror_passes WHERE mirror = 'scenes'",
+        )
+        .fetch_one(&node.pool)
+        .await
+        .unwrap()
+    };
+    let (_, _, number) = walk().await;
+
+    set_scenes(
+        &mut fake.state.lock(),
+        "m.dcl.eth",
+        &[("M2", "5,5", &[("m2.txt", b"m2")])],
+    );
+    let (leased, stale, namespace) = leased_ctx(&node.pool).await;
+    let about_reached = CancellationToken::new();
+    {
+        let mut st = fake.state.lock();
+        st.hold_world = Some("m.dcl.eth".to_string());
+        st.hold_token = Some(about_reached.clone());
+    }
+    let pass = tokio::spawn({
+        let (client, pool, storage, settings) = (
+            node.client.clone(),
+            node.pool.clone(),
+            node.storage.clone(),
+            node.settings.clone(),
+        );
+        async move { run_pass(&client, &pool, &storage, &settings, None, &stale).await }
+    });
+    // The catalogue and the walk's start committed under the lease; the
+    // world's fetch is in flight when another process takes it.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        about_reached.cancelled(),
+    )
+    .await
+    .expect("the pass reaches the world");
+    take_lease(&node.pool, &namespace).await;
+    fake.state.lock().hold_world = None;
+    fake.hold.notify_waiters();
+    let refused = pass.await.unwrap().unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("scenes pass lost its lease"),
+        "{refused:#}"
+    );
+    assert_eq!(node.scene_rows("m.dcl.eth").await, stored);
+    assert_eq!(identities(&node.pool, "m.dcl.eth").await, identity);
+    assert_eq!(
+        walk().await,
+        (Some(String::new()), None, number),
+        "the walk stands where it started, with no error and no completion"
+    );
+    let world_error: Option<String> = sqlx::query_scalar(
+        "SELECT last_error FROM worlds.remote_worlds WHERE world_name = 'm.dcl.eth'",
+    )
+    .fetch_one(&node.pool)
+    .await
+    .unwrap();
+    assert_eq!(world_error, None, "the world's record is its successor's");
+    leased.shutdown(std::time::Duration::from_secs(5)).await;
+}
+
+/// Without a lease to check, a pass that finds the scenes cursor elsewhere
+/// than where it left it stops: another pass is walking. It writes no error
+/// on that pass's record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pass_whose_cursor_another_pass_moved_stops_without_an_error_record() {
+    let Some(scratch) = db::scratch_database().await else {
+        eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
+        return;
+    };
+    let fake = start_fake().await;
+    let node = Node::new(scratch.pool.clone(), &fake.base, "cursor-moved").await;
+    set_scenes(
+        &mut fake.state.lock(),
+        "m.dcl.eth",
+        &[("M1", "0,0", &[("m1.txt", b"m1")])],
+    );
+    let ctx = node.ctx().await;
+    let about_reached = CancellationToken::new();
+    {
+        let mut st = fake.state.lock();
+        st.hold_world = Some("m.dcl.eth".to_string());
+        st.hold_token = Some(about_reached.clone());
+    }
+    let pass = tokio::spawn({
+        let (client, pool, storage, settings) = (
+            node.client.clone(),
+            node.pool.clone(),
+            node.storage.clone(),
+            node.settings.clone(),
+        );
+        async move { run_pass(&client, &pool, &storage, &settings, None, &ctx).await }
+    });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        about_reached.cancelled(),
+    )
+    .await
+    .expect("the pass reaches the world");
+    sqlx::query("UPDATE worlds.mirror_passes SET cursor = 'k.dcl.eth' WHERE mirror = 'scenes'")
+        .execute(&node.pool)
+        .await
+        .unwrap();
+    fake.state.lock().hold_world = None;
+    fake.hold.notify_waiters();
+    let refused = pass.await.unwrap().unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("another pass is walking"),
+        "{refused:#}"
+    );
+    let record: (Option<String>, Option<String>, i64) = sqlx::query_as(
+        "SELECT cursor, last_error, pass_number FROM worlds.mirror_passes WHERE mirror = 'scenes'",
+    )
+    .fetch_one(&node.pool)
+    .await
+    .unwrap();
+    assert_eq!(record.0.as_deref(), Some("k.dcl.eth"));
+    assert_eq!(record.1, None, "the walking pass's record carries no error");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_catalogue_that_would_unlist_most_of_the_mirror_is_refused() {
     let Some(scratch) = db::scratch_database().await else {
@@ -1262,7 +1549,8 @@ async fn a_world_of_many_scenes_is_mirrored_whole_from_the_paged_listing() {
     );
     let held_before = node.scene_rows(world).await;
     let hidden = ids[3].clone();
-    let faults: Vec<Box<dyn Fn(&mut Upstream)>> = vec![
+    type Fault = Box<dyn Fn(&mut Upstream)>;
+    let faults: Vec<Fault> = vec![
         Box::new(|st| st.scenes_status = Some(StatusCode::SERVICE_UNAVAILABLE)),
         Box::new(|st| st.scenes_status = Some(StatusCode::NOT_FOUND)),
         Box::new(|st| st.scenes_ignore_offset = true),
@@ -1549,6 +1837,134 @@ async fn a_mirror_pass_copies_the_upstream_world_settings() {
     node.jobs.shutdown(std::time::Duration::from_secs(1)).await;
     drop(node);
     scratch.teardown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_public_only_mirror_requires_readable_about_and_unrestricted_access() {
+    let Some(scratch) = db::scratch_database().await else {
+        eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
+        return;
+    };
+    let fake = start_fake().await;
+    let mut node = Node::new(scratch.pool.clone(), &fake.base, "public-only").await;
+    node.settings.public_only = true;
+    node.settings.limit = Some(25);
+    let public = "public.dcl.eth";
+    let restricted = "restricted.dcl.eth";
+    let blocked = "blocked.dcl.eth";
+    let unknown_access = "unknown.dcl.eth";
+    let outside_batch = "outside-batch.dcl.eth";
+    node.settings.scheduled_names = [public, restricted, blocked, unknown_access]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let (public_id, excluded_ids) = {
+        let mut st = fake.state.lock();
+        let public_id = add_scene(&mut st, public, "Public", "0,0", &[("public.bin", b"open")]);
+        add_scene(&mut st, outside_batch, "Outside batch", "0,0", &[]);
+        let excluded_ids: Vec<_> = [restricted, blocked, unknown_access]
+            .into_iter()
+            .map(|world| {
+                add_scene(
+                    &mut st,
+                    world,
+                    world,
+                    "0,0",
+                    &[("private.bin", world.as_bytes())],
+                )
+            })
+            .collect();
+        st.blocked_about.insert(blocked.to_string());
+        st.permissions.insert(
+            restricted.to_string(),
+            json!({"permissions": {"access": {"type": "allow-list", "wallets": []}}}),
+        );
+        st.permissions.insert(
+            unknown_access.to_string(),
+            json!({"permissions": {"access": {"type": "members-only"}}}),
+        );
+        (public_id, excluded_ids)
+    };
+
+    let ctx = node.ctx().await;
+    let summary = node.pass(&ctx).await;
+    assert_eq!(summary.catalogue.listed, 5);
+    assert_eq!(
+        (
+            summary.scenes.synced,
+            summary.scenes.skipped,
+            summary.scenes.failed
+        ),
+        (1, 3, 0)
+    );
+    assert_eq!(node.scene_rows(public).await[0].0, public_id);
+    for world in [restricted, blocked, unknown_access, outside_batch] {
+        assert!(node.scene_rows(world).await.is_empty());
+    }
+    {
+        let mut st = fake.state.lock();
+        assert_eq!(st.about_calls.get(blocked), Some(&1));
+        assert!(!st.about_calls.contains_key(restricted));
+        assert!(!st.about_calls.contains_key(unknown_access));
+        for (world, id) in [restricted, blocked, unknown_access]
+            .into_iter()
+            .zip(excluded_ids)
+        {
+            assert!(!st.content_calls.contains(&id));
+            assert!(!st.content_calls.contains(&hash_bytes_v1(world.as_bytes())));
+        }
+        st.content_calls.clear();
+        st.permissions_status = Some(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let summary = node.pass(&ctx).await;
+    assert_eq!((summary.scenes.skipped, summary.scenes.failed), (4, 0));
+    assert_eq!(node.scene_rows(public).await[0].0, public_id);
+    {
+        let mut st = fake.state.lock();
+        assert!(st.content_calls.is_empty());
+        st.permissions_status = None;
+        st.permissions.insert(
+            public.to_string(),
+            json!({"permissions": {"access": {"type": "shared-secret"}}}),
+        );
+        let thumbnail = blob(&mut st, b"private thumbnail");
+        st.settings
+            .insert(public.to_string(), json!({"thumbnail_hash": thumbnail}));
+    }
+    let summary = node.pass(&ctx).await;
+    assert_eq!(
+        (summary.scenes.skipped, summary.scenes.retired_scenes),
+        (4, 1)
+    );
+    assert!(node.scene_rows(public).await.is_empty());
+    assert!(fake.state.lock().content_calls.is_empty());
+    let (_, permissions) = node.get(&format!("/world/{public}/permissions")).await;
+    assert_eq!(
+        permissions["permissions"]["access"]["type"],
+        "shared-secret"
+    );
+
+    fake.state.lock().permissions.remove(public);
+    assert_eq!(node.pass(&ctx).await.scenes.synced, 1);
+    fake.state.lock().blocked_about.insert(public.to_string());
+    assert_eq!(node.pass(&ctx).await.scenes.retired_scenes, 1);
+    assert!(node.scene_rows(public).await.is_empty());
+
+    {
+        let mut st = fake.state.lock();
+        st.blocked_about.remove(public);
+        let next = add_scene(
+            &mut st,
+            public,
+            "Redeploy",
+            "1,1",
+            &[("new.bin", b"new file")],
+        );
+        st.restrict_on_content = Some((next, public.to_string()));
+    }
+    let summary = node.pass(&ctx).await;
+    assert_eq!((summary.scenes.synced, summary.scenes.skipped), (0, 4));
+    assert!(node.scene_rows(public).await.is_empty());
 }
 
 /// The source's access setting (`GET /world/{name}/permissions`, `permissions.access`) is
@@ -1867,6 +2283,7 @@ async fn an_owner_edit_here_is_kept_while_that_owner_holds_the_name() {
     use catalyst::worlds::core::store::{
         AccessSetting, WorldSettingsUpdate, store_access_for_owner, update_world_settings,
     };
+    use sha2::Digest;
 
     let Some(scratch) = db::scratch_database().await else {
         eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
@@ -1923,11 +2340,23 @@ async fn an_owner_edit_here_is_kept_while_that_owner_holds_the_name() {
             title: Some("Mine".into()),
             ..WorldSettingsUpdate::default()
         },
+        None,
     )
     .await
     .unwrap();
     let edited = world_row(&node.pool, world).await;
     assert_eq!(edited.0.as_deref(), Some("Mine"));
+    let thumbnail = [&b"GIF89a"[..], &[42; 256 * 1024]].concat();
+    let sha256 = hex::encode(sha2::Sha256::digest(&thumbnail));
+    let cid = hash_bytes_v1(&thumbnail);
+    {
+        let mut st = fake.state.lock();
+        st.settings.insert(
+            world.to_string(),
+            json!({"title": "Source", "thumbnail_hash": sha256, "settings_version": 1}),
+        );
+        st.blobs.insert(sha256.clone(), thumbnail);
+    }
     for _ in 0..2 {
         let summary = node.pass(&ctx).await;
         assert_eq!(summary.scenes.unchanged, 1, "{summary:?}");
@@ -1940,6 +2369,34 @@ async fn an_owner_edit_here_is_kept_while_that_owner_holds_the_name() {
     assert_eq!(
         set_here(&node.pool, world).await,
         (false, None, true, Some(seller.into()))
+    );
+    let (_, settings) = node.get(&format!("/world/{world}/settings")).await;
+    assert!(settings.get("thumbnail_hash").is_none(), "{settings}");
+    let alias: Option<(String, bool)> = sqlx::query_as(
+        "SELECT blob_cid, mirror_expires_at > now() FROM worlds.thumbnail_aliases WHERE legacy_sha256 = $1",
+    )
+    .bind(&sha256)
+    .fetch_optional(&node.pool)
+    .await
+    .unwrap();
+    assert_eq!(alias, Some((cid, true)));
+    sqlx::query(
+        "UPDATE worlds.thumbnail_aliases SET mirror_expires_at = now() - interval '1 day'
+         WHERE legacy_sha256 = $1",
+    )
+    .bind(&sha256)
+    .execute(&node.pool)
+    .await
+    .unwrap();
+    node.pass(&ctx).await;
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT mirror_expires_at > now() FROM worlds.thumbnail_aliases WHERE legacy_sha256 = $1",
+        )
+        .bind(&sha256)
+        .fetch_one(&node.pool)
+        .await
+        .unwrap()
     );
 
     // The source restricts the world: the copied access bumps the version even though the
@@ -2173,10 +2630,8 @@ async fn an_unchanged_mirrored_world_takes_settings_and_listing_updates() {
     scratch.teardown().await;
 }
 
-/// A thumbnail the source took from an upload is stored there under the SHA-256 hex of its
-/// bytes (`logic/settings/component.ts:65`) and served only by the source. The mirror fetches it,
-/// checks the digest and keeps it under its CIDv1, which `/contents` and Places' `image` serve
-/// here; a key whose bytes are not an image, or that the source does not serve, is not kept.
+/// The mirror checks a legacy thumbnail's SHA-256 and stores it under its CIDv1.
+/// The worlds mount also serves the saved hex URL of a verified multi-chunk image.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_mirrored_world_holds_the_thumbnail_its_settings_name() {
     use sha2::Digest;
@@ -2220,6 +2675,43 @@ async fn a_mirrored_world_holds_the_thumbnail_its_settings_name() {
         node.storage.retrieve(&cid).await.unwrap().as_deref(),
         Some(&png[..])
     );
+    let content_state = Arc::new(catalyst::content::ContentState::new(
+        node.pool.clone(),
+        catalyst::content::Settings::for_tests(),
+        node.storage.clone(),
+    ));
+    let content = Router::new()
+        .route(
+            "/worlds-content-server/contents/{hash}",
+            get(catalyst::content::get_content::get_world_content),
+        )
+        .with_state(content_state.clone());
+    let get_legacy = |hash: &str| {
+        content.clone().oneshot(
+            Request::get(format!("/worlds-content-server/contents/{hash}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    let response = get_legacy(&sha).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["etag"], format!("\"{sha}\""));
+    assert_eq!(
+        axum::body::to_bytes(response.into_body(), png.len())
+            .await
+            .unwrap(),
+        png.as_slice()
+    );
+    assert_eq!(
+        get_legacy(&text_sha).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    content_state.denylist.add(&cid);
+    assert_eq!(
+        get_legacy(&sha).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    content_state.denylist.remove(&cid);
     for world in ["text.dcl.eth", "missing.dcl.eth"] {
         let (_, settings) = node.get(&format!("/world/{world}/settings")).await;
         assert_eq!(settings["title"], "Thumb", "{settings}");
@@ -2229,11 +2721,18 @@ async fn a_mirrored_world_holds_the_thumbnail_its_settings_name() {
         );
     }
 
-    // A later pass keeps the copy without fetching it again.
+    // A world imported before alias tracking gets the mapping from its held CID
+    // even when the source no longer serves the hex URL.
+    sqlx::query("DELETE FROM worlds.thumbnail_aliases WHERE legacy_sha256 = $1")
+        .bind(&sha)
+        .execute(&node.pool)
+        .await
+        .unwrap();
     fake.state.lock().blobs.remove(&sha);
     node.pass(&node.ctx().await).await;
     let (_, settings) = node.get("/world/upload.dcl.eth/settings").await;
     assert_eq!(settings["thumbnail_hash"], json!(cid), "{settings}");
+    assert_eq!(get_legacy(&sha).await.unwrap().status(), StatusCode::OK);
 
     // A row that stored the source's hex key itself takes the held copy on the next pass.
     sqlx::query("UPDATE worlds.worlds SET thumbnail_hash = $2 WHERE name = $1")
@@ -2257,6 +2756,24 @@ async fn a_mirrored_world_holds_the_thumbnail_its_settings_name() {
     let (_, settings) = node.get("/world/upload.dcl.eth/settings").await;
     assert_eq!(settings["thumbnail_hash"], json!(cid), "{settings}");
     assert_eq!(world_row(&node.pool, "upload.dcl.eth").await.2, version);
+
+    // A saved hex key keeps its bytes even after the source clears the thumbnail.
+    fake.state.lock().settings.insert(
+        "upload.dcl.eth".to_string(),
+        json!({"title": "Thumb", "settings_version": version + 1}),
+    );
+    node.pass(&node.ctx().await).await;
+    let (_, settings) = node.get("/world/upload.dcl.eth/settings").await;
+    assert!(settings.get("thumbnail_hash").is_none(), "{settings}");
+    assert_eq!(get_legacy(&sha).await.unwrap().status(), StatusCode::OK);
+    let pinned = catalyst::storage::gc::referenced_among(
+        &node.pool,
+        catalyst::storage::gc::Pins::new(&node.storage, &[]),
+        std::slice::from_ref(&cid),
+    )
+    .await
+    .unwrap();
+    assert!(pinned.contains(&cid));
 
     node.jobs.shutdown(std::time::Duration::from_secs(1)).await;
     drop(node);

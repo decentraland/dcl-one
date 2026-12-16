@@ -28,7 +28,6 @@ collectibles = { workspace = true }
 tween = { workspace = true }
 console = { workspace = true }
 scene_material = { workspace = true }
-world_ui = { workspace = true }
 analytics = { workspace = true }
 social = { workspace = true }
 ban_block = { workspace = true }
@@ -53,8 +52,6 @@ chrono = { workspace = true }
 clap = { workspace = true }
 web-time = { workspace = true }
 copypwasmta = { workspace = true }
-
-shlex = "1"
 
 [dev-dependencies]
 # the embedded shaders, for the GPU shader test

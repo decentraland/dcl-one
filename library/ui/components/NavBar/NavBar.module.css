@@ -568,7 +568,12 @@
     border-top: 1px solid var(--dcl-border-subtle);
   }
 
-  .drawerAccount .balances {
+  .drawerBalances,
+  .drawerBalances > .compositionControl {
+    display: contents;
+  }
+
+  .drawerBalances .balances {
     flex-wrap: wrap;
   }
 
@@ -584,7 +589,8 @@
     white-space: nowrap;
   }
 
-  .root :focus-visible {
+  /* Slotted components can draw their focus ring on a surrounding field. */
+  :where(.root :focus-visible) {
     outline: 2px solid var(--dcl-text-primary);
     outline-offset: 2px;
   }
@@ -621,6 +627,22 @@
       min-height: var(--dcl-navbar-block-size, 80px);
       block-size: var(--dcl-navbar-block-size, 80px);
       padding-block: var(--dcl-navbar-padding-block, var(--dcl-space-16));
+    }
+
+    .root[data-density='compact'] {
+      padding-inline: var(--dcl-space-24);
+    }
+
+    .root[data-density='compact'] > .start {
+      gap: var(--dcl-space-12);
+    }
+
+    .root[data-density='compact'] .sections {
+      gap: var(--dcl-space-8);
+    }
+
+    .root[data-density='compact'] .tab {
+      padding-inline: var(--dcl-space-8);
     }
 
     .root::before {

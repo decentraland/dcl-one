@@ -1,9 +1,9 @@
 .AiTab {
   display: flex;
   flex-direction: column;
-  gap: 20px;
 }
 
+/* The sharing section's field keeps its own spacing; this tab's fields take SettingsToggleField. */
 .AiField {
   display: flex;
   flex-direction: column;
@@ -17,42 +17,70 @@
 .AiNestedField {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  margin-top: 8px;
-  margin-left: 44px;
+  gap: 24px;
+  margin-top: 12px;
 }
 
 .AiDivider {
   width: 100%;
-  margin: 4px 0;
+  margin: 0;
   border: none;
-  border-top: 1px solid var(--fill-5);
+  border-top: 1px solid var(--white-10);
+}
+
+.AiApiKeyField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* The design indents the note 32px, under the checkbox label. */
+.AiApiKeyNote {
+  margin-left: 32px;
 }
 
 .SettingsAccordion {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 24px;
+}
+
+.SettingsAccordion.compact {
+  gap: 12px;
 }
 
 .SettingsAccordionHeader {
   display: flex;
+  align-self: flex-start;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
   padding: 0;
   border: none;
   background: none;
-  color: var(--white);
+  color: var(--palette-neutral-softWhite);
   font: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
   cursor: pointer;
 }
 
-.SettingsAccordionTitle {
-  font-weight: 600;
+.SettingsAccordion.compact > .SettingsAccordionHeader {
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.SettingsAccordionHeader:focus-visible {
+  border-radius: 4px;
+  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--brand));
+  outline-offset: 2px;
 }
 
 .SettingsAccordionChevron {
-  color: var(--text-tone-secondary);
+  flex: 0 0 auto;
+  font-size: 24px;
+  color: var(--palette-neutral-softWhite);
   transform: rotate(-90deg);
   transition: transform 0.15s ease;
 }
@@ -65,62 +93,57 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding-left: 24px;
+  padding-left: 32px;
 }
 
-.CommandFieldWrapper {
+.SettingsAccordion.compact > .SettingsAccordionBody {
+  padding-left: 0;
+}
+
+.AgentConnectList {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-}
-
-.CommandField {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 4px 8px 4px 12px;
-  border: 1px solid var(--fill-5);
-  border-radius: 8px;
-  background-color: var(--bg);
-}
-
-.CommandField code {
-  overflow: hidden;
-  color: var(--white);
-  font-family: var(--font-monospace);
-  font-size: 13px;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  gap: 24px;
 }
 
 .AgentConnect {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
+}
+
+.AgentConnect [data-variant="caption"] {
+  color: var(--gray);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .AgentConnectHeader {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+  min-height: 24px;
 }
 
 .AgentName {
+  color: var(--palette-neutral-softWhite);
+  font-size: 14px;
   font-weight: 600;
+  line-height: 20px;
 }
 
 .AgentStatus {
   display: flex;
   align-items: center;
-  gap: 6px;
-  color: var(--text-tone-secondary);
-  font-size: 13px;
+  gap: 4px;
+  color: var(--gray);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .AgentStatusDot {
-  width: 8px;
-  height: 8px;
+  width: 4px;
+  height: 4px;
   border-radius: 50%;
   background-color: var(--success);
 }
@@ -137,35 +160,152 @@
   padding: 0;
   border: none;
   background: none;
-  color: var(--text-tone-secondary);
+  color: var(--dcl-silver);
   font: inherit;
   font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.04em;
+  line-height: 1.5;
+  letter-spacing: 0.5px;
   text-transform: uppercase;
   cursor: pointer;
 }
 
+.AgentSignLink:hover:not(:disabled) {
+  color: var(--palette-neutral-softWhite);
+}
+
 .AgentSignLink.primary {
-  color: var(--dcl);
+  color: var(--brand);
+}
+
+.AgentSignLink.primary:hover:not(:disabled) {
+  color: var(--brand-hover);
 }
 
 .AgentSignLink:disabled {
   cursor: default;
 }
 
+.CommandFieldWrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.AgentConnect .CommandFieldLabel[data-variant="caption"] {
+  color: var(--dcl-silver);
+}
+
+.CommandField {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  box-sizing: border-box;
+  min-height: 30px;
+  padding: 0 4px 0 13px;
+  border-radius: 8px;
+  background-color: var(--white-10);
+  box-shadow: inset 0 0 0 1px var(--palette-whiteTransparent-blurry);
+}
+
+.CommandField code {
+  overflow: hidden;
+  color: var(--gray);
+  font-family: var(--font-monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.CommandField .CommandFieldCopy[data-size] {
+  padding: 3px;
+  color: var(--gray);
+}
+
+.CommandField .CommandFieldCopy[data-size] svg {
+  font-size: 16px;
+}
+
+/* The install guide reads as an info notice that opens the provider's page. */
 .AgentGuideLink {
-  align-self: flex-start;
-  padding: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
   border: none;
-  background: none;
-  color: var(--dcl);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--info) 10%, transparent);
+  color: var(--palette-neutral-softWhite);
   font: inherit;
   font-size: 12px;
+  line-height: 1.5;
   text-align: left;
   cursor: pointer;
 }
 
-.AgentGuideLink:hover {
+.AgentGuideLink svg {
+  flex: 0 0 auto;
+  font-size: 20px;
+  color: var(--info);
+}
+
+.AgentGuideLink:hover span {
   text-decoration: underline;
+}
+
+.AgentGuideLink:focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--brand));
+  outline-offset: 2px;
+}
+
+/* The outside-agent configuration, with its copy button in the top right corner. */
+.AppSettingsModal .McpConfigField[data-tone] > div {
+  align-items: flex-start;
+  padding: 0 4px 0 17px;
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 1px var(--palette-whiteTransparent-soft);
+  cursor: default;
+}
+
+.AppSettingsModal .McpConfigField[data-tone] > div:focus-within {
+  box-shadow: inset 0 0 0 1px var(--palette-neutral-softWhite);
+}
+
+.AppSettingsModal .McpConfigField[data-tone] textarea {
+  padding: 17px 0;
+  color: var(--palette-neutral-softWhite);
+  font-family: var(--font-monospace);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.AppSettingsModal .McpConfigField[data-tone] > div > span {
+  padding-top: 4px;
+}
+
+.McpConfigField .McpConfigCopy[data-size] {
+  padding: 8px;
+  color: var(--gray);
+}
+
+.McpConfigField .McpConfigCopy[data-size] svg {
+  font-size: 16px;
+}
+
+.AppSettingsModal .McpConfigNote[data-variant] {
+  color: var(--dcl-silver);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* Read by screen readers only: the copy confirmation. */
+.CopyStatus {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

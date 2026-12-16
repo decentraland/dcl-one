@@ -1,0 +1,187 @@
+@layer dcl.reset, dcl.foundations, dcl.components;
+
+/* Not in Figma: the Explorer HUD's plain field (`appearance="hud"`), the input alone. Its 10px corners, its rem
+   type size, its 6% and 45% white, its error red and its 140ms have no token. */
+@layer dcl.components {
+  .hud {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    height: 38px;
+    padding: 0 var(--dcl-space-12);
+    border-radius: 10px;
+    outline: none;
+    font-family: inherit;
+    font-size: 0.82rem;
+    font-weight: 500;
+    transition: border-color 140ms ease;
+  }
+
+  .hud::placeholder {
+    color: rgba(255, 255, 255, 0.45);
+  }
+
+  .hud:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  /* The field over several lines. */
+  .hudArea {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    padding: 10px var(--dcl-space-12);
+    border-radius: 10px;
+    outline: none;
+    font-family: inherit;
+    font-size: 0.82rem;
+    font-weight: 500;
+    line-height: 1.45;
+    resize: vertical;
+    transition: border-color 140ms ease;
+  }
+
+  .hudArea::placeholder {
+    color: rgba(255, 255, 255, 0.45);
+  }
+
+  .hudArea:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .hudArea:focus {
+    border-color: var(--dcl-brand-ruby);
+  }
+
+  .hudDark {
+    border: 1px solid var(--dcl-transparencies-white-10);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--dcl-neutrals-snow);
+  }
+
+  /* The fill and ink of the light Dropdown's control, which it sits beside in a form. */
+  .hudLight {
+    border: 1px solid transparent;
+    background: var(--dcl-neutrals-snow);
+    color: var(--dcl-neutrals-shadow);
+  }
+
+  .hudLight::placeholder {
+    color: var(--dcl-neutrals-pale-black);
+  }
+
+  .hud:focus {
+    border-color: var(--dcl-brand-ruby);
+  }
+
+  .hudInvalid,
+  .hudInvalid:focus {
+    border-color: #ff2424;
+  }
+
+  .hudWrap {
+    position: relative;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .hudLarge {
+    height: auto;
+    min-height: 74px;
+    padding: 0 18px;
+    font-size: 36px;
+  }
+
+  /* The compact white Dropdown trigger's box, corners and type (Dropdown `size="compact"`), so a field and a
+     dropdown in one row match: 36px, 10px corners, regular type and a Silver placeholder, as Figma's input-white
+     colours them. Its states are input-white's too, at this size: the focused field draws a white ring off its
+     edge, and the ring is the error red only for a value the reader still has to fix. The 2px ring and its 2px gap
+     have no token. */
+  .hudControl {
+    height: 36px;
+    padding: 0 10px;
+    font-size: var(--dcl-font-size-body-md);
+    font-weight: 400;
+  }
+
+  .hudAreaControl {
+    padding: var(--dcl-space-8) 10px;
+    font-size: var(--dcl-font-size-body-md);
+    font-weight: 400;
+    line-height: 1.5;
+  }
+
+  .hudControl::placeholder,
+  .hudAreaControl::placeholder {
+    color: var(--dcl-neutrals-silver);
+  }
+
+  .hudControl:focus,
+  .hudAreaControl:focus {
+    border-color: transparent;
+    outline: 2px solid var(--dcl-transparencies-white-60);
+    outline-offset: 2px;
+  }
+
+  .hudControl.hudInvalid,
+  .hudControl.hudInvalid:focus {
+    border-color: transparent;
+    outline: 2px solid var(--dcl-feedback-error);
+    outline-offset: 2px;
+  }
+
+  .hudAreaFixed {
+    resize: none;
+  }
+
+  .hudAreaBare,
+  .hudAreaBare:focus {
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    color: var(--dcl-neutrals-snow);
+    font: inherit;
+    field-sizing: content;
+  }
+
+  .hudWithAction {
+    min-height: calc(var(--action-icon, 18px) + 20px);
+    padding-right: calc(var(--action-icon, 18px) + 22px);
+  }
+
+  .hudAction {
+    position: absolute;
+    top: 50%;
+    right: 6px;
+    display: grid;
+    width: calc(var(--action-icon, 18px) + 10px);
+    height: calc(var(--action-icon, 18px) + 10px);
+    padding: 0;
+    border: 0;
+    border-radius: 10px;
+    background: none;
+    color: inherit;
+    opacity: 0.7;
+    cursor: pointer;
+    transform: translateY(-50%);
+    transition:
+      opacity 140ms ease,
+      background 140ms ease;
+    place-items: center;
+  }
+
+  .hudAction:hover:not(:disabled),
+  .hudAction:focus-visible {
+    outline: none;
+    background: rgba(255, 255, 255, 0.06);
+    opacity: 1;
+  }
+
+  .hudAction:disabled {
+    opacity: 0.3;
+    cursor: not-allowed;
+  }
+}

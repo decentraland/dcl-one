@@ -1,4 +1,4 @@
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { flatten } from '/@/modules/store/translation/flatten';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -234,6 +234,34 @@ describe('PlaceCard', () => {
       });
 
       expect(screen.queryByRole('link')).toBeNull();
+    });
+  });
+
+  describe('when the card is at rest', () => {
+    const kebabOf = () =>
+      screen.getByRole('button', { name: /^Options for / }).closest('[data-pinned]');
+
+    it('should leave a published LAND menu to show on hover', () => {
+      renderCard();
+
+      expect(kebabOf()).toBeNull();
+    });
+
+    it('should leave an unpublished World menu to show on hover', () => {
+      renderCard({
+        name: 'plaza.dcl.eth',
+        place: { kind: 'world', domain: 'plaza.dcl.eth' },
+        status: 'unpublished',
+        scenesCount: 0,
+      });
+
+      expect(kebabOf()).toBeNull();
+    });
+
+    it('should keep an unpublished LAND menu showing', () => {
+      renderCard({ status: 'unpublished', scenesCount: 0 });
+
+      expect(kebabOf()).toBeTruthy();
     });
   });
 

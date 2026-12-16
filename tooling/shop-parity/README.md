@@ -1,10 +1,16 @@
 # Shop parity
 
-Compares `apps/ui3/src/shop` with the Shop UI at the `decentraland/shop` revision pinned in
+Compares `apps/sites/src/features/shop` with the Shop UI at the `decentraland/shop` revision pinned in
 [`reference.json`](reference.json), and `apps/sites`' landing, What's On, Create and Places pages
 with decentraland.org (the `decentraland/sites` SPA) at the revision pinned in
 [`reference-sites.json`](reference-sites.json), page by page, on the same recorded data. A pin is the
 revision production serves on the date it names; moving it means recording a new set against it.
+
+### Reviewing Shop changes
+
+- **Visual design.** For Shop web and the in-world Shop, look up **DCL ONE UI Style Guide** by name in Figma. See [the UI library’s Figma access instructions](../../library/ui/README.md#the-figma-file-key-is-private). The Shop captures here cover the web UI.
+- **Data and flows.** Compare both web implementations on the same recording using the [pinned Shop reference](reference.json). Check the displayed price for the same item and the cart contents after adding it.
+- **Differences.** Keep the screenshots and structural report. Inspect visual differences against the relevant Style Guide component and document unresolved gaps in the review report. For an agreed design difference, [Shop page specs](pages.mts) support a `regions` entry for a visual area or an `expected` entry for a structural difference. Its `why` identifies the design rule. The [gate criteria](#what-a-run-does) apply to the remaining differences.
 
 The tool is committed; the data it compares is not. Recordings, the gate and every run stay under
 `state/shop-parity/` (gitignored) on the machine that made them, so numbers quoted elsewhere name the
@@ -23,7 +29,7 @@ node nav-walk.mts --set <date>         # open every link each gated sites page s
 pnpm test && pnpm typecheck
 ```
 
-Node 24+, with `apps/ui3` and `apps/sites` installed (`pnpm install` in each). `--build` builds
+Node 24+, with `apps/bevy-explorer/src/play` and `apps/sites` installed (`pnpm install` in each). `--build` builds
 `apps/sites` with an allowlisted environment, so none of the developer's `VITE_*` or deploy variables
 is baked into the bundle. Vite also reads `apps/sites`' `.env*` files from disk, so `--build`
 refuses to run while one that is not committed exists, gitignored or not (`.env.production.local` is
@@ -68,11 +74,11 @@ inline script on every other path) and loads the dictionary itself when it is no
 compared.
 
 decentraland.org's stylesheet names `Inter, Helvetica, Arial, sans-serif` but declares no Inter face, so
-the reference renders the fallback; dcl-one declares Inter v20 on every page (`apps/ui3/src/atoms/inter.css`)
+the reference renders the fallback; dcl-one declares Inter v20 on every page (`library/ui/apps/sites/inter.css`)
 and keeps it. Every sites page is therefore measured under one frame rule (`pages/sites/frame.mts` INTER,
 installed by its `init`): the reference's context gets inter.css's `@font-face` rules before it navigates,
 each url pointing at the same woff2 files, which the sites reference's static server serves from
-`apps/ui3/public/fonts` under `/__parity/fonts/` (`lib/fonts.mts`), and both sides await
+`library/ui/apps/sites/assets/fonts` under `/__parity/fonts/` (`lib/fonts.mts`), and both sides await
 `document.fonts.ready` before measuring. The shop reference loads its own fonts and is untouched.
 
 The sites pages live one per file under `pages/sites/<id>.mts`, each exporting its signed-out and signed-in specs,

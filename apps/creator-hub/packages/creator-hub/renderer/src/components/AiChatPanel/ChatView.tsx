@@ -1,47 +1,78 @@
-import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  StopIcon,
-  ArrowUpwardIcon,
-  AttachFileIcon,
+  type CSSProperties,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
   ImageOutlinedIcon,
   ViewInArOutlinedIcon,
   AudiotrackIcon,
   InsertDriveFileOutlinedIcon,
-  AddCommentOutlinedIcon,
   CheckIcon,
-  KeyboardArrowDownIcon,
   CloseIcon,
   RefreshIcon,
   UndoIcon,
-  HighlightAltIcon,
   ContentCopyIcon,
   OpenInNewIcon,
   DeleteOutlineIcon,
-} from '@ui/atoms/icons-material';
+} from '/@/atoms/icons-material';
 import { cx } from '/@/lib/cx';
 import Markdown, { type MarkdownToJSX } from 'markdown-to-jsx';
-import Button from '@ui/atoms/Button';
-import IconButton from '@ui/atoms/IconButton';
-import { Menu, MenuItem, MenuSeparator } from '@ui/atoms/Menu';
-import { Select, SelectOption } from '@ui/atoms/Select';
-import Spinner from '@ui/atoms/Spinner';
-import TextField from '@ui/atoms/TextField';
-import Tooltip from '@ui/atoms/Tooltip';
+import Button from '/@/atoms/Button';
+import IconButton from '/@/atoms/IconButton';
+import { Menu, MenuItem, MenuSeparator } from '/@/atoms/Menu';
+import { Select, SelectOption } from '/@/atoms/Select';
+import Spinner from '/@/atoms/Spinner';
+import TextField from '/@/atoms/TextField';
+import { Tooltip } from '@dcl/one-ui';
+import { LIGHT_REGULAR_TOOLTIP } from '/@/themes/tooltip';
 
-import type { AiAssetMention, AiAttachment, AiAttachmentKind, AiProvider } from '/shared/types/ai';
+import type {
+  AiAssetMention,
+  AiAttachment,
+  AiAttachmentKind,
+  AiPendingRecording,
+  AiProvider,
+  AiRecorderState,
+} from '/shared/types/ai';
 import {
   MIN_CLAUDE_CLI_VERSION,
   assetMentionKey,
   cliSetup,
   isCliVersionOutdated,
 } from '/shared/types/ai';
+import { formatRecordingDuration } from '/shared/types/recording';
 
 import { ai as aiPreload, misc } from '#preload';
 import { t } from '/@/modules/store/translation/utils';
 import { useCliSignIn } from '/@/hooks/useCliSignIn';
 
-import type { AiMessage, AiPromptData, AiSessionMeta } from '/@/modules/store/ai/types';
-import { WarningCircleIcon } from '../Icons';
+import type {
+  AiMessage,
+  AiPromptData,
+  AiSessionMeta,
+  DraftPromptMode,
+} from '/@/modules/store/ai/types';
+import {
+  AttachIcon,
+  BookIcon,
+  CaretDownIcon,
+  CloseCrossIcon,
+  CloseThickIcon,
+  HighlightIcon,
+  MegaphoneIcon,
+  MicrophoneIcon,
+  NewAiChatIcon,
+  OpenExternalLinkIcon,
+  SendIcon,
+  StopSquareIcon,
+  WarningCircleIcon,
+} from '../Icons';
+import { MicButton, RecordingBar, TranscribingBar } from '../SessionRecorder';
 import { SignInCodeField } from '../SignInCodeField';
 import { toolChipLabel } from './labels';
 import {
@@ -52,13 +83,68 @@ import {
 } from './SharingConsent';
 import styles from './component.module.css';
 
+const WEB_LINK = /^(https?|mailto|decentraland):/i;
+
+// A link in a reply. A web link opens in the default browser (the Electron security layer only
+// lets allowlisted origins through, blocking the rest — no navigation of the app). Any other
+// target is a file the assistant wrote in the scene (design/gdd.md, promote/index.html): main
+// opens it in the browser or the code editor, and refuses a path outside the scene.
+function ReplyLink({ href = '', children }: { href?: string; children?: ReactNode }) {
+  if (WEB_LINK.test(href)) {
+    return (
+      <a
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        {children}
+      </a>
+    );
+  }
+  return <FileLink href={href}>{children}</FileLink>;
+}
+
+// A model can link a file it never wrote, so a link main refuses or can't find says so next to
+// it. The detached chat window has no snackbar, so the notice stays in the reply.
+function FileLink({ href, children }: { href: string; children?: ReactNode }) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <>
+      <a
+        href={href}
+        onClick={event => {
+          event.preventDefault();
+          setFailed(false);
+          void aiPreload.openProjectFile(href).catch(() => setFailed(true));
+        }}
+      >
+        {children}
+      </a>
+      {failed && (
+        <span
+          role="alert"
+          className={styles.linkError}
+        >
+          {t('editor.ai.open_file_failed')}
+        </span>
+      )}
+    </>
+  );
+}
+
 // Render assistant replies as markdown. Raw HTML is disabled so nothing the model emits
-// can inject markup, and links open in the default browser (the Electron security layer
-// only lets allowlisted origins through, blocking the rest — no navigation of the app).
+// can inject markup.
 const MARKDOWN_OPTIONS: MarkdownToJSX.Options = {
   disableParsingRawHTML: true,
-  overrides: { a: { props: { target: '_blank', rel: 'noopener noreferrer' } } },
+  overrides: { a: ReplyLink },
 };
+
+// The buttons under the composer. Each one writes a prompt with blanks to fill into the composer
+// and sends nothing.
+const QUICK_ACTIONS = [
+  { id: 'plan_game', Icon: BookIcon },
+  { id: 'social_posts', Icon: MegaphoneIcon },
+] as const;
 
 // Compact "last used" label for a session in the history menu.
 function formatWhen(ts: number): string {
@@ -228,7 +314,7 @@ function PromptBlock({
                   disabled={disabled || other.trim() === ''}
                   onClick={submitOther}
                 >
-                  <ArrowUpwardIcon fontSize="small" />
+                  <SendIcon />
                 </IconButton>
               )}
             </div>
@@ -274,6 +360,15 @@ export interface ChatViewProps extends SharingProps {
   selection: { id: number; name: string }[];
   // Local asset paths mentioned for the next prompt (double-clicked in the Local Assets panel).
   assetMentions: AiAssetMention[];
+  /** A finished session recording that goes out with the next message. */
+  recording: AiPendingRecording | null;
+  /** The Record button's state; with `onToggleRecording` it is shown in the composer. */
+  recorder?: AiRecorderState;
+  onToggleRecording?: () => void;
+  /** Discard the running recording; the bar asks for confirmation first. */
+  onCancelRecording?: () => void;
+  /** Stop the running recording and send it once transcribed. */
+  onSendRecording?: () => void;
   // The user dismissed the billing hint for this scene (#1505) — hide it.
   billingDismissed: boolean;
   // The scene's saved conversations (newest first) and which one is active, for the history menu.
@@ -305,19 +400,40 @@ export interface ChatViewProps extends SharingProps {
   onClearSelection: () => void;
   // Drop one mentioned asset from the next prompt.
   onRemoveAssetMention: (mention: AiAssetMention) => void;
+  /** Discard the pending recording instead of sending it. */
+  onRemoveRecording: () => void;
   // Open the detached window (inline only — omitted/no-op in the detached window).
   onPopOut?: () => void;
   // Inline: hide the panel. Detached: dock the chat back inline (close the window).
   onClose: () => void;
   // A prompt seeded from the inspector (Trigger Area "describe a reaction"). When its nonce
   // changes the composer copies `text` into its input and calls onDraftConsumed. Inline only.
-  draftPrompt?: { text: string; nonce: number } | null;
+  draftPrompt?: { text: string; nonce: number; mode: DraftPromptMode; send?: boolean } | null;
   onDraftConsumed?: () => void;
+}
+
+/** What the composer's chip says about everything the next message will carry. */
+function recordingChipLabel(recording: AiPendingRecording): string {
+  const values = {
+    count: recording.sessions.length,
+    duration: formatRecordingDuration(recording.durationMs),
+    actions: recording.actionCount,
+  };
+  const key =
+    recording.sessions.length > 1
+      ? recording.transcriptionError
+        ? 'editor.ai.recording.chip_many_no_speech'
+        : 'editor.ai.recording.chip_many'
+      : recording.transcriptionError
+        ? 'editor.ai.recording.chip_no_speech'
+        : 'editor.ai.recording.chip';
+  return t(key, values);
 }
 
 function ClearMentionButton({ label, onClick }: { label: string; onClick: () => void }) {
   return (
     <Tooltip
+      {...LIGHT_REGULAR_TOOLTIP}
       label={label}
       side="bottom"
       portal
@@ -329,7 +445,7 @@ function ClearMentionButton({ label, onClick }: { label: string; onClick: () => 
         className={styles.clearMention}
         onClick={onClick}
       >
-        <CloseIcon className={styles.clearMentionIcon} />
+        <CloseThickIcon className={styles.clearMentionIcon} />
       </IconButton>
     </Tooltip>
   );
@@ -344,6 +460,11 @@ export function ChatView(props: ChatViewProps) {
     detecting,
     selection,
     assetMentions,
+    recording,
+    recorder,
+    onToggleRecording,
+    onCancelRecording,
+    onSendRecording,
     billingDismissed,
     sessions,
     currentSessionId,
@@ -363,6 +484,7 @@ export function ChatView(props: ChatViewProps) {
     onDeleteSession,
     onClearSelection,
     onRemoveAssetMention,
+    onRemoveRecording,
     onPopOut,
     onClose,
     draftPrompt,
@@ -374,18 +496,65 @@ export function ChatView(props: ChatViewProps) {
   } = props;
 
   const [input, setInput] = useState('');
+  // The text field leaves while a recording runs; coming back it must not take the keyboard
+  // from the editor, as it does when the panel first opens.
+  const composerMounted = useRef(false);
+  useEffect(() => {
+    composerMounted.current = true;
+  }, []);
+  // A transcribed recording landed in the composer: it is sent as soon as no turn is running,
+  // and can't be edited meanwhile.
+  const [autoSend, setAutoSend] = useState(false);
+  const appliedDraftNonce = useRef(0);
+  const wasRecording = useRef(recorder?.status === 'recording');
+  const recordingJustStarted = recorder?.status === 'recording' && !wasRecording.current;
+  useEffect(() => {
+    wasRecording.current = recorder?.status === 'recording';
+  }, [recorder?.status]);
   const [attachments, setAttachments] = useState<AiAttachment[]>([]);
   const [dragging, setDragging] = useState(false);
   const transcriptRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  // A recording bar that held the keyboard hands it back to the text field replacing it.
+  const focusComposerOnceBack = useCallback(
+    () => requestAnimationFrame(() => composerRef.current?.focus()),
+    [],
+  );
 
-  // Seed the composer from an inspector-supplied prompt (Trigger Area). Replaces the current
-  // draft and focuses so the user can finish typing; consumes it so it fires once per click.
+  // The prompt replaces the text already typed; attached entities, assets, files and recordings
+  // stay. The caret goes to the first blank: the end of the line after the request.
+  const applyQuickAction = useCallback((prompt: string) => {
+    setInput(prompt);
+    requestAnimationFrame(() => {
+      const el = composerRef.current;
+      if (el === null) return;
+      const firstBlank = prompt.indexOf('\n', prompt.indexOf('\n') + 1);
+      const caret = firstBlank === -1 ? prompt.length : firstBlank;
+      el.focus();
+      el.setSelectionRange(caret, caret);
+      // The blank is near the top of the prompt; a field left scrolled down would hide the caret.
+      el.scrollTop = 0;
+    });
+  }, []);
+
   useEffect(() => {
-    if (!draftPrompt) return;
-    setInput(draftPrompt.text);
+    if (!draftPrompt || draftPrompt.nonce === appliedDraftNonce.current) return;
+    appliedDraftNonce.current = draftPrompt.nonce;
+    if (draftPrompt.mode === 'quick_action') {
+      applyQuickAction(draftPrompt.text);
+      onDraftConsumed?.();
+      return;
+    }
+    const append = draftPrompt.mode === 'append';
+    const wasInChat = panelRef.current?.contains(document.activeElement) ?? false;
+    setInput(current =>
+      append && current !== '' ? `${current} ${draftPrompt.text}` : draftPrompt.text,
+    );
+    if (draftPrompt.send) setAutoSend(true);
     onDraftConsumed?.();
+    if (append && !wasInChat) return;
     requestAnimationFrame(() => {
       const el = composerRef.current;
       if (el === null) return;
@@ -417,7 +586,7 @@ export function ChatView(props: ChatViewProps) {
   const savedSessions = useMemo(() => sessions.filter(s => s.title !== ''), [sessions]);
 
   // The active saved conversation, if any — its title labels the dropdown button; otherwise the
-  // button reads "New chat" (#1619).
+  // button reads "New Chat" (#1619).
   const currentSession = useMemo(
     () => savedSessions.find(s => s.id === currentSessionId),
     [savedSessions, currentSessionId],
@@ -524,11 +693,17 @@ export function ChatView(props: ChatViewProps) {
   const handleSend = useCallback(() => {
     if (busy) return;
     const text = input.trim();
-    if (text === '' && attachments.length === 0) return;
+    if (text === '' && attachments.length === 0 && recording === null) return;
     onSend(text, attachments.length > 0 ? attachments : undefined);
     setInput('');
     setAttachments([]);
-  }, [busy, input, attachments, onSend]);
+  }, [busy, input, attachments, recording, onSend]);
+
+  useEffect(() => {
+    if (!autoSend || busy) return;
+    setAutoSend(false);
+    handleSend();
+  }, [autoSend, busy, handleSend]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -803,7 +978,10 @@ export function ChatView(props: ChatViewProps) {
                   className={styles.textButton}
                   onClick={() => {
                     const lastUser = [...messages].reverse().find(m => m.role === 'user');
-                    if (lastUser !== undefined) onSend(messageText(lastUser));
+                    if (lastUser === undefined) return;
+                    const prompt = messageText(lastUser);
+                    setInput(current => (current.trim() === prompt.trim() ? '' : current));
+                    onSend(prompt);
                   }}
                 >
                   {t('editor.ai.retry')}
@@ -859,15 +1037,25 @@ export function ChatView(props: ChatViewProps) {
     );
   };
 
+  // Offered only to start a conversation: gone once a message is sent.
+  const showQuickActions =
+    available &&
+    messages.length === 0 &&
+    !busy &&
+    recorder?.status !== 'recording' &&
+    recorder?.status !== 'stopping';
+
   const panelStyle =
     width !== undefined ? ({ '--panel-width': `${width}px` } as CSSProperties) : undefined;
 
   return (
     <div
+      ref={panelRef}
       className={styles.panel}
       data-fill={detached || undefined}
       style={panelStyle}
       aria-label="ai-chat-panel"
+      data-recording-area="AI assistant panel"
     >
       <div className={styles.panelHeader}>
         <div className={styles.headerTitle}>
@@ -882,30 +1070,32 @@ export function ChatView(props: ChatViewProps) {
           />
           {!detached && onPopOut !== undefined && (
             <Tooltip
+              {...LIGHT_REGULAR_TOOLTIP}
               label={t('editor.ai.pop_out')}
               side="bottom"
               portal
             >
               <IconButton
-                size="small"
+                className={styles.headerButton}
                 aria-label={t('editor.ai.pop_out')}
                 onClick={onPopOut}
               >
-                <OpenInNewIcon fontSize="small" />
+                <OpenExternalLinkIcon />
               </IconButton>
             </Tooltip>
           )}
           <Tooltip
+            {...LIGHT_REGULAR_TOOLTIP}
             label={t('editor.ai.close')}
             side="bottom"
             portal
           >
             <IconButton
-              size="small"
+              className={cx(styles.headerButton, styles.closeButton)}
               aria-label={t('editor.ai.close')}
               onClick={onClose}
             >
-              <CloseIcon fontSize="small" />
+              <CloseCrossIcon />
             </IconButton>
           </Tooltip>
         </div>
@@ -925,14 +1115,11 @@ export function ChatView(props: ChatViewProps) {
               setChatMenuAnchor(prev => (prev === null ? pill : null));
             }}
           >
-            <AddCommentOutlinedIcon className={styles.menuIcon} />
+            <NewAiChatIcon className={styles.pillIcon} />
             <span className={styles.ellipsis}>
               {currentSession !== undefined ? currentSession.title : t('editor.ai.new_chat')}
             </span>
-            <KeyboardArrowDownIcon
-              fontSize="small"
-              className={styles.pillChevron}
-            />
+            <CaretDownIcon className={styles.pillChevron} />
           </button>
           <Menu
             open={chatMenuAnchor !== null}
@@ -950,13 +1137,16 @@ export function ChatView(props: ChatViewProps) {
                 setChatMenuAnchor(null);
               }}
             >
-              <AddCommentOutlinedIcon className={styles.menuIcon} />
+              <NewAiChatIcon className={styles.menuIcon} />
               {t('editor.ai.new_chat')}
             </MenuItem>
             {savedSessions.length > 0 && (
               <>
                 <MenuSeparator />
                 <div className={styles.menuSectionLabel}>{t('editor.ai.history.title')}</div>
+                {sharing?.status === 'on' && (
+                  <div className={styles.menuNote}>{t('editor.ai.history.shared_stays')}</div>
+                )}
               </>
             )}
             {savedSessions.map(s => (
@@ -1005,7 +1195,7 @@ export function ChatView(props: ChatViewProps) {
               value={provider}
               onChange={onProviderChange}
               disabled={busy}
-              icon={<KeyboardArrowDownIcon />}
+              icon={<CaretDownIcon className={styles.pillChevron} />}
               placement="bottom-end"
               className={styles.providerSelect}
               menuClassName={cx(styles.menu, styles.providerMenu)}
@@ -1124,49 +1314,6 @@ export function ChatView(props: ChatViewProps) {
           </div>
         )}
 
-        {available && selection.length > 0 && (
-          <div className={styles.selectionBar}>
-            <HighlightAltIcon fontSize="small" />
-            <span className={styles.selectionNames}>
-              {t('editor.ai.selection', {
-                names: selection.map(s => (s.name !== '' ? s.name : `#${s.id}`)).join(', '),
-              })}
-            </span>
-            <ClearMentionButton
-              label={t('editor.ai.selection_clear')}
-              onClick={onClearSelection}
-            />
-          </div>
-        )}
-
-        {available &&
-          assetMentions.map(mention => (
-            <div
-              className={styles.selectionBar}
-              key={assetMentionKey(mention)}
-            >
-              <InsertDriveFileOutlinedIcon fontSize="small" />
-              {'path' in mention ? (
-                <span
-                  className={styles.selectionNames}
-                  title={mention.path}
-                >
-                  {t('editor.ai.asset_mention', {
-                    name: mention.path.split('/').pop() ?? mention.path,
-                  })}
-                </span>
-              ) : (
-                <span className={styles.selectionNames}>
-                  {t('editor.ai.asset_mention_built_in', { name: mention.builtInEmote })}
-                </span>
-              )}
-              <ClearMentionButton
-                label={t('editor.ai.asset_mention_remove')}
-                onClick={() => onRemoveAssetMention(mention)}
-              />
-            </div>
-          ))}
-
         <div
           className={styles.composer}
           data-dragging={dragging || undefined}
@@ -1176,40 +1323,8 @@ export function ChatView(props: ChatViewProps) {
         >
           {dragging && (
             <div className={styles.dropHint}>
-              <AttachFileIcon fontSize="small" />
+              <AttachIcon />
               {t('editor.ai.attach.drop_hint')}
-            </div>
-          )}
-          {attachments.length > 0 && (
-            <div className={styles.attachmentBar}>
-              {attachments.map((att, i) => (
-                <div
-                  className={styles.attachmentChip}
-                  key={`${att.name}-${i}`}
-                >
-                  <AttachmentIcon kind={att.kind} />
-                  <span
-                    className={styles.ellipsis}
-                    title={att.name}
-                  >
-                    {att.name}
-                  </span>
-                  <Tooltip
-                    label={t('editor.ai.attach.remove')}
-                    side="bottom"
-                    portal
-                    keepInViewport
-                  >
-                    <IconButton
-                      className={styles.attachmentRemove}
-                      aria-label={t('editor.ai.attach.remove')}
-                      onClick={() => removeAttachment(i)}
-                    >
-                      <CloseIcon />
-                    </IconButton>
-                  </Tooltip>
-                </div>
-              ))}
             </div>
           )}
           <input
@@ -1219,73 +1334,245 @@ export function ChatView(props: ChatViewProps) {
             hidden
             onChange={handleFilePick}
           />
-          <TextField
-            fullWidth
-            multiline
-            maxRows={6}
-            size="small"
-            tone="neutral"
-            autoFocus
-            inputRef={composerRef}
-            className={styles.composerField}
-            placeholder={t('editor.ai.placeholder')}
-            value={input}
-            disabled={!available}
-            onChange={e => setInput(e.target.value)}
-            onKeyDown={handleKeyDown}
-            onPaste={handlePaste}
-            startAdornment={
-              <Tooltip
-                label={t('editor.ai.attach.button')}
-                side="bottom"
-                portal
-                keepInViewport
+          <div className={styles.chatInput}>
+            {available && selection.length > 0 && (
+              <div className={styles.selectionBar}>
+                <HighlightIcon className={styles.selectionIcon} />
+                <span className={styles.selectionNames}>
+                  {t('editor.ai.selection', {
+                    names: selection.map(s => (s.name !== '' ? s.name : `#${s.id}`)).join(', '),
+                  })}
+                </span>
+                <ClearMentionButton
+                  label={t('editor.ai.selection_clear')}
+                  onClick={onClearSelection}
+                />
+              </div>
+            )}
+
+            {available &&
+              assetMentions.map(mention => (
+                <div
+                  className={styles.selectionBar}
+                  key={assetMentionKey(mention)}
+                >
+                  <InsertDriveFileOutlinedIcon className={styles.selectionIcon} />
+                  {'path' in mention ? (
+                    <span
+                      className={styles.selectionNames}
+                      title={mention.path}
+                    >
+                      {t('editor.ai.asset_mention', {
+                        name: mention.path.split('/').pop() ?? mention.path,
+                      })}
+                    </span>
+                  ) : (
+                    <span className={styles.selectionNames}>
+                      {t('editor.ai.asset_mention_built_in', { name: mention.builtInEmote })}
+                    </span>
+                  )}
+                  <ClearMentionButton
+                    label={t('editor.ai.asset_mention_remove')}
+                    onClick={() => onRemoveAssetMention(mention)}
+                  />
+                </div>
+              ))}
+            {attachments.length > 0 && (
+              <div className={styles.attachmentBar}>
+                {attachments.map((att, i) => (
+                  <div
+                    className={styles.attachmentChip}
+                    key={`${att.name}-${i}`}
+                  >
+                    <AttachmentIcon kind={att.kind} />
+                    <span
+                      className={styles.ellipsis}
+                      title={att.name}
+                    >
+                      {att.name}
+                    </span>
+                    <Tooltip
+                      {...LIGHT_REGULAR_TOOLTIP}
+                      label={t('editor.ai.attach.remove')}
+                      side="bottom"
+                      portal
+                      keepInViewport
+                    >
+                      <IconButton
+                        className={styles.attachmentRemove}
+                        aria-label={t('editor.ai.attach.remove')}
+                        onClick={() => removeAttachment(i)}
+                      >
+                        <CloseIcon />
+                      </IconButton>
+                    </Tooltip>
+                  </div>
+                ))}
+              </div>
+            )}
+            {available && recording !== null && (
+              <div className={styles.attachmentBar}>
+                <div
+                  className={cx(styles.attachmentChip, styles.recordingChip)}
+                  data-testid="ai-recording-chip"
+                >
+                  <MicrophoneIcon size={16} />
+                  <span
+                    className={styles.ellipsis}
+                    title={recording.sessions.map(one => one.dir).join('\n')}
+                  >
+                    {recordingChipLabel(recording)}
+                  </span>
+                  <Tooltip
+                    {...LIGHT_REGULAR_TOOLTIP}
+                    label={t('editor.ai.recording.remove')}
+                    side="bottom"
+                    portal
+                    keepInViewport
+                  >
+                    <IconButton
+                      className={styles.attachmentRemove}
+                      aria-label={t('editor.ai.recording.remove')}
+                      onClick={onRemoveRecording}
+                    >
+                      <CloseIcon />
+                    </IconButton>
+                  </Tooltip>
+                </div>
+              </div>
+            )}
+            {recorder?.status === 'recording' && onToggleRecording !== undefined ? (
+              <RecordingBar
+                onStop={onToggleRecording}
+                onSend={onSendRecording}
+                onDiscard={onCancelRecording}
+                focusStopOnMount={recordingJustStarted}
+                onFocusRelease={focusComposerOnceBack}
+              />
+            ) : recorder?.status === 'stopping' ? (
+              <TranscribingBar
+                endedWith={recorder.endedWith}
+                tools={recorder.tools}
+                onFocusRelease={focusComposerOnceBack}
+              />
+            ) : (
+              <TextField
+                fullWidth
+                multiline
+                maxRows={6}
+                size="small"
+                tone="neutral"
+                autoFocus={!composerMounted.current}
+                inputRef={composerRef}
+                className={styles.composerField}
+                placeholder={t('editor.ai.placeholder')}
+                value={input}
+                disabled={!available || autoSend}
+                onChange={e => setInput(e.target.value)}
+                onKeyDown={handleKeyDown}
+                onPaste={handlePaste}
+                startAdornment={
+                  <>
+                    <Tooltip
+                      {...LIGHT_REGULAR_TOOLTIP}
+                      label={t('editor.ai.attach.button')}
+                      side="bottom"
+                      portal
+                      keepInViewport
+                    >
+                      <IconButton
+                        className={styles.attachButton}
+                        aria-label={t('editor.ai.attach.button')}
+                        disabled={!available || attachments.length >= MAX_ATTACHMENTS}
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        <AttachIcon />
+                      </IconButton>
+                    </Tooltip>
+                  </>
+                }
+                endAdornment={
+                  <span className={styles.composerActions}>
+                    {recorder !== undefined && onToggleRecording !== undefined && (
+                      <MicButton
+                        starting={recorder.status === 'starting'}
+                        disabled={!available || autoSend}
+                        onClick={onToggleRecording}
+                      />
+                    )}
+                    {busy ? (
+                      <Tooltip
+                        {...LIGHT_REGULAR_TOOLTIP}
+                        label={t('editor.ai.stop')}
+                        side="bottom"
+                        portal
+                        keepInViewport
+                      >
+                        <IconButton
+                          className={styles.sendButton}
+                          aria-label={t('editor.ai.stop')}
+                          onClick={onStop}
+                        >
+                          <StopSquareIcon />
+                        </IconButton>
+                      </Tooltip>
+                    ) : (
+                      <Tooltip
+                        {...LIGHT_REGULAR_TOOLTIP}
+                        label={t('editor.ai.send')}
+                        side="bottom"
+                        portal
+                        keepInViewport
+                      >
+                        <IconButton
+                          className={styles.sendButton}
+                          aria-label={t('editor.ai.send')}
+                          disabled={
+                            !available ||
+                            (input.trim() === '' && attachments.length === 0 && recording === null)
+                          }
+                          onClick={handleSend}
+                        >
+                          <SendIcon />
+                        </IconButton>
+                      </Tooltip>
+                    )}
+                  </span>
+                }
+              />
+            )}
+          </div>
+          {showQuickActions && (
+            <div
+              className={styles.quickActions}
+              role="group"
+              aria-labelledby="ai-quick-actions-title"
+            >
+              <span
+                id="ai-quick-actions-title"
+                className={styles.quickActionsTitle}
               >
-                <IconButton
-                  className={styles.attachButton}
-                  aria-label={t('editor.ai.attach.button')}
-                  disabled={!available || attachments.length >= MAX_ATTACHMENTS}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <AttachFileIcon fontSize="small" />
-                </IconButton>
-              </Tooltip>
-            }
-            endAdornment={
-              busy ? (
-                <Tooltip
-                  label={t('editor.ai.stop')}
-                  side="bottom"
-                  portal
-                  keepInViewport
-                >
-                  <IconButton
-                    className={styles.sendButton}
-                    aria-label={t('editor.ai.stop')}
-                    onClick={onStop}
+                {t('editor.ai.quick_actions.title')}
+              </span>
+              <div className={styles.quickActionsRow}>
+                {QUICK_ACTIONS.map(({ id, Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={styles.quickAction}
+                    title={t(`editor.ai.quick_actions.${id}.label`)}
+                    disabled={autoSend}
+                    onClick={() => applyQuickAction(t(`editor.ai.quick_actions.${id}.prompt`))}
                   >
-                    <StopIcon fontSize="small" />
-                  </IconButton>
-                </Tooltip>
-              ) : (
-                <Tooltip
-                  label={t('editor.ai.send')}
-                  side="bottom"
-                  portal
-                  keepInViewport
-                >
-                  <IconButton
-                    className={styles.sendButton}
-                    aria-label={t('editor.ai.send')}
-                    disabled={!available || (input.trim() === '' && attachments.length === 0)}
-                    onClick={handleSend}
-                  >
-                    <ArrowUpwardIcon fontSize="small" />
-                  </IconButton>
-                </Tooltip>
-              )
-            }
-          />
+                    <Icon className={styles.quickActionIcon} />
+                    <span className={styles.ellipsis}>
+                      {t(`editor.ai.quick_actions.${id}.label`)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </>
     </div>

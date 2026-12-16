@@ -7,6 +7,7 @@ import userEvent from '@testing-library/user-event'
 import { CommunityModal, openCommunityModal } from '../../features/communities/CommunityModal'
 import { SessionProvider } from '../../features/session/SessionContext'
 import { NO_ANNOUNCEMENTS, postAge } from '../../features/communities/Announcements'
+import { EMOJI_GROUPS } from '../../features/chat/emojiData'
 import { PopupHost, ToastHost, resetPopups } from '../../design'
 import type { Community, CommunityPost } from '@explorer-core/engine/protocol'
 import type { CommunityPosts } from '../../features/session/useEngineSession'
@@ -31,14 +32,18 @@ const post = (n: number, over: Partial<CommunityPost> = {}): CommunityPost => ({
 const posts = (list: CommunityPost[], over: Partial<CommunityPosts> = {}): CommunityPosts => ({ id: 'c1', posts: list, total: list.length, loading: false, loadingMore: false, posting: false, posted: 0, liking: [], deleting: [], ...over })
 const community = (role: string, privacy = 'public'): Community => ({ id: 'c1', name: 'Builders', description: '', membersCount: 3, role, ownerName: 'Owner', privacy })
 
+// the card's events, read and none: only the announcements are loading here
+const NO_EVENTS_READ = { id: 'c1', events: [], total: 0, loading: false, loadingMore: false }
+
 function renderCard(role: string, state: CommunityPosts | null, privacy = 'public') {
   const props = { onPost: vi.fn(), onDeletePost: vi.fn(), onLikePost: vi.fn(), onLoadMorePosts: vi.fn() }
   const view = render(
     <>
       <CommunityModal
         community={community(role, privacy)}
-        detail={{ kind: 'communityDetail', id: 'c1', members: [], places: [], events: [], photos: [] }}
+        detail={{ kind: 'communityDetail', id: 'c1', places: [] }}
         me={{ address: ME, name: 'Me' }}
+        events={NO_EVENTS_READ}
         posts={state}
         {...props}
         onJoin={vi.fn()}
@@ -55,8 +60,9 @@ function renderCard(role: string, state: CommunityPosts | null, privacy = 'publi
     <>
       <CommunityModal
         community={community(role, privacy)}
-        detail={{ kind: 'communityDetail', id: 'c1', members: [], places: [], events: [], photos: [] }}
+        detail={{ kind: 'communityDetail', id: 'c1', places: [] }}
         me={{ address: ME, name: 'Me' }}
+        events={NO_EVENTS_READ}
         posts={next}
         {...props}
         onJoin={vi.fn()}
@@ -178,10 +184,36 @@ describe('announcements tab', () => {
   it('says there are none to a member, but not when the read failed', () => {
     renderCard('member', posts([]))
     expect(screen.getByText(NO_ANNOUNCEMENTS)).toBeInTheDocument()
-    resetPopups()
+    act(() => resetPopups())
     document.body.innerHTML = ''
     renderCard('member', posts([], { failed: true }))
     expect(screen.queryByText(NO_ANNOUNCEMENTS)).toBeNull()
+  })
+
+  it('says there are none under the composer too, until there is one', () => {
+    const card = renderCard('owner', posts([]))
+    expect(screen.getByRole('textbox', { name: 'New announcement' })).toBeInTheDocument()
+    expect(screen.getByText(NO_ANNOUNCEMENTS)).toBeInTheDocument()
+    card.rerender(posts([post(1)]))
+    expect(screen.queryByText(NO_ANNOUNCEMENTS)).toBeNull()
+  })
+
+  it('shows placeholders, marked as loading, until the first page is read', () => {
+    const card = renderCard('member', posts([], { loading: true }))
+    expect(screen.getByRole('status', { name: 'Loading' })).toHaveAttribute('aria-busy', 'true')
+    expect(screen.queryByText(NO_ANNOUNCEMENTS)).toBeNull()
+    card.rerender(posts([post(1)]))
+    expect(screen.queryByRole('status', { name: 'Loading' })).toBeNull()
+  })
+
+  it('puts like and delete in the header row, before the text', () => {
+    renderCard('owner', posts([post(1)]))
+    const card = screen.getByRole('article', { name: 'Announcement by Kimbo' })
+    const like = within(card).getByRole('button', { name: 'Like' })
+    const remove = within(card).getByRole('button', { name: 'Delete announcement' })
+    const text = within(card).getByText('Announcement 1')
+    expect(like.compareDocumentPosition(remove) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(remove.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('holds a delete while it runs', () => {
@@ -194,6 +226,7 @@ describe('announcements tab', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Delete announcement' }))
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('Are you sure you want to delete this Announcement?')).toBeInTheDocument()
+    expect(dialog.querySelector('img')?.getAttribute('src')).toMatch(/delete/)
     await userEvent.click(within(dialog).getByRole('button', { name: 'DELETE' }))
     expect(card.onDeletePost).toHaveBeenCalledWith('p1')
   })
@@ -202,7 +235,7 @@ describe('announcements tab', () => {
     renderCard('moderator', posts([post(1)]))
     expect(screen.getByRole('textbox', { name: 'New announcement' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Delete announcement' })).toBeNull()
-    resetPopups()
+    act(() => resetPopups())
     document.body.innerHTML = ''
     renderCard('owner', posts([post(1)]))
     expect(screen.getByRole('button', { name: 'Delete announcement' })).toBeInTheDocument()
@@ -221,6 +254,17 @@ describe('announcements tab', () => {
     expect(screen.getByRole('textbox', { name: 'New announcement' })).toHaveValue('Hello all')
     card.rerender(posts([], { posted: 1 }))
     expect(screen.getByRole('textbox', { name: 'New announcement' })).toHaveValue('')
+  })
+
+  it('shows the count and its ring only once something is written, and draws no grip on the field', async () => {
+    renderCard('owner', posts([]))
+    const field = screen.getByRole('textbox', { name: 'New announcement' })
+    expect(field.className).toMatch(/hudAreaBare/)
+    expect(field.className).toMatch(/hudAreaFixed/)
+    expect(screen.queryByText(/\/500$/)).toBeNull()
+    await userEvent.type(field, 'Hi')
+    const count = screen.getByText('2/500')
+    expect(count.querySelector('svg')).not.toBeNull()
   })
 
   it('keeps POST off for a draft of only spaces and newlines', async () => {
@@ -249,6 +293,35 @@ describe('announcements tab', () => {
     const list = await screen.findByRole('listbox')
     await userEvent.click(within(list).getAllByRole('button')[0])
     expect((field as HTMLTextAreaElement).value).not.toContain(':smil')
+  })
+
+  it('closes the emoji panel on a press in the field, on POST, and keeps it open on a pick', async () => {
+    // jsdom has no IntersectionObserver: without one every emoji (~3,600 buttons) would mount
+    class IdleObserver {
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('IntersectionObserver', IdleObserver)
+    try {
+      const card = renderCard('owner', posts([]))
+      // captured before the panel opens: a role query with it open names every emoji button
+      const field = screen.getByRole('textbox', { name: 'New announcement' })
+      const emoji = screen.getByRole('button', { name: 'Emoji' })
+      const post = screen.getByRole('button', { name: 'Post announcement' })
+      await userEvent.click(emoji)
+      const panel = screen.getByRole('dialog', { name: 'Emoji picker' })
+      await userEvent.click(within(panel).getByTitle(EMOJI_GROUPS[0].emojis[0].expression))
+      expect(panel).toBeInTheDocument()
+      await userEvent.click(field)
+      expect(panel).not.toBeInTheDocument()
+      await userEvent.click(emoji)
+      expect(screen.getByPlaceholderText('Search emoji')).toBeInTheDocument()
+      await userEvent.click(post)
+      expect(card.onPost).toHaveBeenCalled()
+      expect(screen.queryByPlaceholderText('Search emoji')).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it("shows the author's marks: verified or #tag, and official", () => {
@@ -291,14 +364,14 @@ describe('a private community', () => {
 
   it('reads them for a member, and for anyone on a public one', () => {
     expect(open('member', 'private')).toHaveBeenCalledWith('c1')
-    resetPopups()
+    act(() => resetPopups())
     document.body.innerHTML = ''
     expect(open('none', 'public')).toHaveBeenCalledWith('c1')
   })
 
   it("shows a non-member no announcements, no composer and no loading", () => {
     renderCard('none', null, 'private')
-    expect(screen.queryByText('Loading…')).toBeNull()
+    expect(screen.queryByRole('status', { name: 'Loading' })).toBeNull()
     expect(screen.queryByText(NO_ANNOUNCEMENTS)).toBeNull()
   })
 })

@@ -13,11 +13,11 @@
 //! as an uncorrelated subquery; only a page past the end (or `limit` 0) falls
 //! back to a bare count.
 //!
-//! World galleries: the old service paged `PLACES_API_URL/api/places?names=`
-//! with a 5-minute memo; here it is a read of `explore.place_indexed` with
-//! the places listing's default predicates (`disabled IS FALSE` and the
-//! `show_in_places` clause of `explore::places::query`), memoised the same.
+//! World galleries resolve enabled scenes through `explore.place_indexed`,
+//! including scenes hidden from listings. The configured cache bounds and
+//! expiry apply to these world-name lookups.
 
+use crate::shared::casts::{count_u64, len_i64, saturating_i64};
 use std::time::Duration;
 
 use chrono::NaiveDateTime;
@@ -27,9 +27,6 @@ use sqlx::{FromRow, PgPool, Postgres, QueryBuilder, Row};
 use uuid::Uuid;
 
 use super::dto::{Image, Metadata};
-use crate::shared::cache::{TtlCache, cache_get, cache_put};
-
-const SERVABLE_TTL: Duration = Duration::from_secs(60);
 
 #[cfg(test)]
 tokio::task_local! {
@@ -235,7 +232,6 @@ pub struct ImagePage {
 pub struct Database {
     pool: PgPool,
     api_url: String,
-    servable: std::sync::Arc<TtlCache<bool>>,
     world_places: Cache<String, Vec<String>>,
 }
 
@@ -262,7 +258,6 @@ impl Database {
         Self {
             pool,
             api_url: api_url.into(),
-            servable: Default::default(),
             world_places: Cache::builder()
                 .max_capacity(places_cache_max_size)
                 .time_to_live(Duration::from_secs(places_cache_ttl_seconds))
@@ -331,7 +326,7 @@ impl Database {
         let mut qb = QueryBuilder::new(format!("SELECT COUNT(*) FROM {TABLE}"));
         Self::push_filter(&mut qb, filter, public_only)?;
         let count = qb.build_query_scalar::<i64>().fetch_one(&self.pool).await?;
-        Ok(count as u64)
+        Ok(count_u64(count))
     }
 
     /// Page plus total in one statement; only a page past the end (or `limit`
@@ -355,31 +350,36 @@ impl Database {
                 .push_bind(cursor.id)
                 .push(")");
         }
+        let read_limit = if matches!(page, Page::After(_)) && limit > 0 {
+            limit.saturating_add(1)
+        } else {
+            limit
+        };
         qb.push(" ORDER BY created_at DESC, id DESC LIMIT ")
-            .push_bind(limit);
+            .push_bind(read_limit);
         if let Page::Offset(offset) = page {
             qb.push(" OFFSET ").push_bind(*offset);
         }
-        let rows = qb.build().fetch_all(&self.pool).await?;
+        let mut rows = qb.build().fetch_all(&self.pool).await?;
         let total = match rows.first() {
-            Some(first) => first.try_get::<i64, _>("total")? as u64,
+            Some(first) => count_u64(first.try_get::<i64, _>("total")?),
+            None if limit > 0 && matches!(page, Page::Offset(0) | Page::After(None)) => 0,
             None => self.get_images_count(&filter, public_only).await?,
         };
+        let has_more = len_i64(rows.len()) > limit;
+        if has_more {
+            rows.pop();
+        }
         let images = rows
             .iter()
             .map(|row| DbImage::from_row(row).map(|image| image.with_public_urls(&self.api_url)))
             .collect::<Result<Vec<_>, _>>()?;
         let next = match page {
             Page::Offset(_) => None,
-            Page::After(_) => Some(
-                images
-                    .last()
-                    .filter(|_| limit > 0 && images.len() as i64 >= limit)
-                    .map(|last| Cursor {
-                        created_at: last.created_at,
-                        id: last.id,
-                    }),
-            ),
+            Page::After(_) => Some(images.last().filter(|_| has_more).map(|last| Cursor {
+                created_at: last.created_at,
+                id: last.id,
+            })),
         };
         Ok(ImagePage {
             images,
@@ -488,20 +488,41 @@ impl Database {
         original_filename: Option<&str>,
         image_content_type: Option<&str>,
     ) -> Result<Option<u64>, sqlx::Error> {
-        let user = image.metadata.user_address.to_lowercase();
         let mut tx = self.pool.begin().await?;
+        let count = Self::insert_image_within_limit_on(
+            &mut tx,
+            image,
+            max_images,
+            original_filename,
+            image_content_type,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(count)
+    }
+
+    /// [`insert_image_within_limit_named`](Self::insert_image_within_limit_named) in the
+    /// caller's transaction, which holds the owner's advisory lock until it ends.
+    pub(crate) async fn insert_image_within_limit_on(
+        tx: &mut sqlx::PgConnection,
+        image: &NewImage,
+        max_images: u64,
+        original_filename: Option<&str>,
+        image_content_type: Option<&str>,
+    ) -> Result<Option<u64>, sqlx::Error> {
+        let user = image.metadata.user_address.to_lowercase();
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
             .bind(&user)
             .execute(&mut *tx)
             .await?;
         let count = sqlx::query_scalar::<_, i64>(
-            "WITH ins AS ( \
+            "WITH owned AS MATERIALIZED (SELECT COUNT(*) AS n FROM camera_reel.images WHERE user_address = $2), ins AS ( \
                  INSERT INTO camera_reel.images (id, user_address, image_hash, thumbnail_hash, is_public, metadata, ranking_published, original_filename, image_content_type) \
                  SELECT $1, $2, $3, $4, $5, $6, false, $8, $9 \
-                 WHERE (SELECT COUNT(*) FROM camera_reel.images WHERE user_address = $2) < $7 \
+                 FROM owned WHERE n < $7 \
                  RETURNING id \
              ) \
-             SELECT (SELECT COUNT(*) FROM camera_reel.images WHERE user_address = $2) + 1 FROM ins",
+             SELECT owned.n + 1 FROM owned CROSS JOIN ins",
         )
         .bind(image.id)
         .bind(&user)
@@ -509,13 +530,12 @@ impl Database {
         .bind(&image.thumbnail_hash)
         .bind(image.is_public)
         .bind(Json(&image.metadata))
-        .bind(max_images.min(i64::MAX as u64) as i64)
+        .bind(saturating_i64(max_images))
         .bind(original_filename)
         .bind(image_content_type)
         .fetch_optional(&mut *tx)
         .await?;
-        tx.commit().await?;
-        Ok(count.map(|c| c as u64))
+        Ok(count.map(count_u64))
     }
 
     /// A new upload may reuse bytes whose last photo was deleted. Only lift
@@ -551,8 +571,7 @@ impl Database {
              RETURNING w.hash",
         ).bind(&hashes).fetch_all(&mut *tx).await?;
         tx.commit().await?;
-        self.forget_servable(&image_hash);
-        self.forget_servable(&thumbnail_hash);
+
         Ok(BlobVerdict {
             withheld: Vec::new(),
             released,
@@ -682,16 +701,12 @@ impl Database {
             Vec::new()
         };
         tx.commit().await?;
-        if deleted {
-            self.forget_servable(&image_hash);
-            self.forget_servable(&thumbnail_hash);
-        }
         Ok(Some(DeletedImage {
             user_address,
             image_hash,
             thumbnail_hash,
             deleted,
-            remaining: remaining.max(0) as u64,
+            remaining: count_u64(remaining),
             withheld,
         }))
     }
@@ -699,12 +714,8 @@ impl Database {
     /// A hash is served only while a non-rejected row names it as image or
     /// thumbnail. Deviation from the old service, which served a hash no row
     /// referenced: over the shared store that rule would expose any content
-    /// file. Memoised for `SERVABLE_TTL`; review and delete writes drop the
-    /// entry.
+    /// file. The read observes committed review and deletion state on every replica.
     pub async fn hash_is_servable(&self, hash: &str) -> Result<bool, sqlx::Error> {
-        if let Some(servable) = cache_get(&self.servable, hash) {
-            return Ok(servable);
-        }
         let servable = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM camera_reel.images \
                             WHERE (image_hash = $1 OR thumbnail_hash = $1) AND review_status <> 'rejected')",
@@ -712,7 +723,6 @@ impl Database {
         .bind(hash)
         .fetch_one(&self.pool)
         .await?;
-        cache_put(&self.servable, hash.to_string(), servable, SERVABLE_TTL);
         Ok(servable)
     }
 
@@ -755,10 +765,6 @@ impl Database {
             hash: name.to_string(),
             content_type: None,
         }))
-    }
-
-    fn forget_servable(&self, hash: &str) {
-        self.servable.lock().unwrap().remove(hash);
     }
 
     /// `None`: no such image. `Some(false)`: not the owner's, unchanged.
@@ -837,24 +843,38 @@ impl Database {
             }
         };
         tx.commit().await?;
-        self.forget_servable(&image_hash);
-        self.forget_servable(&thumbnail_hash);
+
         Ok(Some(verdict))
     }
 
-    /// Every withheld hash, for the boot load of the shared denylist: the
-    /// whole relation, sized by moderation and deletes, read once per
-    /// process.
+    pub(crate) async fn withheld_revision(&self) -> Result<i64, sqlx::Error> {
+        sqlx::query_scalar("SELECT COALESCE((SELECT revision FROM camera_reel.withheld_revision WHERE singleton), 0)")
+            .fetch_one(&self.pool).await
+    }
+
+    /// The retained overlay, loaded only at startup or after a revision change.
     pub async fn withheld_hashes(&self) -> Result<Vec<String>, sqlx::Error> {
         sqlx::query_scalar::<_, String>("SELECT hash FROM camera_reel.withheld_blobs ORDER BY hash")
             .fetch_all(&self.pool)
             .await
     }
 
-    /// The place ids of a world name (`name.dcl.eth`), the places listing's
-    /// `?names=` answer as a local read, memoised with the configured TTL:
-    /// the world's scenes, not its catalogue row (`id = lower(world_name)`),
-    /// which the places API leaves out of that answer too.
+    /// Current verdict for the hashes touched by one committed local mutation.
+    pub(crate) async fn withheld_among(
+        &self,
+        hashes: &[String],
+    ) -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query_scalar("SELECT hash FROM camera_reel.withheld_blobs WHERE hash=ANY($1)")
+            .bind(hashes)
+            .fetch_all(&self.pool)
+            .await
+    }
+
+    /// The enabled scene ids of a world name (`name.dcl.eth`), irrespective
+    /// of listing visibility, memoised with the configured TTL. Durable scene
+    /// identities govern eligibility through their live deployment binding;
+    /// eligible catalogue aliases retain their original spelling. The world's
+    /// aggregate catalogue row is not a scene.
     pub async fn world_place_ids(&self, world_name: &str) -> Result<Vec<String>, sqlx::Error> {
         // Cache identity follows the exact request, independently of the
         // case-insensitive catalogue lookup.
@@ -863,11 +883,42 @@ impl Database {
             return Ok(ids);
         }
         let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM explore.place_indexed \
-             WHERE disabled IS FALSE AND world IS TRUE AND lower(world_name) = $1 \
-               AND id <> lower(world_name) \
-               AND (world IS FALSE OR COALESCE(NULLIF(raw->'show_in_places', 'null'::jsonb) = 'true'::jsonb, true) IS TRUE) \
-             ORDER BY id",
+            r#"WITH catalogue AS (
+                SELECT c.id,
+                       c.disabled OR COALESCE(m.disabled, false) AS disabled,
+                       CASE WHEN pg_input_is_valid(regexp_replace(c.id, '^urn:uuid:', '', 'i'), 'uuid')
+                            THEN regexp_replace(c.id, '^urn:uuid:', '', 'i')::uuid END AS identity
+                FROM explore.place_indexed c
+                LEFT JOIN explore.place_moderation m ON m.place_id = c.id
+                WHERE c.world IS TRUE AND lower(c.world_name) = $1
+            ), eligible_scenes AS (
+                SELECT p.identity
+                FROM explore.world_scene_place p
+                JOIN worlds.world_scenes s
+                  ON s.world_name = p.world_name AND s.entity_id = p.entity_id
+                JOIN worlds.worlds w ON w.name = p.world_name
+                LEFT JOIN explore.place_moderation m ON m.place_id = p.identity::text
+                LEFT JOIN explore.place_moderation wm ON wm.place_id = w.name
+                WHERE p.world_name = $1 AND p.active AND w.blocked_since IS NULL
+                  AND NOT COALESCE(m.disabled, false) AND NOT COALESCE(wm.disabled, false)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM catalogue c
+                      WHERE c.disabled AND (c.id = $1 OR c.identity = p.identity)
+                  )
+            )
+            SELECT c.id FROM catalogue c
+            WHERE NOT c.disabled AND c.id <> $1
+              AND (
+                  NOT EXISTS (
+                      SELECT 1 FROM explore.world_scene_place p WHERE p.identity = c.identity
+                  )
+                  OR EXISTS (
+                      SELECT 1 FROM eligible_scenes e WHERE e.identity = c.identity
+                  )
+              )
+            UNION
+            SELECT identity::text AS id FROM eligible_scenes
+            ORDER BY id"#,
         )
         .bind(world_name.to_lowercase())
         .fetch_all(&self.pool)

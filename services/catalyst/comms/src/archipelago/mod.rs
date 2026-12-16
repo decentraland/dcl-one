@@ -13,6 +13,8 @@ pub mod control_v4;
 pub mod enforcement;
 pub mod feed;
 pub mod handlers;
+pub mod logins;
+pub mod metrics;
 pub mod observations;
 mod reconciliation;
 pub mod registry;
@@ -43,20 +45,44 @@ pub fn hash_dynamic(bytes: &[u8]) -> [u8; 32] {
     alloy_primitives::keccak256(bytes).0
 }
 
-/// Wires the connector over the gatekeeper's NATS link: registers the feed's subscriptions on
-/// it, dials it and spawns the feed job (`archipelago-feed`) on `jobs`, so shutdown stops it
-/// with the rest. A test hands in a gatekeeper over an in-process bus and drives the feed
-/// through it. The gatekeeper's island subscriber starts afterwards, with the returned state
-/// as its sockets (`CommsState::start_island_feed`).
+/// Builds a connector primary with login recording for socket tests.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn build_state(
     settings: Settings,
     gatekeeper: crate::gatekeeper::SharedState,
+    logins: Arc<dyn crate::interfaces::LoginRecorder>,
+    jobs: &Jobs,
+) -> Result<AppState> {
+    build_state_for_role(settings, gatekeeper, Some(logins), true, jobs).await
+}
+
+/// Wires the connector to the gatekeeper's bus. Every process receives the
+/// feed through `archipelago-feed`, which stops with the other jobs. The
+/// primary starts the gatekeeper's island subscriber with the returned state
+/// and keeps its socket jobs across connector lease loss and reacquisition.
+///
+/// Pass no recorder when Social writes are disabled. Only a primary records
+/// successful challenge handshakes. Replicas ignore any supplied recorder.
+pub async fn build_state_for_role(
+    settings: Settings,
+    gatekeeper: crate::gatekeeper::SharedState,
+    logins: Option<Arc<dyn crate::interfaces::LoginRecorder>>,
+    primary: bool,
     jobs: &Jobs,
 ) -> Result<AppState> {
     let pool = gatekeeper.pool.clone();
     let http = gatekeeper.http.clone();
     let ban_checker = BanChecker::new(gatekeeper.policy.clone(), gatekeeper.bans.clone());
-    let deny_list = DenyList::new(settings.auth.deny_list_url.clone(), http.clone());
+    // One cell for the process: the connector and the gatekeeper read the same
+    // `DENY_LIST_URL`, and a cell each fetched the list twice per refresh.
+    let deny_list = if gatekeeper
+        .deny_list
+        .reads(settings.auth.deny_list_url.as_deref())
+    {
+        Arc::clone(&gatekeeper.deny_list)
+    } else {
+        DenyList::new(settings.auth.deny_list_url.clone(), http.clone())
+    };
     if !deny_list.is_armed() {
         tracing::warn!(
             "DENY_LIST_URL is unset \u{2014} the wallet denylist is DISARMED and no address \
@@ -104,7 +130,6 @@ pub async fn build_state(
         statistics,
         _statistics_subscription: statistics_subscription,
         observations,
-        connector_metrics: crate::stats::runtime::Metrics::from_env(),
         started_at: std::time::Instant::now(),
         started: std::sync::atomic::AtomicBool::new(false),
         sockets: Arc::new(tokio::sync::Semaphore::new(
@@ -119,7 +144,7 @@ pub async fn build_state(
                 .max_pending_handshakes
                 .clamp(1, settings.server.max_sockets) as usize,
         ),
-        restart: tokio_util::sync::CancellationToken::new(),
+        restart: state::Restart::new(),
         pending_handshakes_per_ip: state::IpSlots::new(
             settings.server.max_pending_handshakes_per_ip,
         ),
@@ -135,14 +160,22 @@ pub async fn build_state(
         replica_id,
         ban_checker,
         deny_list,
+        primary,
+        logins: match logins {
+            Some(recorder) if primary => logins::LoginCredits::start(recorder, jobs),
+            _ => logins::LoginCredits::disabled(),
+        },
     });
     feed::start(&state, jobs);
     Ok(state)
 }
 
-/// The connected-wallet moderation sweep.
+/// Record feed metrics everywhere and sweep connected wallets on the primary.
 pub fn spawn_jobs(state: &AppState, jobs: &Jobs) {
-    state.enforcement.spawn_jobs(jobs);
+    if state.primary {
+        state.enforcement.spawn_jobs(jobs);
+    }
+    metrics::start_metrics(state, jobs);
 }
 
 /// Routes for the shared root, complete Stats host, and distinct connector host.
@@ -156,7 +189,6 @@ pub fn mounts(
     state: AppState,
     primary: bool,
     settings: crate::stats::http::Settings,
-    matcher: Arc<dyn crate::stats::http::MetricsMatcher>,
     denylist: Arc<crate::content::Denylist>,
 ) -> Mounts {
     let statistics = crate::stats::http::State::new(
@@ -167,7 +199,6 @@ pub fn mounts(
         }),
         crate::stats::runtime::Runtime::new(state.clone()),
         settings,
-        matcher,
     );
     let sockets = if primary {
         socket_router(state.clone())
@@ -226,9 +257,14 @@ pub(crate) mod test_support {
         let gatekeeper = Arc::new(comms_state(pool).with_bus(bus).with_ban_status(Arc::new(
             crate::gatekeeper::moderation::test_support::StubBanStatus::default(),
         )));
-        build_state(settings, gatekeeper, jobs)
-            .await
-            .expect("state")
+        build_state(
+            settings,
+            gatekeeper,
+            std::sync::Arc::new(crate::interfaces::test_support::RecordedLogins::default()),
+            jobs,
+        )
+        .await
+        .expect("state")
     }
 
     /// `settings` over `bus` with the gatekeeper's island subscriber running on `jobs` and
@@ -297,7 +333,7 @@ pub(crate) mod test_support {
         Arc::new(comms_state(lazy_pool()))
     }
 
-    fn lazy_pool() -> PgPool {
+    pub(super) fn lazy_pool() -> PgPool {
         PgPoolOptions::new()
             .max_connections(1)
             .acquire_timeout(Duration::from_millis(500))
@@ -333,6 +369,90 @@ mod tests {
 
     use super::{AppState, Settings, mounts};
     use crate::gatekeeper::bus::InProcessBus;
+
+    #[tokio::test]
+    async fn connector_jobs_follow_socket_ownership_and_social_writes() {
+        use super::test_support::{comms_state, lazy_pool};
+        use crate::interfaces::{LoginRecorder, test_support::RecordedLogins};
+
+        for (primary, writes) in [(false, false), (false, true), (true, false), (true, true)] {
+            let jobs = crate::jobs::Jobs::new();
+            let gatekeeper =
+                Arc::new(comms_state(lazy_pool()).with_bus(Arc::new(InProcessBus::new())));
+            let recorder = Arc::new(RecordedLogins::default());
+            let state = super::build_state_for_role(
+                Settings::for_tests(),
+                gatekeeper,
+                writes.then(|| recorder.clone() as Arc<dyn LoginRecorder>),
+                primary,
+                &jobs,
+            )
+            .await
+            .unwrap();
+            super::spawn_jobs(&state, &jobs);
+            let report = jobs.report();
+            let registered = |name: &str| report.iter().any(|job| job.name == name);
+            assert!(registered("archipelago-feed"));
+            assert!(registered("archipelago-metrics"));
+            assert_eq!(registered("archipelago-ban-sweep"), primary);
+            assert_eq!(registered("archipelago-login-credits"), primary && writes);
+
+            state.logins.credit("wallet", "challenge");
+            let deadline = std::time::Duration::from_secs(2);
+            if primary && writes {
+                tokio::time::timeout(deadline, async {
+                    while recorder.0.lock().unwrap().is_empty() {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("login was not credited");
+            }
+            assert!(jobs.shutdown(deadline).await.is_empty());
+            assert_eq!(
+                recorder.0.lock().unwrap().len(),
+                usize::from(primary && writes)
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn primary_sweeps_connected_wallets_across_terms_with_social_writes_off() {
+        use super::test_support::{comms_state, lazy_pool};
+        use crate::gatekeeper::admission::cluster::ConnectorTerm;
+        use crate::gatekeeper::moderation::test_support::StubBanStatus;
+        use std::time::Duration;
+
+        let jobs = crate::jobs::Jobs::new();
+        let bans = StubBanStatus(Ok(Some(crate::access::Ban::Platform)));
+        let gatekeeper = Arc::new(comms_state(lazy_pool()).with_ban_status(Arc::new(bans)));
+        let mut settings = Settings::for_tests();
+        settings.cluster.ban_sweep_interval_ms = 1000;
+        let state = super::build_state_for_role(settings, gatekeeper, None, true, &jobs)
+            .await
+            .unwrap();
+        // A leased connector starts with admission closed. Its jobs start once.
+        state.restart.close_term();
+        super::spawn_jobs(&state, &jobs);
+        let wallet = "0x0000000000000000000000000000000000000001";
+        for session in ["first", "reacquired"] {
+            state.clone().open().await;
+            assert!(!state.restart.is_cancelled());
+            let (link, _events, _) = state.registry.on_peer_connected(wallet, session);
+            assert!(!link.was_kicked());
+            tokio::time::timeout(Duration::from_secs(2), link.cancelled())
+                .await
+                .expect("sweep left the banned socket open");
+            assert!(link.was_kicked());
+            state
+                .registry
+                .on_peer_disconnected(wallet, session, link.id);
+            state.clone().close().await;
+            assert!(state.restart.is_cancelled());
+        }
+        assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+    }
+
     #[tokio::test]
     async fn mounted_hot_scenes_share_local_content_policy_for_get_and_head() {
         use crate::protocol::bus::statistics::{Peer, SNAPSHOTS_SUBJECT, Snapshot, frames};
@@ -344,7 +464,7 @@ mod tests {
         let ids = [format!("allowed-{tag}"), format!("denied-{tag}")];
         // Synthetic binder rows isolate selected-source policy and metadata rendering.
         for (i, id) in ids.iter().enumerate() {
-            let pointer = format!("{},0", coordinate + i as i32);
+            let pointer = format!("{},0", coordinate + i32::try_from(i).unwrap());
             let metadata = format!(
                 r#"{{"v":{{"scene":{{"base":"{pointer}","parcels":["{pointer}"]}},"display":{{"title":{{"z":1,"a":2}}}}}}}}"#
             );
@@ -355,9 +475,14 @@ mod tests {
         let jobs = crate::jobs::Jobs::new();
         let gatekeeper =
             Arc::new(super::test_support::comms_state(pool.clone()).with_bus(bus.clone()));
-        let state = super::build_state(Settings::for_tests(), gatekeeper, &jobs)
-            .await
-            .unwrap();
+        let state = super::build_state(
+            Settings::for_tests(),
+            gatekeeper,
+            std::sync::Arc::new(crate::interfaces::test_support::RecordedLogins::default()),
+            &jobs,
+        )
+        .await
+        .unwrap();
         let snapshot = Snapshot {
             peers: (0..2)
                 .map(|i| Peer {
@@ -373,13 +498,7 @@ mod tests {
         }
         let denylist = Arc::new(crate::content::Denylist::default());
         denylist.set_operator([ids[1].clone()]);
-        let mounted = mounts(
-            state,
-            false,
-            Default::default(),
-            crate::stats::http::test_support::matcher(),
-            denylist.clone(),
-        );
+        let mounted = mounts(state, false, Default::default(), denylist.clone());
         async fn request(app: Router, method: &str) -> (StatusCode, axum::http::HeaderMap, String) {
             let response = app
                 .oneshot(
@@ -445,6 +564,46 @@ mod tests {
         );
     }
 
+    /// A term's sockets hear its end, the next term waits for them, and the listener stays
+    /// ready throughout: only a shutdown ends it.
+    #[tokio::test]
+    async fn a_term_ends_its_sockets_and_the_next_waits_for_them() {
+        let bus = Arc::new(InProcessBus::new());
+        let jobs = crate::jobs::Jobs::new();
+        let state = super::test_support::state_on(Settings::for_tests(), bus, &jobs).await;
+        state
+            .started
+            .store(true, std::sync::atomic::Ordering::Release);
+        let socket = state.sockets.clone().acquire_owned().await.unwrap();
+        let first_term = state.restart.cancelled();
+        assert!(!state.restart.is_cancelled());
+
+        let ending = state.clone();
+        let ended = tokio::spawn(async move { super::end_term(&ending).await });
+        first_term.await;
+        assert!(state.restart.is_cancelled());
+        assert!(state.listener_ready());
+        let beginning = state.clone();
+        let begun = tokio::spawn(async move { super::begin_term(&beginning).await });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            !ended.is_finished() && !begun.is_finished() && state.restart.is_cancelled(),
+            "no term opens while a socket of the last one is left"
+        );
+
+        drop(socket);
+        ended.await.unwrap();
+        begun.await.unwrap();
+        assert!(!state.restart.is_cancelled());
+        let second_term = state.restart.cancelled();
+
+        super::shutdown(&state).await;
+        second_term.await;
+        assert!(!state.listener_ready());
+        super::begin_term(&state).await;
+        assert!(state.restart.is_cancelled(), "no term opens after shutdown");
+    }
+
     #[tokio::test]
     async fn shutdown_waits_for_handler_observations_after_writers_are_gone() {
         use crate::protocol::bus::statistics::{Event, OBSERVATIONS_SUBJECT, Observation};
@@ -504,7 +663,6 @@ mod tests {
             state,
             false,
             Default::default(),
-            crate::stats::http::test_support::matcher(),
             Arc::new(crate::content::Denylist::default()),
         );
         let response = mounts
@@ -545,7 +703,6 @@ mod tests {
             state,
             true,
             Default::default(),
-            crate::stats::http::test_support::matcher(),
             Arc::new(crate::content::Denylist::default()),
         );
         let response = mounts
@@ -606,7 +763,6 @@ mod tests {
             state.clone(),
             true,
             Default::default(),
-            crate::stats::http::test_support::matcher(),
             Arc::new(crate::content::Denylist::default()),
         );
         let shared = Router::new()
@@ -770,7 +926,6 @@ mod tests {
             known_peer_and_island().await,
             true,
             Default::default(),
-            crate::stats::http::test_support::matcher(),
             Arc::new(crate::content::Denylist::default()),
         );
         for (mount, router) in [("root", &mounts.root), ("stats", &mounts.stats)] {
@@ -811,7 +966,6 @@ mod tests {
             known_peer_and_island().await,
             true,
             Default::default(),
-            crate::stats::http::test_support::matcher(),
             Arc::new(crate::content::Denylist::default()),
         );
         for (mount, router) in [("root", &mounts.root), ("stats", &mounts.stats)] {
@@ -833,7 +987,6 @@ mod tests {
             known_peer_and_island().await,
             false,
             Default::default(),
-            crate::stats::http::test_support::matcher(),
             Arc::new(crate::content::Denylist::default()),
         );
         assert_eq!(
@@ -858,13 +1011,62 @@ mod tests {
     }
 }
 
+/// The lease of the connector role (`CONNECTOR_ROLE_LEASED`): its holder admits the connector
+/// sockets and runs the island subscriber.
+pub const CONNECTOR_ROLE_JOB: &str = "comms-connector-primary";
+
+/// How long a closing term or a shutdown waits for its sockets.
+const SOCKET_DRAIN: std::time::Duration = std::time::Duration::from_secs(18);
+
+/// Resolves once no socket handler or writer of an ended term is left.
+async fn sockets_gone(state: &AppState) {
+    let cap = state.settings.server.max_sockets;
+    let _handlers = state.handlers.clone().acquire_many_owned(cap).await;
+    let _writers = state.sockets.clone().acquire_many_owned(cap).await;
+}
+
+/// Starts a connector term: once the previous term's sockets are gone, upgrades are admitted.
+/// Dropped before it resolves, it opens nothing.
+pub async fn begin_term(state: &AppState) {
+    sockets_gone(state).await;
+    state.restart.open_term();
+}
+
+/// Ends the connector term: refuses upgrades, closes every socket with 1012 and waits for them,
+/// up to the shutdown budget. Observations keep running: the process may hold the role again.
+pub async fn end_term(state: &AppState) {
+    state.restart.close_term();
+    if tokio::time::timeout(SOCKET_DRAIN, sockets_gone(state))
+        .await
+        .is_err()
+    {
+        let remaining =
+            state.settings.server.max_sockets as usize - state.handlers.available_permits();
+        tracing::warn!(
+            remaining,
+            "sockets outlasted the end of the connector term; the next term waits for them"
+        );
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::gatekeeper::admission::cluster::ConnectorTerm for AppStateInner {
+    async fn open(self: Arc<Self>) {
+        begin_term(&self).await;
+    }
+
+    async fn close(self: Arc<Self>) {
+        end_term(&self).await;
+    }
+}
+
 /// Stop admission and drain handlers, writers and observations concurrently.
 /// Jobs and the shared broker must stay alive until this completes.
 pub async fn shutdown(state: &AppState) {
     state.restart.cancel();
     let cap = state.settings.server.max_sockets;
     let handlers_done = tokio_util::sync::CancellationToken::new();
-    let drain = tokio::time::timeout(std::time::Duration::from_secs(18), async {
+    let drain = tokio::time::timeout(SOCKET_DRAIN, async {
         let _handlers = state.handlers.clone().acquire_many_owned(cap).await;
         handlers_done.cancel();
         let _writers = state.sockets.clone().acquire_many_owned(cap).await;

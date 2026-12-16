@@ -7,6 +7,8 @@
 //! into the one [`SyncStatus`] the status routes read.
 
 pub mod dao;
+pub(crate) mod deleter_drain;
+pub mod metrics;
 pub mod orchestrator;
 pub mod pointer_changes;
 pub mod repository;
@@ -31,22 +33,36 @@ pub use worker::{SyncHandles, SyncSettings};
 pub const NON_PROFILE_TYPES: &[&str] = &["scene", "wearable", "emote", "store", "outfits"];
 pub const SYNCABLE_TYPES: &[&str] = &["scene", "wearable", "emote", "store", "outfits", "profile"];
 
+/// A source as an error names it: scheme and host, never the userinfo, path
+/// or query, which may hold a token.
+fn shown(source: &str) -> String {
+    url::Url::parse(source)
+        .ok()
+        .and_then(|u| Some(format!("{}://{}", u.scheme(), u.host_str()?)))
+        .unwrap_or_default()
+}
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum SyncConfigError {
-    #[error("sync source '{0}' is not a valid URL: {1}")]
+    #[error("a sync source is not a valid URL: {1}")]
     InvalidUrl(String, String),
 
     #[error(
-        "sync source '{0}' uses plaintext http:// to a non-loopback host ({1}); sync ingests \
+        "sync source '{}' uses plaintext http:// to a non-loopback host ({}); sync ingests \
          arbitrary entities from this peer, so a MITM could poison the index. Use https:// or \
-         point at 127.0.0.1/localhost for development"
+         point at 127.0.0.1/localhost for development",
+        shown(.0),
+        .1
     )]
     PlaintextPeer(String, String),
 
-    #[error("sync source '{0}' is this node itself; a node cannot sync from its own content API")]
+    #[error(
+        "sync source '{}' is this node itself; a node cannot sync from its own content API",
+        shown(.0)
+    )]
     SelfReferential(String),
 
-    #[error("sync source '{0}' is listed twice")]
+    #[error("sync source '{}' is listed twice", shown(.0))]
     Duplicate(String),
 
     #[error("no sync source configured")]
@@ -124,9 +140,7 @@ pub fn names_a_source(raw: &str) -> bool {
         .any(|entry| !normalize_source(entry).is_empty())
 }
 
-/// The `SYNC_ENTITY_TYPES` allowlist: `None` (empty) means every type. The
-/// existing implementation marks snapshots processed for the configured subset,
-/// so widening this later needs explicit replay/resync handling.
+/// The `SYNC_ENTITY_TYPES` allowlist: `None` (empty) means every type.
 pub fn parse_entity_types(raw: &str) -> Result<Option<HashSet<String>>, SyncConfigError> {
     let mut set = HashSet::new();
     for t in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -146,15 +160,27 @@ pub fn parse_entity_types(raw: &str) -> Result<Option<HashSet<String>>, SyncConf
 pub fn sync_http_client(
     config: &crate::config::Config,
 ) -> anyhow::Result<crate::http::CheckedRedirectClient> {
-    let max_idle = config.content.connections_max_idle;
+    checked_client(config.content.connections_max_idle, trusted_hosts(config)?)
+}
+
+/// [`sync_http_client`] for an operator command that reads `sources` (`SYNC_SOURCE` entries,
+/// trusted as sync trusts them).
+pub fn sources_http_client(
+    sources: &[String],
+) -> anyhow::Result<crate::http::CheckedRedirectClient> {
+    checked_client(1, hosts_of(sources.iter().map(String::as_str)))
+}
+
+fn checked_client(
+    max_idle: usize,
+    trusted: Vec<String>,
+) -> anyhow::Result<crate::http::CheckedRedirectClient> {
     let client = crate::http::HttpClientCfg {
         max_redirects: None,
         ..crate::http::HttpClientCfg::serve(max_idle)
     }
     .builder()
-    .dns_resolver(crate::http::PublicAddressResolver::trusting(trusted_hosts(
-        config,
-    )?))
+    .dns_resolver(crate::http::PublicAddressResolver::trusting(trusted))
     .no_proxy()
     .build()?;
     Ok(crate::http::CheckedRedirectClient::new(
@@ -191,13 +217,20 @@ fn trusted_hosts(config: &crate::config::Config) -> anyhow::Result<Vec<String>> 
     } else {
         None
     };
-    Ok([content.sync_source.as_str(), mirror]
-        .into_iter()
-        .flat_map(|raw| raw.split(','))
-        .chain(rpc.as_deref())
+    Ok(hosts_of(
+        [content.sync_source.as_str(), mirror]
+            .into_iter()
+            .flat_map(|raw| raw.split(','))
+            .chain(rpc.as_deref()),
+    ))
+}
+
+/// The host each URL in `entries` names; an entry that is no URL names none.
+fn hosts_of<'a>(entries: impl Iterator<Item = &'a str>) -> Vec<String> {
+    entries
         .filter_map(|entry| url::Url::parse(normalize_source(entry).as_str()).ok())
         .filter_map(|url| url.host_str().map(str::to_string))
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]
@@ -256,6 +289,38 @@ mod tests {
         );
         assert!(parse_sync_sources("http://localhost:5140", &[]).is_ok());
         assert!(parse_sync_sources("http://[::1]:5140", &[]).is_ok());
+    }
+
+    /// A refusal names a source by its scheme and host: the rest may hold a token.
+    #[test]
+    fn a_refusal_names_no_userinfo_path_or_query() {
+        let tail = "path-token?key=query-token";
+        let me = format!("https://user-example:pw-example@v2.example.org/{tail}");
+        let twice = format!("https://user-example:pw-example@peer.example.org/{tail}");
+        for (raw, own, shown) in [
+            (
+                format!("http://user-example:pw-example@peer.example.org/{tail}"),
+                Vec::new(),
+                "'http://peer.example.org'",
+            ),
+            (me.clone(), vec![me], "'https://v2.example.org'"),
+            (
+                format!("{twice},{twice}"),
+                Vec::new(),
+                "'https://peer.example.org'",
+            ),
+            (
+                format!("//user-example:pw-example@peer.example.org/{tail}"),
+                Vec::new(),
+                "not a valid URL",
+            ),
+        ] {
+            let text = parse_sync_sources(&raw, &own).unwrap_err().to_string();
+            assert!(text.contains(shown), "{text}");
+            for secret in ["user-example", "pw-example", "path-token", "query-token"] {
+                assert!(!text.contains(secret), "{secret} in {text}");
+            }
+        }
     }
 
     #[test]

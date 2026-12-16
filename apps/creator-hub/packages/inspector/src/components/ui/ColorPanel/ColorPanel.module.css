@@ -1,0 +1,104 @@
+/* Figma `ColourPanel`: Onix, a White 10 border, radius 12 and a soft drop shadow. The panel is
+   193 wide; the square is 170 tall, with the sliders and the hex value under it. */
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 193px;
+  padding: 12px 11px;
+  box-sizing: border-box;
+  background: var(--palette-neutral-onyx);
+  border: 1px solid var(--white-10);
+  border-radius: var(--shape-borderRadiusLarge);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.25);
+  user-select: none;
+}
+
+.panel :global(.react-colorful) {
+  width: 100%;
+  height: auto;
+  gap: 12px;
+}
+
+.panel :global(.react-colorful__saturation) {
+  flex: 0 0 auto;
+  height: 170px;
+  border-bottom: none;
+  border-radius: var(--r-control);
+}
+
+.panel :global(.react-colorful__hue),
+.panel :global(.react-colorful__last-control) {
+  height: 20px;
+  border-radius: var(--r-pill);
+}
+
+/* The handle: a 2px Snow ring around the colour it points at. */
+.panel :global(.react-colorful__pointer) {
+  width: 24px;
+  height: 24px;
+  border: 2px solid var(--palette-neutral-softWhite);
+  box-shadow: 0 4px 2px rgba(0, 0, 0, 0.25);
+}
+
+.panel :global(.react-colorful__saturation-pointer) {
+  width: 16px;
+  height: 16px;
+}
+
+.panel :global(.react-colorful__interactive):focus-visible :global(.react-colorful__pointer) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* The hex value: Gray on Pale Black. */
+.hex {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  background: var(--gray-0);
+  border-radius: var(--r-control);
+  font-size: 14px;
+  line-height: normal;
+}
+
+.hex input {
+  min-width: 0;
+  width: 100%;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--palette-neutral-gray4);
+  font: inherit;
+  text-transform: uppercase;
+}
+
+.hex:focus-within {
+  box-shadow: inset 0 0 0 1px var(--focus-ring);
+}
+
+.swatch {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  box-sizing: border-box;
+  border: 1px solid var(--palette-whiteTransparent-soft);
+  border-radius: 4px;
+}
+
+.popover {
+  position: fixed;
+  z-index: 1100;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.footer {
+  display: flex;
+  justify-content: flex-end;
+}

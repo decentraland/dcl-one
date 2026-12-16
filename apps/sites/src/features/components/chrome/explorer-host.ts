@@ -1,12 +1,12 @@
-import { CREATOR_HUB_HOME, CREATOR_HUB_SCOPE, creatorHubHost, type CreatorHubHost } from "@ui/creatorhub/explorer-host";
-import { embedEscapeHref, installEmbedGuards } from "@ui/web/frames/embed";
+import { CREATOR_HUB_HOME, CREATOR_HUB_SCOPE, creatorHubHost, type CreatorHubHost } from "@web-core/creator-hub-host";
+import { embedEscapeHref, installEmbedGuards } from "@/core/lib/embed";
 
 import { claimWalletCookieOnUse, setHostIdentity } from "@/data/lib/auth/session";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import { installHostWalletProvider } from "@/data/lib/auth/wallet";
 import { installHostSignIn } from "../auth/signin-store";
 
-// A document framed by the Explorer's Create panel (ui3/src/creatorhub/explorer-host.ts, version 1)
+// A document framed by the Explorer's Create panel (its explorer-host protocol, version 1)
 // runs on the Explorer's session: its identity, sign-in and wallet, never the website's own login.
 
 let adopted: CreatorHubHost | null = null;

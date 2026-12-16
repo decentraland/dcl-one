@@ -18,6 +18,7 @@ import { ActionArea } from './ActionArea';
 import { Edit as EditInput } from './Edit';
 import type { DropType } from './utils';
 import { calculateDropType } from './utils';
+import { duplicateInTree, removeFromTree } from './entity-actions';
 
 import './Tree.css';
 
@@ -34,6 +35,10 @@ type Props<T> = {
   isOpen: (value: T) => boolean;
   isSelected: (value: T) => boolean;
   isHidden: (value: T) => boolean;
+  /** Shown faded, still usable (Local Assets: files a publish leaves out). */
+  isDimmed?: (value: T) => boolean;
+  /** Draws a line beside the contents of each open item, so what sits at the top level reads apart. */
+  showGuides?: boolean;
   canRename?: (value: T) => boolean;
   canAddChild?: (value: T) => boolean;
   canRemove?: (value: T) => boolean;
@@ -119,6 +124,7 @@ export function Tree<T>() {
       const open = isOpen(value);
       const selected = isSelected(value);
       const hidden = isHidden(value);
+      const dimmed = props.isDimmed?.(value) ?? false;
       const enableRename = canRename ? canRename(value) : true;
       const enableAddChild = canAddChild ? canAddChild(value) : true;
       const enableRemove = canRemove ? canRemove(value) : true;
@@ -289,47 +295,9 @@ export function Tree<T>() {
         [value, getSelectedItems, getId, getDragItem],
       );
 
-      const handleRemove = () => {
-        if (isEntity && sdk) {
-          const selectedEntities = sdk.operations.getSelectedEntities();
-          if (selectedEntities.length > 1) {
-            selectedEntities.forEach(entity => {
-              if (typeof entity === typeof value) {
-                onRemove(entity as T);
-              }
-            });
-          } else {
-            onRemove(value);
-          }
-        } else {
-          onRemove(value);
-        }
-      };
+      const handleRemove = () => removeFromTree(sdk, value, onRemove);
 
-      const handleDuplicate = () => {
-        if (isEntity && sdk) {
-          const selectedEntities = sdk.operations.getSelectedEntities();
-          const preferredGizmo =
-            selectedEntities.length > 0
-              ? sdk.components.Selection.getOrNull(selectedEntities[0])?.gizmo
-              : undefined;
-          sdk.operations.removeSelectedEntities();
-          if (selectedEntities.length > 1) {
-            let insertAfter = selectedEntities[selectedEntities.length - 1];
-            selectedEntities.forEach(entity => {
-              if (typeof entity === typeof value) {
-                const cloned = sdk.operations.duplicateEntity(entity, preferredGizmo, insertAfter);
-                insertAfter = cloned;
-              }
-            });
-            void sdk.operations.dispatch();
-          } else {
-            onDuplicate(value, preferredGizmo);
-          }
-        } else {
-          onDuplicate(value);
-        }
-      };
+      const handleDuplicate = () => duplicateInTree(sdk, value, onDuplicate);
 
       const isEntity = useMemo(() => {
         return typeof value !== 'string';
@@ -392,7 +360,7 @@ export function Tree<T>() {
         >
           <div
             style={getLevelStyles(level)}
-            className={cx({ selected, item: true, hidden })}
+            className={cx({ selected, item: true, hidden, dimmed })}
           >
             <ContextMenu {...controlsProps} />
             <div
@@ -455,10 +423,15 @@ interface DisclosureWidgetProps {
 // fun naming? https://en.wikipedia.org/wiki/Disclosure_widget
 function DisclosureWidget({ enabled, isOpen, onOpen }: DisclosureWidgetProps) {
   if (!enabled) {
-    return <span style={{ marginLeft: '12px' }}></span>;
+    return <span className="Tree-disclosure-spacer"></span>;
   }
   const Arrow = isOpen ? IoIosArrowDown : IoIosArrowForward;
-  return <Arrow onClick={onOpen} />;
+  return (
+    <Arrow
+      className="Tree-disclosure"
+      onClick={onOpen}
+    />
+  );
 }
 
 function TreeChildren<T>(props: Props<T>) {
@@ -473,8 +446,16 @@ function TreeChildren<T>(props: Props<T>) {
 
   if (!children.length || !open) return null;
 
+  // The guide runs under the parent's disclosure arrow; a hidden root has none.
+  const guided = props.showGuides && !hidden;
   return (
-    <div style={getExpandStyles(open)}>
+    <div
+      className={guided ? 'tree-children guided' : undefined}
+      style={{
+        ...getExpandStyles(open),
+        ...(guided && ({ '--guide-left': `${level * 10 + 6}px` } as React.CSSProperties)),
+      }}
+    >
       {children.map($ => (
         <CompTree
           {...props}

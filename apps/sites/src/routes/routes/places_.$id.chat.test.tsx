@@ -32,7 +32,7 @@ vi.mock("livekit-client", () => ({
     on() {}
   },
 }));
-vi.mock("@ui/web/frames/SitesChrome", () => ({ default: ({ children }: { children: ReactNode }) => <>{children}</> }));
+vi.mock("@/features/components/chrome/SitesLayout", () => ({ default: ({ children }: { children: ReactNode }) => <>{children}</> }));
 vi.mock("@/core/lib/telemetry/track", () => ({ track: vi.fn() }));
 vi.mock("@/features/components/auth/signin-store", () => ({ openSignIn: vi.fn() }));
 vi.mock("@/data/lib/auth/signer", () => ({ signedFetch: (...args: unknown[]) => signedFetch(...args) }));
@@ -51,7 +51,7 @@ const IDENTITY: AuthIdentity = {
 };
 vi.mock("@/data/lib/auth/context", () => ({ useAuth: () => ({ identity: IDENTITY, isConnected: true }) }));
 
-const GENESIS = { id: "66ef7bd9-3060-4e1a-a6d7-edc8d251e0cb", title: "New Scene 12", base_position: "34,17", positions: ["34,17"], world: false, world_name: null as string | null, contact_name: "Studio", owner: null, like_rate: 0.874, favorites: 135 };
+const GENESIS = { live: true, id: "66ef7bd9-3060-4e1a-a6d7-edc8d251e0cb", title: "New Scene 12", base_position: "34,17", positions: ["34,17"], world: false, world_name: null as string | null, contact_name: "Studio", owner: null, like_rate: 0.874, favorites: 135 };
 const WORLD = { ...GENESIS, id: "0b1e7a52-5a0c-4d8e-9a53-2f6d1c7e4a10", title: "Cozy", base_position: "0,0", positions: ["0,0"], world: true, world_name: "cozy.dcl.eth" };
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 

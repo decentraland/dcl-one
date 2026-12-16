@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { isPlaceholderThumbnail } from "@ui/data/catalyst/places";
-import { readCopy, type CopyStamp } from "@ui/data/copyAsOf";
+import { isPlaceholderThumbnail } from "@web-core/place-view";
+import { readCopy, type CopyStamp } from "@web-core/freshness/copyAsOf";
 import type { AuthIdentity } from "../../auth/types";
 import { getJSON, signedGetJSON, type GetOptions } from "../client";
 import { ApiDataTotalSchema, DestinationSchema, WorldRowSchema } from "../generated-schemas/places";
@@ -8,11 +8,11 @@ import type { Place } from "../schema";
 import { reportSchemaDrift } from "../schema-drift";
 
 export type DestinationParams = {
-  limit?: number; offset?: number; categories?: string; search?: string; owner?: string;
+  ids?: string; limit?: number; offset?: number; categories?: string; search?: string; owner?: string;
   only_favorites?: boolean; only_highlighted?: boolean; world_names?: string;
   order_by?: "most_active";
 };
-/** A destinations row: the place, plus what only this feed carries (the running event, the deployer, the member's save). */
+/** A destinations row: the place, plus what only this feed carries (the running event, the creator, the member's save). */
 export type Destination = Place & {
   live: boolean;
   live_event_name: string | null;

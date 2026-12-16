@@ -6,8 +6,8 @@ import { marketplaceUrl, type ShopItem } from '@explorer-core/features/shop/shop
 import type { Profile } from '@explorer-core/engine/protocol'
 
 // The passport's Creations tab (unity-explorer's CreationsDetailsPassportModuleController): the
-// creator's wearables and emotes from the marketplace catalog, Buy with a Credits price on items on
-// primary sale and View on the rest, both opening the item's shop page.
+// creator's wearables and emotes from the marketplace catalog; Buy with a Credits price, the ON SALE
+// ribbon and a link to the page on items on primary sale, View on the rest.
 const CREATOR = '0xC0FFEE00000000000000000000000000000000AA'
 const profile: Profile = { address: CREATOR, name: 'maker', hasClaimedName: false, isGuest: false }
 
@@ -76,19 +76,40 @@ describe('passport creations', () => {
     const titles = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)
     expect(titles).toEqual(['Wearables', 'Emotes'])
 
-    const hat = screen.getByText('Neon Hat').parentElement as HTMLElement
-    expect(within(hat).getByText('120 Credits')).toBeInTheDocument()
+    const hat = screen.getByText('Neon Hat').closest('article') as HTMLElement
+    // the Shop card's Credits price: the coin, the amount, and "credits" for a screen reader
+    expect(within(hat).getByText('120')).toBeInTheDocument()
+    expect(within(hat).getByText(/credits/)).toBeInTheDocument()
     // The Shop page's own link: the deployment's /shop on dcl-one, the marketplace upstream.
     expect(within(hat).getByRole('link', { name: 'Buy' }).getAttribute('href')).toBe(marketplaceUrl(HAT as unknown as ShopItem))
+    expect(within(hat).getByRole('link', { name: 'Open Neon Hat on the web' }).getAttribute('href')).toBe(marketplaceUrl(HAT as unknown as ShopItem))
+    expect(within(hat).queryByText('On sale')).toBeNull()
 
-    const shirt = screen.getByText('Old Shirt').parentElement as HTMLElement
-    expect(within(shirt).queryByText(/Credits/)).toBeNull()
+    const shirt = screen.getByText('Old Shirt').closest('article') as HTMLElement
+    expect(within(shirt).queryByText(/credits/i)).toBeNull()
     expect(within(shirt).getByRole('link', { name: 'View' })).toBeInTheDocument()
+    expect(within(shirt).getAllByRole('link')).toHaveLength(1)
 
     // On sale without a Credits price: Buy, but no price line.
-    const dance = screen.getByText('Robot Dance').parentElement as HTMLElement
+    const dance = screen.getByText('Robot Dance').closest('article') as HTMLElement
     expect(within(dance).getByRole('link', { name: 'Buy' })).toBeInTheDocument()
-    expect(within(dance).queryByText(/Credits/)).toBeNull()
+    expect(within(dance).queryByText(/credits/i)).toBeNull()
+  })
+
+  it('opens a Polygon creation in the in-world Shop where the host has one', async () => {
+    const BOOTS = item({ id: 'boots', name: 'Neon Boots', urn: 'urn:decentraland:matic:collections-v2:0xc0ffee0000000000000000000000000000000000:4', url: '/contracts/0xc0ffee/items/4', isOnSale: true, priceCredits: 90, data: { wearable: { category: 'feet' } } })
+    stubCatalog({ wearable: [BOOTS, SHIRT], emote: [] })
+    const onShopItem = vi.fn()
+    render(<ProfilePassport profile={profile} onShopItem={onShopItem} onClose={vi.fn()} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'CREATIONS' }))
+    const boots = (await screen.findByText('Neon Boots')).closest('article') as HTMLElement
+    await userEvent.click(within(boots).getByRole('button', { name: 'Buy' }))
+    expect(onShopItem).toHaveBeenCalledWith(BOOTS.urn, 'wearable')
+    // the page stays one link away
+    expect(within(boots).getByRole('link', { name: 'Open Neon Boots on the web' }).getAttribute('href')).toBe(marketplaceUrl(BOOTS as unknown as ShopItem))
+    // an urn the in-world Shop cannot list keeps its page
+    const shirt = screen.getByText('Old Shirt').closest('article') as HTMLElement
+    expect(within(shirt).getByRole('link', { name: 'View' })).toBeInTheDocument()
   })
 
   it('drops a section with no items', async () => {
@@ -96,12 +117,106 @@ describe('passport creations', () => {
     await openCreations()
     await screen.findByText('Robot Dance')
     expect(screen.queryByRole('heading', { name: 'Wearables' })).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Emotes' })).toBeInTheDocument()
   })
 
-  it('says so when the player has created nothing', async () => {
+  it('says so when the player has created nothing, and offers the Shop where the host opens it', async () => {
     stubCatalog({ wearable: [], emote: [] })
+    const onExploreShop = vi.fn()
+    const { unmount } = render(<ProfilePassport profile={profile} onExploreShop={onExploreShop} onClose={vi.fn()} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'CREATIONS' }))
+    expect(await screen.findByText('There are no creations to show yet')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Explore the Shop' }))
+    expect(onExploreShop).toHaveBeenCalledTimes(1)
+    unmount()
     await openCreations()
     expect(await screen.findByText('There are no creations to show yet')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Explore the Shop' })).toBeNull()
+  })
+
+  describe('a category with more items than one row holds', () => {
+    const hats = Array.from({ length: 8 }, (_, i) => item({ id: `hat${i}`, name: `Hat ${i}`, urn: `urn:hat:${i}`, url: `/contracts/0xc0ffee/items/${i}` }))
+
+    it('pages its row and offers View all, which a category of one row does not', async () => {
+      stubCatalog({ wearable: hats, emote: [DANCE] })
+      await openCreations()
+      await screen.findByText('Hat 0')
+      expect(screen.getByRole('button', { name: 'View all Wearables' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'View all Emotes' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Next Wearables' })).toBeInTheDocument()
+    })
+
+    it('wraps its row round: neither arrow is ever off, and Previous on the first page goes to the last', async () => {
+      stubCatalog({ wearable: hats, emote: [DANCE] })
+      await openCreations()
+      await screen.findByText('Hat 0')
+      const previous = screen.getByRole('button', { name: 'Previous Wearables' })
+      expect(previous).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Next Wearables' })).toBeEnabled()
+      const pages = screen.getAllByRole('button', { name: /^Wearables page / })
+      expect(pages[0]).toHaveAttribute('aria-current', 'true')
+      // The press scrolls its row: with no wrap, a press at the first page's end would scroll nothing.
+      const scrollTo = vi.fn()
+      const row = HTMLElement.prototype.scrollTo
+      HTMLElement.prototype.scrollTo = scrollTo
+      try {
+        await userEvent.click(previous)
+      } finally {
+        HTMLElement.prototype.scrollTo = row
+      }
+      expect(scrollTo).toHaveBeenCalledTimes(1)
+      expect(previous).toBeEnabled()
+    })
+
+    it('opens the category in full from View all, and returns to the rows from Back', async () => {
+      stubCatalog({ wearable: hats, emote: [DANCE] })
+      await openCreations()
+      await screen.findByText('Hat 0')
+      await userEvent.click(screen.getByRole('button', { name: 'View all Wearables' }))
+      expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Wearables'])
+      expect(screen.getByText('Hat 7')).toBeInTheDocument()
+      expect(screen.queryByText('Robot Dance')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Next Wearables' })).toBeNull()
+      await userEvent.click(screen.getByRole('button', { name: 'Back to creations' }))
+      expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Wearables', 'Emotes'])
+    })
+
+    it('moves the focus to Back, and back to its View all, when the keyboard presses them', async () => {
+      stubCatalog({ wearable: hats, emote: [DANCE] })
+      await openCreations()
+      await screen.findByText('Hat 0')
+      screen.getByRole('button', { name: 'View all Wearables' }).focus()
+      await userEvent.keyboard('{Enter}')
+      expect(screen.getByRole('button', { name: 'Back to creations' })).toHaveFocus()
+      await userEvent.keyboard('{Enter}')
+      expect(screen.getByRole('button', { name: 'View all Wearables' })).toHaveFocus()
+    })
+
+    it('keeps no focus after a pointer press on View all or Back: the next key is the game\'s', async () => {
+      stubCatalog({ wearable: hats, emote: [DANCE] })
+      await openCreations()
+      await screen.findByText('Hat 0')
+      await userEvent.click(screen.getByRole('button', { name: 'View all Wearables' }))
+      expect(screen.getByRole('button', { name: 'Back to creations' })).not.toHaveFocus()
+      await userEvent.click(screen.getByRole('button', { name: 'Back to creations' }))
+      expect(screen.getByRole('button', { name: 'View all Wearables' })).not.toHaveFocus()
+      // nor after the keyboard opened it and the pointer closed it
+      screen.getByRole('button', { name: 'View all Wearables' }).focus()
+      await userEvent.keyboard('{Enter}')
+      await userEvent.click(screen.getByRole('button', { name: 'Back to creations' }))
+      expect(screen.getByRole('button', { name: 'View all Wearables' })).not.toHaveFocus()
+    })
+
+    it('shows the rows again after another tab was opened', async () => {
+      stubCatalog({ wearable: hats, emote: [DANCE] })
+      await openCreations()
+      await screen.findByText('Hat 0')
+      await userEvent.click(screen.getByRole('button', { name: 'View all Wearables' }))
+      await userEvent.click(screen.getByRole('tab', { name: 'OVERVIEW' }))
+      await userEvent.click(screen.getByRole('tab', { name: 'CREATIONS' }))
+      expect(await screen.findByRole('heading', { name: 'Emotes' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Back to creations' })).toBeNull()
+    })
   })
 
   it('gives an item with no shop page no button', async () => {

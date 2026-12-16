@@ -9,11 +9,11 @@ import {
   BLOG_QUERY_MAX,
   BLOG_QUERY_MIN,
   type BlogAuthor,
-  type BlogCard,
+  type SitesBlogCard as BlogCard,
   type BlogCategory,
   type BlogImage,
   type BlogRichTextNode,
-} from "@dcl/one-ui/apps/sites/blog/blogModel";
+} from "@dcl/one-ui";
 
 /** A raw CMS entry or asset: `sys.id` plus untyped, already localized `fields`. */
 export type CmsEntry = { sys: { id: string }; fields?: Record<string, unknown> };
@@ -21,13 +21,18 @@ export type CmsEntry = { sys: { id: string }; fields?: Record<string, unknown> }
 export type CmsList = { items: CmsEntry[]; total: number };
 
 /** A category as the loaders use it: the view's slug and title, plus what the pages show. */
-export type BlogCmsCategory = BlogCategory & { id: string; description: string; isShownInMenu: boolean };
+export type BlogCmsCategory = BlogCategory & { id: string; description: string; imageId?: string; isShownInMenu: boolean };
 
 /** An author with the CMS ids the loaders resolve: the entry's and its picture's. */
 export type BlogCmsAuthor = { id: string; slug: string; name: string; description: string; imageId: string };
 
 /** A post card plus what only the article page needs. */
-export type BlogCmsPost = BlogCard & { id: string; body: BlogRichTextNode | null };
+export type BlogCmsPost = BlogCard & {
+  id: string;
+  body: BlogRichTextNode | null;
+  /** The CMS's own `publishedDate`, unchanged (an ISO date-time with its offset), or "": the page view sends it. */
+  publishedDate: string;
+};
 
 /** Assets the caller fetched, by id; null for one the CMS did not return. */
 export type AssetLookup = ReadonlyMap<string, BlogImage | null>;
@@ -109,6 +114,7 @@ export function mapCategory(entry: CmsEntry): BlogCmsCategory | null {
     slug,
     title: decoded(fields.title) || slug,
     description: decoded(fields.description),
+    imageId: linkId(fields.image),
     isShownInMenu: fields.isShownInMenu !== false,
   };
 }
@@ -127,7 +133,7 @@ export function mapAuthor(entry: CmsEntry): BlogCmsAuthor | null {
 }
 
 /** A post without a known category, as sites. */
-const UNCATEGORIZED: BlogCategory = { slug: "uncategorized", title: "Uncategorized" };
+export const UNCATEGORIZED: BlogCategory = { slug: "uncategorized", title: "Uncategorized" };
 /** A post without a known author, as sites names it; no page to link. */
 const NO_AUTHOR: BlogAuthor = { slug: "", name: "Decentraland", image: "" };
 
@@ -208,6 +214,7 @@ export function mapPost(entry: CmsEntry, lookups: PostLookups): BlogCmsPost | nu
     title,
     description: decoded(fields.description),
     publishedAt: publishedAt(fields.publishedDate),
+    publishedDate: text(fields.publishedDate),
     readMinutes: readMinutes(body),
     category: category ? { slug: category.slug, title: category.title } : UNCATEGORIZED,
     author: author
@@ -221,9 +228,10 @@ export function mapPost(entry: CmsEntry, lookups: PostLookups): BlogCmsPost | nu
 
 /** A card without the body, for lists. */
 export function toCard(post: BlogCmsPost): BlogCard {
-  const { id: _id, body: _body, ...card } = post;
+  const { id: _id, body: _body, publishedDate: _publishedDate, ...card } = post;
   void _id;
   void _body;
+  void _publishedDate;
   return card;
 }
 

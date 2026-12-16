@@ -2,27 +2,24 @@
 //! signed entity and a real blob store, and every access check against a
 //! chain on the loopback ([`super::fake_chain`]), with the old error strings
 //! compared byte for byte and every missing or failing source answering
-//! `Unavailable`. The escrow overlay runs on the process's scratch database
+//! `Unavailable`. Its database test runs on the process's scratch database
 //! and skips without `CATALYST_TEST_DATABASE_URL`.
 
 use std::collections::HashMap;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
-use std::time::Duration;
 
 use alloy_primitives::{Address, U256};
-use axum::Router;
-use axum::routing::get;
 use bytes::Bytes;
 use serde_json::{Value, json};
-use sqlx::PgPool;
-use sqlx::postgres::PgPoolOptions;
 use tower::ServiceExt;
 
-use super::checker::{BlockchainChecker, validate_item_access, validate_profile_access};
+use super::checker::{
+    BlockchainChecker, validate_item_access, validate_outfits_access, validate_profile_access,
+};
 use super::fake_chain::{self, FakeChain, Query, Reply};
-use super::types::OwnedDeployment;
+use super::types::{OwnedDeployment, UploadedFile};
 use super::*;
 use crate::auth::hash_bytes_v1;
 use crate::http::Outbound;
@@ -32,13 +29,6 @@ const OWNER: &str = "0xaaaa000000000000000000000000000000000001";
 const OPERATOR: &str = "0xbbbb000000000000000000000000000000000002";
 const STRANGER: &str = "0xcccc000000000000000000000000000000000003";
 const STORED_HASH: &str = "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenosa7776";
-
-fn lazy_pool() -> PgPool {
-    PgPoolOptions::new()
-        .acquire_timeout(Duration::from_millis(500))
-        .connect_lazy("postgres://nobody@127.0.0.1:1/nowhere")
-        .unwrap()
-}
 
 async fn temp_storage(tag: &str) -> (Arc<Storage>, std::path::PathBuf) {
     let tmp = std::env::temp_dir().join(format!(
@@ -71,8 +61,8 @@ fn over(chain: &FakeChain) -> Settings {
     }
 }
 
-fn sources(pool: PgPool, storage: Arc<Storage>, settings: Settings) -> Sources {
-    Sources::new(pool, storage, Outbound::for_tests(), None, settings)
+fn sources(storage: Arc<Storage>, settings: Settings) -> Sources {
+    Sources::new(storage, Outbound::for_tests(), None, settings)
 }
 
 fn addr(s: &str) -> Address {
@@ -86,23 +76,15 @@ async fn signed(
     uploads: &[Vec<u8>],
 ) -> (
     Entity,
-    HashMap<String, bytes::Bytes>,
+    HashMap<String, UploadedFile>,
     crate::auth::AuthChain,
     String,
 ) {
-    use alloy::signers::{Signer, local::PrivateKeySigner};
+    use catalyst_shared::test_keys::{ENTITY_KEY, address_of, signed_chain};
     let bytes = serde_json::to_vec(&entity).unwrap();
     let id = hash_bytes_v1(&bytes);
-    let key: PrivateKeySigner = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
-        .parse()
-        .unwrap();
-    let signature = key.sign_message(id.as_bytes()).await.unwrap().to_string();
-    let signer = format!("{:#x}", key.address());
-    let chain = serde_json::from_value(json!([
-        {"type": "SIGNER", "payload": signer},
-        {"type": "ECDSA_SIGNED_ENTITY", "payload": id, "signature": signature}
-    ]))
-    .unwrap();
+    let signer = address_of(ENTITY_KEY);
+    let chain = signed_chain(ENTITY_KEY, &id).await;
     let parsed = entity_parser::parse_entity_from_bytes(&bytes, &id).unwrap();
     let mut files = HashMap::from([(id.clone(), bytes.into())]);
     for upload in uploads {
@@ -145,7 +127,7 @@ async fn a_signed_scene_validates_end_to_end_and_its_land_leg_decides() {
         (STRANGER.to_string(), 5, 6),
     ]))
     .await;
-    let with_land = sources(lazy_pool(), storage.clone(), over(&chain));
+    let with_land = sources(storage.clone(), over(&chain));
     let model = b"glb bytes".to_vec();
 
     let (entity, files, chain, deployer) =
@@ -226,7 +208,7 @@ async fn a_signed_scene_validates_end_to_end_and_its_land_leg_decides() {
         )])
     );
 
-    let without_land = sources(lazy_pool(), storage, mainnet());
+    let without_land = sources(storage, mainnet());
     let (entity, files, chain, _) =
         signed(scene(&["5,5"], &model), std::slice::from_ref(&model)).await;
     let ctx = Context {
@@ -244,7 +226,6 @@ async fn a_signed_scene_validates_end_to_end_and_its_land_leg_decides() {
     ));
 
     let ignoring = sources(
-        lazy_pool(),
         without_land.storage.clone(),
         Settings {
             ignore_blockchain_access: true,
@@ -267,7 +248,6 @@ async fn a_signed_scene_validates_end_to_end_and_its_land_leg_decides() {
 async fn the_structure_signature_and_size_steps_answer_the_old_sentences() {
     let (storage, tmp) = temp_storage("steps").await;
     let s = sources(
-        lazy_pool(),
         storage,
         Settings {
             ignore_blockchain_access: true,
@@ -381,7 +361,6 @@ async fn the_structure_signature_and_size_steps_answer_the_old_sentences() {
 async fn the_metadata_schema_and_version_steps_answer_the_reference_sentences() {
     let (storage, tmp) = temp_storage("metadata").await;
     let s = sources(
-        lazy_pool(),
         storage,
         Settings {
             ignore_blockchain_access: true,
@@ -429,7 +408,6 @@ async fn the_metadata_schema_and_version_steps_answer_the_reference_sentences() 
 async fn a_contract_wallet_chain_without_an_rpc_validator_is_unavailable() {
     let (storage, tmp) = temp_storage("eip1654").await;
     let s = sources(
-        lazy_pool(),
         storage,
         Settings {
             ignore_blockchain_access: true,
@@ -455,6 +433,225 @@ async fn a_contract_wallet_chain_without_an_rpc_validator_is_unavailable() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// A contract wallet that refuses today and signed at the L1 block of `ENTITY_MS`.
+struct SignedAtEntityBlock;
+
+const ENTITY_MS: i64 = 1_700_000_000_000;
+
+#[async_trait]
+impl Eip1654Validator for SignedAtEntityBlock {
+    async fn validate_signature(&self, _: &str, _: &[u8], _: &[u8]) -> Result<bool, AuthError> {
+        Ok(false)
+    }
+
+    async fn validate_signature_at_block(
+        &self,
+        _: &str,
+        _: &[u8],
+        _: &[u8],
+        block: u64,
+    ) -> Result<bool, AuthError> {
+        Ok(block == ENTITY_BLOCK)
+    }
+
+    /// The validator's own selector, asked only without an L1 RPC.
+    async fn verification_time_block(&self, _: i64) -> Result<Option<u64>, AuthError> {
+        Ok(Some(ENTITY_BLOCK))
+    }
+}
+
+/// The last block strictly before `ENTITY_MS`: one is mined at that exact second.
+const ENTITY_BLOCK: u64 =
+    ((ENTITY_MS / 1000 - fake_chain::GENESIS) / fake_chain::INTERVAL) as u64 - 1;
+
+/// A local deploy's contract-wallet link refused at latest is asked again at the L1 block of
+/// the entity timestamp, as `@dcl/crypto` does; without an L1 RPC the validator's own selector
+/// picks the block.
+#[tokio::test]
+async fn a_contract_wallet_is_asked_at_the_entity_block_after_latest_refuses() {
+    let chain = fake_chain::serve(|q, _| panic!("unexpected question {q:?}")).await;
+    let (storage, tmp) = temp_storage("eip1654-entity-block").await;
+    let with_l1 = Sources::new(
+        storage.clone(),
+        Outbound::for_tests(),
+        Some(Arc::new(SignedAtEntityBlock)),
+        Settings {
+            l1_rpc_url: Some(chain.url.clone()),
+            ..mainnet()
+        },
+    );
+    let id = "bafkreientity";
+    let auth =
+        crate::sync_test_support::signed_chain_behind_contract(id, "2099-01-01T00:00:00.000Z")
+            .await;
+
+    ExternalCalls::validate_signature(&with_l1, id, &auth, ENTITY_MS)
+        .await
+        .unwrap();
+
+    let without_l1 = Sources::new(
+        storage,
+        Outbound::for_tests(),
+        Some(Arc::new(SignedAtEntityBlock)),
+        Settings {
+            l1_rpc_url: None,
+            ..mainnet()
+        },
+    );
+    ExternalCalls::validate_signature(&without_l1, id, &auth, ENTITY_MS)
+        .await
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A contract wallet that answers every ask with `latest` and refuses at past blocks.
+struct AcceptsAtLatest(bool);
+
+#[async_trait]
+impl Eip1654Validator for AcceptsAtLatest {
+    async fn validate_signature(&self, _: &str, _: &[u8], _: &[u8]) -> Result<bool, AuthError> {
+        Ok(self.0)
+    }
+
+    async fn validate_signature_at_block(
+        &self,
+        _: &str,
+        _: &[u8],
+        _: &[u8],
+        _: u64,
+    ) -> Result<bool, AuthError> {
+        Ok(false)
+    }
+}
+
+/// A local deploy's contract-wallet link accepted at latest reads no L1 block.
+#[tokio::test]
+async fn a_contract_wallet_accepted_at_latest_reads_no_block() {
+    let chain = fake_chain::serve(|q, _| panic!("unexpected question {q:?}")).await;
+    let (storage, tmp) = temp_storage("eip1654-latest").await;
+    let s = Sources::new(
+        storage,
+        Outbound::for_tests(),
+        Some(Arc::new(AcceptsAtLatest(true))),
+        Settings {
+            l1_rpc_url: Some(chain.url.clone()),
+            ..mainnet()
+        },
+    );
+    let id = "bafkreientity";
+    let auth =
+        crate::sync_test_support::signed_chain_behind_contract(id, "2099-01-01T00:00:00.000Z")
+            .await;
+
+    ExternalCalls::validate_signature(&s, id, &auth, ENTITY_MS)
+        .await
+        .unwrap();
+    assert!(chain.calls().is_empty(), "{:?}", chain.calls());
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A local deploy whose L1 block lookup fails after a refusal at latest is undecided, never
+/// refused.
+#[tokio::test]
+async fn a_failed_l1_block_lookup_leaves_a_contract_wallet_unverifiable() {
+    let chain = fake_chain::serve(|q, _| panic!("unexpected question {q:?}")).await;
+    chain.fail_block_reads(usize::MAX);
+    let (storage, tmp) = temp_storage("eip1654-no-block").await;
+    let s = Sources::new(
+        storage,
+        Outbound::for_tests(),
+        Some(Arc::new(AcceptsAtLatest(false))),
+        Settings {
+            l1_rpc_url: Some(chain.url.clone()),
+            ignore_blockchain_access: true,
+            ..mainnet()
+        },
+    );
+    let model = b"glb".to_vec();
+    let (entity, files, _, _) = signed(scene(&["1,1"], &model), std::slice::from_ref(&model)).await;
+    let auth = crate::sync_test_support::signed_chain_behind_contract(
+        &entity.id,
+        "2099-01-01T00:00:00.000Z",
+    )
+    .await;
+    let ctx = Context {
+        sources: &s,
+        auth_chain: &auth,
+    };
+    let verdict = validate(&entity, &files, &ctx).await.unwrap_err();
+    assert!(
+        matches!(&verdict[..], [ValidationError::Unverifiable(m)] if m.starts_with("The signature is invalid. EIP-1654")),
+        "{verdict:?}"
+    );
+    assert!(
+        chain.calls().iter().any(|c| c == "eth_getBlockByNumber"),
+        "the block was looked up: {:?}",
+        chain.calls()
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A contract wallet whose call fails at latest and refuses at past blocks.
+struct FailsAtLatest;
+
+#[async_trait]
+impl Eip1654Validator for FailsAtLatest {
+    async fn validate_signature(&self, _: &str, _: &[u8], _: &[u8]) -> Result<bool, AuthError> {
+        Err(AuthError::Eip1654ValidationFailed("timeout".into()))
+    }
+
+    async fn validate_signature_at_block(
+        &self,
+        _: &str,
+        _: &[u8],
+        _: &[u8],
+        _: u64,
+    ) -> Result<bool, AuthError> {
+        Ok(false)
+    }
+}
+
+/// A local deploy whose contract-wallet call fails at latest and is refused at the entity
+/// block is refused: `@dcl/crypto` reads a failed call as a refusal before asking the past
+/// block. A synced entity is undecided instead (`batch_deployer` tests).
+#[tokio::test]
+async fn a_latest_error_then_an_entity_block_refusal_is_rejected() {
+    let chain = fake_chain::serve(|q, _| panic!("unexpected question {q:?}")).await;
+    let (storage, tmp) = temp_storage("eip1654-latest-error").await;
+    let s = Sources::new(
+        storage,
+        Outbound::for_tests(),
+        Some(Arc::new(FailsAtLatest)),
+        Settings {
+            l1_rpc_url: Some(chain.url.clone()),
+            ignore_blockchain_access: true,
+            ..mainnet()
+        },
+    );
+    let model = b"glb".to_vec();
+    let (entity, files, _, _) = signed(scene(&["1,1"], &model), std::slice::from_ref(&model)).await;
+    let auth = crate::sync_test_support::signed_chain_behind_contract(
+        &entity.id,
+        "2099-01-01T00:00:00.000Z",
+    )
+    .await;
+    let ctx = Context {
+        sources: &s,
+        auth_chain: &auth,
+    };
+    let verdict = validate(&entity, &files, &ctx).await.unwrap_err();
+    assert!(
+        matches!(&verdict[..], [ValidationError::Rejected(m)] if m.starts_with("The signature is invalid. ")),
+        "{verdict:?}"
+    );
+    assert!(
+        chain.calls().iter().any(|c| c == "eth_getBlockByNumber"),
+        "the entity block was looked up: {:?}",
+        chain.calls()
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 #[cfg(unix)]
 fn seal_shard(storage: &Storage, hash: &str) -> std::path::PathBuf {
     let shard = storage.root().join(crate::storage::hex_prefix(hash));
@@ -471,7 +668,7 @@ fn unseal_shard(shard: &std::path::Path) {
 #[tokio::test]
 async fn an_unreadable_shard_faults_the_size_probe_instead_of_answering_absent() {
     let (storage, tmp) = temp_storage("size").await;
-    let s = sources(lazy_pool(), storage.clone(), mainnet());
+    let s = sources(storage.clone(), mainnet());
     assert_eq!(
         s.fetch_content_file_size(STORED_HASH).await.unwrap(),
         Some(7)
@@ -497,7 +694,7 @@ async fn an_unreadable_shard_faults_the_size_probe_instead_of_answering_absent()
 #[tokio::test]
 async fn an_id_that_cannot_name_content_is_absent_rather_than_a_fault() {
     let (storage, tmp) = temp_storage("invalid").await;
-    let s = sources(lazy_pool(), storage, mainnet());
+    let s = sources(storage, mainnet());
     let bogus = "../../etc/passwd".to_string();
     assert_eq!(s.fetch_content_file_size(&bogus).await.unwrap(), None);
     let stored = s
@@ -534,7 +731,7 @@ async fn claimed_names_are_asked_of_the_registrar() {
         other => panic!("{other:?}"),
     })
     .await;
-    let s = sources(lazy_pool(), storage.clone(), over(&chain));
+    let s = sources(storage.clone(), over(&chain));
 
     let owned = profile(OWNER, "alice", &[]);
     assert!(
@@ -564,7 +761,7 @@ async fn claimed_names_are_asked_of_the_registrar() {
         ])
     );
 
-    let no_rpc = sources(lazy_pool(), storage.clone(), mainnet());
+    let no_rpc = sources(storage.clone(), mainnet());
     assert_eq!(
         validate_profile_access(&owned.view(), &no_rpc, OWNER)
             .await
@@ -573,7 +770,7 @@ async fn claimed_names_are_asked_of_the_registrar() {
     );
     let failing = fake_chain::serve(|_, _| Reply::Yes(true)).await;
     failing.set_down(true);
-    let down = sources(lazy_pool(), storage, over(&failing));
+    let down = sources(storage, over(&failing));
     let verdict = validate_profile_access(&owned.view(), &down, OWNER)
         .await
         .into_result()
@@ -594,104 +791,76 @@ fn random_address() -> String {
     format!("0x{}", &hex[..40])
 }
 
+fn outfits(owner: &str, wearables: &[&str]) -> OwnedDeployment {
+    OwnedDeployment::new(Entity {
+        id: "bafkreioutfits".into(),
+        entity_type: EntityType::Outfits,
+        pointers: vec![format!("{owner}:outfits")],
+        timestamp: TS,
+        content: vec![],
+        version: "v3".into(),
+        metadata: Some(json!({ "outfits": [{ "slot": 0, "outfit": {
+            "bodyShape": "urn:decentraland:off-chain:base-avatars:BaseMale",
+            "eyes": { "color": { "r": 0, "g": 0, "b": 0 } },
+            "hair": { "color": { "r": 0, "g": 0, "b": 0 } },
+            "skin": { "color": { "r": 0, "g": 0, "b": 0 } },
+            "wearables": wearables,
+        }}], "namesForExtraSlots": [] })),
+    })
+}
+
 /// Items with a token are asked by `ownerOf`, assets and off-chain items are
-/// not asked, and an active escrow lease stands in for a token the wearer does
-/// not hold (the overlay's SQL runs on the scratch database, so the whole
-/// check skips without it).
+/// not asked, and the chain alone decides: no lease or grant row stands in
+/// for a token the wearer does not hold.
 #[tokio::test]
-async fn owned_items_come_from_the_chain_and_the_escrow_overlay() {
-    require_test_db!(Some(pool) = crate::db::scratch::pool(2).await);
+async fn owned_items_come_from_the_chain_alone() {
     let (storage, tmp) = temp_storage("items").await;
     let owner = random_address();
     let mine = "0xaaa0000000000000000000000000000000000001";
     let theirs = "0xccc0000000000000000000000000000000000003";
-    let escrowed = "0xddd0000000000000000000000000000000000004";
-    let recent = "0xeee0000000000000000000000000000000000005";
     let holder = owner.clone();
-    let chain = fake_chain::serve(move |q, block| match q {
-        Query::OwnerOf { contract, .. } => Reply::Owner(
-            if *contract == addr(mine)
-                || (*contract == addr(recent) && block == fake_chain::at_deployment(TS))
-            {
-                addr(&holder)
-            } else {
-                addr(STRANGER)
-            },
-        ),
+    let chain = fake_chain::serve(move |q, _| match q {
+        Query::OwnerOf { contract, .. } => Reply::Owner(if *contract == addr(mine) {
+            addr(&holder)
+        } else {
+            addr(STRANGER)
+        }),
         other => panic!("{other:?}"),
     })
     .await;
-    let s = sources(pool.clone(), storage.clone(), over(&chain));
+    let chain_only = sources(storage.clone(), over(&chain));
 
     let unowned = format!("urn:decentraland:matic:collections-v2:{theirs}:0:3");
-    let leased_token = format!("urn:decentraland:matic:collections-v2:{escrowed}:0:9");
     let wearables = [
         format!("urn:decentraland:matic:collections-v2:{mine}:1:42"),
         "urn:decentraland:mainnet:collections-v1:halloween_2019:hat".to_string(),
         format!("urn:decentraland:matic:collections-v2:{theirs}:0"),
         "urn:decentraland:off-chain:base-avatars:eyes_00".to_string(),
         unowned.clone(),
-        leased_token.clone(),
     ];
     let refs: Vec<&str> = wearables.iter().map(String::as_str).collect();
     let mut d = profile(&owner, "", &refs);
     d.entity.metadata.as_mut().unwrap()["avatars"][0]["hasClaimedName"] = json!(false);
     assert_eq!(
-        validate_profile_access(&d.view(), &s, &owner)
-            .await
-            .into_result(),
-        rejected(&[&format!(
-            "The following items ({unowned}, {leased_token}) are not owned by the address {owner}."
-        )]),
-        "a held token passes; assets and off-chain items are not asked"
-    );
-
-    sqlx::query(
-        "INSERT INTO shop.usage_grants (grantee_address, urn, token_id, category, unlock_at) VALUES \
-         ($1, $2, '9', 'wearable', timezone('UTC', now()) + interval '2 days')",
-    )
-    .bind(&owner)
-    .bind(format!("urn:decentraland:matic:collections-v2:{escrowed}:0"))
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        validate_profile_access(&d.view(), &s, &owner)
+        validate_profile_access(&d.view(), &chain_only, &owner)
             .await
             .into_result(),
         rejected(&[&format!(
             "The following items ({unowned}) are not owned by the address {owner}."
         )]),
-        "an active escrow lease is ownership of its token"
+        "a held token passes; assets and off-chain items are not asked"
     );
-    let bought_now = format!("urn:decentraland:matic:collections-v2:{recent}:0:1");
-    let mut d2 = profile(&owner, "", &[&bought_now, &leased_token]);
-    d2.entity.metadata.as_mut().unwrap()["avatars"][0]["hasClaimedName"] = json!(false);
+    let unowned_outfit = outfits(&owner, &[&unowned]);
     assert_eq!(
-        validate_profile_access(&d2.view(), &s, &owner)
-            .await
-            .into_result(),
-        Ok(()),
-        "a leased item does not hold the others to one block"
-    );
-
-    sqlx::query("UPDATE shop.usage_grants SET status = 'revoked' WHERE grantee_address = $1")
-        .bind(&owner)
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        validate_profile_access(&d.view(), &s, &owner)
+        validate_outfits_access(&unowned_outfit.view(), &chain_only, &owner)
             .await
             .into_result(),
         rejected(&[&format!(
-            "The following items ({unowned}, {leased_token}) are not owned by the address {owner}."
+            "The following wearables ({unowned}) are not owned by the address {owner}."
         )]),
-        "a revoked lease grants nothing"
     );
 
     let l2_unset = sources(
-        pool.clone(),
         storage,
         Settings {
             l2_rpc_url: None,
@@ -704,14 +873,7 @@ async fn owned_items_come_from_the_chain_and_the_escrow_overlay() {
             .into_result(),
         unavailable(&["Error checking item ownership."])
     );
-
-    sqlx::query("DELETE FROM shop.usage_grants WHERE grantee_address = $1")
-        .bind(&owner)
-        .execute(&pool)
-        .await
-        .unwrap();
     let _ = std::fs::remove_dir_all(&tmp);
-    pool.close().await;
 }
 
 fn wearable(pointer: &str) -> OwnedDeployment {
@@ -788,7 +950,7 @@ fn collection_rule(q: &Query, block: u64) -> Reply {
 async fn collection_access_follows_the_checker_at_the_deploy_block() {
     let (storage, tmp) = temp_storage("collections").await;
     let chain = fake_chain::serve(collection_rule).await;
-    let s = sources(lazy_pool(), storage.clone(), over(&chain));
+    let s = sources(storage.clone(), over(&chain));
     let item = |collection: &str| {
         wearable(&format!(
             "urn:decentraland:matic:collections-v2:{}:3",
@@ -897,7 +1059,7 @@ async fn collection_access_follows_the_checker_at_the_deploy_block() {
         "an L1 collection is the Decentraland address's alone"
     );
 
-    let no_rpc = sources(lazy_pool(), storage.clone(), mainnet());
+    let no_rpc = sources(storage.clone(), mainnet());
     assert_eq!(
         validate_item_access(&item(EDITABLE).view(), &no_rpc, OWNER)
             .await
@@ -913,7 +1075,7 @@ async fn collection_access_follows_the_checker_at_the_deploy_block() {
         }
     })
     .await;
-    let s = sources(lazy_pool(), storage, over(&pruned));
+    let s = sources(storage, over(&pruned));
     let verdict = validate_item_access(&item(APPROVED).view(), &s, OWNER)
         .await
         .into_result()
@@ -977,14 +1139,14 @@ async fn third_party_items_are_proven_against_the_registry_at_the_deploy_block()
     };
 
     let good = fake_chain::serve(registry(Some(root))).await;
-    let s = sources(lazy_pool(), storage.clone(), over(&good));
+    let s = sources(storage.clone(), over(&good));
     assert!(
         validate_item_access(&d.view(), &s, STRANGER).await.is_ok(),
         "the proof, not the deployer, authorizes a third-party item ({pointer})"
     );
 
     let other = fake_chain::serve(registry(Some([0x11; 32]))).await;
-    let s = sources(lazy_pool(), storage.clone(), over(&other));
+    let s = sources(storage.clone(), over(&other));
     assert_eq!(
         validate_item_access(&d.view(), &s, STRANGER)
             .await
@@ -999,7 +1161,7 @@ async fn third_party_items_are_proven_against_the_registry_at_the_deploy_block()
         _ => Reply::Fail,
     })
     .await;
-    let s = sources(lazy_pool(), storage.clone(), over(&failing));
+    let s = sources(storage.clone(), over(&failing));
     let verdict = validate_item_access(&d.view(), &s, STRANGER)
         .await
         .into_result()
@@ -1008,7 +1170,7 @@ async fn third_party_items_are_proven_against_the_registry_at_the_deploy_block()
         matches!(&verdict[..], [ValidationError::Unavailable(m)] if m == "Error checking third-party access."),
         "{verdict:?}"
     );
-    let s = sources(lazy_pool(), storage, mainnet());
+    let s = sources(storage, mainnet());
     assert_eq!(
         validate_item_access(&d.view(), &s, STRANGER)
             .await
@@ -1022,7 +1184,6 @@ async fn third_party_items_are_proven_against_the_registry_at_the_deploy_block()
 async fn the_decentraland_addresses_are_the_constant_and_the_configured_one() {
     let (storage, tmp) = temp_storage("dcl").await;
     let s = sources(
-        lazy_pool(),
         storage,
         Settings {
             additional_dcl_address: Some("0x00000000000000000000000000000000000000ee".into()),
@@ -1172,9 +1333,20 @@ fn a_refusal_keeps_its_kind_in_the_deploy_failure() {
     assert!(matches!(&unverifiable, DeployFailure::Unverifiable(e) if e == &["rpc".to_string()]));
 }
 
-/// `GET /queries/erc721/...` over the content database: the active entity
-/// at the built URN, 400 for an unknown chain or a non-standard wearable,
-/// 404 for none or a denylisted one.
+/// The node's own mount, upstream's `/content` one and the lambdas path the
+/// peer's gateway proxies to it (`decentraland/catalyst-owner`
+/// `local/nginx/include/lambdas.conf`).
+const ERC721_MOUNTS: [&str; 3] = [
+    "/queries/erc721",
+    "/content/queries/erc721",
+    "/lambdas/collections/standard/erc721",
+];
+
+/// `GET /queries/erc721/...` over the content database at every mount in
+/// [`ERC721_MOUNTS`], with the content CORS headers the peer answers: the
+/// active entity at the built URN, 400 for a chain id that is not upstream's
+/// `/^\d+$/` or is unknown, or a non-standard wearable (a null or empty
+/// rarity, CS-17), 404 for none, an address with no item, or a denylisted one.
 #[tokio::test]
 async fn the_erc721_route_formats_the_active_wearable() {
     require_test_db!(Some(pool) = crate::db::scratch::pool(2).await);
@@ -1226,28 +1398,35 @@ async fn the_erc721_route_formats_the_active_wearable() {
         crate::Settings::for_tests(),
         storage,
     ));
-    let app = Router::new()
-        .route(
-            "/queries/erc721/{chainId}/{contract}/{option}",
-            get(erc721::get_erc721_entity),
-        )
-        .route(
-            "/queries/erc721/{chainId}/{contract}/{option}/{emission}",
-            get(erc721::get_erc721_entity),
-        )
-        .with_state(state.clone());
+    let app = crate::build_router(state.clone());
     let get_json = |path: String| {
         let app = app.clone();
         async move {
             let resp = app
                 .oneshot(
-                    axum::http::Request::get(path)
+                    axum::http::Request::get(&path)
+                        .header("origin", "https://example.org")
                         .body(axum::body::Body::empty())
                         .unwrap(),
                 )
                 .await
                 .unwrap();
             let status = resp.status().as_u16();
+            let headers = resp.headers();
+            let upstream_cors = [
+                ("access-control-allow-origin", "*"),
+                ("access-control-expose-headers", "*"),
+            ];
+            let served_by_the_peer = !path.starts_with("/queries/");
+            for (name, value) in [
+                ("content-type", "application/json"),
+                ("x-content-type-options", "nosniff"),
+            ]
+            .into_iter()
+            .chain(upstream_cors.into_iter().filter(|_| served_by_the_peer))
+            {
+                assert_eq!(headers[name], value, "{path} {name}");
+            }
             let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
                 .await
                 .unwrap();
@@ -1255,59 +1434,73 @@ async fn the_erc721_route_formats_the_active_wearable() {
         }
     };
 
-    let (status, body) = get_json(format!("/queries/erc721/137/{contract}/0/12")).await;
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(
-        body,
-        json!({
-            "id": format!("urn:decentraland:matic:collections-v2:{contract}:0"),
-            "name": "Hat",
-            "description": "DCL Wearable 12/1000",
-            "language": "en-US",
-            "thumbnail": "http://localhost/content/contents/bafkreithumb",
-            "attributes": [
-                {"trait_type": "Rarity", "value": "epic"},
-                {"trait_type": "Category", "value": "hat"},
-                {"trait_type": "Tag", "value": "a"}
-            ]
-        })
-    );
-    assert_eq!(
-        get_json(format!("/queries/erc721/137/{contract}/0"))
-            .await
-            .1["description"],
-        ""
-    );
-    assert_eq!(
-        get_json(format!("/queries/erc721/999/{contract}/0")).await,
-        (400, json!({"error": "Invalid chainId '999'"}))
-    );
-    assert_eq!(
-        get_json(format!("/queries/erc721/137/{contract}/1")).await,
-        (400, json!({"error": "Wearable is not standard."}))
-    );
-    assert_eq!(
-        get_json(format!("/queries/erc721/137/{contract}/2")).await,
-        (404, json!({"error": "Entity does not exist"}))
-    );
-    // CS-17: a null or empty rarity is not standard, and the chain id is
-    // upstream's `/^\d+$/` (no sign).
-    for item in ["3", "4"] {
+    for prefix in ERC721_MOUNTS {
+        let (status, body) = get_json(format!("{prefix}/137/{contract}/0/12")).await;
+        assert_eq!(status, 200, "{prefix} {body}");
         assert_eq!(
-            get_json(format!("/queries/erc721/137/{contract}/{item}")).await,
-            (400, json!({"error": "Wearable is not standard."})),
-            "{item}"
+            body,
+            json!({
+                "id": format!("urn:decentraland:matic:collections-v2:{contract}:0"),
+                "name": "Hat",
+                "description": "DCL Wearable 12/1000",
+                "language": "en-US",
+                "thumbnail": "http://localhost/content/contents/bafkreithumb",
+                "attributes": [
+                    {"trait_type": "Rarity", "value": "epic"},
+                    {"trait_type": "Category", "value": "hat"},
+                    {"trait_type": "Tag", "value": "a"}
+                ]
+            }),
+            "{prefix}"
+        );
+        assert_eq!(
+            get_json(format!("{prefix}/137/{contract}/0")).await.1["description"],
+            "",
+            "{prefix}"
+        );
+        assert_eq!(
+            get_json(format!("{prefix}/999/{contract}/0")).await,
+            (400, json!({"error": "Invalid chainId '999'"}))
+        );
+        assert_eq!(
+            get_json(format!("{prefix}/abc/{contract}/0")).await,
+            (400, json!({"error": "Invalid chainId 'abc'"}))
+        );
+        assert_eq!(
+            get_json(format!("{prefix}/137/{contract}/1")).await,
+            (400, json!({"error": "Wearable is not standard."}))
+        );
+        for missing in [
+            format!("{prefix}/137/{contract}/2"),
+            format!("{prefix}/137/0x0000000000000000000000000000000000000001/0"),
+            format!("{prefix}/137/notanaddress/0"),
+        ] {
+            assert_eq!(
+                get_json(missing.clone()).await,
+                (404, json!({"error": "Entity does not exist"})),
+                "{missing}"
+            );
+        }
+        for item in ["3", "4"] {
+            assert_eq!(
+                get_json(format!("{prefix}/137/{contract}/{item}")).await,
+                (400, json!({"error": "Wearable is not standard."})),
+                "{prefix} {item}"
+            );
+        }
+        assert_eq!(
+            get_json(format!("{prefix}/+137/{contract}/0")).await,
+            (400, json!({"error": "Invalid chainId '+137'"}))
         );
     }
-    assert_eq!(
-        get_json(format!("/queries/erc721/+137/{contract}/0")).await,
-        (400, json!({"error": "Invalid chainId '+137'"}))
-    );
     state.denylist.add(&standard);
-    assert_eq!(
-        get_json(format!("/queries/erc721/137/{contract}/0")).await,
-        (404, json!({"error": "Entity does not exist"}))
-    );
+    for prefix in ERC721_MOUNTS {
+        assert_eq!(
+            get_json(format!("{prefix}/137/{contract}/0")).await,
+            (404, json!({"error": "Entity does not exist"})),
+            "{prefix}"
+        );
+    }
 
     sqlx::query("DELETE FROM content.active_pointers WHERE entity_id LIKE $1")
         .bind(format!("bafkreierc721{tag}%"))
@@ -1332,7 +1525,6 @@ async fn the_erc721_route_formats_the_active_wearable() {
 async fn staging_accepts_missing_content_that_full_validation_rejects() {
     let (storage, tmp) = temp_storage("staging-missing").await;
     let s = sources(
-        lazy_pool(),
         storage,
         Settings {
             ignore_blockchain_access: true,

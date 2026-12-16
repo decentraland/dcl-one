@@ -1,5 +1,10 @@
-import { eventText, type EventsLocale } from "@dcl/one-ui/apps/sites/events/locale";
-import type { EventCardCreator, UpcomingEventCardProps } from "@dcl/one-ui/apps/sites/events/types";
+import {
+  genesisPlazaUrl as plazaThumbnail,
+  eventText,
+  type EventsLocale,
+  type SitesEventCardCreator as EventCardCreator,
+  type UpcomingEventCardProps,
+} from "@dcl/one-ui";
 
 import { eventOccurrence, type Event } from "@/data/lib/catalyst/places/events";
 import {
@@ -95,6 +100,24 @@ export function eventPageShareUrl(origin: string, event: Pick<Event, "id" | "liv
   return url.toString();
 }
 
+/**
+ * An event cover as the page renders it. The API names an uploaded poster under its public base, which is
+ * http on a local or preview node, and the library's images take only root-relative paths and https: an
+ * http cover on the page's own origin (`pageOrigin`, the origin the browser loaded the page from) becomes
+ * its path. Anything else, https covers included, is unchanged and left to the library's check.
+ */
+export function eventImage(image: string | null | undefined, pageOrigin: string): string | null {
+  if (!image || !pageOrigin) return image ?? null;
+  try {
+    const url = new URL(image);
+    // A path starting `//` would read as another host once the origin is dropped.
+    if (url.protocol !== "http:" || url.origin !== new URL(pageOrigin).origin || url.pathname.startsWith("//")) return image;
+    return `${url.pathname}${url.search}${url.hash}`;
+  } catch {
+    return image;
+  }
+}
+
 export function placeShareUrl(origin: string, target: Target): string {
   return new URL(placeHref(target), origin).toString();
 }
@@ -148,45 +171,52 @@ export function usersLabel(count: number, locale: EventsLocale = "en"): string {
   return eventText(locale, "{count} online", { count });
 }
 
-export type LiveNowItem =
-  { kind: "event"; event: Event; users: number } | { kind: "place"; place: Place; users: number };
-
-/** The busy place a live event runs in: the World it names, else the place covering its parcel. */
-function placeOf(event: Event, places: readonly Place[]): Place | undefined {
-  const target = eventTarget(event);
-  if (target.realm) return places.find((place) => place.world && place.world_name?.toLowerCase() === target.realm);
-  const parcel = target.coordinates.join(",");
-  return places.find((place) => !place.world && place.positions.includes(parcel));
-}
-
 /**
- * Source's Live Now: places with at least `minUsers` players, each shown as the live event running
- * there when there is one: events first, then the other places, each busiest first. A live event counts its place's players, so an event in an
- * empty scene does not make the rail.
+ * Genesis Plaza, Live Now's place when no event qualifies: the Foundation's, on parcel 0,0. Its player
+ * count is not read, so the card shows none.
  */
-export function liveNowItems(data: LiveNowData, minUsers = DEFAULT_MIN_USERS): LiveNowItem[] {
-  const busy = data.places.filter((place) => (place.user_count ?? 0) >= minUsers);
-  const used = new Set<string>();
-  const events: LiveNowItem[] = [];
-  for (const event of data.events) {
-    if (!event.live) continue;
-    const place = placeOf(event, busy);
-    if (!place || used.has(place.id)) continue;
-    used.add(place.id);
-    events.push({ kind: "event", event, users: place.user_count ?? 0 });
-  }
-  const places: LiveNowItem[] = busy
-    .filter((place) => !used.has(place.id))
-    .map((place) => ({ kind: "place" as const, place, users: place.user_count ?? 0 }));
-  const busiest = (a: LiveNowItem, b: LiveNowItem) => b.users - a.users;
-  return [...events.sort(busiest), ...places.sort(busiest)];
+export const GENESIS_PLAZA: Place = {
+  id: "genesis-plaza",
+  title: "Genesis Plaza",
+  description: null,
+  image: plazaThumbnail,
+  owner: null,
+  positions: ["0,0"],
+  base_position: "0,0",
+  updated_at: null,
+  created_at: null,
+  contact_name: FOUNDATION_CONTACT_NAME,
+  categories: [],
+  highlighted: false,
+  highlighted_image: null,
+  user_count: null,
+  user_visits: 0,
+  favorites: 0,
+  likes: 0,
+  like_rate: null,
+  world: false,
+  world_name: null,
+};
+
+/** Active events ranked by reported presence. A zero minimum also admits events without a count. */
+export function liveNowItems(data: LiveNowData, minUsers = DEFAULT_MIN_USERS): { event: Event; users: number | undefined }[] {
+  return data.events
+    .map((event) => ({ event, users: eventUsers(event) }))
+    .filter(({ users }) => minUsers <= 0 || (users !== undefined && users >= minUsers))
+    .sort((a, b) => (b.users ?? -1) - (a.users ?? -1));
 }
 
 /** A calendar day in a zone, as YYYY-MM-DD. */
+/** One formatter per zone: building one costs far more than formatting with it, and a calendar formats thousands. */
+const dayKeyFormats = new Map<Zone, Intl.DateTimeFormat>();
+
 export function dayKey(instant: Date | number, timeZone: Zone): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(
-    instant,
-  );
+  let format = dayKeyFormats.get(timeZone);
+  if (!format) {
+    format = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
+    dayKeyFormats.set(timeZone, format);
+  }
+  return format.format(instant);
 }
 
 /** The `count` calendar days from `offset` days after today, in the zone. */
@@ -234,14 +264,14 @@ export type Occurrence = { event: Event; start: string; finish: string | undefin
  * The event's occurrences inside the visible days: every listed date of a recurring event, else its
  * next start. Occurrences that already ended are left out, as source drops them from Today.
  */
-export function occurrences(event: Event, now: number): Occurrence[] {
+export function occurrences(event: Event, now: number, within?: { from: number; to: number }): Occurrence[] {
   const { start, finish } = eventOccurrence(event);
   const duration = start && finish ? Date.parse(finish) - Date.parse(start) : undefined;
   const dates = event.recurrent && event.recurrent_dates?.length ? event.recurrent_dates : start ? [start] : [];
   const out: Occurrence[] = [];
   for (const date of dates) {
     const at = Date.parse(date);
-    if (Number.isNaN(at)) continue;
+    if (Number.isNaN(at) || (within && (at < within.from || at >= within.to))) continue;
     const end = duration !== undefined && duration > 0 ? at + duration : undefined;
     if (end !== undefined && end < now) continue;
     const live = date === start ? event.live : end !== undefined && at <= now && now <= end;
@@ -264,8 +294,16 @@ export function bucketByDay(
 ): Occurrence[][] {
   const index = new Map(days.map((key, i) => [key, i]));
   const buckets: Occurrence[][] = days.map(() => []);
+  if (days.length === 0) return buckets;
+  // A day starts at most 14 hours before its UTC midnight and ends at most 12 after the next: a day around the
+  // days is enough margin, so a recurring event's dates far from them are never formatted.
+  const keys = [...days].sort();
+  const within = {
+    from: Date.parse(`${keys[0]}T00:00:00Z`) - DAY_MS,
+    to: Date.parse(`${keys[keys.length - 1]}T00:00:00Z`) + 2 * DAY_MS,
+  };
   for (const event of events) {
-    for (const occurrence of occurrences(event, now)) {
+    for (const occurrence of occurrences(event, now, within)) {
       const i = index.get(dayKey(Date.parse(occurrence.start), timeZone));
       if (i !== undefined) buckets[i]!.push(occurrence);
     }
@@ -342,14 +380,14 @@ export function readDayOffset(params: URLSearchParams): number {
  */
 export function upcomingCardProps(
   event: Event,
-  ctx: { href: string; now: number; zone: Zone; origin: string; profiles: CreatorProfiles; locale?: EventsLocale },
+  ctx: { href: string; now: number; zone: Zone; origin: string; pageOrigin: string; profiles: CreatorProfiles; locale?: EventsLocale },
 ): UpcomingEventCardProps {
   const locale = ctx.locale ?? "en";
   const start = event.next_start_at ?? event.start_at;
   return {
     id: event.id,
     title: event.name ?? eventText(locale, "Untitled event"),
-    image: event.image,
+    image: eventImage(event.image, ctx.pageOrigin),
     href: ctx.href,
     creator: eventCreator(event, ctx.profiles, locale),
     time: start ? { label: relativeStart(start, ctx.now, ctx.zone, locale), dateTime: start } : { label: eventText(locale, "Soon") },

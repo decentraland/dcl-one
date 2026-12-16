@@ -5,10 +5,17 @@ import {
   clearVerifiedWalletCookie,
   serializeVerifiedWalletCookie,
 } from "@/core/lib/telemetry/session";
+import { readStoredReferrer, referrerFromPath, signInReferrer } from "@/core/lib/referrer";
 import { useAuth } from "@/data/lib/auth/context";
+import { attributeInvitedSignIn } from "@/data/lib/catalyst/social/referrals";
+import { postAuthCallback } from "@/data/lib/auth/session-change";
 import { getWalletForToken } from "@/data/lib/auth/thirdweb/index";
 import MagicCallback from "@/features/auth/login/MagicCallback";
 import { safeRedirectTarget } from "@/features/auth/login/redirect";
+import { mobilePath } from "@/features/auth/mobile/mobile-flow";
+
+import { resolveAuthApiUrl } from "../lib/auth-deeplink";
+import { MobileHandoff } from "../lib/auth-mobile-handoff";
 
 import type { Route } from "./+types/auth.callback";
 
@@ -16,9 +23,25 @@ export function meta(_args: Route.MetaArgs) {
   return [{ title: "Signing you in \u{2014} Decentraland" }];
 }
 
-export function loader(_args: Route.LoaderArgs) {
+/**
+ * Never cached, and never inside another page: a mobile app's social sign-in ends here with the confirmation that
+ * releases its session, which another site must not be able to lay its own buttons over.
+ */
+export function headers(): Record<string, string> {
+  return {
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": "frame-ancestors 'none'",
+    "X-Frame-Options": "DENY",
+  };
+}
+
+export function loader({ request }: Route.LoaderArgs) {
   // Magic's publishable key: public by design, but deployment configuration, so it comes from the environment.
-  return { magicApiKey: process.env.MAGIC_API_KEY || null };
+  return {
+    magicApiKey: process.env.MAGIC_API_KEY || null,
+    // where a mobile app's social sign-in posts its session for the app
+    authApiUrl: resolveAuthApiUrl(process.env.AUTH_API_URL, new URL(request.url).host),
+  };
 }
 
 export async function action({ request }: Route.ActionArgs) {
@@ -84,10 +107,25 @@ function extractToken(authResultRaw: string): string | null {
  * the in-app wallet's, so a cancelled one keeps its own message and page.
  */
 export default function AuthCallbackRoute() {
-  const { magicApiKey } = useLoaderData<typeof loader>();
+  const { magicApiKey, authApiUrl } = useLoaderData<typeof loader>();
   const [params] = useSearchParams();
   const inApp = params.has("authResult") || params.has("next");
-  return inApp ? <InAppCallback /> : <MagicCallback magicApiKey={magicApiKey} />;
+  return inApp ? (
+    <InAppCallback />
+  ) : (
+    <MagicCallback
+      magicApiKey={magicApiKey}
+      mobileHandoff={(identity, signIn, onHandedOff) => (
+        <MobileHandoff
+          identity={identity}
+          signIn={signIn}
+          authApiUrl={authApiUrl}
+          onStartOver={() => window.location.assign(mobilePath(signIn))}
+          onHandedOff={onHandedOff}
+        />
+      )}
+    />
+  );
 }
 
 function InAppCallback() {
@@ -125,11 +163,10 @@ function InAppCallback() {
         walletAddress: address,
       });
       if (identity) {
-        await fetch(window.location.pathname, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token }),
-        }).catch(() => null);
+        // Sets the verified-wallet cookie; the navigation that follows reloads root's data with it.
+        await postAuthCallback({ token });
+        const referrer = signInReferrer(params) ?? referrerFromPath(next, window.location.origin) ?? readStoredReferrer();
+        if (referrer) await attributeInvitedSignIn(identity, referrer);
         navigate(next, { replace: true });
       } else {
         setError(auth.error ?? "Couldn't finish signing you in.");

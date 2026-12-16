@@ -1,15 +1,16 @@
 import { useId, useState } from 'react';
-import Button from '@ui/atoms/Button';
-import IconButton from '@ui/atoms/IconButton';
-import Popover from '@ui/atoms/Popover';
-import Toggle from '@ui/atoms/Toggle';
-import Tooltip from '@ui/atoms/Tooltip';
+import Button from '/@/atoms/Button';
+import IconButton from '/@/atoms/IconButton';
+import Popover from '/@/atoms/Popover';
+import Toggle from '/@/atoms/Toggle';
+import { Tooltip } from '@dcl/one-ui';
+import { LIGHT_REGULAR_TOOLTIP } from '/@/themes/tooltip';
 import {
   ChevronRightIcon,
   CloseIcon,
   ExpandMoreIcon,
   ThumbUpAltIcon,
-} from '@ui/atoms/icons-material';
+} from '/@/atoms/icons-material';
 
 import type { AiSharingView } from '/shared/types/ai';
 
@@ -45,7 +46,10 @@ export function SharingConsentCard({ sharing, onShareDecision, onShareNotNow }: 
     >
       <div className={styles.cardHeader}>
         <span className={chatStyles.billingTitle}>{t('editor.ai.sharing.card_title')}</span>
-        <Tooltip label={t('editor.ai.sharing.not_now')}>
+        <Tooltip
+          {...LIGHT_REGULAR_TOOLTIP}
+          label={t('editor.ai.sharing.not_now')}
+        >
           <IconButton
             size="small"
             className={styles.close}
@@ -115,7 +119,8 @@ export function SharingConsentCard({ sharing, onShareDecision, onShareNotNow }: 
 
 /**
  * Always visible while sharing is on, so it is never on without the creator seeing it. Opens two
- * switches: this chat (off also erases what it already shared) and every chat (off withdraws).
+ * switches: this chat (off also erases what it already shared, so it asks first when there is
+ * something to erase) and every chat (off withdraws).
  */
 export function SharingStatusChip({
   sharing,
@@ -123,9 +128,26 @@ export function SharingStatusChip({
   onSetConversationShared,
 }: SharingProps) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const [confirmingErase, setConfirmingErase] = useState(false);
+  const confirmId = useId();
   if (sharing?.status !== 'on') return null;
   const excluded = sharing.conversationExcluded;
-  const close = () => setAnchor(null);
+  const close = () => {
+    setAnchor(null);
+    setConfirmingErase(false);
+  };
+  const setThisChatShared = (shared: boolean) => {
+    // The switch reads off while the confirmation is open, but the chat is still shared: turning
+    // it back on is a cancel, not a write, unless the chat was excluded meanwhile elsewhere.
+    if (confirmingErase) {
+      if (!shared) return;
+      setConfirmingErase(false);
+      if (excluded) onSetConversationShared?.(true);
+      return;
+    }
+    if (!shared && sharing.conversationHasShared === true) setConfirmingErase(true);
+    else onSetConversationShared?.(shared);
+  };
   const label = excluded ? t('editor.ai.sharing.chip_excluded') : t('editor.ai.sharing.chip');
   return (
     <>
@@ -156,18 +178,52 @@ export function SharingStatusChip({
         placement="bottom-end"
         offset={6}
         bare
-        className={styles.menu}
       >
         <div
           role="group"
+          className={styles.menu}
           aria-label={t('editor.ai.sharing.chip_menu')}
         >
           <div className={styles.menuRow}>
             <MenuSwitch
               label={t('editor.ai.sharing.menu_share_chat')}
-              checked={!excluded}
-              onChange={checked => onSetConversationShared?.(checked)}
+              checked={!excluded && !confirmingErase}
+              onChange={setThisChatShared}
             />
+            {confirmingErase && (
+              <div
+                role="alertdialog"
+                aria-labelledby={`${confirmId}-text`}
+                className={styles.menuConfirm}
+              >
+                <p
+                  id={`${confirmId}-text`}
+                  className={styles.menuNote}
+                >
+                  {t('editor.ai.sharing.menu_chat_confirm')}
+                </p>
+                <div className={styles.menuConfirmActions}>
+                  <Button
+                    variant="secondary"
+                    tone="neutral"
+                    size="sm"
+                    onClick={() => setConfirmingErase(false)}
+                  >
+                    {t('editor.ai.sharing.menu_chat_confirm_no')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    tone="danger"
+                    onClick={() => {
+                      setConfirmingErase(false);
+                      onSetConversationShared?.(false);
+                    }}
+                  >
+                    {t('editor.ai.sharing.menu_chat_confirm_yes')}
+                  </Button>
+                </div>
+              </div>
+            )}
             {excluded && sharing.conversationHasShared === true && (
               <p className={styles.menuNote}>{t('editor.ai.sharing.menu_chat_erased')}</p>
             )}
@@ -247,6 +303,7 @@ export function TurnRating({
         const pressed = rating === value;
         return (
           <Tooltip
+            {...LIGHT_REGULAR_TOOLTIP}
             key={value}
             label={label}
           >

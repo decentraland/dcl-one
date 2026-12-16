@@ -48,3 +48,10 @@ export function cycleDayRange(cycle: Pick<Cycle, 'start_at' | 'end_at'>): DayRan
     to: utcDay(new Date(cycle.end_at).getTime() - DAY_MS),
   };
 }
+
+/**
+ * Formats a payout date as `Nov 15, 2026` in UTC, like the cycle labels.
+ * @param locale - a BCP 47 locale for the month name.
+ */
+export const formatPayoutDate = (date: Date, locale: string) =>
+  new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' }).format(date);

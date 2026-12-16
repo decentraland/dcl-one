@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router';
 import type { Scene } from '@dcl/schemas';
 
 import { tryCatch } from '/shared/try-catch';
@@ -67,6 +67,10 @@ export const useWorkspace = () => {
     dispatch(workspaceActions.updatePackages(project));
   }, []);
 
+  const updateSdk = useCallback((project: Project) => {
+    dispatch(workspaceActions.updateSdk(project));
+  }, []);
+
   const updateSdkSkills = useCallback((project: Project) => {
     dispatch(workspaceActions.updateSdkSkills(project));
   }, []);
@@ -127,6 +131,7 @@ export const useWorkspace = () => {
     unlistProjects,
     openFolder,
     updatePackages,
+    updateSdk,
     updateSdkSkills,
     updateProject,
     updateSceneJson,

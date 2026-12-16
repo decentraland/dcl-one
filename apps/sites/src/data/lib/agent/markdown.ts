@@ -1,8 +1,14 @@
-import { blogHref } from "@dcl/one-ui/apps/sites/blog/blogLinks";
-import { blogPostHref, type BlogArticle, type BlogCard, type BlogRichTextNode } from "@dcl/one-ui/apps/sites/blog/blogModel";
+import {
+  blogHref,
+  blogPostHref,
+  type BlogArticle,
+  type SitesBlogCard as BlogCard,
+  type BlogRichTextNode,
+} from "@dcl/one-ui";
 import type { Place } from "../catalyst/schema";
 import { playUrl } from "../catalyst/bases";
 import { eventOccurrence, eventCoords, formatEventWhen, type Event } from "../catalyst/places/events";
+import { placeHref } from "../catalyst/places/place-path";
 import type { ShopPageData } from "../shop/pages";
 import type { ProfileVM } from "../catalyst/social/profile";
 import { heroEventCards, hotspotCards, ritualCards, type HomeContent } from "../catalyst/landings/home";
@@ -301,7 +307,7 @@ export function placesIndexToMarkdown(list: Place[]): string {
       heading(2, p.title || "Untitled Place"),
       p.description ? clean(p.description) : "",
       facts ? `_${facts}_` : "",
-      `[View](/places/${encodeURIComponent(p.id)})`,
+      `[View](${placeHref(p)})`,
     ]);
   });
 
@@ -338,14 +344,6 @@ function eventLine(e: Event): string {
 }
 
 export function whatsOnToMarkdown(data: AgentWhatsOnData): string {
-  if (data.tab === "my") {
-    return joinBlocks([
-      heading(1, "My Hangouts"),
-      "Open My Hangouts in a browser and sign in to load your private hangout catalogue and manage authorized approvals.",
-      "[Open My Hangouts](/events?tab=my)",
-      "[Browse public hangouts](/events)",
-    ]);
-  }
   const live = data.live ?? [];
   const upcoming = data.upcoming ?? [];
   const blocks: string[] = [
@@ -355,6 +353,12 @@ export function whatsOnToMarkdown(data: AgentWhatsOnData): string {
   if (live.length) blocks.push(heading(2, "Live now"), live.map(eventLine).join("\n"));
   if (upcoming.length) blocks.push(heading(2, "Upcoming"), upcoming.map(eventLine).join("\n"));
   if (!live.length && !upcoming.length) blocks.push("_No events right now. Check back soon._");
+  if (data.tab === "my") {
+    blocks.push(
+      heading(2, "My Events"),
+      "Sign in in a browser to see the events you created, including those pending review: [Open My Events](/events?tab=my)",
+    );
+  }
 
   return joinBlocks(blocks);
 }
@@ -472,7 +476,7 @@ type ShopFacts = {
 };
 
 /**
- * A Shop page (ui3/src/shop) from its SSR head and the public facts its loader read. Prices are left
+ * A Shop page (src/features/shop) from its SSR head and the public facts its loader read. Prices are left
  * out: what an item costs, and in which currency, is the server's purchase offer, which the page shows.
  */
 export function shopPageToMarkdown(data: ShopPageData): string {

@@ -34,6 +34,16 @@ use crate::headless::scene_runtime_resources;
 /// The app, booted into `realm` (a catalyst root) with content resolved at `content_server`
 /// instead of the realm's advertised content server.
 pub fn offline_app(config: AppConfig, realm: &str, content_server: String) -> App {
+    offline_app_with_comms(config, realm, content_server, CommsPlugin)
+}
+
+/// Supply only the local scene state when an offline tool must never open a multiplayer session.
+pub fn offline_app_with_comms(
+    config: AppConfig,
+    realm: &str,
+    content_server: String,
+    comms: impl Plugin,
+) -> App {
     let mut app = App::new();
     app.add_plugins(
         DefaultPlugins
@@ -61,7 +71,8 @@ pub fn offline_app(config: AppConfig, realm: &str, content_server: String) -> Ap
             })
             .set(
                 bevy::gltf::GltfPlugin::default()
-                    .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri)),
+                    .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri))
+                    .with_image_path(std::sync::Arc::new(ipfs::ipfs_path::gltf_image_path)),
             )
             .disable::<WinitPlugin>()
             .set(LogPlugin {
@@ -74,7 +85,6 @@ pub fn offline_app(config: AppConfig, realm: &str, content_server: String) -> Ap
                 preview: false,
                 starting_realm: Some(map_realm_name(realm)),
                 content_server_override: Some(content_server),
-                assets_root: Default::default(),
                 num_slots: config.max_concurrent_remotes,
             })
             .add_before::<IpfsIoPlugin>(NftReaderPlugin),
@@ -87,7 +97,12 @@ pub fn offline_app(config: AppConfig, realm: &str, content_server: String) -> Ap
         load: config.scene_load_distance,
         unload: config.scene_unload_extra_distance,
         load_imposter: 0.0,
+        // the live keep ring alone, as headless: this app renders avatars and has no use for
+        // the stand-ins' rings
+        ring: config.ring_range(false),
+        stand_ins: false,
     });
+    app.insert_resource(config.audio.clone());
     app.insert_resource(config);
 
     app.configure_sets(Startup, SetupSets::Init.before(SetupSets::Main));
@@ -102,7 +117,7 @@ pub fn offline_app(config: AppConfig, realm: &str, content_server: String) -> Ap
         .add_plugins(SceneBoundPlugin)
         .add_plugins(SceneRunnerPlugin)
         .add_plugins(crate::client_window_focus::ClientWindowFocusPlugin)
-        .add_plugins(CommsPlugin)
+        .add_plugins(comms)
         .add_plugins(RestrictedActionsPlugin)
         .add_plugins(DclImposterPlugin {
             zip_output: None,
@@ -120,6 +135,7 @@ pub fn offline_app(config: AppConfig, realm: &str, content_server: String) -> Ap
         // noon, in seconds since midnight
         .insert_resource(TimeOfDay {
             time: 12.0 * 3600.0,
+            ..Default::default()
         })
         .insert_resource(DiscardPlayerUpdates(true));
 

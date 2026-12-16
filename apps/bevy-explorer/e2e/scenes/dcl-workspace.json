@@ -65,6 +65,12 @@
     },
     {
       "path": "environment"
+    },
+    {
+      "path": "material-fidelity"
+    },
+    {
+      "path": "placed-colliders"
     }
   ]
 }

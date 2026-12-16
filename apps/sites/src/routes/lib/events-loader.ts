@@ -17,6 +17,7 @@ import {
 } from "@/core/lib/telemetry/page-loader";
 import { detectPlatform } from "@/features/download/options";
 import { TAB_PARAM } from "@/features/events/view";
+import { calendarBound } from "@/features/events/date-range";
 
 /** The /events loader, outside the route module so its server-rendering tests run it in a browser environment too. */
 
@@ -38,27 +39,20 @@ export async function loadEventsPage(
     ? new URL(configured).origin
     : url.origin;
   const now = Date.now();
-  if (url.searchParams.get(TAB_PARAM) === "my") {
-    return wrap({
-      tab: "my" as const,
-      sid,
-      platform,
-      origin,
-      now,
-      unavailable: false,
-      dehydratedState: null,
-    });
-  }
+  // My Events is a section of the same page: Live Now, Upcoming and the calendar still render around it.
+  const tab = url.searchParams.get(TAB_PARAM) === "my" ? ("my" as const) : null;
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   const eventId = readEventId(url.searchParams);
   const place = eventId ? null : readPlaceTarget(url.searchParams);
+  // The read's key does not depend on the zone: the page asks for the same one after hydration.
+  const bound = calendarBound(url.searchParams, now);
   // A visitor who leaves stops the page's upstream reads: cancelling aborts each query's own signal.
   const stop = () => void client.cancelQueries();
   request.signal.addEventListener("abort", stop, { once: true });
   const [calendar] = await Promise.allSettled([
-    client.fetchQuery(calendarQuery()),
+    client.fetchQuery(calendarQuery(bound)),
     client.prefetchQuery(liveNowQuery()),
     client.prefetchQuery(upcomingQuery()),
     eventId ? client.prefetchQuery(eventDetailQuery(eventId)) : null,
@@ -77,8 +71,9 @@ export async function loadEventsPage(
     shouldDehydrateQuery: (query) => query.state.status === "success",
   });
   client.clear();
+  // Covers are rewritten against the origin the browser loaded this page from, which PUBLIC_CATALYST_URL may not be.
   return wrap(
-    { tab: null, sid, platform, origin, now, unavailable, dehydratedState },
+    { tab, sid, platform, origin, pageOrigin: url.origin, now, unavailable, dehydratedState },
     { status: unavailable ? 503 : 200 },
   );
 }

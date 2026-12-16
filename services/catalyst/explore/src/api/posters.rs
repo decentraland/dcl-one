@@ -18,6 +18,9 @@
 //! Local uploads (`origin = 'local'`, the old `<sha256>.<ext>` names) are
 //! rows of the same index, written by the events write routes.
 
+// Decodes untrusted input: malformed bytes must not panic.
+#![deny(clippy::indexing_slicing, clippy::expect_used)]
+
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -65,7 +68,7 @@ pub fn valid_file(file: &str) -> bool {
     let bytes = file.as_bytes();
     !bytes.is_empty()
         && bytes.len() <= 200
-        && bytes[0].is_ascii_alphanumeric()
+        && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
         && bytes
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
@@ -79,7 +82,9 @@ pub fn sniff(body: &[u8]) -> Option<&'static str> {
         Some("image/jpeg")
     } else if body.starts_with(b"GIF87a") || body.starts_with(b"GIF89a") {
         Some("image/gif")
-    } else if body.len() >= 12 && &body[..4] == b"RIFF" && &body[8..12] == b"WEBP" {
+    } else if body.get(..4) == Some(b"RIFF".as_slice())
+        && body.get(8..12) == Some(b"WEBP".as_slice())
+    {
         Some("image/webp")
     } else {
         None
@@ -95,7 +100,7 @@ fn avif_file_type(body: &[u8]) -> bool {
     if &header[4..] != b"ftyp" {
         return false;
     }
-    let size = u32::from_be_bytes(header[..4].try_into().unwrap());
+    let size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
     let (size, offset) = if size == 1 {
         let Some(extended) = body.get(8..16).and_then(|bytes| bytes.try_into().ok()) else {
             return false;
@@ -174,10 +179,11 @@ async fn lookup(state: &Shared, kind: Kind, file: &str) -> anyhow::Result<Option
     let Some((cid, content_type)) = row else {
         return Ok(None);
     };
-    match state
-        .content
-        .storage
-        .retrieve(&cid)
+    let Some(checked) = state.content.storage.check(&cid).await? else {
+        return Ok(Some(Served::Miss));
+    };
+    match checked
+        .retrieve()
         .await
         .context("reading the poster blob")?
     {
@@ -206,7 +212,7 @@ pub async fn serve(state: &Shared, kind: Kind, file: &str) -> anyhow::Result<Ser
         return Ok(Served::Miss);
     }
     let lock = state.posters.locks.claim(&key);
-    let result = async {
+    async {
         let _guard = lock.lock().await;
         if let Some(hit) = lookup(state, kind, file).await? {
             return Ok(hit);
@@ -238,10 +244,13 @@ pub async fn serve(state: &Shared, kind: Kind, file: &str) -> anyhow::Result<Ser
                 .bind(file)
                 .bind(&cid)
                 .bind(content_type)
-                .bind(body.len() as i64)
+                .bind(crate::casts::len_i64(body.len()))
                 .execute(&state.pool)
                 .await
                 .context("recording explore.poster")?;
+                if storage.check(&cid).await?.is_none() {
+                    return Ok(Served::Miss);
+                }
                 Ok(Served::Hit { body, content_type: content_type.to_owned(), cid })
             }
             Conditional::Missing(_) => {
@@ -251,8 +260,7 @@ pub async fn serve(state: &Shared, kind: Kind, file: &str) -> anyhow::Result<Ser
             Conditional::NotModified => anyhow::bail!("{} answered 304 to an unconditional GET", mirror::shown(&url)),
         }
     }
-    .await;
-    result
+    .await
 }
 
 fn not_found() -> Response {
@@ -292,7 +300,16 @@ async fn answer(state: Shared, kind: Kind, file: String) -> Response {
         Err(e) => {
             tracing::warn!(kind = kind.as_str(), file, error = %format!("{e:#}"), "poster read-through failed");
             (
-                StatusCode::BAD_GATEWAY,
+                if e.downcast_ref::<crate::storage::StorageError>()
+                    .is_some_and(|error| {
+                        matches!(error, crate::storage::StorageError::Authority(_))
+                    })
+                {
+                    StatusCode::SERVICE_UNAVAILABLE
+                } else {
+                    StatusCode::BAD_GATEWAY
+                },
+                [(header::CACHE_CONTROL, "no-store")],
                 axum::Json(json!({ "ok": false, "error": "the poster bucket could not be read" })),
             )
                 .into_response()
@@ -318,6 +335,60 @@ pub fn routes() -> Router<Shared> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stored_posters_use_one_authority_statement_and_sql_failure_is_uncacheable() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let state = super::super::tests::node_on_pool_state(
+            super::super::Settings::for_tests(super::super::Sources::defaults()),
+            pool.clone(),
+        )
+        .await;
+        let authority = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*pool.connect_options()).clone())
+            .await
+            .unwrap();
+        state
+            .content
+            .storage
+            .denylist()
+            .bind_authority(authority.clone());
+        let body = Bytes::from_static(b"poster bytes");
+        let cid = crate::auth::hash::hash_bytes_v1(&body);
+        state.content.storage.store(&cid, body).await.unwrap();
+        sqlx::query("INSERT INTO explore.poster(kind,file,blob_cid,content_type,byte_size,origin,fetched_at) VALUES('poster','authority.png',$1,'image/png',12,'upstream',now())")
+            .bind(&cid).execute(&pool).await.unwrap();
+        let before = state.content.storage.denylist().authority_statement_count();
+        let response = answer(state.clone(), Kind::Poster, "authority.png".into()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            state.content.storage.denylist().authority_statement_count() - before,
+            1
+        );
+        sqlx::query("INSERT INTO content.denylist(id,added_by) VALUES($1,'test')")
+            .bind(&cid)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            answer(state.clone(), Kind::Poster, "authority.png".into())
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        sqlx::query("DELETE FROM content.denylist WHERE id=$1")
+            .bind(&cid)
+            .execute(&pool)
+            .await
+            .unwrap();
+        authority.close().await;
+        let response = answer(state, Kind::Poster, "authority.png".into()).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    }
 
     #[test]
     fn file_names_are_one_plain_segment() {

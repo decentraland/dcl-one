@@ -4,10 +4,21 @@ use super::types::*;
 
 pub(super) fn should_validate_face_thumbnail(
     entity: &Entity,
-    files: &HashMap<String, bytes::Bytes>,
+    files: &HashMap<String, UploadedFile>,
+) -> bool {
+    validates_up_to_adr290_optionality(entity, files, adr_timestamps::ADR_45)
+}
+
+/// Upstream `validateUpToADR290OptionalityTimestamp(from, ..)`: from `from`
+/// until ADR-290 is optional, then in the optional window only for profiles
+/// that still carry content, uploads or snapshots.
+pub(super) fn validates_up_to_adr290_optionality(
+    entity: &Entity,
+    files: &HashMap<String, UploadedFile>,
+    from: Timestamp,
 ) -> bool {
     let ts = entity.timestamp;
-    if (adr_timestamps::ADR_45..adr_timestamps::ADR_290_OPTIONAL).contains(&ts) {
+    if (from..adr_timestamps::ADR_290_OPTIONAL).contains(&ts) {
         return true;
     }
     if (adr_timestamps::ADR_290_OPTIONAL..adr_timestamps::ADR_290_REJECTED).contains(&ts) {
@@ -28,6 +39,7 @@ pub(super) fn should_validate_face_thumbnail(
 pub(super) fn validate_profile_wearable_urns(
     metadata: &serde_json::Value,
     timestamp: Timestamp,
+    synced: bool,
 ) -> Result<(), String> {
     if let Some(avatars) = metadata.get("avatars").and_then(|v| v.as_array()) {
         for avatar in avatars {
@@ -55,6 +67,16 @@ pub(super) fn validate_profile_wearable_urns(
                                  The URN must include the tokenId."
                             ));
                         }
+                        if !synced
+                            && timestamp >= adr_timestamps::THIRD_PARTY_ITEM_URN
+                            && parsed.is_third_party_without_nft()
+                        {
+                            return Err(format!(
+                                "Wearable pointer {pointer} should be a third-party item linked \
+                                 to an NFT. The URN must include the NFT network, contract and \
+                                 tokenId."
+                            ));
+                        }
                     }
                 }
             }
@@ -66,6 +88,7 @@ pub(super) fn validate_profile_wearable_urns(
 pub(super) fn validate_profile_emote_urns(
     metadata: &serde_json::Value,
     timestamp: Timestamp,
+    synced: bool,
 ) -> Result<(), String> {
     if let Some(avatars) = metadata.get("avatars").and_then(|v| v.as_array()) {
         for avatar in avatars {
@@ -92,10 +115,19 @@ pub(super) fn validate_profile_emote_urns(
                                  The URN must include the tokenId."
                             ));
                         }
+                        if !synced
+                            && timestamp >= adr_timestamps::THIRD_PARTY_ITEM_URN
+                            && parsed.is_third_party_without_nft()
+                        {
+                            return Err(format!(
+                                "Emote pointer {urn} should be a third-party item linked to an \
+                                 NFT. The URN must include the NFT network, contract and tokenId."
+                            ));
+                        }
                     }
 
-                    if let Some(slot) = emote.get("slot").and_then(|s| s.as_i64())
-                        && !(0..=9).contains(&slot)
+                    if let Some(slot) = emote.get("slot").and_then(|s| s.as_f64())
+                        && !(0.0..=9.0).contains(&slot)
                     {
                         return Err(format!(
                             "The slot {slot} of the emote must be a number between \
@@ -109,12 +141,30 @@ pub(super) fn validate_profile_emote_urns(
     Ok(())
 }
 
+/// A slot's identity in a uniqueness set: `1`, `1.0` and `1e0` are one slot.
+pub(super) fn slot_key(slot: f64) -> u64 {
+    (slot + 0.0).to_bits()
+}
+
 /// Whether `avatar.snapshots` is truthy as the reference reads it
 /// (`if (avatar.avatar?.snapshots)`): absent, `null`, `false`, `0` and `""`
 /// are not snapshots, so a profile that serializes `"snapshots": null` passes.
 pub(super) fn avatar_has_snapshots(avatar: &serde_json::Value) -> bool {
+    is_truthy(avatar.get("avatar").and_then(|a| a.get("snapshots")))
+}
+
+/// Whether `avatar.snapshots.face256` and `.body` are both truthy.
+pub(super) fn avatar_has_face_and_body(avatar: &serde_json::Value) -> bool {
+    let snapshots = avatar.get("avatar").and_then(|a| a.get("snapshots"));
+    ["face256", "body"]
+        .into_iter()
+        .all(|key| is_truthy(snapshots.and_then(|s| s.get(key))))
+}
+
+/// JS truthiness of an optional JSON value.
+fn is_truthy(value: Option<&serde_json::Value>) -> bool {
     use serde_json::Value;
-    match avatar.get("avatar").and_then(|a| a.get("snapshots")) {
+    match value {
         None | Some(Value::Null) | Some(Value::Bool(false)) => false,
         Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
         Some(Value::String(s)) => !s.is_empty(),
@@ -122,15 +172,47 @@ pub(super) fn avatar_has_snapshots(avatar: &serde_json::Value) -> bool {
     }
 }
 
+/// Upstream `profileHasEmotes`: some avatar's `emotes` is truthy, so
+/// `"emotes": null` on every avatar has none while `[]` counts.
 pub(super) fn profile_has_emotes(metadata: &serde_json::Value) -> bool {
-    if let Some(avatars) = metadata.get("avatars").and_then(|v| v.as_array()) {
-        for avatar in avatars {
-            if avatar.get("avatar").and_then(|a| a.get("emotes")).is_some() {
-                return true;
-            }
-        }
-    }
-    false
+    metadata
+        .get("avatars")
+        .and_then(|v| v.as_array())
+        .is_some_and(|avatars| {
+            avatars
+                .iter()
+                .any(|avatar| is_truthy(avatar.get("avatar").and_then(|a| a.get("emotes"))))
+        })
+}
+
+/// Upstream `correspondsToASnapshot`: the file name without its last
+/// extension (`/\.[^/.]+$/`) is a snapshot key of some avatar whose value is
+/// `hash`.
+pub(super) fn corresponds_to_a_snapshot(
+    file: &str,
+    hash: &str,
+    metadata: &serde_json::Value,
+) -> bool {
+    let name = match file.rfind('.') {
+        Some(dot) if dot + 1 < file.len() && !file[dot + 1..].contains('/') => &file[..dot],
+        _ => file,
+    };
+    metadata
+        .get("avatars")
+        .and_then(|v| v.as_array())
+        .is_some_and(|avatars| {
+            avatars.iter().any(|avatar| {
+                avatar
+                    .get("avatar")
+                    .and_then(|a| a.get("snapshots"))
+                    .and_then(|s| s.as_object())
+                    .is_some_and(|snapshots| {
+                        snapshots
+                            .get(name)
+                            .is_some_and(|v| v.as_str() == Some(hash))
+                    })
+            })
+        })
 }
 
 fn is_old_emote(s: &str) -> bool {
@@ -286,6 +368,8 @@ mod tests {
         assert!(!is_relative_thumbnail_path("thumb\u{0}nail.png"));
         assert!(!is_relative_thumbnail_path("thumb\u{1b}nail.png"));
         assert!(!is_relative_thumbnail_path("\u{feff}thumbnail.png"));
+        assert!(!is_relative_thumbnail_path("\u{a0}thumbnail.png"));
+        assert!(!is_relative_thumbnail_path("thumbnail.png\u{3000}"));
     }
 
     #[test]
@@ -313,10 +397,10 @@ mod schema_27_2_tests {
         let metadata = serde_json::json!({"avatars": [{"avatar": {"emotes": [
             {"slot": 0, "urn": "urn:decentraland:off-chain:base-scene-emotes:wave"}
         ]}}]});
-        assert!(validate_profile_emote_urns(&metadata, 1_800_000_000_000).is_ok());
+        assert!(validate_profile_emote_urns(&metadata, 1_800_000_000_000, false).is_ok());
         let mut invalid = metadata;
         invalid["avatars"][0]["avatar"]["emotes"][0]["slot"] = serde_json::json!(10);
-        assert!(validate_profile_emote_urns(&invalid, 1_800_000_000_000).is_err());
+        assert!(validate_profile_emote_urns(&invalid, 1_800_000_000_000, false).is_err());
     }
 }
 
@@ -346,11 +430,11 @@ mod urn_rule_tests {
             "urn:decentraland:polygon:collections-v2:0x1:1:2",
         ] {
             assert!(
-                validate_profile_wearable_urns(&wearing(urn), AFTER_244).is_err(),
+                validate_profile_wearable_urns(&wearing(urn), AFTER_244, false).is_err(),
                 "{urn:?}"
             );
             assert!(
-                validate_profile_emote_urns(&emoting(urn), AFTER_244).is_err(),
+                validate_profile_emote_urns(&emoting(urn), AFTER_244, false).is_err(),
                 "{urn:?}"
             );
         }
@@ -368,11 +452,11 @@ mod urn_rule_tests {
             "hat".to_string(),
         ] {
             assert!(
-                validate_profile_wearable_urns(&wearing(&urn), AFTER_244).is_ok(),
+                validate_profile_wearable_urns(&wearing(&urn), AFTER_244, false).is_ok(),
                 "{urn}"
             );
             assert!(
-                validate_profile_emote_urns(&emoting(&urn), AFTER_244).is_ok(),
+                validate_profile_emote_urns(&emoting(&urn), AFTER_244, false).is_ok(),
                 "{urn}"
             );
         }
@@ -387,21 +471,60 @@ mod urn_rule_tests {
             "dcl://halloween_2019/bride_of_frankie_earring".to_string(),
         ] {
             assert!(
-                validate_profile_wearable_urns(&wearing(&urn), AFTER_244).is_err(),
+                validate_profile_wearable_urns(&wearing(&urn), AFTER_244, false).is_err(),
                 "{urn}"
             );
             assert!(
-                validate_profile_emote_urns(&emoting(&urn), AFTER_244).is_err(),
+                validate_profile_emote_urns(&emoting(&urn), AFTER_244, false).is_err(),
                 "{urn}"
             );
             assert!(
-                validate_profile_wearable_urns(&wearing(&urn), BEFORE_244).is_ok(),
+                validate_profile_wearable_urns(&wearing(&urn), BEFORE_244, false).is_ok(),
                 "{urn}"
             );
             assert!(
-                validate_profile_emote_urns(&emoting(&urn), BEFORE_244).is_ok(),
+                validate_profile_emote_urns(&emoting(&urn), BEFORE_244, false).is_ok(),
                 "{urn}"
             );
         }
+    }
+
+    #[test]
+    fn third_party_items_need_their_nft_from_the_cutoff() {
+        const FROM: Timestamp = adr_timestamps::THIRD_PARTY_ITEM_URN;
+        for urn in [
+            "urn:decentraland:matic:collections-thirdparty:tp:col:hat",
+            "urn:decentraland:matic:collections-thirdparty:tp:col",
+            "urn:decentraland:matic:collections-thirdparty:tp",
+        ] {
+            assert!(validate_profile_wearable_urns(&wearing(urn), FROM, true).is_ok());
+            assert!(validate_profile_emote_urns(&emoting(urn), FROM, true).is_ok());
+            assert_eq!(
+                validate_profile_wearable_urns(&wearing(urn), FROM, false),
+                Err(format!(
+                    "Wearable pointer {urn} should be a third-party item linked to an NFT. \
+                     The URN must include the NFT network, contract and tokenId."
+                ))
+            );
+            assert_eq!(
+                validate_profile_emote_urns(&emoting(urn), FROM, false),
+                Err(format!(
+                    "Emote pointer {urn} should be a third-party item linked to an NFT. \
+                     The URN must include the NFT network, contract and tokenId."
+                ))
+            );
+            assert!(
+                validate_profile_wearable_urns(&wearing(urn), FROM - 1, false).is_ok(),
+                "{urn}"
+            );
+            assert!(
+                validate_profile_emote_urns(&emoting(urn), FROM - 1, false).is_ok(),
+                "{urn}"
+            );
+        }
+        let linked =
+            format!("urn:decentraland:matic:collections-thirdparty:tp:col:hat:matic:{C}:5");
+        assert!(validate_profile_wearable_urns(&wearing(&linked), FROM, false).is_ok());
+        assert!(validate_profile_emote_urns(&emoting(&linked), FROM, false).is_ok());
     }
 }

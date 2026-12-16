@@ -1,13 +1,16 @@
-import Button from '@ui/atoms/Button';
-import IconButton from '@ui/atoms/IconButton';
-import { CloseIcon, InfoOutlinedIcon } from '@ui/atoms/icons-material';
-import Text from '@ui/atoms/Text';
+import { useCallback, useEffect } from 'react';
+import Button from '/@/atoms/Button';
+import IconButton from '/@/atoms/IconButton';
+import Spinner from '/@/atoms/Spinner';
+import { CloseIcon, InfoOutlinedIcon } from '/@/atoms/icons-material';
+import Text from '/@/atoms/Text';
 
 import { t } from '/@/modules/store/translation/utils';
 import InfluencePng from '/assets/images/influence.png';
 
 import { actions } from '/@/modules/store/settings';
-import { useDispatch } from '#store';
+import { analytics } from '#preload';
+import { useDispatch, useSelector } from '#store';
 import { Modal } from '../index';
 import { Row } from '../../Row';
 import './styles.css';
@@ -20,6 +23,17 @@ interface Props {
 
 export function UpdateAvailableModal({ open, onClose, version }: Props) {
   const dispatch = useDispatch();
+  const installing = useSelector(state => state.settings.installingUpdate);
+
+  useEffect(() => {
+    if (open) void analytics.track('Update Prompt', { action: 'shown', version });
+  }, [open]);
+
+  const handleDismiss = useCallback(() => {
+    void analytics.track('Update Prompt', { action: 'dismiss', version });
+    onClose();
+  }, [onClose, version]);
+
   return (
     <Modal
       size="tiny"
@@ -29,7 +43,7 @@ export function UpdateAvailableModal({ open, onClose, version }: Props) {
         <div className="CloseButtonContainer">
           <IconButton
             aria-label={t('modal.close')}
-            onClick={onClose}
+            onClick={handleDismiss}
           >
             <CloseIcon fontSize="medium" />
           </IconButton>
@@ -50,11 +64,24 @@ export function UpdateAvailableModal({ open, onClose, version }: Props) {
             <Button
               variant="primary"
               className="actionButton"
+              disabled={installing}
+              aria-busy={installing}
+              startIcon={
+                installing ? (
+                  <Spinner
+                    size={16}
+                    color="inherit"
+                  />
+                ) : undefined
+              }
               onClick={() => {
+                void analytics.track('Update Prompt', { action: 'install', version });
                 dispatch(actions.installUpdate());
               }}
             >
-              {t('modal.app_settings.update.install')}
+              {installing
+                ? t('modal.app_settings.update.installing')
+                : t('modal.app_settings.update.install')}
             </Button>
             <Row className="update-settings__message-container">
               <InfoOutlinedIcon />

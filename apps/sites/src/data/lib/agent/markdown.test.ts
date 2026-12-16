@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { describe, expect, it } from "vitest";
 
-import type { BlogArticle, BlogCard } from "@dcl/one-ui/apps/sites/blog/blogModel";
+import type { BlogArticle, SitesBlogCard as BlogCard } from "@dcl/one-ui";
 
 import { FIRST_POST_BODY } from "../blog/cms.test-utils";
 import type { Place } from "../catalyst/schema";
@@ -270,6 +270,11 @@ describe("placesIndexToMarkdown", () => {
     expect(md).toContain("[View](/places/abc-123)");
     expect(md).not.toMatch(NO_HTML);
   });
+
+  it("links a World to its World page by name", () => {
+    const md = placesIndexToMarkdown([makePlace({ id: "party.dcl.eth", title: "Party", world: true, world_name: "Party.dcl.eth" })]);
+    expect(md).toContain("[View](/places/world/party.dcl.eth)");
+  });
 });
 
 describe("discoverToMarkdown", () => {
@@ -393,6 +398,15 @@ describe("whatsOnToMarkdown", () => {
     const md = whatsOnToMarkdown({ live: [], upcoming: [] });
     expect(md).toContain("0 live now, 0 upcoming.");
     expect(md).toContain("No events right now");
+    expect(md).not.toContain("## My Events");
+  });
+
+  it("keeps the public listing and adds the sign-in pointer for My Events", () => {
+    const md = whatsOnToMarkdown({ live: [], upcoming: [], tab: "my" });
+    expect(md.startsWith("# What's On in Decentraland")).toBe(true);
+    expect(md).toContain("## My Events");
+    expect(md).toContain("[Open My Events](/events?tab=my)");
+    expect(md).not.toContain("My Hangouts");
   });
 });
 

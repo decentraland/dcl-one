@@ -12,7 +12,7 @@ import {
   EventRecordSchema,
 } from "../generated-schemas/events";
 import { warnInvalid } from "../warn";
-import { readCopy, type CopyStamp } from "@ui/data/copyAsOf";
+import { readCopy, type CopyStamp } from "@web-core/freshness/copyAsOf";
 import type { EventAttendeeRecord as RsEventAttendee } from "@catalyst-api/events/EventAttendeeRecord";
 import type { ApiData as RsApiOk } from "@catalyst-api/places/ApiData";
 import type { EventCategoryRecord as RsEventCategory } from "@catalyst-api/events/EventCategoryRecord";
@@ -57,6 +57,8 @@ export type Event = {
   rejected?: boolean;
   deleted_by_user?: boolean;
   deleted_by_admin?: boolean;
+  /** The community hosting the event, if any. */
+  community_id?: string | null;
 };
 
 export type EventCategory = {
@@ -105,6 +107,8 @@ type FetchEventsParams = {
   from?: string;
   to?: string;
   recurrent?: boolean;
+  /** Every stored date of a recurring event rather than its next ten; the list then serves at most 25 a page. */
+  with_recurrent_dates?: boolean;
   with_connected_users?: boolean;
   limit?: number;
   offset?: number;
@@ -157,6 +161,7 @@ async function fetchEventRows(
       from: params.from,
       to: params.to,
       recurrent: params.recurrent,
+      with_recurrent_dates: params.with_recurrent_dates,
       with_connected_users: params.with_connected_users,
       limit: params.limit,
       offset: params.offset,

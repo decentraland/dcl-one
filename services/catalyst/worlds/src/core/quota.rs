@@ -21,7 +21,7 @@ use sqlx::Row;
 
 use crate::comms::world_identity::WorldName;
 use crate::policy::WorldLimits;
-use crate::shared::identity::Address;
+use crate::shared::identity::{Address, AuthorityNotEstablished};
 
 use super::CoreState;
 
@@ -167,7 +167,10 @@ pub async fn wallet_usage<'e>(
 pub enum CapError {
     /// Nobody holds the world's NAME (the old `WorldOwnerNotFoundError`).
     OwnerNotFound,
-    /// The allowance or the owner could not be read right now.
+    /// The NAME authority could not establish the world's owner or the
+    /// NAMEs that owner holds: refused as the permission check refuses it.
+    Authority(AuthorityNotEstablished),
+    /// The allowance could not be read right now.
     Unavailable(String),
 }
 
@@ -230,11 +233,28 @@ pub async fn recheck_charge(
 impl CoreState {
     /// The DCL world keys `wallet` holds now; `None` without a names reader.
     pub async fn held_worlds(&self, wallet: &Address) -> Result<Option<Vec<String>>, String> {
-        let labels = self
-            .policy
-            .held_name_labels(wallet)
+        self.held_worlds_using(None, wallet).await
+    }
+
+    /// [`Self::held_worlds`], read on `conn` when given (a session the caller
+    /// holds, never a second pool connection).
+    pub async fn held_worlds_using(
+        &self,
+        conn: Option<&mut sqlx::PgConnection>,
+        wallet: &Address,
+    ) -> Result<Option<Vec<String>>, String> {
+        self.held_world_keys_using(conn, wallet)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())
+    }
+
+    /// [`Self::held_worlds_using`] with the authority's own refusal.
+    async fn held_world_keys_using(
+        &self,
+        conn: Option<&mut sqlx::PgConnection>,
+        wallet: &Address,
+    ) -> Result<Option<Vec<String>>, AuthorityNotEstablished> {
+        let labels = self.policy.held_name_labels_using(conn, wallet).await?;
         Ok(labels.map(|labels| labels.iter().map(|l| format!("{l}.dcl.eth")).collect()))
     }
 
@@ -296,7 +316,7 @@ impl CoreState {
                 Some(conn) => self.policy.current_owner_on(conn, world).await,
                 None => self.policy.current_owner(world).await,
             }
-            .map_err(|e| CapError::Unavailable(e.to_string()))?
+            .map_err(CapError::Authority)?
             .ok_or(CapError::OwnerNotFound)?,
         };
         // No allowance source: nothing to re-check, so no wallet lock.
@@ -312,9 +332,9 @@ impl CoreState {
             .await
             .map_err(CapError::Unavailable)?;
         let mut held = self
-            .held_worlds(&owner)
+            .held_world_keys_using(conn.as_deref_mut(), &owner)
             .await
-            .map_err(CapError::Unavailable)?;
+            .map_err(CapError::Authority)?;
         // `owner` was resolved as this world's holder.
         if let Some(held) = held.as_mut()
             && !held.iter().any(|h| h == world.key())
@@ -398,6 +418,7 @@ impl CoreState {
                 .send(&mut tx, std::slice::from_ref(&notice))
                 .await?;
             tx.commit().await?;
+            crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
             Ok::<_, sqlx::Error>(Some(created_at))
         };
         let Some(created_at) = write.await.map_err(|e| e.to_string())? else {
@@ -446,6 +467,7 @@ impl CoreState {
                 .await
                 .map_err(|e| e.to_string())?;
             tx.commit().await.map_err(|e| e.to_string())?;
+            crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
             Ok::<_, String>(true)
         }
         .await;
@@ -490,18 +512,29 @@ impl CoreState {
             .collect();
         self.notices.send(&mut tx, &notices).await?;
         tx.commit().await?;
+        if !notices.is_empty() {
+            crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
+        }
         if !rows.is_empty() {
             tracing::info!(lifted = rows.len(), "stale quota blocks lifted");
         }
         Ok(rows.len() as u64)
     }
 
-    /// The 12-hourly quota pass (the old update-owner job's second step):
-    /// every stored owner and live holder of a local DCL world with a scene is blocked when over
-    /// its allowance; blocks this pass did not refresh are lifted, except
-    /// those of owners it failed to evaluate.
+    /// With unlimited allowances and no existing blocks, the twelve-hourly pass
+    /// ends after one existence check. Otherwise it checks stored owners and live
+    /// holders of local DCL worlds with scenes, blocking those over their allowance.
+    /// It lifts stale blocks except for owners it could not evaluate.
     pub async fn quota_pass(&self) -> anyhow::Result<()> {
         let started = chrono::Utc::now().naive_utc();
+        if !self.allowance.is_limited()
+            && !sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM worlds.quota_blocks)")
+                .fetch_one(&self.pool)
+                .await?
+        {
+            tracing::debug!("skipping quota scan with unlimited allowances and no blocks");
+            return Ok(());
+        }
         let rows: Vec<(String, Option<String>)> = sqlx::query_as(
             "SELECT w.name, w.owner FROM worlds.worlds w \
               WHERE w.mirror_source IS NULL \

@@ -68,6 +68,7 @@ impl Plugin for PerformanceMonitoringPlugin {
                     ("Frame duration (ms)", "frameMs"),
                     ("GPU frame time (ms)", "gpuFrameMs"),
                     ("Target frame rate (FPS)", "targetFps"),
+                    ("VSync", "vsync"),
                     ("Sampling", "sampling.status"),
                     ("Sampling paused because", "sampling.pausedReason"),
                     ("Sampled seconds in progress", "inProgressSample.sampledSeconds"),
@@ -160,7 +161,8 @@ pub(crate) struct PerformanceMeasurementPlugin;
 
 impl Plugin for PerformanceMeasurementPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(frame_inputs::FrameInputs::new())
+        app.init_resource::<common::perf::SamplingPause>()
+            .insert_resource(frame_inputs::FrameInputs::new())
             .insert_resource(populating_sample::PerformancePopulatingSample::new())
             .insert_resource(frame_time_breakdown::MainWorldFrameTimer::new())
             .insert_resource(FrameTimeBreakdown {

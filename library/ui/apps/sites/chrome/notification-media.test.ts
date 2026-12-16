@@ -1,42 +1,75 @@
 import { describe, expect, it } from 'vitest'
-import { notificationArtwork, notificationMedia } from './notification-media'
-import mainnet from '../assets/notifications/ManaMainnet.svg'
+import {
+  NotificationsDefault,
+  NotificationsFriend,
+  NotificationsItemAirdropped,
+  NotificationsReward,
+  NotificationsWorldUnaccessible
+} from '../../../foundations/icons/notifications'
+import { notificationIcon, notificationMedia } from './notification-media'
+
 const image = 'https://example.org/item.png'
-describe('notification media', () => {
-  it.each(['events_started', 'events_starts_soon', 'rental_started'] as const)(
-    'uses standalone artwork for %s',
-    (type) => {
-      expect(notificationMedia(type, {}, image)).toEqual({
-        image: notificationArtwork[type],
-        standalone: true
-      })
-    }
-  )
-  it.each(['reward_assignment', 'item_sold', 'referral_new_tier_reached'] as const)(
-    'badges the supplied item or tier image for %s',
-    (type) => {
-      expect(notificationMedia(type, {}, image)).toEqual({
-        image,
-        badge: notificationArtwork[type]
-      })
-      expect(notificationMedia(type, {}, null)).toEqual({
-        image: notificationArtwork[type],
-        standalone: true
-      })
-    }
-  )
-  it('uses the network and permission from the notification', () => {
-    expect(notificationMedia('royalties_earned', { network: 'ethereum' }, image).badge).toBe(
-      mainnet
+
+describe('notificationMedia', () => {
+  describe('when a notification about content carries an HTTPS image', () => {
+    it.each(['item_sold', 'reward_assignment', 'social_service_friendship_request'])(
+      'should draw the image for %s',
+      (type) => {
+        expect(notificationMedia(type, image)).toEqual({ image })
+      }
     )
-    expect(
-      notificationMedia('worlds_permission_revoked', { permissions: ['access'] }, null).image
-    ).toBe(notificationArtwork.worlds_access_restricted)
   })
-  it('discards insecure images and accepts unknown types without an artwork', () => {
-    expect(notificationMedia('item_sold', {}, 'http://example.org/item').image).toBe(
-      notificationArtwork.item_sold
+
+  describe('when a notification is about the account itself', () => {
+    it.each([
+      'credits_on_demand_granted',
+      'governance_announcement',
+      'worlds_permission_revoked',
+      'rental_started'
+    ])('should draw the type icon alone for %s, whatever image it carries', (type) => {
+      expect(notificationMedia(type, image)).toEqual({ standalone: true })
+    })
+  })
+
+  describe('when the image is missing or not served over HTTPS', () => {
+    it.each([null, 'http://example.org/item.png', '/item.png'])(
+      'should draw the type icon alone instead of %s',
+      (supplied) => {
+        expect(notificationMedia('item_sold', supplied)).toEqual({ standalone: true })
+      }
     )
-    expect(notificationMedia('unrecognized', {}, null).image).toBeUndefined()
+  })
+})
+
+describe('notificationIcon', () => {
+  it.each([
+    ['credits_on_demand_granted', NotificationsReward],
+    ['credits_reminder_usage', NotificationsReward],
+    ['item_sold', NotificationsItemAirdropped],
+    ['social_service_friendship_request', NotificationsFriend],
+    ['worlds_permission_revoked', NotificationsWorldUnaccessible]
+  ] as const)('should give %s its type icon', (type, icon) => {
+    expect(notificationIcon(type)).toBe(icon)
+  })
+
+  it.each([
+    ['community_post_added', 'NotificationsCommunity'],
+    ['referral_new_tier_reached', 'NotificationsReferralFriend'],
+    ['reward_in_progress', 'NotificationsReward']
+  ] as const)('should give the %s family its icon', (type, name) => {
+    expect(notificationIcon(type).name).toBe(name)
+  })
+
+  it.each(['streaming_key_reset', 'governance_announcement', 'worlds_missing_resources'])(
+    'should give %s, which the design system draws no icon for, the bell and no image',
+    (type) => {
+      expect(notificationIcon(type)).toBe(NotificationsDefault)
+      expect(notificationMedia(type, image)).toEqual({ standalone: true })
+    }
+  )
+
+  it('should give an unknown type the bell', () => {
+    expect(notificationIcon('unrecognized')).toBe(NotificationsDefault)
+    expect(notificationIcon(undefined)).toBe(NotificationsDefault)
   })
 })
