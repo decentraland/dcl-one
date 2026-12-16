@@ -535,7 +535,8 @@ impl CoreState {
     /// The `worlds-access-log` job: drains the queue into `world_access_log`
     /// in batches until shutdown, flushing what is left on cancel; the
     /// fleet-wide hourly `worlds-scene-eviction` of expired retired scenes;
-    /// the fleet-wide `worlds-owner-reconcile` ([`owners`]); and the
+    /// the fleet-wide `worlds-owner-reconcile` ([`owners`]) on replicas with
+    /// an ENS resolver or authorizing NAME reader, and the
     /// fleet-wide `worlds-partial-upload-cleanup` of expired partial uploads.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         if self.policy.can_reconcile_owners() {
@@ -554,6 +555,10 @@ impl CoreState {
                         Ok(())
                     }
                 },
+            );
+        } else if jobs.fleet_jobs() {
+            tracing::warn!(
+                "worlds-owner-reconcile skipped because neither an ENS resolver nor a NAME authority is configured"
             );
         }
         let state = self.clone();

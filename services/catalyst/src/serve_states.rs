@@ -4,7 +4,9 @@ use crate::social::{
     self, badges, communities, media, messaging, notifications, profile_images, rpc as social_rpc,
 };
 use crate::{
-    comms, config::Config, content, explore, http, jobs, ops, price, shared, shop, storage, worlds,
+    comms,
+    config::{Config, FleetRequirement},
+    content, explore, http, jobs, ops, price, shared, shop, storage, worlds,
 };
 use anyhow::Context;
 use std::{sync::Arc, time::Duration};
@@ -48,7 +50,6 @@ pub(super) async fn ops_states(
         },
         sources.eip1654.clone(),
     ));
-    use crate::config::FleetRequirement;
     let writer = credits.settings.writes_enabled;
     config.node.check_fleet_requirement(
         FleetRequirement::CreditsRevocation,
