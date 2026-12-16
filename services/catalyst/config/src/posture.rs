@@ -366,11 +366,6 @@ const ROWS: &[Row] = &[
     ),
     upstream(
         "mirrors",
-        "COMMUNITIES_MIRROR_THUMBNAIL_URL",
-        "https://assets-cdn.decentraland.org",
-    ),
-    upstream(
-        "mirrors",
         "EXPLORER_LISTS_SOURCE_URL",
         "https://dcl-lists.decentraland.org",
     ),
@@ -737,6 +732,20 @@ const ROWS: &[Row] = &[
         "<PUBLIC_URL>/api/v1/estatemap.png",
     ),
     own("map", "LAND_IMAGE_BASE_URL", "<PUBLIC_URL>/api"),
+    row(
+        "links",
+        "EVENTS_SITE_URL",
+        Default("legacy Events site"),
+        Own("<PUBLIC_URL> when configured, else the legacy Events site"),
+        Own("<PUBLIC_URL> when configured, else the legacy Events site"),
+    ),
+    row(
+        "links",
+        "JUMP_IN_SITE_URL",
+        Default("legacy jump-in site"),
+        Own("<PUBLIC_URL>/jump when configured, else the legacy jump-in site"),
+        Own("<PUBLIC_URL>/jump when configured, else the legacy jump-in site"),
+    ),
     same(
         "caches",
         "PROFILE_IMAGES_CACHE_MAX_BYTES",
@@ -1606,6 +1615,7 @@ const THIRD_PARTY_SECRETS: &[(&str, Option<&str>, &str)] = &[
         "SendGrid's mail API",
     ),
     ("SLACK_BOT_TOKEN", None, "Slack Web API"),
+    ("SHOP_SLACK_BOT_TOKEN", None, "Shop Slack Web API"),
     ("MAGIC_SECRET_KEY", None, "Magic account deletion API"),
     (
         "ANALYTICS_API_TOKEN",

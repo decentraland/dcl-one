@@ -5,10 +5,14 @@
 // the members, the Members tab's sections, the photos and the events are read a page at a time.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { Avatar, ControlButton, KebabMenu, Plus, Tabs, VerifiedBadge, openPopup, showConfirm, showToast, type ContextMenuItem, type TabItem } from '../../design'
+import { Avatar, KebabMenu, Plus, Tabs, VerifiedBadge, openPopup, showConfirmation, showToast, type ContextMenuItem, type TabItem } from '../../design'
 import joinStreamIcon from '../../assets/voice/join-stream.png'
 import streamIcon from '../../assets/voice/stream-small.png'
 import endStreamIcon from '../../assets/voice/end-stream.png'
+import deleteImage from '../../assets/confirmation/delete.png'
+import kickIcon from '../../assets/confirmation/kick-icon.png'
+import banIcon from '../../assets/confirmation/ban-icon.png'
+import transferIcon from '../../assets/confirmation/transfer-icon.png'
 import listeningIcon from '../../assets/voice/stream-listening.png'
 import chatIcon from '../../assets/communities/chat-icn.png'
 import menuIcon from '../../assets/communities/menu-vertical-icn.png'
@@ -83,6 +87,16 @@ function compact(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
   if (n >= 1000) return `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k`
   return String(n)
+}
+
+function Loading({ count, className, list = styles.loadingList }: { count: number; className: string; list?: string }): React.JSX.Element {
+  return (
+    <div className={list} role="status" aria-label="Loading" aria-busy="true">
+      {Array.from({ length: count }, (_, i) => (
+        <Skeleton key={i} tone="overlay" className={className} />
+      ))}
+    </div>
+  )
 }
 
 /** The description at its full size when it fits its box, and smaller, down to `DESC_MIN` px, when
@@ -304,7 +318,7 @@ export const NO_PLACES = 'No Places linked to this Community yet.'
 export const NO_PHOTOS = 'No photos here yet!'
 
 function Photos({ photos, manager, onOpen, onLoadMore, onRetry, onEdit }: { photos: CommunityPhotos | null; manager: boolean; onOpen: (index: number) => void; onLoadMore: () => void; onRetry: () => void; onEdit?: () => void }): React.JSX.Element {
-  if (photos == null || photos.loading) return <div className={styles.empty}>Loading…</div>
+  if (photos == null || photos.loading) return <Loading count={12} className={styles.loadingPhoto} list={styles.photoGrid} />
   if (photos.failed) {
     return <EmptyState variant="inline" tone="error" title={SECTION_LOAD_ERROR} actions={[{ label: 'RETRY', variant: 'outline', onClick: onRetry }]} />
   }
@@ -451,21 +465,26 @@ export function communityLink(id: string): string {
   return `${siteUrl(`/social/communities/${encodeURIComponent(id)}`)}?utm_org=dcl&utm_source=${utmSource()}&utm_medium=organic&utm_campaign=communities`
 }
 
+const confirmationPicture = (community: Community): string => (community.thumbnail != null && community.thumbnail !== '' ? community.thumbnail : defaultThumbnail)
+
 /** The question before leaving, from the card's Joined button and its menu. */
 export function confirmLeave(community: Community): Promise<boolean> {
-  return showConfirm({
-    title: `Are you sure you want to leave '${community.name}'?`,
-    body: community.thumbnail != null && community.thumbnail !== '' ? <img className={styles.confirmThumb} src={community.thumbnail} alt="" /> : undefined,
+  return showConfirmation({
+    text: `Are you sure you want to leave '${community.name}'?`,
+    image: confirmationPicture(community),
+    imageRim: true,
+    quitBadge: true,
     confirmLabel: 'YES',
     cancelLabel: 'NO'
   })
 }
 
-/** The question before rejecting an invite, on the card and on a browse card. */
-export function confirmRejectInvite(community: Community): Promise<boolean> {
-  return showConfirm({
-    title: `Are you sure you want to delete your invitation to the [${community.name}] Community?`,
-    body: community.thumbnail != null && community.thumbnail !== '' ? <img className={styles.confirmThumb} src={community.thumbnail} alt="" /> : undefined,
+/** The question before rejecting an invite: the picture is rimmed on a browse card, bare on the community's card. */
+export function confirmRejectInvite(community: Community, from: 'card' | 'browse'): Promise<boolean> {
+  return showConfirmation({
+    text: `Are you sure you want to delete your invitation to the [${community.name}] Community?`,
+    image: confirmationPicture(community),
+    imageRim: from === 'browse',
     confirmLabel: 'YES',
     cancelLabel: 'NO'
   })
@@ -668,28 +687,22 @@ export function CommunityModal({
   // a transfer, a kick or a ban is asked first; promoting and demoting run at once
   const askMemberAction = (member: CommunityMember, action: CommunityMemberAction): void => {
     const name = splitName(member.name).base
-    const face = <Avatar src={member.picture} name={name} color={knownUserColor(member.address, member.name)} size={64} />
+    const user = { name, picture: member.picture, color: knownUserColor(member.address, member.name) }
     const confirm =
       action === 'transfer'
-        ? showConfirm({
-            title: `Transferring Community Ownership to ${name}`,
-            body: (
-              <div className={styles.confirmTransfer}>
-                <div className={styles.confirmFaces}>
-                  {me != null && <Avatar src={me.picture} name={splitName(me.name).base} color={knownUserColor(me.address, me.name)} size={64} />}
-                  <MenusTransferCommunity size={24} />
-                  {face}
-                </div>
-                <p>Once you transfer ownership of a Community, you will be demoted from Owner to Moderator. This action cannot be undone by you.</p>
-              </div>
-            ),
+        ? showConfirmation({
+            text: `Transferring Community Ownership to ${name}`,
+            subText: 'Once you transfer ownership of a Community, you will be demoted from Owner to Moderator. This action cannot be undone by you.',
+            image: transferIcon,
+            user,
+            fromUser: me != null ? { name: splitName(me.name).base, picture: me.picture, color: knownUserColor(me.address, me.name) } : undefined,
             confirmLabel: 'TRANSFER',
             cancelLabel: 'CANCEL'
           })
         : action === 'kick'
-          ? showConfirm({ title: `Are you sure you want to remove [${name}] from the [${community.name}] Community?`, body: face, confirmLabel: 'KICK', cancelLabel: 'CANCEL' })
+          ? showConfirmation({ text: `Are you sure you want to remove [${name}] from the [${community.name}] Community?`, image: kickIcon, user, confirmLabel: 'KICK', cancelLabel: 'CANCEL' })
           : action === 'ban'
-            ? showConfirm({ title: `Are you sure you want to ban [${name}] from the [${community.name}] Community?`, body: face, confirmLabel: 'BAN', cancelLabel: 'CANCEL' })
+            ? showConfirmation({ text: `Are you sure you want to ban [${name}] from the [${community.name}] Community?`, image: banIcon, user, confirmLabel: 'BAN', cancelLabel: 'CANCEL' })
             : Promise.resolve(true)
     void confirm.then((yes) => {
       if (yes) runMemberAction(member, action)
@@ -709,9 +722,10 @@ export function CommunityModal({
     onMemberMenu(member, anchor, actions, () => setMenuFor(null))
   }
   const confirmDelete = (): void => {
-    void showConfirm({
-      title: `Are you sure you want to delete [${community.name}] Community?`,
-      body: showCover ? <img className={styles.confirmThumb} src={community.thumbnail} alt="" /> : undefined,
+    void showConfirmation({
+      text: `Are you sure you want to delete [${community.name}] Community?`,
+      image: showCover ? community.thumbnail : defaultThumbnail,
+      imageRim: true,
       confirmLabel: 'CONTINUE',
       cancelLabel: 'CANCEL'
     }).then((yes) => {
@@ -745,9 +759,10 @@ export function CommunityModal({
     return () => observer.disconnect()
   }, [showPlacesPlus])
   const confirmRemovePlace = (place: CommunityPlace): void => {
-    void showConfirm({
-      title: `Are you sure you want to delete [${place.title}] from [${community.name}]'s Places?`,
-      body: "Photos and events associated with this Place won't appear on the Community's profile anymore.",
+    void showConfirmation({
+      text: `Are you sure you want to delete [${place.title}] from [${community.name}]'s Places?`,
+      subText: "Photos and events associated with this Place won't appear on the Community's profile anymore.",
+      image: deleteImage,
       confirmLabel: 'DELETE',
       cancelLabel: 'CANCEL'
     }).then((yes) => {
@@ -859,7 +874,7 @@ export function CommunityModal({
                   variant="clear"
                   className={`${styles.wideBtn} ${styles.faintBtn}`}
                   onClick={() =>
-                    void confirmRejectInvite(community).then((yes) => {
+                    void confirmRejectInvite(community, 'card').then((yes) => {
                       if (!yes) return
                       onRejectInvite?.(community.id, inviteId)
                       // the card goes with the invite
@@ -999,7 +1014,11 @@ export function CommunityModal({
             ) : <div className={styles.empty}>No members to show.</div>}
             </>
           ) : loading ? (
-            <div className={styles.empty}>Loading…</div>
+            tab === 'places' ? (
+              <Loading count={3} className={styles.loadingPlace} list={styles.placeGrid} />
+            ) : (
+              <Loading count={12} className={styles.loadingPhoto} list={styles.photoGrid} />
+            )
           ) : detail.failed === true ? (
             // the photos are those of the places, so both tabs wait on that read
             <EmptyState variant="inline" tone="error" title={SECTION_LOAD_ERROR} actions={[{ label: 'RETRY', variant: 'outline', onClick: () => onReloadDetail?.() }]} />
@@ -1047,8 +1066,8 @@ export function CommunityModal({
                 )}
               </div>
             ) : (
-              <Button appearance="hud" size="sm" variant="accent" className={styles.streamStart} aria-label="Start stream" disabled={stream.pending} onClick={stream.onStart}>
-                <MaskIcon src={streamIcon} size={14} /> START VOICE STREAM
+              <Button appearance="hud" size="bare" variant="clear" className={styles.streamStart} aria-label="Start stream" disabled={stream.pending} onClick={stream.onStart}>
+                <MaskIcon src={streamIcon} size={24} /> START COMMUNITY VOICE STREAM
               </Button>
             )}
           </section>
@@ -1056,9 +1075,9 @@ export function CommunityModal({
         <div className={styles.eventsTitle}>
           <div className={styles.eventsHead}>Upcoming Events</div>
           {canModify && onCreateEvent != null && (
-            <ControlButton variant="solid" size="lg" aria-label="Create event" onClick={onCreateEvent}>
-              <Plus size={16} />
-            </ControlButton>
+            <Button appearance="hud" size="bare" variant="clear" className={styles.eventsPlus} aria-label="Create event" onClick={onCreateEvent}>
+              <img src={addPlaceIcon} alt="" className={styles.eventsPlusIcon} />
+            </Button>
           )}
         </div>
         <div className={styles.eventsScroll}>
@@ -1066,7 +1085,7 @@ export function CommunityModal({
           {!allowed ? (
             <EmptyState className={`${styles.eventsEmpty} ${styles.eventsPrivate}`} icon={<img src={eventsEmptyImage} alt="" className={styles.sectionEmptyImage} />} subtitle={PRIVATE_EVENTS_TEXT} />
           ) : events == null || events.loading ? (
-            <div className={styles.empty}>Loading…</div>
+            <Loading count={3} className={styles.loadingEvent} />
           ) : events.failed === true ? (
             <EmptyState variant="inline" tone="error" title={SECTION_LOAD_ERROR} actions={[{ label: 'RETRY', variant: 'outline', onClick: () => onLoadEvents?.() }]} />
           ) : events.events.length > 0 ? (

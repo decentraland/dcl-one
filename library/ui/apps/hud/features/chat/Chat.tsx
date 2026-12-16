@@ -9,6 +9,7 @@ import type { ChatLine, ChatState, Conversation } from '../session/useEngineSess
 import type { DmUserState, MessageReaction, NearbyMember } from '@explorer-core/engine/protocol'
 import { Avatar, ControlButton, Translate, VerifiedBadge } from '../../design'
 import { EmojiPicker, useCloseEmojiPanelOnOutsidePress } from './EmojiPicker'
+import { CharRing } from './CharRing'
 import { EmojiButton } from './EmojiButton'
 import { ReactionLane } from './ReactionLane'
 import { EmojiSuggestList, emojiSuggestionAt, moveSelection, tokenAtCaret } from './EmojiSuggestList'
@@ -161,29 +162,6 @@ function formatDay(ts: number): string {
   const month = d.toLocaleDateString('en-US', { month: 'short' })
   const year = d.getFullYear() === new Date(now).getFullYear() ? '' : `, ${d.getFullYear()}`
   return `${weekday}, ${d.getDate()} ${month}${year}`
-}
-
-function CharRing({ len }: { len: number }): React.JSX.Element {
-  const pct = Math.min(1, len / MAX_LEN)
-  const r = 9
-  const circ = 2 * Math.PI * r
-  const color = pct >= 0.8 ? 'var(--brand)' : pct >= 0.5 ? 'var(--counter-half)' : 'var(--green)'
-  return (
-    <svg className={styles.ring} width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
-      <circle cx="11" cy="11" r={r} fill="none" stroke="var(--ink-65)" strokeWidth="2" />
-      <circle
-        cx="11"
-        cy="11"
-        r={r}
-        fill="none"
-        stroke={color}
-        strokeWidth="2"
-        strokeDasharray={circ}
-        strokeDashoffset={circ * (1 - pct)}
-        transform="rotate(-90 11 11)"
-      />
-    </svg>
-  )
 }
 
 export function DaySeparator({ ts }: { ts: number }): React.JSX.Element {
@@ -1415,7 +1393,7 @@ export function Chat({
           onKeyDown={onKeyDown}
         />
         )}
-        {focused && draft.length > 0 && <CharRing len={draft.length} />}
+        {focused && draft.length > 0 && <CharRing className={styles.ring} len={draft.length} max={MAX_LEN} />}
         {!bare && blockedState == null && (
           <EmojiButton ref={emojiRef} className={styles.emojiBtn} open={picker} onToggle={toggleEmoji} />
         )}

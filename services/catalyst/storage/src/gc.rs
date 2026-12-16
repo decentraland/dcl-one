@@ -671,8 +671,24 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
     ),
     ("credits.revocations.tx_hash", "a transaction hash"),
     (
+        "credits.shop_activity_progress.seek_hash",
+        "the expected block hash in the Shop activation ancestry walk",
+    ),
+    (
         "credits.name_routes.call_hash",
         "a CreditsManager custom external call digest",
+    ),
+    (
+        "credits.name_routes.data_hash",
+        "the keccak256 of a custom external call's data",
+    ),
+    (
+        "credits.name_route_executions.tx_hash",
+        "a transaction hash",
+    ),
+    (
+        "credits.name_route_executions.data_hash",
+        "the keccak256 of a custom external call's data",
     ),
     ("land_authz.authz_event.tx_hash", "a transaction hash"),
     (
@@ -721,7 +737,7 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
     ),
     (
         "social.community_mirror.thumbnail_url",
-        "a URL (the upstream CDN's thumbnail of a mirrored community)",
+        "a legacy upstream URL retained for rollback",
     ),
     (
         "social.referral_reward_images.reward_image_url",

@@ -36,6 +36,70 @@ fn parsed_with_flags(pairs: &[(&str, &str)], flags: &[&str]) -> Config {
 }
 
 #[test]
+fn event_links_use_the_public_gateway_on_island_and_journey() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    let public = ("PUBLIC_URL", "https://sites.example.org/gateway/");
+    for posture in ["island", "journey"] {
+        let config = parsed(&[db, (ENV, posture), public]);
+        assert_eq!(
+            config.events_site_url(),
+            "https://sites.example.org/gateway"
+        );
+        assert_eq!(
+            config.jump_in_site_url(),
+            "https://sites.example.org/gateway/jump"
+        );
+        let config = parsed_with_flags(
+            &[db, (ENV, posture), public],
+            &["--public-url=https://flag.example.org/"],
+        );
+        assert_eq!(config.jump_in_site_url(), "https://flag.example.org/jump");
+        for invalid in ["", "missing-origin", "https://sites.example.org/?q=1"] {
+            let config = parsed(&[db, (ENV, posture), ("PUBLIC_URL", invalid)]);
+            assert_eq!(config.events_site_url(), "https://decentraland.org");
+            assert_eq!(config.jump_in_site_url(), "https://decentraland.org/jump");
+        }
+        let config = parsed(&[db, (ENV, posture)]);
+        assert_eq!(config.jump_in_site_url(), "https://decentraland.org/jump");
+    }
+    for pairs in [vec![db, public], vec![db, (ENV, "mirror"), public]] {
+        let config = parsed(&pairs);
+        assert_eq!(config.events_site_url(), "https://decentraland.org");
+        assert_eq!(config.jump_in_site_url(), "https://decentraland.org/jump");
+    }
+    assert!(
+        show(Posture::Island).contains("JUMP_IN_SITE_URL unset: this node's own <PUBLIC_URL>/jump")
+    );
+}
+
+#[test]
+fn explicit_event_link_bases_win_under_every_posture() {
+    for posture in Posture::ALL {
+        let config = parsed(&[
+            ("DATABASE_URL", "postgres:///catalyst"),
+            (ENV, posture.name()),
+            ("PUBLIC_URL", "https://node.example.org"),
+            ("EVENTS_SITE_URL", "https://site.example.org"),
+            ("JUMP_IN_SITE_URL", "/custom-jump"),
+        ]);
+        assert_eq!(config.events_site_url(), "https://site.example.org");
+        assert_eq!(config.jump_in_site_url(), "/custom-jump");
+        let config = parsed_with_flags(
+            &[
+                ("DATABASE_URL", "postgres:///catalyst"),
+                (ENV, posture.name()),
+            ],
+            &[
+                "--events-site-url=",
+                "--jump-in-site-url=https://jump.example.org",
+            ],
+        );
+        assert_eq!(config.events_site_url(), "");
+        assert_eq!(config.jump_in_site_url(), "https://jump.example.org");
+    }
+}
+
+#[test]
 fn translation_requires_explicit_settings_under_every_posture() {
     let db = ("DATABASE_URL", "postgres:///catalyst");
     for pairs in [
@@ -94,6 +158,29 @@ fn worlds_mirror_filters_are_opt_in() {
         "a.dcl.eth,b.dcl.eth"
     );
     assert!(configured.worlds_content_mirror_public_only);
+}
+
+#[test]
+fn a_mirror_can_remove_only_its_worlds_content_source() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    let defaults = parsed(&[db, (ENV, "mirror")]);
+    let default_source = &defaults.worlds_content.worlds_content_mirror_source;
+    assert!(!default_source.is_empty());
+
+    let pairs = [
+        db,
+        (ENV, "mirror"),
+        ("WORLDS_CONTENT_MIRROR_ENABLED", "false"),
+        ("WORLDS_CONTENT_MIRROR_SOURCE", ""),
+        ("WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS", "false"),
+    ];
+    let config = parsed(&pairs);
+    let worlds = &config.worlds_content;
+    assert!(worlds.worlds_content_mirror_source.is_empty());
+    assert!(!worlds.worlds_content_mirror_enabled);
+    assert!(!worlds.worlds_read_through_trust_upstream_grants);
+    assert!(config.content.read_through_enabled);
+    assert_eq!(config.content.sync_source, defaults.content.sync_source);
 }
 
 /// The posture expands from the environment before the arguments are
@@ -1262,7 +1349,6 @@ fn island_sets_every_upstream_empty_and_every_follower_switch_off() {
         "OPENSEA_CRYPTOKITTIES_API",
         "LEASE_AUTHORIZATIONS_URL",
         "WORLDS_CONTENT_MIRROR_SOURCE",
-        "COMMUNITIES_MIRROR_THUMBNAIL_URL",
         "MAP_SATELLITE_BASE_URL",
     ] {
         assert_eq!(got[key], "", "{key}");
@@ -1995,6 +2081,7 @@ fn island_refuses_the_secrets_that_call_a_third_party() {
             ("SENDGRID_API_KEY", "SendGrid"),
             ("MAGIC_SECRET_KEY", "Magic"),
             ("SLACK_BOT_TOKEN", "Slack"),
+            ("SHOP_SLACK_BOT_TOKEN", "Slack"),
             ("TURNSTILE_SECRET_KEY", "Turnstile"),
             ("STRIPE_SECRET_KEY", "Stripe"),
             ("CREDITS_CAPTCHA_SECRET", "hCaptcha"),

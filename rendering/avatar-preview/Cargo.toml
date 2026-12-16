@@ -86,6 +86,11 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 
+# Large glTF textures are resized on the browser's main thread before the first pose.
+# Optimize the image filters for speed while keeping the rest of the module size-first.
+[profile.release.package.image]
+opt-level = 3
+
 # `./build.sh --fast`, the iteration build (wasm-pack --dev): dependencies optimised once and cached,
 # the crate itself compiled quickly and incrementally, no debug info in the module, no wasm-opt.
 [profile.dev]

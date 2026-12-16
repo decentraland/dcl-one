@@ -72,7 +72,7 @@ cursor (`after`) up to its head, after releasing the producer's row; a run witho
 
 A notification's id is derived from its log (`notice_cursor::notification_id`: the
 transaction and the log's place in it, or the token and its identical predecessors for
-`shop.nft_event`), and `shared::notifications::insert_notifications` upserts by that id: a
+`shop.nft_event`), and `shared::notifications::insert_notifications_without_wake` upserts by that id: a
 notice already stored is refreshed in place, keeps its read state and gets no new email
 delivery row. A rewind over notices this node already emitted therefore stores and emails
 nothing twice.

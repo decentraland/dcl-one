@@ -154,6 +154,24 @@ describe('when Button owns content layout in a production bundle', () => {
     expect([data.left, data.right]).toEqual([20, 20])
     expect(data.text).toContain('covering either icon')
   })
+  it('should keep centered content in the middle and cut a long label without hiding its icons', async () => {
+    await ready()
+    const data = await b.evaluate<{
+      before: number
+      after: number
+      label: number
+      scroll: number
+      overflow: string
+      icons: number[]
+    }>(
+      `(()=>{const n=document.querySelector('[data-case="center"]'),r=n.getBoundingClientRect(),i=n.querySelector('[data-marker="leading"]').getBoundingClientRect(),l=n.querySelector('[data-button-label]').getBoundingClientRect(),m=document.querySelector('[data-case="center-long"]'),ml=m.querySelector('[data-button-label]');return{before:Math.round(i.left-r.left),after:Math.round(r.right-l.right),label:ml.clientWidth,scroll:ml.scrollWidth,overflow:getComputedStyle(ml).textOverflow,icons:[m.querySelector('[data-marker="leading"]').getBoundingClientRect().width,m.querySelector('[data-marker="trailing"]').getBoundingClientRect().width]}})()`
+    )
+    expect(Math.abs(data.before - data.after)).toBeLessThanOrEqual(1)
+    expect(data.before).toBeGreaterThan(40)
+    expect(data.scroll).toBeGreaterThan(data.label)
+    expect(data.overflow).toBe('ellipsis')
+    expect(data.icons).toEqual([20, 20])
+  })
   describe('and fill is requested on a compact button', () => {
     it('should preserve the existing compact 48px geometry and intrinsic centering', async () => {
       await ready()
