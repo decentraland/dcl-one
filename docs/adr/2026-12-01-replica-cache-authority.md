@@ -23,8 +23,13 @@ are rejected before SQL; authority errors return noncacheable server errors.
 Server cancellation prevents a dropped locked read from retaining a pool slot
 for the pool's longer default statement timeout.
 
-Keep public display memos independent of SQL on cache hits. Every serve runs
-5-second followers even when fleet jobs or mirrors are disabled. Serialize small
+Keep public display memos independent of SQL on fresh hits. Every serve runs
+5-second followers for background projections even when fleet jobs or mirrors
+are disabled. Anonymous pick counts use a shared 5-second freshness window
+per serving replica. The first nonempty cached catalogue request after expiry
+checks the SQL revision before reusing counts. This removes idle polling.
+Concurrent readers share the check and can incur its latency once per window.
+Signed and cache-disabled reads still fetch counts directly. Serialize small
 Explorer projection read-and-install operations with startup and manual reload.
 Manifest startup failure leaves the document unavailable and permits background
 repair. Read a replacement before swapping the held document; clear the previous
@@ -48,10 +53,27 @@ total budget and a server statement budget capped at 2.5 seconds. Retain display
 fallback values after refresh failure. Existing catalogue publication and order-book keys remain authoritative
 for their own inputs.
 
+## Shared refresh on serving replicas
+
+Each serving process replaces seven periodic refresh jobs with seven readers
+on the existing database listener. Anonymous pick counts remain independent
+of this listener. Selected writers signal the corresponding reader after
+commit in a separate statement so queue saturation cannot abort the source
+edit. That reader keeps
+ownership of its load and installation rules. Every five seconds the listener
+checks all enabled markers together for each pool. A missed signal, a rolling
+upgrade or a session outage therefore leaves a recovery path on each replica.
+
+A shared probe has a 500 ms total budget and a 400 ms server statement cap. Failure sends readers back to their
+independent queries so a locked table cannot block all refreshes. A stale
+observation may prompt an extra query. Only a fresh domain read can replace a
+snapshot. Each cache keeps its own metrics and error report.
+
 ## Consequences
 
-Healthy display propagation takes at most one polling interval plus successful
-query and refill time. A SQL outage has no finite freshness promise; display
+Under continuous demand, healthy display propagation takes at most one
+probe interval plus successful query and refill time. After an idle interval,
+the next anonymous request checks the revision before serving retained counts. A SQL outage has no finite freshness promise; display
 fallback and strict authority have deliberately different availability contracts.
 No notification connection, transport dependency or generic cache framework is
 required. Owner revision rows serialize writes within their domain and add one

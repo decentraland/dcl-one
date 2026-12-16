@@ -619,7 +619,11 @@ impl State {
     /// ([`terms::forward_due`]) and the validation requests' sweep every ten
     /// minutes ([`validator::sweep`]).
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
-        if self.settings.warehouse.is_some() && self.settings.writes_enabled {
+        // Do not hold either lease on a read-only replica.
+        if !self.settings.writes_enabled {
+            return;
+        }
+        if self.settings.warehouse.is_some() {
             let state = self.clone();
             jobs.spawn_periodic_leased(
                 "builder-terms-forward",
@@ -784,6 +788,16 @@ fn api_routes() -> Router<SharedState> {
             "/v1/validator/claims/{id}/lease",
             post(handlers::validator::lease)
                 .layer(DefaultBodyLimit::max(handlers::validator::SMALL_BODY)),
+        )
+        .route(
+            "/v1/validator/claims/{id}/pictures",
+            post(handlers::validator::picture)
+                .layer(DefaultBodyLimit::max(handlers::validator::PICTURE_BODY)),
+        )
+        .route(
+            "/v1/collections/{id}/pictures/{hash}",
+            get(handlers::storage::get_validation_picture)
+                .head(handlers::storage::get_validation_picture),
         )
         .route(
             "/v1/collections/{id}/validations",

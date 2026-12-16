@@ -16,6 +16,13 @@ LOCK TABLE content.deployments, content.active_pointers, content.snapshots
 \else
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL lock_timeout = '2s';
+-- An absent queue and an empty queue have different operational meanings.
+SELECT to_regclass('content.deleter_pending') IS NOT NULL AS has_queue \gset
+\if :has_queue
+SELECT count(*) AS pending FROM content.deleter_pending \gset
+\else
+\set pending NULL
+\endif
 \endif
 
 -- Group repeated pointers before taking the next distinct position in a
@@ -83,7 +90,15 @@ SELECT count(*) FILTER (WHERE deleter_deployment IS NULL) AS active_with_success
        count(*) FILTER (WHERE deleter_deployment <> next_id) AS different_stored_successor,
        (SELECT n FROM ambiguity) AS ambiguous_links,
        (SELECT value FROM content.system_properties WHERE key = 'deleter_repair_version') AS repair_version,
-       to_regprocedure('content.unpublish_scene_be255dae6005(text)') IS NOT NULL AS legacy_unpublish
+       to_regprocedure('content.unpublish_scene_be255dae6005(text)') IS NOT NULL AS legacy_unpublish,
+       :pending::bigint AS pending_rows,
+       (SELECT count(*) FROM pg_trigger
+        WHERE tgrelid = 'content.deployments'::regclass
+          AND tgname IN ('deployments_deleter_pending_insert', 'deployments_deleter_pending_update')
+          AND tgenabled <> 'D') AS enabled_queue_triggers,
+       (SELECT count(*) FROM content.active_pointers p
+        LEFT JOIN content.deployments d ON d.entity_id = p.entity_id
+        WHERE d.id IS NULL OR d.deleter_deployment IS NOT NULL) AS stale_pointers
 FROM successors;
 ROLLBACK;
 \endif

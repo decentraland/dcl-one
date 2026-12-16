@@ -45,8 +45,6 @@ export const NAME_SORT_LABEL: Record<NameSort, string> = {
 /** `minPrice`/`maxPrice`: MANA as typed ("12.5"), as the marketplace keeps them in its URL; "" is no bound. */
 export type NameResaleQuery = { search: string; sort: NameSort; onlyOnSale: boolean; minPrice: string; maxPrice: string; page: number };
 
-const MAX_WEI = 2n ** 256n - 1n;
-
 /**
  * A typed price bound: blank or zero is no bound (`wei: null`), a positive MANA amount whose wei fits a
  * uint256 is that wei, and anything else is not a bound at all (null).
@@ -55,7 +53,7 @@ export function parsePriceBound(text: string): { wei: bigint | null } | null {
   const t = text.trim();
   if (t === "" || /^0+(\.0*)?$/.test(t)) return { wei: null };
   const wei = parseManaInput(t);
-  return wei !== null && wei <= MAX_WEI ? { wei } : null;
+  return wei !== null ? { wei } : null;
 }
 
 /** A price bound as the URL may carry it: kept when it bounds anything, else dropped. */

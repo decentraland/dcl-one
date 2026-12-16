@@ -12,6 +12,11 @@ export function markOfferCancelled(tradeId: string): void {
   for (const listener of listeners) listener();
 }
 
+/** Whether the chain said that the offer of `tradeId` can't be accepted any more. */
+export function isOfferCancelled(tradeId: string | undefined): boolean {
+  return tradeId !== undefined && cancelled.has(tradeId);
+}
+
 export function resetCancelledOffersForTests(): void {
   cancelled = new Set();
 }
