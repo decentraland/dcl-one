@@ -63,9 +63,6 @@
 .shop-ta .shop-ta-subtitle--error b {
   color: var(--ta-danger);
 }
-.shop-ta .shop-ta-subtitle--bid {
-  margin-bottom: 10px;
-}
 
 .shop-ta .shop-ta-form {
   max-width: 420px;
@@ -77,9 +74,6 @@
   width: 420px;
   max-width: 100%;
   margin-bottom: 24px;
-}
-.shop-ta .shop-ta-fields--bid {
-  margin-top: 32px;
 }
 
 .shop-ta .shop-ta-field {
@@ -152,28 +146,6 @@
   color: var(--ta-danger);
   font-size: 15px;
   line-height: 24px;
-}
-.shop-ta .shop-ta-fee {
-  display: block;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--ta-muted);
-}
-.shop-ta .shop-ta-fee__covered {
-  color: #36d41d;
-}
-.shop-ta .shop-ta-message {
-  margin: 0 0 16px;
-  padding: 15px;
-  border-radius: 6px;
-  background: #2e2a33;
-  color: var(--ta-secondary);
-  font-size: 15px;
-  line-height: 22px;
-}
-.shop-ta .shop-ta-message strong,
-.shop-ta .shop-ta-message b {
-  color: var(--ta-text);
 }
 
 .shop-ta .shop-ta-buttons {
