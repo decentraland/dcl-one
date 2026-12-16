@@ -459,6 +459,7 @@ describe('ShopEthereumSend', () => {
   it('should say nothing was charged when it stopped before anything was sent', () => {
     render(<ShopEthereumSend state={{ kind: 'failed', reason: 'rejected', steps: [] }} onClose={noop} />)
     const send = screen.getByTestId('ethereum-send')
+    expect(send.querySelector('img')?.getAttribute('src')).toMatch(/illustration-error-cross\.png$/)
     expect(send).toHaveTextContent('Nothing was charged.')
     expect(send).not.toHaveTextContent('the fee is paid')
   })

@@ -1,0 +1,71 @@
+// What became of the sent steps, read from the chain: mined (the receipt's status, fee and block), replaced at their nonce,
+// still on their way, or never seen by the network. Records that share a nonce settle together, since at most one of them
+// can be mined: a receipt for one drops the others at once. With no receipt, `dropped` follows a pinned-block rule, so a
+// node that lags can't turn a mined purchase into a dropped one: only when the account's mined count a few blocks below
+// the head is past the nonce is every receipt at that nonce read again, and their absence trusted only from a node that
+// has that head. Anything less stays unresolved.
+import type { EthereumChainId } from "@shop/market/lib/sendIntent";
+import { headBlock, knowsTransaction, minedNonceAt, receiptOf, type Receipt } from "./chain";
+import { onChain, unresolved, type SendRecord } from "./records";
+
+/** How far below the head the mined count is read: a node that lags by fewer blocks still has the receipt. */
+export const DROPPED_DEPTH = 5n;
+/** How long after it was sent a step the node doesn't know may still be reaching it. After that it counts as lost. */
+export const LOST_AFTER_MS = 2 * 60 * 1000;
+
+/** `record` as its receipt says it ended, learned `now`. */
+export function minedRecord(record: SendRecord, receipt: Receipt, now: number): SendRecord {
+  return { ...record, outcome: receipt.status, settledAt: now, block: receipt.blockNumber.toString(), ...(receipt.fee !== null ? { fee: receipt.fee.toString() } : {}) };
+}
+
+/** `record` once another transaction is known to have taken its nonce, learned `now`. */
+export const droppedRecord = (record: SendRecord, now: number): SendRecord => ({ ...record, outcome: "dropped", settledAt: now });
+
+/**
+ * The records with every unresolved one of this chain settled when the chain settles it (the same array when nothing
+ * changed), as learned `now`. Read errors throw.
+ */
+export async function resolveRecords(chainId: EthereumChainId, account: string, records: readonly SendRecord[], now: number): Promise<readonly SendRecord[]> {
+  const here = records.filter((r) => onChain(r, chainId));
+  const open = here.filter(unresolved);
+  if (open.length === 0) return records;
+  const ends = new Map<string, SendRecord>();
+  const drop = (nonce: number) => {
+    for (const r of open) if (r.nonce === nonce && !ends.has(r.hash)) ends.set(r.hash, droppedRecord(r, now));
+  };
+  const readReceipts = async (of: readonly SendRecord[]) => {
+    const receipts = await Promise.all(of.map((r) => receiptOf(chainId, r.hash)));
+    const mined = of.flatMap((r, i) => (receipts[i] ? [minedRecord(r, receipts[i], now)] : []));
+    for (const r of mined) ends.set(r.hash, r);
+    for (const r of mined) drop(r.nonce);
+  };
+
+  await readReceipts(open);
+  for (const r of here) if (r.outcome === "success" || r.outcome === "reverted") drop(r.nonce);
+
+  const left = open.filter((r) => !ends.has(r.hash));
+  if (left.length > 0) {
+    const head = await headBlock(chainId);
+    const mined = await minedNonceAt(chainId, account, head > DROPPED_DEPTH ? head - DROPPED_DEPTH : 0n);
+    const used = left.filter((r) => mined > BigInt(r.nonce));
+    if (used.length > 0) {
+      await readReceipts(used);
+      const seen = await headBlock(chainId);
+      if (seen >= head) for (const r of used) drop(r.nonce);
+    }
+  }
+  return ends.size === 0 ? records : records.map((r) => ends.get(r.hash) ?? r);
+}
+
+/**
+ * Where an unresolved step stands for the node that answers. `known`: in its pool, or its nonce is already used (below
+ * `next`, the account's next nonce). `reaching`: not seen yet, sent a moment ago. `lost`: not seen, and sent long enough
+ * ago that it never got there (the broadcast failed, or the page closed before it). A lost step may be replaced, only at
+ * its own nonce; it isn't settled until that nonce is used.
+ */
+export type Standing = "known" | "reaching" | "lost";
+
+export async function standingOf(chainId: EthereumChainId, record: SendRecord, next: number, now: number): Promise<Standing> {
+  if (record.nonce < next || (await knowsTransaction(chainId, record.hash))) return "known";
+  return now - record.sentAt < LOST_AFTER_MS ? "reaching" : "lost";
+}

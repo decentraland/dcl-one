@@ -1,8 +1,7 @@
 //! dcl-lists: `POST /pois` (the map's points of interest, parcel coords) and
-//! `POST /banned-names`, each `{"data": [...]}`. The old node seeded its
-//! tables from a shell script that pulled the upstream lists and pruned what
-//! disappeared; here that is the `lists` mirror pass, over `explore_api.lists`
-//! with the `lists_local` overlay on top.
+//! `POST /banned-names`, each `{"data": [...]}`. POIs come from stored rows and
+//! operator edits. Only banned names are mirrored. Both reads apply the
+//! `lists_local` overlay over `explore_api.lists`.
 
 use crate::shared::routing::post;
 use anyhow::Context as _;
@@ -17,7 +16,7 @@ use crate::jobs::JobContext;
 
 /// The points-of-interest list (`POST /pois`), parcel coordinates.
 pub const POIS: &str = "pois";
-pub const LISTS: [&str; 2] = [POIS, "banned-names"];
+const BANNED_NAMES: &str = "banned-names";
 pub const MIRROR: &str = "lists";
 const BODY_CAP: usize = 4 << 20;
 
@@ -32,7 +31,7 @@ pub fn routes() -> Router<Shared> {
         .route("/banned-names", post(post_banned_names))
 }
 
-/// The served set: mirrored values plus local additions, minus local removals, sorted.
+/// The served set: base values plus local additions, minus local removals, sorted.
 pub async fn values<'e>(pool: impl sqlx::PgExecutor<'e>, list: &str) -> sqlx::Result<Vec<String>> {
     let rows: Vec<(String,)> = sqlx::query_as(
         "SELECT value FROM (
@@ -49,7 +48,7 @@ pub async fn values<'e>(pool: impl sqlx::PgExecutor<'e>, list: &str) -> sqlx::Re
     Ok(rows.into_iter().map(|(v,)| v).collect())
 }
 
-/// `present = true` adds a value the upstream lacks, `false` hides a mirrored one.
+/// `present = true` adds a value to the effective list. `false` hides it.
 pub async fn set_local(pool: &PgPool, list: &str, value: &str, present: bool) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO explore_api.lists_local (list, value, present)
@@ -74,8 +73,8 @@ pub async fn clear_local(pool: &PgPool, list: &str, value: &str) -> sqlx::Result
     Ok(())
 }
 
-/// Makes the mirror equal to `values` in one transaction: insert the new
-/// ones, delete the ones that are gone; the overlay is not touched.
+/// Replaces the base rows with `values` in one transaction. The overlay
+/// still applies to the new base rows.
 pub async fn replace(pool: &PgPool, list: &str, values: &[String]) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
     sqlx::query(
@@ -95,41 +94,36 @@ pub async fn replace(pool: &PgPool, list: &str, values: &[String]) -> sqlx::Resu
     tx.commit().await
 }
 
-/// One pass: both lists pulled whole from the upstream (they are a few
-/// hundred values each), then replaced. An empty upstream answer is refused
-/// rather than mirrored, since it would prune every row on a bad day upstream.
+/// Refreshes the banned-name policy. An empty upstream answer would lift
+/// every mirrored ban, so a pass only publishes a nonempty list.
 pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
     mirror::run(&state.pool, MIRROR, ctx, || async {
-        let mut items = 0i64;
-        for list in LISTS {
-            let url = format!("{}/{list}", state.settings.sources.lists);
-            let fetched = mirror::fetch(
-                &state.http,
-                &state.settings,
-                reqwest::Method::POST,
-                &url,
-                None,
-                &[],
-                BODY_CAP,
-            )
-            .await?;
-            let doc: ListResponse = serde_json::from_slice(&fetched.body).with_context(|| {
-                format!("{}: body is not {{\"data\": [...]}}", mirror::shown(&url))
-            })?;
-            let mut values = doc.data;
-            values.sort();
-            values.dedup();
-            anyhow::ensure!(
-                !values.is_empty(),
-                "{url}: upstream answered an empty list; refusing to prune the mirror"
-            );
-            replace(&state.pool, list, &values)
-                .await
-                .with_context(|| format!("replacing explore_api.lists {list}"))?;
-            items += crate::casts::len_i64(values.len());
-        }
+        let url = format!("{}/{BANNED_NAMES}", state.settings.sources.lists);
+        let fetched = mirror::fetch(
+            &state.http,
+            &state.settings,
+            reqwest::Method::POST,
+            &url,
+            None,
+            &[],
+            BODY_CAP,
+        )
+        .await?;
+        let doc: ListResponse = serde_json::from_slice(&fetched.body)
+            .with_context(|| format!("{}: body is not {{\"data\": [...]}}", mirror::shown(&url)))?;
+        let mut values = doc.data;
+        values.sort();
+        values.dedup();
+        anyhow::ensure!(
+            !values.is_empty(),
+            "{} answered an empty list. Keeping stored banned names.",
+            mirror::shown(&url)
+        );
+        replace(&state.pool, BANNED_NAMES, &values)
+            .await
+            .context("replacing explore_api.lists banned-names")?;
         Ok(mirror::PassOutcome {
-            items,
+            items: crate::casts::len_i64(values.len()),
             cursor: None,
         })
     })
@@ -148,5 +142,5 @@ async fn post_pois(State(state): State<Shared>) -> Response {
 }
 
 async fn post_banned_names(State(state): State<Shared>) -> Response {
-    serve(&state, "banned-names").await
+    serve(&state, BANNED_NAMES).await
 }

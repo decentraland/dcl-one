@@ -10,6 +10,7 @@ import {
   isDraftModelFailure,
   isModelFailure,
   retryWhilePreviewReloads,
+  toEmoteWithBlobs,
   type UnsavedFiles
 } from './preview'
 import { ItemType, type Item } from './items'
@@ -57,6 +58,15 @@ const avatar: AvatarAttributes = {
   baseWearableUrns: ['urn:hair'],
   hasOutfit: true
 }
+
+describe('toEmoteWithBlobs', () => {
+  it('plays the emote once unless asked to loop it', () => {
+    const contents = { 'dance.glb': new Blob(['glb']) }
+    expect(toEmoteWithBlobs(contents).emoteDataADR74.loop).toBe(false)
+    expect(toEmoteWithBlobs(contents, 'draft', { loop: true }).emoteDataADR74.loop).toBe(true)
+    expect(toEmoteWithBlobs(contents, 'draft', { loop: true }).id).toBe('draft')
+  })
+})
 
 describe('itemToDefinition', () => {
   it('resolves every content path to its storage url and keeps the item id', () => {

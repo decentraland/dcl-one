@@ -46,7 +46,7 @@ export const AuthorizedCreditOutSchema = z.object({
   amount: z.string(),
   availableAmount: z.string(),
   expiresAt: z.number(),
-  signature: z.string(),
+  signature: z.string().optional(),
   contract: z.string(),
 });
 
