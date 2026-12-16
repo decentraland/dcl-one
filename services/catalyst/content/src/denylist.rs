@@ -362,6 +362,9 @@ async fn import(
         .collect();
     catalyst_shared::audit::record_all(&mut *tx, &entries).await?;
     tx.commit().await?;
+    if !added.is_empty() {
+        crate::jobs::notify(pool, "content-denylist-reload").await;
+    }
     Ok(FileImport {
         lines: file.lines,
         blank: file.blank,

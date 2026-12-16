@@ -62,8 +62,8 @@ for their own inputs.
 ## Shared refresh on serving replicas
 
 Each serving process uses the existing database listener for changes to the
-eight display caches. A transaction that updates a revision or publishes the
-world manifest signals the affected cache at commit. Every five seconds the
+eight display caches. Writers signal the corresponding reader after commit
+in a separate statement so queue saturation cannot abort the source edit. Every five seconds the
 listener checks the five eager markers together for each pool. The three
 lazy caches check their markers on demand, including when the listener is
 unavailable. Each pending signal survives until a request consumes it or the

@@ -646,27 +646,6 @@ CREATE TABLE meta.projection_revisions (
     revision bigint NOT NULL
 );
 
--- PostgreSQL delivers these hints at commit. Readers recover from the
--- stored revision even when a writer or a listener misses a signal.
-CREATE FUNCTION meta.notify_shared_cache() RETURNS trigger AS $$
-DECLARE topic text;
-BEGIN
-    IF TG_NARGS = 0 THEN
-        topic := CASE (CASE WHEN TG_OP = 'DELETE' THEN OLD.name ELSE NEW.name END)
-            WHEN 'satellite' THEN 'explorer-satellite-reload'
-            WHEN 'explorer-denylist' THEN 'explorer-denylist-reload'
-            WHEN 'content-denylist' THEN 'content-denylist-reload'
-        END;
-    ELSE
-        topic := TG_ARGV[0];
-    END IF;
-    IF topic IS NOT NULL THEN
-        PERFORM pg_notify('catalyst_jobs', topic);
-    END IF;
-    RETURN NULL;
-END;
-$$ LANGUAGE plpgsql;
-
 CREATE FUNCTION meta.advance_projection_revision() RETURNS trigger AS $$
 DECLARE changed boolean;
 BEGIN

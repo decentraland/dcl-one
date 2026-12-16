@@ -312,7 +312,7 @@ async fn probe(pool: &PgPool, query: QueryBuilder<Postgres>) -> sqlx::Result<PgR
 }
 
 impl Jobs {
-    /// Register a static scalar SQL expression and the topic emitted on commit.
+    /// Register a static scalar SQL expression and the topic sent after commit.
     /// None asks the reader to check its own source after a signal or failed probe.
     /// A matching marker can skip that read. Never install the marker itself.
     pub fn watch_cache<T, F, Fut>(

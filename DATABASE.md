@@ -200,18 +200,16 @@ the data and its operations.
    `migrate` creates every missing object of the layout. A trigger on such a
    table takes SHARE ROW EXCLUSIVE, which waits for every write in flight on
    it and holds every new one until the run commits. So:
-   - the `99_` files sort last. The migration creates the triggers in
-     `99_content_deleter_queue.sql` and `99_shared_cache_wakes.sql` after
-     the other objects. Locks last through any remaining triggers and commit.
+   - its file sorts last (`schemas/99_content_deleter_queue.sql`), and the
+     trigger is created as one of the transaction's last statements. The lock
+     is held for the commit alone.
    - each attempt waits at most 5 s for the lock (`lock_timeout`, rolled back
      to a savepoint), 6 attempts 5 s apart. The log names the sessions
      holding the table. The statements after the trigger wait with the
      session's own `lock_timeout` again.
    - a run that never gets the lock fails and applies nothing, and the next
-     run tries again. Each attempt bounds the wait to acquire that lock.
-     Acquired trigger locks remain until commit, including during retries on
-     subsequent tables. The shared cache trigger on `meta.projection_revisions`
-     comes last to limit stalls for flag, denylist and satellite writers.
+     run tries again. A write waits one attempt at most, never the whole of a
+     long writer (an anti-wraparound vacuum, a bulk load).
    The drain of [the deleter queue](#the-deleter-queue) marks each snapshot
    window whose rows it superseded with `content.snapshots.outdated` (step
    `0026_content_snapshots_outdated`, a constant default without a rewrite;
@@ -287,8 +285,6 @@ area's schema is an edge in `[edges]` like any other.
 | `land_authz.token_right`, `land_authz.authz_event` | `shop.account_listing_capture_token_right`, `shop.account_listing_capture_authz_event` | each row |
 | `land_authz.token_right`, `authz_event`, `estate_land`, `index_cursor` | `shop.account_listing_guard_reset` | a truncate |
 | `content.denylist`, `explore.satellite_region`, `explore_api.feature_flags`, `feature_flags_local`, `denylist_users`, `denylist_users_local` | `meta.advance_projection_revision` | each statement |
-| `camera_reel.withheld_revision`, `credits.packs_revision`, `shop.picks_revision`, `worlds.index_revision` | `meta.notify_shared_cache` | each insert, update, delete or truncate statement |
-| `explore.world_manifest` | `meta.notify_shared_cache` | each insert, delete, truncate or update of the CID, counts or fetch time |
 
 The time these functions add to their writes is not measured. Measure the
 write with and without the trigger before changing one.
@@ -16201,20 +16197,17 @@ TRUNCATE. Empty mutations and updates to mirror timestamps leave it unchanged.
 The local `shared_cache` module uses the existing `job-wakes` listener for eight
 topics. Five readers refresh in the background. World index pages, anonymous
 pick counts and active credit packs refresh only when requested.
-The schema object pass installs `meta.notify_shared_cache` and
-then the triggers in `99_shared_cache_wakes.sql`. To add a projection name
-to the function's mapping, update its definition and ship a migration step
-that replaces the function on existing installations. A direct TRUNCATE of
-`meta.projection_revisions` bypasses its row trigger. The recovery query
-covers that case. PostgreSQL delivers the
-cache name on `catalyst_jobs` at commit. Repeated signals coalesce. Reconnecting
-marks all topics for rechecking.
+Application writers publish best-effort hints on `catalyst_jobs`
+after committing the corresponding edit. An unavailable or full notification
+queue cannot abort a source edit. Direct SQL, a lost hint or a writer that
+exits after commit relies on the durable markers. The listener coalesces
+repeated signals and checks all readers on reconnect.
 
 Satellite regions, the Explorer and Content denylists, the world manifest and
 Camera withholding keep their background readers, metrics and handler reports.
 Every five seconds, one SELECT per pool checks their enabled markers, including
 the manifest CID, counts and publication time. This fixed schedule also covers
-deployments without a listening session or without the new triggers. A slow
+deployments without a listening session. A slow
 reader receives the latest observation when ready. A match skips a read.
 A mismatch causes the reader to consult its own current state before installing
 anything. PostgreSQL bounds the combined statement at 400 ms or the session's
