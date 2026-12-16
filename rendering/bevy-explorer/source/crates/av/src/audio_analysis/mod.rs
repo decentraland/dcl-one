@@ -351,7 +351,23 @@ mod tests {
     #[cfg(feature = "ffmpeg")]
     #[test]
     fn the_stream_capture_follows_the_analysis_and_the_sinks() {
-        use crate::{video_stream::noop_sinks, AVPlayerSinks, AVSinks, AudioStream};
+        use crate::{
+            audio_sink::AudioSink, video_stream::noop_sinks, AVPlayerSinks, AVSinks, AudioStream,
+        };
+
+        // Sinks of a stream whose decoder never starts, with an audio sink to capture into.
+        let stream_sinks = || {
+            let (_sound_sender, sound_receiver) = tokio::sync::mpsc::channel(1);
+            let (handle_sender, _handle_receiver) = tokio::sync::oneshot::channel();
+            AVSinks {
+                audio: Some(AudioSink::new(
+                    sound_receiver,
+                    handle_sender,
+                    Default::default(),
+                )),
+                ..noop_sinks::<AudioStream>(String::new(), None)
+            }
+        };
 
         let mut app = App::new();
         app.add_observer(analysis_added)
@@ -364,10 +380,7 @@ mod tests {
                 .is_some_and(|sink| sink.capture.enabled())
         };
 
-        let entity = app
-            .world_mut()
-            .spawn(noop_sinks::<AudioStream>(String::new(), None))
-            .id();
+        let entity = app.world_mut().spawn(stream_sinks()).id();
         assert!(!capturing(&app, entity), "no analysis, no capture");
 
         app.world_mut()
@@ -375,9 +388,7 @@ mod tests {
             .insert(AudioAnalysis(PbAudioAnalysis::default()));
         assert!(capturing(&app, entity), "an analysis turns the capture on");
 
-        app.world_mut()
-            .entity_mut(entity)
-            .insert(noop_sinks::<AudioStream>(String::new(), None));
+        app.world_mut().entity_mut(entity).insert(stream_sinks());
         assert!(
             capturing(&app, entity),
             "replaced sinks capture from the start"
