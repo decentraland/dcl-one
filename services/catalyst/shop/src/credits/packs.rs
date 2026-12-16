@@ -1219,7 +1219,11 @@ mod order_tests {
         .expect("cached display must not acquire SQL")
         .unwrap();
         drop(held);
-        // Use another replica's admin path so the commit sends the wake hint.
+        // Observe the writer independently so recovery cannot mask a missing hint.
+        let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
+            .await
+            .unwrap();
+        listener.listen("catalyst_jobs").await.unwrap();
         Credits::new(db.pool.clone())
             .admin_update_pack(
                 crate::credits::admin_store::PackSpec {
@@ -1236,16 +1240,26 @@ mod order_tests {
             )
             .await
             .unwrap();
-        // A commit on the other replica is noticed before the five-second
-        // fallback. Notifications alone leave the stored display untouched.
-        tokio::time::timeout(Duration::from_secs(3), async {
-            loop {
-                if replica.list_active_packs_display().await.unwrap()[0].title == "Second" {
-                    break;
+        let hint = tokio::time::timeout(Duration::from_secs(5), listener.recv())
+            .await
+            .expect("pack edits should notify peer displays")
+            .unwrap();
+        assert_eq!(hint.payload(), "credits-packs-reload");
+        drop(listener);
+        // Notifications alone leave the stored display untouched. Give the
+        // request loop a full recovery window if the replica listener reconnects.
+        assert_eq!(replica.packs.get_stale(&()).unwrap().1[0].title, "First");
+        tokio::time::timeout(
+            crate::jobs::shared_cache::RECOVERY + Duration::from_secs(2),
+            async {
+                loop {
+                    if replica.list_active_packs_display().await.unwrap()[0].title == "Second" {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
+            },
+        )
         .await
         .unwrap();
         assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
