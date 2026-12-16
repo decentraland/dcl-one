@@ -236,9 +236,13 @@ export class EthereumPurchaseStore {
     }
   }
 
-  /** Puts away a purchase the network lost, as last looked at: no page brings it up by itself any more, after a reload either. */
+  /**
+   * Puts away a purchase the network lost, as last looked at: no page brings it up by itself any more, after a reload
+   * either. Rejects when this browser couldn't keep that, so the screen doesn't say it did.
+   */
   dismiss = async (): Promise<void> => {
-    if (this.view.replaceable) await this.locked((records) => dismissRecords(records, this.deps.account, this.key));
+    const { account, lock, records } = this.deps;
+    if (this.view.replaceable) await lock(account, async () => dismissRecords(records, account, this.key));
   };
 
   /** Whether the sender will be able to read the account's records. */

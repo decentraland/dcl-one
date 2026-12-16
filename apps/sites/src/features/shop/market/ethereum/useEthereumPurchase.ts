@@ -41,7 +41,8 @@ export type EthereumPurchaseView = {
   lost: boolean;
   /**
    * While the purchase is `lost`: puts it away, so that no page brings it up by itself (`keptPurchase`), after a reload
-   * either. Null otherwise. Its record stays, so its nonce is still the next one used.
+   * either. Rejects when this browser couldn't keep that. Null otherwise. Its record stays, so its nonce is still the next
+   * one used.
    */
   dismiss: (() => Promise<void>) | null;
   /**

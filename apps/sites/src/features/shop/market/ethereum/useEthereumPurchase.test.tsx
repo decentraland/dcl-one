@@ -329,6 +329,21 @@ describe("useEthereumPurchase", () => {
       expect(at.records.read(wallet.account)).toEqual([ended, { ...lost, dismissed: true }, another]);
     });
 
+    it.each<[string, (at: { records: ReturnType<typeof memoryRecords> }) => object]>([
+      ["keep it", ({ records }) => ({ records: { ...records, write: () => { throw new Error("quota"); } } })],
+      ["lock its records", () => ({ lock: () => Promise.reject(new Error("no Web Locks")) })],
+    ])("should say so when the browser couldn't %s", async (_name, broken) => {
+      const at = { ...env, records: memoryRecords(), now: () => NOW };
+      at.records.write(wallet.account, [step({ sentAt: NOW - UNCONFIRMED_AFTER_MS })]);
+      capability.on = true;
+      const kept = keptPurchase(wallet.account, TOKEN, ITEM, at.records)!;
+      const failing = { ...at, ...broken(at) };
+      const { result } = renderHook(() => useEthereumPurchase(kept, failing), { wrapper });
+      await waitFor(() => expect(result.current.dismiss).not.toBeNull());
+      await expect(result.current.dismiss!()).rejects.toThrow();
+      expect(keptPurchase(wallet.account, TOKEN, ITEM, at.records)).toEqual(kept);
+    });
+
     it("should not put away one the network still knows", async () => {
       const at = { ...env, records: memoryRecords(), now: () => NOW };
       const known = step({ sentAt: NOW - UNCONFIRMED_AFTER_MS });
