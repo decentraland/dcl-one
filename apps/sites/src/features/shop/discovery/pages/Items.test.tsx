@@ -36,10 +36,10 @@ function Where() {
 }
 
 // `marketplace`: the grid as a web3 session with the Marketplace on sees it, resales mixed in (market/access.tsx).
-function items(entry = "/shop/items", opts: { scenario?: CatalogScenario; session?: SessionKind; client?: ShopClient; marketplace?: boolean; paginated?: boolean } = {}) {
+function items(entry = "/shop/items", opts: { scenario?: CatalogScenario; session?: SessionKind; client?: ShopClient; marketplace?: boolean; paginated?: boolean; remoteFlags?: Record<string, boolean> } = {}) {
   if (opts.marketplace) onTestFinished(marketplaceOn());
   return render(
-    <ShopHarness path="/shop/*" entry={entry} scenario={opts.scenario} session={opts.session ?? (opts.marketplace ? "web3" : undefined)} client={opts.client}>
+    <ShopHarness path="/shop/*" entry={entry} scenario={opts.scenario} session={opts.session ?? (opts.marketplace ? "web3" : undefined)} client={opts.client} remoteFlags={opts.remoteFlags}>
       <>
         <Items paginated={opts.paginated} />
         <Where />
@@ -449,13 +449,12 @@ describe("the collectibles grid", () => {
 
   it("the NAMEs category opens the NAME resale browse for an email account that can pay on Ethereum", async () => {
     onTestFinished(marketplaceOn());
-    primeRemoteFlags({ "dapps-shop-ethereum-by-email": true });
     setThirdwebSession({ token: "jwt", address: fixtureHost("web2").identity!.signer });
     onTestFinished(() => {
       setThirdwebSession(null);
       primeRemoteFlags(null);
     });
-    items("/shop/items?category=names", { session: "web2" });
+    items("/shop/items?category=names", { session: "web2", remoteFlags: { "dapps-shop-ethereum-by-email": true } });
     await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/shop/names?section=resale"));
   });
 
