@@ -5,7 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { clearLogins, getLogin, redirectToAuth, returnedFromAuth, rootAddress, type AuthIdentity, type LoginMethod, type StoredLogin } from '@explorer-core/features/auth/sso'
 import { hoverKey, proximityKey } from '@explorer-core/engine/pointerKeys'
 import type { LoginDriver, NewAccountPick } from '@explorer-core/engine/driver'
-import type { LaunchHostOptions } from '@explorer-core/engine/engineRpc'
+import type { EngineCrashHost, LaunchHostOptions } from '@explorer-core/engine/engineRpc'
 import { fetchCrowd, recordVisit } from '@explorer-core/features/lobby/lobbyApi'
 import { type GotoTarget, randomParcel, worldOfRealm } from '@explorer-core/features/lobby/goto'
 import { answerItemPurchase, type PurchaseSceneItem } from '../itemPurchase/answer'
@@ -20,7 +20,7 @@ import { walletLoginFailure } from './walletLoginError'
 import { inShell, onShellMessage, postToShell } from '@explorer-core/lib/shell'
 import { storedLoginType, type LoginType } from '@explorer-core/features/session/sessionAnalytics'
 import type { InteractableArea } from '../../lib/hudInset'
-import type { FatalError } from '@explorer-core/features/error/fatalError'
+import { preferFatalError, type FatalError } from '@explorer-core/features/error/fatalError'
 import { createLoadingProgress } from '@explorer-core/features/session/loadingProgress'
 import { MOCK_HOLD_LOADING_PROGRESS, mockHold } from '@explorer-core/engine/mockBridge'
 import { useConnectivity } from './useConnectivity'
@@ -2652,10 +2652,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           // the engine and the world itself are fine, so it opens as an ordinary dialog (issue #1233).
           // With the HUD hidden (?hud=0, or a substituted ui scene) there are no panels to explain.
           if (bootMode().hideHud) break
-          setFatalError((prev) => prev ?? {
+          setFatalError((prev) => preferFatalError(prev, {
             message: 'The HUD could not reach the explorer bridge, so panels may stay empty. Restarting usually fixes it.',
             source: 'bridge'
-          })
+          }))
           break
         case 'profile': {
           if (profileSubmit.current && (!msg.profile || msg.profile.address.toLowerCase() === profileSubmit.current.address)) break
@@ -3534,17 +3534,19 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     return () => clearInterval(id)
   }, [])
 
-  // Runtime engine crashes (heartbeat stall) are detected by the bundle's watchdog and surfaced to us
+  // Runtime engine crashes (a heartbeat stall or an engine thread's panic) are detected by the bundle's watchdog and surfaced to us
   // directly (the engine's own crash overlay is hidden behind react-web's HUD).
   useEffect(() => {
     // Same-document engine (no iframe): the crash watchdog in engine/boot.js calls this directly
     // instead of rendering any overlay — React owns the error UI.
-    const w = window as Window & {
-      __onEngineCrash?: (message: string, source: string) => void
+    const w = window as EngineCrashHost & {
       __onScenePolicyMissing?: (message: string) => void
     }
     w.__onEngineCrash = (message) => {
-      setFatalError((prev) => prev ?? { message: message || 'The engine stopped responding.', source: 'runtime' })
+      // The watchdog forwards runtime updates. Keep any launch or React failure until reload.
+      setFatalError((prev) => preferFatalError(prev, {
+        message: message || 'The engine stopped responding.', source: 'runtime'
+      }))
     }
     w.__onScenePolicyMissing = (message) => showToast(message, { tone: 'error' })
     return () => {
@@ -4642,7 +4644,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // Boots the engine (once per page) and watches the boot for a panic. False when launch threw.
   const launchEngine = useCallback(
     (driver: NonNullable<typeof driverRef.current>, realm: string, position?: string, host?: LaunchHostOptions): boolean => {
-      bootPollStop.current = false
+      if (pollTimer.current) clearTimeout(pollTimer.current)
       driver.clearEnginePanic?.() // start clean so the boot poll only sees THIS launch's panic
       try {
         driver.launch?.(realm, position, host)
@@ -4650,7 +4652,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         // A boot-time engine panic throws synchronously out of launch() (a generic "unreachable"
         // wasm trap). The readable message is captured on the engine via enginePanic().
         const panic = driverRef.current?.enginePanic?.()?.message
-        setFatalError({ message: panic ?? (e as Error)?.message ?? 'The engine failed to start.', source: 'launch' })
+        const message = panic ?? (e as Error)?.message ?? 'The engine failed to start.'
+        setFatalError((prev) => preferFatalError(prev, { message, source: 'launch' }))
         driverRef.current?.clearEnginePanic?.()
         setBusy(false)
         return false
@@ -4665,13 +4668,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         if (bootPollStop.current) return
         const panic = driverRef.current?.enginePanic?.()?.message
         if (panic != null) {
-          setFatalError((prev) => prev ?? { message: panic, source: 'launch' })
+          setFatalError((prev) => preferFatalError(prev, { message: panic, source: 'launch' }))
           driverRef.current?.clearEnginePanic?.()
           return
         }
         if (++polls < 24) pollTimer.current = setTimeout(pollPanic, 250) // ~6s boot window
       }
-      pollTimer.current = setTimeout(pollPanic, 250)
+      if (!bootPollStop.current) pollTimer.current = setTimeout(pollPanic, 250)
       return true
     },
     []
@@ -4893,13 +4896,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           if (result === 'ok') pickDestination(dest)
           else {
             urlDestination.current = null
-            setFatalError({ message: realmCheckMessage(dest.realm, result), source: 'realm' })
+            const message = realmCheckMessage(dest.realm, result)
+            setFatalError((prev) => preferFatalError(prev, { message, source: 'realm' }))
             // a /hud_login's sign-in never ran: answered with that, its stored sign-in put back,
             // and it never runs later from the picker the dismissed dialog leads to (a person's
             // own link sign-in does), so the HUD goes back to its start page
             const runners = hudStored.current != null && !hudStored.current.landed
             restoreHudSignIn()
-            settleHudLogin(new Error(realmCheckMessage(dest.realm, result)))
+            settleHudLogin(new Error(message))
             if (runners) {
               guestPick.current = null
               pendingLogin.current = null

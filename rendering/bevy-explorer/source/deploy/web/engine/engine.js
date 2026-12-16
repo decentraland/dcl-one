@@ -93,10 +93,10 @@ function workerReady(worker) {
 }
 
 /**
- * Records an uncaught worker error as context for the crash watchdog. A worker
- * thread that traps (panic / OOM) while holding a lock can deadlock the other
- * shared-memory threads with no exception on the main thread; the resulting
- * heartbeat stall is what actually surfaces the overlay, with this as the reason.
+ * Records an uncaught worker error as context for the crash watchdog. The
+ * panic hook reports Rust panics directly, even if the engine keeps beating.
+ * Other traps such as OOM can leave a lock held and stall the heartbeat,
+ * which triggers the overlay with the recorded error.
  * @param {string} name - worker name for logging
  * @returns {(e: ErrorEvent) => void}
  */

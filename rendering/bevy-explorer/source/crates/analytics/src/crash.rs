@@ -74,7 +74,8 @@ pub fn crash_batch(message: &str, source: &str) -> Option<(String, String)> {
         &snapshot.common,
         &SegmentEvent::ExplorerError(SegmentEventExplorerError {
             error_type: "Crash".to_owned(),
-            error_message: format!("[{source}] {message}"),
+            error_message: common::scrub::credentials(&format!("[{source}] {message}"))
+                .into_owned(),
             error_stack: String::new(),
         }),
         Utc::now(),
@@ -137,6 +138,15 @@ mod tests {
         assert_eq!(item["properties"]["session_id"], "s");
         assert_eq!(item["properties"]["error_type"], "Crash");
         assert_eq!(item["properties"]["error_message"], "[panic] panicked at x");
+        let (_, scrubbed) = crash_batch(
+            "panicked at src/lib.rs:1:2: wss://example.test/?access_token=PANICSECRET\n\nthen (error): https://example.test/?access_token=PAGESECRET",
+            "panic",
+        )
+        .unwrap();
+        assert!(scrubbed.contains("[panic] panicked at src/lib.rs:1:2"));
+        assert!(scrubbed.contains("then (error)"));
+        assert!(!scrubbed.contains("PANICSECRET"));
+        assert!(!scrubbed.contains("PAGESECRET"));
         assert!(item["timestamp"].is_string());
         assert!(item["properties"].get("feature_flags").is_none());
         assert_eq!(
