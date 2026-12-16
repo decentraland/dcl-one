@@ -314,6 +314,17 @@ describe("an email account's Ethereum purchase", () => {
       expect(chain.sent).toHaveLength(3);
     });
 
+    it("should review one quote, and its cap, when a newer one comes while it reads", async () => {
+      const s = await reviewed(2, 0n);
+      const newer = { ...trade(2), manaQuote: 2n * QUOTE } as EthereumPurchase;
+      const reading = s.refresh();
+      s.adopt(newer);
+      await reading;
+      expect(s.snapshot().review).toMatchObject({ price: QUOTE, approve: CAP });
+      await s.refresh();
+      expect(s.snapshot().review).toMatchObject({ price: 2n * QUOTE, approve: 2n * CAP });
+    });
+
     it("should show the price that was confirmed after a reload, whatever the quote is then", async () => {
       const s = await reviewed(2, CAP);
       await s.confirm();

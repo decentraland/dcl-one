@@ -275,9 +275,9 @@ export class EthereumPurchaseStore {
   }
 
   /** The price to show: the quote for one in USD, whose cap is what it may take, else what the venue takes. */
-  private priceOf(venue: EthereumVenue): bigint {
+  private priceOf(purchase: EthereumPurchase, venue: EthereumVenue): bigint {
     const amount = venueManaAmount(venue);
-    return isUsdPegged(venue) && this.purchase.kind === "trade" ? (this.purchase.manaQuote ?? amount) : amount;
+    return isUsdPegged(venue) && purchase.kind === "trade" ? (purchase.manaQuote ?? amount) : amount;
   }
 
   /** The head, no older than this purchase's last mined step; null when no node answers one. */
@@ -288,7 +288,9 @@ export class EthereumPurchaseStore {
 
   private async makePlan(): Promise<{ kind: "plan"; plan: Plan; funds: ShopEthereumFunds } | { kind: "ended"; cause: ShopEthereumRefusal | null; funds: ShopEthereumFunds } | { kind: "unknown"; funds: ShopEthereumFunds }> {
     const { chainId, account } = this.deps;
-    const venue = venueOf(this.purchase, account, chainId);
+    // One object for the whole review: the page may pass a newer one while this reads.
+    const purchase = this.purchase;
+    const venue = venueOf(purchase, account, chainId);
     const unknown = (needed: bigint) => ({ kind: "unknown" as const, funds: { mana: { needed, balance: null }, eth: null } });
     if (!venue) return unknown(0n);
     const needed = venueManaAmount(venue);
@@ -328,9 +330,9 @@ export class EthereumPurchaseStore {
     const max = ((gas.approve ?? 0n) * approves + gas.buy) * terms.maxFeePerGas;
     const likelyApprove = approveEstimate === null ? 0n : approve?.reset ? approveEstimate + APPROVE_FROM_ZERO_GAS : approveEstimate;
     const likely = (likelyApprove + buyEstimate) * (terms.baseFeePerGas + terms.maxPriorityFeePerGas);
-    const price = this.priceOf(venue);
-    const steps: ShopEthereumStep[] = [...(approve ? ["approve" as const] : []), screenStep(this.purchase, "buy")];
-    const review: Review = { spender: spenderLabel(this.purchase), price, approve: approve ? approve.amount : null, fee: { likely, max }, steps };
+    const price = this.priceOf(purchase, venue);
+    const steps: ShopEthereumStep[] = [...(approve ? ["approve" as const] : []), screenStep(purchase, "buy")];
+    const review: Review = { spender: spenderLabel(purchase), price, approve: approve ? approve.amount : null, fee: { likely, max }, steps };
     return {
       kind: "plan",
       plan: { venue, approve, gas, terms, review, ethBalance },
@@ -602,7 +604,7 @@ export class EthereumPurchaseStore {
     }
     if (buy?.outcome === "success") {
       const venue = venueOf(this.purchase, account, chainId);
-      const price = buy.price !== undefined ? BigInt(buy.price) : venue ? this.priceOf(venue) : 0n;
+      const price = buy.price !== undefined ? BigInt(buy.price) : venue ? this.priceOf(this.purchase, venue) : 0n;
       this.set({ txUrlHash: hash, replaceable: false, send: { kind: "complete", item: this.purchase.item, price, steps: this.screenSteps().map((s) => ({ ...s, state: "confirmed" as const })) as never } });
       return true;
     }
