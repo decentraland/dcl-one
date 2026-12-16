@@ -89,22 +89,24 @@ fn location_changed(raw: &Map<String, Value>, previous: &Map<String, Value>) -> 
 /// A land event uses its estate or parcel map image.
 pub(super) fn default_image(raw: &Map<String, Value>, events_base_url: &str) -> String {
     if raw.get("world").and_then(Value::as_bool) == Some(true) {
-        let image = format!(
-            "{}/images/event-default.jpg",
-            events_base_url.trim_end_matches('/')
-        );
-        // Normalize the operator's base without broadening the stored URL projection.
-        // Parsing lowercases the host and drops the default port for the URL's scheme.
-        let legacy = url::Url::parse(&image).is_ok_and(|mut url| {
+        let base = events_base_url.trim_end_matches('/');
+        // Parse the configured base so the host and scheme-default ports are normalized.
+        let legacy = url::Url::parse(base).is_ok_and(|url| {
             matches!(url.scheme(), "http" | "https")
                 && url.port().is_none()
-                && url.set_scheme("https").is_ok()
-                && crate::node_assets::is_legacy_event_default(url.as_str())
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+                && matches!(
+                    (url.host_str(), url.path()),
+                    (Some("events.decentraland.org"), "/") | (Some("decentraland.org"), "/events")
+                )
         });
         return if legacy {
             crate::node_assets::DEFAULT_EVENT_IMAGE.into()
         } else {
-            image
+            format!("{base}/images/event-default.jpg")
         };
     }
     match text(raw, "estate_id") {
@@ -482,6 +484,8 @@ mod tests {
             EVENTS,
             "http://events.decentraland.org",
             "https://Events.Decentraland.org",
+            "http://events.decentraland.org:80",
+            "https://events.decentraland.org:443",
             "https://decentraland.org/events",
             "https://decentraland.org/events/",
         ] {
@@ -497,6 +501,7 @@ mod tests {
         for base in [
             "https://decentraland.org/Events",
             "https://events.decentraland.org.",
+            "https://events.decentraland.org:444",
         ] {
             assert_eq!(
                 default_image(&world, base),

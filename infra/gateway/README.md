@@ -66,7 +66,7 @@ unlisted private gateway, without a peer address, or when the trusted proxy
 forwards no public address, relay requests get no burst limit and only the per-wallet daily quota applies;
 the API logs one warning naming `HTTP_TRUSTED_PROXY_CIDRS`.
 
-Set `PUBLIC_URL` to the externally reachable node base URL, including its port and any deployment prefix. Without it, the node uses its bind address (for example `http://0.0.0.0:<port>`), which is only a local fallback and cannot provide public image or notification links. See [event client and deployment guidance](../../services/catalyst/docs/events.md).
+Set `PUBLIC_URL` to the externally reachable node base URL, including its port and any deployment prefix. Without it, event responses use root-relative paths for local posters and the bundled default. Notices need a public base to include the bundled image. See [event client and deployment guidance](../../services/catalyst/docs/events.md).
 
 ```sh
 nix build .#image-gateway --out-link .cache/gateway-image

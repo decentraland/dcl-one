@@ -2168,6 +2168,27 @@ mod tests {
             let without_public_url = metadata(&intent, &recipient, &private);
             assert_eq!(without_public_url["image"], "", "{stored}");
             assert_eq!(without_public_url["link"], visible["link"]);
+
+            let render = |payload| {
+                crate::notifications::templates::render(
+                    &intent.kind,
+                    &recipient.address,
+                    payload,
+                    &crate::notifications::Settings::default().email,
+                )
+                .unwrap()
+                .unwrap()
+                .content
+            };
+            assert!(
+                render(&visible).contains(
+                    "src=\"https://assets.example.org/events/assets/event-default.webp\""
+                ),
+                "{stored}"
+            );
+            let html = render(&without_public_url);
+            assert!(!html.contains("<img"), "{stored}");
+            assert!(html.contains("Legacy"), "{stored}");
         }
         for (stored, absolute) in [
             (

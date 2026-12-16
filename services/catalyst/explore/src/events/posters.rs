@@ -89,15 +89,6 @@ pub(super) async fn resolve<'e>(
     Err(ApiError::bad_request("Poster upload not found"))
 }
 
-#[cfg(test)]
-pub(super) fn default_image_url(settings: &Settings) -> String {
-    format!(
-        "{}{}",
-        settings.events_asset_base_url.trim_end_matches('/'),
-        DEFAULT_EVENT_IMAGE
-    )
-}
-
 /// Bundled first-party fallback, independent of the optional upstream mirror.
 /// Source: events@770e43f8baaf47844bf4ff5768e5493a380508bc,
 /// public/images/event-default.jpg (its encoded format is WebP).

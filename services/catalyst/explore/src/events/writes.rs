@@ -202,17 +202,40 @@ fn normalize_integers(body: &mut Map<String, Value>) {
 const POSTER_FIELDS: [(&str, &str); 2] =
     [("image", "poster"), ("image_vertical", "poster-vertical")];
 
-fn absolute_schema_posters(raw: &mut Map<String, Value>, settings: &crate::Settings) {
+fn absolute_schema_posters(
+    raw: &mut Map<String, Value>,
+    settings: &crate::Settings,
+    previous: Option<&Map<String, Value>>,
+) {
     for (field, _) in POSTER_FIELDS {
-        if let Some(path) = raw.get(field).and_then(Value::as_str)
-            && path.starts_with('/')
-            && !path.starts_with("//")
-        {
+        let Some(value) = raw.get_mut(field) else {
+            continue;
+        };
+        let Some(source) = value.as_str() else {
+            continue;
+        };
+        // Reads trim stored artwork. Keep the original validation for new artwork.
+        let trimmed = source.trim();
+        let path = if previous.is_some_and(|before| {
+            before.get(field) == Some(&*value)
+                || crate::node_assets::is_legacy_event_default(trimmed)
+        }) {
+            trimmed
+        } else {
+            source
+        };
+        if path.starts_with('/') && !path.starts_with("//") {
+            let path = match path.strip_prefix("/events") {
+                Some(path) if path == crate::node_assets::DEFAULT_EVENT_IMAGE => path,
+                _ => path,
+            };
             let absolute = format!(
                 "{}{path}",
                 settings.events_asset_base_url.trim_end_matches('/')
             );
-            raw.insert(field.into(), json!(absolute));
+            *value = json!(absolute);
+        } else if path != source {
+            *value = json!(path);
         }
     }
 }
@@ -434,7 +457,7 @@ pub async fn create_event(
         );
     }
     let mut schema_body = data.clone();
-    absolute_schema_posters(&mut schema_body, &state.settings);
+    absolute_schema_posters(&mut schema_body, &state.settings, None);
     validate::validate(
         &validate::NEW_EVENT_BODY,
         &Value::Object(schema_body),
@@ -975,16 +998,7 @@ async fn update_event(
     }
     let mut echo = updated.clone();
     echo.remove("_image_source");
-    // An old stored default can have surrounding whitespace that reads already trim.
-    for (field, _) in POSTER_FIELDS {
-        if let Some(value) = echo.get_mut(field)
-            && let Some(url) = value.as_str().map(str::trim)
-            && crate::node_assets::is_legacy_event_default(url)
-        {
-            *value = json!(url);
-        }
-    }
-    absolute_schema_posters(&mut echo, &state.settings);
+    absolute_schema_posters(&mut echo, &state.settings, Some(&before));
     validate::validate(
         &validate::NEW_EVENT_BODY,
         &Value::Object(echo.clone()),
@@ -2620,7 +2634,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn generated_defaults_use_the_node_asset_mount_without_persisting_its_origin() {
+    async fn the_bundled_poster_round_trips_without_a_public_base() {
         let Some(pool) = crate::db::scratch::pool(4).await else {
             return;
         };
@@ -2654,16 +2668,11 @@ mod tests {
             created["data"]["image"], "https://api.decentraland.org/v1/parcels/10/-20/map.png",
             "createEvent.ts:215-219: the parcel map is the default poster"
         );
-        let expected = "http://localhost:8080/events/assets/event-default.webp";
-        assert_eq!(
-            expected,
-            super::super::posters::default_image_url(&settings)
-        );
-        let image_path = url::Url::parse(expected).unwrap();
+        let expected = "/events/assets/event-default.webp";
         let asset = app
             .clone()
             .oneshot(
-                Request::get(image_path.path())
+                Request::get(expected)
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -2742,20 +2751,35 @@ mod tests {
             unchanged, raw,
             "a read/base change must not rewrite authoring data"
         );
+    }
 
+    #[tokio::test]
+    async fn generated_world_defaults_survive_legacy_echoes_and_follow_location() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        ensure_profile(&pool).await;
+        let base = "https://node.example/prefix";
+        let projected_default = "https://node.example/prefix/events/assets/event-default.webp";
+        let changed = router(Arc::new(ExploreState::new(
+            pool.clone(),
+            Settings {
+                user_writes_enabled: true,
+                operator_writes_enabled: true,
+                events_base_url: "https://decentraland.org/events".into(),
+                configured_public_base: Settings::configured_public_base_for(Some(base)),
+                events_asset_base_url: Settings::events_asset_base_for(base),
+                ..Settings::for_tests()
+            },
+            None,
+        )));
         let mut world = new_event();
         world["world"] = json!(true);
         world["server"] = json!("native-world.dcl.eth");
-        let (status, created) = call(
-            &app,
-            "POST",
-            "/events/api/events",
-            Some("signed"),
-            Some(world),
-        )
-        .await;
+        let (status, created) =
+            call(&changed, "POST", "/api/events", Some("signed"), Some(world)).await;
         assert_eq!(status, StatusCode::CREATED, "{created}");
-        assert_eq!(created["data"]["image"], expected);
+        assert_eq!(created["data"]["image"], projected_default);
         let id = created["data"]["id"].as_str().unwrap();
         let read_poster = || {
             sqlx::query_as::<_, (String, String)>(
@@ -2887,6 +2911,67 @@ mod tests {
             moved_to_land["data"]["image"],
             "https://api.decentraland.org/v1/parcels/10/-20/map.png"
         );
+    }
+
+    #[tokio::test]
+    async fn an_unrelated_edit_refreshes_the_default_when_the_world_place_exists() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        ensure_profile(&pool).await;
+        let app = router(Arc::new(ExploreState::new(
+            pool.clone(),
+            Settings {
+                user_writes_enabled: true,
+                ..Settings::for_tests()
+            },
+            None,
+        )));
+        let mut world = new_event();
+        world["world"] = json!(true);
+        world["server"] = json!("present-world.dcl.eth");
+        let (status, created) =
+            call(&app, "POST", "/api/events", Some("signed"), Some(world)).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let id = created["data"]["id"].as_str().unwrap();
+        let place_id = "present-world.dcl.eth";
+        sqlx::query("INSERT INTO explore.place (id, base_position, raw) VALUES ($1, '0,0', $2)")
+            .bind(place_id)
+            .bind(json!({"world": true, "world_name": place_id, "title": "This World"}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let vertical = " https://images.example.org/vertical.webp ";
+        sqlx::query("UPDATE explore.event SET raw = raw || $2 WHERE id = $1")
+            .bind(id)
+            .bind(json!({
+                "place_id": place_id,
+                "image": " https://decentraland.org/events/images/event-default.jpg ",
+                "image_vertical": vertical
+            }))
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let (status, saved) = call(
+            &app,
+            "PATCH",
+            &format!("/api/events/{id}"),
+            Some("signed"),
+            Some(json!({"description": "Updated summary"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{saved}");
+        assert_eq!(saved["data"]["image"], "/events/assets/event-default.webp");
+        let raw: Value = sqlx::query_scalar("SELECT raw FROM explore.event WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(raw["scene_name"], "This World");
+        assert_eq!(raw["image"], crate::node_assets::DEFAULT_EVENT_IMAGE);
+        assert_eq!(raw["_image_source"], "generated");
+        assert_eq!(raw["image_vertical"], vertical);
     }
 
     #[tokio::test]

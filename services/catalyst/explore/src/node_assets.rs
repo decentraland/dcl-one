@@ -40,22 +40,13 @@ pub(crate) fn event_image_url(
     if poster_path(image).is_some() {
         return mounted_poster_url(image, configured_public_base);
     }
-    to_node(
-        &absolute_default_image(image, events_asset_base),
-        rewrite_base,
-    )
-}
-
-/// The bundled default also replaces the legacy site's retired default.
-fn absolute_default_image(image: &str, events_asset_base: &str) -> String {
     if uses_bundled_event_default(image) {
-        format!(
-            "{}{DEFAULT_EVENT_IMAGE}",
-            events_asset_base.trim_end_matches('/')
-        )
-    } else {
-        image.to_owned()
+        let mount = configured_public_base
+            .map(|_| events_asset_base.trim_end_matches('/'))
+            .unwrap_or("/events");
+        return format!("{mount}{DEFAULT_EVENT_IMAGE}");
     }
+    to_node(image, rewrite_base)
 }
 
 /// A notice's image as the read projection serves it, without its
@@ -129,6 +120,9 @@ pub(crate) fn event_poster_input<'a>(
     };
     if let Some(path) = mounted_path(image) {
         return valid_kind(path).then_some(PosterInput::Mounted(path));
+    }
+    if image.strip_prefix("/events") == Some(DEFAULT_EVENT_IMAGE) {
+        return Some(PosterInput::Default);
     }
     if let Some(input) = legacy(image) {
         return Some(input);
@@ -492,7 +486,10 @@ mod tests {
             "https://events.decentraland.org/images/event-default.jpg",
             "https://decentraland.org/events/images/event-default.jpg",
         ] {
-            assert_eq!(super::event_image_url(image, None, None, assets), expected);
+            assert_eq!(
+                super::event_image_url(image, None, None, assets),
+                "/events/assets/event-default.webp"
+            );
             assert_eq!(
                 super::event_image_url(image, Some(base), Some(base), assets),
                 expected
