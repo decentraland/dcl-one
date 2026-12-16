@@ -544,6 +544,25 @@ const SHOP_ETHEREUM: CaptureView[] = [
         onClose={noop}
       />
     )
+  },
+  {
+    id: 'shop/ethereum/unconfirmed-lost-not-on-sale',
+    title: 'Ethereum no longer knows the purchase and nothing is on sale: dismiss it',
+    shows: ['nothing on sale here to try again with', 'Dismiss'],
+    render: () => (
+      <ShopEthereumSend
+        state={{ kind: 'unconfirmed' }}
+        txUrl={TX}
+        onDismiss={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/notice-waits',
+    title: 'Another purchase of the account is on its way',
+    shows: ['Another purchase is on its way', 'Check again'],
+    render: () => <ShopEthereumNotice reason="waits" txUrl={TX} onRetry={noop} onClose={noop} />
   }
 ]
 
