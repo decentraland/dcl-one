@@ -2022,6 +2022,7 @@ pub async fn sync_range(
             &mut logs,
         )
         .inspect_err(|error| {
+            crate::chain_index::rpc::invalid_land_log_coverage();
             // Paths and query strings can contain provider credentials.
             let endpoint = url::Url::parse(rpc.url()).ok();
             tracing::warn!(host = endpoint.as_ref().and_then(url::Url::host_str), %error,
