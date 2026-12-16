@@ -69,6 +69,7 @@ pub struct FileCache {
 
 // These probes can fail independently after a successful inventory.
 struct EvictionIo {
+    symlink_metadata: fn(&Path) -> std::io::Result<std::fs::Metadata>,
     modified: fn(&Path, &std::fs::Metadata) -> std::io::Result<SystemTime>,
     rename: fn(&Path, &Path) -> std::io::Result<()>,
     try_exists: fn(&Path) -> std::io::Result<bool>,
@@ -76,6 +77,7 @@ struct EvictionIo {
 
 impl EvictionIo {
     const DISK: Self = Self {
+        symlink_metadata: |path| std::fs::symlink_metadata(path),
         modified: |_, md| md.modified(),
         rename: |path, target| std::fs::rename(path, target),
         try_exists: Path::try_exists,
@@ -587,7 +589,7 @@ impl FileCache {
         len: u64,
         io: &EvictionIo,
     ) -> std::io::Result<Option<PathBuf>> {
-        let target = match std::fs::symlink_metadata(path) {
+        let target = match (io.symlink_metadata)(path) {
             Ok(md) if md.is_file() => {
                 if md.len() != len || (io.modified)(path, &md)? != mtime {
                     return Ok(None);
@@ -1462,7 +1464,19 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn failed_mtime_and_existence_checks_do_not_block_later_evictions() {
+    fn failed_metadata_mtime_and_existence_checks_do_not_block_later_evictions() {
+        let metadata = EvictionIo {
+            symlink_metadata: |path| {
+                if path.ends_with("first") {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "metadata failed",
+                    ));
+                }
+                std::fs::symlink_metadata(path)
+            },
+            ..EvictionIo::DISK
+        };
         let mtime = EvictionIo {
             modified: |path, md| {
                 if path.ends_with("first") {
@@ -1483,6 +1497,7 @@ pub(crate) mod tests {
             ..EvictionIo::DISK
         };
         for (io, message) in [
+            (metadata, "metadata failed"),
             (mtime, "mtime failed"),
             (existence, "existence check failed"),
         ] {

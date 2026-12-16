@@ -470,6 +470,97 @@ mod tests {
     use tokio::sync::mpsc::unbounded_channel;
 
     #[tokio::test]
+    async fn a_returning_maintenance_owner_reports_only_its_new_lease_failures() {
+        use crate::file_maintenance::{FileMaintenance, NAME as MAINTENANCE};
+        let Some(pool) = catalyst_db::scratch::pool(5).await else {
+            return;
+        };
+        let settings = LeaseSettings {
+            namespace: format!("maintenance-{}", uuid::Uuid::new_v4()),
+            poll: Duration::from_millis(50),
+            // Drive the keeper only after the peer has acquired the lease.
+            keepalive: Duration::from_secs(60),
+        };
+        let owner = Jobs::with_leases(pool.clone(), settings.clone());
+        let peer = Jobs::with_leases(pool.clone(), settings);
+        let parent = || {
+            owner
+                .report()
+                .into_iter()
+                .find(|r| r.name == MAINTENANCE)
+                .unwrap()
+        };
+        let (tx, mut started) = unbounded_channel();
+        let mut files = FileMaintenance::default();
+        files.register_shared("shared", Duration::from_millis(50), move |ctx| {
+            let (finish, outcome) = tokio::sync::oneshot::channel::<anyhow::Result<String>>();
+            tx.send((ctx.fence().unwrap().generation(), finish)).unwrap();
+            async move {
+                tokio::select! {
+                    _ = ctx.cancel.cancelled() => Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into()),
+                    result = outcome => result?,
+                }
+            }
+        });
+        files.spawn(&owner);
+        // Before the current-thread runtime polls the dispatcher, registration
+        // must already distinguish a leased operation from a local one.
+        let trace = owner.files.lock().handlers[0].trace.clone();
+        assert!(trace.lock().awaiting_first_pass);
+
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let (first, fail) = started.recv().await.unwrap();
+            fail.send(Err(anyhow::anyhow!("old error"))).unwrap();
+            // Keep the retry in flight until the keeper detects session loss.
+            let (retry, _pending) = started.recv().await.unwrap();
+            assert_eq!(retry, first);
+            assert_eq!(parent().last_error.as_deref(), Some("shared: old error"));
+            let leases = owner.leases().unwrap();
+            sqlx::query("SELECT pg_terminate_backend($1,3000)")
+                .bind(leases.backend_pid().await.unwrap())
+                .execute(&pool)
+                .await
+                .unwrap();
+
+            let (tx, mut acquired) = unbounded_channel();
+            let mut files = FileMaintenance::default();
+            files.register_shared("shared", Duration::from_secs(60), move |ctx| {
+                tx.send(ctx.fence().unwrap().generation()).unwrap();
+                async { Ok("clean".into()) }
+            });
+            files.spawn(&peer);
+            let second = acquired.recv().await.unwrap();
+            assert!(second > first);
+            while peer.file_maintenance_reports()[0].passes == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(peer.file_maintenance_reports()[0].last_error.is_none());
+            leases.keepalive_once().await;
+            while owner.file_maintenance_reports()[0].state != crate::JobState::Standby {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(parent().last_error.is_none());
+            assert!(peer.shutdown(Duration::from_secs(3)).await.is_empty());
+
+            let (third, finish) = started.recv().await.unwrap();
+            assert!(third > second);
+            let operation = &owner.file_maintenance_reports()[0];
+            assert_eq!(operation.state, crate::JobState::Running);
+            assert_eq!(operation.last_error.as_deref(), Some("old error"));
+            assert_eq!(parent().passes, 1);
+            assert!(parent().last_error.is_none());
+            finish.send(Err(anyhow::anyhow!("new error"))).unwrap();
+            while parent().passes < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(parent().last_error.as_deref(), Some("shared: new error"));
+            assert!(owner.shutdown(Duration::from_secs(3)).await.is_empty());
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn standby_keeps_pass_history_without_reporting_it_as_a_parent_failure() {
         let jobs = Jobs::new();
         let cfg = PeriodicCfg::every(Duration::from_secs(60));
