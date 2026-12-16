@@ -74,7 +74,7 @@ impl LoginCredits {
         inner.stop.cancel();
         let _all = inner
             .backlog
-            .acquire_many(inner.limits.backlog as u32)
+            .acquire_many(u32::try_from(inner.limits.backlog).expect("login backlog fits in u32"))
             .await
             .expect("the login backlog stays open");
     }
