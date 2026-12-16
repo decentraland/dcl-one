@@ -10,7 +10,7 @@ import { registerBoundSender } from "@shop/market/lib/intentProvider";
 import { NAME_PRICE_WEI, registrarAbi } from "@shop/names/name";
 import { EthereumPurchaseStore } from "./purchase";
 import { createEthereumSender } from "./sender";
-import { fakeChain, installChain, memoryRecords, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
+import { fakeChain, installChain, memoryRecords, pageTurn, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
 import type { EthereumPurchase } from "./venue";
 
 const PRICE = NAME_PRICE_WEI;
@@ -81,7 +81,7 @@ describe("a second purchase while the account's first one is on its way", () => 
     const send = createEthereumSender({ buildChainId: () => TEST_CHAIN, now: () => NOW, sleep: async () => {}, lock, records, signer: async () => signer, capable: () => true });
     registerBoundSender(provider, (tx, intent, step, live) => send(signer.address, tx, intent, step, live), () => TEST_CHAIN);
     store = (purchase) =>
-      new EthereumPurchaseStore(purchase, { chainId: TEST_CHAIN, account: signer.address, provider: () => provider, records, lock, signedIn: () => true, now: () => NOW, sleep: () => new Promise((r) => setTimeout(r, 1)) });
+      new EthereumPurchaseStore(purchase, { chainId: TEST_CHAIN, account: signer.address, provider: () => provider, records, lock, turn: pageTurn(), signedIn: () => true, now: () => NOW, sleep: () => new Promise((r) => setTimeout(r, 1)) });
   });
 
   afterEach(() => restore());
@@ -108,7 +108,7 @@ describe("a second purchase while the account's first one is on its way", () => 
     await confirm(first);
     const second = store(land("2"));
     await second.refresh();
-    expect(second.snapshot()).toMatchObject({ waitsForAnother: first.snapshot().txUrlHash, review: null });
+    expect(second.snapshot()).toMatchObject({ waitsForAnother: { hash: first.snapshot().txUrlHash }, review: null });
     mine();
     await until(() => first.snapshot().send?.kind === "complete");
     await second.refresh();
@@ -130,7 +130,7 @@ describe("a second purchase while the account's first one is on its way", () => 
     await confirm(first);
     const second = store(purchase);
     await second.refresh();
-    expect(second.snapshot()).toMatchObject({ waitsForAnother: first.snapshot().txUrlHash, review: null });
+    expect(second.snapshot()).toMatchObject({ waitsForAnother: { hash: first.snapshot().txUrlHash }, review: null });
     await second.confirm();
     expect(waiting).toHaveLength(1);
     mine();

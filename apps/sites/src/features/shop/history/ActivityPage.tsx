@@ -6,7 +6,7 @@
 //       (the wallet's transactions, FETCH_USER_ACTIVITY_REQUEST). Marketplace UI: Apache-2.0, Copyright 2020
 //       Metaverse Holdings Ltd. Supersedes v2 ui3/src/marketplace/pages/MkActivityPage.tsx and sites
 //       marketplace.activity.tsx.
-import { Button, EmptyState, ShopCreditsAmount, ShopManaAmount, Tabs, TabsBar } from "@dcl/one-ui";
+import { Alert, Button, EmptyState, ShopCreditsAmount, ShopManaAmount, Tabs, TabsBar } from "@dcl/one-ui";
 import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
 import { Link, useSearchParams, useHref, useLinkClickHandler } from "react-router";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -205,7 +205,7 @@ function CreditOrderCard({ order }: { order: CreditOrder }) {
   return (
     <Card
       date={order.createdAt}
-      label={`Credit purchase · Paid $${(order.usdCents / 100).toFixed(2)}`}
+      label="Credit purchase"
       pill={pill}
       lead={
         <span className="shop-activity__creditthumb" aria-hidden="true">
@@ -384,7 +384,15 @@ function ActivityScreen() {
   }
 
   const loading = purchases.isLoading || sales.isLoading || creditOrders.isLoading || manaPurchases.isLoading;
-  const failed = purchases.isError && sales.isError;
+  // Each tab answers for what it reads: the purchases' reads where they are shown, the sales' where those are.
+  const unread = [...(filter === "sales" ? [] : [purchases, creditOrders, manaPurchases]), ...(filter === "purchases" ? [] : [sales])].filter((read) => read.isError);
+  // With rows on screen, the ones read before stay true when reading them again fails: only a first read or a next page
+  // leaves some missing. With none, any failed read may be why.
+  const failed = feed.length === 0 ? unread : unread.filter((read) => read.isLoadingError || (read === purchases && purchases.isFetchNextPageError));
+  const retrying = failed.some((read) => read.isFetching);
+  const retry = () => {
+    for (const read of failed) void (read === purchases && purchases.isFetchNextPageError ? purchases.fetchNextPage() : read.refetch());
+  };
   return (
     <main className="shop-activity" aria-labelledby="shop-activity-title">
       <div className="shop-activity__column">
@@ -407,7 +415,13 @@ function ActivityScreen() {
         </TabsBar>
         {listings ? (
           <ImportSection />
-        ) : failed ? (
+        ) : loading && feed.length === 0 ? (
+          <div className="shop-activity__feed" role="status" aria-label="Loading activity">
+            {Array.from({ length: 5 }).map((_, i) => (
+              <div key={i} className="shop-activity__cardskeleton shop-activity__skeleton" />
+            ))}
+          </div>
+        ) : failed.length > 0 && feed.length === 0 ? (
           <EmptyState
             appearance="shop"
             titleAs="h2"
@@ -416,17 +430,11 @@ function ActivityScreen() {
             title="We couldn't load your activity"
             subtitle="Try again in a moment."
             actions={
-              <Button variant="secondary" size="md" onClick={() => void Promise.all([purchases.refetch(), sales.refetch()])}>
+              <Button variant="secondary" size="md" onClick={retry} aria-disabled={retrying || undefined}>
                 Try again
               </Button>
             }
           />
-        ) : loading && feed.length === 0 ? (
-          <div className="shop-activity__feed" role="status" aria-label="Loading activity">
-            {Array.from({ length: 5 }).map((_, i) => (
-              <div key={i} className="shop-activity__cardskeleton shop-activity__skeleton" />
-            ))}
-          </div>
         ) : feed.length === 0 ? (
           <EmptyState
             appearance="shop"
@@ -443,13 +451,27 @@ function ActivityScreen() {
           />
         ) : (
           <>
+            {failed.length > 0 ? (
+              <Alert
+                className="shop-activity__partial"
+                tone="warning"
+                data-testid="activity-partial"
+                control={
+                  <Button variant="secondary" size="sm" onClick={retry} aria-disabled={retrying || undefined}>
+                    Try again
+                  </Button>
+                }
+              >
+                We couldn&apos;t load all of your activity, so some of it may be missing here.
+              </Alert>
+            ) : null}
             <div className="shop-activity__feed">
               {feed.map((e) => (
                 <Entry key={e.id} entry={e} />
               ))}
-              {purchases.isFetchingNextPage ? <div className="shop-activity__cardskeleton shop-activity__skeleton" /> : null}
+              {filter !== "sales" && purchases.isFetchingNextPage ? <div className="shop-activity__cardskeleton shop-activity__skeleton" /> : null}
             </div>
-            {purchases.hasNextPage ? (
+            {filter !== "sales" && purchases.hasNextPage && !purchases.isFetchNextPageError ? (
               <div className="shop-activity__more">
                 <Button variant="secondary" size="md" onClick={() => void purchases.fetchNextPage()} disabled={purchases.isFetchingNextPage}>
                   {purchases.isFetchingNextPage ? "Loading…" : "Load more"}

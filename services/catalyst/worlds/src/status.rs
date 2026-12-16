@@ -34,10 +34,14 @@ pub struct CommsStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub status_url: Option<String>,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
-    pub rooms: i64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
-    pub users: i64,
+    /// Worlds with at least one player, from the population view; `null` while the
+    /// population is unavailable (the count is unknown, not zero).
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub rooms: Option<i64>,
+    /// Players in Worlds, from the population view; `null` while the population is
+    /// unavailable (the count is unknown, not zero).
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub users: Option<i64>,
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub timestamp: i64,
 }
@@ -115,31 +119,29 @@ fn freshness(row: &MirrorPassRow, now: NaiveDateTime) -> MirrorFreshness {
 }
 
 /// GET /worlds/status: the old `content.worldsCount` block, the comms block
-/// (upstream's LiveKit adapter status: the world rooms with players and their
-/// sum, from this node's presence registry instead of a LiveKit room listing;
-/// `offline` when no signaling host is configured), the personal-worlds
-/// policy (`null` when off) and the mirror freshness.
-fn comms_status(livekit_client_url: &str, world_counts: &[(String, i64)]) -> CommsStatus {
+/// (upstream's LiveKit adapter status: the Worlds with players and their sum,
+/// read from the population view, not from a LiveKit room listing; `offline`
+/// when no signaling host is configured), the personal-worlds policy (`null`
+/// when off) and the mirror freshness. While the population is unavailable
+/// (`world_counts` is `None`) `rooms` and `users` are `null`: unknown, not zero.
+fn comms_status(livekit_client_url: &str, world_counts: Option<&[(String, i64)]>) -> CommsStatus {
     let timestamp = Utc::now().timestamp_millis();
     if livekit_client_url.is_empty() {
         return CommsStatus {
             adapter_type: "offline".to_string(),
             status_url: None,
-            rooms: 0,
-            users: 0,
+            rooms: Some(0),
+            users: Some(0),
             timestamp,
         };
     }
-    let occupied: Vec<i64> = world_counts
-        .iter()
-        .map(|(_, n)| *n)
-        .filter(|n| *n > 0)
-        .collect();
+    let occupied: Option<Vec<i64>> =
+        world_counts.map(|counts| counts.iter().map(|(_, n)| *n).filter(|n| *n > 0).collect());
     CommsStatus {
         adapter_type: "livekit".to_string(),
         status_url: Some(crate::shared::livekit::status_url(livekit_client_url)),
-        rooms: len_i64(occupied.len()),
-        users: occupied.iter().sum(),
+        rooms: occupied.as_ref().map(|o| len_i64(o.len())),
+        users: occupied.map(|o| o.iter().sum()),
         timestamp,
     }
 }
@@ -172,7 +174,10 @@ pub async fn get_status(State(state): State<SharedState>) -> AppResult<Json<Stat
                 dcl: worlds_count.dcl,
             },
         },
-        comms: comms_status(&settings.livekit_client_url, &state.presence.world_counts()),
+        comms: comms_status(
+            &settings.livekit_client_url,
+            state.presence.world_realm_counts().ok().as_deref(),
+        ),
         personal_worlds,
         mirror: MirrorStatus {
             enabled: state.mirror.as_ref().is_some_and(|m| m.scheduled),
@@ -199,14 +204,25 @@ mod tests {
             ("alpha.dcl.eth".to_string(), 3),
             ("beta.dcl.eth".to_string(), 1),
         ];
-        let c = comms_status("wss://dcl.livekit.cloud", &counts);
+        let c = comms_status("wss://dcl.livekit.cloud", Some(&counts));
         assert_eq!(c.adapter_type, "livekit");
         assert_eq!(c.status_url.as_deref(), Some("https://dcl.livekit.cloud/"));
-        assert_eq!((c.rooms, c.users), (2, 4));
-        let off = comms_status("", &counts);
+        assert_eq!((c.rooms, c.users), (Some(2), Some(4)));
+        let off = comms_status("", Some(&counts));
         assert_eq!(off.adapter_type, "offline");
         assert!(off.status_url.is_none());
-        assert_eq!((off.rooms, off.users), (0, 0));
+        assert_eq!((off.rooms, off.users), (Some(0), Some(0)));
         assert!(!serde_json::to_string(&off).unwrap().contains("statusUrl"));
+    }
+
+    #[test]
+    fn an_unavailable_population_reports_unknown_counts_not_zero() {
+        let unknown = comms_status("wss://dcl.livekit.cloud", None);
+        let json = serde_json::to_value(&unknown).unwrap();
+        assert_eq!(json["rooms"], serde_json::Value::Null);
+        assert_eq!(json["users"], serde_json::Value::Null);
+        assert_eq!(json["adapterType"], "livekit");
+        let none = comms_status("wss://dcl.livekit.cloud", Some(&[]));
+        assert_eq!((none.rooms, none.users), (Some(0), Some(0)), "known empty");
     }
 }

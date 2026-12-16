@@ -20,6 +20,8 @@ export type RemoteItemCurationRow = {
 }
 
 export type BuilderSeed = {
+  /** The node can't read the third-party registry: lists leave the linked collections out and say so. */
+  isRegistryDown?: boolean
   collections?: RemoteCollectionRow[]
   items?: RemoteItemRow[]
   curations?: RemoteCurationRow[]
@@ -199,6 +201,7 @@ export function createBuilderServer(seed: BuilderSeed = {}) {
       .filter(row => [row.eth_address, ...row.managers, ...row.minters].some(a => a.toLowerCase() === address))
       .filter(row => !q || row.name.toLowerCase().includes(q))
       .filter(row => published === null || String(row.is_published) === published)
+      .filter(row => !seed.isRegistryDown || !isLinked(row))
     const counts = Object.fromEntries(STATUSES.map(s => [s, owned.filter(row => statusOf(row) === s).length]))
     const status = query.get('status')
     const type = query.get('type')
@@ -207,7 +210,8 @@ export function createBuilderServer(seed: BuilderSeed = {}) {
       .filter(row => !type || (type === 'third_party') === isLinked(row))
       .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
       .map(withCount)
-    return ok({ ...paginate(rows, query), counts })
+    const answer = { ok: true, data: { ...paginate(rows, query), counts } }
+    return { status: 200, body: seed.isRegistryDown ? { ...answer, third_parties_unavailable: true } : answer }
   }
 
   // builder-server's curation filters (Collection.model getCurationStatusStatement), standard collections only.
