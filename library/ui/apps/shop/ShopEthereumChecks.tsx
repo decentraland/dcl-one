@@ -139,25 +139,20 @@ export function ShopEthereumChecks({ subject, funds, onContinue, onBuyMana, onBu
           />
         </ul>
         {address && !onBuyEth && checks?.eth.state === 'short' ? (
-          <Alert
-            tone="info"
-            title="Add ETH to your account"
-            control={
-              <Button size="sm" variant="secondary" onClick={onRetry}>
-                Check again
-              </Button>
-            }
-          >
+          <Alert tone="info" title="Add ETH to your account">
             Send ETH on Ethereum to this address, then check again.
-            <span className={styles.address}>
-              <span className={styles.addressText}>{address}</span>
+            <span className={styles.address}>{address}</span>
+            <span className={styles.alertActions}>
               <CopyFeedback value={address} successAnnouncement="Address copied" errorAnnouncement="Could not copy the address">
                 {(copy) => (
-                  <Button size="sm" variant="secondary" onClick={copy} aria-label="Copy the address">
-                    Copy
+                  <Button size="sm" variant="secondary" onClick={copy}>
+                    Copy address
                   </Button>
                 )}
               </CopyFeedback>
+              <Button size="sm" variant="secondary" onClick={onRetry}>
+                Check again
+              </Button>
             </span>
           </Alert>
         ) : null}

@@ -82,6 +82,9 @@ function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?:
   );
 }
 
+const capability = vi.hoisted(() => ({ on: false }));
+vi.mock("@/features/shop/market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on, ethereumByEmailNow: () => capability.on }));
+
 describe("the item route (a collection item, sold by its creator)", () => {
   it("loading: the preview and the info column hold skeletons", async () => {
     itemPage({ scenario: "loading" });
@@ -848,6 +851,57 @@ describe("the token route (one existing copy)", () => {
     expect(screen.getByTestId("cta-add-to-cart")).toBeDisabled();
     fireEvent.click(buy);
     expect(screen.getByTestId("buy-guide").textContent).toContain("MANA on Ethereum");
+  });
+
+  it("an email account that can send on Ethereum buys an Ethereum token there, reading what a holder of Polygon MANA reads", async () => {
+    onTestFinished(marketplaceOn());
+    onTestFinished(() => {
+      capability.on = false;
+    });
+    const ETHEREUM = { chainId: 1, network: "ETHEREUM" };
+    const visit = async ({ holds, sends, chain = ETHEREUM }: { holds: boolean; sends: boolean; chain?: { chainId: number; network: string } }) => {
+      capability.on = sends;
+      invalidateShopQueries();
+      const asked = new Set<string>();
+      const offers: OfferSource = async (queries, session) => {
+        for (const q of queries) asked.add(`offer ${q.key}`);
+        const offer = serverOffer({ asset: tokenAsset(CHAIN.ETHEREUM, BOOK.collection, TOKEN_ID), kind: "wearable", sale: "secondary", price: { usdWei: 10n ** 18n }, venues: { mana: BOOK.ethMarketplace }, call: { kind: "accept" } }, session);
+        return Object.fromEntries(queries.map((q) => [q.key, offer]));
+      };
+      const row = catalogFixtures.tokenNft();
+      const order = { id: "order-42", marketplaceAddress: BOOK.ethMarketplace.contract, price: (12n * 10n ** 18n).toString(), chainId: chain.chainId, tradeId: null, owner: row.nft.owner };
+      const overrides: CatalogAnswers = {
+        "/v1/nfts": (url: URL) => {
+          asked.add(url.pathname + url.search);
+          return url.searchParams.get("tokenId") && !url.searchParams.get("owner") ? { data: [{ ...row, nft: { ...row.nft, ...chain }, order }], total: 1 } : { data: [], total: 0 };
+        },
+        "/v1/orders": (url: URL) => {
+          asked.add(url.pathname + url.search);
+          return { data: [], total: 0 };
+        },
+      };
+      const view = render(
+        <ShopManaHeldContext.Provider value={holds}>
+          <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${COLLECTION}/${TOKEN_ID}`} session="web2" overrides={overrides} offers={offers}>
+            <ItemDetailRoute />
+          </ShopHarness>
+        </ShopManaHeldContext.Provider>,
+      );
+      expect(await screen.findByRole("heading", { level: 1, name: "Nacho Hat #42" })).toBeTruthy();
+      return { view, asked };
+    };
+    const holder = await visit({ holds: true, sends: false });
+    await screen.findByTestId("cta-buy-guide");
+    holder.view.unmount();
+    const sender = await visit({ holds: false, sends: true });
+    expect(await screen.findByTestId("cta-buy-ethereum")).toHaveAccessibleName("Buy with MANA");
+    expect(screen.queryByTestId("what-you-need")).toBeNull();
+    await waitFor(() => expect([...sender.asked].sort()).toEqual([...holder.asked].sort()));
+    sender.view.unmount();
+    // The token's own chain decides: the same account sees no resale of a Polygon copy.
+    const polygon = await visit({ holds: false, sends: true, chain: { chainId: 137, network: "MATIC" } });
+    expect(screen.queryByTestId("payment-panel")).toBeNull();
+    polygon.view.unmount();
   });
 
   it("a web2 session sees the token but no resale to buy: resales are the Marketplace's", async () => {

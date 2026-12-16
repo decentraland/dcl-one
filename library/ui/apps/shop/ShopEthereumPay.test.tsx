@@ -771,7 +771,7 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
     render(<ShopEthereumChecks subject="This LAND" funds={shortEth} address={ADDRESS} onContinue={noop} onRetry={onRetry} onClose={noop} />)
     expect(screen.getByText(ADDRESS)).toBeVisible()
-    fireEvent.click(screen.getByRole('button', { name: 'Copy the address' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Copy address' }))
     expect(writeText).toHaveBeenCalledWith(ADDRESS)
     expect(await screen.findByText('Address copied')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
