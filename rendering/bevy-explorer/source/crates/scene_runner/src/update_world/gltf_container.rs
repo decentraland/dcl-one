@@ -13,7 +13,7 @@ use bevy::{
         schedule::ScheduleConfigs,
         system::{ScheduleSystem, SystemParam},
     },
-    gltf::{Gltf, GltfExtras, GltfLoaderSettings},
+    gltf::{Gltf, GltfExtras, GltfLoaderSettings, GltfSourceMode},
     pbr::NotShadowCaster,
     platform::{
         collections::{HashMap, HashSet},
@@ -441,7 +441,7 @@ pub fn scene_gltf_loader_settings(
         } else {
             RenderAssetUsages::RENDER_WORLD
         };
-        s.include_document = true;
+        s.source = GltfSourceMode::Document;
         s.transfer_priority = transfer_priority;
     }
 }
@@ -455,8 +455,7 @@ fn collider_gltf_loader_settings(s: &mut GltfLoaderSettings) {
     s.load_lights = false;
     s.load_meshes = RenderAssetUsages::MAIN_WORLD;
     s.load_materials = RenderAssetUsages::empty();
-    s.include_source = false;
-    s.include_document = false;
+    s.source = GltfSourceMode::None;
 }
 
 fn update_gltf(
@@ -1273,7 +1272,7 @@ impl NodeProcessing<'_, '_> {
         // position
         // - children of root nodes -> rotate (why ?! - probably bevy rhs coordinate system specific)
         // skinned mesh
-        // - fix zero bone weights (bevy specific, unity and three.js do this automatically)
+        // - fix zero bone weights before Bevy skins the mesh
         // - ignore any mask bits, never create collider
         // colliders
         // - name == *_collider -> not visible
