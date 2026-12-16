@@ -6,9 +6,11 @@
 import type { AuthIdentity } from "@web-core/auth/identity";
 import type { ShellShopWallet } from "@play/shell/shop/purchase";
 import type { WalletKind } from "@dcl/one-ui/apps/shop/session";
-import { registerBoundSigner, typedDataSnapshot } from "@shop/market/lib/intentProvider";
-import { boundKind, checkSigningIntent } from "@shop/market/lib/signingIntent";
+import { registerBoundSender, registerBoundSigner, typedDataSnapshot, type ConfirmedIntent } from "@shop/market/lib/intentProvider";
+import { isEthereumChain, type EthereumChainId, type EthereumPurchaseIntent, type SendRequest, type SendStep } from "@shop/market/lib/sendIntent";
+import { boundKind, checkSigningIntent, type BidIntent } from "@shop/market/lib/signingIntent";
 
+import { landChainId } from "../shop/land-chain";
 import { magicSigningKeyFor } from "./magic-session";
 import { signInKindFor, type SignInKind } from "./signin-kind";
 import { getThirdwebSession, type ThirdwebSession } from "./thirdweb/session";
@@ -68,6 +70,22 @@ export function browserProvider(): Eip1193Provider | null {
 
 type TypedData = Parameters<typeof signTypedData>[0];
 
+/** Sends one step of a confirmed Ethereum purchase for `account` (`features/shop/market/ethereum/sender.ts`). */
+export type EthereumSend = (account: string, tx: SendRequest, intent: ConfirmedIntent<EthereumPurchaseIntent>, step: SendStep, live: () => boolean) => Promise<string>;
+
+// Unless the host hands it a sender, the in-app wallet sends nothing: only the web Shop's host does
+// (routes/shop/host.tsx), so the in-world Shop, /play and the creators' pages never send a purchase on Ethereum.
+const noSend: EthereumSend = async () => {
+  throw new WalletError("The in-app wallet does not send purchases on Ethereum here.", 4200);
+};
+
+/** Signs `account`'s confirmed offer on a token on Ethereum (`features/shop/market/ethereum/offerSigner.ts`). */
+export type EthereumOfferSign = (account: string, typedData: unknown, intent: BidIntent) => Promise<string>;
+
+const noOffer: EthereumOfferSign = async () => {
+  throw new WalletError("The in-app wallet does not sign offers on Ethereum here.", 4200);
+};
+
 // One check for the page, so the collections it confirms are remembered across the providers it hands out. It loads on
 // the first signature: the contract tables it reads stay out of the pages that never sign.
 let pageCheck: Promise<ManagedTypedDataCheck> | null = null;
@@ -89,12 +107,17 @@ const managedCheck: ManagedTypedDataCheck = async (typedData) => {
  * Nothing asks the account before it signs, so `check` decides what it signs: Decentraland's contracts
  * on Polygon (`managed-typed-data.ts`). A trade or an NFT transfer moves the account's assets on terms
  * only its screen knows, so it is signed only through the screen's confirmed intent
- * (`@shop/market/lib/intentProvider`), never on a plain request.
+ * (`@shop/market/lib/intentProvider`), never on a plain request. Likewise it sends nothing on a plain request: a
+ * purchase on Ethereum paid from the account's own ETH and MANA is sent only through the screen's confirmed intent, by
+ * `send`, a step at a time, which the host hands it (none: it sends nothing). And an offer on a token there is signed only
+ * by `signOffer`, with a check of its own: `check` takes nothing on Ethereum, so nothing else is ever signed there.
  */
 export function managedShopProvider(
   account: string,
   sign: (typedData: TypedData, from: string) => Promise<string> = signTypedData,
   check: ManagedTypedDataCheck = managedCheck,
+  send: EthereumSend = noSend,
+  signOffer: EthereumOfferSign = noOffer,
 ): Eip1193Provider {
   const self = account.toLowerCase();
   const signChecked = async (from: unknown, typed: unknown): Promise<string> => {
@@ -125,8 +148,17 @@ export function managedShopProvider(
     // Checked again here, by the signer: the intent is the screen's, the typed data the builder's.
     checkSigningIntent(intent, typed);
     if (intent.account.toLowerCase() !== self) throw new WalletError("The in-app wallet signs only for its own account.", 4100);
+    if (intent.kind === "bid" && isEthereumChain(intent.chainId) && from.toLowerCase() === self) return signOffer(self, typed, intent);
     return signChecked(from, typed);
   });
+  registerBoundSender(
+    provider,
+    async (tx, intent, step, live) => {
+      if (intent.account.toLowerCase() !== self || tx.from.toLowerCase() !== self) throw new WalletError("The in-app wallet sends only for its own account.", 4100);
+      return send(self, tx, intent, step, live);
+    },
+    () => landChainId() as EthereumChainId,
+  );
   return provider;
 }
 

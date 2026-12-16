@@ -1,21 +1,18 @@
 // from: marketplace@3bf3662f:webapp/src/components/AssetPage/BidsTable (BidsTable.tsx, BidsTable.module.css, utils.tsx,
 //       BidsTableContent/BidsTableContent.{tsx,module.css}), webapp/src/components/Table/TableContainer/TableContainer.{tsx,css},
-//       webapp/src/components/Table/TableContent/TableContent.css, webapp/src/components/AssetPage/OnBack/OnBack.{tsx,css},
-//       webapp/src/images/{empty-bids,onBack}.png, webapp/src/components/ConfirmInputValueModal,
+//       webapp/src/components/Table/TableContent/TableContent.css,
+//       webapp/src/images/empty-bids.png, webapp/src/components/ConfirmInputValueModal,
 //       webapp/src/modules/bid/sagas.ts (ACCEPT_BID, CANCEL_BID); catalyrst-v2 ui3/src/marketplace/workflows/MkAcceptBidWizardView.tsx
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
-import accessibility from "../../ShopAccessibility.module.css";
-
-import { ShopManaMark } from "@dcl/one-ui";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Button, Dropdown, EmptyState, GeneralLeftArrow, ShopLoadMore, Table, useMediaQuery, type TableColumn } from "@dcl/one-ui";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { formatEther } from "viem";
-import { useEffect, useId, useRef, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { Link, useHref, useLinkClickHandler, useNavigate, useSearchParams } from "react-router";
 
 import { sameAddress } from "@shop/model/address";
 import { MANA_BALANCE_QUERY_KEY } from "@shop/credits/mana-balance-query";
-import { formatMana } from "@shop/model/money";
 import { isPolygon } from "@shop/model/chain";
 import { shopPath } from "@shop/route-pages";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
@@ -25,9 +22,8 @@ import { fetchBidsByAsset, type Bid } from "@shop/market/lib/api";
 import { acceptBid, bidPrice, cancelBid, isBidExpired } from "../purchase/bids";
 import { EnsureQueryClient, LoadFailure, Loading, ManaAmount, manaNetworkOf, NetworkNotice, shortAddr, useShopProvider, useWrite, WalletGate, WriteStatus } from "../components/kit";
 import { useIsOwner, WithRouteToken, type TokenRecord } from "../components/TokenAction";
-import { ConfirmValueModal, distanceToNow, TaButton, TokenActionRoot } from "../pages/tokenActionUi";
+import { ConfirmValueModal, distanceToNow, TokenActionRoot } from "../pages/tokenActionUi";
 import emptyBids from "./empty-bids.png";
-import onBackIcon from "./onBack.png";
 import "./acceptbid.css";
 
 function AcceptConfirm({ token, bid, onDone, onBack }: { token: TokenRecord; bid: Bid; onDone: () => void; onBack: () => void }) {
@@ -81,12 +77,15 @@ function AcceptConfirm({ token, bid, onDone, onBack }: { token: TokenRecord; bid
   );
 }
 
+/** The most bids the server answers at once. */
+const BIDS_PAGE = 100;
+
 type SortBy = "most_expensive" | "recently_offered" | "recently_updated";
 
-const SORT_OPTIONS: { value: SortBy; text: string }[] = [
-  { value: "most_expensive", text: "Highest" },
-  { value: "recently_offered", text: "Recently offered" },
-  { value: "recently_updated", text: "Recently updated" },
+const SORT_OPTIONS: { value: SortBy; label: string }[] = [
+  { value: "most_expensive", label: "Highest" },
+  { value: "recently_offered", label: "Recently offered" },
+  { value: "recently_updated", label: "Recently updated" },
 ];
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -96,76 +95,42 @@ function dateAndMonth(ms: number): string {
   return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
 }
 
-function BidRow({ bid, canAccept, isMine, onAccept }: { bid: Bid; canAccept: boolean; isMine: boolean; onAccept: () => void }) {
+/** A bid's MANA and what can be done with it here: its owner accepts it, its bidder cancels it. */
+function BidOffer({ bid, canAccept, isMine, onAccept }: { bid: Bid; canAccept: boolean; isMine: boolean; onAccept: () => void }) {
   const qc = useQueryClient();
   const provider = useShopProvider();
   const write = useWrite();
   const price = bidPrice(bid);
-  const expired = isBidExpired(bid);
-  const network = manaNetworkOf(bid.chainId);
   return (
-    <tr className="shop-bids__row" data-testid="shop-token-bid">
-      <td data-label="From">
-        <Link className="shop-bids__from" to={shopPath("account", { address: bid.bidder })} title={bid.bidder}>
-          {isMine ? "You" : shortAddr(bid.bidder)}
-        </Link>
-      </td>
-      <td className="shop-bids__wide" data-label="Published date">
-        {dateAndMonth(bid.createdAt)}
-      </td>
-      <td className="shop-bids__wide" data-label="Expiration date">
-        {expired ? "Expired" : distanceToNow(bid.expiresAt, { addSuffix: true })}
-      </td>
-      <td data-label="Offer">
-        <div className="shop-bids__offer">
-          <span className="shop-bids__price">
-            {price === null ? (
-              "—"
-            ) : (
-              <>
-                <ShopManaMark size={14} network={network} /> {formatMana(price, { group: true })}
-              </>
-            )}
-          </span>
-          {(canAccept && !expired) || isMine ? (
-            <span className="shop-bids__actions">
-              {isMine ? (
-                <TaButton
-                  className="shop-ta-btn--small"
-                  disabled={!provider || write.busy || write.state.kind === "done"}
-                  onClick={() =>
-                    void write.run("Cancelling your bid…", "Bid cancelled.", async (_progress, review) => {
-                      const hash = await cancelBid({ provider: provider!, review, bid });
-                      await qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
-                      return hash;
-                    })
-                  }
-                >
-                  Cancel
-                </TaButton>
-              ) : null}
-              {canAccept && !expired ? (
-                <TaButton primary className="shop-ta-btn--small" onClick={onAccept}>
-                  Accept
-                </TaButton>
-              ) : null}
-            </span>
+    <>
+      <div className="shop-bids__offer">
+        {price === null ? "—" : <ManaAmount wei={price} network={manaNetworkOf(bid.chainId)} />}
+        <span className="shop-bids__actions">
+          {isMine ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={!provider || write.busy || write.state.kind === "done"}
+              onClick={() =>
+                void write.run("Cancelling your bid…", "Bid cancelled.", async (_progress, review) => {
+                  const hash = await cancelBid({ provider: provider!, review, bid });
+                  await qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
+                  return hash;
+                })
+              }
+            >
+              Cancel
+            </Button>
           ) : null}
-        </div>
-        <WriteStatus state={write.state} />
-      </td>
-    </tr>
-  );
-}
-
-function OnBack({ onClick }: { onClick: () => void }) {
-  return (
-    <div className="shop-bids__top">
-      <button type="button" className="shop-bids__back" onClick={onClick}>
-        <img src={onBackIcon} alt="" width={20} height={20} />
-        Back
-      </button>
-    </div>
+          {canAccept && !isBidExpired(bid) ? (
+            <Button size="sm" onClick={onAccept}>
+              Accept
+            </Button>
+          ) : null}
+        </span>
+      </div>
+      <WriteStatus state={write.state} />
+    </>
   );
 }
 
@@ -176,26 +141,71 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
   const [reviewing, setReviewing] = useState<Bid | null>(null);
   const [accepted, setAccepted] = useState(false);
   const [sortBy, setSortBy] = useState<SortBy>("most_expensive");
-  const bids = useQuery({
+  const bids = useInfiniteQuery({
     queryKey: ["bids-by-asset", token.contractAddress, token.tokenId, sortBy],
-    queryFn: () => fetchBidsByAsset(shopClient(), { contractAddress: token.contractAddress, tokenId: token.tokenId }, { sortBy }),
+    queryFn: ({ pageParam }) => fetchBidsByAsset(shopClient(), { contractAddress: token.contractAddress, tokenId: token.tokenId }, { sortBy, first: BIDS_PAGE, skip: pageParam }),
+    initialPageParam: 0,
+    getNextPageParam: (last, pages) => {
+      const read = pages.reduce((n, page) => n + page.results.length, 0);
+      return last.results.length > 0 && read < last.total ? read : undefined;
+    },
   });
+  // A bid made while the pages are read moves the ones after it down, so a page can repeat one.
+  const rows = useMemo(() => [...new Map((bids.data?.pages ?? []).flatMap((page) => page.results).map((bid) => [bid.id, bid])).values()], [bids.data]);
   const [params] = useSearchParams();
   const linkedId = params.get("bid");
   const opened = useRef(false);
+  const { hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } = bids;
+  // The bid a link names can be on any page: the next ones are read until it shows, or there are no more.
   useEffect(() => {
     if (opened.current || !owner || !linkedId || !bids.data) return;
+    const bid = rows.find((b) => b.id === linkedId);
+    if (!bid && hasNextPage) {
+      if (!isFetching && !isFetchNextPageError) void fetchNextPage();
+      return;
+    }
     opened.current = true;
-    const bid = bids.data.results.find((b) => b.id === linkedId);
     if (bid && !isBidExpired(bid)) setReviewing(bid);
-  }, [owner, linkedId, bids.data]);
+  }, [owner, linkedId, bids.data, rows, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
+  // A bid picked by hand settles the link too: its bid, found later, never takes the place of this one or opens after it.
+  const review = (bid: Bid) => {
+    opened.current = true;
+    setReviewing(bid);
+  };
   const tokenHref = shopPath("tokenDetail", { contractAddress: token.contractAddress, tokenId: token.tokenId });
+  const offerTo = shopPath("tokenBid", { contractAddress: token.contractAddress, tokenId: token.tokenId });
+  const offerHref = useHref(offerTo);
+  const openOffer = useLinkClickHandler<HTMLAnchorElement>(offerTo);
   const sortId = useId();
+  const mobile = useMediaQuery("(max-width: 767px)");
+  const isMine = (bid: Bid) => sameAddress(bid.bidder, account);
+  const columns: TableColumn<Bid>[] = [
+    {
+      id: "from",
+      header: "From",
+      cell: (bid) => (
+        <Link className="shop-bids__from" to={shopPath("account", { address: bid.bidder })} title={bid.bidder} data-testid="shop-token-bid">
+          {isMine(bid) ? "You" : shortAddr(bid.bidder)}
+        </Link>
+      ),
+      rowHeader: true,
+    },
+    // A phone keeps who offers and how much.
+    ...(mobile
+      ? []
+      : [
+          { id: "published", header: "Published date", cell: (bid: Bid) => dateAndMonth(bid.createdAt) },
+          { id: "expires", header: "Expiration date", cell: (bid: Bid) => (isBidExpired(bid) ? "Expired" : distanceToNow(bid.expiresAt, { addSuffix: true })) },
+        ]),
+    { id: "offer", header: "Offer", cell: (bid) => <BidOffer bid={bid} canAccept={owner} isMine={isMine(bid)} onAccept={() => review(bid)} /> },
+  ];
 
   return (
     <TokenActionRoot rarity={token.rarity}>
       <div className="shop-bids">
-        <OnBack onClick={() => navigate(tokenHref)} />
+        <Button variant="text" size="sm" leadingIcon={<GeneralLeftArrow size={16} />} onClick={() => navigate(tokenHref)}>
+          Back
+        </Button>
         <div className="shop-bids__media">
           {token.image ? <img src={token.image} alt={token.name} /> : <span className="shop-bids__glyph">{token.name.slice(0, 1)}</span>}
         </div>
@@ -209,16 +219,7 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
             <h2 id={`${sortId}-title`} className="shop-bids__tab">
               Offers
             </h2>
-            <label className="shop-bids__sort">
-              <span className={accessibility.visuallyHidden}>Sort offers by</span>
-              <select id={sortId} value={sortBy} onChange={(e) => setSortBy(e.target.value as SortBy)}>
-                {SORT_OPTIONS.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.text}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <Dropdown variant="secondary" label="Sort by" options={SORT_OPTIONS} value={sortBy} onChange={setSortBy} />
           </div>
           {accepted ? (
             <div className="shop-ta-done shop-bids__done" data-testid="shop-accept-done">
@@ -231,41 +232,34 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
             <div className="shop-bids__status">
               <Loading label="Loading bids…" />
             </div>
-          ) : bids.isError ? (
+          ) : bids.isError && !bids.data ? (
             <div className="shop-bids__status">
               <LoadFailure error={bids.error} what="The bids on this item" onRetry={() => void bids.refetch()} />
             </div>
-          ) : bids.data.results.length === 0 ? (
-            <div className="shop-bids__empty" data-testid="shop-empty">
-              <img src={emptyBids} alt="" className="shop-bids__empty-icon" />
-              <span className="shop-bids__empty-text">
-                The are no offers yet
-                {!owner ? (
-                  <Link className="shop-bids__make-offer" to={shopPath("tokenBid", { contractAddress: token.contractAddress, tokenId: token.tokenId })}>
+          ) : rows.length === 0 ? (
+            <EmptyState
+              appearance="shop"
+              variant="inline"
+              titleAs="p"
+              data-testid="shop-empty"
+              icon={<img src={emptyBids} alt="" width={100} />}
+              title="There are no offers yet"
+              actions={
+                owner ? null : (
+                  <Button variant="secondary" size="md" href={offerHref} onClick={openOffer}>
                     Make an offer
-                  </Link>
-                ) : null}
-              </span>
-            </div>
+                  </Button>
+                )
+              }
+            />
           ) : (
-            <table className="shop-bids__grid">
-              <thead>
-                <tr>
-                  <th>From</th>
-                  <th className="shop-bids__wide">Published date</th>
-                  <th className="shop-bids__wide">Expiration date</th>
-                  <th>Offer</th>
-                </tr>
-              </thead>
-              <tbody>
-                {bids.data.results.map((bid) => (
-                  <BidRow key={bid.id} bid={bid} canAccept={owner} isMine={sameAddress(bid.bidder, account)} onAccept={() => setReviewing(bid)} />
-                ))}
-              </tbody>
-            </table>
+            <>
+              <Table labelledBy={`${sortId}-title`} columns={columns} rows={rows} rowKey={(bid) => bid.id} empty={null} />
+              <ShopLoadMore hasNextPage={hasNextPage} isFetching={bids.isFetchingNextPage} isError={isFetchNextPageError} onLoadMore={() => void fetchNextPage()} />
+            </>
           )}
         </section>
-        {reviewing && !accepted ? <AcceptConfirm token={token} bid={reviewing} onBack={() => setReviewing(null)} onDone={() => setAccepted(true)} /> : null}
+        {reviewing && !accepted ? <AcceptConfirm key={reviewing.id} token={token} bid={reviewing} onBack={() => setReviewing(null)} onDone={() => setAccepted(true)} /> : null}
       </div>
     </TokenActionRoot>
   );

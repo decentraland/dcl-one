@@ -57,7 +57,7 @@
 .title {
   margin: 0;
   letter-spacing: normal;
-  font-size: 48px; /* reference 48px, no token (heading-lg is 32px below 768px) */
+  font-size: var(--dcl-font-size-heading-lg);
   line-height: 1.167;
   font-weight: 600;
   text-align: center;
@@ -316,6 +316,13 @@
 .submit:focus-visible {
   outline: 2px solid var(--dcl-primary-primary);
   outline-offset: 2px;
+}
+
+@media (max-width: 359px) {
+  .page,
+  .card {
+    padding-inline: var(--dcl-space-16);
+  }
 }
 
 @media (min-width: 1024px) {

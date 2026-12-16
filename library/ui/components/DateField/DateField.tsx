@@ -65,7 +65,7 @@ export type DateFieldProps = {
   label: string
   /** `text` is one field the date is typed into as `DD/MM/YYYY`, for a form with no room for three selects. */
   entry?: 'selects' | 'text'
-  /** The text entry's box: `control` is the `Dropdown` control's, for a field in a row with one. */
+  /** The text entry's box: `control` is the compact white `Dropdown` trigger's 36px, for a field in a row with one. */
   fieldSize?: 'md' | 'control'
   /**
    * The text entry only: whether the text is a date or nothing, so a form can hold its save on the rest. It is

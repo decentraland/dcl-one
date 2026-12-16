@@ -489,7 +489,7 @@ pub(super) async fn comms_states(
     presence: Arc<comms::presence::Presence>,
     eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
     content_denylist: Arc<content::Denylist>,
-    logins: Arc<dyn comms::interfaces::LoginRecorder>,
+    logins: Option<Arc<dyn comms::interfaces::LoginRecorder>>,
     primary: bool,
     jobs: &Arc<jobs::Jobs>,
 ) -> anyhow::Result<CommsStage> {
@@ -563,10 +563,15 @@ pub(super) async fn comms_states(
     let gatekeeper = Arc::new(gatekeeper);
     gatekeeper.spawn_presence_recovery(jobs);
 
-    let archipelago =
-        archipelago::build_state(archipelago_settings, gatekeeper.clone(), logins, jobs)
-            .await
-            .context("wiring archipelago")?;
+    let archipelago = archipelago::build_state_for_role(
+        archipelago_settings,
+        gatekeeper.clone(),
+        logins,
+        primary,
+        jobs,
+    )
+    .await
+    .context("wiring archipelago")?;
     // The one population view of this `serve` (`archipelago.statistics.population()`) classifies
     // Pulse realms against this node's Genesis realm.
     archipelago
@@ -711,9 +716,6 @@ pub(super) fn social_states(
             ),
             features: communities::features::Settings {
                 base_url: config.social.social_feature_flags_url.clone(),
-                audience: config.social.social_service_base_url.clone(),
-                interval: Duration::from_millis(config.social.social_feature_flags_refresh_ms),
-                timeout: Duration::from_millis(config.social.social_feature_flags_timeout_ms),
                 overrides: [
                     (
                         communities::features::AI_COMPLIANCE,
@@ -760,7 +762,7 @@ pub(super) fn social_states(
         pool.clone(),
         notifications::Settings {
             admin_token: non_empty(&config.social.catalyrst_notifications_admin_token),
-            events_base_url: config.explore.events_site_url.clone(),
+            events_base_url: config.events_site_url(),
             events_asset_base_url: explore.settings.events_asset_base_url.clone(),
             events_public_base: explore.settings.configured_public_base.clone(),
             signing_key: non_empty(&config.social.signing_key),
@@ -1045,7 +1047,7 @@ mod social_configuration_tests {
         settings.events_base_url = config.explore.events_base_url.clone();
         settings.configured_public_base = config.node.public_url.clone();
         settings.events_asset_base_url = "https://node.example.org/events".into();
-        settings.jump_in_site_url = config.explore.jump_in_site_url.clone();
+        settings.jump_in_site_url = config.jump_in_site_url();
         let explore = Arc::new(explore::ExploreState::new(pool.clone(), settings, None));
         social_states(
             config,

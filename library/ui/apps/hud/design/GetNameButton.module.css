@@ -1,0 +1,15 @@
+/* The shared primary Button on the flare gradient. Its fills are the button's own properties, so its sizes, its
+   disabled look and its focus ring stay the shared ones. The 14% white film over the gradient has no token. The
+   gradient runs from the button's outer edge: laid out inside the transparent border, it would repeat under it and
+   draw each end's colour as a line down the other side. */
+.root {
+  background-origin: border-box;
+  --button-background: var(--cta-flare);
+  --button-hover: linear-gradient(
+      color-mix(in srgb, var(--dcl-neutrals-white) 14%, transparent),
+      color-mix(in srgb, var(--dcl-neutrals-white) 14%, transparent)
+    ),
+    var(--cta-flare);
+  --button-pressed: linear-gradient(var(--black-15), var(--black-15)), var(--cta-flare);
+  flex: none;
+}

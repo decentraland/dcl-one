@@ -30,3 +30,9 @@ overrides:
   # @dcl/asset-packs lists glob for its own build scripts; no published file loads it.
   '@dcl/asset-packs>glob': '-'
   '@dcl/asset-packs>@types/glob': '-'
+  # thirdweb lists these two for its command line tool; nothing its package exports leads to it.
+  'thirdweb>cross-spawn': '-'
+  'thirdweb>toml': '-'
+  # @thirdweb-dev/engine lists this client, which brings a code generator as a peer; no published file loads it.
+  '@thirdweb-dev/engine>@hey-api/client-fetch': '-'
+  'semver@>=7.0.0 <7.8.6': '^7.8.6'
