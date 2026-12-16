@@ -431,6 +431,38 @@ mod tests {
         assert!(fading.abs() > 0. && fading.abs() < initial.abs());
         app.world_mut()
             .entity_mut(camera)
+            .insert(GlobalTransform::from_xyz(22.5, 0., 0.));
+        app.update();
+        assert!(yaw(&app).abs() > fading.abs());
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(GlobalTransform::from_xyz(26., 0., 0.));
+        app.update();
+        let before_override = yaw(&app).abs();
+        assert!(before_override > 0.);
+        app.world_mut().resource_mut::<HeadIkConfig>().max_distance = 0.;
+        app.update();
+        assert!(yaw(&app).abs() > before_override);
+        app.world_mut().resource_mut::<HeadIkConfig>().max_distance = 25.;
+        app.update();
+        assert!(yaw(&app).abs() > 0.);
+        let replacement = app
+            .world_mut()
+            .spawn((Transform::default(), ChildOf(root)))
+            .id();
+        app.world_mut().entity_mut(root).insert(HeadIkRig {
+            head: replacement,
+            chain: vec![(replacement, 1., 1.)],
+            yaw_offset_deg: 0.,
+            pitch_deg: 0.,
+            prev_dcl_avatar_yaw: None,
+            distant: false,
+        });
+        app.update();
+        assert_eq!(yaw(&app), 0.);
+        let head = replacement;
+        app.world_mut()
+            .entity_mut(camera)
             .insert(GlobalTransform::from_xyz(24., 0., 0.));
         for _ in 0..15 {
             app.update();

@@ -88,7 +88,7 @@ fn spawn_avatar(world: &mut World, at: Vec3, idle: bool) -> Entity {
     avatar
 }
 
-fn measure(case: &str, avatars: usize, idle: bool, runs: u32, camera: Option<f32>) {
+fn measure(case: &str, avatars: usize, idle: bool, runs: u32, camera: Option<(f32, f32)>) {
     let mut world = World::new();
     world.init_resource::<FootIkConfig>();
     world.init_resource::<Time>();
@@ -99,19 +99,20 @@ fn measure(case: &str, avatars: usize, idle: bool, runs: u32, camera: Option<f32
         .resource_mut::<Time>()
         .advance_by(Duration::from_millis(16));
     spawn_floor(&mut world);
-    if let Some(z) = camera {
+    if let Some((z, _)) = camera {
         world.register_required_components::<common::structs::ForeignAvatar, crate::remote_distance::RemoteDistance>();
         world.spawn((
             common::structs::PrimaryCamera::default(),
             GlobalTransform::from_xyz(0., 0., z),
         ));
     }
+    let spacing = camera.map_or(2., |(_, spacing)| spacing);
     let spawned: Vec<Entity> = (0..avatars)
         .map(|index| {
             let at = Vec3::new(
-                (index % 10) as f32 * 2.0 - 9.0,
+                ((index % 10) as f32 - 4.5) * spacing,
                 0.0,
-                (index / 10) as f32 * 2.0 - 9.0,
+                ((index / 10) as f32 - 4.5) * spacing,
             );
             let root = spawn_avatar(&mut world, at, idle);
             if camera.is_some() {
@@ -162,13 +163,13 @@ fn apply_foot_ik_frames() {
 #[test]
 #[ignore = "benchmark"]
 fn remote_feet_by_distance() {
-    for z in [0., 40.] {
+    for (z, spacing) in [(0., 1.), (0., 2.), (40., 2.)] {
         measure(
-            &format!("100 remote idle avatars, camera z={z}"),
+            &format!("100 remote idle avatars, camera z={z}, spacing={spacing}"),
             100,
             true,
             1000,
-            Some(z),
+            Some((z, spacing)),
         );
     }
 }

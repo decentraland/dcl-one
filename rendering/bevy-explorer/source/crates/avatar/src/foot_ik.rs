@@ -905,6 +905,48 @@ mod tests {
     }
 
     #[test]
+    fn feet_handle_reentry_unlimited_range_and_a_new_rig_mid_fade() {
+        use common::structs::{ForeignAvatar, PrimaryCamera};
+        for event in ["return", "unlimited", "rebuild"] {
+            let (mut app, root, _) = foot_ik_test_app();
+            app.world_mut().entity_mut(root).insert(ForeignAvatar);
+            let camera = app
+                .world_mut()
+                .spawn((PrimaryCamera::default(), GlobalTransform::default()))
+                .id();
+            let weight = |app: &App| app.world().get::<FootIkRuntime>(root).unwrap().anim_w;
+            for _ in 0..6 {
+                step(&mut app, 0.1);
+            }
+            app.world_mut()
+                .entity_mut(camera)
+                .insert(GlobalTransform::from_xyz(12., 0., 0.));
+            step(&mut app, 0.025);
+            let fading = weight(&app);
+            assert!(fading > 0. && fading < 1.);
+            match event {
+                "return" => {
+                    app.world_mut()
+                        .entity_mut(camera)
+                        .insert(GlobalTransform::from_xyz(9., 0., 0.));
+                }
+                "unlimited" => app.world_mut().resource_mut::<FootIkConfig>().max_distance = 0.,
+                _ => {
+                    app.world_mut()
+                        .entity_mut(root)
+                        .remove::<(FootIkRig, FootIkRuntime)>();
+                }
+            }
+            step(&mut app, 0.01);
+            if event == "rebuild" {
+                assert_eq!(weight(&app), 0.);
+            } else {
+                assert!(weight(&app) > fading && weight(&app) < 1.);
+            }
+        }
+    }
+
+    #[test]
     fn remote_feet_resume_from_rest_when_the_camera_returns() {
         use common::structs::{ForeignAvatar, PrimaryCamera, PrimaryUser};
         let (mut app, root, knee) = foot_ik_test_app();
