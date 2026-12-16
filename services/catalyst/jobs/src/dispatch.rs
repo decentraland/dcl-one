@@ -257,6 +257,12 @@ async fn dispatch(
     Ok(())
 }
 
+fn is_interruption(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::Interrupted)
+}
+
 impl Route {
     fn interrupted(&self, outcome: &anyhow::Result<Duration>) -> bool {
         let Some(guard) = &self.guard else {
@@ -337,9 +343,7 @@ impl Route {
         // releases the guard during shutdown or observes its loss on the next poll.
         if ctx.is_cancelled()
             && let Ok(Err(error)) = &result
-            && error
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|e| e.kind() == std::io::ErrorKind::Interrupted)
+            && is_interruption(error)
         {
             measure.finish("interrupted", started.elapsed());
             return self;
@@ -350,7 +354,9 @@ impl Route {
         {
             // A real delivery error can coincide with cancellation. Keep its
             // details visible without changing the handler's retry history.
-            if let Err(error) = outcome {
+            if let Err(error) = outcome
+                && !is_interruption(error)
+            {
                 tracing::warn!(route = %self.name, error = %format_args!("{error:#}"),
                     "notification handler returned an error during lease loss");
             }
@@ -494,6 +500,15 @@ mod tests {
         assert_eq!(events.recv().await, Some(17));
         assert_eq!(events.recv().await, Some(42));
         assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    #[test]
+    fn cooperative_interruption_can_carry_progress_without_becoming_a_delivery_error() {
+        let interrupted = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::Interrupted))
+            .context("3 rows passed before interruption");
+        assert!(is_interruption(&interrupted));
+        let failed = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::TimedOut));
+        assert!(!is_interruption(&failed));
     }
 
     #[tokio::test(start_paused = true)]

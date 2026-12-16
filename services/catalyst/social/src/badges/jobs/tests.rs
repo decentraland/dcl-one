@@ -27,10 +27,13 @@ async fn cancellation_keeps_the_current_batch_and_stops_before_the_next_source()
     .await;
     assert_eq!(calls, 1);
     let skipped = super::drain(&cancel, 0, || async { panic!("unexpected batch") }).await;
-    for (partial, expected) in [(result, 8), (skipped, 0)] {
+    let earlier = super::drain(&cancel, 5, || async { panic!("unexpected batch") }).await;
+    for (partial, expected) in [(result, Some(8)), (earlier, Some(5)), (skipped, None)] {
         let error = partial.unwrap_err();
         assert_eq!(
-            error.downcast_ref::<super::DrainProgress>().unwrap().0,
+            error
+                .downcast_ref::<super::DrainProgress>()
+                .map(|progress| progress.0),
             expected
         );
         assert_eq!(

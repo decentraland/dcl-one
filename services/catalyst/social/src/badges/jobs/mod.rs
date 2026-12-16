@@ -157,10 +157,14 @@ where
     for _ in 0..MAX_BATCHES_PER_TICK {
         // Finish the current transaction, then yield the dispatcher on shutdown or lease loss.
         if cancel.is_cancelled() {
-            return Err(
-                anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::Interrupted))
-                    .context(DrainProgress(previous_sources + passed)),
-            );
+            let error = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::Interrupted));
+            let total = previous_sources + passed;
+            // Keep the previous progress message if no batch made progress.
+            return Err(if total > 0 {
+                error.context(DrainProgress(total))
+            } else {
+                error
+            });
         }
         let (n, more) = batch().await?;
         passed += n;
