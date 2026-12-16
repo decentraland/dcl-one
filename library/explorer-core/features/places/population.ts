@@ -1,7 +1,7 @@
 // What the places and events services say about the live counts in a response: the `X-Population-State`
 // header. `unavailable` means the counts in the body are not a reading of the population, so a client
 // shows none (never 0). Routes that carry no count do not send it (null). The one reader of the header
-// for the HUD, the bridge scene and Sites; `library/web-core` may not import this core and keeps its own.
+// for the HUD, the bridge scene and Sites; `library/web-core` may not import this core and keeps its own (`apps/sites/src/data/lib/catalyst/population.test.ts` pins both to the same answers).
 
 export type PopulationState = 'fresh' | 'stale' | 'unavailable'
 
