@@ -4,6 +4,8 @@
 // node that lags can't turn a mined purchase into a dropped one: only when the account's mined count a few blocks below
 // the head is past the nonce is every receipt at that nonce read again, and their absence trusted only from a node that
 // has that head. Anything less stays unresolved.
+import type { Hex } from "viem";
+
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { headBlock, knowsTransaction, minedNonceAt, pendingNonce, receiptOf, type Receipt } from "./chain";
 import { onChain, unresolved, type SendRecord } from "./records";
@@ -76,7 +78,8 @@ export async function standingOf(chainId: EthereumChainId, record: SendRecord, n
  * the one used. `taken`: this purchase has a step at another nonce, or one the node knows, so a new one could be mined
  * beside it. It may only take the place of its own lost step. `behind`: another purchase's step goes first. What this one
  * was reviewed on doesn't hold until that one ends: it may spend the allowance or the MANA this one counts on, and this one
- * would revert, its fee paid. Waiting costs nothing, as it couldn't be mined before that one anyway.
+ * would revert, its fee paid. Waiting costs nothing, as it couldn't be mined before that one anyway. `hash`: the step it
+ * waits for.
  */
 export async function nonceFor(
   chainId: EthereumChainId,
@@ -84,18 +87,20 @@ export async function nonceFor(
   all: readonly SendRecord[],
   purchase: string,
   now: number,
-): Promise<{ kind: "free"; nonce: number } | { kind: "reaching" } | { kind: "taken" } | { kind: "behind" }> {
+): Promise<{ kind: "free"; nonce: number } | { kind: "taken" } | { kind: "reaching" | "behind"; hash: Hex }> {
   const here = all.filter((r) => onChain(r, chainId));
   const open = here.filter(unresolved);
   // A node that lags behind a mined step of ours still counts its nonce as free.
   const used = here.reduce((next, r) => (unresolved(r) || r.outcome === "refused" ? next : Math.max(next, r.nonce + 1)), 0);
   const next = Math.max(await pendingNonce(chainId, account), used);
   const standings = await Promise.all(open.map((r) => standingOf(chainId, r, next, now)));
-  if (standings.includes("reaching")) return { kind: "reaching" };
+  const reaching = open.find((_, i) => standings[i] === "reaching");
+  if (reaching) return { kind: "reaching", hash: reaching.hash };
   const known = open.filter((_, i) => standings[i] === "known");
   let nonce = next;
   while (known.some((r) => r.nonce === nonce)) nonce++;
   const beside = open.some((r, i) => r.purchase === purchase && (standings[i] !== "lost" || r.nonce !== nonce));
   if (beside) return { kind: "taken" };
-  return known.some((r) => r.nonce < nonce) ? { kind: "behind" } : { kind: "free", nonce };
+  const first = known.find((r) => r.nonce < nonce);
+  return first ? { kind: "behind", hash: first.hash } : { kind: "free", nonce };
 }

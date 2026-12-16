@@ -226,12 +226,12 @@ describe("useEthereumPurchase", () => {
       env.records.write(wallet.account, [{ purchase: `${TEST_CHAIN}:name:another`, step: "buy", attempt: "a1", hash: hash as Hex, nonce: 4, maxFee: "1", sentAt: env.now() }]);
       chain.known.add(hash);
       const { result } = renderHook(() => useEthereumPurchase(NAME, env), { wrapper });
-      await waitFor(() => expect(result.current.waitsForAnother).toBe(true));
+      await waitFor(() => expect(result.current.waitsForAnother).toEqual({ txUrl: `https://etherscan.io/tx/${hash}` }));
       expect(result.current).toMatchObject({ review: null, send: null });
       chain.receipts.set(hash, { status: 1, gasUsed: 1n, price: 1n, block: chain.block });
       act(() => result.current.refresh());
       await waitFor(() => expect(result.current.review).not.toBeNull());
-      expect(result.current.waitsForAnother).toBe(false);
+      expect(result.current.waitsForAnother).toBeNull();
     });
 
     it("should offer a new try over a step the network never got", async () => {

@@ -45,10 +45,10 @@ export type EthereumPurchaseView = {
    */
   historyBlocked: boolean;
   /**
-   * Another purchase of this account is on its way, so this one can't be reviewed or sent until that one ends. `refresh`
-   * looks again. Set with no review, or once a send was refused for it.
+   * Another purchase of this account is on its way (its transaction, on the block explorer), so this one can't be reviewed
+   * or sent until that one ends. `refresh` looks again. Set with no review, or once a send was refused for it.
    */
-  waitsForAnother: boolean;
+  waitsForAnother: { txUrl: string | null } | null;
   txUrl: string | null;
   mustStayOpen: boolean;
   busy: boolean;
@@ -138,7 +138,7 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
     tryAgain: store && view.replaceable && purchase?.kind !== "kept" ? () => void store.refresh() : null,
     lost: view.replaceable,
     historyBlocked: view.historyBlocked,
-    waitsForAnother: view.waitsForAnother,
+    waitsForAnother: view.waitsForAnother && chainId !== null ? { txUrl: explorerTxUrl(chainId, view.waitsForAnother) } : null,
     txUrl: view.txUrlHash && chainId !== null ? explorerTxUrl(chainId, view.txUrlHash) : null,
     mustStayOpen: view.mustStayOpen,
     busy: view.busy,

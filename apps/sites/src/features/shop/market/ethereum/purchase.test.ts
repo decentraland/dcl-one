@@ -546,7 +546,7 @@ describe("an email account's Ethereum purchase", () => {
       pending();
       const s = store();
       await s.refresh();
-      expect(s.snapshot()).toMatchObject({ waitsForAnother: true, review: null, send: null, busy: false });
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: another().hash, review: null, send: null, busy: false });
       await s.confirm();
       expect(chain.sent).toEqual([]);
       // Mined: the allowance is spent, so this one takes an approve of its own.
@@ -554,7 +554,7 @@ describe("an email account's Ethereum purchase", () => {
       chain.minedNonce = 5n;
       scriptCall(chain, MANA, ERC20_READS, "allowance", 0n);
       await s.refresh();
-      expect(s.snapshot()).toMatchObject({ waitsForAnother: false, review: { approve: NAME_PRICE_WEI, steps: ["approve", "register"] } });
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: null, review: { approve: NAME_PRICE_WEI, steps: ["approve", "register"] } });
       await s.confirm();
       await settle(s);
       expect(s.snapshot().send).toMatchObject({ kind: "complete" });
@@ -566,21 +566,32 @@ describe("an email account's Ethereum purchase", () => {
       pending();
       await s.confirm();
       expect(chain.sent).toEqual([]);
-      expect(s.snapshot()).toMatchObject({ waitsForAnother: true, send: { kind: "failed", reason: "rejected" }, busy: false, mustStayOpen: false });
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: another().hash, send: { kind: "failed", reason: "rejected" }, busy: false, mustStayOpen: false });
+    });
+
+    it("should tell which one it waits for, beside one the network never got", async () => {
+      pending();
+      const lost = another({ purchase: `${TEST_CHAIN}:name:lost`, hash: `0x${"ef".repeat(32)}`, nonce: 5, sentAt: clock - LOST_AFTER_MS });
+      for (const kept of [[another(), lost], [lost, another()]]) {
+        records.write(signer.address, kept);
+        const s = store();
+        await s.refresh();
+        expect(s.snapshot().waitsForAnother).toBe(another().hash);
+      }
     });
 
     it("should wait for one that may still be reaching the network", async () => {
       records.write(signer.address, [another()]);
       const s = store();
       await s.refresh();
-      expect(s.snapshot()).toMatchObject({ waitsForAnother: true, review: null });
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: another().hash, review: null });
     });
 
     it("should not wait for one the network never got, and take its nonce", async () => {
       records.write(signer.address, [another({ sentAt: clock - LOST_AFTER_MS })]);
       const s = store();
       await s.refresh();
-      expect(s.snapshot()).toMatchObject({ waitsForAnother: false, review: { steps: ["approve", "register"] } });
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: null, review: { steps: ["approve", "register"] } });
       await s.confirm();
       await settle(s);
       expect(s.snapshot().send).toMatchObject({ kind: "complete" });
@@ -591,7 +602,7 @@ describe("an email account's Ethereum purchase", () => {
       records.write(signer.address, [another({ purchase: "11155111:name:another" })]);
       const s = store();
       await s.refresh();
-      expect(s.snapshot()).toMatchObject({ waitsForAnother: false, review: { steps: ["approve", "register"] } });
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: null, review: { steps: ["approve", "register"] } });
     });
 
     it("should know nothing, rather than review, when it can't tell whether it ended", async () => {
@@ -603,7 +614,7 @@ describe("an email account's Ethereum purchase", () => {
       });
       const s = store();
       await s.refresh();
-      expect(s.snapshot()).toMatchObject({ waitsForAnother: false, review: null, funds: { mana: { balance: null }, eth: null }, busy: false });
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: null, review: null, funds: { mana: { balance: null }, eth: null }, busy: false });
     });
 
     it("should read what it left where it shows, when the node that answers is behind", async () => {
