@@ -88,7 +88,7 @@ fn spawn_avatar(world: &mut World, at: Vec3, idle: bool) -> Entity {
     avatar
 }
 
-fn measure(case: &str, avatars: usize, idle: bool, runs: u32) {
+fn measure(case: &str, avatars: usize, idle: bool, runs: u32, camera: Option<f32>) {
     let mut world = World::new();
     world.init_resource::<FootIkConfig>();
     world.init_resource::<Time>();
@@ -99,6 +99,13 @@ fn measure(case: &str, avatars: usize, idle: bool, runs: u32) {
         .resource_mut::<Time>()
         .advance_by(Duration::from_millis(16));
     spawn_floor(&mut world);
+    if let Some(z) = camera {
+        world.register_required_components::<common::structs::ForeignAvatar, crate::remote_distance::RemoteDistance>();
+        world.spawn((
+            common::structs::PrimaryCamera::default(),
+            GlobalTransform::from_xyz(0., 0., z),
+        ));
+    }
     let spawned: Vec<Entity> = (0..avatars)
         .map(|index| {
             let at = Vec3::new(
@@ -106,7 +113,13 @@ fn measure(case: &str, avatars: usize, idle: bool, runs: u32) {
                 0.0,
                 (index / 10) as f32 * 2.0 - 9.0,
             );
-            spawn_avatar(&mut world, at, idle)
+            let root = spawn_avatar(&mut world, at, idle);
+            if camera.is_some() {
+                world
+                    .entity_mut(root)
+                    .insert(common::structs::ForeignAvatar);
+            }
+            root
         })
         .collect();
 
@@ -117,13 +130,21 @@ fn measure(case: &str, avatars: usize, idle: bool, runs: u32) {
         .iter()
         .all(|&avatar| world.entity(avatar).contains::<FootIkRig>()));
 
+    let mut distances = IntoSystem::into_system(crate::remote_distance::measure);
+    distances.initialize(&mut world);
     let mut apply = IntoSystem::into_system(apply_foot_ik);
     apply.initialize(&mut world);
     for _ in 0..runs / 10 {
+        if camera.is_some() {
+            distances.run((), &mut world);
+        }
         apply.run((), &mut world);
     }
     let start = Instant::now();
     for _ in 0..runs {
+        if camera.is_some() {
+            distances.run((), &mut world);
+        }
         apply.run((), &mut world);
     }
     let nanos = start.elapsed().as_secs_f64() * 1e9 / f64::from(runs);
@@ -133,7 +154,21 @@ fn measure(case: &str, avatars: usize, idle: bool, runs: u32) {
 #[test]
 #[ignore = "benchmark"]
 fn apply_foot_ik_frames() {
-    measure("100 rigged avatars that walk", 100, false, 20_000);
-    measure("1 rigged avatar that walks", 1, false, 300_000);
-    measure("100 rigged avatars that stand idle", 100, true, 3_000);
+    measure("100 rigged avatars that walk", 100, false, 20_000, None);
+    measure("1 rigged avatar that walks", 1, false, 300_000, None);
+    measure("100 rigged avatars that stand idle", 100, true, 3_000, None);
+}
+
+#[test]
+#[ignore = "benchmark"]
+fn remote_feet_by_distance() {
+    for z in [0., 40.] {
+        measure(
+            &format!("100 remote idle avatars, camera z={z}"),
+            100,
+            true,
+            1000,
+            Some(z),
+        );
+    }
 }

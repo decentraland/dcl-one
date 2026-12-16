@@ -70,7 +70,6 @@ pub mod head_ik;
 mod hover_glow;
 #[cfg(feature = "explorer")]
 mod ik_debug;
-mod ik_distance;
 #[cfg(feature = "explorer")]
 pub mod jump_marker;
 #[cfg(feature = "explorer")]
@@ -90,6 +89,8 @@ pub mod point_at_marker;
 mod processing_timing;
 #[cfg(feature = "explorer")]
 mod reaction;
+#[cfg(feature = "explorer")]
+mod remote_distance;
 #[cfg(feature = "explorer")]
 pub(crate) mod remote_timeline;
 pub mod spring_bones;
@@ -261,6 +262,7 @@ impl Plugin for AvatarPlugin {
         app.add_plugins(reaction::ReactionPlugin);
         app.add_plugins(JumpMarkerPlugin);
         app.add_plugins(GhostAvatarPlugin);
+        app.add_plugins(remote_distance::RemoteDistancePlugin);
         app.add_plugins(FootIkPlugin);
         app.add_plugins(HeadIkPlugin);
         app.add_plugins(ik_debug::IkDebugPlugin);

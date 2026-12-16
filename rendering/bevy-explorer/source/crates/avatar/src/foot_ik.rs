@@ -83,7 +83,7 @@ impl Default for FootIkConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            max_distance: 10.0,
+            max_distance: crate::remote_distance::NEAR,
             plant_y: 0.091,
             raycast_up: 0.3,
             raycast_down: 0.6,
@@ -279,6 +279,7 @@ struct LegEngState {
 /// when the rig is first cached.
 #[derive(Component, Default)]
 struct FootIkRuntime {
+    distant: bool,
     /// Animation-driven IK strength, ramped toward 1.0 while in an idle pose.
     anim_w: f32,
     /// Whether the avatar took the zero-weight early return since its last active frame.
@@ -338,7 +339,7 @@ fn read_avatar_globals(
 }
 
 fn apply_foot_ik(
-    distance: crate::ik_distance::IkDistance,
+    distances: Query<&crate::remote_distance::RemoteDistance>,
     config: Res<FootIkConfig>,
     time: Res<Time>,
     mut avatars: Query<
@@ -379,7 +380,7 @@ fn apply_foot_ik(
         // frame. A paused avatar's bones keep last frame's pose, which the
         // solve would compound on; resetting lets the IK ramp back in from
         // the live pose when it shows again, as after any disengagement.
-        if paused || is_display_only(layers) || distance.beyond(avatar_ent, config.max_distance) {
+        if paused || is_display_only(layers) {
             *runtime = FootIkRuntime::default();
             continue;
         }
@@ -387,7 +388,13 @@ fn apply_foot_ik(
         // Animation-driven IK strength: ramp toward 1.0 while the active emote
         // is an idle pose, otherwise toward 0.0, at a rate set by the emote's
         // declared transition_seconds. No active emote → ramp out.
+        runtime.distant = crate::remote_distance::beyond(
+            distances.get(avatar_ent).map_or(0., |d| d.0),
+            config.max_distance,
+            runtime.distant,
+        );
         let target = active_emote
+            .filter(|_| !runtime.distant)
             .map(|e| if e.is_idle() { 1.0 } else { 0.0 })
             .unwrap_or(0.0);
         let cur_w = runtime.anim_w;
@@ -809,12 +816,13 @@ mod tests {
 
     fn foot_ik_test_app() -> (App, Entity, Entity) {
         let mut app = App::new();
-        app.init_resource::<FootIkConfig>()
+        app.register_required_components::<common::structs::ForeignAvatar, crate::remote_distance::RemoteDistance>()
+            .init_resource::<FootIkConfig>()
             .init_resource::<Time>()
             .init_resource::<ScenePointers>()
             .init_resource::<LiveScenes>()
             .init_resource::<PortableScenes>()
-            .add_systems(Update, (cache_foot_ik_rig, apply_foot_ik).chain());
+            .add_systems(Update, (crate::remote_distance::measure, cache_foot_ik_rig, apply_foot_ik).chain());
 
         // Floor boxes 10 m wide around x = 0 and x = 100. The first has its top at y = 0.15 so
         // IK bends the legs; the second at y = -0.43, which the raycast hits and the legs
@@ -907,10 +915,17 @@ mod tests {
             .id();
         step(&mut app, 0.1);
         assert!(knee_bend(&app, knee) > 1e-3);
+        step(&mut app, 0.1);
         let initial = app.world().get::<FootIkRuntime>(root).unwrap().anim_w;
         app.world_mut()
             .entity_mut(camera)
             .insert(GlobalTransform::from_xyz(10., 0., 0.));
+        step(&mut app, 0.1);
+        let fading = app.world().get::<FootIkRuntime>(root).unwrap().anim_w;
+        assert!(fading > 0. && fading < initial);
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(GlobalTransform::from_xyz(9.5, 0., 0.));
         step(&mut app, 0.1);
         assert_eq!(app.world().get::<FootIkRuntime>(root).unwrap().anim_w, 0.);
         app.world_mut()
@@ -919,7 +934,7 @@ mod tests {
         step(&mut app, 0.1);
         assert_eq!(
             app.world().get::<FootIkRuntime>(root).unwrap().anim_w,
-            initial
+            fading
         );
         app.world_mut()
             .entity_mut(root)
@@ -928,7 +943,7 @@ mod tests {
             .entity_mut(camera)
             .insert(GlobalTransform::from_xyz(100., 0., 0.));
         step(&mut app, 0.1);
-        assert!(app.world().get::<FootIkRuntime>(root).unwrap().anim_w > initial);
+        assert!(app.world().get::<FootIkRuntime>(root).unwrap().anim_w > fading);
     }
 
     #[test]

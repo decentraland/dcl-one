@@ -275,7 +275,8 @@ not the shell page: pick the app frame in the DevTools context selector first.
 ## Runtime debug panel
 
 Feet IK and Head IK limit remote foot placement and gaze at 10 m and 25 m from the primary
-camera. In preview mode use `/ik feet max_distance 0` and `/ik head max_distance 0` for unlimited
+camera. Both corrections fade out. They resume at 9 m and 22.5 m respectively to avoid toggling
+when the camera moves slightly near a boundary. In preview mode use `/ik feet max_distance 0` and `/ik head max_distance 0` for unlimited
 range. Query `/ik feet` or `/ik head` to read the current settings. The local player stays in range.
 
 Launch the desktop client with `--debug-panel` or open the web page with `?debugPanel=1`
