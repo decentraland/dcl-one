@@ -192,10 +192,12 @@ describe("bounds and formatting", () => {
       expect(typedManaProblem(refused), refused).toBe("Enter a MANA amount, with a point for decimals, such as 2.5.");
     }
     expect(typedManaProblem("1.0000000000000000001")).toBe("MANA has up to 18 decimals.");
-    // The most a contract's amount holds, and one wei more.
+    // The most a contract's amount holds, one wei more, and far more.
     const [whole, fraction] = [U256_MAX / 10n ** 18n, String(U256_MAX % 10n ** 18n).padStart(18, "0")];
     expect(parseTypedMana(`${whole}.${fraction}`)).toBe(U256_MAX);
-    for (const over of [`${whole + 1n}`, "9".repeat(80), `${"9".repeat(80)}.5`]) {
+    const oneMore = `${whole}.${String((U256_MAX % 10n ** 18n) + 1n).padStart(18, "0")}`;
+    expect(oneMore).toMatch(/\.584007913129639936$/);
+    for (const over of [oneMore, `${whole + 1n}`, "9".repeat(80), `${"9".repeat(80)}.5`]) {
       expect(parseTypedMana(over), over).toBeNull();
       expect(typedManaProblem(over), over).toBe("This amount is too large.");
     }

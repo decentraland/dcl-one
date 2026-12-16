@@ -24,6 +24,8 @@ vi.mock("../../market/ethereum/useEthereumPurchase", () => ({
 vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({ ...(await original<object>()), useShopWallet: () => ({ account: hook.account || null, session: hook.account ? { kind: "web2", account: hook.account } : { kind: "signed-out" } }) }));
 vi.mock("../../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => "on" }));
 vi.mock("../../mana/BuyManaModal", () => ({ default: ({ network, onClose }: { network: string; onClose(): void }) => <button onClick={onClose}>close buy mana on {network}</button> }));
+const readOpenOffers = vi.hoisted(() => vi.fn(async () => 0n));
+vi.mock("../../market/purchase/offerAllowance", async (original) => ({ ...(await original<object>()), readOpenOffers }));
 const invalidateAfterPurchase = vi.hoisted(() => vi.fn());
 vi.mock("@shop/checkout/lib/after-purchase", async (original) => ({ ...(await original<object>()), invalidateAfterPurchase }));
 
@@ -32,7 +34,7 @@ type Props = Parameters<typeof EthereumPay>[0];
 
 const net = landNetwork(1);
 const FUNDS = { mana: { needed: 120n * MANA, balance: 150n * MANA }, eth: { likelyFee: 1n, maxFee: 2n, balance: 10n ** 18n } };
-const REVIEW = { spender: "the Marketplace", price: 120n * MANA, approve: 120n * MANA, fee: { likely: 10n ** 15n, max: 2n * 10n ** 15n }, steps: ["approve", "buy"] as const };
+const REVIEW = { allowanceLeft: null, spender: "the Marketplace", price: 120n * MANA, approve: 120n * MANA, fee: { likely: 10n ** 15n, max: 2n * 10n ** 15n }, steps: ["approve", "buy"] as const };
 const acts = () => ({ refresh: vi.fn(), confirm: vi.fn(), confirmFee: vi.fn() });
 let did: ReturnType<typeof acts>;
 const show = (over: Partial<EthereumPurchaseView> = {}) => {
@@ -64,6 +66,40 @@ function mount(over: Partial<Props> = {}) {
 }
 const toReview = () => fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 const lastPurchase = () => hook.seen.at(-1) as EthereumPurchase | null;
+
+describe("the open offers a purchase leaves without their authorization", () => {
+  beforeEach(() => {
+    hook.account = ACCOUNT;
+    hook.capable = true;
+    hook.seen = [];
+    did = acts();
+    readOpenOffers.mockReset().mockResolvedValue(180n * MANA);
+  });
+
+  it.each([
+    ["it leaves less than they take", 50n * MANA, true],
+    ["it leaves enough for them", 180n * MANA, false],
+    ["it uses another authorization", null, false],
+  ])("should be told before buying only when %s", async (_when, allowanceLeft, told) => {
+    show({ review: { ...REVIEW, allowanceLeft } as never });
+    mount();
+    await act(async () => {});
+    toReview();
+    await act(async () => {});
+    expect(screen.queryAllByText(/the MANA you authorized for your open offers \(180 MANA\)/)).toHaveLength(told ? 1 : 0);
+    expect(readOpenOffers).toHaveBeenCalledTimes(allowanceLeft === null ? 0 : 1);
+  });
+
+  it("should not hold the purchase when they can't be read", async () => {
+    readOpenOffers.mockRejectedValue(new Error("down"));
+    show({ review: { ...REVIEW, allowanceLeft: 0n } as never });
+    mount();
+    await act(async () => {});
+    toReview();
+    fireEvent.click(screen.getByRole("button", { name: "Authorize and buy" }));
+    expect(did.confirm).toHaveBeenCalledOnce();
+  });
+});
 
 describe("EthereumPay", () => {
   beforeEach(() => {

@@ -83,6 +83,42 @@
     color: inherit;
   }
 
+  .custom {
+    display: flex;
+    flex: none;
+  }
+
+  .root[data-size='lg'] {
+    gap: var(--dcl-space-16);
+    align-items: center;
+    /* The design draws the rim inside the box, over its padding. */
+    padding: calc(var(--dcl-space-24) - 2px) calc(var(--dcl-space-16) - 2px);
+    border: 2px solid var(--alert-ink);
+    border-radius: var(--dcl-radius-lg);
+  }
+
+  .root[data-size='lg'] :is(.icon, .check) {
+    width: 44px;
+    height: 44px;
+  }
+
+  .root[data-size='lg'] .text {
+    font-weight: 500;
+    font-size: 20px;
+    line-height: 1.334;
+  }
+
+  @media (max-width: 767px) {
+    .root[data-size='lg'] {
+      gap: var(--dcl-space-12);
+      padding: calc(var(--dcl-space-16) - 2px);
+    }
+
+    .root[data-size='lg'] .text {
+      font-size: 16px;
+    }
+  }
+
   @media (forced-colors: active) {
     .root {
       border: 1px solid CanvasText;
