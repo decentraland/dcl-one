@@ -143,7 +143,8 @@ impl FileCache {
         use std::hash::{DefaultHasher, Hasher};
         let mut hash = DefaultHasher::new();
         path.hash(&mut hash);
-        &self.mutations[hash.finish() as usize % self.mutations.len()]
+        let stripe = usize::from(hash.finish().to_le_bytes()[0]) % self.mutations.len();
+        &self.mutations[stripe]
     }
 
     fn install(&self, tmp: &Path, target: &Path, len: usize) -> Result<()> {
