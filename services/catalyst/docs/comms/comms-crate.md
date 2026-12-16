@@ -256,7 +256,7 @@ reconnects, including clients behind a shared NAT. Record the active socket coun
 handshake success and latency, upgrade 429 and 503 responses, and pending-handshake evictions.
 
 **Deployment.**
-- One primary is a release gate. Every API replica sets `FLEET_JOBS_ENABLED=false` (default true). Only the primary serves the Archipelago connector WebSockets. Every serve supplies read-only statistics, about and realms from its retained complete snapshot. Stop the primary before its successor starts. With `CONNECTOR_ROLE_LEASED=true` the primary admits the sockets and runs the island subscriber only while it holds the `comms-connector-primary` lease: on a lost lease session it closes them with 1012, answers 503 to upgrades and admits again with the lease back ([ADR](../../../../docs/adr/2026-12-11-connector-role-lease.md)). The setting adds no second candidate.
+- One primary is a release gate. Every API replica sets `FLEET_JOBS_ENABLED=false` (default true). Only the primary serves the Archipelago connector WebSockets. Every serve supplies read-only statistics from its retained complete snapshot, and about and realms from one state of the population view. Stop the primary before its successor starts. With `CONNECTOR_ROLE_LEASED=true` the primary admits the sockets and runs the island subscriber only while it holds the `comms-connector-primary` lease: on a lost lease session it closes them with 1012, answers 503 to upgrades and admits again with the lease back ([ADR](../../../../docs/adr/2026-12-11-connector-role-lease.md)). The setting adds no second candidate.
 - Every serving replica can hold the SQL-only `comms-webhook-compaction` lease. Each candidate needs a session-affine PostgreSQL connection in the shared lease namespace. With leases disabled, each replica compacts locally. Webhook budget sampling and effect recovery run on each replica.
 - An API replica with `FLEET_JOBS_STANDBY=true` contends for every fleet job lease, the four below included, and stays out of the connector role: it serves no connector WebSocket and runs no island subscriber ([ADR](../../../../docs/adr/2026-12-11-fleet-jobs-standby.md)).
 - An API replica with `COMMS_CLEANUP_STANDBY=true` also contends for four media cleanup leases: `comms-livekit-ban-removal`, `comms-streaming-cleanup`, `comms-place-removal` (the durable place-removal feed), and `comms-voice-expiration`. Every media-cleanup candidate uses `JOB_LEASES_ENABLED=true`, the same database and `JOB_LEASE_NAMESPACE`, a direct or session-pooled PostgreSQL connection, the same `NATS_URL` and `ARCHIPELAGO_CONTROL_V4_AUDIENCE`, and credentials for the same LiveKit API. These jobs can run on any eligible instance while the connector is healthy. Each process continues to sweep its own sockets.
@@ -364,8 +364,9 @@ the issued room under the existing local ownership guard after Pulse and SQL aut
 Every serve subscribes to ordered statistical changes and complete recovery frames.
 Contiguous changes become visible at subscription callback completion; no periodic
 timer delays the healthy change path. A gap retains the previous view until a
-watermarked complete recovery arrives. HTTP, about/realms and each archive pass
-retain one immutable snapshot across projection and content I/O. Cold state remains an empty
+watermarked complete recovery arrives. The statistics HTTP routes and each archive pass
+retain one immutable snapshot across projection and content I/O; about/realms read one
+state of the population view per answer instead (below). Cold state remains an empty
 successful view, and an outage retains the last complete snapshot without public peer expiry.
 Social keeps its existing topology subscription, united with World presence, and LiveKit keeps occupancy authority.
 Hot-scene HTTP and archive enrichment use serve's existing content pool and shared
