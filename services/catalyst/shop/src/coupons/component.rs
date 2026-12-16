@@ -551,6 +551,10 @@ impl CouponsComponent {
             }
         }
         tx.commit().await?;
+        // A future coupon still needs the producer's clock.
+        if coupon.checks.effective <= now_ms {
+            crate::jobs::notify(&self.pool, crate::shared::notifications::wake::COUPONS).await;
+        }
 
         tracing::info!(
             coupon = %id,

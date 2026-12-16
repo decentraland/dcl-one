@@ -284,6 +284,10 @@ pub struct NodeConfig {
 /// closes) and the lock session of one index build.
 pub const PG_CONNECTIONS_BESIDE_POOLS: u32 = 4;
 
+/// Budget for one shared LISTEN session per serve process. This is an
+/// upper bound. An API-only process opens it only with a cache subscriber.
+const SERVE_CONNECTIONS_BESIDE_POOLS: u32 = PG_CONNECTIONS_BESIDE_POOLS + 1;
+
 impl NodeConfig {
     /// Whether this process contends for the fleet-wide jobs: the primary, and
     /// an API replica that stands by for them.
@@ -310,7 +314,7 @@ impl NodeConfig {
         } else {
             0
         };
-        self.pg_pool_size + sync + PG_CONNECTIONS_BESIDE_POOLS
+        self.pg_pool_size + sync + SERVE_CONNECTIONS_BESIDE_POOLS
     }
 
     /// The most PostgreSQL connections a `catalyst index` holds at once.
@@ -323,7 +327,7 @@ impl NodeConfig {
     /// share for each of the other `FLEET_API_PROCESSES`, which are taken to
     /// set the same `PG_POOL_SIZE`. `admitted` is `db::connection_limit`.
     pub fn pg_budget_warning(&self, own: u32, admitted: u32) -> Option<String> {
-        let replica = self.pg_pool_size + PG_CONNECTIONS_BESIDE_POOLS;
+        let replica = self.pg_pool_size + SERVE_CONNECTIONS_BESIDE_POOLS;
         let others = self.fleet_api_processes.saturating_sub(1);
         let needed = u64::from(own) + u64::from(others) * u64::from(replica);
         (needed > u64::from(admitted)).then(|| {
@@ -516,10 +520,10 @@ mod tests {
             fleet_api_processes: 4,
             ..primary.clone()
         };
-        assert_eq!(cli.node.serve_pg_connections(), 64);
-        assert_eq!(primary.serve_pg_connections(), 80);
+        assert_eq!(cli.node.serve_pg_connections(), 65);
+        assert_eq!(primary.serve_pg_connections(), 81);
         assert!(!replica.opens_sync_pool());
-        assert_eq!(replica.serve_pg_connections(), 64);
+        assert_eq!(replica.serve_pg_connections(), 65);
         // A fleet-jobs standby can hold the sync lease, so it opens the pool,
         // but it is never the connector primary.
         let standby = super::NodeConfig {
@@ -529,17 +533,17 @@ mod tests {
         assert!(standby.runs_fleet_jobs() && !standby.connector_primary());
         assert!(!replica.runs_fleet_jobs() && !replica.connector_primary());
         assert!(primary.runs_fleet_jobs() && primary.connector_primary());
-        assert_eq!(standby.serve_pg_connections(), 80);
+        assert_eq!(standby.serve_pg_connections(), 81);
         assert_eq!(replica.index_pg_connections(), 64);
-        // One primary and three replicas: 80 + 3 * 64.
+        // One primary and three replicas: 81 + 3 * 65.
         let primary = super::NodeConfig {
             fleet_api_processes: 4,
             ..primary
         };
-        assert_eq!(primary.pg_budget_warning(80, 272), None);
-        let warning = primary.pg_budget_warning(80, 97).unwrap();
-        assert!(warning.contains("can open 272") && warning.contains("admits 97"));
-        assert_eq!(cli.node.pg_budget_warning(64, 97), None);
+        assert_eq!(primary.pg_budget_warning(81, 276), None);
+        let warning = primary.pg_budget_warning(81, 97).unwrap();
+        assert!(warning.contains("can open 276") && warning.contains("admits 97"));
+        assert_eq!(cli.node.pg_budget_warning(65, 97), None);
         assert_eq!(cli.node.job_lease_namespace, "catalyst");
         assert_eq!(cli.node.job_lease_keepalive_ms, 5000);
         assert_eq!(cli.node.job_lease_poll_ms, 15000);

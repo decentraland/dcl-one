@@ -8753,6 +8753,64 @@ async fn a_quota_block_spares_the_personal_and_mirrored_worlds() {
 }
 
 #[tokio::test]
+async fn unlimited_quota_skips_the_catalogue_only_while_there_are_no_blocks() {
+    let Some(database) = crate::db::scratch::OwnedDatabase::new(
+        "unlimited-quota",
+        crate::db::scratch::Schema::Full,
+        2,
+    )
+    .await
+    else {
+        return;
+    };
+    let f = fixture_on_pool(
+        database.pool.clone(),
+        PersonalWorldsPolicy::disabled(),
+        None,
+        None,
+        test_settings(),
+        "",
+    )
+    .await;
+    f.allowance
+        .unconfigured
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut held = f.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE worlds.worlds IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), f.state.quota_pass())
+        .await
+        .expect("an unlimited pass with no blocks does not read worlds")
+        .unwrap();
+    held.rollback().await.unwrap();
+
+    let owner = Wallet::random().address;
+    let old = chrono::Utc::now().naive_utc() - chrono::TimeDelta::days(1);
+    sqlx::query(
+        "INSERT INTO worlds.quota_blocks (wallet, created_at, updated_at) VALUES ($1, $2, $2)",
+    )
+    .bind(&owner)
+    .bind(old)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    f.state.quota_pass().await.unwrap();
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM worlds.quota_blocks")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 0);
+    f.state.quota_pass().await.unwrap();
+    assert_eq!(
+        notices_of(&f, super::notices::ACCESS_RESTORED, &owner).len(),
+        1
+    );
+    database.drop().await;
+}
+
+#[tokio::test]
 async fn the_quota_pass_blocks_owners_over_their_allowance_and_lifts_stale_blocks() {
     let Some(f) = fixture().await else { return };
     let _quota = super::quota::test_support::QUOTA_DB.lock().await;
@@ -9421,7 +9479,7 @@ impl crate::comms::interfaces::SocialDirectory for PersistedUserNotices {
         transaction: &mut sqlx::PgConnection,
         notifications: &[crate::comms::interfaces::UserNotification],
     ) -> Result<(), sqlx::Error> {
-        use crate::shared::notifications::{NewNotification, insert_notifications};
+        use crate::shared::notifications::{NewNotification, insert_notifications_without_wake};
         use std::sync::atomic::Ordering;
         let batch: Vec<_> = notifications
             .iter()
@@ -9433,7 +9491,7 @@ impl crate::comms::interfaces::SocialDirectory for PersistedUserNotices {
                 occurred_at: notice.occurred_at,
             })
             .collect();
-        insert_notifications(transaction, &batch).await?;
+        insert_notifications_without_wake(transaction, &batch).await?;
         let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
         if call == self.fail_on_call.load(Ordering::SeqCst) {
             return Err(sqlx::Error::Protocol("injected user notice failure".into()));

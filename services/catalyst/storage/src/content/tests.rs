@@ -1419,12 +1419,21 @@ async fn a_blob_removed_after_the_probe_is_written_again() {
     let _ = tokio::fs::remove_dir_all(&tmp).await;
 }
 
+struct BatchTestRoot(PathBuf);
+
+impl Drop for BatchTestRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[tokio::test]
 async fn deployment_sizes_use_one_authority_statement_per_batch() {
     let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
         return;
     };
     let (tmp, storage) = fresh("deployment-size-batches").await;
+    let _root = BatchTestRoot(tmp);
     storage.denylist().bind_authority(pool.clone());
     let mut hashes = Vec::new();
     for length in 1..=33 {
@@ -1445,7 +1454,6 @@ async fn deployment_sizes_use_one_authority_statement_per_batch() {
         storage.denylist().authority_statement_count() - single_reads,
         2
     );
-    tokio::fs::remove_dir_all(tmp).await.unwrap();
 }
 
 #[tokio::test]
@@ -1454,6 +1462,7 @@ async fn deployment_sizes_batches_authority_and_preserves_misses_and_faults() {
         return;
     };
     let (tmp, storage) = fresh("deployment-sizes").await;
+    let _root = BatchTestRoot(tmp);
     storage.denylist().bind_authority(pool.clone());
     storage
         .store(HASH, Bytes::from_static(b"abc"))
@@ -1484,7 +1493,6 @@ async fn deployment_sizes_batches_authority_and_preserves_misses_and_faults() {
         storage.deployment_sizes(&[HASH]).await,
         Err(StorageError::Authority(_))
     ));
-    tokio::fs::remove_dir_all(tmp).await.unwrap();
 }
 
 #[tokio::test]
@@ -2013,7 +2021,8 @@ async fn a_failed_put_back_leaves_the_moved_file_for_the_sweep() {
         assert_eq!(std::fs::read(&moved).unwrap(), b"x", "the moved file stays");
         assert_eq!(staging_entries(&shard).len(), 2, "with its owner");
         assert!(!storage.exist(HASH).await.unwrap());
-        let sweep = crate::sweep_staging(storage.root(), std::time::Duration::ZERO);
+        age_to_two_hours(&crate::staging_owner(&moved).unwrap());
+        let sweep = crate::sweep_staging(storage.root(), crate::STAGING_ORPHAN_AGE);
         assert_eq!(sweep.swept, 1, "the sweep recognizes it");
         assert!(staging_entries(&shard).is_empty());
         storage.store(HASH, Bytes::from_static(b"x")).await.unwrap();
@@ -2126,7 +2135,8 @@ async fn an_abandoned_file_set_aside_is_swept() {
         crate::StagingSweep {
             swept: 1,
             unowned: 0,
-            unknown: 0
+            unknown: 0,
+            ..Default::default()
         }
     );
     assert!(staging_entries(&shard).is_empty());

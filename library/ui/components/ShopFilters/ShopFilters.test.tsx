@@ -5,10 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FilterSection, FilterSwitchRow, ShopFilters, ShopFiltersSheet } from './ShopFilters'
 import styles from './ShopFilters.module.css'
 
-function Section({ initialOpen = true, summary = '' }: { initialOpen?: boolean; summary?: string }) {
+function Section({ initialOpen = true }: { initialOpen?: boolean }) {
   const [open, setOpen] = useState(initialOpen)
   return (
-    <FilterSection title="Status" open={open} onToggle={() => setOpen((o) => !o)} summary={summary} divider>
+    <FilterSection title="Status" open={open} onToggle={() => setOpen((o) => !o)} divider>
       <button type="button">On sale</button>
     </FilterSection>
   )
@@ -40,7 +40,7 @@ describe('ShopFilters', () => {
 describe('FilterSection', () => {
   describe('when open', () => {
     beforeEach(() => {
-      render(<Section summary="On sale" />)
+      render(<Section />)
     })
 
     it('names the content it controls and marks it expanded', () => {
@@ -51,27 +51,19 @@ describe('FilterSection', () => {
       expect(content).not.toHaveAttribute('inert')
     })
 
-    it('hides the summary, which only stands in for closed content', () => {
-      expect(screen.queryByText('On sale', { selector: 'p' })).toBeNull()
-    })
-
     it('ends with its divider, right after the section', () => {
       expect(document.querySelector('section')?.nextElementSibling?.tagName).toBe('HR')
     })
   })
 
   describe('when closed', () => {
-    it('makes its content inert and shows the summary', () => {
-      render(<Section initialOpen={false} summary="On sale" />)
+    it('makes its content inert and shows nothing under its header', () => {
+      render(<Section initialOpen={false} />)
       const head = screen.getByRole('button', { name: 'Status' })
       expect(head).toHaveAttribute('aria-expanded', 'false')
-      expect(document.getElementById(head.getAttribute('aria-controls')!)).toHaveAttribute('inert')
-      expect(screen.getByText('On sale', { selector: 'p' })).toBeInTheDocument()
-    })
-
-    it('shows no summary while nothing is picked', () => {
-      render(<Section initialOpen={false} />)
-      expect(document.querySelector('p')).toBeNull()
+      const content = document.getElementById(head.getAttribute('aria-controls')!)
+      expect(content).toHaveAttribute('inert')
+      expect(head.nextElementSibling).toBe(content)
     })
 
     it('keeps every section closed when all are collapsed', () => {
