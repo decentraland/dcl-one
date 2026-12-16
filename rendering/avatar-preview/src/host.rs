@@ -11,6 +11,7 @@ use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
     window::PrimaryWindow,
+    winit::{EventLoopProxyWrapper, UpdateMode, WakeUp, WinitSettings},
 };
 use collectibles::{
     urn::CollectibleUrn, wearables::Wearable, CollectibleType, Collectibles, Emote,
@@ -28,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use crate::PreviewAvatar;
 
 thread_local! {
+    static WAKE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
     static COMMANDS: RefCell<VecDeque<Command>> = const { RefCell::new(VecDeque::new()) };
     #[cfg(target_arch = "wasm32")]
     static ON_EVENT: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
@@ -43,7 +45,13 @@ static EMITTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new()
 pub fn preview_command(json: String) -> Result<(), wasm_bindgen::JsValue> {
     let command: Command = serde_json::from_str(&json)
         .map_err(|e| wasm_bindgen::JsValue::from_str(&format!("preview_command: {e}")))?;
+    let resume = matches!(command, Command::Resume);
     COMMANDS.with(|queue| queue.borrow_mut().push_back(command));
+    if resume {
+        if let Some(wake) = WAKE.take() {
+            wake();
+        }
+    }
     Ok(())
 }
 
@@ -225,6 +233,9 @@ pub enum Command {
         item: bool,
     },
     StopEmote,
+    /// Suspend a completed preview until the host updates it.
+    Park,
+    Resume,
     /// Hold the emote where it is, or let it run on.
     PauseEmote,
     ResumeEmote,
@@ -931,6 +942,11 @@ fn apply_commands(
         Res<Assets<Mesh>>,
         Res<Assets<SceneMaterial>>,
     ),
+    (mut settings, proxy, mut parked): (
+        ResMut<WinitSettings>,
+        Res<EventLoopProxyWrapper<WakeUp>>,
+        Local<bool>,
+    ),
     (items, mut gate, mut face, failures): (
         Query<Entity, With<PreviewItem>>,
         ResMut<LoadGate>,
@@ -961,6 +977,37 @@ fn apply_commands(
             continue;
         }
         match command {
+            Command::Park => {
+                sound.stop();
+                sound.held = true;
+                if !*parked {
+                    *parked = true;
+                    let mode = UpdateMode::Reactive {
+                        // A finite deadline keeps Winit in WaitUntil across redraws.
+                        // The Shop drops the frame after 15 seconds.
+                        wait: std::time::Duration::from_secs(60),
+                        react_to_user_events: true,
+                        react_to_window_events: false,
+                        react_to_device_events: false,
+                    };
+                    settings.focused_mode = mode;
+                    settings.unfocused_mode = mode;
+                    let proxy = (**proxy).clone();
+                    WAKE.set(Some(Box::new(move || {
+                        let _ = proxy.send_event(WakeUp);
+                    })));
+                }
+            }
+            Command::Resume => {
+                if *parked {
+                    // Restoring the unfocused reactive timer counts from the parked
+                    // deadline and can stall the next item for a minute.
+                    settings.focused_mode = UpdateMode::Continuous;
+                    settings.unfocused_mode = UpdateMode::Continuous;
+                    // Park and resume can arrive in the same frame.
+                    WAKE.set(None);
+                }
+            }
             Command::Outfit {
                 marketplace,
                 body_shape,
@@ -972,6 +1019,10 @@ fn apply_commands(
                 hide_face,
                 requested,
             } => {
+                if std::mem::take(&mut *parked) {
+                    // Keep the previous emote silent while the new outfit resolves.
+                    sound.held = false;
+                }
                 timing(&flags, "outfit");
                 face.0 = hide_face;
                 gate.requested = requested;
@@ -1907,6 +1958,26 @@ fn fit_to_bounds(
         .single()
         .map(|w| w.width() / w.height().max(1.0))
         .unwrap_or(1.0);
+    fit_avatar(
+        &mut orbit,
+        gate.marketplace && gate.item_wanted,
+        min,
+        max,
+        radius,
+        reach,
+        aspect,
+    );
+}
+
+fn fit_avatar(
+    orbit: &mut OrbitCamera,
+    marketplace_wearable: bool,
+    min: Vec3,
+    max: Vec3,
+    radius: f32,
+    reach: f32,
+    aspect: f32,
+) {
     let tan_v = (orbit.fov_degrees.to_radians() / 2.0).tan();
     let tan_h = tan_v * aspect;
     // the distance that keeps a body in view looking at a height: up and down from it, nearer by
@@ -1917,6 +1988,8 @@ fn fit_to_bounds(
         tall.max(wide)
     };
     let ordinary = needs(0.0, ORDINARY_TOP, ORDINARY_REACH, orbit.target.y);
+    let tall_item =
+        marketplace_wearable && orbit.auto_center && !orbit.boundaries && max.y > ORDINARY_TOP;
     if orbit.fixed {
         orbit.fit = 1.0;
         orbit.fit_target = Vec3::ZERO;
@@ -1929,14 +2002,19 @@ fn fit_to_bounds(
         let middle = (min.y + max.y) / 2.0;
         let distance = ((max.y - min.y) / 2.0 / tan_v).max(radius / tan_h) * MARGIN;
         orbit.fit = distance / orbit.radius.max(0.01);
-        orbit.fit_target = centre_on(&orbit, middle);
-    } else if needs(min.y, max.y, reach, orbit.target.y) > ordinary {
-        // too big for the default view: look at its middle, from as far as that needs, with a
-        // little room around it as the Unity renderer's fit keeps
+        orbit.fit_target = centre_on(orbit, middle);
+    } else if needs(min.y, max.y, reach, orbit.target.y) > ordinary || tall_item {
+        // Centre oversized outfits and leave room around the measured poses.
         const MARGIN: f32 = 1.1;
         let middle = (min.y + max.y) / 2.0;
         orbit.fit = (needs(min.y, max.y, reach, middle) * MARGIN / ordinary).max(1.0);
-        orbit.fit_target = centre_on(&orbit, middle);
+        // A tall, narrow hat can exceed the camera's height while staying inside
+        // the ordinary avatar's reach. Keep the same margin above and below it.
+        if tall_item {
+            let half_height = (max.y - min.y) / 2.0;
+            orbit.fit = orbit.fit.max(half_height * MARGIN / (tan_v * orbit.radius));
+        }
+        orbit.fit_target = centre_on(orbit, middle);
     } else {
         orbit.fit = 1.0;
         orbit.fit_target = Vec3::ZERO;
@@ -3075,6 +3153,36 @@ mod tests {
         };
         orbit.set_offset(Vec3::new(0.4, -0.8, 1.0));
         assert_eq!(orbit.slide(), Vec3::new(0.1, -0.2, 1.0));
+    }
+
+    #[test]
+    fn tall_marketplace_items_fit_even_with_a_narrow_footprint() {
+        let mut orbit = OrbitCamera::default();
+        let top = 2.15;
+        let bounds = |orbit: &mut OrbitCamera, marketplace, height| {
+            fit_avatar(
+                orbit,
+                marketplace,
+                Vec3::ZERO,
+                Vec3::Y * height,
+                0.3,
+                0.3,
+                1.4,
+            );
+        };
+        bounds(&mut orbit, false, top);
+        assert_eq!(orbit.fit, 1.0);
+        orbit.boundaries = true;
+        bounds(&mut orbit, true, top);
+        assert_eq!(orbit.fit, 1.0);
+        orbit.boundaries = false;
+        bounds(&mut orbit, true, top);
+        let half_height = orbit.distance() * (orbit.fov_degrees.to_radians() / 2.0).tan();
+        assert!(half_height > top / 2.0);
+        assert_eq!(orbit.pivot().y, top / 2.0);
+        bounds(&mut orbit, true, 1.9);
+        assert_eq!(orbit.fit, 1.0);
+        assert_eq!(orbit.fit_target, Vec3::ZERO);
     }
 
     #[test]
