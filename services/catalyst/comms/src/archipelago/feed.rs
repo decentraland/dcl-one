@@ -741,7 +741,7 @@ mod tests {
         bus.bus.inject(ISLANDS_SUBJECT, &bytes);
         assert!(
             !state.feed.topology.snapshot().is_online(WALLET),
-            "an island frame is no longer a source of online status"
+            "an island frame is not a source of online status"
         );
         assert_eq!(
             bus.subscribed

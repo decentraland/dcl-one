@@ -367,7 +367,7 @@ timer delays the healthy change path. A gap retains the previous view until a
 watermarked complete recovery arrives. HTTP, about/realms and each archive pass
 retain one immutable snapshot across projection and content I/O. Cold state remains an empty
 successful view, and an outage retains the last complete snapshot without public peer expiry.
-Social online status reads the population view alone: LiveKit room events and reads no longer feed it, and LiveKit keeps occupancy authority.
+Social online status reads the population view alone; LiveKit keeps occupancy authority.
 A member placed outside Pulse's parcel grid (a World scene beyond it) is still online; it sits on an edge parcel of that World.
 Hot-scene HTTP and archive enrichment use serve's existing content pool and shared
 content denylist, preserving selected local document order before projection,
@@ -459,7 +459,7 @@ Types, subjects and caps: `comms::protocol::bus`. Record reviewed channel contra
 | Complete selection discovery | `serve` → current Pulse, reply on private `_INBOX.` | `pulse.{source_uuid_without_hyphens}.selection_view` | one immutable view shared for 30 s; ≤49,146 targets and 8 MiB canonical entries; ≤256 entries and 64 KiB per reply | exact source/epoch/request/view IDs, ordered pages, count and digest; incomplete transfer seeds nothing | `serve` pub, Pulse sub on its own UUID; both pub/sub `_INBOX.>` |
 | Selection retirement | gatekeeper → Pulse, reply on private `_INBOX.` | `peer.{wallet}.selection_retirement` | exact source/session/version and optional observed identity; each direction ≤64 KiB; 2 s deadline | negative-only complete-view proof; unknown retains retry | `serve` pub, Pulse sub; both pub/sub `_INBOX.>` |
 | Takeover completion | gatekeeper → Pulse | `peer.{wallet}.takeover_completed` | 1–4096 bytes; ID 1–64 bytes | resend identical ID/cutoff until authoritative acknowledgment | `serve` pub, Pulse sub |
-| Islands snapshot | Pulse → connector (island assignment) in every `serve` | `engine.islands` | 1 MiB, 1 s | next snapshot; no online status is derived from it | Pulse pub, `serve` sub |
+| Islands snapshot | Pulse → every `serve`'s feed | `engine.islands` | 1 MiB, 1 s | next snapshot; the feed decodes and counts it, nothing reads its content | Pulse pub, `serve` sub |
 | Discovery beacon | Pulse → retained connector discovery subscription | `engine.discovery` | 10 s | next beacon; no statistics cache | Pulse pub, `serve` sub |
 | Statistics producer control | connector ↔ Pulse | `archipelago.statistics.producer.v2`, private `_INBOX` replies | ≤64 KiB and broker limit; existing bounded request queue/deadline | lazy incarnation probe, candidate grant, exact confirmation; idempotent registration only | `serve` request/private reply sub, Pulse sub/private reply pub |
 | Statistics observation | connector → Pulse | `archipelago.statistics.observations.v2` | ≤64 KiB and broker limit; queue 1,024; 2 s including registration | Pulse incarnation/generation and increasing cursor; at most once; no event retry | `serve` pub, Pulse sub |

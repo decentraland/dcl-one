@@ -316,10 +316,12 @@ fn restart(reader: &Arc<Reader>, members: Vec<Member>) -> Feed {
     feed.skew = Duration::ZERO;
     feed
 }
-fn held(view: &View) -> Option<Vec<String>> {
+/// The wallets the grace holds now, sorted; empty when none.
+fn held(view: &View) -> Vec<String> {
     view.read()
-        .replacement()
-        .map(|(_, previous)| previous.iter().cloned().collect())
+        .grace_holds()
+        .map(|(wallet, _)| wallet.to_string())
+        .collect()
 }
 
 #[test]
@@ -337,11 +339,11 @@ fn the_reader_records_a_restart_with_the_members_held_before_it() {
         10,
     );
     assert!(
-        held(&view).is_none(),
+        held(&view).is_empty(),
         "the first producer is no replacement"
     );
     restart(&reader, vec![member(2, Some("main"), Some((0, 0)))]);
-    assert_eq!(held(&view), Some(vec![wallet(1), wallet(2)]));
+    assert_eq!(held(&view), vec![wallet(1), wallet(2)]);
     assert_eq!(view.total(), 1, "the members are the new producer's");
 }
 
@@ -372,15 +374,15 @@ fn a_restart_long_after_the_last_one_holds_only_who_was_a_member_then() {
     let mut first = Feed::new(&reader);
     first.snapshot(0, vec![member(1, Some("main"), Some((0, 0)))], 10);
     restart(&reader, vec![member(2, Some("main"), Some((0, 0)))]);
-    assert_eq!(held(&view), Some(vec![wallet(1)]));
+    assert_eq!(held(&view), vec![wallet(1)]);
     // Wallet 1 left long ago; a later restart must not bring it back.
     clock.advance(PRODUCER_GRACE + Duration::from_secs(1));
     restart(&reader, vec![member(3, Some("main"), Some((0, 0)))]);
-    assert_eq!(held(&view), Some(vec![wallet(2)]));
+    assert_eq!(held(&view), vec![wallet(2)]);
     // A restart inside the grace of the previous one keeps what that one held.
     clock.advance(Duration::from_secs(5));
     restart(&reader, vec![member(4, Some("main"), Some((0, 0)))]);
-    assert_eq!(held(&view), Some(vec![wallet(2), wallet(3)]));
+    assert_eq!(held(&view), vec![wallet(2), wallet(3)]);
 }
 
 #[test]
@@ -393,10 +395,52 @@ fn a_restart_after_the_hold_ended_holds_nobody() {
     clock.advance(STALE_WITHIN + UNAVAILABLE_HOLD + Duration::from_secs(1));
     restart(&reader, vec![member(2, Some("main"), Some((0, 0)))]);
     assert!(
-        held(&view).is_none(),
+        held(&view).is_empty(),
         "a state that consumers already stopped serving does not come back"
     );
     assert_eq!(view.total(), 1);
+}
+
+#[test]
+fn a_chain_of_restarts_never_extends_a_hold() {
+    let clock = ManualClock::new();
+    let reader = reader_with_clock(clock.clone());
+    let view = reader.population();
+    let mut first = Feed::new(&reader);
+    first.snapshot(0, vec![member(1, Some("main"), Some((0, 0)))], 10);
+    // Pulse restarts every 20 s, inside the grace of the one before.
+    restart(&reader, vec![member(2, Some("main"), Some((0, 0)))]);
+    clock.advance(Duration::from_secs(20));
+    restart(&reader, vec![member(3, Some("main"), Some((0, 0)))]);
+    assert_eq!(held(&view), vec![wallet(1), wallet(2)]);
+    clock.advance(Duration::from_secs(20));
+    restart(&reader, vec![member(4, Some("main"), Some((0, 0)))]);
+    // Wallet 1 left before the first restart: it was held for the grace of that restart only.
+    assert_eq!(held(&view), vec![wallet(2), wallet(3)]);
+}
+
+#[test]
+fn a_hold_ends_where_the_old_state_stopped_being_served() {
+    let clock = ManualClock::new();
+    let reader = reader_with_clock(clock.clone());
+    let view = reader.population();
+    let mut first = Feed::new(&reader);
+    first.snapshot(0, vec![member(1, Some("main"), Some((0, 0)))], 10);
+    // One second short of the end of the unavailable hold.
+    clock.advance(STALE_WITHIN + UNAVAILABLE_HOLD - Duration::from_secs(1));
+    restart(&reader, vec![member(2, Some("main"), Some((0, 0)))]);
+    let left = view
+        .read()
+        .grace_holds()
+        .map(|(_, left)| left)
+        .max()
+        .expect("the state was still served");
+    assert!(
+        left <= Duration::from_secs(1),
+        "not the whole grace: {left:?}"
+    );
+    clock.advance(Duration::from_secs(2));
+    assert!(held(&view).is_empty());
 }
 
 #[test]

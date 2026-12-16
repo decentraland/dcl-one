@@ -2,8 +2,8 @@
 //!
 //! The population view (`comms::population`) is fed by Pulse's statistics stream and holds
 //! one record per wallet with a live native Pulse session. This module answers "is this
-//! wallet online" from it and nothing else: LiveKit room membership, World or Genesis, no
-//! longer counts, so a participant that is not a Pulse member (a Cast watcher, a voice-only
+//! wallet online" from it and nothing else: LiveKit room membership, World or Genesis, does
+//! not count, so a participant that is not a Pulse member (a Cast watcher, a voice-only
 //! identity, a bot) is not online. The wallet is the identity, so a wallet that holds several
 //! sessions, or stands in a World, is online once; it is offline once Pulse no longer lists it.
 //!
@@ -14,8 +14,8 @@
 //! authority records:
 //!
 //! - **Fresh**: the members are served as they are.
-//! - **Stale** (a gap is open, or the last update is at most 30 s old): the last state is
-//!   served.
+//! - **Stale** (a gap is open, or the last update is between 10 s and 30 s old): the last
+//!   state is served.
 //! - **Unavailable** (no update for more than 30 s): the last known state is still served.
 //!   Nobody is flipped to offline and no event is sent, so an outage between this process
 //!   and Pulse does not turn every friend offline and back online. The hold ends after
@@ -27,9 +27,10 @@
 //!   members just before the restart stay online alongside the new members, so a wallet
 //!   that is still reconnecting is not flipped offline. Wallets that are members of the new
 //!   producer appear at once; anyone who has not come back when the grace ends goes offline.
+//!   A held wallet's hold ends 30 s after the restart that first held it, and never later
+//!   than the end of the unavailable hold of its old state, however many restarts follow.
 //!
 //! All of it is a function of one read of the population view and its (injectable) clock.
-//! The former 5 s receipt expiry of island frames is gone with the frames.
 //!
 //! # Known limit: Worlds outside Pulse's parcel grid
 //!
@@ -40,8 +41,7 @@
 //! the grid, not on its scene's real parcels. Online status reads membership only, so it is
 //! not affected.
 //!
-//! The island frames of `engine.islands` no longer feed this view; the connector still reads
-//! them for island assignment.
+//! The island frames of `engine.islands` are not an input to this view.
 
 pub use crate::population::{PRODUCER_GRACE, UNAVAILABLE_HOLD};
 use crate::population::{STALE_WITHIN, View};
@@ -85,9 +85,9 @@ impl WalletTopology {
 
 struct Current {
     view: WalletTopology,
-    /// The view revision, whether the unavailable hold had ended and whether a producer
-    /// grace was running, which `view.wallets` was built for.
-    built_for: Option<(u64, bool, bool)>,
+    /// The view revision, whether the unavailable hold had ended and how many wallets a
+    /// producer grace still held, which `view.wallets` was built for.
+    built_for: Option<(u64, bool, usize)>,
 }
 
 pub struct Topology {
@@ -132,43 +132,46 @@ impl Topology {
         // Never received: nobody. Received, but silent for the stale window and the hold:
         // too old to call anyone online.
         let cut_off = age.is_none_or(|age| age > STALE_WITHIN + UNAVAILABLE_HOLD);
-        let grace = population
-            .replacement()
-            .filter(|(since, _)| *since <= PRODUCER_GRACE && !cut_off);
-        if current.built_for != Some((revision, cut_off, grace.is_some())) {
+        // Each held wallet's hold ends on its own; their count only falls while the state is
+        // the same, so it tells the cached set apart from the live one.
+        let grace: Vec<(&str, Duration)> = if cut_off {
+            Vec::new()
+        } else {
+            population.grace_holds().collect()
+        };
+        let key = (revision, cut_off, grace.len());
+        if current.built_for != Some(key) {
             // A checkpoint or a position change moves the revision but not the wallets:
             // compare against the held set first and build a new one only when they differ.
-            let unchanged = match (cut_off, grace) {
-                (true, _) => current.view.wallets.is_empty(),
-                (false, None) => {
-                    population.total() == current.view.wallets.len()
-                        && population
-                            .members()
-                            .all(|member| current.view.wallets.contains(&*member.wallet))
-                }
-                (false, Some(_)) => false,
+            let unchanged = if cut_off {
+                current.view.wallets.is_empty()
+            } else if grace.is_empty() {
+                population.total() == current.view.wallets.len()
+                    && population
+                        .members()
+                        .all(|member| current.view.wallets.contains(&*member.wallet))
+            } else {
+                false
             };
             if !unchanged {
                 let mut wallets: BTreeSet<String> = BTreeSet::new();
                 if !cut_off {
                     wallets.extend(population.members().map(|member| member.wallet.to_string()));
-                    if let Some((_, previous)) = grace {
-                        wallets.extend(previous.iter().cloned());
-                    }
+                    wallets.extend(grace.iter().map(|(wallet, _)| wallet.to_string()));
                 }
                 if *current.view.wallets != wallets {
                     current.view.wallets = Arc::new(wallets);
                     current.view.generation += 1;
                 }
             }
-            current.built_for = Some((revision, cut_off, grace.is_some()));
+            current.built_for = Some(key);
         }
         // One millisecond past each bound: at exactly the bound the old state still holds.
         let now = Instant::now();
         let hold_ends = age
             .filter(|_| !cut_off)
             .map(|age| (STALE_WITHIN + UNAVAILABLE_HOLD).saturating_sub(age));
-        let grace_ends = grace.map(|(since, _)| PRODUCER_GRACE.saturating_sub(since));
+        let grace_ends = grace.iter().map(|(_, left)| *left).min();
         current.view.expires_at = hold_ends
             .into_iter()
             .chain(grace_ends)

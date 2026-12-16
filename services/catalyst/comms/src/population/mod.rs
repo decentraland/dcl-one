@@ -34,7 +34,7 @@
 use crate::protocol::bus::statistics::{Member, Snapshot};
 use crate::world_identity::{WorldName, bare_world, is_world_realm_name};
 use parking_lot::{Mutex, RwLock};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -248,30 +248,24 @@ pub struct Population {
     /// Local receipt time of the last applied update.
     received: Option<Instant>,
     gap: bool,
-    /// The last producer replacement, with who was a member just before it.
-    replaced: Option<Replacement>,
+    /// Wallets that were members just before a producer replacement (a Pulse restart),
+    /// each with the instant its hold ends; see [`Self::grace_holds`].
+    held: Arc<BTreeMap<String, Instant>>,
     clock: Arc<dyn Clock>,
 }
-/// A Pulse restart: the reader took a snapshot from a new producer.
-#[derive(Clone)]
-struct Replacement {
-    at: Instant,
-    /// The wallets held when the replacement happened (and, within a repeated
-    /// replacement, those held before the earlier one).
-    previous: Arc<BTreeSet<String>>,
-}
 impl Population {
-    /// Time since the last producer replacement and the wallets that were members just
-    /// before it, by this process's clock; `None` if the producer never changed. The new
-    /// producer's first snapshot is near-empty but fresh while clients reconnect, so a
-    /// consumer that must not flip anyone offline for that moment can hold these.
-    pub fn replacement(&self) -> Option<(Duration, &BTreeSet<String>)> {
-        self.replaced.as_ref().map(|replacement| {
-            (
-                self.clock.now().saturating_duration_since(replacement.at),
-                &*replacement.previous,
-            )
-        })
+    /// The wallets a consumer that must not flip anyone offline may still hold after a
+    /// Pulse restart, each with the time left on its hold, by this process's clock. The new
+    /// producer's first snapshot is near-empty but fresh while clients reconnect. A wallet
+    /// is held for [`PRODUCER_GRACE`] from the restart that first held it, and never past
+    /// the point where its old state was too old to serve ([`STALE_WITHIN`] plus
+    /// [`UNAVAILABLE_HOLD`] after its last update), however many restarts follow.
+    pub fn grace_holds(&self) -> impl Iterator<Item = (&str, Duration)> {
+        let now = self.clock.now();
+        self.held
+            .iter()
+            .filter(move |(_, ends)| **ends >= now)
+            .map(move |(wallet, ends)| (wallet.as_str(), ends.saturating_duration_since(now)))
     }
     /// Distinct wallets with a live native Pulse session, in any realm.
     pub fn total(&self) -> usize {
@@ -371,7 +365,7 @@ impl View {
             taken_at_ms: 0,
             received: None,
             gap: false,
-            replaced: None,
+            held: Arc::default(),
             clock,
         };
         Self {
@@ -504,7 +498,7 @@ impl View {
             taken_at_ms: snapshot.taken_at_ms,
             received: Some(now),
             gap: false,
-            replaced: previous.replaced.clone(),
+            held: previous.held.clone(),
             clock: previous.clock.clone(),
         };
         *self.current.write() = Arc::new(next);
@@ -524,32 +518,25 @@ impl View {
         };
         let mut next = (*previous).clone();
         let now = previous.clock.now();
-        if age > STALE_WITHIN + UNAVAILABLE_HOLD {
-            // The state is already past the hold: consumers serve nobody for it, so none
-            // of it may come back as a member of the grace.
-            next.replaced = None;
-            *self.current.write() = Arc::new(next);
-            return;
-        }
-        let mut held: BTreeSet<String> = next
-            .index
-            .by_wallet
-            .keys()
-            .map(|wallet| wallet.to_string())
+        // Wallets held by an earlier restart keep their own deadline: a chain of restarts
+        // never extends a hold. Expired ones are dropped here.
+        let mut held: BTreeMap<String, Instant> = previous
+            .held
+            .iter()
+            .filter(|(_, ends)| **ends >= now)
+            .map(|(wallet, ends)| (wallet.clone(), *ends))
             .collect();
-        // A second restart inside the grace of the first keeps what the first held, which
-        // is still within its grace; an older replacement no longer holds anyone.
-        if let Some(earlier) = next
-            .replaced
-            .as_ref()
-            .filter(|earlier| now.saturating_duration_since(earlier.at) <= PRODUCER_GRACE)
-        {
-            held.extend(earlier.previous.iter().cloned());
+        // A state already past the hold is served to nobody, so none of it may come back.
+        if age <= STALE_WITHIN + UNAVAILABLE_HOLD {
+            let last_served = now + (STALE_WITHIN + UNAVAILABLE_HOLD - age);
+            let ends = (now + PRODUCER_GRACE).min(last_served);
+            for wallet in next.index.by_wallet.keys() {
+                // A wallet held before and still a member now is held until the later end.
+                let entry = held.entry(wallet.to_string()).or_insert(ends);
+                *entry = (*entry).max(ends);
+            }
         }
-        next.replaced = Some(Replacement {
-            at: now,
-            previous: Arc::new(held),
-        });
+        next.held = Arc::new(held);
         *self.current.write() = Arc::new(next);
     }
 
