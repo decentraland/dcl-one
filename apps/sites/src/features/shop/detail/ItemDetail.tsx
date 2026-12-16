@@ -361,9 +361,12 @@ export default function ItemDetail() {
   }, []);
 
   const tokenQ = useShopQuery(isTokenRoute && validContract ? ["token", contractAddress, routeTokenId] : null, (signal) => fetchTokenById(contractAddress, routeTokenId!, shopReads(signal)), { staleMs: 0 });
-  // The page of a token on Ethereum counts an email account that can pay for it here as one that holds MANA: by the
-  // token's own row, never by the placeholder shown until it is read.
-  const sendsOnEthereum = useSendsOnEthereum(isTokenRoute ? tokenQ.data?.chainId : null);
+  // The page of a token on Ethereum counts an email account that can pay for it here as one that holds MANA, and so does
+  // an item's, whose copies on sale lead to those pages: by the token's or the item's own row (the metadata's read
+  // below), never by the placeholder shown until it is read.
+  const itemQ = useShopQuery(!isTokenRoute && validContract && routeItemId ? ["item-meta", contractAddress, routeItemId] : null, (signal) => fetchItemMeta(contractAddress, routeItemId!, shopReads(signal)), { staleMs: 5 * 60_000 });
+  const onPage = isTokenRoute ? tokenQ.data : itemQ.data;
+  const sendsOnEthereum = useSendsOnEthereum(onPage?.chainId != null ? { chainId: onPage.chainId, contractAddress } : null);
   const marketplaceAccess = useMarketplaceAccess("mana", { sendsOnEthereum });
   const marketplace = marketplaceAccess === "on";
 
@@ -666,7 +669,8 @@ export default function ItemDetail() {
   // The order's own price is what is paid; the page shows the node's quote for it. One that can't be read sells nothing.
   const ethereumPays = legacyOrder ? parseManaWei(legacyOrder.price) : ethereumPrice;
   const onEthereum = useEthereumPay({
-    token: isTokenRoute && tokenQ.data && routeTokenId ? { chainId: tokenQ.data.chainId, contractAddress, tokenId: routeTokenId } : null,
+    // LAND's own page (LandBranch) follows its purchases.
+    token: isTokenRoute && !tokenIsLand && tokenQ.data && routeTokenId ? { chainId: tokenQ.data.chainId, contractAddress, tokenId: routeTokenId } : null,
     listing:
       sendsOnEthereum && forSale && routeTokenId && ethereumPrice !== null && ethereumPays !== null && (legacyOrder || listingRef.tradeId)
         ? {
@@ -681,11 +685,11 @@ export default function ItemDetail() {
           }
         : null,
     manaQuote: legacyOrder ? null : ethereumPrice,
-    subject: current.category === "ens" ? "This NAME" : "This item",
+    subject: "This item",
     item: {
       // The copy being bought, as the page's heading names it: no wallet window says which one.
       name: current.issuedId ? `${current.name} #${current.issuedId}` : current.name,
-      kind: current.category === "ens" ? "NAME" : current.category === "emote" ? "Emote" : "Wearable",
+      kind: current.category === "emote" ? "Emote" : "Wearable",
       image: current.thumbnail,
       rarity: knownRarity(current.rarity),
     },

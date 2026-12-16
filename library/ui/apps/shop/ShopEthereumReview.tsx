@@ -15,8 +15,11 @@ import { formatEth, formatUsdAbout, type ShopEthereumUsd } from './shopEthereumF
 import dialog from './ShopBuyManaDialog.module.css'
 import styles from './ShopEthereumPay.module.css'
 
-/** A transaction a purchase sends: allowing the contract to take the MANA, then the purchase or the registration. */
-export type ShopEthereumStep = 'approve' | 'buy' | 'register'
+/**
+ * A transaction a purchase sends: allowing the contract to take the MANA, then the purchase or the registration. `cancel`:
+ * an offer of the account's is cancelled.
+ */
+export type ShopEthereumStep = 'approve' | 'buy' | 'register' | 'cancel'
 
 /** What is being bought, as the confirmation and the purchase complete show it. */
 export type ShopEthereumItem = {
@@ -53,6 +56,8 @@ export type ShopEthereumReviewProps = {
   steps: readonly ShopEthereumStep[]
   /** MANA/USD and ETH/USD: the price and the fee show about what they are in USD. */
   usd?: ShopEthereumUsd
+  /** MANA wei of the account's open offers that this purchase leaves without their authorization; none when it leaves it. */
+  openOffers?: bigint
   /** It can't be confirmed: the review says why and what to do, with no button to confirm. */
   blocked?: ShopEthereumBlock | null
   onConfirm(): void
@@ -70,7 +75,7 @@ const BLOCKED: Record<ShopEthereumBlock, { title: string; text: string }> = {
   changed: { title: 'This listing changed', text: 'Close this and review it again.' }
 }
 
-const STEP_NAME = { approve: 'Authorize MANA', buy: 'Buy', register: 'Register' } as const
+const STEP_NAME = { approve: 'Authorize MANA', buy: 'Buy', register: 'Register', cancel: 'Cancel offer' } as const
 
 function stepText(
   step: ShopEthereumStep,
@@ -82,6 +87,7 @@ function stepText(
     // What the authorization allows, never that it is used once: a cap above the price can leave MANA authorized.
     return cap === null ? `Authorize MANA: lets ${spender} spend the ${price} MANA.` : `Authorize MANA: lets ${spender} spend up to ${cap} MANA.`
   if (step === 'register') return `Register: the ${kind} comes to your account.`
+  if (step === 'cancel') return "Cancel offer: it can't be accepted any more."
   return `Buy: the ${kind} comes to your account.`
 }
 
@@ -95,6 +101,7 @@ export function ShopEthereumReview({
   fee,
   steps,
   usd,
+  openOffers,
   blocked,
   onConfirm,
   onClose,
@@ -167,6 +174,12 @@ export function ShopEthereumReview({
               checked={accepted === price}
               onCheckedChange={(checked) => setAccepted(checked ? price : null)}
             />
+          </Alert>
+        ) : null}
+        {openOffers && !blocked ? (
+          <Alert tone="info">
+            It uses the MANA you authorized for your open offers ({formatMana(openOffers as ManaWei, { group: true })} MANA). To keep them valid, authorize
+            them again after you buy, in My items, under Bids.
           </Alert>
         ) : null}
         <div className={dialog.action}>

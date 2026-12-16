@@ -90,34 +90,35 @@ function favoriteKeyOf(line: CartLine): string | null {
   return line.asset.token.kind === "item" ? `${line.asset.contract.toLowerCase()}-${line.asset.token.itemId}` : null;
 }
 
-function FavoriteToggle({ favKey, name, disabled }: { favKey: string; name: string; disabled: boolean }) {
+/** A line's heart: whether it is saved, and the last press that didn't save or remove it, for the account that made it. */
+function useLineFavorite(favKey: string | null) {
   const { account } = useShopWallet();
   const favorites = useFavorites();
   const [busy, setBusy] = useState(false);
-  const saved = !!favorites.items[favKey];
+  const [failedFor, setFailedFor] = useState<string | null>();
+  const saved = !!favKey && !!favorites.items[favKey];
   useEffect(() => {
-    shopFavorites.reloadFor(account);
-  }, [account]);
+    if (favKey) shopFavorites.reloadFor(account);
+  }, [account, favKey]);
   async function toggle() {
+    if (!favKey) return;
+    // What the pressed heart offered. The saved list may arrive while the item is looked up, and already have it so.
+    const wanted = !saved;
     setBusy(true);
+    setFailedFor(undefined);
     try {
       const owner = shopFavorites.getState().account;
       const item = shopFavorites.getState().items[favKey] ?? (await fetchCatalogByIds([favKey], shopClient()))[0];
-      if (item && shopFavorites.getState().account === owner) await shopFavorites.toggle(item);
+      if (!item) throw new Error("The item isn't in the catalogue");
+      if (shopFavorites.getState().account !== owner || shopFavorites.isFavorite(favKey) === wanted) return;
+      if ((await shopFavorites.toggle(item)) === false) throw new Error("The favorites service refused it");
     } catch {
+      setFailedFor(account);
     } finally {
       setBusy(false);
     }
   }
-  return (
-    <MarkAsFavorite
-      size="md"
-      selected={saved}
-      busy={busy || disabled}
-      onClick={() => void toggle()}
-      aria-label={saved ? `Remove ${name} from favorites` : `Add ${name} to favorites`}
-    />
-  );
+  return { saved, busy, failed: failedFor !== undefined && failedFor === account, toggle };
 }
 
 export default function CartLineRow({ line, offer, view, changes, refusal, disabled = false, onMethod, onQuantity, onRemove, onRetry, guidance, priority = false }: CartLineRowProps) {
@@ -165,6 +166,7 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
   const showChoice = !!view && (view.manaOnly || !option || !price);
   const choicePriced = !!view && view.options.length > 1;
   const favKey = favoriteKeyOf(line);
+  const favorite = useLineFavorite(favKey);
   // As upstream's rarityTileStyle: a line without a rarity gets the neutral tile and its grey outline.
   const palette = rarityCardPalette(line.display.rarity);
   // The flap names a wearable's or an emote's category; LAND, names and older saved lines have none to show.
@@ -247,6 +249,11 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
             {changeText(c)}
           </p>
         ))}
+        {favorite.failed ? (
+          <p className="shop-cartline__change" data-kind="favorite" role="alert">
+            We couldn&apos;t update your favorites. Press the heart to try again.
+          </p>
+        ) : null}
         {shownRefusal ? (
           <p className="shop-cartline__change" data-kind="refused" role="status">
             {refusalText(shownRefusal)}
@@ -271,7 +278,16 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
         ) : null}
       </div>
       <div className="shop-cartline__actions">
-        {favKey ? <FavoriteToggle favKey={favKey} name={line.display.name} disabled={disabled} /> : null}
+        {favKey ? (
+          <MarkAsFavorite
+            size="md"
+            selected={favorite.saved}
+            busy={favorite.busy}
+            aria-disabled={disabled}
+            onClick={() => void favorite.toggle()}
+            aria-label={favorite.saved ? `Remove ${line.display.name} from favorites` : `Add ${line.display.name} to favorites`}
+          />
+        ) : null}
         <Button variant="text" iconOnly round={28} iconSize={20} onClick={onRemove} disabled={disabled} aria-label={`Remove ${line.display.name}`}>
           <Icon name="trash" size={20} />
         </Button>
