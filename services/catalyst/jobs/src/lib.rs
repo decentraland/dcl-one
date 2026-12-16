@@ -14,12 +14,14 @@
 //! polling for the lock while another process holds it, and is cancelled and
 //! sent back to standby when the lease connection is lost. A process built
 //! with [`Jobs::with_fleet_jobs`] false stands fleet-wide jobs down unless
-//! [`Jobs::with_standby_jobs`] explicitly enables their leases. One built
-//! with [`Jobs::new`] and no leases (tests, a node
-//! that never runs a second process) runs them unconditionally.
+//! [`Jobs::with_standby_jobs`] explicitly enables their leases or the
+//! operation allows every configured replica to contend. With leases
+//! disabled, fleet-enabled processes run their shared jobs without a
+//! fence. Database-only work explicitly open to every configured replica
+//! runs on each of them, including API-only processes.
 //!
-//! The local notification dispatcher runs fleet-wide handlers registered
-//! through [`Jobs::register_delivery`]. Each handler follows the same lease
+//! Separate notification and expiry dispatchers run handlers registered with
+//! [`Jobs::register_delivery`] and [`Jobs::register_expiry`]. Each follows the lease
 //! rules as an independent periodic job.
 //!
 //! The lease keeps a fleet-wide job to one runner at a time only up to its
@@ -38,7 +40,9 @@
 //! guard (a durable claim on the row, a compare against a value read).
 
 mod dispatch;
+pub mod file_maintenance;
 mod instrumentation;
+pub mod shared_cache;
 mod wake;
 pub use instrumentation::FAMILIES;
 pub use wake::notify;
@@ -83,6 +87,9 @@ pub struct JobReport {
 struct Trace {
     // A healthy standby poll clears a lease error independently of pass errors.
     lease_error: Option<String>,
+    // An operation keeps its history across ownership changes. The parent
+    // only reports pass errors from the current lease.
+    awaiting_first_pass: bool,
     progress_version: u64,
     progress: Option<String>,
     last_error: Option<String>,
@@ -333,7 +340,10 @@ pub struct Jobs {
     standby_jobs: &'static [&'static str],
     first_pass_now: bool,
     wakes: wake::Wakes,
+    caches: Mutex<shared_cache::Caches>,
     deliveries: Mutex<dispatch::Deliveries>,
+    files: Mutex<dispatch::FileOperations>,
+    expiries: Mutex<dispatch::Expiries>,
 }
 
 impl Default for Jobs {
@@ -354,7 +364,10 @@ impl Jobs {
             standby_jobs: &[],
             first_pass_now: false,
             wakes: wake::Wakes::default(),
+            caches: Mutex::default(),
             deliveries: Mutex::default(),
+            files: Mutex::default(),
+            expiries: Mutex::default(),
         }
     }
 
@@ -372,7 +385,10 @@ impl Jobs {
             standby_jobs: &[],
             first_pass_now: false,
             wakes: wake::Wakes::default(),
+            caches: Mutex::default(),
             deliveries: Mutex::default(),
+            files: Mutex::default(),
+            expiries: Mutex::default(),
         }
         .with_wake_pool(pool);
         let keepalive = leases.settings.keepalive;
@@ -681,6 +697,30 @@ impl Jobs {
         self.spawn_periodic_boxed(name.into(), cfg, task, None)
     }
 
+    /// Run a local pass with an adaptive delay. A permit posted during the
+    /// pass or the idle wait ends that wait once `interval` has elapsed since
+    /// the pass finished. Both waits stay outside the measured pass and
+    /// failures retain the active retry interval.
+    pub fn spawn_periodic_with_local_wake<F, Fut>(
+        &self,
+        name: impl Into<String>,
+        interval: Duration,
+        wake: Arc<tokio::sync::Notify>,
+        task: F,
+    ) -> CancellationToken
+    where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
+    {
+        let name = name.into();
+        let mut cfg = PeriodicCfg::every(interval);
+        cfg.wake_min_gap = interval;
+        let task = Arc::new(tokio::sync::Mutex::new(boxed_body(task)));
+        self.spawn(name.clone(), move |ctx| {
+            run_periodic(ctx, name, cfg, task, None, Some(wake))
+        })
+    }
+
     /// Run on a shared monotonic schedule. A missed tick never builds an unbounded queue.
     pub fn spawn_periodic_at<F, Fut>(
         &self,
@@ -980,7 +1020,7 @@ async fn run_periodic(
         };
         ctx.pass_done();
         let signal = wake.as_deref().filter(|_| failures == 0);
-        if ticks.is_none() && !wake::wait(&ctx.cancel, wait, signal).await {
+        if ticks.is_none() && !wake::wait(&ctx.cancel, wait, signal, cfg.wake_min_gap).await {
             return Ok(());
         }
     }
@@ -2216,6 +2256,28 @@ mod tests {
         aligned.sort_unstable();
         assert_eq!(aligned, ["fast", "slow"]);
         jobs.shutdown(Duration::from_secs(1)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn local_wake_keeps_idle_time_outside_completed_passes() {
+        let jobs = Jobs::new();
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let idle = Duration::from_secs(60);
+        let active = Duration::from_millis(500);
+        let (tx, mut rx) = unbounded_channel();
+        jobs.spawn_periodic_with_local_wake("socket", active, wake.clone(), move |_| {
+            tx.send(tokio::time::Instant::now()).unwrap();
+            std::future::ready(Ok(idle))
+        });
+        let first = rx.recv().await.unwrap();
+        assert_eq!(jobs.report()[0].passes, 1);
+        let second = rx.recv().await.unwrap();
+        assert_eq!(second - first, idle);
+        wake.notify_one();
+        let third = rx.recv().await.unwrap();
+        assert_eq!(third - second, active);
+        assert_eq!(jobs.report()[0].passes, 3);
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
     }
 
     #[tokio::test(start_paused = true)]

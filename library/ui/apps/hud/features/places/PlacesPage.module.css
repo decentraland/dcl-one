@@ -15,113 +15,38 @@
   color: var(--text);
   font-family: var(--font-family);
 }
+/* The shared title bar; a presenting card keeps its close button clear of it (--menu-title-end). */
 .header {
   flex: none;
-  display: flex;
-  align-items: center;
-  height: 68px;
-  /* a presenting card keeps its close button clear of the row (--menu-title-end) */
-  padding: 0 var(--menu-title-end, 20px) 0 20px;
-  background: var(--scrim-head);
+  padding-inline-end: var(--menu-title-end, 20px);
 }
-.title {
-  margin: 0 21px 0 0;
-  font-size: var(--type-36);
-  font-weight: 600;
-  line-height: 44px;
-}
-.sectionTabs {
-  --hud-section-tab-fill: var(--dcl-transparencies-white-10);
-}
-.tools {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin-left: auto;
-}
-/* In the lobby's section modal the row ends clear of its close button. */
+/* In the lobby's section modal the bar ends clear of its close button (46px, 20px in). */
 .compact .header {
-  padding-right: 86px;
+  padding-inline-end: 86px;
   background: var(--lobby-black-40);
 }
-.compact .title {
-  margin-right: 20px;
-}
-.compact .tools {
-  gap: 20px;
-}
-.sortWrap {
+.filterWrap {
   position: relative;
 }
-.sort {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 190px;
-  height: 42px;
-  padding: 0 14px 0 10px;
-  border: none;
-  border-radius: 10px;
-  background: #fff;
-  color: #16141a;
-  font-family: inherit;
-  font-size: var(--type-14);
-  font-weight: var(--fw-semibold);
-  text-transform: uppercase;
-  cursor: pointer;
+/* Figma dropdown-trigger (White): the label is explorer/balance, in its own case. */
+.filterButton {
+  gap: 8px;
+  text-transform: none;
 }
-.sort span {
-  flex: 1;
-  text-align: left;
+.filterLabel {
+  font-size: var(--type-16);
+  font-weight: 600;
   white-space: nowrap;
 }
-.sort:disabled {
-  opacity: 0.5;
-  cursor: default;
+.chevronOpen {
+  transform: scaleY(-1);
 }
-.sortScrim {
-  position: fixed;
-  inset: 0;
-  z-index: 4;
-}
-.sortMenu {
+/* The dropdown-panel opens 8px below its trigger, its right edge on the trigger's. */
+.filterMenu {
   position: absolute;
-  top: 55px;
+  top: calc(100% + 8px);
   right: 0;
   z-index: 5;
-  width: 240px;
-  padding: 14px 0 12px;
-  border-radius: 12px;
-  background: #fff;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
-}
-.sortHead {
-  padding: 12px 20px 8px;
-  font-size: var(--type-14);
-  font-weight: var(--fw-semibold);
-  text-transform: uppercase;
-  color: #a09ba8;
-}
-.sortItem {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  height: 39px;
-  padding: 0 20px;
-  border: none;
-  background: transparent;
-  color: #16141a;
-  font-family: inherit;
-  font-size: 16px;
-  font-weight: 500;
-  cursor: pointer;
-}
-.sortItem:hover {
-  background: #f1eff4;
-}
-.sortItem svg {
-  color: var(--accent);
 }
 .categories {
   flex: none;
@@ -130,38 +55,39 @@
   gap: 10px;
   padding: 20px 20px 0;
 }
-.category {
+.listHead {
+  flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 42px;
-  padding: 0 10px 0 8px;
-  border: none;
-  border-radius: 21px;
-  background: rgba(255, 255, 255, 0.1);
-  color: var(--text);
-  font-family: inherit;
-  font-size: 15.6px;
-  font-weight: var(--fw-bold);
-  text-transform: uppercase;
-  cursor: pointer;
+  gap: 12px;
+  padding: 20px 20px 0;
 }
-.category img {
-  border-radius: 7px;
+/* explorer heading/4 */
+.listTitle {
+  margin: 0;
+  font-size: var(--type-20);
+  font-weight: 600;
+  line-height: 40px;
 }
-.category:hover {
-  background: rgba(255, 255, 255, 0.18);
+.resultsArea {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin-top: 24px;
 }
-.categoryOn,
-.categoryOn:hover {
-  background: var(--accent);
+/* The design's handle: 8px from the right edge, from the cards' top to 10px above the bottom. */
+.resultsThumb {
+  top: 0;
+  right: 8px;
+  bottom: 10px;
 }
 .results {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  margin-top: 38px;
   padding: 0 32px 24px 20px;
   overflow-y: auto;
   /* No platform scrollbar: a classic one (Windows, Linux) takes 15px off the grid, an overlay one
@@ -177,10 +103,10 @@
   gap: 19.5px;
 }
 .more {
-  align-self: center;
-  margin-top: 20px;
+  display: flex;
+  justify-content: center;
+  padding: 20px 0;
 }
-
 .placeAction {
   height: 46px;
 }

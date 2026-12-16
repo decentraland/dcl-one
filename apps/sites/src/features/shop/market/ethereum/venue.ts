@@ -20,7 +20,7 @@ import { onChain, type SendRecord } from "./records";
 export type LegacyOrderInput = { contractAddress: string; tokenId: string; price: string; chainId: number; marketplaceAddress?: string | null };
 
 export type EthereumPurchase =
-  /** `fingerprint`: an Estate's, read when its dialog opened (`readEstateFingerprint`); none for anything else. */
+  /** `fingerprint`: an Estate's, read when its dialog opened (`readEstateAsShown`); none for anything else. */
   | { kind: "legacy"; order: LegacyOrderInput; fingerprint?: Hex | null; item: ShopEthereumItem }
   /** `manaQuote`: the node's MANA quote for a USD-pegged trade, as the page holds it. */
   | { kind: "trade"; trade: Trade; manaQuote?: ManaWei | null; item: ShopEthereumItem }
@@ -271,24 +271,22 @@ export function tradeSignatureKeys(trade: OnChainTrade, marketplace: string, cha
  * only what the chain shows: `sold` when a trade's uses are spent, `listing-ended` when the listing is gone, cancelled,
  * expired, repriced or its seller no longer holds the token (or an Estate no longer has the composition reviewed),
  * `name-taken` when the registrar no longer has the NAME, `accepted` when the offer to cancel was. `over`: an offer that
- * can't be accepted any more as it is (cancelled already, or run out), so there is nothing to cancel.
+ * can't be accepted any more as it is (cancelled already, or run out), so there is nothing to cancel. What runs out does by
+ * the time of `block`, never by this device's clock: one that runs ahead would end a listing that still sells, or call over
+ * an offer that can still be accepted. `time`: that time, for a live trade's intent (`ChainClock`).
  */
-export type VenueState = { kind: "live" } | { kind: "ended"; cause: ShopEthereumRefusal | null } | { kind: "over" } | { kind: "unknown" };
+export type VenueState = { kind: "live"; time?: bigint } | { kind: "ended"; cause: ShopEthereumRefusal | null } | { kind: "over" } | { kind: "unknown" };
 
-export async function venueState(venue: EthereumVenue, chainId: EthereumChainId, block: bigint, nowMs: number, sleep: Sleep): Promise<VenueState> {
+export async function venueState(venue: EthereumVenue, chainId: EthereumChainId, block: bigint, sleep: Sleep): Promise<VenueState> {
   // Any of the nodes behind the RPC may answer, and one that lags doesn't have the block yet.
   const at = (call: { address: string; abi: Abi; functionName: string; args?: readonly unknown[] }) => onceBlockIsThere(() => callAt(chainId, block, call as never), sleep);
-  const nowSeconds = BigInt(Math.floor(nowMs / 1000));
+  const timeOf = () => onceBlockIsThere(() => blockTime(chainId, block), sleep);
   try {
     switch (venue.kind) {
       case "legacy": {
-        const [, seller, , price, expiresAt] = (await at({
-          address: venue.marketplace,
-          abi: LEGACY_ORDER_ABI,
-          functionName: "orderByAssetId",
-          args: [venue.nft, venue.tokenId],
-        })) as readonly [Hex, string, string, bigint, bigint];
-        if (/^0x0{40}$/i.test(seller) || price !== venue.price || expiresAt <= nowSeconds) return { kind: "ended", cause: "listing-ended" };
+        const [order, time] = await Promise.all([at({ address: venue.marketplace, abi: LEGACY_ORDER_ABI, functionName: "orderByAssetId", args: [venue.nft, venue.tokenId] }), timeOf()]);
+        const [, seller, , price, expiresAt] = order as readonly [Hex, string, string, bigint, bigint];
+        if (/^0x0{40}$/i.test(seller) || price !== venue.price || expiresAt <= time) return { kind: "ended", cause: "listing-ended" };
         const owner = (await at({ address: venue.nft, abi: ERC721_ABI, functionName: "ownerOf", args: [venue.tokenId] })) as string;
         if (owner.toLowerCase() !== seller.toLowerCase()) return { kind: "ended", cause: "listing-ended" };
         if (venue.fingerprint === null) return { kind: "live" };
@@ -306,7 +304,7 @@ export async function venueState(venue: EthereumVenue, chainId: EthereumChainId,
           venue.nft.contract.toLowerCase() === landNetwork(chainId).estate.toLowerCase()
             ? at({ address: venue.nft.contract, abi: ESTATE_REGISTRY_ABI, functionName: "verifyFingerprint", args: [venue.nft.tokenId, trade.sent[0]!.extra] })
             : true;
-        const [paused, cancelled, uses, contractIndex, signerIndex, owner, same] = (await Promise.all([
+        const [paused, cancelled, uses, contractIndex, signerIndex, owner, same, time] = (await Promise.all([
           read("paused"),
           slot("cancelledSignatures"),
           slot("signatureUses"),
@@ -314,14 +312,15 @@ export async function venueState(venue: EthereumVenue, chainId: EthereumChainId,
           at({ address: venue.marketplace, abi: TRADES_STATE_ABI, functionName: "signerSignatureIndex", args: [trade.signer] }),
           at({ address: venue.nft.contract, abi: ERC721_ABI, functionName: "ownerOf", args: [venue.nft.tokenId] }),
           whole,
-        ])) as readonly [boolean, readonly boolean[], readonly bigint[], bigint, bigint, string, boolean];
+          timeOf(),
+        ])) as readonly [boolean, readonly boolean[], readonly bigint[], bigint, bigint, string, boolean, bigint];
         if (uses.some((used) => used >= trade.checks.uses)) return { kind: "ended", cause: "sold" };
         if (cancelled.some(Boolean) || contractIndex !== trade.checks.contractSignatureIndex || signerIndex !== trade.checks.signerSignatureIndex) {
           return { kind: "ended", cause: "listing-ended" };
         }
-        if (trade.checks.expiration <= nowSeconds || owner.toLowerCase() !== trade.signer.toLowerCase() || !same) return { kind: "ended", cause: "listing-ended" };
+        if (trade.checks.expiration <= time || owner.toLowerCase() !== trade.signer.toLowerCase() || !same) return { kind: "ended", cause: "listing-ended" };
         // A paused venue can't sell now, which says nothing of the listing itself.
-        return paused ? { kind: "ended", cause: null } : { kind: "live" };
+        return paused ? { kind: "ended", cause: null } : { kind: "live", time };
       }
       case "name": {
         const registrar = landNetwork(chainId).nameRegistrar;
@@ -336,13 +335,12 @@ export async function venueState(venue: EthereumVenue, chainId: EthereumChainId,
         const read = (functionName: "contractSignatureIndex" | "signerSignatureIndex", args: readonly unknown[] = []) => at({ address: marketplace, abi: TRADES_STATE_ABI, functionName, args });
         const slot = (functionName: "cancelledSignatures" | "signatureUses") =>
           Promise.all(tradeSignatureKeys(trade, marketplace, chainId).map((key) => at({ address: marketplace, abi: TRADES_STATE_ABI, functionName, args: [key] })));
-        // By the chain's clock, never this device's: one that runs ahead would call over an offer that can still be accepted.
         const [cancelled, uses, contractIndex, signerIndex, time] = (await Promise.all([
           slot("cancelledSignatures"),
           slot("signatureUses"),
           read("contractSignatureIndex"),
           read("signerSignatureIndex", [trade.signer]),
-          onceBlockIsThere(() => blockTime(chainId, block), sleep),
+          timeOf(),
         ])) as readonly [readonly boolean[], readonly bigint[], bigint, bigint, bigint];
         if (uses.some((used) => used >= trade.checks.uses)) return { kind: "ended", cause: "accepted" };
         const gone = cancelled.some(Boolean) || contractIndex !== trade.checks.contractSignatureIndex || signerIndex !== trade.checks.signerSignatureIndex || trade.checks.expiration < time;

@@ -642,6 +642,243 @@ async fn an_answered_enqueue_no_longer_holds_the_lock() {
     }
 }
 
+#[tokio::test]
+async fn an_api_replica_without_a_renderer_sweeps_all_realms_on_takeover() {
+    let Some((pool, a, b)) = two_replicas().await else {
+        return;
+    };
+    let settings = crate::jobs::LeaseSettings {
+        namespace: uuid::Uuid::new_v4().to_string(),
+        poll: Duration::from_millis(50),
+        ..Default::default()
+    };
+    let old = Jobs::with_leases(pool.clone(), settings.clone());
+    let guard = old
+        .leases()
+        .unwrap()
+        .try_acquire("imposters-bake-sweep")
+        .await
+        .unwrap()
+        .unwrap();
+    let stale = guard.fence().clone();
+    let jobs = Jobs::with_leases(b.pool.clone(), settings).with_fleet_jobs(false);
+    let rows = RowBakes::new(Arc::new(b), "other".into(), 9, policy(), None);
+    let mut files = FileMaintenance::default();
+    rows.register_sweep(&mut files);
+    files.spawn(&jobs);
+    assert!(a.enqueue(REALM, tile(1), false, 9).await.unwrap().queued());
+    backdate(&pool, 1, QUEUED_RETENTION.as_secs_f64() + 1.0).await;
+    assert!(jobs.leases().unwrap().held().is_empty());
+    guard.release().await;
+    let report = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(report) = jobs
+                .file_maintenance_reports()
+                .into_iter()
+                .find(|r| r.name == "imposters-bake-sweep" && r.passes > 0)
+            {
+                break report;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(report.last_error, None);
+    assert_eq!(
+        report.progress.as_deref(),
+        Some("removed 1 bake rows, queued 0 again")
+    );
+    assert_eq!(jobs.leases().unwrap().held(), ["imposters-bake-sweep"]);
+    assert!(stored(&pool, 1).await.is_none());
+
+    // A superseded generation cannot commit even its first batch.
+    assert!(a.enqueue(REALM, tile(2), false, 9).await.unwrap().queued());
+    let claim = a
+        .claim(REALM, Duration::from_secs(60))
+        .await
+        .unwrap()
+        .unwrap();
+    backdate(&pool, 2, BAKING_RETENTION.as_secs_f64() + 61.0).await;
+    assert!(a.enqueue(REALM, tile(3), false, 9).await.unwrap().queued());
+    backdate(&pool, 3, QUEUED_RETENTION.as_secs_f64() + 1.0).await;
+    let error = a.sweep(Some(&stale)).await.unwrap_err();
+    assert!(
+        error
+            .downcast_ref::<crate::jobs::FenceError>()
+            .unwrap()
+            .is_fenced()
+    );
+    assert_eq!(stored(&pool, 2).await.unwrap().0, "baking");
+    assert_eq!(stored(&pool, 3).await.unwrap().0, "queued");
+    // Lock both kinds of work while another realm still has eligible rows.
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT x FROM ops.imposter_bakes WHERE realm = $1 AND x IN (2,3) FOR UPDATE")
+        .bind(REALM)
+        .fetch_all(&mut *blocker)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO ops.imposter_bakes (realm,level,x,y,status,not_before)
+        VALUES ('peer',0,1,7,'resting',now() - interval '2 hours'),
+               ('peer',0,2,7,'baking',now() - interval '2 hours')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let swept = tokio::time::timeout(Duration::from_secs(5), a.sweep(None))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(swept.deleted, 1);
+    assert_eq!(swept.requeued, 1);
+    assert_eq!(stored(&pool, 2).await.unwrap().0, "baking");
+    assert_eq!(stored(&pool, 3).await.unwrap().0, "queued");
+    blocker.commit().await.unwrap();
+    assert_eq!(
+        a.sweep(None).await.unwrap(),
+        Swept {
+            deleted: 1,
+            requeued: 1
+        }
+    );
+    assert!(!a.release(REALM, &claim, Duration::ZERO).await.unwrap());
+    for replica in [&jobs, &old] {
+        assert!(replica.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn the_sweep_caps_each_phase_and_finishes_the_backlog_on_the_next_pass() {
+    let Some((pool, a, b)) = two_replicas().await else {
+        return;
+    };
+    sqlx::query(
+        "INSERT INTO ops.imposter_bakes (realm,level,x,y,status,not_before)
+         SELECT 'main',0,x,y,status,timezone('UTC',now()) - interval '2 hours'
+         FROM generate_series(1, $1::int) x
+         CROSS JOIN (VALUES (7,'resting'),(8,'baking')) AS work(y,status)",
+    )
+    .bind(i32::try_from(SWEEP_PHASE_LIMIT + 1).unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let first = a.sweep(None).await.unwrap();
+    assert_eq!(first.deleted, SWEEP_PHASE_LIMIT);
+    assert_eq!(first.requeued, SWEEP_PHASE_LIMIT);
+    assert!(first.progress().contains("capped"));
+    let next = b.sweep(None).await.unwrap();
+    assert_eq!(next.deleted, 1);
+    assert_eq!(next.requeued, 1);
+    assert!(!next.progress().contains("capped"));
+    assert_eq!(a.sweep(None).await.unwrap(), Swept::default());
+}
+
+#[tokio::test]
+async fn an_overlapping_successor_fences_the_second_sweep_batch_but_keeps_the_first() {
+    let Some((pool, a, b)) = two_replicas().await else {
+        return;
+    };
+    let settings = crate::jobs::LeaseSettings {
+        namespace: uuid::Uuid::new_v4().to_string(),
+        ..Default::default()
+    };
+    let old = Jobs::with_leases(pool.clone(), settings.clone());
+    let new = Jobs::with_leases(b.pool.clone(), settings);
+    let name = "imposters-bake-sweep";
+    let guard = old
+        .leases()
+        .unwrap()
+        .try_acquire(name)
+        .await
+        .unwrap()
+        .unwrap();
+    let fence = guard.fence().clone();
+
+    // All negative keys fit in the first batch. Block the delete of key 0
+    // inside the second transaction, after it has taken the row lock.
+    sqlx::query(
+        "INSERT INTO ops.imposter_bakes (realm,level,x,y,status)
+         SELECT 'main',0,x,7,'resting' FROM generate_series($1::int,0) x",
+    )
+    .bind(i32::try_from(-SWEEP_BATCH).unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "CREATE FUNCTION ops.pause_bake_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN PERFORM pg_advisory_xact_lock(625117); RETURN NULL; END $$;
+         CREATE TRIGGER pause_bake_delete AFTER DELETE ON ops.imposter_bakes
+         FOR EACH ROW WHEN (OLD.x = 0) EXECUTE FUNCTION ops.pause_bake_delete()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut pause = pool.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid(), pg_advisory_xact_lock(625117)")
+        .fetch_one(&mut *pause)
+        .await
+        .unwrap();
+    let takeover = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity
+             WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(stored(&pool, -1).await.is_none());
+        guard.release().await;
+        let next = new
+            .leases()
+            .unwrap()
+            .try_acquire(name)
+            .await
+            .unwrap()
+            .unwrap();
+        // The new owner can remove other work before the old pass finishes.
+        sqlx::query(
+            "INSERT INTO ops.imposter_bakes (realm,level,x,y,status)
+             VALUES ('main',0,1,7,'resting')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(b.sweep(Some(next.fence())).await.unwrap().deleted, 1);
+        assert!(stored(&pool, 1).await.is_none());
+        pause.commit().await.unwrap();
+        next
+    };
+    let (result, next) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(a.sweep(Some(&fence)), takeover)
+    })
+    .await
+    .unwrap();
+    assert!(
+        result
+            .unwrap_err()
+            .downcast_ref::<crate::jobs::FenceError>()
+            .unwrap()
+            .is_fenced()
+    );
+    assert!(stored(&pool, -1).await.is_none());
+    // Wait for SQLx to finish rolling back before trying SKIP LOCKED again.
+    sqlx::query("SELECT x FROM ops.imposter_bakes WHERE x = 0 FOR UPDATE")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(b.sweep(Some(next.fence())).await.unwrap().deleted, 1);
+    assert!(stored(&pool, 0).await.is_none());
+    next.release().await;
+    for replica in [&old, &new] {
+        assert!(replica.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+}
+
 /// The sweep deletes rested rows without failures, failed rows a week past
 /// their time and queued rows an hour old, and queues again as new a baking
 /// row an hour past its expiry, whose old claim then writes nothing; it
@@ -677,7 +914,7 @@ async fn the_sweep_deletes_only_rows_past_their_use() {
     backdate(&pool, 7, QUEUED_RETENTION.as_secs_f64() + 1.0).await;
 
     assert_eq!(
-        b.sweep().await.unwrap(),
+        b.sweep(None).await.unwrap(),
         Swept {
             deleted: 3,
             requeued: 1
@@ -699,7 +936,7 @@ async fn the_sweep_deletes_only_rows_past_their_use() {
             (8, "queued")
         ]
     );
-    assert_eq!(b.sweep().await.unwrap(), Swept::default());
+    assert_eq!(b.sweep(None).await.unwrap(), Swept::default());
     assert!(
         !a.rest(REALM, &abandoned, 0, Duration::ZERO, None)
             .await
@@ -756,7 +993,7 @@ async fn the_sweep_keeps_the_failures_of_a_queued_row() {
     backdate(&pool, 1, QUEUED_RETENTION.as_secs_f64() + 1.0).await;
     backdate(&pool, 2, QUEUED_RETENTION.as_secs_f64() + 1.0).await;
     assert_eq!(
-        b.sweep().await.unwrap(),
+        b.sweep(None).await.unwrap(),
         Swept {
             deleted: 1,
             requeued: 0
@@ -766,7 +1003,7 @@ async fn the_sweep_keeps_the_failures_of_a_queued_row() {
     let (status, failures, _, _) = stored(&pool, 1).await.unwrap();
     assert_eq!((status.as_str(), failures), ("queued", 1), "its count kept");
     backdate(&pool, 1, FAILURE_RETENTION.as_secs_f64()).await;
-    assert_eq!(b.sweep().await.unwrap().deleted, 1);
+    assert_eq!(b.sweep(None).await.unwrap().deleted, 1);
     assert_eq!(stored(&pool, 1).await, None);
 }
 
@@ -782,14 +1019,14 @@ async fn the_memory_sweep_keeps_the_failures_of_a_queued_row() {
             .queued()
     );
     rows.advance(QUEUED_RETENTION + Duration::from_secs(1));
-    assert_eq!(rows.sweep().await.unwrap().deleted, 1);
+    assert_eq!(rows.sweep(None).await.unwrap().deleted, 1);
     assert_eq!(rows.row(REALM, tile(2)), None, "a clean queued row goes");
     assert_eq!(
         rows.row(REALM, tile(1)).map(|(failures, _)| failures),
         Some(1)
     );
     rows.advance(FAILURE_RETENTION);
-    assert_eq!(rows.sweep().await.unwrap().deleted, 1);
+    assert_eq!(rows.sweep(None).await.unwrap().deleted, 1);
     assert_eq!(rows.row(REALM, tile(1)), None);
 }
 
@@ -806,10 +1043,10 @@ async fn the_memory_sweep_queues_an_abandoned_bake_again() {
     );
     let abandoned = rows.claim(REALM, lease).await.unwrap().unwrap();
     rows.age(lease + BAKING_RETENTION - Duration::from_secs(60));
-    assert_eq!(rows.sweep().await.unwrap(), Swept::default());
+    assert_eq!(rows.sweep(None).await.unwrap(), Swept::default());
     rows.age(Duration::from_secs(61));
     assert_eq!(
-        rows.sweep().await.unwrap(),
+        rows.sweep(None).await.unwrap(),
         Swept {
             deleted: 0,
             requeued: 1
@@ -1205,8 +1442,8 @@ impl BakeRows for FlakyRows {
         self.rows.release(realm, claim, after).await
     }
 
-    async fn sweep(&self) -> Result<Swept> {
-        self.rows.sweep().await
+    async fn sweep(&self, fence: Option<&Fence>) -> Result<Swept> {
+        self.rows.sweep(fence).await
     }
 
     async fn snapshot(&self, realm: &str, max_failures: u32) -> Result<Snapshot> {

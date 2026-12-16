@@ -501,6 +501,21 @@ fn trial_state(pool: sqlx::PgPool) -> SharedState {
 }
 
 #[tokio::test]
+async fn a_trial_writer_registers_only_the_photo_goal_job() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://localhost/credits_flags_test")
+        .unwrap();
+    let state = trial_state(pool);
+    let jobs = Jobs::new();
+    spawn_job(&state, &jobs);
+    // Check both registration paths so a reminder cannot move to the shared dispatcher.
+    let mut names: Vec<_> = jobs.report().into_iter().map(|job| job.name).collect();
+    names.extend(jobs.delivery_names());
+    assert_eq!(names, ["credits-photo-goals"]);
+    jobs.shutdown(Duration::from_secs(2)).await;
+}
+
+#[tokio::test]
 async fn a_credits_trial_signs_no_goal_credit_even_for_its_buyers() {
     let Some(db) = OwnDatabase::create("photo_goal_trial").await else {
         return;

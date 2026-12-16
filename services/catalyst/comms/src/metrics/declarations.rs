@@ -277,6 +277,12 @@ pub(crate) const POPULATION_STATE: GaugeFamily<1> = GaugeFamily::new(
     None,
     &["state"],
 );
+pub(crate) const POPULATION_KNOWN: GaugeFamily<0> = GaugeFamily::new(
+    "comms_population_known",
+    "1 when the population view says who is online (not unavailable, and at least one member pass was taken), 0 when the count is unknown: the public answers then use their unknown form. Unlike comms_population_state it is 0 before Pulse's first member pass.",
+    None,
+    &[],
+);
 pub(crate) const POPULATION_AGE_SECONDS: GaugeFamily<0> = GaugeFamily::new(
     "comms_population_age_seconds",
     "Seconds since the population view last applied an update from Pulse; unset before the first.",
@@ -417,6 +423,7 @@ pub const FAMILIES: &[Descriptor] = &[
     WORLD_PRESENCE_WALLETS.descriptor,
     ISLAND_CLEANUP_UNCERTAIN.descriptor,
     POPULATION_STATE.descriptor,
+    POPULATION_KNOWN.descriptor,
     POPULATION_AGE_SECONDS.descriptor,
     POPULATION_MEMBERS.descriptor,
     POPULATION_GAPS.descriptor,
