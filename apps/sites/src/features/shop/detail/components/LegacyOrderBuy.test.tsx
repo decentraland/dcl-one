@@ -422,9 +422,11 @@ describe("LegacyOrderBuy of an Estate", () => {
     { x: 13, y: -4 },
   ];
   const estate = landNetwork(1).estate;
+  const onClose = vi.fn();
 
   async function open(now: Promise<EstateAsShown>) {
     vi.mocked(executeLegacyOrder).mockClear();
+    onClose.mockClear();
     vi.mocked(readEstateAsShown).mockReset().mockReturnValue(now);
     render(
       <DemoShell demo={createDemo({ session: "web3" })} path={`/shop/token/${estate}/7`}>
@@ -435,7 +437,7 @@ describe("LegacyOrderBuy of an Estate", () => {
           order={{ id: "order-1", marketplaceAddress: `0x${"1".repeat(40)}`, price: "1000000000000000000", chainId: 137 }}
           quoted={null}
           parcels={PARCELS}
-          onClose={() => {}}
+          onClose={onClose}
         />
       </DemoShell>,
     );
@@ -450,12 +452,18 @@ describe("LegacyOrderBuy of an Estate", () => {
     expect(executeLegacyOrder).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fingerprint: FINGERPRINT }));
   });
 
-  it.each([
-    ["holds other parcels than the page shows", Promise.resolve({ fingerprint: FINGERPRINT, asShown: false }), "This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see what is on sale now."],
-    ["is still being read", new Promise<EstateAsShown>(() => {}), "Reading this Estate's parcels…"],
-  ])("doesn't sell it while it %s", async (_when, now, message) => {
-    await open(now);
-    expect(await screen.findByText(message)).toBeInTheDocument();
+  it("says so instead, with nothing to buy, when it holds other parcels than the page shows", async () => {
+    await open(Promise.resolve({ fingerprint: FINGERPRINT, asShown: false }));
+    expect(await screen.findByTestId("ethereum-notice")).toHaveAttribute("data-reason", "estate-changed");
+    expect(screen.queryByTestId("order-buy")).toBeNull();
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("doesn't sell it while it is still being read", async () => {
+    await open(new Promise<EstateAsShown>(() => {}));
+    expect(await screen.findByText("Reading this Estate's parcels…")).toBeInTheDocument();
     expect(screen.getByTestId("order-buy")).toBeDisabled();
     fireEvent.click(screen.getByTestId("order-buy"));
     expect(executeLegacyOrder).not.toHaveBeenCalled();

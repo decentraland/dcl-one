@@ -148,15 +148,14 @@ describe("an Estate bought from its page with a wallet", () => {
       </ShopHarness>,
     );
     fireEvent.click(await screen.findByTestId("land-buy"));
-    const confirm = await screen.findByTestId("order-buy");
     await waitFor(() => expect(readEstateAsShown).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ chainId: 1 }), estate, BOUGHT, parcels, expect.anything()));
     if (asShown) {
-      await waitFor(() => expect(confirm).toBeEnabled());
-      await act(async () => fireEvent.click(confirm));
+      await waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+      await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
       expect(executeLegacyOrder).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fingerprint }));
     } else {
       expect(await screen.findByText(/This Estate's parcels changed/)).toBeInTheDocument();
-      expect(confirm).toBeDisabled();
+      expect(screen.queryByTestId("order-buy")).toBeNull();
       expect(executeLegacyOrder).not.toHaveBeenCalled();
     }
   });

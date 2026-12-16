@@ -10,7 +10,7 @@
 // quote is shown and must be accepted; a broadcast that has not confirmed is pending, never re-sent.
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
-import { GeneralVerified } from "@dcl/one-ui";
+import { GeneralVerified, ShopEthereumNotice } from "@dcl/one-ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -122,10 +122,8 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
         ? "We couldn't read this Estate's parcels to confirm what you are buying. Try again in a moment."
         : estate && !composition
           ? "Reading this Estate's parcels…"
-          : estate && !composition?.asShown
-            ? "This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see what is on sale now."
-            : null;
-  const ready = !changed && !blocked && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
+          : null;
+  const ready = !changed && !blocked && (!estate || !!composition?.asShown) && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
   const busy = phase.kind === "working";
   // The MANA that pays, on the order's network: the head's balance.
   const mana = useManaBalance(provider ? wallet.account : null, chainId);
@@ -185,6 +183,8 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   const txUrl = confirming ? explorerTxUrl(chainId, confirming.txHash) : null;
   const switching = wallet.pendingChainId !== null;
   if (typeof document === "undefined") return null;
+  // Nothing to buy here any more: the same screen an email account gets (EthereumPay.tsx).
+  if (composition && !composition.asShown) return <ShopEthereumNotice reason="estate-changed" onClose={onClose} />;
   return createPortal(
     <DialogShell
       title={phase.kind === "success" ? "Purchase complete!" : phase.kind === "error" ? "Oops! Something went wrong" : "Buy Item"}
