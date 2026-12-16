@@ -30,6 +30,20 @@ describe('Alert', () => {
     })
   })
 
+  describe('when it ends a purchase', () => {
+    it('should take the large size and the icon it is given, hidden from assistive technology', () => {
+      render(
+        <Alert tone="success" size="lg" icon={<img src="/check.svg" alt="" data-testid="check" />}>
+          Your purchase was successful!
+        </Alert>
+      )
+      const alert = screen.getByRole('status')
+      expect(alert).toHaveAttribute('data-size', 'lg')
+      expect(alert.querySelector('svg')).toBeNull()
+      expect(screen.getByTestId('check').parentElement).toHaveAttribute('aria-hidden', 'true')
+    })
+  })
+
   describe('when it has a title and an action', () => {
     it('should put the title above the message and end the message with the action', () => {
       render(

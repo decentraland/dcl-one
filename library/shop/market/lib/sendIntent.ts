@@ -162,6 +162,12 @@ export function venueManaAmount(venue: EthereumVenue): bigint {
   }
 }
 
+/**
+ * A used NAME, by its contract. An email account doesn't buy one until the Shop can reclaim it, which is what hands over its
+ * ENS record: lifting that takes away the uses of this. A new NAME is registered, not bought (`checkName`).
+ */
+const isUsedName = (contract: string, chainId: EthereumChainId) => sameAddress(contract, landNetwork(chainId).nameRegistrar);
+
 function checkLegacy(venue: Extract<EthereumVenue, { kind: "legacy" }>, chainId: EthereumChainId, account: string): void {
   const book = LEGACY_MARKETPLACE[chainId];
   if (!book || !sameAddress(venue.marketplace, book.address)) mismatch("venue");
@@ -169,8 +175,8 @@ function checkLegacy(venue: Extract<EthereumVenue, { kind: "legacy" }>, chainId:
   const land = landNetwork(chainId);
   const nft = venue.nft.toLowerCase();
   // The token is the reviewed one: never MANA, a venue, the controller or the account itself.
-  const notTokens = [manaToken(chainId).address, book.address, land.nameController, land.nameRegistrar, account, ZERO_ADDRESS];
-  if (notTokens.some((address) => address.toLowerCase() === nft)) mismatch("contract");
+  const notTokens = [manaToken(chainId).address, book.address, land.nameController, account, ZERO_ADDRESS];
+  if (notTokens.some((address) => address.toLowerCase() === nft) || isUsedName(nft, chainId)) mismatch("contract");
   if (venue.tokenId < 0n || venue.price <= 0n) mismatch("intent");
   // An Estate is bought only against the composition the account reviewed; nothing else carries a fingerprint.
   const estate = nft === land.estate.toLowerCase();
@@ -181,6 +187,7 @@ function checkLegacy(venue: Extract<EthereumVenue, { kind: "legacy" }>, chainId:
 function checkTradeShape(venue: Extract<EthereumVenue, { kind: "trade" }>, chainId: EthereumChainId, account: string, nowMs: number): void {
   const market = deployedOffChainMarketplaces(chainId).find((m) => m.address === lower(venue.marketplace));
   if (!market) mismatch("venue");
+  if (isUsedName(venue.nft.contract, chainId)) mismatch("contract");
   const trade = venue.trade;
   if (!ADDRESS.test(trade.signer) || trade.signer.toLowerCase() === account) mismatch("from");
   if (!HEX.test(trade.signature) || trade.signature.length < 4) mismatch("message");

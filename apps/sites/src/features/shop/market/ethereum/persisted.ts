@@ -17,8 +17,8 @@ export function persistedEthereumSend(account: string, purchase: EthereumPurchas
 
 /**
  * The newest purchase of a token with a step this browser hasn't seen end, from storage alone and whatever is listed now:
- * after a reload the listing may be gone, or be another one. Null when there is none, and once that step has ended, so a
- * page that follows it keeps the answer.
+ * after a reload the listing may be gone, or be another one. Null when there is none, once that step has ended, so a page
+ * that follows it keeps the answer, and once the buyer dismissed it.
  */
 export function keptPurchase(
   account: string,
@@ -26,7 +26,7 @@ export function keptPurchase(
   item: EthereumPurchase["item"],
   records: RecordStore = pageRecords,
 ): Extract<EthereumPurchase, { kind: "kept" }> | null {
-  const open = records.show(account).filter((r) => unresolved(r) && isOfToken(r, token.chainId as EthereumChainId, token.contractAddress, token.tokenId));
+  const open = records.show(account).filter((r) => unresolved(r) && !r.dismissed && isOfToken(r, token.chainId as EthereumChainId, token.contractAddress, token.tokenId));
   const newest = open.reduce<SendRecord | null>((last, r) => (last === null || r.sentAt >= last.sentAt ? r : last), null);
   return newest && { kind: "kept", key: newest.purchase, item };
 }

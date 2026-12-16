@@ -96,6 +96,8 @@ export default function EthereumPay({ open, ...props }: EthereumPayProps) {
       key={session.id}
       {...session.props}
       open={open && !left}
+      left={left}
+      nothingOnSale={props.listing === null || !!props.gone}
       changed={!!props.gone || listingKey(props.listing) !== listingKey(session.props.listing)}
       onClose={props.onClose}
       onBought={props.onBought}
@@ -156,19 +158,20 @@ function useFunding({ account, free, refresh }: { account: string | null; free: 
 }
 
 /** The purchase of the listing the dialog opened on, once it was read, or why there is none. */
-function useListedPurchase({ item, token, listing, manaQuote, loadTrade = fetchTrade, loadEstate = estateNow }: Omit<EthereumPayProps, "open">): {
+function useListedPurchase({ open, item, token, listing, manaQuote, loadTrade = fetchTrade, loadEstate = estateNow }: EthereumPayProps): {
   purchase: EthereumPurchase | null;
   fault: ShopEthereumNoticeReason | null;
   retry?: () => void;
 } {
   const tradeId = listing?.tradeId ?? null;
   const estate = listing !== null && landCategoryOf(listing.contractAddress)?.category === "estate";
-  // Read for each opening and never kept: what is bought is what the node and the registry say now.
-  const trade = useQuery({ queryKey: ["ethereum-pay-trade", tradeId], queryFn: () => loadTrade(tradeId!), enabled: tradeId !== null, staleTime: 0, gcTime: 0, retry: false, refetchOnWindowFocus: false });
+  // Read for each opening and never kept: what is bought is what the node and the registry say now. A closed dialog that
+  // only follows a purchase reads neither.
+  const trade = useQuery({ queryKey: ["ethereum-pay-trade", tradeId], queryFn: () => loadTrade(tradeId!), enabled: open && tradeId !== null, staleTime: 0, gcTime: 0, retry: false, refetchOnWindowFocus: false });
   const now = useQuery({
     queryKey: ["ethereum-pay-estate", token.chainId, token.contractAddress, token.tokenId],
     queryFn: ({ signal }) => loadEstate(listing!, signal),
-    enabled: estate,
+    enabled: open && estate,
     staleTime: 0,
     gcTime: 0,
     retry: false,
@@ -188,8 +191,8 @@ function useListedPurchase({ item, token, listing, manaQuote, loadTrade = fetchT
   return { purchase: { kind: "legacy", order, fingerprint: now.data?.fingerprint ?? null, item }, fault: null };
 }
 
-function PaySession(props: EthereumPayProps & { changed: boolean }) {
-  const { open, changed, subject, item, token, listing, kept = null, onClose, onBought, onMyItems, env } = props;
+function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean; nothingOnSale: boolean }) {
+  const { open, changed, left, nothingOnSale, subject, item, token, listing, kept = null, onClose, onBought, onMyItems, env } = props;
   const qc = useQueryClient();
   const capable = useEthereumByEmail();
   const { account } = useShopWallet();
@@ -203,7 +206,8 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
   if (ready !== null && (held === null || held.kind === "kept")) setHeld(ready);
   else if (kept !== null && held === null) setHeld(kept);
   const purchase = held ?? ready ?? kept;
-  const view = useEthereumPurchase(purchase, env);
+  // Another account never follows what this one opened, not even for the moment the dialog takes to close.
+  const view = useEthereumPurchase(left ? null : purchase, env);
   // A step the network lost keeps nothing back: the token's new listing can be bought, and its purchase takes that nonce.
   if (held?.kind === "kept" && view.lost && listed.purchase !== null) setHeld(listed.purchase);
   const opened = useRef(false);
@@ -247,6 +251,12 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
   const wait = () => {
     if (!view.mustStayOpen) onClose();
   };
+  const canPutAway = view.dismiss !== null && !view.tryAgain && (nothingOnSale || listed.fault !== null);
+  const [notPutAway, setNotPutAway] = useState(false);
+  const putAway = () => {
+    setNotPutAway(false);
+    void view.dismiss?.().then(onClose, () => setNotPutAway(true));
+  };
 
   if (!open) return null;
   if (!capable) {
@@ -258,7 +268,9 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
   if (purchase && purchase.kind !== "kept" && account && !view.send && venueOf(purchase, account, chain) === null)
     return <ShopEthereumNotice reason="unsupported" onClose={onClose} />;
   // Nothing was sent: with a step gone through, the failed screen says what it cost.
-  if (view.historyBlocked && view.send?.kind === "failed" && view.send.steps.every((step) => step.state === "waiting")) return <ShopEthereumNotice reason="history" onRetry={view.refresh} onClose={onClose} />;
+  const nothingSent = view.send?.kind === "failed" && view.send.steps.every((step) => step.state === "waiting");
+  if (view.historyBlocked && nothingSent) return <ShopEthereumNotice reason="history" onRetry={view.refresh} onClose={onClose} />;
+  if (view.waitsForAnother && (view.send === null || nothingSent)) return <ShopEthereumNotice reason="waits" txUrl={view.waitsForAnother.txUrl} onRetry={view.refresh} onClose={onClose} />;
   if (funding.dialog) return funding.dialog;
   if (view.send)
     return (
@@ -273,7 +285,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}
         onCheckAgain={
-          view.send.kind !== "unconfirmed" || view.tryAgain
+          view.send.kind !== "unconfirmed" || view.tryAgain || (canPutAway && !listed.retry)
             ? undefined
             : () => {
                 // What couldn't be read of the listing may be what a new try waits for.
@@ -281,6 +293,10 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
                 view.refresh();
               }
         }
+        // A lost purchase with nothing to take its place, or a listing that can't be bought: put away, the page stops
+        // showing it.
+        onDismiss={canPutAway ? putAway : undefined}
+        dismissFailed={notPutAway}
         onMyItems={onMyItems}
         onClose={wait}
       />

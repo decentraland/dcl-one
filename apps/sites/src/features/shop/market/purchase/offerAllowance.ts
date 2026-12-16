@@ -43,7 +43,7 @@ export class OfferTermsChangedError extends Error {
 export class OfferUnderWayError extends Error {
   override name = "OfferUnderWayError";
   constructor() {
-    super("Another of your offers is still being sent, maybe in another tab, so nothing was sent here. Finish that one, then send this offer.");
+    super("Another of your offers is still being sent, so nothing was sent here. It may be in another tab, or waiting for you in your wallet. Finish that one, then send this offer.");
   }
 }
 
@@ -51,7 +51,7 @@ export class OfferUnderWayError extends Error {
 export class OfferLockUnavailableError extends Error {
   override name = "OfferLockUnavailableError";
   constructor() {
-    super("This browser can't make sure your offers go out one at a time, so nothing was sent. Try an up-to-date browser.");
+    super("We couldn't make sure your offers go out one at a time, so nothing was sent. Reload the page and try again, or use another browser.");
   }
 }
 
