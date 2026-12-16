@@ -78,14 +78,14 @@ across workers:
 ## GPU upload and render assets
 
 - On web, the glTF loader removes `COPY_DST` from embedded sampled BC7 images eligible
-  for sharing (single-level, single-layer, block-aligned 2D images of at least 64 KiB).
+  for sharing (single-level, single-layer, block-aligned 2D images of at least `MIN_BC7_BYTES` bytes).
   Only `RenderAssetUsages::RENDER_WORLD` qualifies. First-visit processed copies keep
   main-world pixels for the swap and skip sharing. Clear `bc7_digest` when replacing
-  pixels. The in-place reuse branch in `GpuImage::prepare_asset` requires `COPY_DST`
+  pixels. Debug builds verify the stamp before sharing. The in-place reuse branch in `GpuImage::prepare_asset` requires `COPY_DST`
   in the declared usage. wgpu adds it for the initial upload.
   The loader hashes the pixels before publishing the image. The renderer shares immutable
   storage by dimensions, format and BLAKE3 digest. Views and
-  samplers stay per image. The per-world index holds up to 2,048 weak references and
+  samplers stay per image. The per-world index holds up to `MAX_BC7_INDEX_ENTRIES` weak references and
   discards expired entries first. A full index of live textures skips new entries.
   The web debug panel shows `render/bc7_uploads_avoided` and `render/bc7_bytes_avoided`,
   the cumulative number and payload size of uploads skipped since startup.

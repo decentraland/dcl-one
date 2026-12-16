@@ -132,10 +132,10 @@ index f975fc18f31e6b2b4524ba23f8f49d72198380d4..c76e3f470c8fc0e9cc0dd8a8ea866055
      }
  }
 diff --git a/crates/bevy_render/src/texture/gpu_image.rs b/crates/bevy_render/src/texture/gpu_image.rs
-index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..115a3a4f95a5afd74641cfb6f50aed7dbc3b9277 100644
+index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..c66568ee6d97fa28466eb27ab981d547398ab8fd 100644
 --- a/crates/bevy_render/src/texture/gpu_image.rs
 +++ b/crates/bevy_render/src/texture/gpu_image.rs
-@@ -25,12 +25,86 @@ pub struct GpuImage {
+@@ -25,12 +25,87 @@ pub struct GpuImage {
      pub texture_view_descriptor: Option<TextureViewDescriptor<Option<&'static str>>>,
  }
  
@@ -196,7 +196,8 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..115a3a4f95a5afd74641cfb6f50aed7d
 +            use std::sync::atomic::Ordering::Relaxed;
 +            self.stats.0.uploads.fetch_add(1, Relaxed);
 +            // Single-level BC7 uses one byte per pixel for block-aligned images.
-+            self.stats.0.bytes.fetch_add(u64::from(key.0) * u64::from(key.1), Relaxed);
++            let bytes = image.data.as_ref().map_or(0, Vec::len);
++            self.stats.0.bytes.fetch_add(bytes as u64, Relaxed);
 +            return texture;
 +        }
 +        let texture = create();
@@ -222,7 +223,7 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..115a3a4f95a5afd74641cfb6f50aed7d
      );
  
      #[inline]
-@@ -55,6 +129,7 @@ impl RenderAsset for GpuImage {
+@@ -55,6 +130,7 @@ impl RenderAsset for GpuImage {
  
          upload.then(|| Image {
              data,
@@ -230,7 +231,7 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..115a3a4f95a5afd74641cfb6f50aed7d
              ..source.clone()
          })
      }
-@@ -63,7 +138,9 @@ impl RenderAsset for GpuImage {
+@@ -63,7 +139,9 @@ impl RenderAsset for GpuImage {
      fn prepare_asset(
          image: Self::SourceAsset,
          _id: AssetId<Self::SourceAsset>,
@@ -241,7 +242,7 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..115a3a4f95a5afd74641cfb6f50aed7d
          previous_gpu_asset: Option<&Self>,
      ) -> Result<Self, PrepareAssetError<Self::SourceAsset>> {
          let had_data = image.data.is_some();
-@@ -99,20 +176,23 @@ impl RenderAsset for GpuImage {
+@@ -99,20 +177,23 @@ impl RenderAsset for GpuImage {
              prev.texture.clone()
          } else {
              if let Some(ref data) = image.data {
@@ -274,13 +275,13 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..115a3a4f95a5afd74641cfb6f50aed7d
          let texture_view = if let Some(prev) = previous_gpu_asset.as_ref()
              && prev.texture.id() == texture.id()
              && prev.texture_view_descriptor == image.texture_view_descriptor
-@@ -168,3 +248,173 @@ impl GpuImage {
+@@ -168,3 +249,190 @@ impl GpuImage {
          )
      }
  }
 +
 +/// Called by the glTF loader before publishing an embedded image. Hash on
-+/// the loading task so preparing a frame never scans the payload.
++/// the loading task so release builds avoid hashing on the render worker.
 +pub fn prepare_bc7_upload(image: &mut Image) {
 +    if cfg!(target_arch = "wasm32") {
 +        mark_immutable_bc7(image);
@@ -302,10 +303,15 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..115a3a4f95a5afd74641cfb6f50aed7d
 +fn upload_key(image: &Image) -> Option<(u32, u32, TextureFormat, [u8; 32])> {
 +    let digest = image.bc7_digest.as_deref()?;
 +    let desc = &image.texture_descriptor;
-+    // A stamped image can be modified before upload. Recheck the layout without hashing again.
++    // A stamped image can be modified before upload. Recheck its layout in every build.
 +    if desc.usage != TextureUsages::TEXTURE_BINDING || !eligible_bc7(image) {
 +        return None;
 +    }
++    debug_assert_eq!(
++        blake3::hash(image.data.as_deref()?).as_bytes(),
++        digest,
++        "clear bc7_digest before replacing pixels"
++    );
 +    Some((desc.size.width, desc.size.height, desc.format, *digest))
 +}
 +
@@ -362,6 +368,16 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..115a3a4f95a5afd74641cfb6f50aed7d
 +        writable.texture_descriptor.usage |= TextureUsages::STORAGE_BINDING;
 +        mark_immutable_bc7(&mut writable);
 +        assert!(writable.bc7_digest.is_none());
++    }
++
++    #[cfg(debug_assertions)]
++    #[test]
++    #[should_panic(expected = "clear bc7_digest before replacing pixels")]
++    fn same_size_edit_invalidates_a_stamp() {
++        let mut image = candidate();
++        mark_immutable_bc7(&mut image);
++        image.data.as_mut().unwrap()[0] ^= 1;
++        let _ = upload_key(&image);
 +    }
 +
 +    #[test]
@@ -441,7 +457,9 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..115a3a4f95a5afd74641cfb6f50aed7d
 +            .insert((0, 0, key.2, key.3), create().downgrade());
 +        let replacement = index.upload(&image, create);
 +        assert_eq!(index.entries.len(), MAX_BC7_INDEX_ENTRIES);
-+        image.bc7_digest = Some(Box::new([0; 32]));
++        let mut image = candidate();
++        image.data.as_mut().unwrap()[0] = 1;
++        mark_immutable_bc7(&mut image);
 +        index.upload(&image, create);
 +        assert_eq!(index.entries.len(), MAX_BC7_INDEX_ENTRIES);
 +        assert_eq!(index.entries[&key].upgrade().unwrap().id(), replacement.id());

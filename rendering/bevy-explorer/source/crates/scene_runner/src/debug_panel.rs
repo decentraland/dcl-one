@@ -821,14 +821,14 @@ fn texture_state(
             .filter_map(|(_, image)| image.data.as_ref())
             .map(Vec::len)
             .sum();
-        let uploads_avoided = diagnostics
-            .get(&BC7_UPLOADS_AVOIDED)
-            .and_then(|d| d.value())
-            .unwrap_or_default() as usize;
-        let bytes_avoided = diagnostics
-            .get(&BC7_BYTES_AVOIDED)
-            .and_then(|d| d.value())
-            .unwrap_or_default() as u64;
+        let value = |path: &bevy::diagnostic::DiagnosticPath| {
+            diagnostics
+                .get(path)
+                .and_then(|d| d.value())
+                .unwrap_or_default()
+        };
+        let uploads_avoided = value(&BC7_UPLOADS_AVOIDED) as usize;
+        let bytes_avoided = value(&BC7_BYTES_AVOIDED) as u64;
         input.reply_ok(
             json!({"count":images.len(),"bytes":bytes,"bc7UploadsAvoided":uploads_avoided,"bc7BytesAvoided":bytes_avoided}).to_string(),
         );
