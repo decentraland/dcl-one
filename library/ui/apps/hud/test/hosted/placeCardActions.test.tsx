@@ -82,6 +82,45 @@ describe('Places browser cards', () => {
     expect(screen.queryByRole('button', { name: 'Jump in to Plaza' })).toBeNull()
   })
 
+  describe('when the card shows again (Places closed and reopened)', () => {
+    const pressed = (name: string): string | null => screen.getByRole('button', { name }).getAttribute('aria-pressed')
+    const as = (session: EngineSession, address: string): EngineSession => ({ ...session, profile: { ...session.profile, data: { ...session.profile.data, address } } }) as EngineSession
+
+    it('should show the votes and favourite its signed read answered at once, before reading them again', async () => {
+      const session = as(fakeSession(), '0xme')
+      vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'p1', user_like: true, user_dislike: false, user_favorite: true })
+      const card = <SessionProvider value={session}><PlaceCard place={parcel} onClick={vi.fn()} onTravel={() => true} /></SessionProvider>
+      const first = render(card)
+      expect(pressed('Like')).toBe('false')
+      fireEvent.focus(screen.getByRole('button', { name: 'Plaza' }))
+      await waitFor(() => expect(pressed('Like')).toBe('true'))
+      first.unmount()
+
+      render(card)
+      expect(pressed('Like')).toBe('true')
+      expect(pressed('Favorite')).toBe('true')
+      expect(pressed('Dislike')).toBe('false')
+    })
+
+    it('should show a vote the service confirmed, and not to another wallet', async () => {
+      const session = as(fakeSession(), '0xme')
+      vi.mocked(setPlaceLike).mockResolvedValueOnce({ likes: 1, dislikes: 0, user_like: true, user_dislike: false })
+      const view = (current: EngineSession) => <SessionProvider value={current}><PlaceCard place={parcel} onClick={vi.fn()} onTravel={() => true} /></SessionProvider>
+      const first = render(view(session))
+      fireEvent.click(screen.getByRole('button', { name: 'Like' }))
+      await waitFor(() => expect(setPlaceLike).toHaveBeenCalledWith('p1', true))
+      await act(async () => {})
+      first.unmount()
+
+      const again = render(view(session))
+      expect(pressed('Like')).toBe('true')
+      again.unmount()
+
+      render(view(as(session, '0xother')))
+      expect(pressed('Like')).toBe('false')
+    })
+  })
+
   it('should show the catalogue share, not likes over all votes', () => {
     render(<SessionProvider value={fakeSession()}><PlaceCard place={{ ...parcel, likes: 410, dislikes: 18, like_rate: 0.9818182 }} onClick={vi.fn()} onTravel={() => true} /></SessionProvider>)
     expect(screen.getByText('98%')).toBeInTheDocument()

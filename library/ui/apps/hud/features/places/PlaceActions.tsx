@@ -59,6 +59,23 @@ const tell = (news: Confirmed): void => {
 const lastVote = new Map<string, number>()
 let voteSeq = 0
 const votesOf = (p: Partial<SignedPlace>): Votes => ({ like: p.user_like === true, dislike: p.user_dislike === true, favorite: p.user_favorite === true })
+// The player's own votes the service last answered for a place, per wallet and session reader: a list's rows carry
+// none, so a card shown again (the Places page closed and reopened) has them at once, not only once its signed read
+// answers. Its signed read still runs and wins.
+type SignedReader = (id: string) => Promise<SignedPlace | null>
+const knownVotes = new WeakMap<SignedReader, Map<string, Votes>>()
+const knownKey = (wallet: string | null, id: string): string | null => (wallet ? `${wallet.toLowerCase()}|${id}` : null)
+const known = (read: SignedReader, wallet: string | null, id: string): Votes | undefined => {
+  const key = knownKey(wallet, id)
+  return key == null ? undefined : knownVotes.get(read)?.get(key)
+}
+const know = (read: SignedReader, wallet: string | null, id: string, votes: Partial<Votes>): void => {
+  const key = knownKey(wallet, id)
+  if (key == null) return
+  let kept = knownVotes.get(read)
+  if (kept == null) knownVotes.set(read, (kept = new Map()))
+  kept.set(key, { ...(kept.get(key) ?? { like: false, dislike: false, favorite: false }), ...votes })
+}
 
 export interface PlaceActions {
   place: DetailPlace
@@ -112,7 +129,7 @@ export function usePlaceActions(place: DetailPlace, { readSigned: read = true, s
   const world = isWorldPlace(place)
 
   const [signed, setSigned] = useState<SignedPlace | null>(null)
-  const [votes, setVotes] = useState<Votes>(() => votesOf(place as Partial<SignedPlace>))
+  const [votes, setVotes] = useState<Votes>(() => known(readSigned, wallet, place.id) ?? votesOf(place as Partial<SignedPlace>))
   // the last votes the service confirmed, which a refused change goes back to
   const confirmed = useRef(votes)
   // The signed read can predate a vote or favourite. Per field: before a write it sets the field;
@@ -131,7 +148,9 @@ export function usePlaceActions(place: DetailPlace, { readSigned: read = true, s
       setSigned(answer)
       const fresh = votesOf(answer)
       const take = (field: Field, keys: (keyof Votes)[]): void => {
+        // a write of this field that answered since is newer than the read
         if (answered.current[field]) return
+        know(readSigned, wallet, place.id, Object.fromEntries(keys.map((k) => [k, fresh[k]])))
         const state = writes.current[field]
         for (const key of keys) confirmed.current = { ...confirmed.current, [key]: fresh[key] }
         if (state === 'none') setVotes((v) => ({ ...v, ...Object.fromEntries(keys.map((k) => [k, fresh[k]])) }))
@@ -142,7 +161,7 @@ export function usePlaceActions(place: DetailPlace, { readSigned: read = true, s
     return () => {
       live = false
     }
-  }, [read, readSigned, place.id])
+  }, [read, readSigned, place.id, wallet])
 
   // another view's confirmed change wins over the signed read; one of this view in flight answers itself
   useEffect(() => {
@@ -207,6 +226,7 @@ export function usePlaceActions(place: DetailPlace, { readSigned: read = true, s
         if (next === false && result.user_dislike) track('place_set_as_disliked', placeAnalytics(place))
         answered.current.vote = true
         confirmed.current = { ...confirmed.current, like: result.user_like, dislike: result.user_dislike }
+        know(readSigned, wallet, place.id, { like: result.user_like, dislike: result.user_dislike })
         tell({ from: self, id: place.id, field: 'vote', like: result.user_like, dislike: result.user_dislike })
         setVotes((v) => ({ ...v, like: result.user_like, dislike: result.user_dislike }))
         setBusy((b) => ({ ...b, vote: false }))
@@ -236,6 +256,7 @@ export function usePlaceActions(place: DetailPlace, { readSigned: read = true, s
         if (next && result.user_favorite) track('place_set_as_favorite', placeAnalytics(place))
         answered.current.favorite = true
         confirmed.current = { ...confirmed.current, favorite: result.user_favorite }
+        know(readSigned, wallet, place.id, { favorite: result.user_favorite })
         setCounts((c) => ({ ...c, favorites: result.favorites }))
         tell({ from: self, id: place.id, field: 'favorite', favorite: result.user_favorite, favorites: result.favorites })
         setVotes((v) => ({ ...v, favorite: result.user_favorite }))
