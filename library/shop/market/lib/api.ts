@@ -255,7 +255,7 @@ export async function fetchOpenBidsOf(client: ShopClient, bidder: string, networ
   const page = async (offset: number) => {
     const query = { bidder: bidder.toLowerCase(), network, status: "open", sortBy: "recently_offered", limit: BIDS_PAGE, offset };
     const { ok, data } = ((await client.market.bids<unknown>(query, { signal })) ?? {}) as Partial<BidsEnvelope>;
-    signal?.throwIfAborted();
+    if (signal?.aborted) throw new Error("Stopped while the bids were read.");
     if (ok !== true || !Array.isArray(data?.results) || !Number.isSafeInteger(data.total) || data.total < 0) throw new Error("The list of bids can't be read.");
     return data;
   };
