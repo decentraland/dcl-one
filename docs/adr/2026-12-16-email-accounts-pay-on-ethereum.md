@@ -33,9 +33,10 @@ answer to change, and with it a capability declared by the client.
 
 There is no wallet window to read before signing. The dialog therefore checks
 the listing against the page: a trade must name the page's token, chain and
-listing. An Estate has to hold the parcels the page shows, compared one by one
-in the block its fingerprint is read in, and the purchase is bound to that
-fingerprint. A price that differs from the page's has to be accepted. A listing
+listing. An Estate, sold by an order or by a trade, has to hold the parcels the
+page shows, read together with its fingerprint and compared one by one. An
+order is bound to that fingerprint, and a trade to the one its seller signed. A
+wallet's purchase of an Estate checks the same. A price that differs from the page's has to be accepted. A listing
 that changes while the dialog is open can't be confirmed, nor can an order made
 again at the same price.
 

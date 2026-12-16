@@ -199,6 +199,19 @@ describe("useEthereumPay", () => {
     });
   });
 
+  it("should follow the next account's own purchase, not the one the last account opened", async () => {
+    const { again } = show(legacy);
+    fireEvent.click(screen.getByText("buy"));
+    await screen.findByText("close the purchase");
+    wallet.account = `0x${(++accounts).toString(16).padStart(40, "0")}`;
+    keep(order());
+    again(legacy);
+    // The dialog asks to be closed itself (EthereumPay); the page only has to have the right purchase for it.
+    act(() => dialog.props!.onClose());
+    expect(screen.getByText("view")).toBeInTheDocument();
+    expect(dialog.props).toMatchObject({ open: false, kept: { key: purchaseKey(order(), CHAIN) } });
+  });
+
   describe("when the page is read again and the listing is gone", () => {
     const ends = (outcome: SendRecord["outcome"]) => keep(order(), outcome);
 

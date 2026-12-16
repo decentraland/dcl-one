@@ -259,9 +259,27 @@ describe("EthereumPay", () => {
   });
 
   it.each([
-    ["another account", `0x${"b2".repeat(20)}`],
-    ["nobody", ""],
-  ])("should never show what one account sent to %s", (_who, next) => {
+    ["another account", `0x${"b2".repeat(20)}`, false],
+    ["another account that can send here too", `0x${"b2".repeat(20)}`, true],
+  ])("should close, and never show what one account sent, for %s", (_who, next, capable) => {
+    const send = { kind: "sending", steps: [{ step: "buy", state: "sent" }] } as EthereumPurchaseView["send"];
+    show({ review: null, txUrl: "https://etherscan.io/tx/0xa", send });
+    const { update, onClose } = mount();
+    hook.account = next;
+    hook.capable = capable;
+    update();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(onClose).toHaveBeenCalledOnce();
+    // Closed by the page and opened again, it starts from what the page has for that account.
+    update({ open: false });
+    show(capable ? {} : { funds: "checking", review: null });
+    update({ open: true });
+    expect(screen.queryByTestId("ethereum-send")).not.toBeInTheDocument();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("should never show what an account sent once nobody is signed in", () => {
+    const next = "";
     show({ review: null, txUrl: "https://etherscan.io/tx/0xa", send: { kind: "sending", steps: [{ step: "buy", state: "sent" }] } });
     const { update } = mount();
     expect(screen.getByRole("link", { name: /etherscan/i })).toBeInTheDocument();
@@ -310,6 +328,33 @@ describe("EthereumPay", () => {
       await waitFor(() => expect(screen.getByTestId("ethereum-notice")).toHaveAttribute("data-reason", "listing-unread"));
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
       await waitFor(() => expect(loadTrade).toHaveBeenCalledTimes(2));
+    });
+  });
+
+  describe("when it is an Estate sold by a trade", () => {
+    const listing = { ...LISTING, contractAddress: net.estate, tradeId: "trade-1", orderId: null, parcels: [{ x: 12, y: -4 }] };
+    const sold = () =>
+      ({
+        id: "trade-1",
+        chainId: 1,
+        sent: [{ assetType: TRADE_ASSET.ERC721, contractAddress: net.estate, tokenId: "42", extra: `0x${"ab".repeat(32)}` }],
+        received: [{ assetType: TRADE_ASSET.ERC20, contractAddress: ACCOUNT, amount: "1", extra: "", beneficiary: ACCOUNT }],
+      }) as unknown as Trade;
+
+    it("should buy it once its parcels are the page's", async () => {
+      const loadEstate = vi.fn(async () => ({ fingerprint: `0x${"ab".repeat(32)}` as const, asShown: true }));
+      mount({ listing, loadTrade: async () => sold(), loadEstate });
+      await waitFor(() => expect(lastPurchase()).toMatchObject({ kind: "trade", trade: { id: "trade-1" } }));
+      expect(loadEstate).toHaveBeenCalledExactlyOnceWith(listing, expect.anything());
+    });
+
+    it.each([
+      ["holds other parcels than the page shows", async () => ({ fingerprint: `0x${"ab".repeat(32)}` as const, asShown: false }), "estate-changed"],
+      ["can't be read", async () => Promise.reject(new Error("down")), "estate-unread"],
+    ])("should not sell it when it %s", async (_when, loadEstate, reason) => {
+      mount({ listing, loadTrade: async () => sold(), loadEstate });
+      expect(await screen.findByTestId("ethereum-notice")).toHaveAttribute("data-reason", reason);
+      expect(lastPurchase()).toBeNull();
     });
   });
 

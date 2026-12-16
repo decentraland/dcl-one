@@ -4,7 +4,7 @@
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { ShopClient } from "@shop/api/shop";
 import type { ManaWei } from "@shop/model/money";
@@ -116,13 +116,52 @@ describe("EthereumPay, short of MANA or ETH", () => {
     expect(refresh).toHaveBeenCalledOnce();
   });
 
-  it("should close the buying dialog when the account changes", () => {
+  it("should close with the buying dialog open when the account changes", () => {
     const { update } = mount();
     press("Buy ETH");
     expect(screen.getByRole("dialog", { name: "Buy ETH" })).toBeInTheDocument();
+    vi.mocked(props.onClose).mockClear();
     state.account = OTHER;
     act(update);
-    expect(screen.getByRole("dialog", { name: "Buy on Ethereum" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(props.onClose).toHaveBeenCalledOnce();
+  });
+
+  it("should tell how an order opened from the moved fee ended, and not go back to the review", async () => {
+    const ready = { mana: { needed: 120n * MANA, balance: 150n * MANA }, eth: { likelyFee: 1n, maxFee: 2n, balance: 10n ** 18n } };
+    const review = { spender: "the Marketplace", price: 120n * MANA, approve: null, fee: { likely: 10n ** 15n, max: 2n * 10n ** 15n }, steps: ["buy"] as const };
+    show({ funds: ready, review });
+    const { update } = mount();
+    press("Continue");
+    writePendingManaOrder(ACCOUNT, kept(), "ETH");
+    show({ send: { kind: "fee-moved", steps: [{ step: "buy", state: "waiting" }], confirmedMax: 1n, fee: review.fee, ethBalance: 0n } as EthereumPurchaseView["send"] });
+    // As the store's refresh does over a moved fee: a new plan, and nothing sent.
+    refresh.mockImplementation(() => show({ funds: ready, review }));
+    onTestFinished(() => void refresh.mockReset());
+    act(update);
+    press("View status");
+    node.answer((id) => nodeOrder({ id, status: "COMPLETED", cryptoAmount: 0.02, cryptoCurrency: "ETH", network: "ethereum" }));
+    await waitFor(() => expect(readPendingManaOrder(ACCOUNT, "ETH")).toBeNull(), { timeout: 8000 });
+    act(update);
+    expect(screen.queryByTestId("ethereum-review")).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "You're all set!" })).toBeInTheDocument();
+  }, 12_000);
+
+  it("should go back to the checks when buying from the moved fee is closed without paying", () => {
+    const funds = { mana: { needed: 120n * MANA, balance: 150n * MANA }, eth: { likelyFee: 10n ** 15n, maxFee: 2n * 10n ** 15n, balance: 0n } };
+    const review = { spender: "the Marketplace", price: 120n * MANA, approve: null, fee: { likely: 10n ** 15n, max: 2n * 10n ** 15n }, steps: ["buy"] as const };
+    show({ funds: { ...funds, eth: { ...funds.eth, balance: 10n ** 18n } }, review });
+    const { update } = mount();
+    press("Continue");
+    show({ send: { kind: "fee-moved", steps: [{ step: "buy", state: "waiting" }], confirmedMax: 1n, fee: review.fee, ethBalance: 0n } as EthereumPurchaseView["send"] });
+    refresh.mockImplementation(() => show({ funds, review }));
+    onTestFinished(() => void refresh.mockReset());
+    act(update);
+    press("Buy ETH");
+    press("Close");
+    act(update);
+    expect(screen.queryByTestId("ethereum-review")).not.toBeInTheDocument();
+    expect(screen.getByTestId("ethereum-checks")).toBeInTheDocument();
   });
 
   it("should never cover a purchase being sent with an order that ends meanwhile", async () => {

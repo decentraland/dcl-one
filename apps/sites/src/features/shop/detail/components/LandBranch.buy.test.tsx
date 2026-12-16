@@ -58,6 +58,9 @@ const parcel = (tokenId: string) => ({
   rental: null,
 });
 
+/** The open rental of that parcel. */
+const rentalOf = (tokenId: string) => ({ id: "rental-1", nftId: `${BOOK.land}-${tokenId}`, category: "parcel", searchText: "", network: "ETHEREUM", chainId: 1, expiration: 1_990_000_000_000, signature: "0x", nonces: ["0", "0", "0"], tokenId, contractAddress: BOOK.land, rentalContractAddress: landNetwork(1).rentals, lessor: RESELLER, tenant: null, status: "open", createdAt: 0, updatedAt: 0, startedAt: null, periods: [{ minDays: 1, maxDays: 30, pricePerDay: "1000000000000000000" }], target: `0x${"0".repeat(40)}`, rentedDays: null });
+
 /** Every read of one LAND (its token and open order, `/v1/nfts?tokenId=`), counted per parcel. */
 let reads: Record<string, number> = {};
 
@@ -128,12 +131,15 @@ describe("an Estate bought from its page with a wallet", () => {
   const estate = landNetwork(1).estate;
   const parcels = [{ x: 12, y: -4 }, { x: 13, y: -4 }];
 
-  it.each([
-    ["is sold with the parcels the page shows", true],
-    ["isn't sold when the registry holds others", false],
-  ])("%s", async (_what, asShown) => {
-    listing = "legacy order";
-    vi.mocked(executeLegacyOrder).mockClear();
+  it.each<[Listing, string, boolean]>([
+    ["legacy order", "is sold with the parcels the page shows", true],
+    ["legacy order", "isn't sold when the registry holds others", false],
+    ["trade", "is sold with the parcels the page shows", true],
+    ["trade", "isn't sold when the registry holds others", false],
+  ])("through a %s, %s", async (kind, _what, asShown) => {
+    listing = kind;
+    const executor = vi.mocked(kind === "trade" ? buyTradeWithMana : executeLegacyOrder);
+    executor.mockClear();
     const fingerprint = `0x${"ab".repeat(32)}` as const;
     vi.mocked(readEstateAsShown).mockReset().mockResolvedValue({ fingerprint, asShown });
     const { nft, order } = parcel(BOUGHT);
@@ -152,11 +158,12 @@ describe("an Estate bought from its page with a wallet", () => {
     if (asShown) {
       await waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
       await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
-      expect(executeLegacyOrder).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fingerprint }));
+      // A trade carries the fingerprint its seller signed.
+      expect(executor).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(kind === "trade" ? { trade: expect.anything() } : { fingerprint }));
     } else {
       expect(await screen.findByText(/This Estate's parcels changed/)).toBeInTheDocument();
       expect(screen.queryByTestId("order-buy")).toBeNull();
-      expect(executeLegacyOrder).not.toHaveBeenCalled();
+      expect(executor).not.toHaveBeenCalled();
     }
   });
 });
@@ -311,15 +318,17 @@ describe("an email account on a LAND for sale", () => {
     expect(await screen.findByTestId("ethereum-pay")).toHaveTextContent(`${BOUGHT} for ${PRICE} | This Estate | Estate | order-${BOUGHT} | ${JSON.stringify(parcels)}`);
   });
 
-  it("still shows what the account sent for a LAND that isn't listed any more", async () => {
+  it.each([
+    ["nothing else", null],
+    ["a rental, which the page would otherwise start on", true],
+  ])("still shows what the account sent for a LAND that isn't listed any more, with %s on it", async (_what, forRent) => {
     capability.on = true;
     const purchase = purchaseKey({ kind: "legacy", order: { contractAddress: BOOK.land, tokenId: BOUGHT, price: "1", chainId: 1 }, item: { name: "", kind: "" } }, 1);
     localStorage.setItem(`dcl:shop:eth-sends:v1:${BOOK.buyer.toLowerCase()}`, JSON.stringify([{ purchase, step: "buy", attempt: "a", hash: `0x${"1".repeat(64)}`, nonce: 1, maxFee: "1", sentAt: vi.getRealSystemTime() }]));
     onTestFinished(() => localStorage.clear());
     const { nft } = parcel(BOUGHT);
-    page({ nft: { ...nft, activeOrderId: null }, order: null, rental: null });
-    expect(await screen.findByTestId("land-not-for-sale")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "View purchase" }));
+    page({ nft: { ...nft, activeOrderId: null }, order: null, rental: forRent && rentalOf(BOUGHT) });
+    fireEvent.click(await screen.findByRole("button", { name: "View purchase" }));
     expect(await screen.findByTestId("ethereum-pay")).toHaveTextContent(`kept ${purchase}`);
   });
 });

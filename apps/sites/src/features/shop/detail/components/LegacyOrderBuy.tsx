@@ -12,7 +12,7 @@
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { GeneralVerified, ShopEthereumNotice } from "@dcl/one-ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
@@ -42,9 +42,8 @@ import { useManaBalance } from "../../credits/hooks";
 import { APPROVAL_STILL_PENDING, purchaseFailure, SALE_STILL_PENDING, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
 import { executeLegacyOrder, type OrderPhase } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { landCategoryOf } from "@shop/land/contracts";
-import { readEstateAsShown, type EstateAsShown } from "@shop/land/estate";
-import { rpcReader, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
+import type { ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
+import { useEstateAsShown } from "../lib/useEstateAsShown";
 import type { LegacyOrderRef } from "@shop/detail/api";
 
 export type LegacyOrderBuyProps = {
@@ -63,7 +62,7 @@ export type LegacyOrderBuyProps = {
   wait?: WaitOptions;
   /** An Estate's parcels as the page shows them: it is sold only with these. */
   parcels?: readonly { x: number; y: number }[];
-  /** Reads the Estate registry (defaults to the node's read relay for the order's chain). */
+  /** Reads the Estate registry (defaults to the node's read relay for its chain). */
   reader?: ChainReader;
   /** The page moved to another asset or listing since this dialog opened: it asks for review again instead of buying. */
   changed?: boolean;
@@ -86,28 +85,8 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   // Each Buy press is a confirmation with a review token of its own (`@shop/model/review`): revoked for good on the first
   // change of the listing, and when the dialog goes. The approval and the sale each read it right before the wallet is asked.
   const attempts = useReviewAttempts(changed);
-  // An Estate is bought bound to the composition the page shows: its registry fingerprint and parcels, read on open.
-  const estate = landCategoryOf(contractAddress)?.category === "estate";
-  const [read, setRead] = useState<EstateAsShown | "reading" | "failed">("reading");
-  // The parcels this opening was about: a page read again under the dialog is another review (`changed`).
-  const [shownParcels] = useState(parcels ?? []);
-  useEffect(() => {
-    if (!estate) return;
-    const ctrl = new AbortController();
-    let r: ChainReader;
-    try {
-      r = reader ?? rpcReader(order.chainId);
-    } catch {
-      setRead("failed");
-      return;
-    }
-    readEstateAsShown(r, contractAddress, tokenId, shownParcels, ctrl.signal).then(
-      (now) => !ctrl.signal.aborted && setRead(now),
-      () => !ctrl.signal.aborted && setRead("failed"),
-    );
-    return () => ctrl.abort();
-  }, [estate, reader, order.chainId, contractAddress, tokenId, shownParcels]);
-  const composition = typeof read === "object" ? read : null;
+  // An Estate is bought bound to the composition the page shows: its registry fingerprint, read with its parcels.
+  const estate = useEstateAsShown({ contractAddress, tokenId, parcels, reader });
   const chainId = order.chainId as ChainId;
   const network = chainLabel(chainId);
   const price = BigInt(order.price) as ManaWei;
@@ -118,12 +97,8 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     ? "Connect a web3 wallet with MANA to buy this."
     : wallet.accountMismatch
       ? "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it."
-      : estate && read === "failed"
-        ? "We couldn't read this Estate's parcels to confirm what you are buying. Try again in a moment."
-        : estate && !composition
-          ? "Reading this Estate's parcels…"
-          : null;
-  const ready = !changed && !blocked && (!estate || !!composition?.asShown) && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
+      : estate.blocked;
+  const ready = !changed && !blocked && !estate.changed && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
   const busy = phase.kind === "working";
   // The MANA that pays, on the order's network: the head's balance.
   const mana = useManaBalance(provider ? wallet.account : null, chainId);
@@ -142,7 +117,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
         provider,
         review: attempts.begin(),
         order: { contractAddress, tokenId, price: order.price, chainId: order.chainId, marketplaceAddress: order.marketplaceAddress },
-        ...(estate && composition ? { fingerprint: composition.fingerprint } : {}),
+        ...(estate.fingerprint ? { fingerprint: estate.fingerprint } : {}),
         onPhase: (step) => setPhase({ kind: "working", step }),
         onSubmitted: (h) => {
           sent = h;
@@ -184,7 +159,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   const switching = wallet.pendingChainId !== null;
   if (typeof document === "undefined") return null;
   // Nothing to buy here any more: the same screen an email account gets (EthereumPay.tsx).
-  if (composition && !composition.asShown) return <ShopEthereumNotice reason="estate-changed" onClose={onClose} />;
+  if (estate.changed) return <ShopEthereumNotice reason="estate-changed" onClose={onClose} />;
   return createPortal(
     <DialogShell
       title={phase.kind === "success" ? "Purchase complete!" : phase.kind === "error" ? "Oops! Something went wrong" : "Buy Item"}

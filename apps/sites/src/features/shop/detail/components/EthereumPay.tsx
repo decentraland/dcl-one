@@ -81,13 +81,21 @@ const seenFailures = new WeakSet<object>();
 
 /** Each opening is a purchase of the listing as the page holds it then; a closed one stays only while it is followed. */
 export default function EthereumPay({ open, ...props }: EthereumPayProps) {
-  const [session, setSession] = useState<{ id: number; open: boolean; props: Omit<EthereumPayProps, "open"> }>({ id: 0, open, props });
-  if (open !== session.open) setSession(open ? { id: session.id + 1, open, props } : { ...session, open });
+  const { account } = useShopWallet();
+  const [session, setSession] = useState<{ id: number; open: boolean; account: string | null; props: Omit<EthereumPayProps, "open"> }>({ id: 0, open, account, props });
+  // Another account signed in: the dialog closes, and what this one opened it on stays with it. Signed out, it says so.
+  const left = account !== null && session.account !== null && account !== session.account;
+  if (open !== session.open || (left && !open)) setSession(open || left ? { id: session.id + 1, open, account, props } : { ...session, open });
+  const { onClose } = props;
+  useEffect(() => {
+    if (open && left) onClose();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per account that leaves it open
+  }, [open, left]);
   return (
     <PaySession
       key={session.id}
       {...session.props}
-      open={open}
+      open={open && !left}
       changed={!!props.gone || listingKey(props.listing) !== listingKey(session.props.listing)}
       onClose={props.onClose}
       onBought={props.onBought}
@@ -154,7 +162,7 @@ function useListedPurchase({ item, token, listing, manaQuote, loadTrade = fetchT
   retry?: () => void;
 } {
   const tradeId = listing?.tradeId ?? null;
-  const estate = listing !== null && tradeId === null && landCategoryOf(listing.contractAddress)?.category === "estate";
+  const estate = listing !== null && landCategoryOf(listing.contractAddress)?.category === "estate";
   // Read for each opening and never kept: what is bought is what the node and the registry say now.
   const trade = useQuery({ queryKey: ["ethereum-pay-trade", tradeId], queryFn: () => loadTrade(tradeId!), enabled: tradeId !== null, staleTime: 0, gcTime: 0, retry: false, refetchOnWindowFocus: false });
   const now = useQuery({
@@ -167,14 +175,14 @@ function useListedPurchase({ item, token, listing, manaQuote, loadTrade = fetchT
     refetchOnWindowFocus: false,
   });
   if (listing === null) return { purchase: null, fault: null };
-  if (tradeId !== null) {
-    if (trade.isError) return { purchase: null, fault: "listing-unread", retry: () => void trade.refetch() };
-    if (!trade.data) return { purchase: null, fault: null };
-    const fault = tradeFault(trade.data, listing, manaQuote != null);
-    return fault ? { purchase: null, fault } : { purchase: { kind: "trade", trade: trade.data, manaQuote: manaQuote ?? null, item }, fault: null };
-  }
-  if (estate && !now.data) return now.isError ? { purchase: null, fault: "estate-unread", retry: () => void now.refetch() } : { purchase: null, fault: null };
-  if (estate && !now.data?.asShown) return { purchase: null, fault: "estate-changed" };
+  if (trade.isError) return { purchase: null, fault: "listing-unread", retry: () => void trade.refetch() };
+  const fault = trade.data ? tradeFault(trade.data, listing, manaQuote != null) : null;
+  if (fault) return { purchase: null, fault };
+  // Sold by an order or by a trade, an Estate has to be the one on the page.
+  if (estate && now.isError) return { purchase: null, fault: "estate-unread", retry: () => void now.refetch() };
+  if (estate && now.data && !now.data.asShown) return { purchase: null, fault: "estate-changed" };
+  if ((tradeId !== null && !trade.data) || (estate && !now.data)) return { purchase: null, fault: null };
+  if (trade.data) return { purchase: { kind: "trade", trade: trade.data, manaQuote: manaQuote ?? null, item }, fault: null };
   const { chainId, contractAddress, tokenId, price, marketplaceAddress } = listing;
   const order = { contractAddress, tokenId, price: price.toString(), chainId, marketplaceAddress };
   return { purchase: { kind: "legacy", order, fingerprint: now.data?.fingerprint ?? null, item }, fault: null };
@@ -228,7 +236,11 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
   const funding = useFunding({
     account: open && capable ? account : null,
     free: view.send ? view.send.kind === "fee-moved" : !(reviewing && view.review),
-    refresh: view.refresh,
+    // What there is now is told by the checks, also where the fee moved over a review.
+    refresh: () => {
+      setReviewing(false);
+      view.refresh();
+    },
   });
   const wait = () => {
     if (!view.mustStayOpen) onClose();
