@@ -215,6 +215,7 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
             <>
               {isMint ? (
                 <QuantityStepper
+                  size="sm"
                   value={quantity}
                   onChange={onQuantity}
                   max={max ?? undefined}
