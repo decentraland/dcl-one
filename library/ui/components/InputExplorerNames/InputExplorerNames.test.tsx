@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import '@testing-library/jest-dom/vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -31,11 +33,27 @@ describe('when InputExplorerNames takes the hud appearance', () => {
     expect(screen.getByRole('textbox', { name: 'Find debug controls' })).toBeInTheDocument()
   })
 
-  it('should mark the control size, the box and type of the Dropdown control', () => {
+  it('should mark the control size, the box and type of the compact white Dropdown trigger', () => {
     render(<InputExplorerNames appearance="hud" label="Profession" variant="light" fieldSize="control" />)
     const field = screen.getByRole('textbox', { name: 'Profession' })
     expect(field.className).toMatch(/hudControl/)
     expect(field.className).not.toMatch(/hudLarge/)
+  })
+
+  it('should ring a focused control field in white off its edge, and in red only while invalid', () => {
+    const sheet = readFileSync(join(process.cwd(), 'components/InputExplorerNames/InputExplorerNames.module.css'), 'utf8')
+    const rule = (selectors: string): string => {
+      const start = sheet.indexOf(`${selectors} {`)
+      return start < 0 ? '' : sheet.slice(start, sheet.indexOf('}', start))
+    }
+    const focus = rule('.hudControl:focus,\n  .hudAreaControl:focus')
+    expect(focus).toMatch(/border-color: transparent;/)
+    expect(focus).toMatch(/outline: 2px solid var\(--dcl-transparencies-white-60\);\s*outline-offset: 2px;/)
+    expect(focus).not.toContain('--dcl-feedback-error')
+    expect(rule('.hudControl.hudInvalid,\n  .hudControl.hudInvalid:focus')).toMatch(
+      /outline: 2px solid var\(--dcl-feedback-error\);\s*outline-offset: 2px;/
+    )
+    expect(rule('.hudControl::placeholder,\n  .hudAreaControl::placeholder')).toMatch(/color: var\(--dcl-neutrals-silver\);/)
   })
 
   it('should mark the light variant, the large size and an invalid value', () => {

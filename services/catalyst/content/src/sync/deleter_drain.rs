@@ -459,6 +459,43 @@ impl DeleterDrain {
     }
 }
 
+/// The owner changes queue mode offline. Check once per process without
+/// sync or once per sync lease term. A marker alone cannot stop the drain:
+/// a restore could have re-enabled triggers or brought back pending work.
+pub(super) async fn retired(pool: &PgPool) -> bool {
+    let check = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
+             SELECT FROM content.system_properties
+             WHERE key = 'deleter_queue_retired' AND value = $1
+         ) AND EXISTS (
+             SELECT FROM content.system_properties WHERE key = $2 AND value = $1
+         ) AND to_regprocedure('content.unpublish_scene_be255dae6005(text)') IS NULL
+           AND NOT EXISTS (SELECT FROM content.deleter_pending)
+           AND (SELECT count(*) = 2 AND bool_and(tgenabled = 'D'
+                    AND ((tgname = 'deployments_deleter_pending_insert' AND tgtype = 4
+                          AND tgfoid = 'content.queue_deleter_pending()'::regprocedure)
+                      OR (tgname = 'deployments_deleter_pending_update' AND tgtype = 17
+                          AND tgfoid = 'content.queue_deleter_pending_row()'::regprocedure)))
+                FROM pg_trigger WHERE tgrelid = 'content.deployments'::regclass
+                  AND tgfoid IN ('content.queue_deleter_pending()'::regprocedure,
+                                 'content.queue_deleter_pending_row()'::regprocedure))",
+    )
+    .bind(DELETER_REPAIR_VERSION.to_string())
+    .bind(DELETER_REPAIR_KEY)
+    .fetch_one(pool);
+    match tokio::time::timeout(Duration::from_secs(2), check).await {
+        Ok(Ok(retired)) => retired,
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "cannot check queue retirement, keeping deleter drain");
+            false
+        }
+        Err(_) => {
+            tracing::warn!("queue retirement check timed out, keeping deleter drain");
+            false
+        }
+    }
+}
+
 /// Whether this version's repair of older rows is recorded as done (by this
 /// version or a newer one: the marker only rises).
 pub(crate) async fn repair_done(pool: &PgPool) -> Result<bool, sqlx::Error> {
