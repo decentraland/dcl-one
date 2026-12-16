@@ -4,6 +4,8 @@
 // A drag there turns the avatar and the wheel zooms it, passed to the app from the dialog; until then a hint says so, and a
 // drag that starts on it turns the avatar too. STOP and the hint are painted above the cut: their pills alone, with the
 // page (here; the engine's avatar in-world) showing around them, at any HUD scale.
+// In the same dialog, the message steps: two buttons share their row equally, and an illustration sits where the design
+// places it.
 // jsdom has no layout or hit-testing, so this drives Chrome or Chromium.
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -57,9 +59,10 @@ async function viewport(width: number, height: number): Promise<void> {
   await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
   for (let i = 0; i < 3; i++) await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
 }
-/** What the pointer reaches at a point: the overlay itself, the page under it, or what in the dialog. */
+/** What the pointer reaches at a point: the overlay itself, the page under it, what in the dialog, or outside the card.
+ *  The card is the first group in the dialog's layers: inside the shared Modal the Shop's card is a named group. */
 const hit = (x: number, y: number) =>
-  evaluate<string>(`(() => { const el = document.elementFromPoint(${x}, ${y}); return el.hasAttribute('data-shell-dialog') ? 'overlay' : el.id === 'app' ? 'app' : el.closest('button') === (${PLAY_BUTTON}) ? 'stop' : el.closest('[role=dialog]') ? 'dialog' : el.tagName.toLowerCase() })()`);
+  evaluate<string>(`(() => { const el = document.elementFromPoint(${x}, ${y}); return el.hasAttribute('data-shell-dialog') ? 'overlay' : el.id === 'app' ? 'app' : el.closest('button') === (${PLAY_BUTTON}) ? 'stop' : el.closest('[data-shell-dialog-layers] [role=group]') ? 'dialog' : el.closest('[data-shell-dialog-layers]') ? 'outside' : el.tagName.toLowerCase() })()`);
 const frames = () => evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
 async function press(x: number, y: number): Promise<void> {
   for (const type of ["mouseMoved", "mousePressed", "mouseReleased"])
@@ -277,15 +280,170 @@ describe("the purchase dialog's avatar window", () => {
   });
 });
 
+// A dialog taller than the screen scrolls, and its scroll area cuts the window as it cuts the rest of the card. The
+// tallest Insufficient Funds (two lines of name, the simulation note) is 1033px of a 1040px cap, so here the cap is
+// lowered to make it scroll.
+describe("the purchase dialog's avatar window in a dialog that scrolls", () => {
+  /** The scroll area's box in view, and where it is scrolled to. */
+  const area = () =>
+    evaluate<{ top: number; bottom: number; scrolls: boolean }>(`(() => {
+      const scroll = document.querySelector('[data-shell-dialog-layers] [role=group]').querySelector(':scope > div');
+      const r = scroll.getBoundingClientRect();
+      return { top: r.top + scroll.clientTop, bottom: r.top + scroll.clientTop + scroll.clientHeight, scrolls: scroll.scrollHeight > scroll.clientHeight };
+    })()`);
+  const scrollTo = async (top: number) => {
+    await evaluate(`document.querySelector('[data-shell-dialog-layers] [role=group]').querySelector(':scope > div').scrollTop = ${top}`);
+    for (let i = 0; i < 3; i++) await frames();
+  };
+  /** A real drag from `at`, 30px to the right. */
+  async function drag(at: { x: number; y: number }): Promise<void> {
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at, button: "none", buttons: 0 });
+    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", ...at, button: "left", buttons: 1, clickCount: 1 });
+    for (let step = 1; step <= 3; step++) {
+      await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x + step * 10, y: at.y, button: "left", buttons: 1 });
+      await frames();
+    }
+    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: at.x + 30, y: at.y, button: "left", buttons: 0, clickCount: 1 });
+    await frames();
+  }
+  beforeAll(async () => {
+    await evaluate("document.querySelector('[data-shell-dialog-layers] [role=group]').style.maxHeight = '450px'");
+    await scrollTo(0);
+  });
+  afterAll(async () => {
+    await scrollTo(0);
+    await evaluate("document.querySelector('[data-shell-dialog-layers] [role=group]').style.maxHeight = ''");
+    for (let i = 0; i < 3; i++) await frames();
+  });
+
+  it("opens and paints only the window's part in view, and leaves the rest of it to the press outside the card", async () => {
+    const a = await area();
+    expect(a.scrolls).toBe(true);
+    const w = await avatarWindow();
+    const stop = await playButton();
+    // The window runs past the scroll area's bottom edge, STOP with it.
+    expect(w.y + w.height).toBeGreaterThan(a.bottom + 40);
+    expect(stop.y).toBeGreaterThan(a.bottom);
+    const x = w.x + w.width / 2;
+    // Open above the edge, its cut there straight; its own corners still round.
+    expect(await hit(x, a.bottom - 8)).toBe("overlay");
+    expect(await hit(w.x + 1, a.bottom - 1)).toBe("overlay");
+    expect(await hit(w.x + 1, w.y + 1)).toBe("dialog");
+    // Past the edge, the scrim is drawn over the window's rest, and STOP's paint is not.
+    expect(await hit(x, a.bottom + 8)).toBe("outside");
+    const open = await pixel(Math.round(w.x + 20), Math.round(w.y + 60));
+    const row = Math.round(stop.y + stop.height / 2);
+    const scrim = await pixel(Math.round(w.x + 20), row);
+    expect(scrim).not.toBe(open);
+    expect(await pixel(Math.round(stop.x + stop.width / 2), row)).toBe(scrim);
+    // A drag there turns nothing: it is a press outside the card, as anywhere past its edge (which this step, unlike
+    // Insufficient Funds, closes on: the dialog stays).
+    await evaluate("window.hands = []");
+    const closes = await evaluate<number>("window.closes");
+    await drag({ x: x - 40, y: a.bottom + 16 });
+    expect(await evaluate("window.hands")).toEqual([]);
+    expect(await evaluate("window.pressedOn")).not.toBe("overlay");
+    expect(await evaluate("window.closes")).toBe(closes);
+    expect(await evaluate("window.appPresses")).toBe(0);
+    // Above the edge, it turns the avatar.
+    await drag({ x: x - 40, y: a.bottom - 40 });
+    expect(await evaluate<Array<{ dx: number }>>("window.hands.reduce((total, h) => total + h.dx, 0)")).toBe(30);
+  });
+
+  it("takes STOP only in its part in view: past the edge no hover, no hand, no press let go there; a drag under way keeps on", async () => {
+    await scrollTo(0);
+    const before = await playButton();
+    // The scroll area's edge through STOP's middle.
+    await scrollTo(before.y + before.height / 2 - (await area()).bottom);
+    const a = await area();
+    const stop = await stopPaint();
+    expect(stop.y).toBeLessThan(a.bottom - 6);
+    expect(stop.y + stop.height).toBeGreaterThan(a.bottom + 6);
+    const shown = { x: stop.x + stop.width / 2, y: a.bottom - 6 };
+    const hidden = { x: shown.x, y: a.bottom + 6 };
+    const hovered = () => evaluate<boolean>(`(${STOP_PAINT}).hasAttribute('data-hover')`);
+    const cursor = () => evaluate<string>("document.querySelector('[data-shell-dialog]').style.cursor");
+    const mouse = async (type: string, at: { x: number; y: number }, buttons = 0) => {
+      await page.send("Input.dispatchMouseEvent", { type, ...at, button: type === "mouseMoved" && buttons === 0 ? "none" : "left", buttons, clickCount: 1 });
+      await frames();
+    };
+    // What a pointer the overlay holds gives: the event lands on the overlay itself, wherever the pointer is.
+    const onOverlay = async (type: string, at: { x: number; y: number }) => {
+      await evaluate(`document.querySelector('[data-shell-dialog]').dispatchEvent(new PointerEvent('${type}', { clientX: ${at.x}, clientY: ${at.y}, pointerId: 7, button: 0, buttons: ${type === "pointerdown" ? 1 : 0}, bubbles: true, cancelable: true }))`);
+      await frames();
+    };
+    const closes = await evaluate<number>("window.closes");
+    const playing = await evaluate<boolean>("window.playing");
+
+    // In view, STOP's: lit, with the hand. Past the edge, the scrim's: neither.
+    await mouse("mouseMoved", shown);
+    expect(await hovered()).toBe(true);
+    expect(await cursor()).toBe("pointer");
+    await mouse("mouseMoved", hidden);
+    expect(await hovered()).toBe(false);
+    expect(await cursor()).toBe("");
+    // A press in view, let go past the edge, isn't STOP's.
+    await mouse("mouseMoved", shown);
+    await mouse("mousePressed", shown, 1);
+    await mouse("mouseMoved", hidden, 1);
+    await mouse("mouseReleased", hidden);
+    expect(await evaluate("window.playing")).toBe(playing);
+    // Nor on the overlay itself there: where the pointer is decides, not only what it landed on.
+    await mouse("mouseMoved", shown);
+    expect(await hovered()).toBe(true);
+    await onOverlay("pointermove", hidden);
+    expect(await hovered()).toBe(false);
+    await onOverlay("pointerdown", shown);
+    await onOverlay("pointerup", hidden);
+    expect(await evaluate("window.playing")).toBe(playing);
+    // A press in view is STOP's, once; and once more, back.
+    await press(shown.x, shown.y);
+    expect(await evaluate("window.playing")).toBe(!playing);
+    await press(shown.x, shown.y);
+    expect(await evaluate("window.playing")).toBe(playing);
+
+    // A drag that starts in view turns the avatar past the edge too, as it does past the window's.
+    const w = await avatarWindow();
+    await evaluate("window.hands = []");
+    const from = { x: w.x + 40, y: a.bottom - 10 };
+    await mouse("mouseMoved", from);
+    await mouse("mousePressed", from, 1);
+    for (let step = 1; step <= 3; step++) await mouse("mouseMoved", { x: from.x + step * 10, y: from.y + step * 10 }, 1);
+    await mouse("mouseReleased", { x: from.x + 30, y: from.y + 30 });
+    expect(await evaluate<number>("window.hands.reduce((total, h) => total + h.dx, 0)")).toBe(30);
+    expect(await evaluate("window.closes")).toBe(closes);
+    expect(await evaluate("window.appPresses")).toBe(0);
+    await scrollTo(0);
+  });
+
+  it("follows the scroll: scrolled past the window's top, the cut is there, and the app still frames the whole window", async () => {
+    const before = await avatarWindow();
+    const a = await area();
+    await scrollTo(before.y - a.top + 100);
+    const w = await avatarWindow();
+    // The window's top 100px are past the scroll area's top edge; its bottom is in view.
+    expect(Math.abs(w.y - (a.top - 100))).toBeLessThanOrEqual(1);
+    expect(w.y + w.height).toBeLessThan(a.bottom);
+    const x = w.x + w.width / 2;
+    expect(await hit(x, a.top + 8)).toBe("overlay");
+    expect(await hit(w.x + 1, a.top + 1)).toBe("overlay");
+    expect(await hit(w.x + 1, w.y + w.height - 1)).toBe("dialog");
+    expect(await hit(x, a.top - 8)).toBe("outside");
+    // The avatar is drawn for the whole window, part of it out of view as the rest of the card is.
+    const opened = await evaluate<Box>("window.opened");
+    for (const key of ["x", "y", "width", "height"] as const) expect(Math.abs(opened[key] - w[key])).toBeLessThan(0.5);
+  });
+});
+
 // The compact Preview dialog, so it stands clear of a 1080px window's edges: 40px above and below, the panel 24px under
 // the header, the payment options 16px under the panel and 54px each, the CTAs 24px under them. Measured between boxes,
 // so no font's metrics move it.
 describe("the purchase dialog with its payment options", () => {
   it("is laid out compact", async () => {
     await evaluate("window.showMethod()");
-    await until("document.querySelector('[role=dialog] [aria-label=\"Payment method\"]') != null");
+    await until("document.querySelector('[data-shell-dialog-layers] [aria-label=\"Payment method\"]') != null");
     const at = await evaluate<{ pad: [number, number]; underHeader: number; underPanel: number; underOptions: number; options: number[] }>(`(() => {
-      const dialog = document.querySelector('[role=dialog]');
+      const dialog = document.querySelector('[data-shell-dialog-layers] [role=group]');
       const scroll = dialog.querySelector(':scope > div');
       const header = dialog.querySelector('h2').parentElement;
       const panel = header.nextElementSibling;
@@ -312,7 +470,7 @@ describe("the purchase dialog with its payment options", () => {
     const LONG = "Golden Christmas Hat of the Winter Festival Limited Edition";
     const measure = () =>
       evaluate<{ name: number; clamped: boolean; panel: number; price: boolean; balance: boolean }>(`(() => {
-        const dialog = document.querySelector('[role=dialog]');
+        const dialog = document.querySelector('[data-shell-dialog-layers] [role=group]');
         const card = dialog.querySelector('[role=group]');
         const name = card.querySelector('[title]');
         return {
@@ -326,7 +484,7 @@ describe("the purchase dialog with its payment options", () => {
     const short = await measure();
     expect(short.clamped).toBe(false);
     await evaluate(`window.showMethod(${JSON.stringify(LONG)})`);
-    await until(`document.querySelector('[role=dialog] [role=group]')?.getAttribute('aria-label') === ${JSON.stringify(LONG)}`);
+    await until(`document.querySelector('[data-shell-dialog-layers] [role=group] [role=group]')?.getAttribute('aria-label') === ${JSON.stringify(LONG)}`);
     const long = await measure();
     // Two lines (the text's 2px top padding counted once), the rest cut off at the second.
     expect(long.name).toBeCloseTo(2 * short.name - 2, 0);
@@ -334,5 +492,51 @@ describe("the purchase dialog with its payment options", () => {
     expect(long.panel).toBe(504);
     expect(long.price).toBe(false);
     expect(long.balance).toBe(false);
+  });
+});
+
+describe("the purchase dialog's message steps", () => {
+  /** Shows a step and waits for its title. */
+  const step = async (view: object, title: string) => {
+    await evaluate(`window.showStep(${JSON.stringify(view)})`);
+    await until(`document.querySelector('[data-shell-dialog-layers] [role=group] h2')?.textContent === ${JSON.stringify(title)}`);
+  };
+
+  it("gives Confirm in your wallet's CANCEL and its loading button equal halves of the row, as any two buttons", async () => {
+    await step({ step: "wallet", close: "Cancel" }, "Confirm in your wallet");
+    const at = await evaluate<{ cancel: number; waiting: number; row: number }>(`(() => {
+      const actions = document.querySelector('[data-shell-dialog-layers] [role=group] [data-dialog-actions]');
+      const w = (el) => el.getBoundingClientRect().width;
+      return {
+        cancel: w([...actions.querySelectorAll('button')].find((b) => b.textContent === 'Cancel')),
+        waiting: w(actions.querySelector('[role=status]')),
+        row: w(actions),
+      };
+    })()`);
+    expect(at.row).toBe(472);
+    expect(at.cancel).toBe(224);
+    expect(at.waiting).toBe(224);
+  });
+
+  it("draws Purchase in progress's, Sign in to buy's and the Error modal's illustrations in the 60px slot above the title, where the design places them", async () => {
+    const illustration = () =>
+      evaluate<{ loaded: boolean; slot: [number, number]; at: [number, number, number, number] }>(`(() => {
+        const img = document.querySelector('[data-shell-dialog-layers] [role=group] [aria-hidden=true] > img');
+        const s = img.parentElement.getBoundingClientRect();
+        const r = img.getBoundingClientRect();
+        return { loaded: img.complete && img.naturalWidth > 0, slot: [s.width, s.height], at: [r.x - s.x, r.y - s.y, r.width, r.height] };
+      })()`);
+    for (const [view, title, at] of [
+      [{ step: "pending" }, "Purchase in progress", [0, 0, 60, 60]],
+      [{ step: "signIn" }, "Sign in to buy", [1, 0, 59, 61]],
+      [{ step: "failed", message: "You declined the signature.", retry: true }, "Oops! Something went wrong", [0, 0, 60, 60]],
+    ] as const) {
+      await step(view, title);
+      await until("document.querySelector('[data-shell-dialog-layers] [role=group] [aria-hidden=true] > img')?.complete");
+      const drawn = await illustration();
+      expect(drawn.loaded).toBe(true);
+      expect(drawn.slot).toEqual([60, 60]);
+      expect(drawn.at).toEqual(at);
+    }
   });
 });

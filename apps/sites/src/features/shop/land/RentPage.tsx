@@ -7,7 +7,7 @@ import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttem
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router";
 
-import { Button } from "@dcl/one-ui";
+import { Button, CheckboxLabel, InputWebCreatorTools, Radio } from "@dcl/one-ui";
 import type { ShopClient } from "@shop/api/shop";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { tokenAsset } from "@shop/model/asset";
@@ -252,17 +252,16 @@ export default function RentPage(props: RentPageProps) {
                   <fieldset className="shop-land-periods" disabled={phase.kind === "renting"}>
                     <legend>Select a rental period</legend>
                     {rental.periods.map((p, i) => (
-                      <label key={`${p.minDays}-${p.maxDays}-${i}`}>
+                      <label key={`${p.minDays}-${p.maxDays}-${i}`} className="shop-land-period">
                         <span>
                           {p.maxDays} days
                           <small>
                             From {shortDateText(now)} to {shortDateText(now + p.maxDays * DAY_MS)} · <Mana wei={p.pricePerDay} suffix="/day" />
                           </small>
                         </span>
-                        <span>
-                          <Mana wei={pricePerRent(p)} />{" "}
-                          <input
-                            type="radio"
+                        <span className="shop-land-period__price">
+                          <Mana wei={pricePerRent(p)} />
+                          <Radio
                             name="shop-rent-period"
                             aria-label={`${p.maxDays} days`}
                             checked={periodIndex === i}
@@ -469,32 +468,22 @@ function ConfirmRent({
         <Mana wei={total} />.
       </p>
       <p>Please re-enter the price and the address who will have the operator permission to operate the LAND:</p>
-      <label>
-        Price (MANA)
-        <input className="shop-land-input" inputMode="decimal" placeholder={totalText} value={price} onChange={(e) => setPrice(e.target.value.replace(/[^0-9.]/g, ""))} />
-      </label>
-      <label>
-        Operator address
-        <input
-          className="shop-land-input"
-          value={operator}
-          disabled={self}
-          aria-invalid={!operatorValid}
-          onChange={(e) => setOperator(e.target.value.trim())}
-        />
-        {!operatorValid ? <small role="alert">Please insert a valid address</small> : null}
-      </label>
-      <label className="shop-land-check">
-        <input
-          type="checkbox"
-          checked={self}
-          onChange={() => {
-            setSelf((s) => !s);
-            setOperator(self ? "" : account);
-          }}
-        />{" "}
-        I will be the operator of this LAND
-      </label>
+      <InputWebCreatorTools label="Price (MANA)" inputMode="decimal" placeholder={totalText} value={price} onChange={(e) => setPrice(e.target.value.replace(/[^0-9.]/g, ""))} />
+      <InputWebCreatorTools
+        label="Operator address"
+        value={operator}
+        disabled={self}
+        error={operatorValid ? undefined : "Please insert a valid address"}
+        onChange={(e) => setOperator(e.target.value.trim())}
+      />
+      <CheckboxLabel
+        label="I will be the operator of this LAND"
+        checked={self}
+        onCheckedChange={(on) => {
+          setSelf(on);
+          setOperator(on ? account : "");
+        }}
+      />
       <div className="shop-land-actions">
         <Button size="md" type="submit" disabled={!priceMatches || !operatorValid}>
           Confirm

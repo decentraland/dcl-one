@@ -18,6 +18,7 @@ path = "src/main.rs"
 catalyst-shared = { path = "../shared" }
 dcl-auth.workspace = true
 dcl-http.workspace = true
+dcl-metrics.workspace = true
 tokio.workspace = true
 axum.workspace = true
 reqwest.workspace = true

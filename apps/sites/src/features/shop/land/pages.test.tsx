@@ -637,6 +637,45 @@ describe("/shop/lands", () => {
     }
   });
 
+  it("keeps the focus on the view switch through its arrows, and leaves it alone when the view changes otherwise", async () => {
+    const user = userEvent.setup();
+    let navigate!: ReturnType<typeof useNavigate>;
+    const Probe = () => ((navigate = useNavigate()), null);
+    render(
+      <ShopHarness session="web3" path="/shop/lands" route="/shop/lands">
+        <button>Elsewhere</button>
+        <Probe />
+        <LandsPage client={stubClient({ "GET /shop-api/v1/nfts": nfts([]) })} loadTiles={() => new Promise(() => {})} />
+      </ShopHarness>,
+    );
+    const shown = async (name: string) => {
+      await waitFor(() => expect(screen.getByRole("radio", { name })).toBeChecked());
+      expect(within(screen.getByRole("radiogroup", { name: "View" })).getAllByRole("radio").filter((r) => r.tabIndex === 0)).toEqual([screen.getByRole("radio", { name })]);
+      return screen.getByRole("radio", { name });
+    };
+    // The page opens without taking the focus.
+    const grid = await shown("Grid");
+    expect(document.body).toHaveFocus();
+    act(() => grid.focus());
+    await user.keyboard("{ArrowRight}");
+    expect(await shown("Map")).toHaveFocus();
+    await user.keyboard("{ArrowLeft}");
+    expect(await shown("Grid")).toHaveFocus();
+    await user.keyboard("{ArrowRight}");
+    expect(await shown("Map")).toHaveFocus();
+
+    // Back changes the view with nothing focused, and then with the focus elsewhere: the switch doesn't take it.
+    act(() => (document.activeElement as HTMLElement).blur());
+    act(() => void navigate(-1));
+    await shown("Grid");
+    expect(document.body).toHaveFocus();
+    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+    act(() => elsewhere.focus());
+    act(() => void navigate(1));
+    await shown("Map");
+    expect(elsewhere).toHaveFocus();
+  });
+
   it("shows the atlas image while the map waits for its tiles", async () => {
     renderLands("web3", "/shop/lands?isMap=true", {}, () => new Promise(() => {}));
     const map = await screen.findByRole("region", { name: /LAND map: drag/ });

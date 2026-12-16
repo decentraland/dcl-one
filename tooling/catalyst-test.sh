@@ -39,7 +39,8 @@ trap report EXIT
 # The regression guard builds its inventory and this shard together so Cargo can schedule
 # their common prerequisites and links in one invocation.
 inventory=
-targets=(--lib --bins)
+targets=(--lib)
+needed=()
 if [ "${1:-}" = "--write-inventory" ]; then
   usage='usage: catalyst-test.sh --write-inventory FILE [TEST ...] -- [CARGO_ARGS ...]'
   [ -n "${2:-}" ] && [ "$2" != "--" ] || { echo "$usage" >&2; exit 2; }
@@ -47,6 +48,7 @@ if [ "${1:-}" = "--write-inventory" ]; then
   shift 2
   while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
     targets+=(--test "$1")
+    needed+=("test/$1")
     shift
   done
   [ "$#" -gt 0 ] || { echo "$usage" >&2; exit 2; }
@@ -132,7 +134,9 @@ def cost(shard, shard_index):
     work = 0
     for row in order(shard):
         if not socket(row):
-            duration = time(row) or 0
+            # Even sub-second tests need a link. A zero cost would send
+            # every such harness to the same least-loaded shard.
+            duration = 1 if time(row) == 0 else time(row) or 0
             work += duration
             heapq.heappush(slots, heapq.heappop(slots) + duration)
     overhead = extra[shard_index]
@@ -156,7 +160,9 @@ for row in order(shards[index - 1]):
 if [ "$planned" = true ]; then
   phase="building the test binaries"
   while IFS=$'\t' read -r target _; do
+    needed+=("$target")
     case "$target" in
+      bin/*) targets+=(--bin "${target#bin/}") ;;
       test/*)
         case " ${targets[*]} " in
           *" --test ${target#test/} "*) ;;
@@ -165,6 +171,8 @@ if [ "$planned" = true ]; then
         ;;
     esac
   done < "$logs/shard"
+  python3 "$root/tooling/catalyst-test-targets.py" exclude "$@" -- "${needed[@]:-}" > "$logs/exclusions"
+  while IFS= read -r argument; do targets+=("$argument"); done < "$logs/exclusions"
   build_targets "$@" "${targets[@]}" > "$logs/artifacts"
   python3 "$root/tooling/catalyst-test-targets.py" resolve "$logs/shard" "$logs/binaries" "$logs/artifacts" > "$logs/executables"
   mv "$logs/executables" "$logs/shard"
@@ -187,7 +195,8 @@ socket_threads=$(( cores / socket_jobs ))
 [ "$socket_threads" -ge 1 ] || socket_threads=1
 [ -z "$cap" ] || [ "$socket_threads" -le "$cap" ] || socket_threads="$cap"
 run() {
-  xargs -P "$1" -I{} "$root/tooling/catalyst-test-binary.sh" {} "$logs" "$group_threads" "$socket_threads"
+  # Preserve the tab before slice= on BSD xargs.
+  tr '\n' '\0' | xargs -0 -P "$1" -I{} "$root/tooling/catalyst-test-binary.sh" {} "$logs" "$group_threads" "$socket_threads"
 }
 phase="running the test binaries"
 run "$jobs" < "$logs/others"

@@ -1,14 +1,20 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { BOOK } from "@shop/payment/fixtures";
 import { LISTS, list, MANA } from "@/features/shop/market/fixtures";
-import { DEFAULT_LIST_ID } from "@shop/market/lib/favorites";
+import { DEFAULT_LIST_ID, fetchListPicks, getList } from "@shop/market/lib/favorites";
+import { fetchCatalogByIds } from "@shop/market/lib/catalog";
+import { rarityMedia } from "@shop/discovery/lib/rarity";
 import { createFavoritesStore } from "@/features/shop/market/store/favorites";
-import { fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
-import { mountShop } from "./market-test-harness";
+import { fakeWallet, type FakeReply, type FakeRoute } from "@/features/shop/market/testing";
+import { mountShop, testIdentity } from "./market-test-harness";
+import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
+import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { RouterProvider } from "react-router";
 
 const catalogRow = (itemId: string, over: Record<string, unknown> = {}) => ({
   id: `${BOOK.collection}-${itemId}`,
@@ -58,9 +64,56 @@ describe("My favorites", () => {
     expect(within(rows[0]!).getByText("Private")).toBeInTheDocument();
     expect(within(rows[1]!).getByText("Shared")).toBeInTheDocument();
     expect(m.shop.requests.find((r) => r.url.pathname === "/shop-api/v1/lists")?.signed).toBe(true);
+    // A host's own query client holds the page's reads.
+    expect(m.client.getQueryCache().findAll({ queryKey: ["favorite-lists"] })).not.toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Create a list" }));
     fireEvent.click(await screen.findByRole("button", { name: "Create list" }));
     expect(await screen.findByText("Give the list a name.")).toBeInTheDocument();
+  });
+
+  it("a list card draws only the previews the catalogue returns with a picture, each over its rarity", async () => {
+    const [seven, eight, nine] = [7, 8, 9].map((n) => `${BOOK.collection}-${n}`);
+    const shown = { ...LISTS[1]!, previewOfItemIds: [seven!, eight!, nine!] };
+    const none = { ...LISTS[2]!, previewOfItemIds: [eight!, nine!] };
+    // 7 comes back with a picture, 8 without one, and 9 not at all.
+    const pictures: FakeRoute = {
+      method: "GET",
+      path: /^\/v3\/catalog\/items$/,
+      reply: ({ url }) => ({
+        body: {
+          data: url.searchParams
+            .getAll("id")
+            .filter((id) => !id.endsWith("-9"))
+            .map((id) => catalogRow(id.split("-")[1]!, id.endsWith("-7") ? { thumbnail: "https://peer.example/t7.png", rarity: "epic" } : {})),
+          total: 2,
+        },
+      }),
+    };
+    mountShop({ path: "/shop/my-favorites?tab=lists", who: "web3", routes: [picks([]), pictures, { method: "GET", path: /^\/v1\/lists$/, reply: () => ({ body: { ok: true, data: { results: [LISTS[0]!, shown, none], total: 3 } } }) }] });
+    const rows = await screen.findAllByTestId("shop-list-row");
+    await waitFor(() => expect(within(rows[0]!).getAllByTestId("coll-thumb-cell")).toHaveLength(1));
+    const [cell] = within(rows[0]!).getAllByTestId("coll-thumb-cell");
+    const epic = document.createElement("span");
+    epic.style.backgroundImage = rarityMedia("epic");
+    expect(cell!.style.backgroundImage).toBe(epic.style.backgroundImage);
+    expect(cell!.querySelector("img")).not.toBeNull();
+    expect(within(rows[1]!).queryByTestId("coll-thumb-cell")).toBeNull();
+  });
+
+  it("a host without a query client: the Saved tab, then the Lists tab, each read through the page's own client", async () => {
+    const { shopFavorites } = await import("@/features/shop/market/store/favorites");
+    shopFavorites.reloadFor(null);
+    const m = mountShop({
+      path: "/shop/my-favorites",
+      who: "web3",
+      hostQueryClient: false,
+      routes: [picks([`${BOOK.collection}-7`]), catalog, { method: "GET", path: /^\/v1\/lists$/, reply: () => ({ body: { ok: true, data: { results: LISTS, total: 3 } } }) }],
+    });
+    expect(await screen.findAllByTestId("shop-item-card")).toHaveLength(1);
+    await act(() => m.router.navigate("/shop/my-favorites?tab=lists"));
+    const rows = await screen.findAllByTestId("shop-list-row");
+    expect(rows.map((r) => within(r).getByRole("link").textContent)).toEqual(["Winter fits", "Party pack"]);
+    expect(m.client.getQueryCache().getAll()).toHaveLength(0);
   });
 
   it("saves an item into several lists with one bulk pick of the difference", async () => {
@@ -77,13 +130,45 @@ describe("My favorites", () => {
         { method: "POST", path: /^\/v1\/picks\//, reply: () => ({ body: { ok: true, data: { pickedByUser: true } } }) },
       ],
     });
-    fireEvent.click(await screen.findByRole("button", { name: "Add to a list" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add to list" }));
     const picker = await screen.findByTestId("shop-save-to-lists");
     fireEvent.click(await within(picker).findByRole("checkbox", { name: /Winter fits/ }));
     fireEvent.click(within(picker).getByRole("checkbox", { name: /Favorites/ }));
     fireEvent.click(within(picker).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(m.shop.requests.find((r) => r.method === "POST")?.body).toEqual({ pickedFor: ["list-private"], unpickedFrom: [DEFAULT_LIST_ID] }));
     expect(m.shop.requests.find((r) => r.url.pathname === "/shop-api/v1/lists")?.url.searchParams.get("itemId")).toBe(key);
+  });
+
+  it("offers Add to cart beside Add to list only on a Polygon item its creator sells in Credits, and adds its listing", async () => {
+    const { shopFavorites } = await import("@/features/shop/market/store/favorites");
+    const { shopCart } = await import("@dcl/one-ui/apps/shop/wallet-account");
+    shopFavorites.reloadFor(null);
+    shopCart.clear();
+    const ids = ["7", "8", "9", "10"].map((n) => `${BOOK.collection}-${n}`);
+    const rows: Record<string, Record<string, unknown>> = {
+      "7": { tradeId: "trade-7" },
+      "8": { tradeId: "trade-8", priceCredits: null },
+      "9": { tradeId: "trade-9", chainId: 1, network: "ETHEREUM" },
+      "10": { tradeId: null },
+    };
+    mountShop({
+      path: "/shop/my-favorites",
+      who: "web3",
+      routes: [
+        picks(ids),
+        { method: "GET", path: /^\/v3\/catalog\/items$/, reply: ({ url }) => ({ body: { data: url.searchParams.getAll("id").map((id) => catalogRow(id.split("-")[1]!, rows[id.split("-")[1]!])), total: 4 } }) },
+      ],
+    });
+    const cards = await screen.findAllByTestId("shop-item-card");
+    expect(cards).toHaveLength(4);
+    const card = (name: string) => cards.find((c) => within(c).queryByText(name))!;
+    const cart = within(card("Item 7")).getByRole("button", { name: "Add to cart: Item 7" });
+    expect(within(card("Item 7")).getByRole("button", { name: "Add to list" })).toBeInTheDocument();
+    for (const name of ["Item 8", "Item 9", "Item 10"]) expect(within(card(name)).queryByTestId("card-cart")).toBeNull();
+    fireEvent.click(cart);
+    await waitFor(() => expect(shopCart.getSnapshot().lines).toHaveLength(1));
+    expect(shopCart.getSnapshot().lines[0]).toMatchObject({ listing: { tradeId: "trade-7" }, quantity: 1, provenance: { source: "favorites" } });
+    shopCart.clear();
   });
 
   it("signed out: favorites from this browser, and a toggle stays local", () => {
@@ -155,10 +240,496 @@ describe("One list: a private list is never rendered to another account", () => 
     expect(await screen.findByRole("heading", { name: "Winter fits" })).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: "Remove from list" }));
     await waitFor(() => expect(m.shop.requests.some((r) => r.method === "POST" && (r.body as { unpickedFrom?: string[] })?.unpickedFrom?.[0] === "list-private")).toBe(true));
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit list" }));
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Winter 2026" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(m.shop.requests.find((r) => r.method === "PUT")?.body).toEqual({ name: "Winter 2026", private: true, description: "Only for me" }));
+  });
+
+  it("removing the last item refreshes My lists too: back on the lists at once, the card counts 0 items and draws no removed artwork", async () => {
+    const wallet = fakeWallet();
+    const item = `${BOOK.collection}-7`;
+    let removed = false;
+    const own = () => ({ ...privateList, userAddress: wallet.address, itemsCount: removed ? 0 : 1, previewOfItemIds: removed ? [] : [item] });
+    const m = mountShop({
+      path: "/shop/my-favorites?tab=lists",
+      who: "web3",
+      wallet,
+      routes: [
+        { method: "GET", path: /^\/v1\/lists$/, reply: () => ({ body: { ok: true, data: { results: [own()], total: 1 } } }) },
+        { method: "GET", path: /^\/v1\/lists\/list-private$/, reply: () => ({ body: { ok: true, data: own() } }) },
+        { method: "GET", path: /^\/v1\/lists\/[^/]+\/picks$/, reply: () => ({ body: { ok: true, data: { results: removed ? [] : [{ itemId: item, createdAt: 1 }], total: removed ? 0 : 1 } } }) },
+        { method: "GET", path: /^\/v3\/catalog\/items$/, reply: ({ url }) => ({ body: { data: url.searchParams.getAll("id").map((id) => catalogRow(id.split("-")[1]!, { thumbnail: "https://example.com/item-7.png" })), total: 1 } }) },
+        { method: "POST", path: /^\/v1\/picks\//, reply: () => { removed = true; return { body: { ok: true, data: { pickedByUser: false } } }; } },
+      ],
+    });
+    // The Shop's own client keeps data fresh for 30 s, so going back reads the cache unless the removal invalidated it.
+    m.client.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false, staleTime: 30_000 } });
+    const row = await screen.findByTestId("shop-list-row");
+    await waitFor(() => expect(row.querySelector("img")).not.toBeNull());
+    expect(row).toHaveTextContent("1 item");
+    expect(within(row).getByRole("link")).toHaveAttribute("href", "/shop/my-favorites/list-private");
+    // In-app navigation, as the card's link does: the same client and cache.
+    await act(() => m.router.navigate("/shop/my-favorites/list-private"));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove from list" }));
+    fireEvent.click(screen.getByRole("link", { name: "Back to my lists" }));
+    await waitFor(() => expect(screen.getByTestId("shop-list-row")).toHaveTextContent("0 items"));
+    expect(screen.getByTestId("shop-list-row").querySelector("img")).toBeNull();
+  });
+
+  /** The owner's list page with one item, whose unpick answers `unpick`; `removed` once an unpick succeeds. */
+  const removable = (unpick: () => FakeReply | Promise<FakeReply>, updatedAt?: (removed: boolean) => number) => {
+    const wallet = fakeWallet();
+    const item = `${BOOK.collection}-7`;
+    const state = { removed: false };
+    const own = () => ({ ...privateList, userAddress: wallet.address, ...(updatedAt ? { updatedAt: updatedAt(state.removed) } : {}) });
+    const m = mountShop({
+      path: "/shop/my-favorites/list-private",
+      who: "web3",
+      wallet,
+      routes: [
+        { method: "GET", path: /^\/v1\/lists\/list-private$/, reply: () => ({ body: { ok: true, data: own() } }) },
+        { method: "GET", path: /^\/v1\/lists\/[^/]+\/picks$/, reply: () => ({ body: { ok: true, data: { results: state.removed ? [] : [{ itemId: item, createdAt: 1 }], total: state.removed ? 0 : 1 } } }) },
+        catalog,
+        { method: "POST", path: /^\/v1\/picks\//, reply: unpick },
+      ],
+    });
+    // Each write the page sent: only unpicks of this item from this list are expected.
+    const writes = () => m.shop.requests.filter((r) => r.method !== "GET");
+    const unpicks = () => writes().filter((r) => (r.body as { unpickedFrom?: string[] })?.unpickedFrom?.[0] === "list-private");
+    return { m, state, writes, unpicks };
+  };
+
+  it("a removal that fails says why and keeps the item; pressing again retries it", async () => {
+    let attempt = 0;
+    const page = removable(() => {
+      attempt += 1;
+      if (attempt === 1) return { status: 503, body: { ok: false, error: "The service is unavailable." } };
+      page.state.removed = true;
+      return { body: { ok: true, data: { pickedByUser: false } } };
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Remove from list" }));
+    const failed = await screen.findByTestId("shop-list-remove-failed");
+    expect(failed).toHaveAttribute("role", "alert");
+    expect(failed).toHaveTextContent("Couldn't remove Item 7 from this list");
+    expect(failed).toHaveTextContent("If it's still in the list, you can try again.");
+    expect(screen.getAllByTestId("shop-item-card")).toHaveLength(1);
+    const again = screen.getByRole("button", { name: "Remove from list" });
+    expect(again).not.toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(again);
+    await waitFor(() => expect(screen.queryAllByTestId("shop-item-card")).toHaveLength(0));
+    expect(screen.queryByTestId("shop-list-remove-failed")).toBeNull();
+    expect(page.unpicks()).toHaveLength(2);
+    expect(page.writes()).toHaveLength(2);
+  });
+
+  /**
+   * The owner's list page with Items 7, 8 and 9; each unpick waits for `answer(item, reply)`, and a successful one removes
+   * it. Item 9 stays, so the list never empties: an empty list shows its empty state, not the alerts.
+   */
+  const removableThree = () => {
+    const wallet = fakeWallet();
+    const ids = ["7", "8", "9"].map((n) => `${BOOK.collection}-${n}`);
+    const removed = new Set<string>();
+    const pending = new Map<string, (reply: FakeReply) => void>();
+    const m = mountShop({
+      path: "/shop/my-favorites/list-private",
+      who: "web3",
+      wallet,
+      routes: [
+        { method: "GET", path: /^\/v1\/lists\/list-private$/, reply: () => ({ body: { ok: true, data: { ...privateList, userAddress: wallet.address } } }) },
+        {
+          method: "GET",
+          path: /^\/v1\/lists\/[^/]+\/picks$/,
+          reply: () => {
+            const left = ids.filter((id) => !removed.has(id));
+            return { body: { ok: true, data: { results: left.map((itemId) => ({ itemId, createdAt: 1 })), total: left.length } } };
+          },
+        },
+        catalog,
+        { method: "POST", path: /^\/v1\/picks\//, reply: ({ url }) => new Promise<FakeReply>((resolve) => pending.set(url.pathname.split("/").pop()!, resolve)) },
+      ],
+    });
+    const item = (n: string) => ids.find((id) => id.endsWith(`-${n}`))!;
+    /** Answers item `n`'s held unpick: a success removes it from the list, a failure keeps it. */
+    const answer = async (n: string, ok: boolean) => {
+      await waitFor(() => expect(pending.has(item(n))).toBe(true));
+      const resolve = pending.get(item(n))!;
+      pending.delete(item(n));
+      if (ok) removed.add(item(n));
+      await act(async () => resolve(ok ? { body: { ok: true, data: { pickedByUser: false } } } : { status: 503, body: { ok: false, error: "The service is unavailable." } }));
+    };
+    const card = (name: string) => screen.getAllByTestId("shop-item-card").find((c) => c.textContent?.includes(name));
+    const press = (name: string) => fireEvent.click(within(card(name)!).getByRole("button", { name: "Remove from list" }));
+    const alerts = () => screen.queryAllByTestId("shop-list-remove-failed").map((a) => a.textContent ?? "");
+    /** Item `n` leaves or comes back from elsewhere (another tab), as the next read of the list will show. */
+    const elsewhere = (n: string, listed: boolean) => (listed ? removed.delete(item(n)) : removed.add(item(n)));
+    return { m, answer, card, press, alerts, elsewhere };
+  };
+
+  it.each([
+    ["the first removal fails while the second runs", "7", "8"],
+    ["the second removal fails while the first runs", "8", "7"],
+  ])("%s: its alert names it, outlives the other's success and clears on its retry", async (_, failing, other) => {
+    const page = removableThree();
+    await screen.findAllByTestId("shop-item-card");
+    page.press("Item 7");
+    page.press("Item 8");
+    await page.answer(failing, false);
+    // The other removal is still running: the alert names only the item whose reply failed.
+    expect(page.alerts()).toHaveLength(1);
+    expect(page.alerts()[0]).toContain(`Couldn't remove Item ${failing} from this list`);
+    expect(within(page.card(`Item ${other}`)!).getByRole("button", { name: "Remove from list" })).toHaveAttribute("aria-busy", "true");
+    await page.answer(other, true);
+    await waitFor(() => expect(page.card(`Item ${other}`)).toBeUndefined());
+    // The other item's success and its disappearance leave the failed one's alert in place.
+    expect(page.alerts()).toHaveLength(1);
+    expect(page.alerts()[0]).toContain(`Couldn't remove Item ${failing} from this list`);
+    page.press(`Item ${failing}`);
+    await page.answer(failing, true);
+    await waitFor(() => expect(page.card(`Item ${failing}`)).toBeUndefined());
+    // Item 9 is still listed, so the alerts still render: the retried item's is gone.
+    expect(page.card("Item 9")).toBeDefined();
+    expect(page.alerts()).toEqual([]);
+  });
+
+  it("a failed removal's alert goes once a refreshed list no longer holds the item, and stays gone when it comes back", async () => {
+    const page = removableThree();
+    page.m.client.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false } });
+    await screen.findAllByTestId("shop-item-card");
+    page.press("Item 7");
+    await page.answer("7", false);
+    expect(page.alerts()).toHaveLength(1);
+    // Item 7 leaves from elsewhere; the next refresh (Item 8's removal) no longer lists it.
+    page.elsewhere("7", false);
+    page.press("Item 8");
+    await page.answer("8", true);
+    await waitFor(() => expect(page.card("Item 7")).toBeUndefined());
+    expect(page.alerts()).toEqual([]);
+    // It comes back: listed again, with no stale alert.
+    page.elsewhere("7", true);
+    await act(() => page.m.client.invalidateQueries({ queryKey: ["favorite-list-items"] }));
+    await waitFor(() => expect(page.card("Item 7")).toBeDefined());
+    expect(page.alerts()).toEqual([]);
+  });
+
+  it("a failed removal's alert can be dismissed on its own, the item still listed and removable", async () => {
+    const page = removableThree();
+    await screen.findAllByTestId("shop-item-card");
+    page.press("Item 7");
+    page.press("Item 8");
+    await page.answer("7", false);
+    await page.answer("8", false);
+    expect(page.alerts()).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss the alert about Item 7" }));
+    expect(page.alerts()).toHaveLength(1);
+    expect(page.alerts()[0]).toContain("Couldn't remove Item 8 from this list");
+    expect(page.card("Item 7")).toBeDefined();
+    expect(within(page.card("Item 7")!).getByRole("button", { name: "Remove from list" })).not.toHaveAttribute("aria-disabled", "true");
+  });
+
+  it.each([
+    ["the items", "picks", "shop-list-refresh-failed"],
+    ["the header", "list", "shop-list-head-refresh-failed"],
+  ])("a removal that worked keeps the page when re-reading %s fails, and its retry reads again without a second removal", async (_, which, notice) => {
+    const wallet = fakeWallet();
+    const item = `${BOOK.collection}-7`;
+    let removed = false;
+    let failing = true;
+    const failed = { status: 503, body: { ok: false, error: "The service is unavailable." } };
+    const m = mountShop({
+      path: "/shop/my-favorites/list-private",
+      who: "web3",
+      wallet,
+      routes: [
+        {
+          method: "GET",
+          path: /^\/v1\/lists\/list-private$/,
+          reply: () => (which === "list" && removed && failing ? failed : { body: { ok: true, data: { ...privateList, userAddress: wallet.address } } }),
+        },
+        {
+          method: "GET",
+          path: /^\/v1\/lists\/[^/]+\/picks$/,
+          reply: () =>
+            which === "picks" && removed && failing
+              ? failed
+              : { body: { ok: true, data: { results: removed ? [] : [{ itemId: item, createdAt: 1 }], total: removed ? 0 : 1 } } },
+        },
+        catalog,
+        { method: "POST", path: /^\/v1\/picks\//, reply: () => ((removed = true), { body: { ok: true, data: { pickedByUser: false } } }) },
+      ],
+    });
+    m.client.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false } });
+    fireEvent.click(await screen.findByRole("button", { name: "Remove from list" }));
+    const shown = await screen.findByTestId(notice);
+    // The removed item is off the page, the list is still shown (its header and its empty state), and no error page.
+    expect(screen.queryAllByTestId("shop-item-card")).toHaveLength(0);
+    expect(screen.getByTestId("shop-empty")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: privateList.name })).toBeInTheDocument();
+    expect(screen.queryByTestId("shop-list-error")).toBeNull();
+    failing = false;
+    fireEvent.click(within(shown).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByTestId(notice)).toBeNull());
+    expect(m.shop.requests.filter((r) => r.method === "POST")).toHaveLength(1);
+  });
+
+  it("a failed removal's alert belongs to its list: another list opened next shows none", async () => {
+    const wallet = fakeWallet();
+    const item = `${BOOK.collection}-7`;
+    const lists: Record<string, ReturnType<typeof list>> = {
+      "list-private": { ...privateList, userAddress: wallet.address },
+      "list-other": list({ id: "list-other", name: "Summer fits", description: "Also mine", isPrivate: true, userAddress: wallet.address }),
+    };
+    const m = mountShop({
+      path: "/shop/my-favorites/list-private",
+      who: "web3",
+      wallet,
+      routes: [
+        { method: "GET", path: /^\/v1\/lists\/list-[a-z]+$/, reply: ({ url }) => ({ body: { ok: true, data: lists[url.pathname.split("/").pop()!] } }) },
+        { method: "GET", path: /^\/v1\/lists\/[^/]+\/picks$/, reply: () => ({ body: { ok: true, data: { results: [{ itemId: item, createdAt: 1 }], total: 1 } } }) },
+        catalog,
+        { method: "POST", path: /^\/v1\/picks\//, reply: () => ({ status: 503, body: { ok: false, error: "The service is unavailable." } }) },
+      ],
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Remove from list" }));
+    expect(await screen.findByTestId("shop-list-remove-failed")).toHaveTextContent("Couldn't remove Item 7 from this list");
+    await act(() => m.router.navigate("/shop/my-favorites/list-other"));
+    expect(await screen.findByRole("heading", { name: "Summer fits" })).toBeInTheDocument();
+    await screen.findAllByTestId("shop-item-card");
+    expect(screen.queryByTestId("shop-list-remove-failed")).toBeNull();
+  });
+
+  it("a failed removal's alert belongs to its viewer: another account signed in on the same page shows none", async () => {
+    const wallet = fakeWallet();
+    const item = `${BOOK.collection}-7`;
+    // A shared list, so another account can read it too.
+    const shared = { ...privateList, isPrivate: false, userAddress: wallet.address };
+    const m = mountShop({
+      path: "/shop/my-favorites/list-private",
+      who: "web3",
+      wallet,
+      routes: [
+        { method: "GET", path: /^\/v1\/lists\/list-private$/, reply: () => ({ body: { ok: true, data: shared } }) },
+        { method: "GET", path: /^\/v1\/lists\/[^/]+\/picks$/, reply: () => ({ body: { ok: true, data: { results: [{ itemId: item, createdAt: 1 }], total: 1 } } }) },
+        catalog,
+        { method: "POST", path: /^\/v1\/picks\//, reply: () => ({ status: 503, body: { ok: false, error: "The service is unavailable." } }) },
+      ],
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Remove from list" }));
+    expect(await screen.findByTestId("shop-list-remove-failed")).toBeInTheDocument();
+    // The other account's header and items are already read and fresh, so the page draws them at once, with no loading
+    // screen in between that would remount the list on its own.
+    const other = "0x00000000000000000000000000000000000000c1";
+    m.client.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false, staleTime: 60_000 } });
+    const read = await m.client.fetchQuery({ queryKey: ["favorite-list", "list-private", other], queryFn: () => getList(m.shop.client, "list-private", other) });
+    await m.client.fetchQuery({
+      queryKey: ["favorite-list-items", "list-private", other],
+      queryFn: async () => fetchCatalogByIds((await fetchListPicks(m.shop.client, read, other, { first: 100 })).results.map((p) => p.itemId), m.shop.client),
+    });
+    // The same page, client and router, with another account's session.
+    m.rerender(
+      <QueryClientProvider client={m.client}>
+        <ShopWalletProvider host={{ ...m.host, identity: testIdentity(other) }}>
+          <ShopManaHeldContext.Provider value={null}>
+            <RouterProvider router={m.router} />
+          </ShopManaHeldContext.Provider>
+        </ShopWalletProvider>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Remove from list" })).toBeNull());
+    await screen.findAllByTestId("shop-item-card");
+    expect(screen.queryByTestId("shop-list-remove-failed")).toBeNull();
+  });
+
+  it.each([403, 404])("a list whose items read is refused (%i) stays hidden through a failed read, until a read succeeds", async (status) => {
+    const wallet = fakeWallet();
+    let picks: "seven" | "refused" | "down" | "eight" = "seven";
+    const m = mountShop({
+      path: "/shop/my-favorites/list-private",
+      who: "web3",
+      wallet,
+      routes: [
+        { method: "GET", path: /^\/v1\/lists\/list-private$/, reply: () => ({ body: { ok: true, data: { ...privateList, userAddress: wallet.address } } }) },
+        {
+          method: "GET",
+          path: /^\/v1\/lists\/[^/]+\/picks$/,
+          reply: () =>
+            picks === "refused"
+              ? { status, body: { ok: false, error: "Not found." } }
+              : picks === "down"
+                ? { status: 503, body: { ok: false, error: "The service is unavailable." } }
+                : { body: { ok: true, data: { results: [{ itemId: `${BOOK.collection}-${picks === "seven" ? 7 : 8}`, createdAt: 1 }], total: 1 } } },
+        },
+        catalog,
+      ],
+    });
+    // The header stays as it was read; only the items are read again.
+    m.client.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false, staleTime: 60_000 } });
+    const reread = () => act(() => m.client.invalidateQueries({ queryKey: ["favorite-list-items"] }));
+    await screen.findAllByTestId("shop-item-card");
+    picks = "refused";
+    await reread();
+    expect(await screen.findByTestId("shop-list-unavailable")).toBeInTheDocument();
+    expect(screen.queryAllByTestId("shop-item-card")).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "Remove from list" })).toBeNull();
+    expect(screen.queryByTestId("shop-list-refresh-failed")).toBeNull();
+    // A failed read after the refusal brings nothing back.
+    picks = "down";
+    await reread();
+    await act(async () => {});
+    expect(screen.getByTestId("shop-list-unavailable")).toBeInTheDocument();
+    expect(screen.queryAllByTestId("shop-item-card")).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "Remove from list" })).toBeNull();
+    // A read that succeeds draws what it read, and only that.
+    picks = "eight";
+    await reread();
+    await waitFor(() => expect(screen.getAllByTestId("shop-item-card")).toHaveLength(1));
+    expect(screen.getByTestId("shop-item-card")).toHaveTextContent("Item 8");
+    expect(screen.queryByTestId("shop-list-unavailable")).toBeNull();
+  });
+
+  it("a removal that succeeds after the list was refused does not bring its items back", async () => {
+    const wallet = fakeWallet();
+    let refused = false;
+    let held = false;
+    let answer!: (reply: FakeReply) => void;
+    const m = mountShop({
+      path: "/shop/my-favorites/list-private",
+      who: "web3",
+      wallet,
+      routes: [
+        { method: "GET", path: /^\/v1\/lists\/list-private$/, reply: () => ({ body: { ok: true, data: { ...privateList, userAddress: wallet.address } } }) },
+        {
+          method: "GET",
+          path: /^\/v1\/lists\/[^/]+\/picks$/,
+          reply: () =>
+            held
+              ? new Promise<FakeReply>(() => {})
+              : refused
+                ? { status: 403, body: { ok: false, error: "Forbidden." } }
+                : { body: { ok: true, data: { results: [7, 8].map((n) => ({ itemId: `${BOOK.collection}-${n}`, createdAt: 1 })), total: 2 } } },
+        },
+        catalog,
+        { method: "POST", path: /^\/v1\/picks\//, reply: () => new Promise<FakeReply>((resolve) => (answer = resolve)) },
+      ],
+    });
+    m.client.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false, staleTime: 60_000 } });
+    await waitFor(() => expect(screen.getAllByTestId("shop-item-card")).toHaveLength(2));
+    fireEvent.click(within(screen.getAllByTestId("shop-item-card")[0]!).getByRole("button", { name: "Remove from list" }));
+    await waitFor(() => expect(answer).toBeDefined());
+    refused = true;
+    await act(() => m.client.invalidateQueries({ queryKey: ["favorite-list-items"] }));
+    expect(await screen.findByTestId("shop-list-unavailable")).toBeInTheDocument();
+    // The re-read the removal asks for is held, so the page shows what the removal itself left.
+    held = true;
+    await act(async () => answer({ body: { ok: true, data: { pickedByUser: false } } }));
+    await act(async () => {});
+    expect(screen.getByTestId("shop-list-unavailable")).toBeInTheDocument();
+    expect(screen.queryAllByTestId("shop-item-card")).toHaveLength(0);
+    expect(screen.queryByTestId("shop-empty")).toBeNull();
+  });
+
+  it("a list whose header read is refused stays hidden through a failed read, and draws only new items once readable again", async () => {
+    const wallet = fakeWallet();
+    let head: "ok" | "refused" | "down" = "ok";
+    let item = 7;
+    const m = mountShop({
+      path: "/shop/my-favorites/list-private",
+      who: "web3",
+      wallet,
+      routes: [
+        {
+          method: "GET",
+          path: /^\/v1\/lists\/list-private$/,
+          reply: () =>
+            head === "refused"
+              ? { status: 404, body: { ok: false, error: "Not found." } }
+              : head === "down"
+                ? { status: 503, body: { ok: false, error: "The service is unavailable." } }
+                : { body: { ok: true, data: { ...privateList, userAddress: wallet.address } } },
+        },
+        { method: "GET", path: /^\/v1\/lists\/[^/]+\/picks$/, reply: () => ({ body: { ok: true, data: { results: [{ itemId: `${BOOK.collection}-${item}`, createdAt: 1 }], total: 1 } } }) },
+        catalog,
+      ],
+    });
+    m.client.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false, staleTime: 60_000 } });
+    const reread = () => act(() => m.client.invalidateQueries({ queryKey: ["favorite-list"] }));
+    await screen.findAllByTestId("shop-item-card");
+    head = "refused";
+    await reread();
+    expect(await screen.findByTestId("shop-list-unavailable")).toBeInTheDocument();
+    expect(screen.queryAllByTestId("shop-item-card")).toHaveLength(0);
+    head = "down";
+    await reread();
+    await act(async () => {});
+    expect(screen.getByTestId("shop-list-unavailable")).toBeInTheDocument();
+    expect(screen.queryAllByTestId("shop-item-card")).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "Remove from list" })).toBeNull();
+    // Readable again, with other picks: the items read before the refusal are never drawn.
+    head = "ok";
+    item = 8;
+    await reread();
+    await waitFor(() => expect(screen.getAllByTestId("shop-item-card")).toHaveLength(1));
+    expect(screen.getByTestId("shop-item-card")).toHaveTextContent("Item 8");
+  });
+
+  it.each([
+    ["the refresh drops the item before its removal fails", true],
+    ["its removal fails before the refresh drops it", false],
+  ])("a failed removal of an item a refresh no longer lists leaves no alert, also once it comes back: %s", async (_, refreshFirst) => {
+    const page = removableThree();
+    page.m.client.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false } });
+    await screen.findAllByTestId("shop-item-card");
+    page.press("Item 7");
+    const refresh = async () => {
+      page.elsewhere("7", false);
+      await act(() => page.m.client.invalidateQueries({ queryKey: ["favorite-list-items"] }));
+      await waitFor(() => expect(page.card("Item 7")).toBeUndefined());
+    };
+    if (refreshFirst) await refresh();
+    await page.answer("7", false);
+    if (!refreshFirst) await refresh();
+    expect(page.alerts()).toEqual([]);
+    page.elsewhere("7", true);
+    await act(() => page.m.client.invalidateQueries({ queryKey: ["favorite-list-items"] }));
+    await waitFor(() => expect(page.card("Item 7")).toBeDefined());
+    expect(page.alerts()).toEqual([]);
+  });
+
+  it("a second press while the removal runs sends nothing: one unpick, its button busy until it settles", async () => {
+    let answer!: (reply: FakeReply) => void;
+    const page = removable(() => new Promise<FakeReply>((resolve) => (answer = resolve)));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove from list" }));
+    await waitFor(() => expect(page.unpicks()).toHaveLength(1));
+    const busy = screen.getByRole("button", { name: "Remove from list" });
+    expect(busy).toHaveAttribute("aria-disabled", "true");
+    expect(busy).toHaveAttribute("aria-busy", "true");
+    fireEvent.click(busy);
+    fireEvent.click(busy);
+    await act(async () => {});
+    expect(page.writes()).toHaveLength(1);
+    page.state.removed = true;
+    await act(async () => answer({ body: { ok: true, data: { pickedByUser: false } } }));
+    await waitFor(() => expect(screen.queryAllByTestId("shop-item-card")).toHaveLength(0));
+    expect(page.writes()).toHaveLength(1);
+  });
+
+  it("a removal refreshes the header's Last updated, staying on the list", async () => {
+    const now = Date.now();
+    const page = removable(
+      () => {
+        page.state.removed = true;
+        return { body: { ok: true, data: { pickedByUser: false } } };
+      },
+      (removed) => (removed ? now : now - 2 * 86_400_000),
+    );
+    // The Shop's own client keeps data fresh for 30 s, so the header reads its cache unless the removal invalidated it.
+    page.m.client.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false, staleTime: 30_000 } });
+    expect(await screen.findByText(/2 days ago/)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Remove from list" }));
+    expect(await screen.findByText(/less than a minute ago/)).toBeInTheDocument();
+    expect(screen.queryByText(/2 days ago/)).toBeNull();
+    expect(screen.getByRole("heading", { name: "Winter fits" })).toBeInTheDocument();
   });
 
   it("a shared list is readable by any web3 visitor, without edit controls", async () => {
@@ -169,7 +740,7 @@ describe("One list: a private list is never rendered to another account", () => 
     });
     expect(await screen.findByRole("heading", { name: "Party pack" })).toBeInTheDocument();
     expect(await screen.findAllByTestId("shop-item-card")).toHaveLength(1);
-    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit list" })).toBeNull();
     expect(screen.getByRole("button", { name: "Copy link" })).toBeInTheDocument();
   });
 

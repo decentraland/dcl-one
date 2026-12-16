@@ -39,27 +39,6 @@
   margin: 0 auto 48px;
 }
 
-.shop-cart__back {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: #ecebed;
-  font: inherit;
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-  cursor: pointer;
-  transition: color 0.15s ease;
-}
-
-.shop-cart__back:hover {
-  color: #fcfcfc;
-}
-
 .shop-cart__inner {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -209,45 +188,6 @@
   line-height: 1.57;
 }
 
-.shop-cart__fitting {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  height: 40px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.2);
-  color: #fcfcfc;
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 24px;
-  letter-spacing: 0.46px;
-  text-transform: uppercase;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background 0.15s ease,
-    filter 0.15s ease;
-}
-
-@media (hover: hover) {
-  .shop-cart__fitting:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.3);
-  }
-}
-
-.shop-cart__fitting:active:not(:disabled) {
-  filter: brightness(0.97);
-}
-
-.shop-cart__fitting:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
 .shop-cart__lines {
   display: flex;
   flex-direction: column;
@@ -259,26 +199,6 @@
   display: flex;
   gap: 20px;
   margin-top: 16px;
-}
-
-.shop-cart__clear {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--shop-gray-4, #cfcdd4);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.shop-cart__clear:hover:not(:disabled) {
-  color: #fcfcfc;
-}
-
-.shop-cart__clear:disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 
 .shop-cart__side {
@@ -394,13 +314,6 @@
 
   .shop-cart__panelback {
     display: inline-flex;
-    flex-shrink: 0;
-    align-items: center;
-    padding: 0;
-    border: 0;
-    background: none;
-    color: #fcfcfc;
-    cursor: pointer;
   }
 
   .shop-cart__title {

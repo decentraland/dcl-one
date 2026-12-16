@@ -523,11 +523,8 @@ fn apply_player_move(
             let duration = duration.filter(|_| !held);
             // The facing the request asks for: applied at once by a teleport, on arrival by a
             // timed move.
-            let requested_rotation = looking_at.map(|looking_at| {
-                Transform::IDENTITY
-                    .looking_at((looking_at - target) * Vec3::new(1.0, 0.0, 1.0), Vec3::Y)
-                    .rotation
-            });
+            let requested_rotation =
+                looking_at.map(|looking_at| common::rpc::avatar_facing_toward(target, looking_at));
 
             if let Some(d) = duration {
                 let d = d.max(f32::EPSILON);
@@ -561,6 +558,16 @@ fn apply_player_move(
                         arrival_rotation: requested_rotation,
                     },
                 });
+                // A timed move turns the camera at once and the avatar on arrival. From the move's
+                // own origin: a scene's is checked again in `move_camera`.
+                if let Some(camera_rotation) = camera_rotation {
+                    commands.send_event(RpcCallEvent {
+                        origin,
+                        call: RpcCall::MoveCamera {
+                            facing: camera_rotation,
+                        },
+                    });
+                }
             } else {
                 player_transform.translation = world_target;
                 commands.entity(player_entity).try_insert(PlacedByScene);
@@ -573,28 +580,17 @@ fn apply_player_move(
                     r.send(true);
                 }
 
-                if let Some(rotation) = requested_rotation {
-                    dynamics.velocity =
-                        rotation * player_transform.rotation.inverse() * dynamics.velocity;
-                    player_transform.rotation = rotation;
-                }
-                // Hold the placement against the scene-driven movement pipeline: ignore any
-                // AvatarMovement initiated up to now, giving the controller scene time to read
-                // the new transform. Its velocity was for where the player was, and an imposed
-                // facing is held until the scene echoes it back. Without this, the next
-                // apply_movement re-applies the scene's stale orientation and the avatar
-                // snaps back (e.g. a keeper placed facing the kicker).
-                movement_control.accept_movement_after = now;
-            }
-
-            if let Some(camera_rotation) = camera_rotation {
-                // from the move's own origin: a scene's is checked again in `move_camera`
-                commands.send_event(RpcCallEvent {
+                // the facing, the camera and the hold of the placement, from the move's own origin
+                common::rpc::impose_facing(
+                    commands,
+                    movement_control,
+                    &mut player_transform,
+                    Some(&mut *dynamics),
                     origin,
-                    call: RpcCall::MoveCamera {
-                        facing: camera_rotation,
-                    },
-                });
+                    requested_rotation,
+                    camera_rotation,
+                    now,
+                );
             }
         }
 
@@ -921,7 +917,7 @@ fn change_realm(
 
 fn external_url(
     mut events: EventReader<RpcCallEvent>,
-    mut perms: Permission<(RpcResultSender<Result<(), String>>, String)>,
+    mut perms: Permission<(RpcResultSender<Result<(), String>>, url::Url)>,
     _js: common::util::JsThread,
 ) {
     for (scene, url, response) in events.read().filter_map(|ev| match (&ev.origin, &ev.call) {
@@ -930,11 +926,20 @@ fn external_url(
         }
         _ => None,
     }) {
+        let url = match web_url(url) {
+            Ok(url) => url,
+            Err(error) => {
+                warn!("openExternalUrl refused: {error}");
+                response.send(Err(error));
+                continue;
+            }
+        };
+        let shown = url.to_string();
         perms.check(
             PermissionType::OpenUrl,
             *scene,
-            (response.clone(), url.clone()),
-            Some(url.clone()),
+            (response.clone(), url),
+            Some(shown),
             false,
         );
     }
@@ -2160,7 +2165,7 @@ fn show_nft_dialog(
                     .collect();
             }
 
-            let link = nft.permalink.clone();
+            let link = nft.permalink.as_deref().and_then(|link| web_url(link).ok());
 
             commands
                 .spawn(ZOrder::NftDialog.default())
@@ -2304,14 +2309,24 @@ extern "C" {
     fn page_open_external_url(url: &str);
 }
 
-fn open_url(url: &str) -> Result<(), String> {
+/// The web page a scene or a service names, for [`open_url`]. The OS opens files, network shares
+/// and other apps as readily, so only http(s) is let through.
+fn web_url(url: &str) -> Result<url::Url, String> {
+    url::Url::parse(url)
+        .ok()
+        .filter(|parsed| matches!(parsed.scheme(), "http" | "https"))
+        .ok_or_else(|| format!("not an http(s) url: {url:?}"))
+}
+
+/// Opens a [`web_url`] in the player's browser.
+fn open_url(url: &url::Url) -> Result<(), String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        opener::open(std::path::Path::new(url)).map_err(|e| e.to_string())
+        opener::open(std::path::Path::new(url.as_str())).map_err(|e| e.to_string())
     }
     #[cfg(target_arch = "wasm32")]
     {
-        page_open_external_url(url);
+        page_open_external_url(url.as_str());
         Ok(())
     }
 }
