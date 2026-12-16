@@ -128,11 +128,9 @@ describe('resolveGoto', () => {
     expect(resolve('10,20/lobby', inWorld)).toEqual(resolve('10,20/lobby', inWorld, true))
     // Genesis City from a world is asked for by its name
     expect(resolve('genesis/10,20', inWorld)).toMatchObject({ kind: 'travel', realm: GENESIS, parcel: { x: 10, y: 20 } })
-    expect(resolve('152,0', inGenesis)).toEqual({ kind: 'reply', message: '🔴 Error: Parcel (152, 0) is outside of the bounds.' })
-    // held to the bounds of the realm it is in: Genesis City's extension is outside a world
-    expect(resolve('160,155', inGenesis).kind).toBe('teleport')
-    expect(resolve('160,155', inWorld)).toEqual({ kind: 'reply', message: '🔴 Error: Parcel (160, 155) is outside of the bounds.' })
-    expect(resolve('-150,150', inWorld).kind).toBe('teleport')
+    // the engine holds a teleport inside the realm to its terrain, and answers for it
+    expect(resolve('500,0', inGenesis)).toMatchObject({ kind: 'teleport', x: 500, y: 0 })
+    expect(resolve('160,155', inWorld)).toMatchObject({ kind: 'teleport', x: 160, y: 155 })
   })
 
   it('in any other realm a parcel is one of that realm, whatever its bounds', () => {
@@ -156,10 +154,15 @@ describe('resolveGoto', () => {
     }
   })
 
-  it('a local parcel stays in the realm, within its own bounds', () => {
+  it('a local parcel stays in the realm, which the engine holds it to', () => {
     expect(resolve('10,20', inWorld, true)).toMatchObject({ kind: 'teleport', x: 10, y: 20 })
-    expect(resolve('160,155', inWorld, true)).toEqual({ kind: 'reply', message: '🔴 Error: Parcel (160, 155) is outside of the bounds.' })
+    expect(resolve('160,155', inWorld, true)).toMatchObject({ kind: 'teleport', x: 160, y: 155 })
     expect(resolve('160,155', inGenesis, true)).toMatchObject({ kind: 'teleport', x: 160, y: 155 })
+  })
+
+  it("random and crowd from another realm are held to Genesis City's terrain", () => {
+    const crowd = { ...parseGotoTarget('crowd'), parcel: { x: 166, y: 0 } }
+    expect(resolveGoto(crowd, false, inWorld, GENESIS)).toEqual({ kind: 'reply', message: '🔴 Error: Parcel (166, 0) is outside of the bounds.' })
   })
 
   it('a spawn point alone is one of the scene the player stands in', () => {
@@ -208,19 +211,23 @@ describe('resolveGoto', () => {
     }
   })
 
-  it('a parcel after a world or genesis is held to its bounds, wherever the player is', () => {
+  it('a parcel travelled to after a world or genesis is held to its bounds', () => {
     const out = (x: number, y: number) => ({ kind: 'reply', message: `🔴 Error: Parcel (${x}, ${y}) is outside of the bounds.` })
-    for (const here of [inGenesis, inWorld, elsewhere]) {
-      expect(resolve('genesis/152,0', here)).toEqual(out(152, 0))
+    for (const here of [inWorld, elsewhere]) {
+      expect(resolve('genesis/166,0', here)).toEqual(out(166, 0))
+      expect(resolve('genesis/0,-153', here)).toEqual(out(0, -153))
+    }
+    for (const here of [inGenesis, elsewhere]) {
       expect(resolve('mana/999,999', here)).toEqual(out(999, 999))
       expect(resolve('mana/0,-151/door', here)).toEqual(out(0, -151))
     }
-    // the world the player is in, and Genesis City from inside it
-    expect(resolve('boedo/151,0', inWorld)).toEqual(out(151, 0))
-    expect(resolve('genesis/0,160', inGenesis)).toEqual(out(0, 160))
-    // inside: Genesis City's extension, a world's edge
-    expect(resolve('genesis/160,155', inWorld)).toMatchObject({ kind: 'travel', parcel: { x: 160, y: 155 } })
+    // inside: Genesis City's terrain past its parcels, a world's edge
+    expect(resolve('genesis/165,160', inWorld)).toMatchObject({ kind: 'travel', parcel: { x: 165, y: 160 } })
+    expect(resolve('genesis/-152,-152', inWorld)).toMatchObject({ kind: 'travel', parcel: { x: -152, y: -152 } })
     expect(resolve('mana/-150,150', inGenesis)).toMatchObject({ kind: 'travel', parcel: { x: -150, y: 150 } })
+    // the realm the player is in: a teleport, which the engine holds to its terrain
+    expect(resolve('boedo/151,0', inWorld)).toMatchObject({ kind: 'teleport', x: 151, y: 0 })
+    expect(resolve('genesis/0,170', inGenesis)).toMatchObject({ kind: 'teleport', x: 0, y: 170 })
   })
 
   it('the world the player is in is a teleport inside it, or nothing to do', () => {

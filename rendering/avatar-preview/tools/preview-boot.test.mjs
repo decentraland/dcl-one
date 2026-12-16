@@ -33,13 +33,14 @@ async function preview(backend, missingCache = false, files = null, initialise =
   let onEngineEvent = null;
   const window = {
     innerWidth: 700, innerHeight: 700,
+    get sessionStorage() { return engine.sessionStorage; },
     addEventListener(type, listener) { listeners[type] = listener; },
     postMessage(message) { messages.push(message); },
   };
   window.parent = window;
   const location = new URL(`https://preview.invalid/?backend=${backend}${query}`);
   const context = createContext({
-    window, location, navigator: {}, URL, URLSearchParams, setTimeout, clearTimeout, performance, atob,
+    window, location, navigator: {}, URL, URLSearchParams, setTimeout, clearTimeout, performance: engine.performance ?? performance, atob,
     fetch: async (...args) => { fetches.push(args); return (fetchFor && await fetchFor(...args)) || { fetched: args }; },
     document: {
       body: { classList: { toggle() {} } },
@@ -53,6 +54,7 @@ async function preview(backend, missingCache = false, files = null, initialise =
       setItem: (key, value) => { stored[key] = String(value); },
     },
   });
+  if (engine.random) context.Math = Object.assign(Object.create(Math), { random: engine.random });
   const source = files ? previewSource.replace('const FILES = null;', `const FILES = ${JSON.stringify(files)};`) : previewSource;
   assert.notEqual(source.includes('const FILES = null;'), Boolean(files));
   const module = new SourceTextModule(source, {
@@ -68,7 +70,8 @@ async function preview(backend, missingCache = false, files = null, initialise =
         assert.match(url, /\/dcl_avatar_preview\.js$/);
         dependency = new SyntheticModule(['default', 'start', 'preview_command'], function () {
           this.setExport('default', initialise);
-          this.setExport('start', (canvas, baseDomain, onEvent) => {
+          this.setExport('start', (canvas, baseDomain, onEvent, flags) => {
+            engine.onFlags?.(flags);
             if (throws) throw throws;
             onEngineEvent = onEvent;
             // the engine reports `started` from its first frame, after `start()` has returned
@@ -88,15 +91,16 @@ async function preview(backend, missingCache = false, files = null, initialise =
   });
   await module.link(() => assert.fail('unexpected static import'));
   await module.evaluate();
+  const message = (data, source = window, origin = location.origin) => listeners.message({ source, origin, data });
   // a host's `update` message; the page's listener is async, so wait for the apply it starts
-  const update = async (options) => {
-    await listeners.message({ data: { type: 'update', payload: { options } } });
+  const update = async (options, source, origin) => {
+    await message({ type: 'update', payload: { options } }, source, origin);
     await new Promise((resolve) => setTimeout(resolve, 0));
   };
   // a host's controller request; the page answers with `controller_response`
   const request = (namespace, method, params = []) => {
     const id = `host${messages.length}`;
-    listeners.message({ data: { type: 'controller_request', payload: { id, namespace, method, params } } });
+    message({ type: 'controller_request', payload: { id, namespace, method, params } });
     return id;
   };
   // a plain copy: the page's objects come from the test's own realm, which deepStrictEqual tells apart
@@ -118,8 +122,48 @@ async function preview(backend, missingCache = false, files = null, initialise =
   const rejection = (reason) => listeners.unhandledrejection({ reason });
   // any other window error, as the browser reports it
   const windowError = (event) => listeners.error(event);
-  return { boot: () => module.namespace.boot({ canvas: '#preview' }), messages, commands, update, request, response, engine: send, fatal, rejection, windowError, click, switcher, stored, imports, trims, fetches, started: () => started };
+  const park = (source, origin) => message({ type: 'park' }, source, origin);
+  return { message, park, boot: () => module.namespace.boot({ canvas: '#preview' }), messages, commands, update, request, response, engine: send, fatal, rejection, windowError, click, switcher, stored, imports, trims, fetches, started: () => started };
 }
+
+test('timings stay in the preview and retain only the last mark of each kind', async () => {
+  const marks = [];
+  const engine = {
+    sessionStorage: { getItem: key => key === 'avatar-preview-timings' ? '1' : null },
+    onFlags: flags => assert.equal(flags, 'nobloom,timings'),
+    performance: {
+      clearMarks(name) {
+        const index = marks.indexOf(name);
+        if (index >= 0) marks.splice(index, 1);
+      },
+      mark: name => marks.push(name),
+    },
+  };
+  const page = await preview('webgpu', false, null, undefined, '&flags=nobloom&disableDefaultEmotes=true', null, {}, engine);
+  await page.boot();
+  for (let i = 0; i < 2; i++) {
+    await page.update({ urns: [] });
+    page.engine({ type: 'timing', name: 'sampling' });
+    page.engine({ type: 'load' });
+  }
+  assert.deepEqual(marks, ['boot', 'module', 'started', 'update', 'metadata', 'dispatch', 'sampling', 'load'].map(stage => `avatar-preview:${stage}`));
+  assert.equal(page.messages.some(message => message.type === 'timing'), false);
+});
+
+test('blocked storage keeps timings off unless the preview URL enables them', async () => {
+  for (const enabled of [false, true]) {
+    const marks = [];
+    const engine = {
+      get sessionStorage() { throw new Error('storage is disabled'); },
+      onFlags: flags => assert.equal(flags, enabled ? 'timings' : null),
+      performance: { clearMarks() {}, mark: name => marks.push(name) },
+    };
+    const page = await preview('webgl2', false, null, undefined, enabled ? '&flags=timings' : '', null, {}, engine);
+    await page.boot();
+    assert.equal(page.started(), true);
+    assert.equal(marks.includes('avatar-preview:boot'), enabled);
+  }
+});
 
 for (const backend of ['webgpu', 'webgl2']) {
   test(`${backend} installs the cache page functions before starting without a service worker`, async () => {
@@ -365,6 +409,30 @@ for (const [name, answer] of [['rejects', () => { throw new TypeError('network d
     assert.equal(outfitOf(page.commands).length, 0);
   });
 }
+
+test('only a single supported marketplace wearable shares its current lookup with the renderer', async () => {
+  const urn = 'urn:decentraland:matic:collections-v2:0x1111111111111111111111111111111111111111:3';
+  const peer = 'https://peer.decentraland.org';
+  const entity = {
+    type: 'wearable', id: 'bafkreientity', pointers: [urn],
+    content: [{ file: 'hat.glb', hash: 'bafkreimodel' }],
+    metadata: { id: urn, data: { category: 'hat', representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale'] }] } },
+  };
+  const page = await preview('webgpu', false, null, async () => {},
+    `&mode=marketplace&disableDefaultEmotes=true&urn=${urn}`,
+    async () => ({ ok: true, json: async () => [entity] }));
+  await page.boot();
+  const last = () => outfitOf(page.commands).at(-1);
+  assert.deepEqual(last().resolved, { peer, entity });
+  entity.id = 'bafkreinew';
+  await page.update({ urns: [urn] });
+  assert.equal(last().resolved.entity.id, 'bafkreinew');
+  for (const options of [{ peerUrl: 'https://peer.other.invalid' }, { bodyShape: 'urn:decentraland:off-chain:base-avatars:BaseFemale' },
+    { urns: [urn, 'other'] }, { mode: undefined }]) {
+    await page.update(options);
+    assert.equal(last().resolved, undefined);
+  }
+});
 
 // one wearable on the catalyst, for both body shapes: the page has an item view
 const HAT = 'urn:decentraland:off-chain:base-avatars:test_hat';
@@ -1198,6 +1266,57 @@ test("disableDefaultWearables leaves a profile's wearables off, keeping its body
 // the host messages that tell a start from a failure, in order
 const lifecycle = (page) => page.messages.map((message) => message.type).filter((type) => ['ready', 'started', 'load', 'error'].includes(type));
 
+for (const [op, settings] of Object.entries({
+  effect: {
+    shown: false, rate: 3, lifeMin: 1, lifeMax: 2, velocityMin: [0, 0, 0], velocityMax: [1, 1, 1],
+    sizeMin: 0.1, sizeMax: 0.2, color: [1, 0, 0], intensity: 1,
+  },
+  light: {
+    illuminance: 100, ambient: 1, yaw: 2, pitch: 0, shadow: 1, shadowReach: 2,
+    exposure: 3, glow: 0, platformBase: 1, platformEmission: 2,
+  },
+})) {
+  test(`bevy_${op} forwards only its settings while active and nothing while parked`, async () => {
+    const page = await hatPage('&type=wearable');
+    page.engine({ type: 'load' });
+    const type = `bevy_${op}`;
+    await page.message({ type, payload: { ...settings, op: 'park', extra: 1 } }, {}, 'https://other.invalid');
+    assert.deepEqual(page.commands.at(-1), { op, ...settings });
+    await page.park();
+    const count = page.commands.length;
+    await page.message({ type, payload: settings });
+    await page.message({ type, payload: { op: 'resume' } });
+    assert.equal(page.commands.length, count);
+  });
+}
+
+test('a completed preview advertises suspension and only accepts it from its same-origin parent', async () => {
+  const page = await hatPage('&type=wearable');
+  page.engine({ type: 'load' });
+  assert.equal(page.messages.find(message => message.type === 'load').payload.canPark, true);
+  await page.park({});
+  await page.park(undefined, 'https://other.invalid');
+  assert.equal(page.commands.filter(command => command.op === 'park').length, 0);
+  await page.park();
+  assert.equal(page.commands.at(-1).op, 'park');
+  const count = page.commands.length;
+  await page.park();
+  const id = page.request('scene', 'getMetrics');
+  await page.update(null);
+  await page.update([]);
+  await page.update({}, {});
+  await page.update({}, undefined, 'https://other.invalid');
+  assert.equal(page.response(id), undefined);
+  assert.equal(page.commands.length, count);
+  const update = page.update({ urns: [] });
+  assert.equal(page.commands.at(-1).op, 'resume');
+  await update;
+  const lifecycleOps = () => page.commands.slice(count).map(c => c.op).filter(op => op === 'resume' || op === 'outfit');
+  assert.deepEqual(lifecycleOps(), ['resume', 'outfit']);
+  await page.update({ urns: [] });
+  assert.equal(lifecycleOps().filter(op => op === 'resume').length, 1);
+});
+
 test('started comes once, after ready and before the first load, and never on an update', async () => {
   const page = await hatPage('&type=wearable');
   page.engine({ type: 'load' });
@@ -1210,10 +1329,18 @@ test('started comes once, after ready and before the first load, and never on an
   assert.equal(page.messages.find((message) => message.type === 'started').payload, null);
 });
 
+test('module_loaded comes once the engine module is downloaded, between ready and started', async () => {
+  const page = await hatPage('&type=wearable');
+  const order = page.messages.map((message) => message.type).filter((type) => ['ready', 'module_loaded', 'started'].includes(type));
+  assert.deepEqual(order, ['ready', 'module_loaded', 'started']);
+  assert.equal(page.messages.find((message) => message.type === 'module_loaded').payload, null);
+});
+
 test('a module that fails to load posts error and no started', async () => {
   const page = await preview('webgpu', false, null, async () => { throw new TypeError('WebAssembly compilation aborted'); });
   await assert.rejects(page.boot(), /WebAssembly compilation aborted/);
   assert.deepEqual(lifecycle(page), ['ready', 'error']);
+  assert.equal(page.messages.some((message) => message.type === 'module_loaded'), false);
 });
 
 test('a start() that throws posts error and no started', async () => {
@@ -1513,6 +1640,161 @@ test('a profile mode shows the profile as it is: nothing requested', async () =>
   assert.deepEqual((await requestedFor('&mode=profile&profile=default1')).requested, []);
 });
 
+// `blobs`: several drafts sent as definitions at once, worn together like `base64` items
+const draftOf = (id, category, bodyShapes = ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale']) => ({
+  id, name: '', description: '', image: '', thumbnail: '', i18n: [],
+  data: { category, hides: [], replaces: [], removesDefaultHiding: [], tags: [],
+    representations: [{ bodyShapes, mainFile: `${id}.glb`, contents: [{ key: `${id}.glb`, url: `https://files.invalid/${id}.glb` }], overrideHides: [], overrideReplaces: [] }] } });
+const draftUrn = (id) => `urn:decentraland:off-chain:base-avatars:preview-${id}`;
+async function outfitAfter(query, options) {
+  const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true${query}`, ownFetch, {});
+  await page.boot();
+  await page.update(options);
+  return { page, outfit: outfitOf(page.commands).at(-1) };
+}
+
+test('drafts sent as blobs are worn together in builder mode, each one the page\'s own item', async () => {
+  const { outfit } = await outfitAfter('&mode=builder', { blobs: [draftOf('d-hat', 'hat'), draftOf('d-shirt', 'upper_body')] });
+  assert.ok(outfit.wearables.includes(draftUrn('d-hat')) && outfit.wearables.includes(draftUrn('d-shirt')));
+  assert.deepEqual([...outfit.requested].sort(), [draftUrn('d-hat'), draftUrn('d-shirt')].sort());
+});
+
+test('blob and blobs are worn together; a draft sent in both is worn once, and only blob is requested', async () => {
+  const hat = draftOf('d-hat', 'hat');
+  const { outfit } = await outfitAfter('&mode=builder', { blob: hat, blobs: [hat, draftOf('d-shirt', 'upper_body')] });
+  assert.equal(outfit.wearables.filter((urn) => urn === draftUrn('d-hat')).length, 1);
+  assert.ok(outfit.wearables.includes(draftUrn('d-shirt')));
+  assert.deepEqual(outfit.requested, [draftUrn('d-hat')]);
+});
+
+// with `blob`, that draft is the page's own item and every other definition is a piece of its
+// outfit: a model of one that fails is left out and `load` follows. The engine posts `error` in
+// place of `load` only for a requested item, so these check what is requested
+for (const [mode, query] of [['builder', '&mode=builder'], ['marketplace', '&profile=default1']]) {
+  test(`${mode}: a draft in blobs beside blob is a piece of the outfit, not requested, so its failing model gives load`, async () => {
+    const { page, outfit } = await outfitAfter(query, { blob: draftOf('d-hat', 'hat'), blobs: [draftOf('d-broken', 'upper_body')] });
+    assert.ok(outfit.wearables.includes(draftUrn('d-broken')));
+    assert.deepEqual(outfit.requested, [draftUrn('d-hat')]);
+    page.engine({ type: 'load' });
+    assert.deepEqual(lifecycle(page), ['ready', 'started', 'load']);
+  });
+
+  test(`${mode}: a base64 item beside blob is a piece of the outfit, not requested`, async () => {
+    const { outfit } = await outfitAfter(query, { blob: draftOf('d-hat', 'hat'), base64s: [btoa(JSON.stringify(draftOf('d-broken', 'upper_body')))] });
+    assert.ok(outfit.wearables.includes(draftUrn('d-broken')));
+    assert.deepEqual(outfit.requested, [draftUrn('d-hat')]);
+  });
+
+  test(`${mode}: blob itself stays requested beside blobs, so its failing model is an error`, async () => {
+    const { page, outfit } = await outfitAfter(query, { blob: draftOf('d-broken', 'hat'), blobs: [draftOf('d-shirt', 'upper_body')] });
+    assert.deepEqual(outfit.requested, [draftUrn('d-broken')]);
+    page.engine({ type: 'error', message: `the requested item's model could not be loaded: ${draftUrn('d-broken')}` });
+    assert.deepEqual(lifecycle(page), ['ready', 'started', 'error']);
+  });
+}
+
+test('blob worn over by a draft of its category in blobs leaves nothing requested', async () => {
+  const { outfit } = await outfitAfter('&mode=builder', { blob: draftOf('d-polo', 'upper_body'), blobs: [draftOf('d-tshirt', 'upper_body')] });
+  assert.deepEqual(outfit.requested, []);
+});
+
+const emoteDraftOf = (id) => ({ id, name: '', description: '', image: '', thumbnail: '', i18n: [],
+  emoteDataADR74: { category: 'dance', tags: [], loop: false,
+    representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'], mainFile: `${id}.glb`,
+      contents: [{ key: `${id}.glb`, url: `https://files.invalid/${id}.glb` }] }] } });
+
+test('an emote draft in blobs beside a wearable blob plays as a piece of the outfit, not the item', async () => {
+  const { page } = await outfitAfter('&mode=builder', { blob: draftOf('d-hat', 'hat'), blobs: [emoteDraftOf('d-dance')] });
+  assert.equal(page.commands.filter((command) => command.op === 'emote').at(-1).item, false);
+});
+
+test('an emote sent as blob stays the item beside other drafts in blobs', async () => {
+  const { page } = await outfitAfter('&mode=builder', { blob: emoteDraftOf('d-dance'), blobs: [draftOf('d-hat', 'hat')] });
+  assert.equal(page.commands.filter((command) => command.op === 'emote').at(-1).item, true);
+});
+
+test('without blob, an emote draft in blobs is the item', async () => {
+  const { page } = await outfitAfter('&mode=builder', { blobs: [emoteDraftOf('d-dance'), draftOf('d-hat', 'hat')] });
+  assert.equal(page.commands.filter((command) => command.op === 'emote').at(-1).item, true);
+});
+
+test('of two drafts of one category the later one is worn, blobs coming after blob, as the reference wears them', async () => {
+  const among = await outfitAfter('&mode=builder', { blobs: [draftOf('d-tshirt', 'upper_body'), draftOf('d-polo', 'upper_body')] });
+  assert.ok(among.outfit.wearables.includes(draftUrn('d-polo')));
+  assert.ok(!among.outfit.wearables.includes(draftUrn('d-tshirt')));
+  const after = await outfitAfter('&mode=builder', { blob: draftOf('d-polo', 'upper_body'), blobs: [draftOf('d-tshirt', 'upper_body')] });
+  assert.ok(after.outfit.wearables.includes(draftUrn('d-tshirt')));
+  assert.ok(!after.outfit.wearables.includes(draftUrn('d-polo')));
+});
+
+test('an update without blobs takes the drafts off, as it replaces every other override', async () => {
+  const { page, outfit: before } = await outfitAfter('&mode=builder', { blobs: [draftOf('d-hat', 'hat'), draftOf('d-shirt', 'upper_body')] });
+  assert.ok(before.wearables.includes(draftUrn('d-hat')));
+  await page.update({});
+  const outfit = outfitOf(page.commands).at(-1);
+  assert.ok(!outfit.wearables.includes(draftUrn('d-hat')) && !outfit.wearables.includes(draftUrn('d-shirt')));
+  assert.deepEqual(outfit.requested, []);
+});
+
+test('a page with neither mode nor type opens on the avatar for drafts sent as blobs', async () => {
+  const page = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true', draftFetch, { PreviewAvatarShown: '0' });
+  await page.boot();
+  await page.update({ blobs: [draftOf('d-hat', 'hat')] });
+  assert.ok(outfitOf(page.commands).at(-1).wearables.includes(draftUrn('d-hat')));
+  assert.deepEqual(views(page.commands).at(-1), { op: 'view', item: false, instant: undefined });
+});
+
+test('spring bone params reach a draft sent in blobs', async () => {
+  const { page } = await outfitAfter('&mode=builder', { blobs: [draftOf('d-hat', 'hat'), draftOf('d-hair', 'hair')] });
+  assert.ok(page.commands.some((command) => command.op === 'collectible' && command.urn === draftUrn('d-hair')));
+  const from = page.commands.length;
+  page.request('physics', 'setSpringBonesParams', ['d-hair', { Hair_springBone_1: { stiffness: 1, gravityPower: 1, gravityDir: [0, -1, 0], drag: 0.5, isRoot: true } }]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(page.commands.slice(from).filter((command) => command.op === 'springBones').map((command) => command.urn), [draftUrn('d-hair')]);
+});
+
+test('a host without a mode keeps its random guest picks and normal framing', async () => {
+  let picks = 0;
+  const page = await preview('webgpu', false, null, undefined,
+    '&profile=default&disableDefaultEmotes=true', profileFetch(notFound), {},
+    { random: () => picks++ / 159 });
+  await page.boot();
+  await page.update({ profile: 'default' });
+  assert.deepEqual(stockRequests(page).map(url => url.split('/').pop()), ['default1', 'default2']);
+  assert.ok(outfitOf(page.commands).every(c => !c.marketplace));
+});
+
+test('one marketplace frame keeps its guest pick across items and reads the current shopper outfit', async () => {
+  let picks = 0;
+  let outfit = 'urn:coat';
+  const fetchFor = url => {
+    if (url.endsWith('/active')) return { ok: true, json: async () => [] };
+    const shirt = url.endsWith('/shopper') ? outfit : 'urn:stock';
+    return { ok: true, json: async () => ({ avatars: [{ avatar: { wearables: [shirt] } }] }) };
+  };
+  const open = () => preview('webgpu', false, null, undefined,
+    '&mode=marketplace&profile=default&urn=urn:hat&disableDefaultEmotes=true', fetchFor, {},
+    { random: () => picks++ / 159 });
+  const page = await open();
+  await page.boot();
+  await page.update({ profile: 'default', urns: ['urn:boots'] });
+  await page.update({ profile: 'shopper', urns: ['urn:hat'] });
+  outfit = 'urn:jacket';
+  await page.update({ profile: 'shopper', urns: ['urn:boots'] });
+  await page.update({ profile: 'default', urns: ['urn:scarf'] });
+  const profiles = p => p.fetches.filter(([url]) => url.includes('/profiles/')).map(([url]) => url.split('/').pop());
+  assert.deepEqual(profiles(page), ['default1', 'default1', 'shopper', 'shopper', 'default1']);
+  const outfits = page.commands.filter(c => c.op === 'outfit');
+  assert.ok(outfits.every(c => c.marketplace));
+  assert.deepEqual(outfits.map(c => c.wearables), [
+    ['urn:hat', 'urn:stock'], ['urn:boots', 'urn:stock'], ['urn:hat', 'urn:coat'],
+    ['urn:boots', 'urn:jacket'], ['urn:scarf', 'urn:stock'],
+  ]);
+  const next = await open();
+  await next.boot();
+  assert.deepEqual(profiles(next), ['default2']);
+});
+
 test('the Shop profile and URN start together during boot and are reused once the engine starts', async () => {
   const avatar = Promise.withResolvers();
   const page = await preview('webgpu', false, null, async () => {}, '&profile=default1&urn=urn:hat',
@@ -1538,4 +1820,57 @@ test('an update during boot supersedes even a failed initial Shop profile', asyn
   await booted;
   assert.equal(page.messages.some(m => m.type === 'error'), false);
   assert.deepEqual(page.commands.filter(c => c.op === 'outfit').map(c => c.wearables), [['urn:new']]);
+});
+
+test('drafts in blobs, like the other inline definitions, wait for the engine instead of resolving during boot', async () => {
+  const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&urn=${HAT}`, ownFetch, {});
+  // a host that sends its drafts before the page boots
+  await page.update({ blobs: [draftOf('d-hat', 'hat')] });
+  await page.boot();
+  assert.ok(page.commands.some((command) => command.op === 'collectible' && command.urn === draftUrn('d-hat')));
+  assert.ok(outfitOf(page.commands).at(-1).wearables.includes(draftUrn('d-hat')));
+});
+
+// a catalyst whose stock profiles are there
+const stockProfiles = profileFetch(() => ({ ok: false, status: 404 }));
+
+// The Unity renderer's drag: half a turn for a drag across the panel's height, in every mode.
+for (const mode of ['', 'builder', 'marketplace', 'profile']) {
+  test(`a drag turns the subject half a turn a panel height${mode ? ` in ${mode} mode` : ''}`, async () => {
+    const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true${mode ? `&mode=${mode}` : ''}`, stockProfiles);
+    await page.boot();
+    const cameras = page.commands.filter((command) => command.op === 'camera' && command.dragSpeed !== undefined);
+    assert.ok(cameras.length > 0);
+    for (const camera of cameras) assert.equal(camera.dragSpeed, Math.PI);
+  });
+}
+
+// wearable-preview's `shadow` and `glow` options, as the creators' thumbnail editor passes them
+const floorOf = (commands) => {
+  const lights = commands.filter((command) => command.op === 'light');
+  return { shadow: lights.findLast((light) => light.shadow !== undefined)?.shadow, glow: lights.findLast((light) => light.glow !== undefined)?.glow };
+};
+
+test('shadow=off and glow=off take the floor away, and the floor comes back without them', async () => {
+  const page = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true&shadow=off&glow=off');
+  await page.boot();
+  assert.deepEqual(floorOf(page.commands), { shadow: 0, glow: 0 });
+  await page.update({ shadow: undefined, glow: undefined });
+  assert.deepEqual(floorOf(page.commands), { shadow: 0.35, glow: 1 });
+  // either one alone (an update replaces the last one's options: the URL's shadow=off is cleared too)
+  await page.update({ shadow: undefined, glow: 'off' });
+  assert.deepEqual(floorOf(page.commands), { shadow: 0.35, glow: 0 });
+});
+
+test('a value other than off keeps the floor, as wearable-preview reads it, and leaves the rig its own shadow', async () => {
+  const page = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true&shadow=on&glow=true&mode=builder');
+  await page.boot();
+  // the shadow is left to the light rig: never sent
+  assert.deepEqual(floorOf(page.commands), { shadow: undefined, glow: 1 });
+});
+
+test('the profile modes keep the shadow alone, and shadow=off takes it away there too', async () => {
+  const page = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true&mode=profile&profile=default1&shadow=off', stockProfiles);
+  await page.boot();
+  assert.deepEqual(floorOf(page.commands), { shadow: 0, glow: 0 });
 });

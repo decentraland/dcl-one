@@ -62,6 +62,25 @@ only reads colliders. Write is serial: the result into the CRDT, debug gizmos. T
 the `ComputeTaskPool` once at least `MIN_PARALLEL_RAYCASTS` are due, then writes in request order.
 The capped tier runs the phases one request at a time, so its budget can stop between casts.
 
+### Avatar render layers
+
+`manage_player_visibility` sets the local avatar's main-camera layer in `PostLoop`, alongside
+`update_avatar_layers`, which applies scene texture-camera membership. In first person, the body
+and wearables use the light-only layer (1), keeping them out of the main camera's layer (0).
+All of the local player's prop wrappers use layer 0 in first person, including full-body and
+upper-body emote props, movement props, and props waiting for a replacement. They keep the avatar's
+scene texture-camera layers. In third person, they use the avatar's layers.
+
+The prop system runs in `RestrictedActions` before `PropagateSet::<RenderLayers>`. That set is
+shared across the hierarchy, so the dependency places all render-layer propagation after
+`PostLoop`, including propagation for directional lights, scene entities, and the avatar body.
+Readers that need this frame's propagated `RenderLayers` must run after that set.
+
+A wrapper with its own `Propagate<RenderLayers>` keeps that source on the return to third person.
+Removing the source clears the propagated layers in its subtree. The fork reapplies inheritance
+when the parent's propagated layers change or when the wrapper is reparented. Copying the
+avatar's layers into the wrapper's existing source updates the subtree in the same frame.
+
 ## The scene loop
 
 `run_scene_loop` runs a separate `Schedule` (`SceneLoopSchedule`) repeatedly inside the frame
@@ -172,10 +191,11 @@ one frame. A scene that has not replied for ten seconds is marked broken and its
 
 Inbound LiveKit messages can reach the loop the frame they arrive: the room systems (room
 events, then participant payloads into the transport channels) run in `Init`, and the transport
-update that turns them into players and scene messages runs in `Input`. A payload goes straight
-into the channel only when every earlier send into the channels has completed and the channel
-has room; otherwise a task sends it, which can land a frame later (on the web, always).
-Websocket and Pulse transports are not covered by this.
+update that turns them into players and scene messages runs in `Input`. Every transport sends
+its inbound updates into its crdt context's unbounded channel in arrival order, and the
+transport update drains that channel every frame. Outbound, each room has one send lane per
+reliability that awaits each publish before the next, so a room's packets of one reliability
+leave in the order they were queued.
 
 Everything downstream of the loop reads bevy components. A system that needs scene data never
 reads the CRDT store directly; it queries the component the `UpdateWorld` system wrote.

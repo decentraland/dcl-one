@@ -9,7 +9,7 @@ import type { LaunchHostOptions } from '@explorer-core/engine/engineRpc'
 import { fetchCrowd, recordVisit } from '@explorer-core/features/lobby/lobbyApi'
 import { type GotoTarget, randomParcel, worldOfRealm } from '@explorer-core/features/lobby/goto'
 import { answerItemPurchase, type PurchaseSceneItem } from '../itemPurchase/answer'
-import type { AutoGraphicsNotice, ItemPurchaseItem, PlatformBanNotice, PortableInfo, PortableState, SatelliteView, SceneBanScope, ShopRefusal, WorldAccessVerdict } from '@explorer-core/engine/generated'
+import type { AutoGraphicsNotice, ItemPurchaseItem, PlatformBanNotice, PortableInfo, PortableState, SatelliteView, SceneBanScope, ShopRefusal, ShopSection, WorldAccessVerdict } from '@explorer-core/engine/generated'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
 import { PLATFORM_BANNED_REFUSAL, type UiSound, type EngineViewportRegion, type GiftingPageMessage, type GiftingQueryRequest, type PassportPreviewMessage, type PhotoModeSnapshot, type PhotoModeSource, type PreviewFocus, type PreviewNametag, type PreviewStageFraming, type PreviewStageTheme, type SituationalReaction } from '@explorer-core/engine/protocol'
 import { clickButton, screenViewed, sessionId, track, trackPreAuth } from '@explorer-core/lib/analytics'
@@ -50,7 +50,7 @@ import { getBindingsSnapshot, isCancelKey, isEditableTarget, isSliderTarget, key
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { isInputLocked, subscribeInputLock } from '@explorer-core/lib/inputLock'
 import { applyProfileEdit } from '@explorer-core/engine/profileEdit'
-import { COMMUNITY_REQUEST_NOTIFICATIONS } from '@explorer-core/features/communities/notifications'
+import { COMMUNITY_DELETED_NOTIFICATIONS, COMMUNITY_REQUEST_NOTIFICATIONS, COMMUNITY_REREAD_NOTIFICATIONS } from '@explorer-core/features/communities/notifications'
 import { nextRequestId } from '@explorer-core/engine/requestIds'
 import { beginProfileSave, finishProfileSave, profileChanged, profileReadFailed, receiveOwnProfile, receiveProfile, seedProfiles, setOwnProfile, setProfileRequester } from './profileStore'
 import { useWindowKeyDown } from '../../lib/useWindowKeyDown'
@@ -737,9 +737,13 @@ type ShopOpenSource = 'start_menu' | 'lobby'
 export interface ShopState {
   open: boolean
   toggle: (source?: ShopOpenSource) => void
-  /** The section a scene asked to open the Shop on (`openExplorerUi`), while the Shop it opened
-   *  is up; null once it closes. Absent where no scene request reaches the Shop. */
-  request?: ShopRequestMessage | null
+  /** The section the Shop was asked to open on, by a scene (`openExplorerUi`) or by another HUD surface
+   *  (`openSection`), while the Shop it opened is up; null once it closes. A new object per ask. Absent where no
+   *  such ask reaches the Shop. */
+  request?: ShopSectionAsk | null
+  /** Opens the Shop on a section, its home (`overview`) or Names, for another HUD surface (the Backpack's SHOP, a
+   *  claim-a-NAME button). Never a toggle. Absent where this host has no in-world Shop. */
+  openSection?: (section: ShopSection) => void
   /** The item another HUD surface asked to open the Shop on (a passport card), while the Shop it
    *  opened is up; null once it closes. A new object per ask, so the same item asked again is a new ask. */
   item?: { urn: string; kind: ShopItemKind } | null
@@ -752,6 +756,9 @@ export interface ShopState {
    *  Absent where this host cannot buy there. */
   buyItem?: (urn: string, input?: 'pointer' | 'keyboard', onBackpack?: () => void, signal?: AbortSignal) => Promise<ItemPurchaseOpening>
 }
+
+/** An ask to open the Shop on a section: a scene's request, or another HUD surface's. */
+export type ShopSectionAsk = ShopRequestMessage | { section: ShopSection }
 
 /** Which of the Shop's catalogues an item is in. */
 export type ShopItemKind = 'wearable' | 'emote'
@@ -928,6 +935,9 @@ export interface FriendsState {
   /** Mutual friends by lowercase address, filled by loadMutuals. */
   mutuals: Record<string, MutualFriend[]>
   loadMutuals: (address: string) => void
+  /** Friend counts by lowercase address, filled by loadFriendCount; absent while the service has not told. */
+  friendCounts: Record<string, number>
+  loadFriendCount: (address: string) => void
 }
 
 export interface MutualFriend {
@@ -1905,6 +1915,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [friendPending, setFriendPending] = useState<ReadonlySet<string>>(new Set())
   const trackedFriendActions = useRef(new Set<string>())
   const [mutualFriends, setMutualFriends] = useState<Record<string, MutualFriend[]>>({})
+  const [friendCounts, setFriendCounts] = useState<Record<string, number>>({})
   const [settings, setSettings] = useState<Setting[]>([])
   const settingsRef = useRef(settings)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -1994,6 +2005,18 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     communityBrowseRef.current = next(communityBrowseRef.current)
     setCommunityBrowse(communityBrowseRef.current)
   }, [])
+  // A deleted community's card closes as it opens, so no list keeps the community.
+  const dropCommunity = useCallback((id: string) => {
+    if (communityBrowseRef.current.items.some((c) => c.id === id)) {
+      updateCommunityBrowse((prev) => ({ ...prev, items: prev.items.filter((c) => c.id !== id), total: Math.max(0, prev.total - 1) }))
+    }
+    setCommunityCards((prev) => {
+      if (prev[id] == null) return prev
+      const { [id]: _gone, ...rest } = prev
+      return rest
+    })
+    setCommunities((prev) => (prev.some((c) => c.id === id) ? prev.filter((c) => c.id !== id) : prev))
+  }, [updateCommunityBrowse])
   // The open card's announcements, and the page read last (0: none yet).
   const [communityPosts, setCommunityPosts] = useState<CommunityPosts | null>(null)
   const communityPostsRef = useRef<CommunityPosts | null>(null)
@@ -2127,7 +2150,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [shopOpen, setShopOpen] = useState(false)
   // a scene's request for the Shop: as received and yet to be decided, then the one the Shop opened for
   const [shopAsk, setShopAsk] = useState<ShopRequestMessage | null>(null)
-  const [shopRequest, setShopRequest] = useState<ShopRequestMessage | null>(null)
+  const [shopRequest, setShopRequest] = useState<ShopSectionAsk | null>(null)
   // an item another HUD surface asked the Shop to open on, while the Shop it opened is up
   const [shopItem, setShopItem] = useState<{ urn: string; kind: ShopItemKind } | null>(null)
   const lastShopRequest = useRef<number | null>(null)
@@ -2564,6 +2587,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'mutualFriends':
           setMutualFriends((prev) => ({ ...prev, [msg.address.toLowerCase()]: msg.friends }))
           break
+        case 'friendCount': {
+          const key = msg.address.toLowerCase()
+          setFriendCounts((prev) => (prev[key] === msg.total ? prev : { ...prev, [key]: msg.total }))
+          break
+        }
         case 'friendOnline':
           toastFriendOnline(msg.address)
           if (soundDue(soundAtRef.current, 'toastFriendOnline')) driver.send({ kind: 'playUiSound', sound: 'toastFriendOnline' })
@@ -2677,12 +2705,24 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
               driverRef.current?.send({ kind: 'getCommunities' })
               if (communityBrowsePage.current > 0) loadCommunityBrowse(communityBrowseRef.current.search)
             }
-            const open = detailWanted.current
-            if (open != null && joined.includes(open)) {
+          }
+          const deleted = new Set(fresh.filter((n) => COMMUNITY_DELETED_NOTIFICATIONS.has(n.type)).map((n) => n.metadata?.communityId).filter((id): id is string => typeof id === 'string'))
+          deleted.forEach(dropCommunity)
+          // the open card: a request accepted or the ownership handed to the user reads the
+          // community again, and its detail when the card had it (a private community's card has
+          // none until the user is in, and asks for it once the community says they are); a
+          // community deleted closes it
+          const open = openCard.current
+          if (open != null) {
+            const about = (types: ReadonlySet<string>): boolean => fresh.some((n) => types.has(n.type) && n.metadata?.communityId === open)
+            if (about(COMMUNITY_REREAD_NOTIFICATIONS)) {
               driverRef.current?.send({ kind: 'getCommunity', id: open })
-              driverRef.current?.send({ kind: 'getCommunityDetail', id: open })
-              driverRef.current?.send({ kind: 'getCommunityMembers', id: open, page: 1 })
+              if (detailWanted.current === open) {
+                driverRef.current?.send({ kind: 'getCommunityDetail', id: open })
+                driverRef.current?.send({ kind: 'getCommunityMembers', id: open, page: 1 })
+              }
             }
+            if (about(COMMUNITY_DELETED_NOTIFICATIONS)) setDeletedCommunity(open)
           }
           // Newest first in the list; toasts and reward popups play in arrival order. A gift shows its toast only,
           // which opens its popup.
@@ -2969,13 +3009,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         }
         case 'communityDeleted':
           setDeletedCommunity(msg.id)
-          if (communityBrowseRef.current.items.some((c) => c.id === msg.id)) {
-            updateCommunityBrowse((prev) => ({ ...prev, items: prev.items.filter((c) => c.id !== msg.id), total: Math.max(0, prev.total - 1) }))
-          }
-          setCommunityCards((prev) => {
-            const { [msg.id]: _gone, ...rest } = prev
-            return rest
-          })
+          dropCommunity(msg.id)
           break
         case 'communityDetail':
           // only the card open now: a re-read for a card already closed must not replace its detail
@@ -4132,6 +4166,15 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     },
     [showShop]
   )
+  // Opens the Shop on a section another HUD surface picked (the Backpack's SHOP, a claim-a-NAME button). Never a
+  // toggle; nothing is answered to the engine, which asked for nothing.
+  const openShopSection = useCallback(
+    (section: ShopSection) => {
+      setShopRequest({ section })
+      showShop()
+    },
+    [showShop]
+  )
   // Buys an item another HUD surface sells where the player is (the passport's BUY): the host's purchase
   // confirmation over the HUD, no Shop opening. The host is fixed for the page.
   const buyShopItem = useCallback((urn: string, input?: 'pointer' | 'keyboard', onBackpack?: () => void, signal?: AbortSignal): Promise<ItemPurchaseOpening> => {
@@ -4143,7 +4186,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       return 'unavailable'
     })
   }, [])
-  // the section a scene asked for, and the item a surface asked for, last as long as the Shop they opened
+  // the section a scene or a surface asked for, and the item a surface asked for, last as long as the Shop they opened
   useEffect(() => {
     const source = shopOpenSource.current
     shopOpenSource.current = null
@@ -5344,6 +5387,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const loadMutualFriends = useCallback((address: string) => {
     driverRef.current?.send({ kind: 'getMutualFriends', address })
   }, [])
+  const loadFriendCount = useCallback((address: string) => {
+    driverRef.current?.send({ kind: 'getFriendCount', address })
+  }, [])
   const settingSet = useCallback((name: string, value: number) => {
     const driver = driverRef.current
     if (driver == null) return
@@ -5488,6 +5534,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setFriendPending(new Set())
     trackedFriendActions.current.clear()
     setMutualFriends({})
+    setFriendCounts({})
     setMessages(initialMessages)
     setChannel('Nearby')
     openTabsRef.current.clear()
@@ -6512,7 +6559,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       act: friendAct,
       pending: friendPending,
       mutuals: mutualFriends,
-      loadMutuals: loadMutualFriends
+      loadMutuals: loadMutualFriends,
+      friendCounts,
+      loadFriendCount
     },
     settings: { list: settings, open: settingsOpen, toggle: toggleSettings, openOn: openSettingsOn, set: settingSet, load: loadSettings, refresh: refreshSettings },
     bindings: { list: bindings, set: bindingsSet, reset: bindingsReset, capture: captureBinding },
@@ -6560,7 +6609,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     minimap: minimapSlice,
     places: { open: placesOpen, toggle: togglePlaces, close: closePlaces, readSigned: readSignedPlace, worldAccess },
     events: { open: eventsOpen, toggle: toggleEvents, close: closeEvents, data: eventsData, memberOf: eventCommunities },
-    shop: { open: shopOpen, toggle: toggleShop, request: shopRequest, item: shopItem, openItem: shopActsHere ? openShopItem : undefined, buyItem: shopActsHere && host.openItemPurchase != null ? buyShopItem : undefined },
+    shop: { open: shopOpen, toggle: toggleShop, request: shopRequest, openSection: shopActsHere ? openShopSection : undefined, item: shopItem, openItem: shopActsHere ? openShopItem : undefined, buyItem: shopActsHere && host.openItemPurchase != null ? buyShopItem : undefined },
     create: { open: createOpen, toggle: toggleCreate, show: showCreate },
     photoMode: {
       snapshot: photoMode,

@@ -39,6 +39,8 @@ pub(super) fn session_with_link(role: PulseRole) -> (PulseSession, PulseDriverCh
         },
         server_id: String::new(),
         last_state: None,
+        scene_content: SceneContentIndices::default(),
+        server_features: 0,
         local_emote: None,
         pacer: DiscreteEventPacer::default(),
         // Exact waits, so a test can name the time a reconnect is due; the policy's own tests pin
@@ -98,7 +100,7 @@ fn joined_at(subject_id: u32, wallet: &str, parcel_index: i32) -> pulse::server_
 }
 
 /// The departures reported to `updates` since the last look: each peer, with the transport it left.
-fn departures(updates: &mut mpsc::Receiver<NetworkUpdate>) -> Vec<(Entity, Address)> {
+fn departures(updates: &mut mpsc::UnboundedReceiver<NetworkUpdate>) -> Vec<(Entity, Address)> {
     std::iter::from_fn(|| updates.try_recv().ok())
         .filter_map(|update| match update {
             NetworkUpdate::PlayerLeft {
@@ -192,7 +194,7 @@ fn teleported_parcels(sent: &[Sent]) -> Vec<i32> {
 struct Harness {
     world: World,
     driver: PulseDriverChannels,
-    updates: mpsc::Receiver<NetworkUpdate>,
+    updates: mpsc::UnboundedReceiver<NetworkUpdate>,
     broadcasts: mpsc::Sender<NetworkMessage>,
     routing: Entity,
     user: Entity,
@@ -204,7 +206,7 @@ impl Harness {
     /// A player whose connection is in `state`.
     fn player(state: Connection) -> Self {
         let mut world = World::new();
-        let (sink, updates) = mpsc::channel(64);
+        let (sink, updates) = mpsc::unbounded_channel();
         let (broadcasts, outbox) = mpsc::channel(8);
         let routing = world
             .spawn((PulseOutbox(outbox), PulseSink(sink.clone())))
@@ -253,10 +255,10 @@ impl Harness {
     /// transport, in the order of `parcels`.
     fn listener<const N: usize>(
         parcels: [IVec2; N],
-    ) -> (Self, [(Entity, mpsc::Receiver<NetworkUpdate>); N]) {
+    ) -> (Self, [(Entity, mpsc::UnboundedReceiver<NetworkUpdate>); N]) {
         let mut harness = Self::player(Connection::Established);
         let scenes = parcels.map(|_| {
-            let (sink, updates) = mpsc::channel(64);
+            let (sink, updates) = mpsc::unbounded_channel();
             (harness.world.spawn(PulseSink(sink)).id(), updates)
         });
         let hosted = parcels
@@ -950,6 +952,65 @@ fn no_announcement_before_the_profile_loads() {
     let sent = harness.sent();
     assert!(
         matches!(sent.as_slice(), [(FrameKind::Teleport, _)]),
+        "{sent:?}"
+    );
+}
+
+/// A movement that plays a scene's clip, as the engine broadcasts it.
+fn movement_playing(content: &str) -> rfc4::Movement {
+    rfc4::Movement {
+        scene_driven_animation: Some(rfc4::SceneDrivenAnimation {
+            scene_hash: Some("scene".to_owned()),
+            content_hash: Some(content.to_owned()),
+            ..default()
+        }),
+        ..movement()
+    }
+}
+
+/// The file an input names for the first time is registered ahead of it, once; a registration
+/// made while nothing goes out is made again on the connection that sends it.
+#[test]
+fn a_clip_is_registered_ahead_of_the_input_that_names_it() {
+    let mut harness = Harness::established(10.0);
+    harness.sent();
+
+    harness.broadcast(movement_playing("walk"));
+    harness.drain_at(11.0);
+    let sent = harness.sent();
+    let [(FrameKind::Control, pulse::client_message::Message::SceneContent(registration)), (FrameKind::Input, pulse::client_message::Message::Input(input))] =
+        sent.as_slice()
+    else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(
+        (registration.index, registration.content_hash.as_str()),
+        (1, "walk")
+    );
+    let named =
+        |input: &pulse::PlayerStateInput| input.state.as_ref()?.scene_animation.as_ref()?.clip;
+    assert_eq!(named(input), Some(1));
+
+    // the same clip again: the input alone
+    harness.broadcast(movement_playing("walk"));
+    harness.drain_at(11.2);
+    let sent = harness.sent();
+    assert!(
+        matches!(sent.as_slice(), [(FrameKind::Input, pulse::client_message::Message::Input(input))] if named(input) == Some(1)),
+        "{sent:?}"
+    );
+
+    // while nothing goes out, a new clip is not counted as registered
+    harness.session_mut().state = Connection::AwaitingResponse { timeout_at: 100.0 };
+    harness.broadcast(movement_playing("run"));
+    harness.drain_at(11.4);
+    assert!(harness.sent().is_empty());
+    harness.session_mut().state = Connection::Established;
+    harness.broadcast(movement_playing("run"));
+    harness.drain_at(11.6);
+    let sent = harness.sent();
+    assert!(
+        matches!(sent.as_slice(), [(_, pulse::client_message::Message::SceneContent(registration)), (FrameKind::Input, _)] if registration.content_hash == "run"),
         "{sent:?}"
     );
 }
@@ -2023,14 +2084,20 @@ fn a_grant_that_adds_less_than_the_renewal_window_keeps_the_session() {
 }
 
 /// A listener with `W1` in parcel 0 and `W2` in parcel 5 that closed its session at 6 s to renew.
-fn renewing_listener() -> (Harness, [(Entity, mpsc::Receiver<NetworkUpdate>); 2]) {
+fn renewing_listener() -> (
+    Harness,
+    [(Entity, mpsc::UnboundedReceiver<NetworkUpdate>); 2],
+) {
     renewing_listener_after(None)
 }
 
 /// `renewing_listener`, with `last` the last thing its first session heard.
 fn renewing_listener_after(
     last: Option<pulse::server_message::Message>,
-) -> (Harness, [(Entity, mpsc::Receiver<NetworkUpdate>); 2]) {
+) -> (
+    Harness,
+    [(Entity, mpsc::UnboundedReceiver<NetworkUpdate>); 2],
+) {
     use crate::pulse::grant::PulseListenerGrants;
     let (mut harness, scenes) = Harness::listener([IVec2::new(0, 0), IVec2::new(5, 0)]);
     harness.receive(joined_at(1, W1, parcel_index(0)));
@@ -2145,7 +2212,7 @@ fn a_renewal_stops_the_emote_a_held_peer_was_playing() {
                 mask: None,
             },
         )));
-    let stops = |updates: &mut mpsc::Receiver<NetworkUpdate>| {
+    let stops = |updates: &mut mpsc::UnboundedReceiver<NetworkUpdate>| {
         std::iter::from_fn(|| updates.try_recv().ok())
             .filter(|update| {
                 matches!(
@@ -2338,6 +2405,30 @@ fn granted_at_dial(harness: &Harness) -> pulse::SceneListenerGrant {
     harness.session().grant_carried.clone().unwrap().1
 }
 
+#[test]
+fn a_departure_reported_behind_more_than_a_thousand_updates_is_still_delivered() {
+    let mut world = World::new();
+    let (sink, mut updates) = mpsc::unbounded_channel();
+    let transport = world.spawn(PulseSink(sink)).id();
+    let peer = address(W1);
+    world
+        .run_system_once(move |sinks: Query<&PulseSink>| {
+            for _ in 0..1500 {
+                deliver(&sinks, transport, peer, PlayerMessage::Joined);
+            }
+            report_left(&sinks, transport, peer);
+        })
+        .unwrap();
+
+    let queued = std::iter::from_fn(|| updates.try_recv().ok()).collect::<Vec<_>>();
+    assert_eq!(queued.len(), 1501);
+    assert!(matches!(
+        queued.last(),
+        Some(NetworkUpdate::PlayerLeft { transport_id, address })
+            if *transport_id == transport && *address == peer
+    ));
+}
+
 /// Raise `probes` at the sequence each wallet joined at and run [`send_silence_probes`] once.
 fn raise_probes(harness: &mut Harness, probes: &[&str]) {
     harness.world.init_resource::<Events<SilenceProbe>>();
@@ -2500,7 +2591,7 @@ fn silence_probes_go_ten_a_second() {
 /// outbox both drains take, as the plugin runs them, and the driver's end of its link.
 fn app_sending_the_player() -> (App, PulseDriverChannels) {
     let mut app = crate::broadcast_position::tests::app_moving_the_player();
-    let (sink, _updates) = mpsc::channel(64);
+    let (sink, _updates) = mpsc::unbounded_channel();
     let (sender, outbox) = mpsc::channel(8);
     let routing = app
         .world_mut()

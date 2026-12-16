@@ -214,6 +214,7 @@ export type PageToScene =
   | DmHistoryRequest
   | DmDeleteRequest
   | GetMutualFriendsRequest
+  | GetFriendCountRequest
   | GetSettingsRequest
   | SetSettingRequest
   | GetBindingsRequest
@@ -624,6 +625,20 @@ export interface MutualFriendsMessage {
   friends: { address: string; name: string; picture?: string }[]
 }
 
+/** How many friends `address` has (page → scene), answered by FriendCountMessage when the social
+ *  service tells: a service without the count answers nothing. */
+export interface GetFriendCountRequest {
+  kind: 'getFriendCount'
+  address: string
+}
+
+/** The friend count of `address` (scene → page): a whole number, zero or more. */
+export interface FriendCountMessage {
+  kind: 'friendCount'
+  address: string
+  total: number
+}
+
 /** A friend came online after startup (scene → page), for the "is online" toast. */
 export interface FriendOnlineMessage {
   kind: 'friendOnline'
@@ -730,6 +745,8 @@ export interface Badge {
   /** The latest reached tier's name, e.g. 'Bronze' — for the tier ring. */
   tier?: string
   image?: string
+  /** The 3D picture's textures, for an untiered badge (a tiered badge's are on its tiers). */
+  textures3d?: BadgeTextures3d
   /** Unix millis when the badge (or, for tiered badges, its latest tier) was unlocked. */
   unlockedAt?: number
   /** Not earned yet. Only your own passport lists these. */
@@ -738,6 +755,8 @@ export interface Badge {
   progress?: { done: number; target: number }
   /** Every tier in order, for tiered badges. */
   tiers?: BadgeTier[]
+  /** A tiered badge whose tiers come in a later copy of the profile: they are on their way. */
+  tiersPending?: boolean
 }
 
 export interface BadgeTier {
@@ -745,8 +764,17 @@ export interface BadgeTier {
   name: string
   description: string
   image?: string
+  textures3d?: BadgeTextures3d
   /** Unix millis when it was reached; absent while locked. */
   unlockedAt?: number
+}
+
+/** The badges service's `assets.3d`: the textures the passport lights and animates its big badge with. */
+export interface BadgeTextures3d {
+  baseColor: string
+  normal: string
+  /** Height (R), roughness (G) and metallic (B). */
+  hrm: string
 }
 
 /** The about-me field grid on the passport (all optional). */
@@ -2065,6 +2093,9 @@ export interface CommunityDetailMessage {
   kind: 'communityDetail'
   id: string
   places: CommunityPlace[]
+  /** The places could not be read: `places` is empty, and the card offers to read them again
+   *  instead of saying there are none. */
+  failed?: boolean
 }
 
 /** The failures of the card's Notifications toggle, each with its own text: the read of whether the
@@ -3085,6 +3116,7 @@ export type SceneToPage =
   | FriendActionFailedMessage
   | FriendActionDoneMessage
   | MutualFriendsMessage
+  | FriendCountMessage
   | FriendOnlineMessage
   | DmUserStateMessage
   | DmHistoryMessage

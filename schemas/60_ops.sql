@@ -737,6 +737,12 @@ CREATE INDEX fulfillment_outbox_external_ref_idx ON credits.fulfillment_outbox (
 -- names the salt, however late. `submitted_tx_hash` is the transaction the
 -- client reported submitting the credit in: a fact about an attempt, never
 -- a verdict (the outcome is `status` and `usage_settlements`).
+-- `signature_withheld`: a credit holding a NAME line (it holds only that line)
+-- is reserved with its signature withheld. The signature leaves only with its
+-- NAME route, and the transaction that stores the route clears the flag
+-- (src/credits/name_route). Until then nothing spendable exists, so a cancel
+-- releases it outright, and its expiry releases it at once; neither waits
+-- for the index. A withheld credit is never submitted, alerted or revoked.
 CREATE TABLE credits.authorizations (
     id text NOT NULL,
     address text NOT NULL,
@@ -763,6 +769,7 @@ CREATE TABLE credits.authorizations (
     -- A request that names its purchase (operationId) keeps what it asked for, so the same
     -- operation with other lines is refused (src/credits/handlers/authorize.rs).
     request_digest text,
+    signature_withheld boolean NOT NULL DEFAULT false,
     CONSTRAINT authorizations_pkey PRIMARY KEY (id),
     CONSTRAINT authorizations_address_check CHECK (address ~ '^0x[0-9a-f]{40}$'),
     CONSTRAINT authorizations_status_check CHECK (status IN ('authorized', 'retired', 'released', 'consumed', 'expired')),
@@ -840,14 +847,114 @@ CREATE TABLE credits.usage_settlements (
     debited_credits numeric NOT NULL,
     tx_ref text NOT NULL,
     settled_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    route_name text,
     CONSTRAINT usage_settlements_pkey PRIMARY KEY (chain_id, block_number, log_index),
     CONSTRAINT usage_settlements_address_check CHECK (address ~ '^0x[0-9a-f]{40}$'),
-    CONSTRAINT usage_settlements_kind_check CHECK (kind IN ('purchase', 'remainder')),
-    CONSTRAINT usage_settlements_debited_check CHECK (debited_credits >= 0)
+    CONSTRAINT usage_settlements_kind_check CHECK (kind IN ('purchase', 'remainder', 'name_route_other_credit', 'spent_elsewhere')),
+    CONSTRAINT usage_settlements_debited_check CHECK (debited_credits >= 0),
+    CONSTRAINT usage_settlements_route_name_check CHECK (route_name IS NULL OR kind = 'name_route_other_credit')
 );
 
 -- A credit's settlements (the purchases history's txHash and settled MANA, the reconciler's per-credit sum).
 CREATE INDEX usage_settlements_authorization_idx ON credits.usage_settlements (authorization_id, block_number, log_index);
+
+-- The NAME routes this node co-signed (src/credits/name_route): `call_hash` is
+-- the manager's own identity hash of the custom external call,
+-- `keccak256(abi.encode(sender, chainid, manager, externalCall))`, so a call
+-- that differs in any field is another hash. `authorization_id` is the
+-- sender's live NAME authorization the route was issued for (a route is
+-- issued only with one); the relay accepts a `useCredits` to the NAME executor
+-- only for a row of its sender, chain and manager, before `expires_at`, once
+-- (`relayed_at`), spending that authorization's credit. A row issued before
+-- the column (none: routes were never enabled) has none and never relays.
+-- `data_hash` is `keccak256` of the call's `data` (the executor's arguments),
+-- which the usage index matches against the executor's `Executed` log when it
+-- indexes it (credits.name_route_executions): the log carries no `expiresAt`
+-- or `salt`, so `call_hash` cannot be recomputed from it. `target`,
+-- `call_data` and `salt` are the rest of the signed call, and `fill_secs`
+-- Across's fill estimate: what a repeated request for the same live route is
+-- answered with, the same call re-signed (both signatures are deterministic),
+-- never a new quote. No signature is kept. The maintenance tick purges a row a
+-- day past its expiry, and only once the usage index of its chain and manager
+-- has read past that expiry, so an execution is never indexed after its
+-- route is gone.
+CREATE TABLE credits.name_routes (
+    call_hash text NOT NULL,
+    sender text NOT NULL,
+    chain_id bigint NOT NULL,
+    manager text NOT NULL,
+    name text NOT NULL,
+    quote_id text NOT NULL,
+    expires_at timestamp without time zone NOT NULL,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    relayed_at timestamp without time zone,
+    authorization_id text,
+    data_hash text,
+    target text,
+    call_data text,
+    salt text,
+    fill_secs bigint,
+    CONSTRAINT name_routes_pkey PRIMARY KEY (call_hash),
+    CONSTRAINT name_routes_call_hash_check CHECK (call_hash ~ '^0x[0-9a-f]{64}$'),
+    CONSTRAINT name_routes_sender_check CHECK (sender ~ '^0x[0-9a-f]{40}$'),
+    CONSTRAINT name_routes_manager_check CHECK (manager ~ '^0x[0-9a-f]{40}$'),
+    CONSTRAINT name_routes_name_check CHECK (name ~ '^[A-Za-z0-9]{2,15}$'),
+    CONSTRAINT name_routes_data_hash_check CHECK (data_hash ~ '^0x[0-9a-f]{64}$'),
+    CONSTRAINT name_routes_target_check CHECK (target ~ '^0x[0-9a-f]{40}$'),
+    CONSTRAINT name_routes_call_data_check CHECK (call_data ~ '^0x([0-9a-f]{2})*$'),
+    CONSTRAINT name_routes_salt_check CHECK (salt ~ '^0x[0-9a-f]{64}$'),
+    CONSTRAINT name_routes_fill_secs_check CHECK (fill_secs >= 0)
+);
+
+-- The maintenance tick's purge (expires_at a day ago and before the usage
+-- index's fold, oldest first).
+CREATE INDEX name_routes_expires_idx ON credits.name_routes (expires_at);
+
+-- The routes the usage index stamps on an indexed execution (one probe per
+-- `Executed` log, in the window's transaction).
+CREATE INDEX name_routes_data_hash_idx ON credits.name_routes (data_hash);
+-- A route request finds its authorization's live route by this (name_route::live_route).
+CREATE INDEX name_routes_authorization_idx ON credits.name_routes (authorization_id);
+
+-- The NAME executor's `Executed((address target, bytes data, bytes extra))`
+-- logs (src/credits/usage.rs), read in the usage index's request whenever the
+-- registry lists dcl-one's executor on the chain, one row per log, written in
+-- the window's transaction with its CreditUsed logs. The executor runs only
+-- for its credits manager, inside one `useCredits`, so the credits that call
+-- spent are the manager's CreditUsed logs after this one and before
+-- `credits_used_log_index`, the `CreditsUsed` log that closes the call;
+-- `sender` is that log's. `data_hash` is `keccak256` of the call's `data`, the
+-- executor's arguments re-encoded from the log, and `fee_wei` the fee buffer
+-- decoded from `extra`. `route_authorizations` and `route_name` are the
+-- authorizations and NAME of the routes this node issued for that call
+-- (credits.name_routes by data hash, sender, chain and manager), stamped when
+-- the row is written: settlement reads only this row, so a route purged after
+-- its execution is indexed still pays as its own. A call this node never
+-- signed has none. Chain facts, append-only, like credits.usages.
+CREATE TABLE credits.name_route_executions (
+    chain_id bigint NOT NULL,
+    block_number bigint NOT NULL,
+    log_index integer NOT NULL,
+    executor text NOT NULL,
+    manager text NOT NULL,
+    tx_hash text NOT NULL,
+    sender text NOT NULL,
+    credits_used_log_index integer NOT NULL,
+    data_hash text NOT NULL,
+    fee_wei numeric(78,0) NOT NULL,
+    route_authorizations text[] NOT NULL DEFAULT '{}',
+    route_name text,
+    indexed_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT name_route_executions_pkey PRIMARY KEY (chain_id, block_number, log_index),
+    CONSTRAINT name_route_executions_executor_check CHECK (executor ~ '^0x[0-9a-f]{40}$'),
+    CONSTRAINT name_route_executions_manager_check CHECK (manager ~ '^0x[0-9a-f]{40}$'),
+    CONSTRAINT name_route_executions_tx_hash_check CHECK (tx_hash ~ '^0x[0-9a-f]{64}$'),
+    CONSTRAINT name_route_executions_sender_check CHECK (sender ~ '^0x[0-9a-f]{40}$'),
+    CONSTRAINT name_route_executions_data_hash_check CHECK (data_hash ~ '^0x[0-9a-f]{64}$'),
+    CONSTRAINT name_route_executions_closed_check CHECK (credits_used_log_index > log_index),
+    CONSTRAINT name_route_executions_route_name_check CHECK (route_name ~ '^[A-Za-z0-9]{2,15}$'),
+    CONSTRAINT name_route_executions_route_check CHECK ((route_name IS NULL) = (cardinality(route_authorizations) = 0))
+);
 
 -- The revocation outbox: a credit hash to `revokeCredits` on the manager
 -- (docs/shop/CONTRACTS.md: as soon as a credit's first CreditUsed is
@@ -1555,3 +1662,93 @@ CREATE TRIGGER packs_packs_revision_changed_delete
     AFTER DELETE ON credits.packs
     REFERENCING OLD TABLE AS changed_old
     FOR EACH STATEMENT EXECUTE FUNCTION credits.advance_packs_revision('changed');
+
+-- Shop activity survives a rebuild of any one contributing fold. The
+-- shadow and live ledgers are disjoint, including their activation fences.
+-- Acknowledge suppressed and collapsed facts independently of the
+-- outbound identity. Late webhook commits remain discoverable.
+CREATE TABLE credits.shop_activity_input (
+    live boolean NOT NULL,
+    alert_id bigint NOT NULL,
+    logical_key text,
+    epoch bigint,
+    delivered boolean NOT NULL DEFAULT false,
+    transition bigint,
+    activity_owned boolean NOT NULL DEFAULT true,
+    processed boolean NOT NULL DEFAULT true,
+    PRIMARY KEY (live,alert_id)
+);
+CREATE UNIQUE INDEX shop_activity_input_owner_idx ON credits.shop_activity_input (logical_key)
+    WHERE live AND logical_key IS NOT NULL;
+CREATE INDEX shop_activity_input_due_idx ON credits.shop_activity_input (transition,alert_id)
+    WHERE live AND activity_owned AND NOT processed;
+CREATE TABLE credits.shop_activity_progress (
+    repair_revision text,
+    repair_after text,
+    seek_height bigint,
+    seek_hash text,
+    seek_time bigint,
+    revision text,
+    live boolean NOT NULL,
+    source text NOT NULL,
+    position bigint NOT NULL,
+    PRIMARY KEY (live, source)
+);
+CREATE TABLE credits.shop_activity (
+    epoch bigint NOT NULL DEFAULT 0,
+    saw_sale boolean NOT NULL DEFAULT false,
+    saw_raw boolean NOT NULL DEFAULT false,
+    -- The proof can move to another block without changing a frozen post.
+    canonical jsonb,
+    canonical_time bigint,
+    live boolean NOT NULL,
+    identity text NOT NULL,
+    kind text NOT NULL,
+    occurred bigint NOT NULL,
+    observed bigint NOT NULL,
+    due bigint NOT NULL,
+    data jsonb NOT NULL,
+    state text NOT NULL CHECK(state IN ('pending','reserved','expired','sent','uncertain','shadow','rejected')),
+    batch uuid,
+    slack_ts text,
+    PRIMARY KEY (live,identity)
+);
+CREATE INDEX shop_activity_pending_idx ON credits.shop_activity (live,due,identity) WHERE state='pending';
+CREATE INDEX shop_activity_reserved_idx ON credits.shop_activity (live,occurred) WHERE state='reserved';
+CREATE INDEX shop_activity_expired_headers_idx ON credits.shop_activity (live,epoch,(data->>'network'),(canonical_time/86400),due,identity)
+    WHERE kind='sale' AND state='expired' AND batch IS NULL AND canonical?'pendingHeader';
+CREATE INDEX shop_activity_day_idx ON credits.shop_activity (live,coalesce(canonical_time,occurred));
+CREATE INDEX shop_activity_repair_idx ON credits.shop_activity
+    (live,epoch,(data->>'network'),(coalesce(canonical_time,occurred)/86400),(data->>'hash')) WHERE kind='sale';
+CREATE INDEX shop_activity_receipt_idx ON credits.shop_activity
+    (live,(data->>'network'),(data->>'hash')) WHERE kind='sale';
+CREATE INDEX shop_activity_batch_idx ON credits.shop_activity (batch) WHERE batch IS NOT NULL;
+CREATE INDEX alerts_activity_sent_idx ON credits.alerts (kind,(COALESCE(payload->>'activityKey',payload->>'newest')))
+    WHERE status='sent' AND kind IN ('pack_credited','pack_reversed','repeated_expiry');
+CREATE INDEX alerts_activity_created_idx ON credits.alerts (created_at,id)
+    WHERE kind IN ('pack_credited','pack_reversed','purchase_settled','dispute_won','repeated_expiry','daily_summary');
+
+-- Intake positions and observations commit together. Only a verified
+-- canonical receipt can turn an observation into a dispatch identity.
+CREATE TABLE credits.shop_activity_proof (
+    epoch bigint NOT NULL,
+    live boolean NOT NULL,
+    network text NOT NULL,
+    block_number bigint NOT NULL,
+    log_index integer NOT NULL,
+    observed bigint NOT NULL,
+    due bigint NOT NULL,
+    fact jsonb NOT NULL,
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY
+);
+CREATE UNIQUE INDEX shop_activity_proof_target_idx ON credits.shop_activity_proof(live,network,block_number,log_index)
+    WHERE (fact->'facts'->>'unresolved') IS DISTINCT FROM 'true';
+CREATE INDEX shop_activity_proof_due_idx ON credits.shop_activity_proof(live,network,due);
+CREATE INDEX shop_activity_proof_repair_idx ON credits.shop_activity_proof
+    (live,epoch,network,(((fact->>'block_time')::bigint)/86400),(fact->>'tx_hash'))
+    WHERE (fact->'facts'->>'relocation') IS DISTINCT FROM 'true';
+CREATE INDEX shop_activity_proof_tx_idx ON credits.shop_activity_proof
+    (live,epoch,network,(fact->>'tx_hash'));
+CREATE INDEX shop_activity_reversal_source_idx ON credits.stripe_events
+    ((payload->'data'->'object'->>'payment_intent'), received_at, event_id)
+    WHERE type IN ('charge.refunded','charge.dispute.created','charge.dispute.funds_withdrawn');

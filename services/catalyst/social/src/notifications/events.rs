@@ -454,11 +454,11 @@ async fn dispatch_page(
         .collect();
     let inserted = insert_event_notifications(&mut tx, &batch).await?;
     let finished = recipients.len() < crate::casts::page(PAGE);
-    if finished
+    let upcoming = finished
         && suppression.is_none()
         && links.slack_notices
-        && intent.kind == "events_starts_soon"
-    {
+        && intent.kind == "events_starts_soon";
+    if upcoming {
         // `Event/cron.ts:66-76`: the Slack notice counts the occurrence's
         // attendees (`attendees.length`), queued with the last reminder page
         // so a crash before this commit repeats neither.
@@ -480,6 +480,12 @@ async fn dispatch_page(
         .bind(intent.id).bind(recipients.last().map(|row| row.address.as_str()).unwrap_or(&intent.recipient_after))
         .bind(finished).bind(checked_at).execute(&mut *tx).await?;
     tx.commit().await?;
+    if inserted > 0 {
+        crate::jobs::notify(pool, crate::shared::notifications::wake::DELIVERY).await;
+    }
+    if upcoming {
+        crate::jobs::notify(pool, crate::shared::notifications::wake::MODERATION).await;
+    }
     if let Some(reason) = suppression {
         tracing::warn!(intent_id=%intent.id,event_id=%intent.event_id,kind=%intent.kind,reason,suppressed_intents=1,"event notification intent suppressed");
     }
@@ -611,9 +617,10 @@ pub async fn run_once(pool: &PgPool, links: &Links, now: NaiveDateTime) -> anyho
 }
 
 pub fn spawn(pool: PgPool, links: Links, jobs: &crate::jobs::Jobs) {
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "event-notifications",
         crate::jobs::PeriodicCfg::every(Duration::from_secs(60))
+            .with_wake(crate::shared::notifications::wake::EVENTS)
             .with_error_backoff(Duration::from_secs(300)),
         move |ctx| {
             let (pool, links) = (pool.clone(), links.clone());

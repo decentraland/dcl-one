@@ -38,6 +38,16 @@ it("hands the page no Pulse host when the deployment sets none", async () => {
   expect((await load()).pulseServer).toBe("");
 });
 
+it("hands the page the asset-bundle generator base the deployment sets", async () => {
+  vi.stubEnv("PUBLIC_ABGEN_CDN", "https://abgen-cdn.example.test/node-a");
+  expect((await load()).abgenCdn).toBe("https://abgen-cdn.example.test/node-a");
+});
+
+it("hands the page no asset-bundle generator base when the deployment sets none", async () => {
+  vi.stubEnv("PUBLIC_ABGEN_CDN", "");
+  expect((await load()).abgenCdn).toBe("");
+});
+
 it("hands the page the Intercom workspace the deployment sets, for the Create pages' help chat", async () => {
   vi.stubEnv("INTERCOM_APP_ID", "app-example123");
   expect((await load()).intercomAppId).toBe("app-example123");
@@ -54,11 +64,6 @@ describe("when the root loader reads the node's network", () => {
     markPublicResponse(context);
     return loader({ request: new Request(url), params: {}, context } as never);
   };
-
-  it("should neither ask the node nor hand a network to a page on a Decentraland host", async () => {
-    expect((await loadFrom("https://decentraland.org/create")).nodeNetworkId).toBeUndefined();
-    expect(nodeAbout).not.toHaveBeenCalled();
-  });
 
   it.each(["http://localhost:5212/create", "http://127.0.0.1:5212/create"])(
     "should hand a page on %s the node's lambdas address, its token metadata base, and no network",
@@ -79,6 +84,7 @@ describe("when the root loader reads the node's network", () => {
     "https://dcl.live/",
     "https://create.dcl.dev/",
     "https://creators.example.test/create",
+    "https://decentraland.org/create",
   ])("should hand the page the network id of the node's about answer on %s", async (url) => {
     expect((await loadFrom(url)).nodeNetworkId).toBe(11155111);
   });
