@@ -46,18 +46,20 @@ def wallet(n):
     return "0x" + f"{n:040x}"
 
 
-# (wallet, x, y, z) for the legacy statistics peers (what /peers, /parcels and /islands show).
+# (wallet, x, y, z) for the legacy statistics peers (what /peers, /parcels and /islands show). They are
+# Pulse members below, as on a real node: three Genesis members and two World members, so a revision
+# that lists Genesis members only keeps part of each island.
 PEERS = [
-    (wallet(0xA1), 8.0, 1.0, 8.0),        # parcel 0,0
-    (wallet(0xA2), 9.5, 1.0, 9.5),        # parcel 0,0
-    (wallet(0xA3), 168.0, 1.0, 168.0),    # parcel 10,10
-    (wallet(0xA4), -24.0, 1.0, 40.0),     # parcel -2,2
-    (wallet(0xA5), 1608.0, 1.0, -1608.0),  # parcel 100,-101
+    (wallet(0xB1), 8.0, 1.0, 8.0),        # parcel 0,0
+    (wallet(0xB2), 9.5, 1.0, 9.5),        # parcel 0,0
+    (wallet(0xB3), 168.0, 1.0, 168.0),    # parcel 10,10
+    (wallet(0xB4), -24.0, 1.0, 40.0),     # parcel -2,2
+    (wallet(0xB5), 1608.0, 1.0, -1608.0),  # parcel 100,-101
 ]
 # (id, peers, max_peers, centre, radius)
 ISLANDS = [
-    ("I-fixture-1", [wallet(0xA1), wallet(0xA2), wallet(0xA4)], 100, (0.0, 0.0, 0.0), 150.0),
-    ("I-fixture-2", [wallet(0xA3), wallet(0xA5)], 50, (168.0, 0.0, 168.0), 75.0),
+    ("I-fixture-1", [wallet(0xB1), wallet(0xB2), wallet(0xB4)], 100, (0.0, 0.0, 0.0), 150.0),
+    ("I-fixture-2", [wallet(0xB3), wallet(0xB5)], 50, (168.0, 0.0, 168.0), 75.0),
 ]
 # (wallet, realm, position, parcel): Pulse sessions. Genesis, two World realms (one with the
 # `.dcl.eth` suffix, one without), a custom realm, a session with no stated realm, and one
@@ -76,11 +78,15 @@ MEMBERS = [
 # elsewhere, other islands, a smaller population, members in other realms, one that is removed later.
 FIRST_PEER = (PEERS[0][0], 200.0, 1.0, 200.0)
 FIRST_ISLANDS = [
-    ("I-fixture-1", [wallet(0xA1), wallet(0xA2)], 100, (0.0, 0.0, 0.0), 90.0),
-    ("I-fixture-2", [wallet(0xA3), wallet(0xA5)], 50, (168.0, 0.0, 168.0), 75.0),
+    ("I-fixture-1", [wallet(0xB1), wallet(0xB2)], 100, (0.0, 0.0, 0.0), 90.0),
+    ("I-fixture-2", [wallet(0xB3), wallet(0xB5)], 50, (168.0, 0.0, 168.0), 75.0),
 ]
 FIRST_MEMBERS = ([MEMBERS[0], (MEMBERS[1][0], "world-two", (16.0, 1.0, 16.0), (1, 1))] + MEMBERS[2:6]
                  + [(wallet(0xB9), "main", (32.0, 1.0, 32.0), (2, 2))])
+# The fixed state's count under each rule a revision may use: the legacy peers, every online
+# member (the population total) and the Genesis members. None of them occurs in the first phase
+# (3 peers, 7 members, 3 Genesis members), so seeing any one means the first phase has been applied.
+FINAL_COUNTS = sorted({len(PEERS), len(MEMBERS), sum(1 for m in MEMBERS if m[1] == GENESIS)})
 # The second phase: a peer that moves back only through a change that follows a gap.
 SECOND_PEER = (PEERS[3][0], -40.0, 1.0, 40.0)
 BOGUS_PEERS = [(PEERS[4][0], 5000.0, 1.0, 5000.0), (PEERS[1][0], -5000.0, 1.0, 5000.0)]
@@ -700,7 +706,7 @@ def capture_side(label, binary, services, args, out):
         feeder = Feeder(publisher)
         feeder.start()
         # The last change of the first phase is the discovery one: when it shows, the others have been applied.
-        wait_for(lambda: b'"userCount":%d' % len(PEERS) in request(api, "GET", "/core-status", {})["body"].replace(b" ", b""),
+        wait_for(lambda: any(b'"userCount":%d' % n in request(api, "GET", "/core-status", {})["body"].replace(b" ", b"") for n in FINAL_COUNTS),
                  60, "the fixed stream (is the head's bus wire the one this script sends?)")
         time.sleep(1.5)
         raw = {}
@@ -716,7 +722,7 @@ def capture_side(label, binary, services, args, out):
         marker = services.psql(database, "SELECT (now() at time zone 'utc')::text;").strip()
         # The presence archive: wait for the collector's pass, then read the routes and the tables.
         # Wait in the database, so no request to the presence routes comes before the first pass.
-        wait_for(lambda: services.psql(database, f"SELECT count(*) FROM presence.snapshots WHERE peers_count = {len(PEERS)} AND taken_at > '{marker}';").strip() not in ("", "0"),
+        wait_for(lambda: services.psql(database, f"SELECT count(*) FROM presence.snapshots WHERE peers_count IN ({', '.join(map(str, FINAL_COUNTS))}) AND taken_at > '{marker}';").strip() not in ("", "0"),
                  90, "a presence snapshot")
         for name, method, path, headers in HTTP_SURFACES:
             if path.startswith("/presence"):
@@ -738,7 +744,7 @@ def capture_side(label, binary, services, args, out):
         raw["GET /metrics (series)"] = {"status": scrape["status"], "headers": [], "body": scrape["body"]}
         tables = services.psql(database, "SELECT table_name FROM information_schema.tables "
                                          "WHERE table_schema='presence' ORDER BY 1;").split()
-        latest = f"(SELECT max(id) FROM presence.snapshots WHERE peers_count = {len(PEERS)} AND taken_at > '{marker}')"
+        latest = f"(SELECT max(id) FROM presence.snapshots WHERE peers_count IN ({', '.join(map(str, FINAL_COUNTS))}) AND taken_at > '{marker}')"
         for table in tables:
             # Only the latest complete pass: how many passes ran before it differs between runs.
             where = {"snapshots": f"WHERE t.id = {latest}"}.get(table, "")
