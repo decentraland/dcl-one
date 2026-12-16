@@ -2132,7 +2132,8 @@ The leased `worlds-quota` pass runs at startup and every twelve hours. With
 unlimited storage allowances it first checks whether `worlds.quota_blocks`
 contains any rows. An empty table ends the pass before the catalogue scan.
 Existing blocks require the usual owner checks and restoration notices.
-A configured allowance source always requires the full pass, even on failure.
+With a configured allowance source the pass scans the catalogue even when
+the source is unavailable. Owners the pass cannot evaluate keep their blocks.
 
 The world discovery listing remains one aggregate per world. Scene listings and
 place detail read the shared identities joined to active deployments; neither

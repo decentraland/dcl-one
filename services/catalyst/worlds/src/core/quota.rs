@@ -521,19 +521,18 @@ impl CoreState {
         Ok(rows.len() as u64)
     }
 
-    /// The 12-hourly quota pass (the old update-owner job's second step):
-    /// every stored owner and live holder of a local DCL world with a scene is blocked when over
-    /// its allowance; blocks this pass did not refresh are lifted, except
-    /// those of owners it failed to evaluate.
+    /// With unlimited allowances and no existing blocks, the twelve-hourly pass
+    /// ends after one existence check. Otherwise it checks stored owners and live
+    /// holders of local DCL worlds with scenes, blocking those over their allowance.
+    /// It lifts stale blocks except for owners it could not evaluate.
     pub async fn quota_pass(&self) -> anyhow::Result<()> {
         let started = chrono::Utc::now().naive_utc();
-        // An unlimited source cannot create a block. Existing blocks still need
-        // the regular owner checks and transactional restoration notices.
         if !self.allowance.is_limited()
             && !sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM worlds.quota_blocks)")
                 .fetch_one(&self.pool)
                 .await?
         {
+            tracing::debug!("skipping quota scan with unlimited allowances and no blocks");
             return Ok(());
         }
         let rows: Vec<(String, Option<String>)> = sqlx::query_as(
