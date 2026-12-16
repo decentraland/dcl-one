@@ -121,11 +121,13 @@ export function ReviewBar({ session, collection, items, onSelectItem }: Props) {
   const showActions = !isLoading && !isCurationError && actions.length > 0
 
   const validates = collection.isPublished && !isLoading && !isCurationError && VALIDATED_STATES.includes(state)
-  // An item the Catalyst couldn't compare is checked anyway rather than left out.
+  // An item the Catalyst couldn't compare is checked anyway rather than left out; one with unsent files can't be read,
+  // and its approval is refused.
   const validationItems = useMemo(
     () =>
       validates
         ? items.filter(item => {
+            if (item.hasUnsentFiles) return false
             const sync = syncs.get(item.id)
             return hasPendingChanges(sync?.status) || !!sync?.lookupFailed
           })

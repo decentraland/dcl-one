@@ -469,4 +469,35 @@ describe('useApprovalFlow', () => {
     expect(result.current.view).toMatchObject({ kind: 'error', step: 'changed' })
     expect(flow.findItemsToRescue).not.toHaveBeenCalled()
   })
+
+  describe('when an item has files its creator never sent to review', () => {
+    const unsent = { ...item, hasUnsentFiles: true } as Item
+    const renderUnsent = (subject: Collection, mode: ApprovalMode) =>
+      renderHook(() => useApprovalFlow(session, subject, pending, mode, [unsent]), { wrapper })
+
+    it('refuses the approval before any step, signature or upload', async () => {
+      api.fetchAllCollectionItems.mockResolvedValue([unsent])
+      flow.findItemsToRescue.mockResolvedValue([{ item: unsent, contentHash: 'h' }])
+      const { result } = renderUnsent(collection, 'approve')
+      await act(() => result.current.start())
+      expect(result.current.view).toMatchObject({ kind: 'error', step: 'unsubmitted' })
+      expect(result.current.plan.steps).toEqual([])
+      expect(auth.sendContractTransaction).not.toHaveBeenCalled()
+      expect(flow.deployItems).not.toHaveBeenCalled()
+      expect(api.updateCollectionCuration).not.toHaveBeenCalled()
+    })
+
+    it('asks to review again when the files were sent while the approved version was on screen', async () => {
+      api.fetchAllCollectionItems.mockResolvedValue([item])
+      const { result } = renderUnsent(collection, 'approve')
+      await act(() => result.current.start())
+      expect(result.current.view).toMatchObject({ kind: 'error', step: 'changed' })
+    })
+
+    it('still enables the collection as last approved', async () => {
+      const { result } = renderUnsent({ ...collection, isApproved: false }, 'enable')
+      await act(() => result.current.start())
+      expect(result.current.view).toMatchObject({ kind: 'step', step: 'approve' })
+    })
+  })
 })

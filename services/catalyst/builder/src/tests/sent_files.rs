@@ -7,10 +7,12 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::review_flow::{
-    CURATOR_KEY, flow_node, newest, post, reject_as_curator, rejected_by_validator, set_flags,
+    CURATOR_KEY, STRANGER_KEY, flow_node, newest, post, reject_as_curator, rejected_by_validator,
+    set_flags,
 };
 use super::support::{
-    FakeCommittee, OWNER_KEY, address, backend_pid, blocked_by, call, saved_item, unique,
+    FakeCommittee, OWNER_KEY, address, backend_pid, blocked_by, call, contents_of, saved_item,
+    unique, upload,
 };
 use super::validator::{
     Node, advance, claim, collection_curation, contract_of, copy_holds, draft, publish, published,
@@ -381,4 +383,187 @@ async fn a_save_waiting_for_a_submission_joins_the_review_it_opened() {
     assert_eq!(sent.0, 200, "{}", sent.1);
     assert_eq!(newest(&node.pool, id).await.0, "pending");
     assert_eq!(sent_files(&node.pool, items[0]).await, None);
+}
+
+/// The owner's item naming each `(file, content)`, with the bytes uploaded
+/// and `thumbnail.png` as its thumbnail.
+async fn filled(node: &Node, collection: Uuid, item: Uuid, name: &str, files: &[(&str, &str)]) {
+    let bytes: Vec<(&str, &[u8])> = files.iter().map(|(f, c)| (*f, c.as_bytes())).collect();
+    let owner = address(OWNER_KEY);
+    saved_item(
+        &node.state.items,
+        &owner,
+        &json!({ "id": item, "name": name, "collection_id": collection, "rarity": "common",
+                 "thumbnail": "thumbnail.png", "contents": contents_of(&bytes) }),
+    )
+    .await;
+    let bodies: Vec<&[u8]> = bytes.iter().map(|(_, b)| *b).collect();
+    upload(&node.state.items, &owner, item, &bodies)
+        .await
+        .unwrap();
+}
+
+/// What `key` gets for the file holding `content`.
+async fn file_status(node: &Node, key: Option<&str>, content: &str) -> u16 {
+    let path = format!("/v1/storage/contents/{}", hash(content));
+    call(&node.app, key, "GET", &path, None).await.0
+}
+
+async fn kept_video(node: &Node, item: Uuid) -> Option<String> {
+    sqlx::query_scalar("SELECT video FROM builder.items WHERE id = $1")
+        .bind(item)
+        .fetch_one(&node.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_approval_pins_a_video_only_once_it_was_sent() {
+    let Some(node) = flow_node().await else {
+        return;
+    };
+    let smart = |video| {
+        [
+            ("model.glb", "m"),
+            ("thumbnail.png", "t"),
+            ("game.js", "js"),
+            ("video.mp4", video),
+        ]
+    };
+    let (id, items) = draft(&node, "Pinned", 1).await;
+    let item = items[0];
+    filled(&node, id, item, "Hat", &smart("v1")).await;
+    assert_eq!(publish(&node, id, 1).await.0, 200);
+    curated(&node, id, "pending").await;
+    assert_eq!(patch(&node, CURATOR_KEY, id, "approved").await.0, 200);
+    assert_eq!(kept_video(&node, item).await, Some(hash("v1")));
+
+    filled(&node, id, item, "Hat", &smart("v2")).await;
+    assert_eq!(file_status(&node, None, "v2").await, 404);
+    advance(chrono::Duration::seconds(1));
+    let (status, body) = post(&node, CURATOR_KEY, id, "curation", json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(patch(&node, CURATOR_KEY, id, "approved").await.0, 200);
+    assert_eq!(kept_video(&node, item).await, Some(hash("v1")), "not sent");
+    assert_eq!(file_status(&node, None, "v1").await, 200);
+    assert_eq!(file_status(&node, None, "v2").await, 404);
+
+    advance(chrono::Duration::seconds(1));
+    let (status, body) = post(&node, OWNER_KEY, id, "curation", json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(file_status(&node, None, "v2").await, 200, "under review");
+    assert_eq!(patch(&node, CURATOR_KEY, id, "approved").await.0, 200);
+    assert_eq!(kept_video(&node, item).await, Some(hash("v2")), "sent");
+}
+
+#[tokio::test]
+async fn an_unsent_change_hides_its_files_and_nothing_else() {
+    let Some(node) = flow_node().await else {
+        return;
+    };
+    let files = |model, texture, thumbnail| {
+        [
+            ("model.glb", model),
+            ("texture.png", texture),
+            ("thumbnail.png", thumbnail),
+        ]
+    };
+    let (id, items) = draft(&node, "Hidden", 1).await;
+    let item = items[0];
+    filled(&node, id, item, "Hat", &files("m1", "x1", "t1")).await;
+    assert_eq!(publish(&node, id, 1).await.0, 200);
+    curated(&node, id, "approved").await;
+    let chain_item: String =
+        sqlx::query_scalar("SELECT blockchain_item_id FROM builder.items WHERE id = $1")
+            .bind(item)
+            .fetch_one(&node.pool)
+            .await
+            .unwrap();
+    let contents_path = format!(
+        "/v1/items/{}/{chain_item}/contents",
+        contract_of(&node.pool, id).await
+    );
+    let owner = address(OWNER_KEY);
+    let held = |pool| {
+        let owner = owner.clone();
+        async move {
+            crate::access::unpublished(pool, &owner)
+                .await
+                .unwrap()
+                .files
+        }
+    };
+    let before = held(&node.pool).await;
+
+    // What each step leaves flagged, and which files it keeps private.
+    for (what, saved, flagged, private) in [
+        (
+            "the thumbnail alone",
+            files("m1", "x1", "t2"),
+            false,
+            vec![],
+        ),
+        ("the model", files("m2", "x1", "t2"), true, vec!["m2"]),
+        ("undone", files("m1", "x1", "t2"), false, vec![]),
+        ("again", files("m2", "x2", "t2"), true, vec!["m2", "x2"]),
+    ] {
+        filled(&node, id, item, "Cap", &saved).await;
+        for key in [OWNER_KEY, CURATOR_KEY, STRANGER_KEY] {
+            let (status, body) = call(
+                &node.app,
+                Some(key),
+                "GET",
+                &format!("/v1/items/{item}"),
+                None,
+            )
+            .await;
+            assert_eq!(status, 200, "{what}: {body}");
+            assert_eq!(body["data"]["name"], "Cap", "{what}");
+            assert_eq!(
+                body["data"].get("has_unsent_files"),
+                flagged.then_some(&json!(true)),
+                "{what}"
+            );
+        }
+        let (_, contents) = call(&node.app, None, "GET", &contents_path, None).await;
+        for (file, content) in saved {
+            let hidden = private.contains(&content);
+            let expected = if hidden { 404 } else { 200 };
+            for key in [None, Some(CURATOR_KEY), Some(STRANGER_KEY)] {
+                assert_eq!(
+                    file_status(&node, key, content).await,
+                    expected,
+                    "{what}: {content}"
+                );
+            }
+            assert_eq!(file_status(&node, Some(OWNER_KEY), content).await, 200);
+            assert_eq!(
+                contents["data"].get(file),
+                (!hidden).then_some(&json!(hash(content))),
+                "{what}: {contents}"
+            );
+        }
+    }
+    assert_eq!(
+        held(&node.pool).await - before,
+        2,
+        "the unsent files count as drafts do"
+    );
+
+    settle_validations(&node.pool).await;
+    advance(chrono::Duration::seconds(1));
+    assert_eq!(
+        post(&node, OWNER_KEY, id, "curation", json!({})).await.0,
+        200
+    );
+    assert_eq!(file_status(&node, None, "m2").await, 200, "sent");
+    let (_, body) = call(
+        &node.app,
+        Some(CURATOR_KEY),
+        "GET",
+        &format!("/v1/items/{item}"),
+        None,
+    )
+    .await;
+    assert_eq!(body["data"].get("has_unsent_files"), None);
 }

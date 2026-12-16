@@ -2,6 +2,11 @@
 
 /**
  * An item's body (builder-server's `FullItem`; `PublicItem` without
- * `local_content_hash`).
+ * `local_content_hash`), plus the node's own `has_unsent_files`.
  */
-export type FullItemOut = { id: string, name: string, description: string | null, eth_address: string, collection_id: string | null, blockchain_item_id: string | null, price: string | null, beneficiary: string | null, rarity: string | null, type: string, data: Record<string, unknown>, created_at: string, updated_at: string, metrics: Record<string, unknown> | null, thumbnail: string | null, contents: Record<string, string>, total_supply: number, local_content_hash?: string | null, video: string | null, utility: string | null, mappings: Record<string, unknown> | null, urn: string | null, in_catalyst: boolean, is_approved: boolean, is_published: boolean, content_hash: string | null, catalyst_content_hash: string | null, isMappingComplete?: boolean, };
+export type FullItemOut = { id: string, name: string, description: string | null, eth_address: string, collection_id: string | null, blockchain_item_id: string | null, price: string | null, beneficiary: string | null, rarity: string | null, type: string, data: Record<string, unknown>, created_at: string, updated_at: string, metrics: Record<string, unknown> | null, thumbnail: string | null, contents: Record<string, string>, total_supply: number, local_content_hash?: string | null, video: string | null, utility: string | null, mappings: Record<string, unknown> | null, urn: string | null, in_catalyst: boolean, is_approved: boolean, is_published: boolean, content_hash: string | null, catalyst_content_hash: string | null, isMappingComplete?: boolean, 
+/**
+ * Present, as `true`, while the item names files nobody sent to review:
+ * a reader with a role on it reads them signed, any other can't.
+ */
+has_unsent_files?: boolean, };

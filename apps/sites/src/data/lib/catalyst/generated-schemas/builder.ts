@@ -200,6 +200,7 @@ export const FullItemOutSchema = z.object({
   content_hash: z.string().nullable(),
   catalyst_content_hash: z.string().nullable(),
   isMappingComplete: z.boolean().optional(),
+  has_unsent_files: z.boolean().optional(),
 });
 
 export const ItemCurationOpenedSchema = z.object({

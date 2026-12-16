@@ -60,6 +60,9 @@ pub(crate) fn columns() -> String {
        FROM builder.item_contents f WHERE f.item_id = i.id) AS contents, \
     i.local_content_hash, i.video, i.utility, i.mappings::text AS mappings, i.urn_suffix, \
     i.is_published AS submitted, \
+    i.sent_files IS NOT NULL AND EXISTS (SELECT 1 FROM builder.item_contents f \
+      WHERE f.item_id = i.id AND f.file IS DISTINCT FROM i.thumbnail AND f.hash <> ALL(i.sent_files) \
+      UNION ALL SELECT 1 WHERE i.video <> ALL(i.sent_files)) AS unsent_files, \
     {} AS own_curation_mapped, \
     c.third_party_id, c.urn_suffix AS collection_urn, c.contract_address, \
     chain.creator AS chain_creator, \
@@ -108,6 +111,7 @@ pub(crate) struct ItemRow {
     pub mappings: Option<String>,
     pub urn_suffix: Option<String>,
     pub submitted: bool,
+    pub unsent_files: bool,
     pub own_curation_mapped: Option<bool>,
     #[sqlx(default)]
     pub collection_curation_mapped: Option<bool>,
@@ -130,7 +134,7 @@ pub(crate) struct ItemRow {
 }
 
 /// An item's body (builder-server's `FullItem`; `PublicItem` without
-/// `local_content_hash`).
+/// `local_content_hash`), plus the node's own `has_unsent_files`.
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "builder/"))]
 pub struct FullItemOut {
@@ -172,6 +176,11 @@ pub struct FullItemOut {
     #[serde(rename = "isMappingComplete", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub is_mapping_complete: Option<bool>,
+    /// Present, as `true`, while the item names files nobody sent to review:
+    /// a reader with a role on it reads them signed, any other can't.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub has_unsent_files: Option<bool>,
 }
 
 /// How builder-server reached the item: by itself (`getItem`, a save) it
@@ -287,6 +296,7 @@ impl ItemRow {
             content_hash: None,
             catalyst_content_hash: None,
             is_mapping_complete: None,
+            has_unsent_files: self.unsent_files.then_some(true),
         };
         if third_party {
             out.urn = self.urn_suffix;
@@ -362,6 +372,7 @@ mod tests {
             mappings: None,
             urn_suffix: None,
             submitted: false,
+            unsent_files: false,
             own_curation_mapped: None,
             collection_curation_mapped: None,
             third_party_id: None,

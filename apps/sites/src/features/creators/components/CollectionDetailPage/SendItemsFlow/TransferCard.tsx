@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { AddIcon, CloseIcon, RemoveIcon } from '../../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { track } from '@/data/lib/creators/analytics'
+import { getContentsStorageUrl } from '@/data/lib/creators/builder'
 import type { Friend } from '@/data/lib/creators/friends'
 import type { Item } from '@/data/lib/creators/items'
 import {
@@ -14,7 +15,7 @@ import {
 } from '@/data/lib/creators/mint'
 import { useNotifications } from '@/data/lib/creators/notifications'
 import { Checkbox } from '../../Checkbox'
-import { ItemFileThumbnail } from '../../ItemThumbnail'
+import { ItemThumbnail } from '../../ItemThumbnail'
 import { BeneficiaryInput } from '../SellItemFlow/BeneficiaryInput'
 import styles from './SendItemsModal.module.css'
 
@@ -183,6 +184,7 @@ export function TransferCard({
           const max = maxAmount(item, transfers, index)
           const soldOut = stock.available === 0
           const remaining = stock.available - allocatedElsewhere(transfers, item.id)
+          const thumbnailHash = item.contents[item.thumbnail]
           return (
             <li
               className={styles.itemRow}
@@ -199,9 +201,8 @@ export function TransferCard({
                 <span className={styles.srOnly}>{t('send_items_modal.select_item', { name: item.name })}</span>
               </Checkbox>
               <div className={styles.thumb}>
-                <ItemFileThumbnail
-                  item={item}
-                  hash={item.contents[item.thumbnail]}
+                <ItemThumbnail
+                  src={thumbnailHash ? getContentsStorageUrl(thumbnailHash) : null}
                   rarity={item.rarity}
                   testId={`${testId}-item-${item.id}-thumb`}
                 />

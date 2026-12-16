@@ -2241,6 +2241,10 @@ async fn a_linked_items_unsent_files_are_sent_by_its_managers_requests_alone() {
     let unsent = edit(&w, id, item, &urn, "unsent").await;
     let held = Some(vec![dcl_auth::hash_bytes_v1(b"in review")]);
     assert_eq!(sent_files(&w.pool, item).await, held);
+    for key in [MANAGER_KEY, COMMITTEE_KEY] {
+        let (_, body) = get(&w.app, Some(key), format!("/v1/items/{item}")).await;
+        assert_eq!(body["data"]["has_unsent_files"], json!(true), "{body}");
+    }
 
     let operated = format!("/v1/collections/{id}/items/{item}/status");
     let (status, answer) = operate(&w, operated, json!({ "status": "pending" })).await;

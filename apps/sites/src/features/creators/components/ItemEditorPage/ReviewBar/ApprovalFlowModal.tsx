@@ -112,6 +112,17 @@ export function ApprovalFlowModal({ session, collection, curation, mode, items, 
           />
         )
       }
+      if (view.step === 'unsubmitted') {
+        return (
+          <ConfirmModal
+            title={t('approval_flow.changed.title')}
+            description={t('linked_approval_flow.unsubmitted')}
+            onClose={onClose}
+            confirm={{ label: t('approval_flow.cancel'), onClick: onClose, testId: 'approval-unsubmitted-close' }}
+            testId="approval-unsubmitted"
+          />
+        )
+      }
       return (
         <ConfirmModal
           title={t(`approval_flow.error.title_${mode}`)}

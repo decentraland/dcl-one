@@ -65,6 +65,7 @@ export type RemoteItemRow = {
   local_content_hash?: string | null
   catalyst_content_hash?: string | null
   mappings?: Record<string, unknown> | null
+  has_unsent_files?: boolean
   urn: string | null
   created_at: string
   updated_at: string

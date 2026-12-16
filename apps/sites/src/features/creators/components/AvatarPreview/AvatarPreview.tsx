@@ -42,6 +42,8 @@ type Props = {
   isPending?: boolean
   /** Shown over the preview when the subject can't be drawn. */
   error?: string
+  /** Shown over the preview when there is nothing to draw and nothing failed. */
+  notice?: string
   /** Overlay slot along the bottom (playback, customizer, badges). */
   children?: ReactNode
   testId?: string
@@ -116,6 +118,7 @@ function MountedPreview({
   onController,
   isPending = false,
   error,
+  notice,
   children,
   testId = 'avatar-preview',
   failures
@@ -174,7 +177,11 @@ function MountedPreview({
   }, [options])
 
   return (
-    <div className={styles.wrap} data-testid={testId} data-loading={(!error && (isLoading || isPending)) || undefined}>
+    <div
+      className={styles.wrap}
+      data-testid={testId}
+      data-loading={(!error && !notice && (isLoading || isPending)) || undefined}
+    >
       <WearablePreview
         id={id}
         bodyShape={snapshot.bodyShape}
@@ -208,6 +215,10 @@ function MountedPreview({
       {error ? (
         <div className={styles.error}>
           <EmptyState variant="inline" tone="error" title={error} role="alert" data-testid={`${testId}-error`} />
+        </div>
+      ) : notice ? (
+        <div className={styles.error}>
+          <EmptyState variant="inline" title={notice} role="status" data-testid={`${testId}-notice`} />
         </div>
       ) : (
         (isLoading || isPending) && (

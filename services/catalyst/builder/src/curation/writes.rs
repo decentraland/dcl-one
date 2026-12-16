@@ -390,13 +390,15 @@ async fn classify(
 }
 
 /// Sets each smart wearable's kept video of the collection to the
-/// `video.mp4` its contents name, as an approval pins it.
+/// `video.mp4` its contents name, as an approval pins it, unless nobody sent
+/// that file to review.
 async fn pin_videos(conn: &mut PgConnection, collection: Uuid) -> Result<(), ApiError> {
     let replaced: Vec<Option<String>> = sqlx::query_scalar(
         "WITH named AS ( \
            SELECT i.id, v.hash, v.named_by, i.video AS before FROM builder.items i \
            JOIN builder.item_contents v ON v.item_id = i.id AND v.file = 'video.mp4' \
            WHERE i.collection_id = $1 AND i.type = 'wearable' AND i.video IS DISTINCT FROM v.hash \
+             AND (i.sent_files IS NULL OR v.hash = ANY(i.sent_files)) \
              AND EXISTS (SELECT 1 FROM builder.item_contents s WHERE s.item_id = i.id AND s.file LIKE '%.js') \
              AND EXISTS (SELECT 1 FROM builder.uploaded_contents u \
                WHERE u.hash = v.hash AND u.uploaded_by = v.named_by AND u.video)) \

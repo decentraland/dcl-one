@@ -64,6 +64,7 @@ export type RemoteItem = {
   local_content_hash?: string | null
   /** Linked items: the hash of the entity the Catalyst holds, null until the item is approved. */
   catalyst_content_hash?: string | null
+  has_unsent_files?: boolean
   created_at: string
   updated_at: string
 }

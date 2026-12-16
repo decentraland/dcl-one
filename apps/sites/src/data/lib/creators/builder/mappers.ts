@@ -122,6 +122,7 @@ export function fromRemoteItem(remote: RemoteItem): Item {
   if (remote.mappings) item.mappings = remote.mappings
   if (remote.isMappingComplete !== undefined) item.isMappingComplete = remote.isMappingComplete
   if (remote.catalyst_content_hash) item.catalystContentHash = remote.catalyst_content_hash
+  if (remote.has_unsent_files) item.hasUnsentFiles = true
   return item
 }
 

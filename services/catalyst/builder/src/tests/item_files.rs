@@ -91,6 +91,10 @@ enum File {
     ImportedThirdParty,
     KeptVideo,
     VideoNamedByOther,
+    Unsent,
+    UnsentLinked,
+    UnsentThumbnail,
+    SentBefore,
 }
 use File::*;
 
@@ -117,6 +121,9 @@ const FILES: [File; 20] = [
     VideoNamedByOther,
 ];
 
+/// Files of published items that hold a file change nobody sent to review.
+const CHANGED: [File; 4] = [Unsent, UnsentLinked, UnsentThumbnail, SentBefore];
+
 impl File {
     fn public(self) -> bool {
         matches!(
@@ -129,6 +136,8 @@ impl File {
                 | CuratedApproved
                 | CuratedRejected
                 | KeptVideo
+                | UnsentThumbnail
+                | SentBefore
         )
     }
 
@@ -136,8 +145,9 @@ impl File {
     fn granted(self, caller: Caller) -> bool {
         self.public()
             || match caller {
-                Owner => self == Draft,
-                Provider => matches!(self, ThirdParty | UncuratedInCurated),
+                Owner => matches!(self, Draft | Unsent),
+                Manager => self == Unsent,
+                Provider => matches!(self, ThirdParty | UncuratedInCurated | UnsentLinked),
                 _ => false,
             }
     }
@@ -157,9 +167,10 @@ impl File {
                         | CoWriterEdit
                         | ImportedThirdParty
                         | VideoNamedByOther
+                        | Unsent
                 ),
-                Provider => matches!(self, ThirdParty | UncuratedInCurated),
-                Manager => self == ManagerRecordOnly,
+                Provider => matches!(self, ThirdParty | UncuratedInCurated | UnsentLinked),
+                Manager => matches!(self, ManagerRecordOnly | Unsent),
                 Uploader => self != NobodyUploaded,
                 _ => false,
             }
@@ -277,6 +288,17 @@ async fn video_item(pool: &PgPool, owner: Caller, collection: Uuid, hash: &str, 
     .execute(pool)
     .await
     .unwrap();
+}
+
+/// Marks `id` as changed since it named only `sent`.
+async fn unsent(pool: &PgPool, id: Uuid, sent: Option<&str>, thumbnail: Option<&str>) {
+    sqlx::query("UPDATE builder.items SET sent_files = $2, thumbnail = $3 WHERE id = $1")
+        .bind(id)
+        .bind(sent.into_iter().collect::<Vec<_>>())
+        .bind(thumbnail)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 /// The videos route's mark on the hash's upload record, which an item's
@@ -445,6 +467,24 @@ async fn file(pool: &PgPool, store: &Storage, state: File) -> (String, Vec<u8>) 
             video_item(pool, Stranger, c, &hash, Stranger).await;
             true
         }
+        Unsent | UnsentThumbnail | SentBefore => {
+            let contract = contract();
+            // The row's owner is not the chain's creator, so it holds no role.
+            let c = collection(pool, Stranger, false, Some(&contract)).await;
+            copy_row(pool, &contract, Owner, &[Manager]).await;
+            let id = item(pool, Stranger, Some(c), true, false, &hash, Uploader).await;
+            let sent = (state == SentBefore).then_some(hash.as_str());
+            let thumbnail = (state == UnsentThumbnail).then_some("model.glb");
+            unsent(pool, id, sent, thumbnail).await;
+            false
+        }
+        UnsentLinked => {
+            let c = collection(pool, Provider, true, None).await;
+            let id = item(pool, Owner, Some(c), false, false, &hash, Uploader).await;
+            curate(pool, id, "approved").await;
+            unsent(pool, id, None, None).await;
+            false
+        }
     };
     if owner_uploads {
         record(pool, &hash, bytes.len(), Owner).await;
@@ -563,10 +603,11 @@ async fn files_with(
     })
 }
 
-/// Every cell of the table against `f`; the failures, one line each.
-async fn table(f: &Files) -> Vec<String> {
+/// Every cell of the table for `states` against `f`; the failures, one line
+/// each.
+async fn table(f: &Files, states: &[File]) -> Vec<String> {
     let mut failures = Vec::new();
-    for state in FILES {
+    for &state in states {
         let (hash, bytes) = file(&f.pool, &f.store, state).await;
         let absent = dcl_auth::hash_bytes_v1(&unique("never-uploaded"));
         for caller in CALLERS {
@@ -699,7 +740,7 @@ async fn each_caller_reads_an_item_file_only_as_the_published_rule_decides() {
         eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
         return;
     };
-    let failures = table(&f).await;
+    let failures = table(&f, &[&FILES[..], &CHANGED].concat()).await;
     assert!(
         failures.is_empty(),
         "{} failing cells:\n{}",
@@ -715,13 +756,25 @@ async fn a_stale_copy_or_one_without_a_pass_answers_the_same_table() {
         return;
     };
     fresh_pass(&f.pool, 31).await;
-    let stale = table(&f).await;
+    let stale = table(&f, &FILES).await;
     assert!(stale.is_empty(), "stale copy:\n{}", stale.join("\n"));
+    let (unsent, _) = file(&f.pool, &f.store, Unsent).await;
+    for (caller, status) in [
+        (Manager, StatusCode::SERVICE_UNAVAILABLE),
+        (Stranger, StatusCode::NOT_FOUND),
+        (Uploader, StatusCode::OK),
+    ] {
+        assert_eq!(
+            read(&f.app, caller, &unsent).await,
+            [status; 4],
+            "{caller:?}: a role needs a fresh copy"
+        );
+    }
     sqlx::query("DELETE FROM shop.mirror_state WHERE mirror = 'collections' AND network = 'matic'")
         .execute(&f.pool)
         .await
         .unwrap();
-    let no_pass = table(&f).await;
+    let no_pass = table(&f, &FILES).await;
     assert!(
         no_pass.is_empty(),
         "no complete pass:\n{}",
@@ -735,7 +788,7 @@ async fn a_committee_source_that_is_down_changes_no_cell() {
     let Some(f) = files(&committee).await else {
         return;
     };
-    let failures = table(&f).await;
+    let failures = table(&f, &[&FILES[..], &CHANGED].concat()).await;
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -1639,7 +1692,7 @@ async fn a_grant_opens_by_its_signers_role_on_the_collection_and_not_by_upload()
         return;
     };
     let mut failures = Vec::new();
-    for state in FILES {
+    for state in FILES.into_iter().chain(CHANGED) {
         let (hash, bytes) = file(&f.pool, &f.store, state).await;
         let Some(c) = collection_of(&f.pool, &hash).await else {
             continue;

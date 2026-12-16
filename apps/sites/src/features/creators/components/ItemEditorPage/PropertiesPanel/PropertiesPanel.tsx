@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch } from 'react'
 import { publicItemFileSrc, useItemFile } from '../../../hooks/useItemFileSrc'
+import { isPrivateDraft } from '@/data/lib/creators/preview'
 import { ActionsMenu, ActionsMenuDivider, ActionsMenuItem } from '../../ActionsMenu'
 import { Button } from '../../Button'
 import { CategorySelect } from '../../CategorySelect'
@@ -170,7 +171,7 @@ export function PropertiesPanel({
   const thumbnailHash = item.contents[item.thumbnail]
   const videoHash = item.contents[VIDEO_PATH]
   const draftVideoUrl = useObjectURL(draft.video)
-  const publicVideoUrl = publicItemFileSrc(item, videoHash)
+  const publicVideoUrl = isPrivateDraft(item) ? null : publicItemFileSrc(item, videoHash)
   const storedVideo = useItemFile(videoHash, isVideoOpen && !draft.video)
   const readVideoUrl = useObjectURL(storedVideo.data)
   const videoUrl = draftVideoUrl ?? publicVideoUrl ?? readVideoUrl
@@ -507,7 +508,8 @@ export function PropertiesPanel({
           <span className={styles.fieldLabel}>{t('item_editor.basics.category')}</span>
           <CategorySelect
             value={draft.category}
-            categories={categories}
+            // The options follow the item's files, which a reader may not have; what it is never changes for them.
+            categories={disabled && draft.category ? [draft.category] : categories}
             disabled={disabled}
             tone="dark"
             testId={`${testId}-category`}

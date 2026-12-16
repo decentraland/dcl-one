@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import '../test/setup'
 import { describe, it, expect, afterEach, beforeEach, vi, type Mock } from 'vitest'
+import { getDeployedFileUrl } from '../catalyst'
 import type { Item } from '../items'
 import {
   fetchContent,
@@ -53,6 +54,23 @@ describe('when a creator is signed in', () => {
       [getContentsStorageUrl('bafunsent'), { cache: 'no-store' }]
     ])
     expect(signedFetch).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
+  it('should read from the content server a deployed file the Builder no longer holds', async () => {
+    ;(currentSession as Mock).mockReturnValue({ address: CREATOR, kind: 'web3' })
+    ;(signedFetch as Mock).mockImplementation(async () => new Response(null, { status: 404 }))
+    const get = vi.fn(async () => new Response('deployed'))
+    vi.stubGlobal('fetch', get)
+    expect(await (await fetchContent('bafmodel')).text()).toBe('deployed')
+    expect(get).toHaveBeenCalledWith(getDeployedFileUrl('bafmodel'), expect.anything())
+    get.mockResolvedValue(new Response(null, { status: 404 }))
+    await expect(fetchContent('bafmodel')).rejects.toMatchObject({ status: 404 })
+    ;(signedFetch as Mock).mockImplementation(async () => new Response(null, { status: 503 }))
+    get.mockClear()
+    await expect(fetchContent('bafmodel')).rejects.toMatchObject({ status: 503 })
+    expect(get).not.toHaveBeenCalled()
+    ;(signedFetch as Mock).mockReset()
     vi.unstubAllGlobals()
   })
 

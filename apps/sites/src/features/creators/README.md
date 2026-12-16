@@ -34,7 +34,12 @@ suite drives these pages with every service faked; see its README.
   `blob` and the other dressed drafts as `blobs`, which the Bevy preview wears together (a wearable-preview without
   that option ignores them, drawing only the selected one); a draft whose files can't be read is left out. Every
   unpublished item is such a draft, on every host. A published item's files keep their plain storage
-  URLs.
+  URLs, unless it has unsent files (below).
+- **Unsent files show only to who can edit the item.** `has_unsent_files` marks a published item with files its creator
+  hasn't sent to review. The collection's owner, its collaborators and a linked provider's managers read them signed, as
+  a draft's. For everyone else the editor takes each such item through `useVisibleItems` (`hooks/useItemSync.ts`): the
+  files the content server holds, under the latest text and thumbnail, or a message when there are none. That item is
+  for viewing only; the approval flows take the stored one and refuse it while it has unsent files.
 - **Chain-copy lag is patched in the query cache.** builder-api reads minters, managers, `total_supply` and
   ownership from the node's Polygon catalogue, minutes behind a mined transaction. After an on-chain write the
   page patches the cached collection (and remembers roles and "sales enabled" for the session) instead of

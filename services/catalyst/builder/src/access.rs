@@ -2424,10 +2424,11 @@ pub async fn publisher(
 /// holds an upload record for it: an entry of its contents
 /// (`item_contents.named_by`), or its video (`items.video_named_by`), which
 /// the videos route must have written (`uploaded_contents.video`), so bytes
-/// that reached the store another way never open as an item's video. It
-/// starts from the hash's upload records, in upload order, so it never
-/// visits a name written by a wallet without the bytes, and a published
-/// file's first uploader answers first.
+/// that reached the store another way never open as an item's video. A file
+/// nobody sent to review (`items.sent_files`) doesn't count, unless the item
+/// names it as its current thumbnail. It starts from the hash's upload
+/// records, in upload order, so it never visits a name written by a wallet
+/// without the bytes, and a published file's first uploader answers first.
 const PUBLIC_FILE: &str = "EXISTS (SELECT 1 FROM (SELECT u.uploaded_by, u.video FROM builder.uploaded_contents u \
        WHERE u.hash = {hash} ORDER BY u.created_at, u.uploaded_by OFFSET 0) w \
      CROSS JOIN LATERAL (SELECT 1 FROM builder.item_contents ic \
@@ -2436,11 +2437,13 @@ const PUBLIC_FILE: &str = "EXISTS (SELECT 1 FROM (SELECT u.uploaded_by, u.video 
        {chain_join} \
        WHERE ic.hash = {hash} AND ic.named_by = w.uploaded_by \
          AND CASE WHEN c.third_party_id IS NOT NULL THEN {curated} ELSE {published} END \
+         AND (i.sent_files IS NULL OR {hash} = ANY(i.sent_files) OR ic.file = i.thumbnail) \
        UNION ALL SELECT 1 FROM builder.items i \
        JOIN builder.collections c ON c.id = i.collection_id \
        {chain_join} \
        WHERE i.video = {hash} AND i.video_named_by = w.uploaded_by AND w.video \
          AND CASE WHEN c.third_party_id IS NOT NULL THEN {curated} ELSE {published} END \
+         AND (i.sent_files IS NULL OR {hash} = ANY(i.sent_files)) \
        LIMIT 1) named)";
 
 /// The items naming the hash `$1`, in an entry or as their video, whose
@@ -2451,12 +2454,14 @@ const BACKED: &str = "(SELECT ic.item_id FROM builder.uploaded_contents u \
      UNION ALL SELECT v.id FROM builder.uploaded_contents u \
        JOIN builder.items v ON v.video = u.hash AND v.video_named_by = u.uploaded_by WHERE u.hash = $1 AND u.video)";
 
-/// [`FILE_READ`]'s answer: public, the signer's own, and the providers
-/// with their virtual third parties' managers.
+/// [`FILE_READ`]'s answer: public, the signer's own, the providers with
+/// their virtual third parties' managers, and a standard collection the
+/// chain copy, of any age, gives the signer a role on.
 type FileAnswer = (
     bool,
     bool,
     sqlx::types::Json<Vec<(String, Option<Vec<String>>)>>,
+    Option<Uuid>,
 );
 
 /// The most providers a file read checks the signer against.
@@ -2468,13 +2473,18 @@ const FILE_READ: &str = "SELECT p.public, o.own, CASE WHEN p.public OR o.own OR 
            FROM (SELECT DISTINCT i.collection_id AS id FROM {backed} b JOIN builder.items i ON i.id = b.item_id) named \
            JOIN builder.collections c ON c.id = named.id \
            WHERE c.third_party_id IS NOT NULL ORDER BY 1 LIMIT $3) t \
-         LEFT JOIN builder.virtual_third_parties v ON v.id = t.id), '[]'::jsonb) END \
+         LEFT JOIN builder.virtual_third_parties v ON v.id = t.id), '[]'::jsonb) END, \
+       CASE WHEN p.public OR o.own OR $2::text IS NULL THEN NULL ELSE (SELECT c.id \
+         FROM (SELECT DISTINCT i.collection_id AS id FROM {backed} b JOIN builder.items i ON i.id = b.item_id) named \
+         JOIN builder.collections c ON c.id = named.id {chain_join} \
+         WHERE c.third_party_id IS NULL AND (lower(chain.creator) = $2 \
+           OR EXISTS (SELECT 1 FROM unnest(chain.managers) m WHERE lower(m) = $2)) LIMIT 1) END \
      FROM (SELECT {public} AS public OFFSET 0) p \
      CROSS JOIN LATERAL (SELECT CASE WHEN p.public OR $2::text IS NULL THEN false ELSE ( \
          EXISTS (SELECT 1 FROM builder.uploaded_contents WHERE hash = $1 AND uploaded_by = $2) \
          OR EXISTS (SELECT 1 FROM {backed} b JOIN builder.items i ON i.id = b.item_id \
-           LEFT JOIN builder.collections c ON c.id = i.collection_id \
-           WHERE c.third_party_id IS NULL AND COALESCE(c.eth_address, i.eth_address) = $2)) END AS own) o";
+           LEFT JOIN builder.collections c ON c.id = i.collection_id {chain_join} \
+           WHERE c.third_party_id IS NULL AND chain.contract_address IS NULL AND COALESCE(c.eth_address, i.eth_address) = $2)) END AS own OFFSET 0) o";
 
 /// [`PUBLIC_FILE`] for the hash `hash` (a bound parameter or a column), with
 /// the published rule of [`chain_state::published_by_any_pass`].
@@ -2509,10 +2519,12 @@ const PUBLIC_HASHES: &str = "SELECT ic.hash FROM builder.collections c {chain_jo
        JOIN builder.item_contents ic ON ic.item_id = i.id \
        JOIN builder.uploaded_contents u ON u.hash = ic.hash AND u.uploaded_by = ic.named_by \
        WHERE CASE WHEN c.third_party_id IS NOT NULL THEN {curated} ELSE {published} END \
+         AND (i.sent_files IS NULL OR ic.hash = ANY(i.sent_files) OR ic.file = i.thumbnail) \
      UNION SELECT i.video FROM builder.collections c {chain_join} \
        JOIN builder.items i ON i.collection_id = c.id \
        JOIN builder.uploaded_contents u ON u.hash = i.video AND u.uploaded_by = i.video_named_by \
-       WHERE CASE WHEN c.third_party_id IS NOT NULL THEN {curated} ELSE {published} END";
+       WHERE CASE WHEN c.third_party_id IS NOT NULL THEN {curated} ELSE {published} END \
+         AND (i.sent_files IS NULL OR i.video = ANY(i.sent_files))";
 
 /// Bytes and files of upload records per wallet listed (`None`: the rest)
 /// and of all of them (the grouping flag set).
@@ -2636,13 +2648,15 @@ const GRANTED_FILE: &str = "SELECT EXISTS (SELECT 1 FROM builder.item_contents i
        JOIN builder.collections c ON c.id = i.collection_id {chain_join} \
        WHERE ic.hash = $1 AND i.collection_id = $2 \
          AND EXISTS (SELECT 1 FROM builder.uploaded_contents u WHERE u.hash = ic.hash AND u.uploaded_by = ic.named_by) \
-         AND ($3 OR CASE WHEN c.third_party_id IS NOT NULL THEN {curated} ELSE {published} END)) \
+         AND ($3 OR (CASE WHEN c.third_party_id IS NOT NULL THEN {curated} ELSE {published} END \
+           AND (i.sent_files IS NULL OR $1 = ANY(i.sent_files) OR ic.file = i.thumbnail)))) \
      OR EXISTS (SELECT 1 FROM builder.items i \
        JOIN builder.collections c ON c.id = i.collection_id {chain_join} \
        WHERE i.video = $1 AND i.collection_id = $2 \
          AND EXISTS (SELECT 1 FROM builder.uploaded_contents u \
            WHERE u.hash = i.video AND u.uploaded_by = i.video_named_by AND u.video) \
-         AND ($3 OR CASE WHEN c.third_party_id IS NOT NULL THEN {curated} ELSE {published} END))";
+         AND ($3 OR (CASE WHEN c.third_party_id IS NOT NULL THEN {curated} ELSE {published} END \
+           AND (i.sent_files IS NULL OR $1 = ANY(i.sent_files)))))";
 
 /// `sql` with the published rule of [`chain_state::published_by_any_pass`].
 fn with_published_rule(sql: &str) -> String {
@@ -2665,21 +2679,21 @@ pub(crate) fn granted_file_sql() -> String {
 }
 
 /// `GET /v1/storage/contents/:hash` and its `exists` probe: who may read an
-/// item file. Anyone, signed or not, while a published item names the hash
-/// in an entry, or as its video, whose writer holds an upload record for it (a standard item is
-/// published once its collection is; a third-party item once it has an item
-/// curation, [`ITEM_CURATED`]). A signer also reads a file it uploaded
-/// itself, and one that such a name, in an item it has a role on, names: the
-/// owner of its standard collection, or of an item with no collection, and a
-/// manager of its third-party collection's provider. The registry
-/// ([`provider_managers`]) is read only for a signed request of a file no
-/// other branch opens that a third-party item names. The committee opens
-/// nothing here: an approval deploys every file the item names, so a hash
-/// copied from a private item would be published through the curator.
-/// `None` refuses: a hash that is not a canonical CID or that the node
-/// withholds (`content::Denylist`) is refused before any read, and a private
-/// file is refused as an absent one. Reads no fresh chain fact
-/// ([`chain_state::published_by_any_pass`]).
+/// item file. Anyone, signed or not, while [`PUBLIC_FILE`] holds. A signer
+/// also reads a file it uploaded itself, and one that an item it has a role
+/// on names, in a name that counts ([`BACKED`]): the creator and managers
+/// the chain gives its standard collection, the stored owner of a collection
+/// the chain copy doesn't hold or of an item with no collection, and a
+/// manager of its third-party collection's provider. The chain copy decides
+/// who is public and who may have a role at any age
+/// ([`chain_state::published_by_any_pass`]); only a signer it names a role
+/// for waits for a fresh one, and only a signed request of a file no other
+/// branch opens that a third-party item names reads the registry
+/// ([`provider_managers`]). The committee opens nothing here: an approval
+/// deploys every file the item names, so a hash copied from a private item
+/// would be published through the curator. `None` refuses: a hash that is not
+/// a canonical CID or that the node withholds (`content::Denylist`) is
+/// refused before any read, and a private file is refused as an absent one.
 pub async fn read_file(
     state: &SharedState,
     signer: Option<&Signer>,
@@ -2741,18 +2755,31 @@ async fn file_decision(
     hash: &str,
 ) -> Result<bool, ApiError> {
     let since = Since::read();
-    let (public, own, named): FileAnswer = sqlx::query_as(sqlx::AssertSqlSafe(file_read_sql()))
-        .bind(hash)
-        .bind(signer)
-        .bind(FILE_PROVIDERS)
-        .fetch_one(state.items.pool())
-        .await?;
+    let (public, own, named, on_chain): FileAnswer =
+        sqlx::query_as(sqlx::AssertSqlSafe(file_read_sql()))
+            .bind(hash)
+            .bind(signer)
+            .bind(FILE_PROVIDERS)
+            .fetch_one(state.items.pool())
+            .await?;
     if public || own {
         return Ok(true);
     }
-    let Some(signer) = signer.filter(|_| !named.0.is_empty()) else {
+    let Some(signer) = signer else {
         return Ok(false);
     };
+    if let Some(id) = on_chain {
+        let (mut conn, view) = decision(state).await?;
+        if collection(&mut conn, &view, id, None)
+            .await?
+            .is_some_and(|c| c.role(signer))
+        {
+            return Ok(true);
+        }
+    }
+    if named.0.is_empty() {
+        return Ok(false);
+    }
     let registry = registry(state, since).await?;
     Ok(named.0.iter().any(|(provider, listed)| {
         has_manager(

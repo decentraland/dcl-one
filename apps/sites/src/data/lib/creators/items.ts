@@ -123,6 +123,10 @@ export type Item = {
   isMappingComplete?: boolean
   /** Linked items only: the content hash of the entity the Catalyst holds, once approved. */
   catalystContentHash?: string
+  /** Some file was changed after publishing and never sent to review: only who can edit the item reads those. */
+  hasUnsentFiles?: boolean
+  /** Set by `buildApprovedItem`: its files, thumbnail and video aside, are the deployed entity's. */
+  isApprovedVersion?: boolean
   type: ItemType
   data: ItemData
   metrics?: ItemMetrics

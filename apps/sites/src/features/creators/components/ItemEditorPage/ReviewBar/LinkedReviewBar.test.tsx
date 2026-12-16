@@ -46,13 +46,18 @@ const wrapper = ({ children }: { children: ReactNode }) => (
   </TranslationProvider>
 )
 
-function renderBar(selectedId: string | null, onReviewedChange?: (ids: ReadonlySet<string>) => void) {
+function renderBar(
+  selectedId: string | null,
+  onReviewedChange?: (ids: ReadonlySet<string>) => void,
+  showsApprovedVersion = false
+) {
   return (
     <LinkedReviewBar
       session={{ address: '0xcurator' } as unknown as Session}
       collection={collection}
       thirdParty={thirdParty}
       selectedId={selectedId}
+      showsApprovedVersion={showsApprovedVersion}
       onSelectItem={vi.fn()}
       onReviewedChange={onReviewedChange}
     />
@@ -79,6 +84,15 @@ describe('LinkedReviewBar', () => {
     expect(screen.getByTestId('approval-flow-stub')).toBeInTheDocument()
     const { review } = approvalProps.mock.calls[0][0] as { review: ReviewedContent }
     expect([...review.pendingIds]).toEqual(['1', '2', '3'])
+    expect(review.reviewedHashes.get('2')).toBe('hash-2')
+  })
+
+  it('never records the approved version on screen as the content it reviewed', async () => {
+    const { rerender } = render(renderBar('1', undefined, true), { wrapper })
+    for (const id of ['2', '3']) rerender(renderBar(id))
+    await userEvent.click(screen.getByTestId('review-action-approve'))
+    const { review } = approvalProps.mock.calls[0][0] as { review: ReviewedContent }
+    expect(review.reviewedHashes.get('1')).toBeUndefined()
     expect(review.reviewedHashes.get('2')).toBe('hash-2')
   })
 

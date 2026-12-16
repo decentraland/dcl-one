@@ -32,6 +32,7 @@ import { useRerunValidation } from '../../hooks/useRerunValidation'
 import { useRepairedItemMetrics } from '../../hooks/useRepairedItemMetrics'
 import { thumbnailValidationKey, useThumbnailValidation } from '../../hooks/useThumbnailValidation'
 import { useCatalystItemSizes } from '../../hooks/useItemSize'
+import { useVisibleItems } from '../../hooks/useItemSync'
 import { SaveInProgressError, useExclusiveSave } from '../../hooks/useExclusiveSave'
 import { fetchStoredThumbnail, useSaveItem, type SaveItemVariables } from '../../hooks/useSaveItem'
 import { useRefusalText } from '../../hooks/useRefusalText'
@@ -183,7 +184,9 @@ const ItemEditorPage = () => {
     () => getAutomatedIssuesByItem(reviewEvents ?? [], itemsQuery.data ?? EMPTY_ITEMS),
     [reviewEvents, itemsQuery.data]
   )
-  const items = itemsQuery.data ?? EMPTY_ITEMS
+  const storedItems = itemsQuery.data ?? EMPTY_ITEMS
+  const readsUnsentFiles = !!collection && (isLinked ? isManager : canManageCollectionItems(collection, address))
+  const { items, missing, replaced } = useVisibleItems(collection, storedItems, readsUnsentFiles)
   // A linked collection under review: the sidebar sets apart the items this review is about.
   const pendingLinked = usePendingLinkedItems(address, mode === 'review' && isLinked ? collection : undefined)
   const [reviewedIds, setReviewedIds] = useState<ReadonlySet<string>>(() => new Set())
@@ -226,6 +229,7 @@ const ItemEditorPage = () => {
     if (baseWearables.data) seedBaseWearables(baseWearables.data)
   }, [baseWearables.data, seedBaseWearables])
   const selectedId = selected?.id ?? null
+  const missingFiles = selectedId ? missing.get(selectedId) : undefined
   // Read inside async work (a save in flight) where the closed-over selection may already be stale.
   const selectedIdRef = useRef(selectedId)
   selectedIdRef.current = selectedId
@@ -251,8 +255,9 @@ const ItemEditorPage = () => {
           return unplaceable ? [] : [previewSelected]
         })
       : items
-    return pickDressedItems(withDraft, dressedItemIds, bodyShape)
-  }, [items, previewSelected, form.draft.category, dressedItemIds, bodyShape])
+    const drawable = withDraft.filter(item => !missing.has(item.id))
+    return pickDressedItems(drawable, dressedItemIds, bodyShape)
+  }, [items, missing, previewSelected, form.draft.category, dressedItemIds, bodyShape])
   const draftReads = useDraftPreviewFiles(previewItems, bodyShape)
   const draftPreview = (previewSelected && draftReads[previewSelected.id]) || NO_DRAFT_READ
   const draftFiles = draftPreview.files
@@ -274,8 +279,11 @@ const ItemEditorPage = () => {
 
   // Phones validate nothing.
   const validationSource = useMemo<ValidationSource | null>(
-    () => (previewSelected && !isMobile ? { kind: 'item', item: previewSelected } : null),
-    [previewSelected, isMobile]
+    () =>
+      previewSelected && !isMobile && !missing.has(previewSelected.id)
+        ? { kind: 'item', item: previewSelected }
+        : null,
+    [previewSelected, isMobile, missing]
   )
   const validationCtx = useMemo(
     () => (previewSelected ? itemValidationContext(previewSelected) : { type: ItemType.WEARABLE }),
@@ -309,7 +317,7 @@ const ItemEditorPage = () => {
   )
   // The stored files' size, against the limit of the category being edited (skins get 9 MB). A new thumbnail or
   // rarity image is measured exactly when it is saved.
-  const sizeItems = useMemo(() => (selected ? [selected] : []), [selected])
+  const sizeItems = useMemo(() => (selected && !missing.has(selected.id) ? [selected] : []), [selected, missing])
   const storedSizes = useCatalystItemSizes(sizeItems)
   const storedBytes = selected ? storedSizes.sizes.get(selected.id)?.bytes : undefined
   const sizeCategory = form.draft.category ?? selected?.data.category
@@ -666,8 +674,9 @@ const ItemEditorPage = () => {
       onLoad={onPreviewLoad}
       onError={onPreviewError}
       onController={setController}
-      isPending={draftPreview.isPending}
-      error={draftPreview.isError ? t('item_editor.preview_error') : undefined}
+      isPending={draftPreview.isPending || missingFiles === 'loading'}
+      error={draftPreview.isError || missingFiles === 'failed' ? t('item_editor.preview_error') : undefined}
+      notice={missingFiles === 'none' ? t('item_editor.preview_unsent') : undefined}
     >
       <PlaybackBar
         previewId={PREVIEW_ID}
@@ -678,7 +687,7 @@ const ItemEditorPage = () => {
       />
       <AvatarCustomizerToggle open={isCustomizerOpen} onToggle={() => setCustomizerOpen(open => !open)} />
       <SceneBoundariesToggle trigger="editor" />
-      {selected && (
+      {selected && !missingFiles && (
         <ValidationBadge
           status={validationStatus}
           issues={validationIssues ?? []}
@@ -765,6 +774,7 @@ const ItemEditorPage = () => {
             collection={collection}
             thirdParty={thirdParty.data}
             selectedId={selectedId}
+            showsApprovedVersion={!!selectedId && replaced.has(selectedId)}
             onSelectItem={selectItem}
             onReviewedChange={setReviewedIds}
           />
@@ -774,7 +784,7 @@ const ItemEditorPage = () => {
           key={collection.id}
           session={session}
           collection={collection}
-          items={items}
+          items={storedItems}
           onSelectItem={selectItem}
         />
       )
@@ -792,7 +802,7 @@ const ItemEditorPage = () => {
           isCollectionLocked(collection) ? 'lock' : reviewLocked ? 'reviewing' : isLinked ? 'linked' : 'role'
         }
         canDelete={canDelete}
-        canDownload={canManageCollectionItems(collection, address) || isManager || isCurator}
+        canDownload={!missingFiles && (canManageCollectionItems(collection, address) || isManager || isCurator)}
         draft={form.draft}
         dispatch={form.dispatch}
         isDirty={form.isDirty}

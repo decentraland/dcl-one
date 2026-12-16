@@ -30,6 +30,8 @@ type Props = {
   collection: Collection
   thirdParty: ThirdParty
   selectedId: string | null
+  /** The selected item shows without its latest files, which are not the curator's to read. */
+  showsApprovedVersion: boolean
   onSelectItem: (item: Item) => void
   /** The pending items opened so far, for the sidebar to tick. */
   onReviewedChange?: (ids: ReadonlySet<string>) => void
@@ -46,6 +48,7 @@ export function LinkedReviewBar({
   collection,
   thirdParty,
   selectedId,
+  showsApprovedVersion,
   onSelectItem,
   onReviewedChange
 }: Props) {
@@ -66,7 +69,7 @@ export function LinkedReviewBar({
   const [rejecting, setRejecting] = useState<Item[]>([])
 
   const pendingItems = pending.data ?? []
-  const { reviewedCount, nextToReview, review } = useReviewedItems(pendingItems, selectedId)
+  const { reviewedCount, nextToReview, review } = useReviewedItems(pendingItems, selectedId, showsApprovedVersion)
   const reviewedKey = [...review.reviewedHashes.keys()].join(',')
   useEffect(() => {
     onReviewedChange?.(new Set(review.reviewedHashes.keys()))

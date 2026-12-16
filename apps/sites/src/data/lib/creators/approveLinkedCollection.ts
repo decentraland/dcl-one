@@ -117,6 +117,9 @@ export async function prepareLinkedApproval(
     deps.fetchDeployedHashes(collection.id)
   ])
   if (pendingItems.length === 0) throw new ApprovalError('nothing_pending', 'The collection has no items to approve')
+  // A review the committee opened over files the creator never sent: nobody but the creator can read them.
+  const unsent = pendingItems.find(item => item.hasUnsentFiles)
+  if (unsent) throw new ApprovalError('unsubmitted', `Item ${unsent.id} has files that were not submitted`)
   if (review && !matchesReviewedContent(pendingItems, review, curations)) {
     throw new ApprovalError('changed', 'The pending items changed since they were reviewed')
   }

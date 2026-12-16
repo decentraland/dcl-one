@@ -4,6 +4,7 @@ import { useTranslation } from '@/data/lib/creators/intl'
 import { useFriends } from '../../../hooks/useSales'
 import { useProfile } from '../../../hooks/useProfile'
 import type { Session } from '@/data/lib/creators/auth'
+import { getContentsStorageUrl } from '@/data/lib/creators/builder'
 import type { Friend } from '@/data/lib/creators/friends'
 import type { Item } from '@/data/lib/creators/items'
 import {
@@ -17,7 +18,7 @@ import {
   type TransferDraft
 } from '@/data/lib/creators/mint'
 import { Button } from '../../Button'
-import { ItemFileThumbnail } from '../../ItemThumbnail'
+import { ItemThumbnail } from '../../ItemThumbnail'
 import { Modal } from '../../Modal'
 import { StepIndicator } from '../../StepIndicator'
 import sell from '../SellItemFlow/SellItemModal.module.css'
@@ -187,11 +188,12 @@ function RecipientSummary({ bundle, items, friends }: SummaryProps) {
       <RecipientLine address={bundle.address} friends={friends} />
       <ul className={styles.items}>
         {chosen.map(item => {
+          const thumbnailHash = item.contents[item.thumbnail]
           const stock = getStock(item)
           return (
             <li className={styles.itemRow} key={item.id}>
               <div className={styles.thumb}>
-                <ItemFileThumbnail item={item} hash={item.contents[item.thumbnail]} rarity={item.rarity} />
+                <ItemThumbnail src={thumbnailHash ? getContentsStorageUrl(thumbnailHash) : null} rarity={item.rarity} />
               </div>
               <div className={styles.itemText}>
                 <span className={styles.itemName} title={item.name}>
