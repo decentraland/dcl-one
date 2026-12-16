@@ -8,7 +8,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 
-import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
+import { useNameResaleAccess } from "../market/nameResale";
 import { ShopNamesHero, ShopNamesWhy } from "@dcl/one-ui";
 import type { ShopClient } from "@shop/api/shop";
 import { creditsCeil } from "@shop/model/money";
@@ -63,8 +63,8 @@ export default function NamesPage({ client, offerSource, loadBanned, debounceMs 
   const wallet = useLandWallet();
   const location = useLocation();
   const navigate = useNavigate();
-  // The resale link only for a visitor who can buy one: NAME resales settle on Ethereum, web3 only.
-  const marketplace = useMarketplace("web3");
+  // The resale link only for a visitor who can buy one.
+  const marketplace = useNameResaleAccess() === "on";
   const navResume = (location.state as NamesNavState | null)?.resumeName;
   const navAdded = (location.state as NamesNavState | null)?.creditsAdded;
   const navAddedFor = (location.state as NamesNavState | null)?.creditsFor;

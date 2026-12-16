@@ -164,7 +164,8 @@ Code that serves none of these deliverables is removed, not kept for reference:
   web2 account holding Polygon MANA it can spend through the relay) and `web3`
   (anything on Ethereum, which needs gas, and selling, accepting a bid, managing LAND), save one purchase: behind
   `dapps-shop-ethereum-by-email`, the page of a token on sale on Ethereum sells it to an email account that can send the
-  transactions from its own address ([ADR](docs/adr/2026-12-16-email-accounts-pay-on-ethereum.md)). `everyone` pages take
+  transactions from its own address ([ADR](docs/adr/2026-12-16-email-accounts-pay-on-ethereum.md)). Such an account also
+  browses used NAMEs, and its Ethereum MANA counts as MANA it holds. `everyone` pages take
   signed-out visitors too; the Shop's Marketplace tabs and the site's LAND link show only once signed in. Apart from
   that purchase, a web2 account signs only relayed writes, with its in-app signer. Web3 means a web3 sign-in sites recorded
   (`apps/sites/src/data/lib/auth/signin-kind.ts`) with a wallet here to sign, never an installed extension alone. One

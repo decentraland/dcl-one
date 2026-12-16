@@ -14,6 +14,7 @@ import { itemsFilterDefaults, itemsGrid } from "@shop/discovery/lib/itemsGrid";
 import { invalidateShopQueries, primeShopQuery } from "@shop/discovery/queryCache";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
+import { setThirdwebSession } from "@/data/lib/auth/thirdweb/session";
 import Items from "./Items";
 
 beforeEach(() => {
@@ -443,6 +444,18 @@ describe("the collectibles grid", () => {
 
   it("the NAMEs category opens the NAME resale browse for a visitor with the Marketplace", async () => {
     items("/shop/items?category=names", { marketplace: true });
+    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/shop/names?section=resale"));
+  });
+
+  it("the NAMEs category opens the NAME resale browse for an email account that can pay on Ethereum", async () => {
+    onTestFinished(marketplaceOn());
+    primeRemoteFlags({ "dapps-shop-ethereum-by-email": true });
+    setThirdwebSession({ token: "jwt", address: fixtureHost("web2").identity!.signer });
+    onTestFinished(() => {
+      setThirdwebSession(null);
+      primeRemoteFlags(null);
+    });
+    items("/shop/items?category=names", { session: "web2" });
     await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/shop/names?section=resale"));
   });
 

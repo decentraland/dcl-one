@@ -3,14 +3,18 @@ import "../test-setup";
 import { renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { settlementChainId } from "@dcl/one-ui/apps/shop/checkout/chain/config";
 import { manaBalanceKey } from "@shop/credits/mana-balance-query";
 import { ShopServicesProvider } from "../checkout/services";
 import { fixtureHost, type SessionKind } from "../discovery/fixtures";
+import { landChainId } from "@/data/lib/shop/land-chain";
 import { useWeb2ManaHeld } from "./mana-held";
+
+const capability = vi.hoisted(() => ({ on: false }));
+vi.mock("./ethereum/capability", () => ({ useEthereumByEmail: () => capability.on }));
 
 function held(session: SessionKind, balance: bigint | undefined, gasless = true): boolean | null {
   const host = fixtureHost(session);
@@ -85,6 +89,58 @@ describe("whether a web2 account holds MANA it can spend (the Marketplace's `man
       </QueryClientProvider>
     );
     expect(renderHook(() => useWeb2ManaHeld(), { wrapper }).result.current).toBe(true);
+  });
+
+  describe("where the account can pay on Ethereum from its own address", () => {
+    const ethereum = (mana: { polygon?: bigint; ethereum?: bigint; failed?: boolean }, on = true) => {
+      capability.on = on;
+      onTestFinished(() => void (capability.on = false));
+      const host = fixtureHost("web2");
+      const account = host.identity?.signer ?? null;
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, enabled: false } } });
+      if (mana.polygon !== undefined) client.setQueryData(manaBalanceKey(account, settlementChainId()), mana.polygon);
+      if (mana.ethereum !== undefined) client.setQueryData(manaBalanceKey(account, landChainId()), mana.ethereum);
+      const wrapper = ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>
+          <ShopWalletProvider host={host}>
+            <ShopServicesProvider value={{ gasless: true }}>{children}</ShopServicesProvider>
+          </ShopWalletProvider>
+        </QueryClientProvider>
+      );
+      const held = renderHook(() => useWeb2ManaHeld(), { wrapper }).result.current;
+      return { held, asked: client.getQueryCache().find({ queryKey: manaBalanceKey(account, landChainId()) }) !== undefined };
+    };
+
+    it("counts its MANA on Ethereum when it has none on Polygon", () => {
+      expect(ethereum({ polygon: 0n, ethereum: 1n }).held).toBe(true);
+      expect(ethereum({ polygon: 0n, ethereum: 0n }).held).toBe(false);
+    });
+
+    it("is unknown while that MANA is unread", () => {
+      expect(ethereum({ polygon: 0n }).held).toBeNull();
+    });
+
+    it("doesn't read it for an account that already holds MANA on Polygon, nor for one that can't spend it", () => {
+      expect(ethereum({ polygon: 1n })).toEqual({ held: true, asked: false });
+      expect(ethereum({ polygon: 0n, ethereum: 1n }, false).held).toBe(false);
+    });
+
+    it("is false once both reads failed, so a gate waiting on it ends", async () => {
+      capability.on = true;
+      onTestFinished(() => void (capability.on = false));
+      const host = fixtureHost("web2");
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false, staleTime: Infinity } } });
+      const down = () => Promise.reject(new Error("rpc down"));
+      for (const chain of [settlementChainId(), landChainId()]) await client.fetchQuery({ queryKey: manaBalanceKey(host.identity?.signer ?? null, chain), queryFn: down }).catch(() => undefined);
+      const wrapper = ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>
+          <ShopWalletProvider host={host}>
+            <ShopServicesProvider value={{ gasless: true }}>{children}</ShopServicesProvider>
+          </ShopWalletProvider>
+        </QueryClientProvider>
+      );
+      expect(renderHook(() => useWeb2ManaHeld(), { wrapper }).result.current).toBe(false);
+    });
   });
 
   it("is not asked of a web3 session or a signed-out visitor", () => {

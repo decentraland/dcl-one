@@ -14,6 +14,7 @@ import { useCollectionName, useCreatorNames } from "../components/filterNames";
 
 import { indexUnavailable, type IndexFreshness } from "@shop/discovery/freshness";
 import { useMarketplace, useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
+import { useNameResaleAccess } from "../../market/nameResale";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { useShopFlags } from "@dcl/one-ui/apps/shop/flags";
 import { useListingsFreshness, useSeo } from "../catalogue-document";
@@ -63,8 +64,7 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   const marketplace = useMarketplace("mana");
   // The grid's resale results follow the `mana` audience: wait for it before fetching them on a cold navigation.
   const marketplaceAccess = useMarketplaceAccess("mana");
-  // NAME resales settle on Ethereum, which only a web3 wallet can pay gas on.
-  const nameResaleAccess = useMarketplaceAccess("web3");
+  const nameResaleAccess = useNameResaleAccess();
   const dealsRequested = dealsRequestedIn(searchParams, flags.creatorSales);
   const filterDefaults = useMemo(() => ({ ...itemsFilterDefaults(q, dealsRequested), ...(paginated ? { page: null } : {}) }), [dealsRequested, paginated, q]);
   const [filterState, patchFilters] = useUrlFilters(filterDefaults);

@@ -11,10 +11,15 @@ from its address, behind `dapps-shop-ethereum-by-email`.
 ## Where it is offered
 
 The page of one token on sale on Ethereum offers it, and only there. The cart,
-the catalogue, offers, rentals, selling and the in-world Shop keep asking for a
-web3 wallet. The page counts such an account as one that holds MANA
+offers, rentals, selling and the in-world Shop keep asking for a web3 wallet.
+The page counts such an account as one that holds MANA
 (`sendsOnEthereum` in [`access-rule.ts`](../../library/shop/market/access-rule.ts)),
 by the token's own row. It then shows what a holder of Polygon MANA sees there.
+
+The lists lead to those pages. Such an account browses LAND, as everyone does,
+and used NAMEs. Its MANA on Ethereum counts as MANA it holds, so the catalogue
+shows it resales. Some of those are sold on Polygon, where that MANA doesn't
+pay: their pages say what is missing, as for any holder who is short.
 
 The account qualifies while the switch is on and this browser holds its in-app
 session. Accounts whose wallet cannot send here never qualify.

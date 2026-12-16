@@ -26,8 +26,10 @@ import type { EvmAddress } from "@shop/model/address";
 import type { PurchaseOffer } from "@shop/model/purchase";
 import { nameRegistration } from "@shop/payment/fixtures";
 import { isIapMode, resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
+import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { createFakeChain, createFakeRelay } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { setThirdwebSession } from "@/data/lib/auth/thirdweb/session";
 import { setShopChainReader } from "@/data/lib/shop/checkout/chain/rpc";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
@@ -190,6 +192,61 @@ describe("the NAMEs page's pills and nametag", () => {
     expect(within(pills).getAllByRole("tab").map((b) => b.textContent)).toEqual(["Unique NAME"]);
     expect(screen.getByTestId("names-hero")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent(/^\/shop\/names$/));
+  });
+
+  describe("for an email account", () => {
+    const flags = { "dapps-shop-marketplace-features": true };
+    const inApp = () => {
+      setThirdwebSession({ token: "jwt", address: BUYER });
+      onTestFinished(() => setThirdwebSession(null));
+    };
+    beforeEach(() => {
+      primeRemoteFlags(flags);
+      return () => primeRemoteFlags(null);
+    });
+    const resale = () => setup({ session: "web2", path: "/shop/names?section=resale", extra: { "GET /shop-api/v1/nfts": { body: { data: [], total: 0 } } } });
+
+    it("offers RESALE NAME where it can pay on Ethereum from its own address", async () => {
+      primeRemoteFlags({ ...flags, "dapps-shop-ethereum-by-email": true });
+      inApp();
+      resale();
+      expect(await screen.findByTestId("names-filters")).toBeInTheDocument();
+      expect(screen.getByTestId("location")).toHaveTextContent("/shop/names?section=resale");
+      expect(screen.getByRole("tab", { name: "Resale NAME" })).toHaveAttribute("aria-selected", "true");
+    });
+
+    it.each([
+      ["the switch is off", false, true],
+      ["its wallet isn't one of this browser's", true, false],
+    ])("shows UNIQUE NAME alone while %s", async (_when, on, here) => {
+      primeRemoteFlags({ ...flags, "dapps-shop-ethereum-by-email": on });
+      if (here) inApp();
+      resale();
+      expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Unique NAME"]);
+      await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent(/^\/shop\/names$/));
+    });
+
+    it("shows UNIQUE NAME alone to one that only holds MANA on Polygon, which doesn't pay for a used NAME", async () => {
+      primeRemoteFlags({ ...flags, "dapps-shop-ethereum-by-email": false });
+      render(
+        <ShopHarness session="web2" account={BUYER} path="/shop/names" route="/shop/names">
+          <ShopManaHeldContext.Provider value={true}>
+            <NamesHub loadBanned={async () => []} />
+          </ShopManaHeldContext.Provider>
+        </ShopHarness>,
+      );
+      expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Unique NAME"]);
+    });
+
+    it("keeps a resale link waiting until the switch is read", async () => {
+      primeRemoteFlags(null);
+      inApp();
+      resale();
+      expect(screen.getByTestId("names-pending")).toBeInTheDocument();
+      expect(screen.getByTestId("location")).toHaveTextContent("/shop/names?section=resale");
+      act(() => primeRemoteFlags({ ...flags, "dapps-shop-ethereum-by-email": true }));
+      expect(await screen.findByTestId("names-filters")).toBeInTheDocument();
+    });
   });
 
   it("mirrors the typed NAME in the nametag over the avatar, and reads the placeholder while it is empty", async () => {
