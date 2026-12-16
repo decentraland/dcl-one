@@ -635,10 +635,6 @@ CREATE TABLE camera_reel.withheld_revision (
     revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0)
 );
 
-CREATE TRIGGER withheld_revision_cache_wake
-    AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON camera_reel.withheld_revision
-    FOR EACH STATEMENT EXECUTE FUNCTION meta.notify_shared_cache('camera-withheld-reload');
-
 CREATE FUNCTION camera_reel.advance_withheld_revision() RETURNS trigger AS $$
 BEGIN
     IF TG_NARGS = 0 THEN RETURN NULL; END IF;

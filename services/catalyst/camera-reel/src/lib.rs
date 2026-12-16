@@ -248,16 +248,20 @@ impl State {
             move |observed: Option<i64>| {
                 let state = reader.clone();
                 async move {
-                    let current = state
-                        .withheld_revision
-                        .load(std::sync::atomic::Ordering::Acquire);
-                    if observed == Some(current) {
-                        return Ok(());
-                    }
-                    tokio::time::timeout(jobs::shared_cache::RECOVERY, state.load_withheld())
-                        .await
-                        .context("camera moderation reload timed out")??;
-                    Ok(())
+                    jobs::shared_cache::refresh_if_changed(
+                        observed,
+                        &state.withheld_revision,
+                        async {
+                            tokio::time::timeout(
+                                jobs::shared_cache::RECOVERY,
+                                state.load_withheld(),
+                            )
+                            .await
+                            .context("camera moderation reload timed out")??;
+                            Ok(())
+                        },
+                    )
+                    .await
                 }
             },
         );

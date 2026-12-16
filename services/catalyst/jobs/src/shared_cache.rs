@@ -15,7 +15,20 @@ use crate::{JobReport, JobState, Jobs, catch_panic, instrumentation::PeriodicJob
 
 pub const RECOVERY: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
-const SIGNAL_GAP: Duration = Duration::from_millis(100);
+const SIGNAL_GAP: Duration = Duration::from_secs(1);
+
+/// The probe can only skip a read. A signal, absent marker or mismatch
+/// always checks the domain's current value before anything is installed.
+pub async fn refresh_if_changed(
+    observed: Option<i64>,
+    current: &std::sync::atomic::AtomicI64,
+    refresh: impl Future<Output = anyhow::Result<()>>,
+) -> anyhow::Result<()> {
+    if observed == Some(current.load(std::sync::atomic::Ordering::Acquire)) {
+        return Ok(());
+    }
+    refresh.await
+}
 
 #[derive(Default)]
 pub(super) struct Caches {
@@ -47,18 +60,23 @@ impl Batch {
             expressions: expressions.clone(),
             latest,
         };
+        let cancel = jobs.root_token();
         jobs.observe("shared-cache", async move {
             let mut failed = false;
             loop {
-                ticks.tick().await;
-                let mut query = QueryBuilder::<Postgres>::new("SELECT ");
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break,
+                    _ = ticks.tick() => {}
+                }
+                let mut query = probe_query();
                 {
                     let mut columns = query.separated(", ");
                     for &expression in expressions.lock().iter() {
                         columns.push(expression);
                     }
                 }
-                let result = probe(&pool, &mut query).await;
+                let result = probe(&pool, query).await;
                 if let Err(error) = &result
                     && !failed
                 {
@@ -75,13 +93,26 @@ impl Batch {
     }
 }
 
-async fn probe(pool: &PgPool, query: &mut QueryBuilder<Postgres>) -> sqlx::Result<PgRow> {
+fn probe_query() -> QueryBuilder<Postgres> {
+    QueryBuilder::new(
+        "SELECT set_config('statement_timeout', CASE
+             WHEN current_setting('statement_timeout')::interval = interval '0' THEN '400ms'
+             ELSE LEAST(EXTRACT(EPOCH FROM current_setting('statement_timeout')::interval)*1000,400)::bigint::text || 'ms'
+         END,true); SELECT "
+    )
+}
+
+async fn probe(pool: &PgPool, query: QueryBuilder<Postgres>) -> sqlx::Result<PgRow> {
     let deadline = Instant::now() + PROBE_TIMEOUT;
     let mut conn = tokio::time::timeout_at(deadline, pool.acquire())
         .await
         .map_err(|_| sqlx::Error::PoolTimedOut)??;
-    match tokio::time::timeout_at(deadline, query.build().fetch_one(&mut *conn)).await {
-        Ok(result) => result,
+    // A single simple-query message uses one implicit transaction. PostgreSQL
+    // applies the local timeout to the following SELECT, even while it waits
+    // for relation locks. Consume both results so the setting resets before reuse.
+    let read = sqlx::raw_sql(query.into_sql()).fetch_all(&mut *conn);
+    match tokio::time::timeout_at(deadline, read).await {
+        Ok(result) => result?.pop().ok_or(sqlx::Error::RowNotFound),
         Err(_) => {
             // A blocked combined statement must not retain the only connection
             // while the independent readers are trying to recover.
@@ -107,7 +138,27 @@ impl Jobs {
         F: FnMut(Option<T>) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
+        self.watch_cache_with_progress(pool, name, expression, every, move |observed| {
+            let pass = refresh(observed);
+            async move { pass.await.map(|()| None) }
+        });
+    }
+
+    /// Permit a domain to retain its operator-facing progress detail.
+    pub fn watch_cache_with_progress<T, F, Fut>(
+        &self,
+        pool: &PgPool,
+        name: &'static str,
+        expression: &'static str,
+        every: Duration,
+        mut refresh: F,
+    ) where
+        T: for<'r> Decode<'r, Postgres> + Type<Postgres> + Send + 'static,
+        F: FnMut(Option<T>) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<Option<String>>> + Send + 'static,
+    {
         let signal = self.cache_signal(name);
+        let cancel = self.root_token();
         let report = Arc::new(Mutex::new(JobReport {
             name: name.to_owned(),
             state: JobState::Running,
@@ -143,6 +194,7 @@ impl Jobs {
                 // Bound bursts without pushing back the recovery deadline.
                 let hint = tokio::select! {
                     biased;
+                    _ = cancel.cancelled() => break,
                     result = latest.changed() => {
                         if result.is_err() { break; }
                         latest.borrow_and_update().clone()
@@ -152,7 +204,6 @@ impl Jobs {
                         signal.notified().await;
                     } => {
                         let _ = signal.notified().now_or_never();
-                        next_signal = Instant::now() + SIGNAL_GAP;
                         None
                     }
                 };
@@ -165,10 +216,11 @@ impl Jobs {
                     refresh(marker).await
                 })
                 .await;
-                let (outcome, error) = match result {
-                    Ok(Ok(())) => ("success", None),
-                    Ok(Err(error)) => ("error", Some(format!("{error:#}"))),
-                    Err(error) => ("panic", Some(error)),
+                next_signal = Instant::now() + SIGNAL_GAP;
+                let (outcome, error, detail) = match result {
+                    Ok(Ok(detail)) => ("success", None, detail),
+                    Ok(Err(error)) => ("error", Some(format!("{error:#}")), None),
+                    Err(error) => ("panic", Some(error), None),
                 };
                 pass.finish(outcome, start.elapsed());
                 let mut state = report.lock();
@@ -180,8 +232,9 @@ impl Jobs {
                 state.passes += 1;
                 state.last_error = error;
                 let status = if outcome == "success" { "ok" } else { outcome };
+                let suffix = detail.map(|s| format!(": {s}")).unwrap_or_default();
                 state.progress = Some(format!(
-                    "pass {} {status} in {} ms",
+                    "pass {} {status} in {} ms{suffix}",
                     state.passes,
                     start.elapsed().as_millis()
                 ));
@@ -205,6 +258,81 @@ mod tests {
     use super::*;
     use sqlx::postgres::PgPoolOptions;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn matching_scalar_markers_skip_only_the_authoritative_reload() {
+        let current = std::sync::atomic::AtomicI64::new(7);
+        let calls = AtomicUsize::new(0);
+        for hint in [Some(7), Some(8), None] {
+            refresh_if_changed(hint, &current, async {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        assert_eq!(current.load(Ordering::Acquire), 7);
+    }
+
+    #[tokio::test]
+    async fn waiting_for_a_pool_slot_uses_the_same_half_second_probe_budget() {
+        let Some(pool) = catalyst_db::scratch::pool(1).await else {
+            return;
+        };
+        let held = pool.acquire().await.unwrap();
+        let mut query = probe_query();
+        query.push("1");
+        tokio::time::pause();
+        let start = Instant::now();
+        assert!(matches!(
+            probe(&pool, query).await,
+            Err(sqlx::Error::PoolTimedOut)
+        ));
+        // Tokio rounds a deadline up to the next millisecond tick.
+        assert!(
+            (Duration::from_millis(500)..=Duration::from_millis(501)).contains(&start.elapsed())
+        );
+        tokio::time::resume();
+        drop(held);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn probe_bounds_server_wait_and_preserves_shorter_pool_timeout() {
+        let Some(source) = catalyst_db::scratch::pool(1).await else {
+            return;
+        };
+        for (prior, expected) in [("5s", "400ms"), ("150ms", "150ms")] {
+            let options = (*source.connect_options())
+                .clone()
+                .options([("statement_timeout", prior)]);
+            let pool = PgPoolOptions::new()
+                .max_connections(1)
+                .connect_with(options)
+                .await
+                .unwrap();
+            let mut query = probe_query();
+            query.push("current_setting('statement_timeout'), pg_backend_pid()");
+            let settings = probe(&pool, query).await.unwrap();
+            assert_eq!(settings.get::<String, _>(0), expected);
+            let pid: i32 = settings.get(1);
+            let mut slow = probe_query();
+            slow.push("pg_sleep(3)");
+            let error = probe(&pool, slow).await.unwrap_err();
+            assert_eq!(
+                error.as_database_error().unwrap().code().as_deref(),
+                Some("57014")
+            );
+            let after: (i32, String) =
+                sqlx::query_as("SELECT pg_backend_pid(), current_setting('statement_timeout')")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(after, (pid, prior.to_string()));
+            pool.close().await;
+        }
+    }
 
     #[tokio::test]
     async fn eight_readers_share_one_query_and_an_independent_pool_gets_its_own() {

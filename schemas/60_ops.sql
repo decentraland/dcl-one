@@ -1624,10 +1624,6 @@ CREATE TABLE credits.packs_revision (
     revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0)
 );
 
-CREATE TRIGGER packs_revision_cache_wake
-    AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON credits.packs_revision
-    FOR EACH STATEMENT EXECUTE FUNCTION meta.notify_shared_cache('credits-packs-reload');
-
 CREATE FUNCTION credits.advance_packs_revision() RETURNS trigger AS $$
 BEGIN
     IF TG_NARGS = 0 THEN RETURN NULL; END IF;

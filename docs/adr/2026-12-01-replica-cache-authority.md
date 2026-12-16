@@ -57,7 +57,7 @@ ownership of its load and installation rules. Every five seconds the listener
 checks all enabled markers together for each pool. A missed signal, a rolling
 upgrade or a session outage therefore leaves a recovery path on each replica.
 
-A shared probe has a 500 ms budget. Failure sends readers back to their
+A shared probe has a 500 ms total budget and a 400 ms server statement cap. Failure sends readers back to their
 independent queries so a locked table cannot block all refreshes. A stale
 observation may prompt an extra query. Only a fresh domain read can replace a
 snapshot. Each cache keeps its own metrics and error report.

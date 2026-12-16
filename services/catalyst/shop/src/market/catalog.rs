@@ -568,17 +568,12 @@ pub(crate) fn spawn_picks_reload(state: &Arc<MarketplaceState>, jobs: &crate::jo
         move |observed: Option<i64>| {
             let state = reader.clone();
             async move {
-                if observed
-                    == Some(
-                        state
-                            .catalog_cache
-                            .picks_revision
-                            .load(std::sync::atomic::Ordering::Acquire),
-                    )
-                {
-                    return Ok(());
-                }
-                state.catalog_cache.reload_picks(&state.pool).await
+                crate::jobs::shared_cache::refresh_if_changed(
+                    observed,
+                    &state.catalog_cache.picks_revision,
+                    state.catalog_cache.reload_picks(&state.pool),
+                )
+                .await
             }
         },
     );

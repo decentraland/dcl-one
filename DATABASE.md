@@ -200,9 +200,9 @@ the data and its operations.
    `migrate` creates every missing object of the layout. A trigger on such a
    table takes SHARE ROW EXCLUSIVE, which waits for every write in flight on
    it and holds every new one until the run commits. So:
-   - its file sorts last (`schemas/99_content_deleter_queue.sql`), and the
-     trigger is created as one of the transaction's last statements. The lock
-     is held for the commit alone.
+   - the `99_` files sort last. The migration creates the triggers in
+     `99_content_deleter_queue.sql` and `99_shared_cache_wakes.sql` after
+     the other objects. Locks last through any remaining triggers and commit.
    - each attempt waits at most 5 s for the lock (`lock_timeout`, rolled back
      to a savepoint), 6 attempts 5 s apart. The log names the sessions
      holding the table. The statements after the trigger wait with the
@@ -16199,8 +16199,12 @@ TRUNCATE. Empty mutations and updates to mirror timestamps leave it unchanged.
 The local `shared_cache` module uses the existing `job-wakes` listener for
 satellite regions, the Explorer and Content denylists, the manifest and the four
 scalar revisions below. Each cache retains its own timing metrics and handler
-report. The schema object pass installs `meta.notify_shared_cache` and its
-triggers on the revision tables and the manifest. PostgreSQL delivers the
+report. The schema object pass installs `meta.notify_shared_cache` and
+then the triggers in `99_shared_cache_wakes.sql`. To add a projection name
+to the function's mapping, update its definition and ship a migration step
+that replaces the function on existing installations. A direct TRUNCATE of
+`meta.projection_revisions` bypasses its row trigger. The recovery query
+covers that case. PostgreSQL delivers the
 cache name on `catalyst_jobs` at commit. A replica reads the affected domain,
 coalescing repeated hints while it is busy. On reconnect it checks all readers.
 
@@ -16209,9 +16213,12 @@ the manifest CID, counts and publication time. This fixed schedule also covers
 deployments without a listening session or without the new triggers. A slow
 reader receives the latest observation when ready. A match skips a read.
 A mismatch causes the reader to consult its own current state before installing
-anything. If the combined query fails or exceeds 500 ms, each reader checks its
-own source independently. The previously installed generation remains in
-effect until its owner successfully applies a refresh.
+anything. PostgreSQL bounds the combined statement at 400 ms or the session's
+shorter timeout. The client caps the whole probe at 500 ms including pool
+acquisition. On failure each reader checks its own source independently.
+Signals wait at least one second after a pass finishes. During shutdown,
+readers finish in-flight work within the normal job shutdown deadline.
+The previously installed generation remains in effect until its owner successfully applies a refresh.
 Each follower reads its generation before loading the projection and remembers
 it only after installation. A concurrent change is eligible on the next probe.
 Explorer and Social each load their flags and local overrides in one SQL

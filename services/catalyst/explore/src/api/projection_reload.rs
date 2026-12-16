@@ -128,6 +128,22 @@ mod tests {
             .unwrap();
         let state =
             node_with_db_state(Settings::for_tests(Sources::defaults()), pool.clone()).await;
+        let body = bytes::Bytes::from_static(b"{\"occupied\":[[0,0]],\"roads\":[],\"empty\":[]}");
+        let cid = crate::auth::hash::hash_bytes_v1(&body);
+        state
+            .content
+            .storage
+            .store(&cid, body.clone())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO explore.world_manifest(id, blob_cid, byte_size, occupied_count, roads_count, empty_count, fetched_at, checked_at) VALUES (1,$1,$2,1,0,0,now(),now())")
+        .bind(&cid).bind(i64::try_from(body.len()).unwrap()).execute(&pool).await.unwrap();
+        state
+            .world_manifest
+            .load(&pool, &state.content.storage)
+            .await
+            .unwrap();
+        assert_eq!(state.world_manifest.snapshot().unwrap().cid, cid);
         let jobs = Jobs::new();
         let before = checkouts.load(Ordering::Relaxed);
         spawn(&state, &jobs, Duration::from_millis(500), RELOAD_TIMEOUT);

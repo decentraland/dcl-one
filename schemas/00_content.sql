@@ -667,10 +667,6 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE TRIGGER projection_cache_wake
-    AFTER INSERT OR UPDATE OR DELETE ON meta.projection_revisions
-    FOR EACH ROW EXECUTE FUNCTION meta.notify_shared_cache();
-
 CREATE FUNCTION meta.advance_projection_revision() RETURNS trigger AS $$
 DECLARE changed boolean;
 BEGIN

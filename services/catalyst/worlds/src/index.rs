@@ -66,17 +66,12 @@ pub(crate) fn spawn_reload(state: &SharedState, jobs: &crate::jobs::Jobs) {
         move |observed: Option<i64>| {
             let state = reader.clone();
             async move {
-                if observed
-                    == Some(
-                        state
-                            .index
-                            .revision
-                            .load(std::sync::atomic::Ordering::Acquire),
-                    )
-                {
-                    return Ok(());
-                }
-                reload_revision(&state.index, &state.pool).await
+                crate::jobs::shared_cache::refresh_if_changed(
+                    observed,
+                    &state.index.revision,
+                    reload_revision(&state.index, &state.pool),
+                )
+                .await
             }
         },
     );

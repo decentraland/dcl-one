@@ -303,16 +303,12 @@ impl Credits {
             move |observed: Option<i64>| {
                 let state = state.clone();
                 async move {
-                    if observed
-                        == Some(
-                            state
-                                .packs_revision
-                                .load(std::sync::atomic::Ordering::Acquire),
-                        )
-                    {
-                        return Ok(());
-                    }
-                    state.reload_packs().await
+                    crate::jobs::shared_cache::refresh_if_changed(
+                        observed,
+                        &state.packs_revision,
+                        state.reload_packs(),
+                    )
+                    .await
                 }
             },
         );
