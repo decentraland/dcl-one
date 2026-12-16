@@ -24,6 +24,7 @@ import { openGiftPicker } from '../gifting/GiftPicker'
 import { useGiftingAvailable } from '../gifting/useGifting'
 import { canJumpToFriend, jumpToFriend } from '../friends/jumpToFriend'
 import { travelToPhoto } from '../gallery/reelActions'
+import { openWebShop } from '../shop/whereShopOpens'
 
 const AVATAR_WAIT_MS = 5000
 
@@ -113,6 +114,18 @@ export function Passport({
       if (opening === 'unavailable' && topPopupOrder() === top) shopItem(urn, kind)
     })
   }
+  // EXPLORE THE SHOP, on a Creations tab with nothing to show: the Shop in the passport's place where the session
+  // opens it here, else the web Shop in a new tab, the passport staying.
+  const showShop = useRef(session.shop.show)
+  showShop.current = session.shop.show
+  const exploreShop = (): void => {
+    if (showShop.current == null) return openWebShop()
+    leaveFor(showShop, (show) => show())
+  }
+  // GO TO GALLERY, on your own Photos tab with nothing to show: the Gallery page in the passport's place.
+  const showGallery = useRef<(() => void) | undefined>(session.gallery.show)
+  showGallery.current = session.gallery.show
+  const openGallery = (): void => leaveFor(showGallery, (show) => show())
   // Fetch the rich profile (badges/about) on open; render identity-only until it lands.
   useEffect(() => {
     requestPassport(userId)
@@ -202,6 +215,8 @@ export function Passport({
       onPlayEmote={look != null ? playPassportEmote : undefined}
       onShopItem={openShopItem != null ? shopItem : undefined}
       onBuyItem={openShopItem != null && buyShopItem != null ? buyItem : undefined}
+      onExploreShop={exploreShop}
+      onOpenGallery={isSelf ? openGallery : undefined}
       initialTab={initialTab}
       onDirtyChange={reportDirty}
       editing={

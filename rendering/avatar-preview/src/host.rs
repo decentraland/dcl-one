@@ -101,6 +101,8 @@ pub enum Command {
     Outfit {
         #[serde(default)]
         marketplace: bool,
+        /// Optional result of the page's lookup for the requested wearable.
+        resolved: Option<serde_json::Value>,
         body_shape: Option<String>,
         #[serde(default)]
         wearables: Vec<String>,
@@ -1010,6 +1012,7 @@ fn apply_commands(
             }
             Command::Outfit {
                 marketplace,
+                resolved,
                 body_shape,
                 wearables,
                 skin,
@@ -1024,6 +1027,17 @@ fn apply_commands(
                     sound.held = false;
                 }
                 timing(&flags, "outfit");
+                if let (true, Some(result), [urn]) = (marketplace, resolved, requested.as_slice()) {
+                    // An unchanged worn URN can reuse the built avatar. Keep its
+                    // pointer intact until the avatar and its bounds are replaced.
+                    if can_supply_wearable(&gate, &wearables, urn)
+                        && !avatars
+                            .iter()
+                            .any(|(_, selection, _)| wears(&selection.shape.0, urn))
+                    {
+                        inline.use_resolved_wearable(urn, result);
+                    }
+                }
                 face.0 = hide_face;
                 gate.requested = requested;
                 // `load` follows once this outfit (and the item, if one comes) is framed
@@ -1305,12 +1319,7 @@ fn apply_commands(
                     // wearing it builds again with them, also when its model failed before (the
                     // avatar code leaves a failed urn out until told otherwise)
                     for (entity, selection, _) in avatars.iter() {
-                        let worn = selection
-                            .shape
-                            .0
-                            .wearables
-                            .iter()
-                            .any(|worn| worn.eq_ignore_ascii_case(&urn));
+                        let worn = wears(&selection.shape.0, &urn);
                         let failed = failures.get(entity).ok().map(|f| f.sorted());
                         match after_registration(worn, failed.as_ref(), &urn) {
                             Some(Registered::Rebuild) => {
@@ -1590,7 +1599,90 @@ pub struct InlineCollectibles<'w, 's> {
     next: Local<'s, u32>,
 }
 
+// A superseded outfit can still have a pointer lookup in flight. Leave
+// resolution to the collectible loader until that outfit has finished.
+fn can_supply_wearable(gate: &LoadGate, wearables: &[String], urn: &str) -> bool {
+    !gate.armed
+        && wearables
+            .first()
+            .is_some_and(|first| first.eq_ignore_ascii_case(urn))
+}
+
+fn wears(shape: &PbAvatarShape, urn: &str) -> bool {
+    shape
+        .wearables
+        .iter()
+        .any(|worn| worn.eq_ignore_ascii_case(urn))
+}
+
+// A missing or malformed hint falls back to normal pointer resolution.
+fn resolved_wearable(
+    urn: &str,
+    mut result: serde_json::Value,
+    content_url: &str,
+) -> Option<(String, ipfs::ContentMap, String)> {
+    let peer = result.get("peer")?.as_str()?;
+    if format!("{peer}/content") != content_url {
+        return None;
+    }
+    let entity = result.get_mut("entity")?.take();
+    if entity.get("type")? != "wearable" {
+        return None;
+    }
+    let entity: ipfs::EntityDefinitionJson = serde_json::from_value(entity).ok()?;
+    let id = entity.id?;
+    let metadata = entity.metadata?;
+    let hash = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric());
+    if entity.pointers.len() != 1
+        || !entity.pointers[0].eq_ignore_ascii_case(urn)
+        || !metadata.get("id")?.as_str()?.eq_ignore_ascii_case(urn)
+        || !hash(&id)
+        || entity.content.is_empty()
+        || entity
+            .content
+            .iter()
+            .any(|f| f.file.is_empty() || !hash(&f.hash))
+    {
+        return None;
+    }
+    let files =
+        ipfs::ContentMap::from_content(entity.content.into_iter().map(|f| (f.file, f.hash)));
+    Some((id, files, metadata.to_string()))
+}
+
 impl InlineCollectibles<'_, '_> {
+    fn use_resolved_wearable(&mut self, urn: &str, result: serde_json::Value) {
+        use collectibles::base_wearables;
+        let Some((id, files, metadata)) =
+            resolved_wearable(urn, result, &base_wearables::base_url())
+        else {
+            return;
+        };
+        let Ok(urn) = CollectibleUrn::<Wearable>::new(urn) else {
+            return;
+        };
+        // Keep the content-addressed paths, aliases and variants used by the
+        // collectible loader so existing asset handles still resolve to the same files.
+        let files = Wearable::with_content_aliases(files)
+            .with(format!("collectible.{}", Wearable::extension()), id.clone())
+            .with(
+                format!("collectible.{}", Wearable::data_extension()),
+                id.clone(),
+            );
+        self.ipfs.add_collection(
+            id.clone(),
+            files,
+            Some(ipfs::IpfsModifier {
+                base_url: Some(base_wearables::content_url()),
+            }),
+            Some(metadata),
+        );
+        self.ipfs
+            .inner
+            .request_bevy_variants(&id, Wearable::variant_entity_kind());
+        self.wearables.insert_inline(urn, id);
+    }
+
     fn register(
         &mut self,
         kind: &str,
@@ -3153,6 +3245,62 @@ mod tests {
         };
         orbit.set_offset(Vec3::new(0.4, -0.8, 1.0));
         assert_eq!(orbit.slide(), Vec3::new(0.1, -0.2, 1.0));
+    }
+
+    #[test]
+    fn a_worn_pointer_stays_in_use_even_when_the_urn_changes_case() {
+        let urn =
+            "urn:decentraland:matic:collections-v2:0x1111111111111111111111111111111111111111:3";
+        let shape = PbAvatarShape {
+            wearables: vec![urn.to_uppercase()],
+            ..Default::default()
+        };
+        assert!(wears(&shape, urn));
+        assert!(!wears(&shape, &format!("{urn}0")));
+    }
+
+    #[test]
+    fn a_replacement_during_loading_keeps_normal_pointer_resolution() {
+        let worn = ["urn:decentraland:matic:collections-v2:0xAbCd:3".to_owned()];
+        let urn = worn[0].to_ascii_lowercase();
+        let mut gate = LoadGate::default();
+        assert!(can_supply_wearable(&gate, &worn, &urn));
+        assert!(!can_supply_wearable(&gate, &worn, "other"));
+        gate.armed = true;
+        assert!(!can_supply_wearable(&gate, &worn, &urn));
+    }
+
+    #[test]
+    fn only_a_matching_published_wearable_can_supply_its_files() {
+        let peer = "https://peer.example.org";
+        let content = format!("{peer}/content");
+        let urn =
+            "urn:decentraland:matic:collections-v2:0x1111111111111111111111111111111111111111:3";
+        let result = serde_json::json!({
+            "peer": peer,
+            "entity": {
+                "type": "wearable", "id": "bafkreientity", "pointers": [urn],
+                "metadata": {"id": urn},
+                "content": [{"file": "hat.glb", "hash": "bafkreimodel"}]
+            }
+        });
+        let (id, files, _) =
+            resolved_wearable(&urn.to_ascii_uppercase(), result.clone(), &content).unwrap();
+        assert_eq!(id, "bafkreientity");
+        assert_eq!(files.hash("hat.glb").as_deref(), Some("bafkreimodel"));
+        assert!(resolved_wearable(urn, result.clone(), "https://other.invalid/content").is_none());
+        assert!(resolved_wearable("other", result.clone(), &content).is_none());
+        for path in [
+            "/entity/type",
+            "/entity/id",
+            "/entity/pointers/0",
+            "/entity/metadata/id",
+            "/entity/content/0/hash",
+        ] {
+            let mut bad = result.clone();
+            *bad.pointer_mut(path).unwrap() = serde_json::json!("/bad");
+            assert!(resolved_wearable(urn, bad, &content).is_none());
+        }
     }
 
     #[test]

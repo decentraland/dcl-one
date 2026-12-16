@@ -27,6 +27,13 @@ export async function headBlock(chainId: EthereumChainId): Promise<bigint> {
   return quantity(await rpc(chainId, "eth_blockNumber", []), "eth_blockNumber");
 }
 
+/** When `block` was made, in seconds: the clock a contract goes by. A node that doesn't have it yet says so (`onceBlockIsThere`). */
+export async function blockTime(chainId: EthereumChainId, block: bigint): Promise<bigint> {
+  const found = await rpc<{ timestamp?: unknown } | null>(chainId, "eth_getBlockByNumber", [blockTag(block), false]);
+  if (!found) throw new RpcError("block not found", -32000);
+  return quantity(found.timestamp, "eth_getBlockByNumber");
+}
+
 /** Waits between two asks of the same thing: the browser's timer, or a test's. */
 export type Sleep = (ms: number) => Promise<void>;
 

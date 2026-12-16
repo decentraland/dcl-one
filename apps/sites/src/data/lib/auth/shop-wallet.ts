@@ -7,8 +7,8 @@ import type { AuthIdentity } from "@web-core/auth/identity";
 import type { ShellShopWallet } from "@play/shell/shop/purchase";
 import type { WalletKind } from "@dcl/one-ui/apps/shop/session";
 import { registerBoundSender, registerBoundSigner, typedDataSnapshot, type ConfirmedIntent } from "@shop/market/lib/intentProvider";
-import type { EthereumChainId, EthereumPurchaseIntent, SendRequest, SendStep } from "@shop/market/lib/sendIntent";
-import { boundKind, checkSigningIntent } from "@shop/market/lib/signingIntent";
+import { isEthereumChain, type EthereumChainId, type EthereumPurchaseIntent, type SendRequest, type SendStep } from "@shop/market/lib/sendIntent";
+import { boundKind, checkSigningIntent, type BidIntent } from "@shop/market/lib/signingIntent";
 
 import { landChainId } from "../shop/land-chain";
 import { magicSigningKeyFor } from "./magic-session";
@@ -79,6 +79,13 @@ const noSend: EthereumSend = async () => {
   throw new WalletError("The in-app wallet does not send purchases on Ethereum here.", 4200);
 };
 
+/** Signs `account`'s confirmed offer on a token on Ethereum (`features/shop/market/ethereum/offerSigner.ts`). */
+export type EthereumOfferSign = (account: string, typedData: unknown, intent: BidIntent) => Promise<string>;
+
+const noOffer: EthereumOfferSign = async () => {
+  throw new WalletError("The in-app wallet does not sign offers on Ethereum here.", 4200);
+};
+
 // One check for the page, so the collections it confirms are remembered across the providers it hands out. It loads on
 // the first signature: the contract tables it reads stay out of the pages that never sign.
 let pageCheck: Promise<ManagedTypedDataCheck> | null = null;
@@ -102,13 +109,15 @@ const managedCheck: ManagedTypedDataCheck = async (typedData) => {
  * only its screen knows, so it is signed only through the screen's confirmed intent
  * (`@shop/market/lib/intentProvider`), never on a plain request. Likewise it sends nothing on a plain request: a
  * purchase on Ethereum paid from the account's own ETH and MANA is sent only through the screen's confirmed intent, by
- * `send`, a step at a time, which the host hands it (none: it sends nothing).
+ * `send`, a step at a time, which the host hands it (none: it sends nothing). And an offer on a token there is signed only
+ * by `signOffer`, with a check of its own: `check` takes nothing on Ethereum, so nothing else is ever signed there.
  */
 export function managedShopProvider(
   account: string,
   sign: (typedData: TypedData, from: string) => Promise<string> = signTypedData,
   check: ManagedTypedDataCheck = managedCheck,
   send: EthereumSend = noSend,
+  signOffer: EthereumOfferSign = noOffer,
 ): Eip1193Provider {
   const self = account.toLowerCase();
   const signChecked = async (from: unknown, typed: unknown): Promise<string> => {
@@ -139,6 +148,7 @@ export function managedShopProvider(
     // Checked again here, by the signer: the intent is the screen's, the typed data the builder's.
     checkSigningIntent(intent, typed);
     if (intent.account.toLowerCase() !== self) throw new WalletError("The in-app wallet signs only for its own account.", 4100);
+    if (intent.kind === "bid" && isEthereumChain(intent.chainId) && from.toLowerCase() === self) return signOffer(self, typed, intent);
     return signChecked(from, typed);
   });
   registerBoundSender(
