@@ -167,8 +167,8 @@ function stepLabel(sent: ShopEthereumSentStep): string {
   return `${DOING[step]}: ${half ? "the rest wasn't sent" : 'not sent yet'}`
 }
 
-/** An authorization whose first transaction, clearing the one before it, went through and was paid, with the rest not sent. */
-const isHalfDone = ({ step, state, fee }: ShopEthereumSentStep) => step === 'approve' && state === 'waiting' && fee !== undefined
+/** An authorization with the one before it cleared and paid for, and the new one not sent. */
+const isHalfDone = ({ state, cleared }: ShopEthereumSentStep) => state === 'waiting' && cleared === true
 
 /** What a half done authorization leaves the account's other offers without. */
 const OFFERS_LEFT = "Until the authorization goes through, sellers can't accept the offers you have open."
@@ -209,27 +209,28 @@ const REFUSED: Record<ShopEthereumRefusal, string> = {
 
 const TURNED_DOWN_LEAD = {
   offer: "The network turned the authorization down. Your offer wasn't sent and your MANA wasn't spent.",
-  approval: "The network turned the authorization down. Your offers are as they were and your MANA wasn't spent.",
+  approval: "The network turned the authorization down. Your MANA wasn't spent.",
   cancel: 'The network turned the cancellation down, so your offer is still open.'
 } as const
 
-/** `charged`: a step before it went through, or reached Ethereum, and cost its fee (the steps list says which). */
-function failedLead(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, charged: boolean, purpose: ShopEthereumPurpose): string {
+/** Why it stopped. `charged`: a step before it went through, or reached Ethereum, and cost its fee (the steps list says which). */
+function whyFailed(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, charged: boolean, purpose: ShopEthereumPurpose): string {
   if (purpose !== 'purchase' && state.reason === 'reverted') return TURNED_DOWN_LEAD[purpose]
   if (state.reason !== 'rejected')
     return state.reason === 'reverted'
       ? "The network turned the purchase down (someone may have bought it first). Your MANA wasn't spent."
       : // "for it": the transaction that was dropped. A step before it may have cost its fee.
         'Another transaction from your account took its place. Nothing was charged for it.'
-  const offers = purpose === 'offer' || purpose === 'approval'
-  if (state.cause) {
-    if (!charged) return `${REFUSED[state.cause]}, so nothing was sent. Nothing was charged.`
-    return offers ? `${REFUSED[state.cause]}, so the rest wasn't sent. ${OFFERS_LEFT}` : `${REFUSED[state.cause]}, so the rest of your purchase wasn't sent.`
-  }
-  if (!charged) return 'It was stopped before anything was sent. Nothing was charged.'
-  if (purpose === 'offer') return `The rest of the authorization was stopped before it was sent, and so was your offer. ${OFFERS_LEFT}`
-  if (purpose === 'approval') return `The rest of the authorization was stopped before it was sent. ${OFFERS_LEFT}`
-  return 'The rest of your purchase was stopped before it was sent.'
+  if (!charged) return state.cause ? `${REFUSED[state.cause]}, so nothing was sent. Nothing was charged.` : 'It was stopped before anything was sent. Nothing was charged.'
+  const rest = purpose === 'purchase' ? 'the rest of your purchase' : 'the rest of the authorization'
+  if (state.cause) return `${REFUSED[state.cause]}, so ${rest} wasn't sent.`
+  return `T${rest.slice(1)} was stopped before it was sent${purpose === 'offer' ? ', and so was your offer' : ''}.`
+}
+
+/** Why it stopped, and what that leaves the account's other offers without. */
+function failedLead(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, charged: boolean, purpose: ShopEthereumPurpose): string {
+  const left = purpose !== 'purchase' && state.steps.some((step) => step.cleared)
+  return left ? `${whyFailed(state, charged, purpose)} ${OFFERS_LEFT}` : whyFailed(state, charged, purpose)
 }
 
 /**

@@ -690,7 +690,7 @@ const SHOP_OFFERS: readonly CaptureView[] = [
         purpose="offer"
         state={{
           kind: 'fee-moved',
-          steps: [{ step: 'approve', state: 'waiting', fee: 400_000_000_000_000n }],
+          steps: [{ step: 'approve', state: 'waiting', cleared: true, fee: 400_000_000_000_000n }],
           confirmedMax: 2_000_000_000_000_000n,
           fee: { likely: 2_400_000_000_000_000n, max: 4_100_000_000_000_000n },
           ethBalance: 20_000_000_000_000_000n

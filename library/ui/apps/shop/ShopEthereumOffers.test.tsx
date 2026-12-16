@@ -84,7 +84,7 @@ describe('ShopEthereumReview over open offers', () => {
 })
 
 describe('ShopEthereumSend, once what was authorized before was cleared and paid for', () => {
-  const HALF = [{ step: 'approve', state: 'waiting', fee: 4n * 10n ** 14n }] as const
+  const HALF = [{ step: 'approve', state: 'waiting', cleared: true, fee: 4n * 10n ** 14n }] as const
   const LEFT = "Until the authorization goes through, sellers can't accept the offers you have open."
 
   it.each(['offer', 'approval', 'purchase'] as const)('should say that it was paid, and what that leaves, when an %s stops there', (purpose) => {
@@ -99,6 +99,22 @@ describe('ShopEthereumSend, once what was authorized before was cleared and paid
     says()
     rerender(<ShopEthereumSend purpose={purpose} state={{ kind: 'failed', reason: 'rejected', steps: HALF }} onClose={noop} />)
     says()
+  })
+
+  it('should know it without its fee, which a receipt may leave out', () => {
+    render(<ShopEthereumSend purpose="approval" state={{ kind: 'failed', reason: 'rejected', steps: [{ step: 'approve', state: 'waiting', cleared: true }] }} onClose={noop} />)
+    expect(screen.getByRole('dialog')).toHaveTextContent(LEFT)
+    expect(screen.getByRole('dialog')).not.toHaveTextContent(/nothing was charged/i)
+  })
+
+  it.each([
+    ['turned down', 'reverted', 'failed'],
+    ['replaced by another transaction', 'dropped', 'waiting']
+  ] as const)('should say what it leaves when the new authorization was %s, only if the old one was cleared', (_how, reason, state) => {
+    const { rerender } = render(<ShopEthereumSend purpose="approval" state={{ kind: 'failed', reason, steps: [{ step: 'approve', state, cleared: true }] }} onClose={noop} />)
+    expect(screen.getByRole('dialog')).toHaveTextContent(LEFT)
+    rerender(<ShopEthereumSend purpose="approval" state={{ kind: 'failed', reason, steps: [{ step: 'approve', state }] }} onClose={noop} />)
+    expect(screen.getByRole('dialog')).not.toHaveTextContent(LEFT)
   })
 
   it('should still say that nothing was charged when nothing was sent', () => {
@@ -131,7 +147,7 @@ describe('ShopOffersUnauthorized', () => {
 describe('ShopEthereumSend, by what is sent', () => {
   it.each([
     ['offer', 'approve', 'Authorizing your MANA', "Your offer wasn't sent", "Your offer wasn't sent and your MANA wasn't spent."],
-    ['approval', 'approve', 'Authorizing your MANA', "Your MANA wasn't authorized", "Your offers are as they were and your MANA wasn't spent."],
+    ['approval', 'approve', 'Authorizing your MANA', "Your MANA wasn't authorized", "Your MANA wasn't spent."],
     ['cancel', 'cancel', 'Cancelling your offer', "Your offer wasn't cancelled", 'so your offer is still open.']
   ] as const)('should name it in the title for %s and say what its failure leaves', (purpose, step, sending, failed, left) => {
     const { rerender } = render(<ShopEthereumSend purpose={purpose} state={{ kind: 'sending', steps: [{ step, state: 'waiting' }] }} onClose={noop} />)
