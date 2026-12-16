@@ -17,6 +17,7 @@ import { suggestedHiddenReason } from "@shop/discovery/lib/suggestionEvents";
 import FittingRoom from "../detail/components/FittingRoom";
 import { clearTopUpHandoffs } from "../credits/returns";
 import { saveReceipt, type SuccessNavState } from "../history/receipt";
+import { manaPerCredit } from "@shop/checkout/lib/currency";
 import { creditsCeil, creditsFloor, type ManaWei } from "@shop/model/money";
 import { manaChainOf } from "@shop/payment/rule";
 import { SHOP_BASE } from "@shop/route-aliases";
@@ -240,6 +241,11 @@ function CartScreen() {
 
   const working = co.running || rails.paying;
   const ctaLabel = working ? "Working…" : "Checkout";
+  // The total on screen in whole Credits while they alone pay it: what the red button charges, so it can show it. With any
+  // line in MANA the button moves or splits the payment, and shows no figure.
+  const creditsOnly = co.partition && co.partition.groups.length > 0 && co.partition.groups.every((g) => g.total.method === "credits") ? creditsFloor(co.partition.totals.credits.charged) : null;
+  const manaRail = summaryRails.rails.find((r) => r.method === "mana");
+  const rate = creditsOnly !== null && summaryRails.rails.length > 1 && manaRail ? manaPerCredit(manaRail.manaWei, creditsOnly) : null;
   // A balance that could not be read prices no credits rail; the fallback would only guess, so it waits.
   const balanceUnknown = !signedOut && co.balanceError;
   const shownBlockers = co.blockers.filter((b) => b !== CREDITS_SHORT);
@@ -380,7 +386,7 @@ function CartScreen() {
             <aside className="shop-cart__side" aria-label="Purchase summary">
               <h2 className="shop-cart__subtitle">Purchase Summary</h2>
               <div className="shop-cart__sidebody">
-                <CartSummary partition={co.partition} units={buyableUnits} />
+                <CartSummary partition={co.partition} units={buyableUnits} rate={rate !== null ? `1 Credit = ${rate} MANA` : null} />
                 {/* Upstream shows no group until checkout: a running or interrupted one shows its progress, and a
                     group this session cannot pay (MANA without a web3 wallet) says so before. */}
                 {signedOut || (!co.checkout && Object.keys(co.results).length === 0 && co.walletNeededKeys.length === 0) ? null : (
@@ -394,6 +400,7 @@ function CartScreen() {
                 )}
                 <PaymentCtas
                   rails={signedOut ? [] : summaryRails.rails}
+                  creditsPrice={working ? null : creditsOnly}
                   creditsLabel={summaryRails.rails.length > 1 ? (working ? "Working…" : "Buy with Credits") : ctaLabel}
                   // Signed out it asks for sign-in first; otherwise each line goes back on its default way to pay.
                   creditsFallback={balanceUnknown ? null : { label: ctaLabel, onClick: () => (signedOut ? void co.confirm() : rails.fallback()) }}

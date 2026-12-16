@@ -151,7 +151,7 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
     const total = mulCents(option.charge, quantity);
     if (total !== null) {
       const credits = creditsFloor(total);
-      price = <CreditsAmount credits={credits} className="shop-cartline__amount" coinClassName="shop-cartline__coin" />;
+      price = <CreditsAmount credits={credits} colour className="shop-cartline__amount" coinClassName="shop-cartline__coin" />;
     }
   } else if (option?.method === "mana" && option.quote?.method === "mana") {
     const total = mulMana(option.quote.amount, quantity);

@@ -9,6 +9,7 @@ import {
   CENTS_PER_CREDIT,
   creditsCeil,
   creditsFloor,
+  formatMana,
   manaUsdCentsCeil,
   parseManaWei,
   type ManaUsdRate,
@@ -108,6 +109,12 @@ export function manaWeiToUsdWei(manaWei: string | bigint, { rate, decimals }: Ma
   const wei = toWei(manaWei);
   if (wei === null) throw new RangeError(`not a MANA amount: ${String(manaWei)}`);
   return (wei * rate) / 10n ** BigInt(decimals);
+}
+
+/** MANA per credit at the prices given ("10"), or null where the Credits can't price it. */
+export function manaPerCredit(mana: bigint, credits: number | null): string | null {
+  if (credits == null || credits <= 0 || mana <= 0n) return null;
+  return formatMana((mana / BigInt(credits)) as ManaWei, { group: true, decimals: 2 });
 }
 
 /** USD cents to MANA wei at the rate, rounded UP so a quoted MANA amount never sits below the USD it covers. */

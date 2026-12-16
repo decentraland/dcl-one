@@ -157,11 +157,12 @@ describe("the cart page", () => {
     expect(within(resale).getByTestId("payment-mana-only").textContent).toContain("This is a resale: the seller is paid in MANA.");
     expect(within(resale).getByTestId("payment-mana-only").textContent).not.toMatch(/credit/i);
     expect(screen.getByTestId("total-credits").textContent).toContain("12");
-    expect(screen.getByTestId("total-mana-137").textContent).toMatch(/MANA on Polygon\s*2\s*MANA/);
+    expect(screen.getByTestId("total-mana-137").textContent).toMatch(/2\s*MANA on Polygon/);
     // No group before checkout, as upstream; the resale takes the credits rail away, so the button is Checkout.
     expect(screen.queryAllByTestId("checkout-group")).toHaveLength(0);
     expect(screen.queryByTestId("pay-with-credits")).toBeNull();
-    expect(screen.getByTestId("pay-with-credits-topup").textContent).toBe("Checkout");
+    // Two currencies pay it, so the button names no figure.
+    expect(screen.getByTestId("pay-with-credits-topup")).toHaveAccessibleName("Checkout");
 
     await clickWhenEnabled(confirmButton);
     const approve = await screen.findByTestId("authorize-step-action");
@@ -443,7 +444,7 @@ describe("the cart page", () => {
   it("a covered credits cart pays from one Checkout button, and the line has no chooser", async () => {
     renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }] });
     await waitFor(() => expect(screen.getByTestId("pay-with-credits")).toBeEnabled());
-    expect(screen.getByTestId("pay-with-credits").textContent).toBe("Checkout");
+    expect(screen.getByTestId("pay-with-credits")).toHaveAccessibleName("Checkout 12 Credits");
     expect(within(screen.getByRole("article", { name: "Rainbow Hat" })).queryByTestId("payment-choice")).toBeNull();
     expect(screen.queryByText(/Your Credits/)).toBeNull();
   });
@@ -586,7 +587,7 @@ describe("the cart page", () => {
       };
     });
     await waitFor(() => expect(screen.getByTestId("pay-with-mana")).toBeEnabled());
-    expect(screen.getByTestId("pay-with-credits").textContent).toBe("Buy with Credits");
+    expect(screen.getByTestId("pay-with-credits")).toHaveAccessibleName("Buy with Credits 10 Credits");
     await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
     expect(demo.cart.getSnapshot().lines[0]!.method).toBe("mana");
     expect(screen.queryByTestId("authorize-step-action")).toBeNull();
