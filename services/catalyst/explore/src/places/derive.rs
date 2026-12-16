@@ -1194,7 +1194,9 @@ pub fn spawn_job(
     tracing::info!(scope = ?scope, interval_secs = interval.as_secs(), "place catalogue: deriving from content deployments");
     let full_pass = jobs
         .periodic_cfg(PeriodicCfg::every(interval).with_error_backoff(Duration::from_secs(3600)));
+    let leases = jobs.leases().cloned();
     jobs.spawn_leased(JOB_NAME, move |ctx| {
+        let leases = leases.clone();
         let (pool, url, storage, notices) = (
             pool.clone(),
             content_public_url.clone(),
@@ -1206,7 +1208,10 @@ pub fn spawn_job(
             let next_full = tokio::time::sleep(full_pass.first_delay(JOB_NAME));
             let next_update = tokio::time::sleep(WORLD_UPDATE_INTERVAL);
             let next_request = tokio::time::sleep(super::derive_control::POLL_INTERVAL);
-            tokio::pin!(next_full, next_update, next_request);
+            // The first successful derive already applies the unrestricted repair.
+            // A separate deadline keeps it running even if derivation keeps failing.
+            let next_repair = tokio::time::sleep(super::poi::INTERVAL);
+            tokio::pin!(next_full, next_update, next_request, next_repair);
             let mut requests = super::derive_control::Requests::new(full_pass.interval);
             let mut failures: u32 = 0;
             let mut update_delay = WORLD_UPDATE_INTERVAL;
@@ -1215,9 +1220,30 @@ pub fn spawn_job(
                 tokio::select! {
                     biased;
                     _ = ctx.cancel.cancelled() => return Ok(()),
+                    _ = &mut next_repair => {
+                        let wait = match super::poi::daily_repair(&pool, leases.as_ref()).await {
+                            Ok(Some(out)) => {
+                                ctx.progress(format!("poi category: {} added, {} removed", out.added, out.removed));
+                                super::poi::INTERVAL
+                            }
+                            Ok(None) => Duration::from_secs(60),
+                            Err(error) => {
+                                ctx.error(format!("daily poi repair: {error}"));
+                                tracing::warn!(%error, "daily poi repair failed");
+                                Duration::from_secs(3600)
+                            }
+                        };
+                        next_repair.as_mut().reset(tokio::time::Instant::now() + wait);
+                    }
                     _ = &mut next_full => {
                         let requested = requests.begin(&pool).await;
                         let result = run_full_pass(&pool, scope, &url, storage.as_deref(), notices.as_ref(), full_poi_repair).await;
+                        if full_poi_repair && !needs_poi_repair(Some(&result)) {
+                            next_repair.as_mut().reset(tokio::time::Instant::now() + super::poi::INTERVAL);
+                        } else if full_poi_repair && failures == 0 && result.is_err() {
+                            // A short-lived owner must still attempt repair if its first derive failed.
+                            next_repair.as_mut().reset(tokio::time::Instant::now());
+                        }
                         full_poi_repair = needs_poi_repair(Some(&result));
                         let wait = match result {
                             Ok((out, poi)) => {

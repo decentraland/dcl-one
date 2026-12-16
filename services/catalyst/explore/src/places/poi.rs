@@ -11,7 +11,7 @@
 //! removes it. Each derive pass checks additions against the current merged list.
 //! Removal checks use previously tagged scene IDs after successful reconciliation.
 //! Unrestricted repair runs on lease acquisition, after failure and once a day
-//! ([`JOB_NAME`], first a day after boot).
+//! within the derive loop. The daily pass also takes [`JOB_NAME`] for mixed fleets.
 
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::api::lists::POIS;
-use crate::jobs::{Jobs, PeriodicCfg};
+use crate::jobs::Leases;
 
 pub const JOB_NAME: &str = "places-poi-category";
 pub const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -94,25 +94,25 @@ pub(super) async fn sync_after_derive(
     Ok(SyncSummary { added, removed })
 }
 
-/// Registers the daily sync (`places-poi-category`). Its first run waits a
-/// day: the derive job's first full pass already syncs at boot, and running
-/// beside that pass's upserts could deadlock one of them.
-pub fn spawn_job(jobs: &Jobs, pool: PgPool) {
-    let cfg = PeriodicCfg::every(INTERVAL)
-        .after_first_interval()
-        .with_jitter(Duration::from_secs(300))
-        .with_error_backoff(INTERVAL);
-    jobs.spawn_periodic_leased(JOB_NAME, cfg, move |ctx| {
-        let pool = pool.clone();
-        async move {
-            let out = sync(&pool).await?;
-            ctx.progress(format!(
-                "poi category: {} added, {} removed",
-                out.added, out.removed
-            ));
-            Ok(())
-        }
-    });
+/// An older process may still be running the independent daily job. Keep
+/// its lease key until it drains. A busy lease leaves the repair due.
+pub(super) async fn daily_repair(
+    pool: &PgPool,
+    leases: Option<&std::sync::Arc<Leases>>,
+) -> Result<Option<SyncSummary>> {
+    let Some(leases) = leases else {
+        return sync(pool).await.map(Some);
+    };
+    let Some(guard) = leases.try_acquire(JOB_NAME).await? else {
+        return Ok(None);
+    };
+    let result = tokio::select! {
+        biased;
+        _ = guard.lost().cancelled() => Ok(None),
+        result = sync(pool) => result.map(Some),
+    };
+    guard.release().await;
+    result
 }
 
 #[cfg(test)]
@@ -294,7 +294,28 @@ mod tests {
         );
         assert!(categories(&pool, "visited").await.is_empty());
         assert_eq!(categories(&pool, "outside").await, ["poi"]);
-        assert_eq!(sync(&pool).await.unwrap().removed, 1);
+        let registry =
+            || crate::jobs::Jobs::with_leases(pool.clone(), crate::jobs::LeaseSettings::default());
+        let old = registry();
+        let new = registry();
+        let held = old
+            .leases()
+            .unwrap()
+            .try_acquire(JOB_NAME)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(daily_repair(&pool, new.leases()).await.unwrap().is_none());
+        assert_eq!(categories(&pool, "outside").await, ["poi"]);
+        held.release().await;
+        assert_eq!(
+            daily_repair(&pool, new.leases())
+                .await
+                .unwrap()
+                .unwrap()
+                .removed,
+            1
+        );
         assert!(categories(&pool, "outside").await.is_empty());
 
         // The plan as on a node that derives every scene, where the targeted
