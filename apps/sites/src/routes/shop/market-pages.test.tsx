@@ -1212,6 +1212,23 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         expect(m.posted).toHaveLength(1);
       });
 
+      it("sends nothing while another offer is going out, and doesn't read the offers again for it", async () => {
+        let reads = 0;
+        const m = mount({ balance: 1000n * 10n ** 18n, bids: bids((url) => (url.searchParams.get("bidder") && !url.searchParams.get("tokenId") && reads++, others(100).reply({ url, body: null, headers: {} }))) });
+        await type("80");
+        await waitFor(() => expect(send()).toBeEnabled());
+        const before = reads;
+        const request = vi.spyOn(navigator.locks, "request").mockImplementation((async (_name: string, _options: LockOptions, run: LockGrantedCallback<unknown>) => run(null)) as never);
+        fireEvent.click(send());
+        expect(await screen.findByText(/Another of your offers is still being sent, so nothing was sent here/)).toHaveTextContent("waiting for you in your wallet");
+        expect(reads).toBe(before);
+        m.untouched();
+        request.mockRestore();
+        await waitFor(() => expect(send()).toBeEnabled());
+        fireEvent.click(send());
+        expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+      });
+
       it("holds the offer while they can't be read, and reads them again when asked", async () => {
         let down = true;
         const m = mount({ bids: bids((url) => (down && url.searchParams.get("bidder") && !url.searchParams.get("tokenId") ? { status: 503, body: { ok: false } } : page([]))) });

@@ -23,6 +23,9 @@ import { resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
 import { takeTopUpReturn } from "../credits/returns";
 import { RESUME_CART_KEY } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
+import { setShopClient } from "@play/shop/api";
+import { fakeShop, type FakeRoute } from "../market/testing";
+import { shopFavorites } from "../market/store/favorites";
 
 function renderCart(s: DemoScenario, tweak?: (demo: ReturnType<typeof createDemo>) => void) {
   const demo = createDemo(s);
@@ -64,6 +67,99 @@ const leaving = () => {
   window.dispatchEvent(event);
   return event.defaultPrevented;
 };
+
+describe("a cart line's heart", () => {
+  const FAILED = "We couldn't update your favorites. Press the heart to try again.";
+  type Reply = { status?: number; body: unknown };
+  const PICKED: Reply = { body: { ok: true, data: { pickedByUser: true } } };
+  const saved = (...ids: string[]): Reply => ({ body: { ok: true, data: { results: ids.map((itemId) => ({ itemId })), total: ids.length } } });
+  /** The catalogue's answer for the item, the favorites service's for the press and for the saved list. */
+  function heart(catalogue: () => Reply | Promise<Reply>, pick: () => Reply = () => PICKED, list: () => Reply | Promise<Reply> = () => saved()) {
+    const routes: FakeRoute[] = [
+      { method: "GET", path: /^\/v1\/lists\/[^/]+\/picks$/, reply: list },
+      { method: "GET", path: /^\/v3\/catalog\/items$/, reply: catalogue },
+      { method: "POST", path: /^\/v1\/picks\/[^/]+$/, reply: pick },
+    ];
+    const shop = fakeShop(routes);
+    setShopClient(shop.client);
+    onTestFinished(() => {
+      setShopClient(null);
+      shopFavorites.reloadFor(null);
+    });
+    const { demo } = renderCart({ session: "web3", lines: [MIXED![0]!] });
+    const { contract, token } = demo.lines[0]!.asset;
+    const row = { id: "row", contractAddress: contract, itemId: token.kind === "item" ? String(token.itemId) : "", name: "Rainbow Hat", thumbnail: "", rarity: "rare", category: "wearable", isOnSale: false, data: {} };
+    const picks = () => shop.requests.filter((q) => q.method === "POST").map((q) => q.body);
+    return { id: `${row.contractAddress.toLowerCase()}-${row.itemId}`, picks, found: { body: { data: [row], total: 1 } } as Reply, press: () => act(async () => fireEvent.click(screen.getByRole("button", { name: /favorites$/ }))) };
+  }
+
+  it.each<[string, Reply]>([
+    ["can't be looked up", { status: 503, body: { ok: false } }],
+    ["isn't in the catalogue", { body: { data: [], total: 0 } }],
+  ])("says so when the item %s, and saves it on the next press", async (_, first) => {
+    let answer = first;
+    const { found, press } = heart(() => answer);
+    await walletSettled();
+    await press();
+    expect(await screen.findByText(FAILED)).toHaveAttribute("role", "alert");
+    expect(screen.getByRole("button", { name: "Add Rainbow Hat to favorites" })).toHaveAttribute("aria-pressed", "false");
+    answer = found;
+    await press();
+    expect(await screen.findByRole("button", { name: "Remove Rainbow Hat from favorites" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText(FAILED)).toBeNull();
+  });
+
+  it("saves what it offered: a list that arrives meanwhile with the item in it is left alone, not undone", async () => {
+    const lookups: ((reply: Reply) => void)[] = [];
+    let listed: (reply: Reply) => void = () => {};
+    const h = heart(
+      () => new Promise<Reply>((resolve) => lookups.push(resolve)),
+      undefined,
+      () => new Promise<Reply>((resolve) => (listed = resolve)),
+    );
+    await walletSettled();
+    await h.press();
+    await waitFor(() => expect(lookups).toHaveLength(1));
+    await act(async () => listed(saved(h.id)));
+    await waitFor(() => expect(lookups).toHaveLength(2));
+    await act(async () => lookups[1]!(h.found));
+    expect(await screen.findByRole("button", { name: "Remove Rainbow Hat from favorites" })).toBeInTheDocument();
+    await act(async () => lookups[0]!(h.found));
+    expect(h.picks()).toEqual([]);
+    expect(screen.getByRole("button", { name: "Remove Rainbow Hat from favorites" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText(FAILED)).toBeNull();
+  });
+
+  it("keeps a saved item saved when its removal is refused, says so, and removes it on the next press", async () => {
+    let found: Reply = { body: { data: [], total: 0 } };
+    let id = "";
+    let pick: Reply = { status: 503, body: { ok: false } };
+    let list: (reply: Reply) => void = () => {};
+    const h = heart(() => found, () => pick, () => new Promise<Reply>((resolve) => (list = resolve)));
+    ({ found, id } = h);
+    await walletSettled();
+    await act(async () => list(saved(id)));
+    await screen.findByRole("button", { name: "Remove Rainbow Hat from favorites" });
+    await h.press();
+    expect(await screen.findByText(FAILED)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove Rainbow Hat from favorites" })).toHaveAttribute("aria-pressed", "true");
+    pick = PICKED;
+    await h.press();
+    expect(await screen.findByRole("button", { name: "Add Rainbow Hat to favorites" })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByText(FAILED)).toBeNull();
+    expect(h.picks()).toHaveLength(2);
+  });
+
+  it("says so when the favorites service refuses it, and shows it unsaved again", async () => {
+    let found: Reply = { body: { data: [], total: 0 } };
+    const h = heart(() => found, () => ({ status: 503, body: { ok: false } }));
+    found = h.found;
+    await walletSettled();
+    await h.press();
+    expect(await screen.findByText(FAILED)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add Rainbow Hat to favorites" })).toHaveAttribute("aria-pressed", "false");
+  });
+});
 
 describe("the cart line, drawn as upstream's", () => {
   it("one ready way to pay needs no chooser", async () => {
@@ -460,13 +556,12 @@ describe("the cart page", () => {
           }
         : undefined,
     });
-    const button = await waitFor(() => {
-      const b = screen.getByTestId("pay-with-credits");
-      expect(b).toBeEnabled();
-      return b;
+    const button = () => screen.getByTestId("pay-with-credits");
+    await waitFor(() => {
+      expect(button()).toBeEnabled();
+      expect(button()).toHaveAccessibleName(bought ? "Checkout" : "Checkout 22 Credits");
     });
-    expect(button).toHaveAccessibleName(bought ? "Checkout" : "Checkout 22 Credits");
-    await act(async () => fireEvent.click(button));
+    await clickWhenEnabled(button);
     await waitFor(() => expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(true));
     const asked = demo.shop.log.filter((r) => r.name === "authorizeCreditBatch").map((r) => JSON.stringify(r.body));
     expect(asked.some((b) => /"itemId":"?8"?/.test(b))).toBe(true);
