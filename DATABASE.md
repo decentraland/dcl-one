@@ -16197,14 +16197,32 @@ TRUNCATE. Empty mutations and updates to mirror timestamps leave it unchanged.
 The local `shared_cache` module uses the existing `job-wakes` listener for eight
 topics. Five readers refresh in the background. World index pages, anonymous
 pick counts and active credit packs refresh only when requested.
-Application writers publish best-effort hints on `catalyst_jobs`
-after committing the corresponding edit. Camera verdicts and Marketplace picks
-send hints outside the request path, with up to four sends in flight per
-process. Excess hints are dropped. A satellite pass also signals on failure
-or cancellation if region writes have already committed. An unavailable or
-full notification queue cannot abort a source edit. Direct SQL, a lost hint or a writer that
-exits after commit relies on the durable markers. The listener coalesces
-repeated signals and checks all readers on reconnect.
+Selected application writers publish best-effort hints on
+`catalyst_jobs` after commit. Camera verdicts, Marketplace picks, credit
+pack edits, local denylist edits and world deployments, removals, settings
+and admin blocks send hints outside the request path. Up to four sends can
+run at once per process. Excess hints are dropped. A satellite pass also
+signals on failure or cancellation if region writes have already committed.
+A full notification queue cannot abort a source edit. World mirror writes,
+world rows created by access changes, direct SQL and lost hints rely on
+the durable markers. The listener coalesces repeated signals and checks
+all readers on reconnect.
+
+Databases migrated with preview builds from `be59782` through `0abb73d`
+may still have the abandoned `meta.notify_shared_cache()` triggers. The
+object installer does not remove them. On such a database, check the
+trigger definitions before removing these preview objects during a
+maintenance window. Each trigger drop locks its table.
+
+```sql
+DROP TRIGGER IF EXISTS projection_cache_wake ON meta.projection_revisions;
+DROP TRIGGER IF EXISTS world_manifest_cache_wake ON explore.world_manifest;
+DROP TRIGGER IF EXISTS index_revision_cache_wake ON worlds.index_revision;
+DROP TRIGGER IF EXISTS picks_revision_cache_wake ON shop.picks_revision;
+DROP TRIGGER IF EXISTS withheld_revision_cache_wake ON camera_reel.withheld_revision;
+DROP TRIGGER IF EXISTS packs_revision_cache_wake ON credits.packs_revision;
+DROP FUNCTION IF EXISTS meta.notify_shared_cache();
+```
 
 Satellite regions, the Explorer and Content denylists, the world manifest and
 Camera withholding keep their background readers, metrics and handler reports.
