@@ -2701,7 +2701,7 @@ The workload on dev:
 - about 2,000 rows a day;
 - the 12-02 burst was 17,778 rows.
 
-The drain runs one loop per database, paced at no more than half the
+By default the drain runs one loop per database, paced at no more than half the
 wall time (it sleeps as long as a chunk took) and every 60 s once the queue
 is empty:
 - In the sync leader, the scoped job `deleter-drain` starts when the
@@ -2821,6 +2821,64 @@ after restart.
 Keep the drain running while queue producers are enabled. Before retiring
 the consumer, verify every writer and rollback version, stop producers,
 drain outstanding entries and check the retained rows again.
+
+#### Retiring and resuming the queue
+
+Queue retirement is optional and applies to one database. A deploy alone
+keeps the queue running. Use this procedure only when every writer, including
+imports and rollback versions, resolves successors under ordered pointer
+locks. A direct insert that skips that contract can leave an older scene
+visible indefinitely once the queue is off. Keep the queue enabled where
+those writers are unknown.
+
+1. Verify that every process supports this procedure. Review
+   `catalyst schema status` and retire the superseded single-argument
+   unpublish function once its callers are gone. Check the queue's
+   superseded counter over a representative period. Investigate any repairs.
+2. Schedule a maintenance window. Quiesce all writes, including peer sync,
+   pruning and external imports. Let the drain empty the queue, then stop
+   every process using this database. If work remains, restart the drain
+   before retrying. Run the read-only deployment audit above. Require
+   completed repair version 3, zero active rows with successors, zero ties
+   and no active pointers to missing or superseded rows. Review existing
+   non-null discrepancies separately.
+3. As the table owner, with the intended target selected through libpq,
+   run the following from the repository root in a fresh session.
+
+   ```sh
+   psql -X -v queue_action=retire -f tooling/migration/content-deleter-queue.sql
+   ```
+
+   The transaction takes immediate write-excluding locks, checks the empty
+   queue, repair version, legacy function and both trigger modes, then
+   disables only the two queue triggers and sets the `deleter_queue_retired`
+   key of `content.system_properties` to `3`. A failed check rolls back the
+   transaction. The queue, its functions and deployment history stay in place.
+4. Restart the fleet. Check the job registry, publish overlapping versions
+   on a test pointer and repeat the audit. Verify that the newest deployment
+   owns the pointer and `content.deleter_pending` stays empty. The drain
+   gauges are unavailable on a retired database.
+
+A process without sync checks the database at startup. The sync leader
+checks at the start of every leadership term. Each skips registration only
+with a matching marker and repair version, both queue triggers disabled,
+no outstanding entries and no legacy unpublish function. A failed check
+or two-second timeout keeps the job. Registering a job cannot reactivate
+disabled triggers. Inspect both trigger modes after a restore.
+
+Before a rollback, changing writers or upgrading the repair version, stop
+all processes again. Run the following as the owner to re-enable the
+triggers and clear the marker in one transaction.
+
+```sh
+psql -X -v queue_action=resume -f tooling/migration/content-deleter-queue.sql
+```
+
+Audit the retained history again. If a writer missed successors while the
+queue was off, use offline recovery before restarting. Re-enabling the
+triggers only covers future writes. Restart the fleet and verify that the
+drain checks new entries before reopening traffic. A partial or customized
+trigger configuration requires investigation before either operation.
 
 ## Place visits workload
 
@@ -16584,8 +16642,16 @@ no-argument triggers become inert. Steps and object installation commit in one
 transaction, so concurrent writers cannot observe partially installed triggers.
 Existing rows and revisions are preserved.
 
-Each replica probes these four scalar revisions every 5 seconds. Unchanged
-revisions cause no catalogue/page scans. A changed world-index or pick revision
+Each replica probes the world index, active packs and Camera every 5 seconds.
+For Shop, the first nonempty anonymous catalogue read with caching enabled
+checks the pick revision. All pages on the replica share this check for 5
+seconds from its start. The first read after expiry checks again before using
+cached counts, even after a long idle period. Idle replicas do no pick checks.
+Signed and uncached reads fetch counts directly. A failed check logs a warning,
+keeps the last revision and allows a retry in the next window. Cancelling the
+request during the check leaves it due. The gate releases before page refill.
+
+Unchanged revisions cause no catalogue/page scans. A changed world-index or pick revision
 makes existing pages eligible for request-driven refill; retained pages provide
 an outage fallback. In-flight fills retain the generation they started with and
 cannot become current after a later observed revision. Active packs reload their
@@ -16594,18 +16660,22 @@ share a mutex. Camera reloads the complete retained overlay only at startup or
 changed revision; local moderation/deletion callbacks re-read their touched hashes
 under the same reload gate, and do not acknowledge the full-set revision. SQL
 errors do not acknowledge a revision or destroy an existing
-display value. Cached hits do not acquire a SQL connection. Catalogue publication
+display value. Within the probe window a pick cache hit acquires no SQL
+connection for its counts. Catalogue publication
 and order-book keys continue to govern the other catalogue page inputs.
 
 The healthy convergence interval is the 5-second probe interval plus successful
-query and requested-page refill time. Probes have a 5-second timeout; this is a
-work budget, not a freshness guarantee under SQL outage or pool exhaustion.
+query and requested-page refill time under continuous demand. The pick probe
+has up to 2.5 seconds within the 5-second total wait and refill budget.
+Background probes have a 5-second timeout. SQL outages or pool exhaustion
+can delay convergence.
 World-index and pick refills coalesce requests for the same key; unrelated keys
 can fill concurrently through the existing pool. Their memos retain a bounded
 number of inactive entries and release excess entries after active fills settle
 or are cancelled. Active packs retain their domain reload gate. All three have
 a 5-second total wait/refill budget and a transaction-local SQL statement budget
-capped at 2.5 seconds, preserving a shorter configured budget. Existing job state reports follower errors. Public metadata projections can serve
+capped at 2.5 seconds, preserving a shorter configured budget. Existing job
+state reports background follower errors. Public metadata projections can serve
 retained data during an outage. Content and Explore denylist projections reload
 at 5-second intervals; remote denylist sources keep their independent schedules.
 

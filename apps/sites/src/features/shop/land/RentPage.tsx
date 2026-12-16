@@ -13,7 +13,7 @@ import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { tokenAsset } from "@shop/model/asset";
 import { evmAddress } from "@shop/model/address";
 import { chainLabel } from "@shop/model/chain";
-import { manaWei, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
+import { parseManaWei, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
 import { present, restrictions } from "@shop/payment/rule";
 import { presentPayment, presentUnpriced } from "@shop/payment/present";
@@ -46,6 +46,7 @@ export function rentalOffer(rental: RentalListing, periodIndex: number | null, s
   const asset = tokenAsset(rental.chainId, evmAddress(rental.contractAddress), rental.tokenId);
   const eligibility = present(restrictions("rental", "secondary", rental.chainId, false), session, rental.chainId);
   const period = periodIndex === null ? null : rental.periods[periodIndex];
+  const total = period ? parseManaWei(pricePerRent(period)) : null;
   const venue = evmAddress(landNetwork(rental.chainId).rentals);
   return {
     asset,
@@ -53,7 +54,8 @@ export function rentalOffer(rental: RentalListing, periodIndex: number | null, s
     sale: "secondary",
     bundle: false,
     eligibility,
-    quotes: period ? [{ method: "mana", amount: manaWei(pricePerRent(period)) }] : [],
+    // No quote for a total no contract can take, which a listing posted elsewhere may carry: it can't be rented.
+    quotes: total === null ? [] : [{ method: "mana", amount: total }],
     unavailable: [],
     settlement: [{ method: "mana", key: { method: "mana", chainId: rental.chainId, contract: venue, call: { kind: "one", asset } } }],
     available: null,
@@ -283,7 +285,7 @@ export default function RentPage(props: RentPageProps) {
               wallet.session.kind !== "web3" ? (
                 <ManaGuidance
                   guidance={view.guidance!}
-                  required={total !== null ? (total as ManaWei) : null}
+                  required={parseManaWei(total)}
                   reasons={view.reasons}
                   item={{ name: result.nft.name, href: tokenHref }}
                   returnTo={here}

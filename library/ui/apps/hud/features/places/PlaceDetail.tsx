@@ -81,8 +81,13 @@ function PlaceDetail({ place, onJumpIn, onClose }: PlaceDetailOptions & { onClos
     onClose()
   }
 
-  const connected = signed?.connected_addresses ?? place.connected_addresses
-  const online = placeOnline({ connected_addresses: connected, user_count: signed?.user_count ?? place.user_count })
+  // `null` is an answer (the server could not count): it must not fall back to the list's roster
+  const connected = signed?.connected_addresses !== undefined ? signed.connected_addresses : place.connected_addresses
+  // a signed answer that has a count keeps it (and its own roster, null included): count and roster come from one reading
+  const online =
+    signed?.user_count !== undefined
+      ? placeOnline({ connected_addresses: signed.connected_addresses, user_count: signed.user_count })
+      : placeOnline({ connected_addresses: connected, user_count: place.user_count })
   const friendList = session.friends.list
   const friends = useMemo((): ConnectedFriend[] => {
     const here = new Set((connected ?? []).map((a) => a.toLowerCase()))
@@ -110,7 +115,7 @@ function PlaceDetail({ place, onJumpIn, onClose }: PlaceDetailOptions & { onClos
               </span>
             </Tooltip>
           )}
-          {online > 0 && (
+          {online != null && online > 0 && (
             <span className={styles.online} aria-label={`${online} online`}>
               <MaskIcon src={playersIcon} size={16} />
               {online}

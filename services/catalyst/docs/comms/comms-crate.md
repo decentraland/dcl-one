@@ -39,7 +39,7 @@ separate from the current runtime described here.
 | `gatekeeper::reports` | `serve` | the player report intake at `/report-user` (`/api/reports/players/presign`, the evidence `PUT`s, `/api/reports/players`); the moderator token reads `/api/reports` |
 | `gatekeeper::webhook`, `events` | every `serve` | the LiveKit webhook with PostgreSQL event/session authority, conditional voice SQL and durable effect/handoff recovery, including fleet-disabled replicas; a typed `RoomEvent` to `RoomEventSink` and `RoomEventStore`, with canonical room events published on `comms.room_events.v1`. SQL locks end before provider calls; already admitted calls retain their external uncertainty. See `DATABASE.md` “LiveKit webhook authority and recovery workload” |
 | `gatekeeper::bus` | `serve` | `serve`'s one NATS link |
-| `presence`, `topology` | every `serve` | `/live-data`, `/wallet/{w}/connected-world`, capacity counts from LiveKit occupancy; social online from Pulse's topology united with World join/leave events and LiveKit reads |
+| `presence`, `topology` | every `serve` | `/live-data`, `/wallet/{w}/connected-world` and the `/worlds/status` comms block read the World members of the population view (`comms::population`); World admission and capacity counts stay on LiveKit occupancy; social online from Pulse's topology united with World join/leave events and LiveKit reads |
 | `protocol` | all | Pulse proto, legacy archipelago, `bus`, `room_authority`: the only module the services share |
 | `rooms`, `world_identity`, `access`, `limits` (from `shared`), `worlds_envelope`, `writes`, `signed_fetch`, `deny_list` | library | the vocabulary worlds and social use |
 | `catalyst-message-router` (its own crate) | `catalyst-message-router` | community chat: a LiveKit participant on the private messages room that relays a member's message to the community's members (§ Message router) |
@@ -256,7 +256,7 @@ reconnects, including clients behind a shared NAT. Record the active socket coun
 handshake success and latency, upgrade 429 and 503 responses, and pending-handshake evictions.
 
 **Deployment.**
-- One primary is a release gate. Every API replica sets `FLEET_JOBS_ENABLED=false` (default true). Only the primary serves the Archipelago connector WebSockets. Every serve supplies read-only statistics, about and realms from its retained complete snapshot. Stop the primary before its successor starts. With `CONNECTOR_ROLE_LEASED=true` the primary admits the sockets and runs the island subscriber only while it holds the `comms-connector-primary` lease: on a lost lease session it closes them with 1012, answers 503 to upgrades and admits again with the lease back ([ADR](../../../../docs/adr/2026-12-11-connector-role-lease.md)). The setting adds no second candidate. Only the connector primary registers `archipelago-ban-sweep`. It keeps the sweep when it loses and regains `comms-connector-primary`.
+- One primary is a release gate. Every API replica sets `FLEET_JOBS_ENABLED=false` (default true). Only the primary serves the Archipelago connector WebSockets. Every serve supplies read-only statistics from its retained complete snapshot, and about and realms from one state of the population view. Stop the primary before its successor starts. With `CONNECTOR_ROLE_LEASED=true` the primary admits the sockets and runs the island subscriber only while it holds the `comms-connector-primary` lease: on a lost lease session it closes them with 1012, answers 503 to upgrades and admits again with the lease back ([ADR](../../../../docs/adr/2026-12-11-connector-role-lease.md)). The setting adds no second candidate. Only the connector primary registers `archipelago-ban-sweep`. It keeps the sweep when it loses and regains `comms-connector-primary`.
 - Every serving replica can hold the SQL-only `comms-webhook-compaction` lease. Each candidate needs a session-affine PostgreSQL connection in the shared lease namespace. With leases disabled, each replica compacts locally. Webhook budget sampling and effect recovery run on each replica.
 - An API replica with `FLEET_JOBS_STANDBY=true` contends for every fleet job lease, the four below included, and stays out of the connector role: it serves no connector WebSocket and runs no island subscriber ([ADR](../../../../docs/adr/2026-12-11-fleet-jobs-standby.md)).
 - An API replica with `COMMS_CLEANUP_STANDBY=true` also contends for four media cleanup leases: `comms-livekit-ban-removal`, `comms-streaming-cleanup`, `comms-place-removal` (the durable place-removal feed), and `comms-voice-expiration`. Every media-cleanup candidate uses `JOB_LEASES_ENABLED=true`, the same database and `JOB_LEASE_NAMESPACE`, a direct or session-pooled PostgreSQL connection, the same `NATS_URL` and `ARCHIPELAGO_CONTROL_V4_AUDIENCE`, and credentials for the same LiveKit API. These jobs can run on any eligible instance while the connector is healthy.
@@ -364,8 +364,9 @@ the issued room under the existing local ownership guard after Pulse and SQL aut
 Every serve subscribes to ordered statistical changes and complete recovery frames.
 Contiguous changes become visible at subscription callback completion; no periodic
 timer delays the healthy change path. A gap retains the previous view until a
-watermarked complete recovery arrives. HTTP, about/realms and each archive pass
-retain one immutable snapshot across projection and content I/O. Cold state (no snapshot yet) and an unavailable view (no update for 30 s) answer 503 on the people routes (`/status` always answers). The people routes and the island rosters list Genesis members only, so no World wallet or position reaches an unauthenticated caller (an island with no listed member is dropped, and `/islands/{id}` of one answers 404); World members still count in the totals elsewhere. A `/ws`-only client is in none of them, and an outage retains the last complete snapshot for the other readers.
+watermarked complete recovery arrives. The statistics HTTP routes and each archive pass
+retain one immutable snapshot across projection and content I/O; about/realms read one
+state of the population view per answer instead (below). Cold state (no snapshot yet) and an unavailable view (no update for 30 s) answer 503 on the people routes (`/status` always answers). The people routes and the island rosters list Genesis members only, so no World wallet or position reaches an unauthenticated caller (an island with no listed member is dropped, and `/islands/{id}` of one answers 404); World members still count in the totals elsewhere. A `/ws`-only client is in none of them, and an outage retains the last complete snapshot for the other readers.
 Social keeps its existing topology subscription, united with World presence, and LiveKit keeps occupancy authority.
 Hot-scene HTTP and archive enrichment use serve's existing content pool and shared
 content denylist, preserving selected local document order before projection,
@@ -435,13 +436,22 @@ change copies the indexes (O(members), about once a second: Pulse's member pass 
 changes copy nothing, and neither do peer changes (they only refresh the receipt time). A
 checkpoint where no member changed realm or parcel reuses the realm and parcel indexes and
 rebuilds only the wallet table. Series on the serve process: `comms_population_state{state}` (1 for the
-state the view is in, 0 for the other two), `comms_population_age_seconds` (since the last
+state the view is in, 0 for the other two), `comms_population_known` (1 when the view says who is online, 0 when the count is unknown, including before Pulse's first member pass; a change is logged once), `comms_population_age_seconds` (since the last
 applied update; unset before the first), `comms_population_members{realm_class}` (`genesis`,
 `world`, `other` for a stated realm that is neither, `none` for a member that stated no realm yet), `comms_population_gap_total` (gaps opened, once each) and
 `comms_population_rebuild_seconds` (histogram: a full index rebuild from a complete snapshot; a
 checkpoint that moved no one rebuilds only the wallet table and is not recorded). Gauges refresh
 every second. While the view is `Unavailable` the member gauges read 0, and the state series
 says the answer is unknown.
+
+The realm answers read one state of the view: `/about` (`comms.usersCount`; the realm-provider
+`/about` also fills `bff.userCount`, and the content `/about` keeps a fixed 0 there), `/realms`
+and `/lambdas/explore/realms` (`usersCount`, `userParcels`). `usersCount` is the view's total (every wallet with a native Pulse session, in any realm) and `userParcels` are
+the Genesis realm's parcel counts. While the view is `Unavailable` the count is unknown and
+these shapes keep their integers: `usersCount` is 0 and `userParcels` is empty. `comms.healthy`
+stays true until the view's last update is older than 90 seconds (false before any update
+and after that age), `acceptingUsers` follows it, and the `MAX_USERS` gate does not
+refuse on an unknown count. `/realms` lists no realm while `comms.healthy` is false.
 
 Stats and connector requests use the shared HTTP metrics on the serve process's private `/metrics` endpoint. Readiness reports the `server` check from the listener lifecycle. Serve samples connector diagnostics every 15 seconds. Pulse registers simulation and cluster metrics in its own process. See the [scrape addresses and recording conventions](../../../../docs/adr/2026-11-24-shared-service-metrics.md).
 
