@@ -24,6 +24,8 @@ export type ShopEthereumNoticeReason =
   | 'off'
   /** Another purchase of the account is on its way: this one waits until it ends. */
   | 'waits'
+  /** The offer to cancel couldn't be read. */
+  | 'offer-unread'
 
 export type ShopEthereumNoticeProps = {
   reason: ShopEthereumNoticeReason
@@ -45,10 +47,12 @@ const TEXT: Record<ShopEthereumNoticeReason, string> = {
   'not-in-mana': "This listing isn't priced in MANA, so it can't be bought here.",
   unsupported: "This listing can't be bought with an email account.",
   off: "Paying on Ethereum with an email account isn't available right now. Nothing was sent.",
+  'offer-unread': "This offer couldn't be read. Nothing was sent.",
   waits: 'Ethereum is still confirming it. You can buy this one once it ends. Nothing was sent for this one.'
 }
 
-const titleOf = (reason: ShopEthereumNoticeReason) => (reason === 'waits' ? 'Another purchase is on its way' : "Can't buy this here")
+const titleOf = (reason: ShopEthereumNoticeReason) =>
+  reason === 'waits' ? 'Another purchase is on its way' : reason === 'offer-unread' ? 'Cancel your offer' : "Can't buy this here"
 
 /** A purchase on Ethereum that can't start, or can't go on. */
 export function ShopEthereumNotice({ reason, onRetry, txUrl, onClose, returnFocusRef }: ShopEthereumNoticeProps) {

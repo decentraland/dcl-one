@@ -5,6 +5,7 @@
 // can be accepted) or archives it locally; the bidder cancels it. Bids are MANA only.
 
 import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { Link } from "react-router";
 
 import { Button } from "@dcl/one-ui";
@@ -13,8 +14,11 @@ import { marketplaceSession, relayedBid } from "@shop/market/access-rule";
 import { sameAddress } from "@shop/model/address";
 import { shopPath } from "@shop/route-pages";
 import type { Bid } from "@shop/market/lib/api";
+import { landChainId } from "@/data/lib/shop/land-chain";
+import { useEthereumByEmail } from "../ethereum/capability";
 import { bidPrice, cancelBid, isBidExpired, isBidTrade } from "../purchase/bids";
 import { archiveBid, unarchiveBid } from "../store/archivedBids";
+import { CancelEthereumOffer } from "./CancelEthereumOffer";
 import { formatDate, ManaAmount, manaNetworkOf, shortAddr, useShopProvider, useWrite, WriteStatus } from "./kit";
 
 export default function BidRow({ bid, viewer, archived = false }: { bid: Bid; viewer: string; archived?: boolean }) {
@@ -26,6 +30,9 @@ export default function BidRow({ bid, viewer, archived = false }: { bid: Bid; vi
   const relayed = !web3 && relayedBid(bid) && isBidTrade(bid);
   const provider = useShopProvider({ managed: relayed });
   const write = useWrite();
+  // On Ethereum a cancel is a transaction: an email account pays it from its own address, in a dialog that says its fee.
+  const pays = useEthereumByEmail() && !web3 && isBidTrade(bid) && !!bid.tokenId && bid.chainId === landChainId();
+  const [cancelling, setCancelling] = useState(false);
   const mine = sameAddress(bid.bidder, viewer);
   const price = bidPrice(bid);
   const target = bid.tokenId
@@ -49,9 +56,9 @@ export default function BidRow({ bid, viewer, archived = false }: { bid: Bid; vi
           <Button
             size="sm"
             variant="secondary"
-            disabled={!provider || write.busy || write.state.kind === "done"}
+            disabled={pays ? false : !provider || write.busy || write.state.kind === "done"}
             onClick={() =>
-              void write.run("Cancelling your bid…", "Bid cancelled.", async (_progress, review) => {
+              pays ? setCancelling(true) : void write.run("Cancelling your bid…", "Bid cancelled.", async (_progress, review) => {
                 const hash = await cancelBid({ provider: provider!, review, bid, mode: relayed ? "gasless-only" : undefined });
                 await qc.invalidateQueries({ queryKey: ["bids-by-address"] });
                 return hash;
@@ -75,6 +82,7 @@ export default function BidRow({ bid, viewer, archived = false }: { bid: Bid; vi
         )}
       </div>
       <WriteStatus state={write.state} />
+      {cancelling ? <CancelEthereumOffer bid={bid} item={{ name: `Token #${bid.tokenId}`, kind: "Offer" }} onClose={() => setCancelling(false)} onCancelled={() => setCancelling(false)} /> : null}
     </li>
   );
 }

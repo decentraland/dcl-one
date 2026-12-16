@@ -8,6 +8,8 @@ import { ShopEthereumChecks, ShopEthereumNotice, ShopEthereumReview, ShopEthereu
 import { rpcReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
+import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
+import { readOpenOffers } from "../../market/purchase/offerAllowance";
 import { landCategoryOf } from "@shop/land/contracts";
 import { readEstateAsShown } from "@shop/land/estate";
 import type { TransakCurrency } from "@shop/checkout/lib/transak";
@@ -191,6 +193,21 @@ function useListedPurchase({ open, item, token, listing, manaQuote, loadTrade = 
   return { purchase: { kind: "legacy", order, fingerprint: now.data?.fingerprint ?? null, item }, fault: null };
 }
 
+/**
+ * The MANA of the account's open offers when this purchase leaves them without their approval: both use what the same
+ * marketplace may take. Nothing is said while that can't be told, and the purchase never waits for it.
+ */
+function useOffersLeftShort(account: string | null, chainId: EthereumChainId, left: bigint | null): bigint | undefined {
+  const open = useQuery({
+    queryKey: ["open-offers", chainId, account],
+    queryFn: () => readOpenOffers({ account: account!.toLowerCase(), chainId, spender: latestOffChainMarketplace(chainId).address }),
+    enabled: account !== null && left !== null,
+    staleTime: 30_000,
+    retry: false,
+  });
+  return left !== null && open.data !== undefined && open.data > left ? open.data : undefined;
+}
+
 function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean; nothingOnSale: boolean }) {
   const { open, changed, left, nothingOnSale, subject, item, token, listing, kept = null, onClose, onBought, onMyItems, env } = props;
   const qc = useQueryClient();
@@ -237,6 +254,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
   const last = useRef<{ account: string; view: EthereumPurchaseView } | null>(null);
   if (capable && account && view.send) last.current = { account, view };
 
+  const openOffers = useOffersLeftShort(open && account ? account : null, chain, view.review?.allowanceLeft ?? null);
   const [reviewing, setReviewing] = useState(false);
   // Only from the checks, or where the network fee moved past the ETH there is: never over a purchase being sent.
   const funding = useFunding({
@@ -299,6 +317,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
         item={item}
         {...view.review}
         quoted={listing?.quoted}
+        openOffers={openOffers}
         usd={view.usd}
         blocked={changed ? "changed" : view.historyBlocked ? "history" : null}
         busy={view.busy}
