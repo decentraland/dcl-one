@@ -9497,8 +9497,11 @@ any later one.
 A transaction that writes the projection locks the cursor row
 and checks the generation, chain binding and quarantine. The fold record
 uses a conditional update to take the lock and check the fence together.
-On a mismatch the fold record writes nothing and reports the failed fence.
-Other transactions roll back. This covers:
+When the update misses, the fold record writes nothing. A lost generation,
+quarantine or chain mismatch fails the fence. If the fence passes, a moved
+cursor needs no action. A cursor still at the requested block reports a
+missed record so the supervisor retries the fold with the same claim.
+Other transactions roll back on a fence failure. This covers:
 - the window's rows with the cursor advance (which also requires the
   checkpoint it read, height and hash);
 - a reorg rewind, and the withdrawal of a diverged checkpoint's publication;
