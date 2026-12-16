@@ -11,7 +11,7 @@ import type { ReviewToken } from "@shop/model/review";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import { parseManaWei, type ManaWei } from "@shop/model/money";
-import { LEGACY_ACCEPT_BID_ABI, LEGACY_BID, LEGACY_BID_ABI, latestOffChainMarketplace, manaToken } from "@shop/market/lib/contracts";
+import { LEGACY_ACCEPT_BID_ABI, LEGACY_BID, LEGACY_BID_ABI, latestOffChainMarketplace, manaToken, marketplaceForTrade } from "@shop/market/lib/contracts";
 import type { Bid } from "@shop/market/lib/api";
 import { ensureManaAllowance } from "../lib/mana";
 import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, postTrade, TRADE_ASSET, type CancelMode, type Trade } from "../lib/trades";
@@ -156,8 +156,10 @@ export async function acceptBid(opts: {
   if (acceptablePrice(bid) === null) throw new Error("This offer's price can't be read, so it can't be accepted. Nothing was sent.");
   if (isBidTrade(bid)) {
     const trade = await fetchTrade(bid.tradeId!);
-    if (!isBidsTrade(trade, bid)) throw new OfferMismatchError();
-    await ensureApproval({ provider: opts.provider, review: opts.review, contractAddress: bid.contractAddress, chainId: bid.chainId, wait: opts.wait });
+    // Offers signed for an older marketplace are still open: that one takes the token, so that one is approved.
+    const marketplace = marketplaceForTrade({ contract: trade.contract, chainId: trade.chainId });
+    if (!marketplace || marketplace.address !== bid.tradeContractAddress?.toLowerCase() || !isBidsTrade(trade, bid)) throw new OfferMismatchError();
+    await ensureApproval({ provider: opts.provider, review: opts.review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace.address, wait: opts.wait });
     return acceptTrade({ provider: opts.provider, review: opts.review, trade, onSubmitted: opts.onSubmitted, wait: opts.wait });
   }
   const owner = await walletAccount(opts.provider);

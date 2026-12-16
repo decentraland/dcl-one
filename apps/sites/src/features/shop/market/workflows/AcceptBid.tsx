@@ -140,7 +140,7 @@ function BidOffer({ bid, canAccept, isMine, onAccept }: { bid: Bid; canAccept: b
       </div>
       {unreadable ? (
         <p id={reasonId} className="shop-bids__reason">
-          We can&apos;t read this offer&apos;s price, so it can&apos;t be accepted.
+          {price === null ? "We can't read this offer's price, so it can't be accepted." : "This offer is for 0 MANA, so it can't be accepted."}
         </p>
       ) : null}
       <WriteStatus state={write.state} />

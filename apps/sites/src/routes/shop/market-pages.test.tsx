@@ -1334,16 +1334,16 @@ describe("Accept a bid", () => {
   }
 
   it.each([
-    ["missing", undefined],
-    ["malformed", "invalid"],
-    ["zero", "0"],
-    ["over uint256", (2n ** 256n).toString()],
-  ])("a bid whose price is %s can't be accepted, by hand or from its link, and says why", async (_, price) => {
+    ["missing", undefined, "We can't read this offer's price, so it can't be accepted."],
+    ["malformed", "invalid", "We can't read this offer's price, so it can't be accepted."],
+    ["zero", "0", "This offer is for 0 MANA, so it can't be accepted."],
+    ["over uint256", (2n ** 256n).toString(), "We can't read this offer's price, so it can't be accepted."],
+  ])("a bid whose price is %s can't be accepted, by hand or from its link, and says why", async (_, price, why) => {
     for (const linked of [false, true]) {
       const { wallet, row } = await offersWith({ price }, linked);
       const accept = within(row).getByRole("button", { name: "Accept" });
       expect(accept).toHaveAttribute("aria-disabled", "true");
-      expect(accept).toHaveAccessibleDescription("We can't read this offer's price, so it can't be accepted.");
+      expect(accept).toHaveAccessibleDescription(why);
       fireEvent.click(accept);
       await act(async () => {});
       expect(screen.queryByTestId("shop-accept-confirm")).toBeNull();
@@ -1352,8 +1352,9 @@ describe("Accept a bid", () => {
     }
   });
 
-  it("the bidder still cancels a bid whose price can't be read", async () => {
-    const { row } = await offersWith({ price: "invalid", bidder: fakeWallet().address });
+  it("whoever made a bid can still cancel it when its price can't be read", async () => {
+    const me = fakeWallet().address;
+    const { row } = await offersWith({ price: "invalid", bidder: me });
     expect(within(row).getByRole("button", { name: "Cancel" })).toBeEnabled();
   });
 

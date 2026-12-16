@@ -11,7 +11,7 @@ import { createFakeLocks } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import type { Bid } from "@shop/market/lib/api";
 import { bid, LEGACY_BID_ROW, RECEIVED_BIDS, MANA } from "../fixtures";
-import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, LEGACY_ACCEPT_BID_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
+import { COLLECTION_V2_ABI, deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, LEGACY_ACCEPT_BID_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
 import { createBidTrade, createManaListing, createUsdPeggedListing, type Trade } from "../lib/trades";
 import { fakeChain, fakeWallet, noWait, STALL, type FakeWallet } from "../testing";
 import { archiveBid, archivedBidIds, resetArchivedBidsForTests, unarchiveBid } from "../store/archivedBids";
@@ -490,27 +490,43 @@ describe("bids are MANA only", () => {
   describe("accepting a signed offer", () => {
     const PRICE = manaFromWhole(8) as bigint;
 
-    /** The owner accepts an 8 MANA offer whose trade the node answers as `over` makes it. */
-    async function accept(over: (trade: Trade) => unknown) {
+    const versions = deployedOffChainMarketplaces(CHAIN.POLYGON).map((m) => String(m.address));
+    const [NEWEST, OLDER] = [versions[0]!, versions[1]!];
+
+    /**
+     * The owner accepts an 8 MANA offer made for `market`, whose trade the node answers as `over` makes it. `approved` are
+     * the marketplaces the owner let move these tokens already.
+     */
+    async function accept(over: (trade: Trade) => unknown, { market = NEWEST, approved = [NEWEST] }: { market?: string; approved?: string[] } = {}) {
+      const asked: string[] = [];
+      relayed = [];
       const bidder = fakeWallet({ key: `0x${"77".repeat(32)}` });
       const owner = fakeWallet();
       const target = { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "105312" };
       restore = fakeChain({
         contracts: {
           [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
-          [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? true : 0n) },
+          [BOOK.collection]: {
+            abi: [...ERC721_ABI, ...COLLECTION_V2_ABI],
+            answer: (fn, args) => {
+              if (fn !== "isApprovedForAll") return 0n;
+              asked.push(String(args[1]).toLowerCase());
+              return approved.includes(String(args[1]).toLowerCase());
+            },
+          },
         },
       });
       const signed = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: target, priceWei: PRICE, expiresAtMs: Date.now() + 86_400_000 });
-      const offer = bid({ id: "b9", tradeId: "t-9", bidder: bidder.address, seller: owner.address, price: PRICE.toString(), tradeContractAddress: MARKET });
-      const trade: Trade = { ...signed, id: "t-9", contract: MARKET };
+      const offer = bid({ id: "b9", tradeId: "t-9", bidder: bidder.address, seller: owner.address, price: PRICE.toString(), tradeContractAddress: market });
+      const trade: Trade = { ...signed, id: "t-9", contract: market };
       const { setShopClient } = await import("@play/shop/api");
       const { fakeShop } = await import("../testing");
       setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/t-9$/, reply: () => ({ body: { ok: true, data: over(trade) } }) }]).client);
       const hash = await acceptBid({ review: reviewAttempt(), provider: owner, bid: offer, token: TOKEN, wait: noWait })
         .then((h) => ({ hash: h }), (error: unknown) => ({ error }))
         .finally(() => setShopClient(null));
-      return { ...hash, sends: owner.sent.length + relayed.length, signs: owner.signed.length };
+      const approvals = relayed.map((tx) => decodeFunctionData({ abi: COLLECTION_V2_ABI, data: tx.params[1] }).args![1] as Hex).map((data) => lower(decodeFunctionData({ abi: ERC721_ABI, data }).args));
+      return { ...hash, sends: owner.sent.length + relayed.length, signs: owner.signed.length, asked, approvals, acceptedOn: owner.sent.map((tx) => tx.to.toLowerCase()) };
     }
     const sent = (t: Trade, over: object) => ({ ...t, sent: [{ ...t.sent[0]!, ...over }] });
     const received = (t: Trade, over: object) => ({ ...t, received: [{ ...t.received[0]!, ...over }] });
@@ -521,7 +537,20 @@ describe("bids are MANA only", () => {
       expect(done.sends).toBe(1);
     });
 
+    it("asks about, approves and accepts on the marketplace an older offer was signed for", async () => {
+      // Letting the newest one move the tokens is no use to it.
+      const done = await accept((t) => t, { market: OLDER, approved: [NEWEST] });
+      expect(done).not.toHaveProperty("error");
+      expect(done.asked).toEqual([OLDER]);
+      expect(done.approvals).toEqual([[OLDER, true]]);
+      expect(done.acceptedOn).toEqual([OLDER]);
+      const again = await accept((t) => t, { market: OLDER, approved: [OLDER] });
+      expect([again.approvals, again.acceptedOn]).toEqual([[], [OLDER]]);
+    });
+
     it.each<[string, (t: Trade) => unknown]>([
+      ["is for another marketplace", (t) => ({ ...t, contract: OLDER })],
+      ["is for a contract that is no marketplace", (t) => ({ ...t, contract: BOOK.creator })],
       ["pays one wei less", (t) => sent(t, { amount: (PRICE - 1n).toString() })],
       ["pays one wei more", (t) => sent(t, { amount: (PRICE + 1n).toString() })],
       ["pays an amount that can't be read", (t) => sent(t, { amount: "8 MANA" })],
@@ -539,9 +568,10 @@ describe("bids are MANA only", () => {
       ["is another trade", (t) => ({ ...t, id: "t-10" })],
       ["is a listing", (t) => ({ ...t, type: "public_nft_order" })],
     ])("sends nothing when the offer to send %s", async (_, over) => {
-      const refused = await accept(over);
+      // Nothing approved yet, so an approval asked for first would show.
+      const refused = await accept(over, { approved: [] });
       expect((refused as { error?: unknown }).error).toBeInstanceOf(OfferMismatchError);
-      expect([refused.sends, refused.signs]).toEqual([0, 0]);
+      expect([refused.sends, refused.signs, refused.asked]).toEqual([0, 0, []]);
     });
   });
 
