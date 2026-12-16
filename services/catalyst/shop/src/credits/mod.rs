@@ -9,7 +9,7 @@
 //! `/wallet/{wallet}/balance`, `/packs`, `/credits/packs`,
 //! `/packs/{sku}/intent`, `/packs/{sku}/mock-purchase`, `/topup/mock-card`,
 //! `/topup/mana[/quote]`, `/credits/checkout`, `/credits/orders/{id}`,
-//! `/credits/authorize[/cancel]`, `/stripe/webhook`, `/prices/quote`,
+//! `/credits/authorize[/cancel]`, `/stripe/webhook`, `/apple/webhook`, `/credits/iap/{quote,register,verify}`, `/prices/quote`,
 //! `/seasons`, seasonal photo goals and `/captcha`, and
 //! the operator routes `/admin/credits/{grant,revoke}`,
 //! `/admin/users/{a}/block`, `/admin/packs[/{sku}]`, `/admin/purchases`,
@@ -82,6 +82,8 @@ pub mod activity;
 pub mod admin;
 pub mod admin_store;
 pub mod alerts;
+pub mod apple;
+mod apple_ocsp;
 pub mod authorize;
 pub mod batch;
 pub mod captcha;
@@ -96,6 +98,7 @@ pub mod feed;
 pub mod goals;
 pub mod handlers;
 pub mod history;
+pub mod iap;
 pub mod ledger_stats;
 pub mod maintenance;
 pub mod mana_payments;
@@ -129,6 +132,8 @@ mod alerts_tests;
 mod daily_summary_tests;
 #[cfg(test)]
 mod dispute_restoration_tests;
+#[cfg(test)]
+mod iap_tests;
 #[cfg(test)]
 mod metrics_tests;
 #[cfg(test)]
@@ -308,6 +313,8 @@ pub struct RawSettings {
     pub trial_buyers: Option<String>,
     /// `SHOP_BASE_URL`: the grant notification's link (the old `${DECENTRALAND_URL}/shop`).
     pub shop_base_url: String,
+    /// The App Store purchases (`iap.rs`): `APPLE_*` and `IAP_*`.
+    pub iap: iap::RawSettings,
 }
 
 impl Default for RawSettings {
@@ -374,6 +381,7 @@ impl Default for RawSettings {
             trial_mode: false,
             trial_buyers: None,
             shop_base_url: crate::subscriptions::DEFAULT_SHOP_BASE_URL.to_string(),
+            iap: iap::RawSettings::default(),
         }
     }
 }
@@ -449,6 +457,8 @@ pub struct Settings {
     /// the MANA top-up routes refuse.
     pub trial: Option<trial::TrialBuyers>,
     pub shop_base_url: String,
+    /// `None` without `APPLE_BUNDLE_ID`: the App Store routes answer 503.
+    pub iap: Option<Arc<iap::Iap>>,
 }
 
 fn non_empty(v: Option<String>) -> Option<String> {
@@ -669,6 +679,9 @@ impl Settings {
             if non_empty(raw.stripe_webhook_secret.clone()).is_some() {
                 anyhow::bail!("CREDITS_TRIAL_MODE takes no card rail: unset STRIPE_WEBHOOK_SECRET");
             }
+            if non_empty(raw.iap.bundle_id.clone()).is_some() {
+                anyhow::bail!("CREDITS_TRIAL_MODE takes no App Store rail: unset APPLE_BUNDLE_ID");
+            }
             // Closed and complete: a trial that would answer every authorization with 503 does
             // not start either.
             if !(raw.credits_onchain_authorize_enabled
@@ -780,6 +793,7 @@ impl Settings {
                 .unwrap_or_else(|| crate::subscriptions::DEFAULT_SHOP_BASE_URL.to_string())
                 .trim_end_matches('/')
                 .to_string(),
+            iap: iap::Iap::parse(raw.iap, raw.usage_chain_id)?,
         })
     }
 
@@ -857,6 +871,7 @@ pub struct Sources {
 }
 
 pub struct State {
+    apple_http: Outbound,
     pub settings: Settings,
     pub credits: Credits,
     pub pricing: Arc<pricing::Pricing>,
@@ -968,6 +983,10 @@ impl State {
             settings.marketplace_markup_bps,
         ));
         let mut credits = Credits::new(pool).with_shop_base_url(&settings.shop_base_url);
+        credits.apple_production = settings
+            .iap
+            .as_deref()
+            .is_some_and(|iap| iap.verifier.production());
         if settings.usage.is_configured() {
             credits = credits.with_usage_index(settings.usage.chain_id);
         }
@@ -1032,9 +1051,10 @@ impl State {
             ),
         };
         let card_profiles = Arc::new(card_admission::CanonicalProfiles(http.clone()));
-        let name_routes = name_route::NameRoutes::from_settings(&settings, http);
+        let name_routes = name_route::NameRoutes::from_settings(&settings, http.clone());
         let goal_flags = goals::flags::Flags::new(settings.goal_flags_source, credits.pool.clone());
         Self {
+            apple_http: http,
             goal_flags,
             goal_scan_after: std::sync::atomic::AtomicI64::new(0),
             goal_scan_horizon: std::sync::atomic::AtomicI64::new(0),
@@ -1389,6 +1409,14 @@ pub fn router(state: SharedState) -> Router {
         .route("/topup/mana/quote", get(handlers::topup::mana_topup_quote))
         .route("/stripe/webhook", post(handlers::stripe::webhook))
         .route("/webhook", post(handlers::stripe::webhook))
+        .route("/apple/webhook", post(handlers::iap::webhook))
+        .route("/credits/iap/quote", post(handlers::iap::quote))
+        .route("/credits/iap/register", post(handlers::iap::register))
+        .route("/credits/iap/verify", post(handlers::iap::verify))
+        .route("/credits/iap", post(handlers::iap::admin_credit))
+        .route("/credits/iap/refund", post(handlers::iap::admin_refund))
+        .route("/credits/iap/reversal", post(handlers::iap::admin_reversal))
+        .route("/credits/iap/held", get(handlers::iap::admin_held))
         .route("/prices/quote", post(handlers::prices::quote))
         .route("/seasons", get(handlers::users::seasons))
         .route("/season", get(handlers::users::season))
@@ -1419,6 +1447,17 @@ pub fn router(state: SharedState) -> Router {
 /// `CREDITS_MOCK_CARD`). Behind the same write gate, with the canonical
 /// read `POST /v1/credit-quotes` open like its alias.
 pub fn shop_router(state: SharedState) -> Router {
+    let iap_routes = if state.settings.iap.is_some() {
+        Router::new()
+            .route("/v1/iap/quote", post(handlers::iap::quote))
+            .route("/v1/iap/register", post(handlers::iap::register))
+            .route("/v1/iap/verify", post(handlers::iap::verify))
+    } else {
+        Router::new()
+            .route("/v1/iap/quote", crate::pending("shop-credits-iap"))
+            .route("/v1/iap/register", crate::pending("shop-credits-iap"))
+            .route("/v1/iap/verify", crate::pending("shop-credits-iap"))
+    };
     let writes_enabled = state.settings.writes_enabled;
     let api = Router::new()
         .route("/v1/users", post(handlers::users::enroll))
@@ -1529,6 +1568,12 @@ pub fn shop_router(state: SharedState) -> Router {
             post(handlers::packs::mock_purchase),
         )
         .route("/dev/topup/mock-card", post(handlers::packs::mock_topup))
+        .route("/v1/apple/webhook", post(handlers::iap::webhook))
+        .merge(iap_routes)
+        .route("/admin/iap/credits", post(handlers::iap::admin_credit))
+        .route("/admin/iap/refunds", post(handlers::iap::admin_refund))
+        .route("/admin/iap/reversals", post(handlers::iap::admin_reversal))
+        .route("/admin/iap/held", get(handlers::iap::admin_held))
         .merge(handlers::admin::shop_router())
         .merge(handlers::studios::router())
         .merge(handlers::studio_operators::router())
@@ -1715,6 +1760,10 @@ mod schema_tests {
             "usages",
             "usage_index_cursor",
             "captcha_challenges",
+            "iap_transactions",
+            "iap_account_tokens",
+            "iap_notifications",
+            "iap_refund_decisions",
         ] {
             assert!(
                 crate::db::SCHEMA_SQL.contains(&format!("CREATE TABLE credits.{table} (")),

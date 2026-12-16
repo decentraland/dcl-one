@@ -1,0 +1,91 @@
+/* The offer dialog (ShopSendOffer) on the web modal with its title bar (Modal layout="titled"), as Send Offer (DCL-ONE)
+   draws it: the line, the item and the fields 32px apart (space/32), the price and the expiration date side by side
+   16px apart and stacked on a phone. "Offer sent!": the 64px success illustration 16px over the body/md text, centred. */
+@layer dcl.components {
+  .body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-32);
+  }
+
+  .lead {
+    composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    color: var(--dcl-text-primary);
+  }
+
+  .form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-16);
+  }
+
+  /* A field's error grows its column only: the other keeps its place at the top. The dark scheme draws the browser's
+     own calendar button light. */
+  .fields {
+    color-scheme: dark;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--dcl-space-16);
+    align-items: start;
+  }
+
+  /* The MANA mark level with the words on either side. */
+  .offer {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--dcl-space-4);
+    white-space: nowrap;
+  }
+
+  /* An amount too long for the button, right over the buttons; a long run of decimals breaks onto the next line. */
+  .amount {
+    composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    color: var(--dcl-text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  .amount svg {
+    vertical-align: -0.125em;
+  }
+
+  .price {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--dcl-space-8);
+  }
+
+  .usd {
+    composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
+    color: var(--dcl-text-secondary-on-brand);
+  }
+
+  .sent {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-16);
+    align-items: center;
+  }
+
+  .illustration {
+    display: block;
+    width: 64px;
+    height: 64px;
+    border-radius: var(--dcl-radius-full);
+  }
+
+  .text {
+    composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    color: var(--dcl-text-secondary-on-brand);
+    text-align: center;
+  }
+
+  @media (max-width: 767px) {
+    .fields {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+}
