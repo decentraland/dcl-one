@@ -1,5 +1,5 @@
 import type { PayloadAction } from '@reduxjs/toolkit';
-import { createSlice } from '@reduxjs/toolkit';
+import { createSelector, createSlice } from '@reduxjs/toolkit';
 import type { RootState } from '../store';
 import type { InspectorPreferences } from '../../lib/logic/preferences/types';
 import type {
@@ -7,6 +7,15 @@ import type {
   GetFilesResponse,
 } from '../../lib/data-layer/remote-data-layer';
 import type { CustomAsset } from '../../lib/logic/catalog';
+import { createUnpublishedTest, getPublishIgnorePatterns } from '../../lib/logic/project-files';
+
+/** Every file of the scene folder the Local Assets panel lists, and the scene's `.dclignore`. */
+export interface ProjectFiles {
+  /** Relative to the scene folder. */
+  paths: string[];
+  /** The `.dclignore` contents, or null when the scene has none. */
+  dclIgnore: string | null;
+}
 
 export interface AppState {
   canSave: boolean;
@@ -16,6 +25,7 @@ export interface AppState {
   /** True once the thumbnails list has been fetched from the data layer at least once. */
   thumbnailsLoaded: boolean;
   customAssets: CustomAsset[];
+  projectFiles: ProjectFiles | undefined;
 }
 
 export const initialState: AppState = {
@@ -26,6 +36,7 @@ export const initialState: AppState = {
   thumbnails: [],
   thumbnailsLoaded: false,
   customAssets: [],
+  projectFiles: undefined,
 };
 
 export const appState = createSlice({
@@ -50,6 +61,14 @@ export const appState = createSlice({
       state.assetsCatalog = payload.assets;
       state.customAssets = payload.customAssets;
     },
+    updateProjectFiles: (state, { payload }: PayloadAction<ProjectFiles>) => {
+      state.projectFiles = payload;
+    },
+    // A saved `.dclignore`, shown at once: the catalog re-read that confirms it takes seconds
+    // under the Bevy editor's host.
+    updatePublishRules: (state, { payload }: PayloadAction<string>) => {
+      if (state.projectFiles) state.projectFiles.dclIgnore = payload;
+    },
     updateThumbnails: (state, { payload }: PayloadAction<GetFilesResponse>) => {
       state.thumbnails = payload.files;
       state.thumbnailsLoaded = true;
@@ -67,6 +86,8 @@ export const {
   updateCanSave,
   updatePreferences,
   updateAssetCatalog,
+  updateProjectFiles,
+  updatePublishRules,
   updateThumbnails,
   upsertThumbnail,
 } = appState.actions;
@@ -80,6 +101,12 @@ export const selectAssetCatalog = (state: RootState) => state.app.assetsCatalog;
 export const selectThumbnails = (state: RootState) => state.app.thumbnails;
 export const selectThumbnailsLoaded = (state: RootState) => state.app.thumbnailsLoaded;
 export const selectCustomAssets = (state: RootState) => state.app.customAssets;
+export const selectProjectFiles = (state: RootState) => state.app.projectFiles;
+/** Whether a publish leaves out a path relative to the scene folder (a folder ends in `/`). */
+export const selectIsUnpublished = createSelector(
+  (state: RootState) => state.app.projectFiles?.dclIgnore,
+  dclIgnore => createUnpublishedTest(getPublishIgnorePatterns(dclIgnore ?? null)),
+);
 
 // Reducer
 export default appState.reducer;

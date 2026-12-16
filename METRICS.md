@@ -18,11 +18,21 @@ A start no longer repeats a catalogue mirror's pass that completed within its in
 
 **Series.** A deferred run counts as a successful pass. `dcl_job_runs_total{worker, outcome="success"}` gains one for it, and `dcl_job_duration_seconds{worker}` gets a near-zero sample (one statement). The mirrors' duration histogram therefore mixes passes with deferred runs: read pass durations from the `place catalogue mirrored from upstream` line (and its worlds and events counterparts), and count deferrals from the `mirror pass deferred` info line, which carries `mirror` and `wait_s`. A deferred run also sets `dcl_job_last_success_timestamp_seconds{worker}` to its time: for a mirror that gauge says the job ran, not that the copy is fresh. The copy's freshness is `/api/status`'s `mirrors[].lag`, from `last_complete_pass_at`.
 
-**To measure after the deploy:**
+**After the deploy,** on the development deployment, 2026-12-09 (up at 11:42Z):
 
-- the places mirror's upsert in `pg_stat_statements`: about 263 calls per hour of wall time, from the hourly pass alone, with no step at a deploy. Read it per hour, not per deploy, or the hourly pass looks like a regression;
-- `PRUNE` and `RECLAIM_LOCAL`: under 50 buffers a call;
-- one `mirror pass deferred` line per mirror after each deploy that lands within the interval.
+- Both indexes were valid and ready by 11:42Z. They were built concurrently after the migrate transaction.
+- The deploy ran no pass. Each mirror logged one `mirror pass deferred` line: places with `wait_s` 2,230, events 2,166 and worlds 2,172. `explore.place` took 3 updates instead of a 26k-row rewrite. Each mirror's next pass started within a second of the time its line named, between 12:18:30 and 12:19:33.
+- In `pg_stat_statements` from 11:43Z to 12:30Z, a window with one places pass:
+  - the upsert ran 263 calls, at 6,840 buffers and 50 ms a call;
+  - `PRUNE` ran 9 calls at 6.3 buffers a call;
+  - `RECLAIM_LOCAL` ran 5 calls at 1 buffer a call.
+
+  Before the deploy, those two averaged 12,956 and 13,490 buffers a call.
+- The read-only forms, measured as counts:
+  - `PRUNE` read 3 buffers at 11:42Z, by bitmap scan of `place_source_fetched_idx`. At 11:28Z it read 16,757 by sequential scan.
+  - `RECLAIM_LOCAL` read 1 buffer at 11:42Z, by index-only scan of `place_local_upstream_idx`. At 11:28Z it read 16,732.
+
+Read the upsert per hour, not per deploy, or the hourly pass looks like a regression.
 
 ## Shared failures of cached reads (2026-12-07)
 
@@ -122,7 +132,7 @@ The partial receipt index occupied 872 KiB for 10,000 receipts. A separate singl
 The index and serve processes register three counters for RPC reads and observation quality.
 
 - `catalyst_chain_rpc_sends_total{method}` counts each HTTP attempt when handed to the guarded client, including local refusals, retries, errors and cancellations. Methods are `eth_chainId`, `eth_blockNumber`, `eth_getBlockByNumber`, `eth_getLogs`, `eth_getTransactionReceipt`, `eth_call`, `batch` (one attempt for the whole batch) and `other`. The same request can appear in the portal attribution metrics. Use this counter alone for the total. Provider billing units and individual operations inside a batch are outside its scope.
-- `catalyst_chain_rpc_refusals_total{reason}` counts classified transport and single-call failures (`credentials`, `rate_limit`, `unavailable`, `log_transport`) and rejected log filters (`range`, `address`, `unknown`). Individual responses in a batch, malformed payloads and dropped futures can end without a classified refusal. The counters carry no endpoint or upstream message.
+- `catalyst_chain_rpc_refusals_total{reason}` counts classified transport and single-call failures (`credentials`, `rate_limit`, `unavailable`, `log_transport`) and rejected log filters (`range`, `address`, `unknown`). The `land_log_coverage` reason counts rejected LAND windows or logs outside the accepted block range. Repeated increases warrant checking the provider before the cursor falls behind. Individual responses in a batch, malformed payloads and dropped futures can end without a classified refusal. The counters carry no endpoint or upstream message.
 - `catalyst_index_rpc_observation_drops_total{reason}` counts omitted [RPC observations](services/catalyst/docs/index-rpc-duplicates.md). `queue` and `filtered` count individual records. `unsupported` and `oversized` count rejected inputs, once per bounded read or window. One read can issue several requests. Treat intervals with drops as incomplete. Only the index process emits observations. The counter stays at zero in serve.
 
 For `eth_getLogs`, transport errors and unclassified HTTP 504 or 524 gateway timeouts count as `log_transport` without holding the URL. The reader checks JSON error bodies for endpoint failures and filter hints before treating a gateway timeout as opaque. Credential and throttling codes retain priority. An explicit range hint can mention plan rate limits without causing a hold.
@@ -1767,6 +1777,8 @@ timings, with no schema or writer changes.
 ## Published sales reads
 
 `catalyst_shop_activity_partial_sales_total{reason}` counts each activity response that omitted sales once. The reasons are `busy` for an exhausted seller permit, `snapshot` for a failed publication read, `read` for a failed role query, and `disabled` when the process does not serve the sales index. Both roles share one publication.
+
+`catalyst_shop_sales_admission_refusals_total{network,reason}` counts each time a read refused a network's sales publication (`sale_fold::published`, the sales snapshot and the latest-sale networks). The reasons are `no_publication`; `inputs` when an accounting cursor is not ready; `publication_moved` when the marker changed between the read's statements; `backfill_state` for a network without its state row; `changed`, `owed` and `undiscovered` for a late collection's intake at or below the marker's block (a collection provably above it is not counted); `store_issue`, `factory` and `store_lines` for Polygon store coverage; `unpublished`; `history` when an input changed since the publication; `late_count` when the covered late collections differ from the marker's count; and `stale` past the freshness deadline.
 
 A PostgreSQL 17 fixture held one million synthetic sales across Ethereum and Polygon, plus 32,000 sales for a single seller. The account plan used 40,004 published account totals and the creator plan included 9,900 mints. Timings are SQL execution times from local `EXPLAIN (ANALYZE, BUFFERS)`, measured with the publication present. The request statement budget is 10 seconds.
 

@@ -50,6 +50,7 @@ impl Budget {
     }
 
     /// A hard cap includes earlier work and never grants a free first read.
+    /// LAND passes the requests already spent before reading logs or headers.
     pub fn strict(limit: usize, spent: usize) -> Self {
         Self {
             remaining: limit.saturating_sub(spent),

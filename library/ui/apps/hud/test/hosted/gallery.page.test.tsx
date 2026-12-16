@@ -27,6 +27,7 @@ function gallery(reel: GalleryPhoto[], over: Partial<GalleryState> = {}): Galler
   return {
     open: true,
     toggle: vi.fn(),
+    show: vi.fn(),
     fetchPage: vi.fn(
       async (offset: number, limit: number): Promise<ReelPage> => ({ ok: true, photos: reel.slice(offset, offset + limit), total: reel.length, max: 500 })
     ),
@@ -382,25 +383,25 @@ describe('GalleryPage', () => {
     it('lists the options in order, the toggle showing the photo\'s visibility', async () => {
       renderPage(gallery(photos))
       const menu = await openMenu()
-      expect(within(menu).getByRole('menuitemcheckbox', { name: 'Set as Public' })).toHaveAttribute('aria-checked', 'false')
-      expect(within(menu).getAllByRole('menuitem').map((b) => b.textContent)).toEqual(['Share on X', 'Copy Link', 'Download', 'Delete'])
+      expect(within(menu).getByRole('menuitemcheckbox', { name: 'Make public' })).toHaveAttribute('aria-checked', 'false')
+      expect(within(menu).getAllByRole('menuitem').map((b) => b.textContent)).toEqual(['Share on X', 'Copy link', 'Download', 'Delete'])
       expect(within(menu).getByRole('separator')).toBeInTheDocument()
     })
 
-    it('Set as Public writes the visibility, keeps the menu open and toasts', async () => {
+    it('Make public writes the visibility, keeps the menu open and toasts', async () => {
       const g = gallery(photos)
       renderPage(g)
       const menu = await openMenu()
-      await userEvent.click(within(menu).getByRole('menuitemcheckbox', { name: 'Set as Public' }))
+      await userEvent.click(within(menu).getByRole('menuitemcheckbox', { name: 'Make public' }))
       expect(g.setPublic).toHaveBeenCalledWith('p-feb', true)
       expect(screen.getByRole('menu', { name: 'Photo options' })).toBeInTheDocument()
-      expect(within(menu).getByRole('menuitemcheckbox', { name: 'Set as Public' })).toHaveAttribute('aria-checked', 'true')
+      expect(within(menu).getByRole('menuitemcheckbox', { name: 'Make public' })).toHaveAttribute('aria-checked', 'true')
     })
 
-    it('Copy Link copies the reel page and closes the menu', async () => {
+    it('Copy link copies the reel page and closes the menu', async () => {
       renderPage(gallery(photos))
       const menu = await openMenu()
-      await userEvent.click(within(menu).getByRole('menuitem', { name: 'Copy Link' }))
+      await userEvent.click(within(menu).getByRole('menuitem', { name: 'Copy link' }))
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expect.stringMatching(/\/reels\/p-feb$/))
       expect(screen.queryByRole('menu', { name: 'Photo options' })).toBeNull()
     })
@@ -448,10 +449,10 @@ describe('GalleryPage', () => {
       expect(pending().slice(first).map((event) => event.event)).toEqual(['open_camera_reel', 'delete_photo'])
     })
 
-    it('a failed Set as Public flips the switch back', async () => {
+    it('a failed Make public flips the switch back', async () => {
       renderPage(gallery(photos, { setPublic: vi.fn(async () => ({ ok: false })) }))
       const menu = await openMenu()
-      const toggle = within(menu).getByRole('menuitemcheckbox', { name: 'Set as Public' })
+      const toggle = within(menu).getByRole('menuitemcheckbox', { name: 'Make public' })
       await userEvent.click(toggle)
       await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'))
     })
@@ -459,10 +460,10 @@ describe('GalleryPage', () => {
     it('opening another photo\'s menu without a press outside shows that photo\'s visibility', async () => {
       renderPage(gallery(photos))
       await openMenu(0)
-      expect(screen.getByRole('menuitemcheckbox', { name: 'Set as Public' })).toHaveAttribute('aria-checked', 'false')
+      expect(screen.getByRole('menuitemcheckbox', { name: 'Make public' })).toHaveAttribute('aria-checked', 'false')
       // A keyboard activation is a click with no mousedown, so the open menu isn't closed first.
       fireEvent.click(screen.getAllByRole('button', { name: 'Photo options' })[1])
-      expect(screen.getByRole('menuitemcheckbox', { name: 'Set as Public' })).toHaveAttribute('aria-checked', 'true')
+      expect(screen.getByRole('menuitemcheckbox', { name: 'Make public' })).toHaveAttribute('aria-checked', 'true')
     })
 
     it('scrolling the grid closes the menu', async () => {

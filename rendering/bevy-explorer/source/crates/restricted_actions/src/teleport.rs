@@ -12,8 +12,8 @@ use common::{
     },
     runtime_analytics::{LoadingEvent, LoadingOrigin},
     structs::{
-        AvatarDynamicState, EngineMovementControl, Landing, PermissionType, PlayerBounds,
-        PrimaryUser, ReturnedToWorld, SpawnPoint,
+        AvatarDynamicState, CurrentRealm, EngineMovementControl, Landing, PermissionType,
+        PlayerBounds, PrimaryUser, ReturnedToWorld, SpawnPoint,
     },
 };
 use comms::global_crdt::ForeignPlayer;
@@ -51,6 +51,23 @@ fn spawn_point_name_too_long() -> String {
     format!("spawn point name is longer than {MAX_SPAWN_POINT_NAME} bytes")
 }
 
+/// The answer to a teleport inside the realm to a parcel off its terrain. The HUD shows it as
+/// `/goto`'s reply.
+fn outside_of_bounds(parcel: IVec2) -> String {
+    format!(
+        "Parcel ({}, {}) is outside of the bounds.",
+        parcel.x, parcel.y
+    )
+}
+
+/// Whether a teleport inside the realm may land on `parcel`: on the realm's terrain
+/// ([`ScenePointers::teleport_bounds`]), or anywhere while it has none.
+fn on_terrain(pointers: &ScenePointers, realm: &CurrentRealm, parcel: IVec2) -> bool {
+    pointers
+        .teleport_bounds(&realm.config)
+        .is_none_or(|(min, max)| parcel.cmpge(min).all() && parcel.cmple(max).all())
+}
+
 /// On the player: the last landing of theirs that looked for a spawn point by name, and whether
 /// it landed there: false when its scene had none of that name, and when a run held to its parcels
 /// (`--bounds`) gave the spawn point way because it lies off them. The debug panel's Teleport
@@ -82,6 +99,8 @@ pub fn teleport_player(
     super_user: Query<(), With<SuperUserScene>>,
     mut loading: EventWriter<LoadingEvent>,
     bounds: Option<Res<PlayerBounds>>,
+    pointers: Res<ScenePointers>,
+    current_realm: Res<CurrentRealm>,
 ) {
     let mut actions: Vec<TeleportAction> = Vec::new();
 
@@ -119,6 +138,16 @@ pub fn teleport_player(
             };
             if leaves {
                 response.send(Err(PlayerBounds::HELD.to_owned()));
+                continue;
+            }
+        }
+        // a teleport inside the realm lands on its terrain, whoever asks: Genesis City's map, a
+        // project's parcels or a world's scenes, with the terrain's border. A realm with no
+        // landscape takes any parcel. A realm change lands on the parcel it names, which the
+        // realm being left cannot tell
+        if let (None, Some(parcel)) = (&realm, to) {
+            if !on_terrain(&pointers, &current_realm, parcel) {
+                response.send(Err(outside_of_bounds(parcel)));
                 continue;
             }
         }
@@ -617,7 +646,8 @@ mod tests {
     use common::{
         rpc::RpcOrigin,
         structs::{
-            AppConfig, CurrentRealm, PermissionUsed, PrimaryPlayerRes, StartupScene, StartupScenes,
+            AppConfig, CurrentRealm, MapData, PermissionUsed, PrimaryPlayerRes, Region,
+            StartupScene, StartupScenes,
         },
     };
     use dcl_types::SceneId;
@@ -1827,6 +1857,149 @@ mod tests {
         assert!(matches!(answer.try_recv(), Ok(Err(reason)) if reason == PlayerBounds::HELD));
         engine_teleport(&mut app, IVec2::ZERO, Some("mana.dcl.eth"));
         assert_eq!(realm_changes(&app), 0);
+    }
+
+    fn refused_off_terrain(
+        answer: &mut common::rpc::RpcResultReceiver<Result<(), String>>,
+        parcel: IVec2,
+    ) -> bool {
+        matches!(answer.try_recv(), Ok(Err(reason)) if reason == outside_of_bounds(parcel))
+    }
+
+    /// Genesis City's realm, its map as its `about` lists it, once its landscape is known.
+    fn in_genesis_city(app: &mut App) {
+        app.world_mut().resource_mut::<CurrentRealm>().config.map = Some(MapData {
+            sizes: vec![Region {
+                left: -150,
+                right: 163,
+                top: 158,
+                bottom: -150,
+            }],
+            ..Default::default()
+        });
+        app.world_mut()
+            .resource_mut::<ScenePointers>()
+            .set_landscape(true);
+    }
+
+    /// A world of the scene on `0,0` and `1,1`, its terrain resolved.
+    fn in_small_world(app: &mut App) {
+        let mut pointers = app.world_mut().resource_mut::<ScenePointers>();
+        pointers.reset_terrain(true);
+        for parcel in [IVec2::ZERO, IVec2::new(1, 1)] {
+            pointers.insert(
+                parcel,
+                PointerResult::Exists {
+                    hash: "scene".to_owned(),
+                    urn: None,
+                },
+            );
+        }
+        pointers.resolve_terrain();
+    }
+
+    fn lands(app: &mut App, parcel: IVec2) -> bool {
+        matches!(engine_teleport(app, parcel, None).try_recv(), Ok(Ok(())))
+    }
+
+    #[test]
+    fn a_teleport_off_genesis_city_and_its_border_is_refused_whoever_asks() {
+        let (mut app, player) = teleports();
+        in_genesis_city(&mut app);
+
+        let off = [IVec2::new(166, 0), IVec2::new(0, 161), IVec2::new(-153, 0)];
+        let mut answers = Vec::new();
+        for parcel in off {
+            answers.push((parcel, engine_teleport(&mut app, parcel, None)));
+        }
+        for super_user in [false, true] {
+            let parcel = IVec2::new(0, -153);
+            answers.push((
+                parcel,
+                scene_teleport_to(&mut app, super_user, parcel, None, None),
+            ));
+        }
+        for (parcel, mut answer) in answers {
+            assert!(refused_off_terrain(&mut answer, parcel), "{parcel}");
+        }
+        // refused before a permission was asked or anything moved
+        assert!(app
+            .world()
+            .resource::<PermissionManager>()
+            .pending
+            .is_empty());
+        assert_eq!(landing_spawn_point(&app, player), None);
+
+        // the border's last parcels, beside the map's corners, are on the terrain
+        for parcel in [IVec2::new(165, 160), IVec2::new(-152, -152)] {
+            assert!(lands(&mut app, parcel), "{parcel}");
+        }
+    }
+
+    #[test]
+    fn a_teleport_off_a_worlds_scenes_and_their_border_is_refused() {
+        let (mut app, _) = teleports();
+        in_small_world(&mut app);
+        app.world_mut()
+            .resource_mut::<ScenePointers>()
+            .set_landscape(true);
+
+        // a border of two parcels each way: a world this small gets no extra tenth
+        let mut answer = engine_teleport(&mut app, IVec2::new(4, 0), None);
+        assert!(refused_off_terrain(&mut answer, IVec2::new(4, 0)));
+        assert!(lands(&mut app, IVec2::new(-2, 3)));
+    }
+
+    #[test]
+    fn a_realm_without_a_landscape_takes_any_parcel() {
+        let (mut app, _) = teleports();
+        let far = IVec2::new(500, 500);
+        // its one scene sets `landscapeTerrain: false`
+        in_small_world(&mut app);
+        app.world_mut()
+            .resource_mut::<ScenePointers>()
+            .set_landscape(false);
+        assert!(lands(&mut app, far));
+        // not known yet: the scene's definition has not loaded
+        in_small_world(&mut app);
+        assert!(lands(&mut app, far));
+    }
+
+    #[test]
+    fn a_city_is_held_to_the_parcels_its_about_names_not_the_scenes_resolved_so_far() {
+        let (mut app, _) = teleports();
+        app.world_mut()
+            .resource_mut::<ScenePointers>()
+            .set_landscape(true);
+        // a realm that names no parcels: the scenes resolved around the player bound nothing
+        app.world_mut().resource_mut::<ScenePointers>().insert(
+            IVec2::ZERO,
+            PointerResult::Exists {
+                hash: "scene".to_owned(),
+                urn: None,
+            },
+        );
+        assert!(lands(&mut app, IVec2::new(500, 500)));
+
+        // a project's parcels, as a preview's `about` lists them
+        app.world_mut()
+            .resource_mut::<CurrentRealm>()
+            .config
+            .local_scene_parcels = Some(vec!["0,0".to_owned(), "1,0".to_owned()]);
+        let mut answer = engine_teleport(&mut app, IVec2::new(0, 3), None);
+        assert!(refused_off_terrain(&mut answer, IVec2::new(0, 3)));
+        assert!(lands(&mut app, IVec2::new(3, -2)));
+    }
+
+    #[test]
+    fn a_realm_change_lands_where_it_names() {
+        let (mut app, _) = teleports();
+        in_genesis_city(&mut app);
+        let far = IVec2::new(500, 500);
+        let mut answer = engine_teleport(&mut app, far, None);
+        assert!(refused_off_terrain(&mut answer, far));
+        engine_teleport(&mut app, far, Some("mana.dcl.eth"));
+        assert_eq!(realm_changes(&app), 1);
     }
 
     #[test]
