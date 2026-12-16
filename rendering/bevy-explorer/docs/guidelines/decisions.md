@@ -2177,9 +2177,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     Kept difference from unity-explorer, which eases the position with a smoothstep and picks
     the gait from each frame's speed: the speed here is constant, so one gait plays for the
     whole move.
-- **Scene pushes support Physics 1.0 and Physics 2.0.** For both `PhysicsCombinedImpulse`
+- **Scene pushes support Physics 1 and Physics 2.** The movement scene calls Physics 1
+  pushes “legacy pushes” and Physics 2 pushes “physics pushes”.
+  For both `PhysicsCombinedImpulse`
   and `PhysicsCombinedForce`, the SDK helpers write to `vector` by default or with
-  `{ physics: '1.0' }`. With `{ physics: '2.0' }`, they write to `physics_vector`.
+  `{ physics: 1 }`. With `{ physics: 2 }`, they write to `vector_2`.
   The engine reports the two versions separately in `AvatarMovementInfo`
   (`avatar_movement.rs`). `external_velocity` keeps their total.
   unity-explorer applies only `vector`.

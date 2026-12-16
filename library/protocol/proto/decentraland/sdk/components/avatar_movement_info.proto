@@ -27,8 +27,8 @@ message PBAvatarMovementInfo {
   // pushing from moving colliders.
   optional decentraland.common.Vector3 legacy_impulse = 11; // PhysicsCombinedImpulse.vector
   optional decentraland.common.Vector3 legacy_force = 12;   // PhysicsCombinedForce.vector
-  optional decentraland.common.Vector3 physics_impulse = 13; // PhysicsCombinedImpulse.physics_vector
-  optional decentraland.common.Vector3 physics_force = 14;   // PhysicsCombinedForce.physics_vector
+  optional decentraland.common.Vector3 physics_impulse = 13; // PhysicsCombinedImpulse.vector_2
+  optional decentraland.common.Vector3 physics_force = 14;   // PhysicsCombinedForce.vector_2
   optional decentraland.common.Vector3 collider_velocity = 15;
   bool controlled = 16; // this scene's AvatarMovement is the one in use; the engine can still move the player itself, as for a movePlayerTo
 }

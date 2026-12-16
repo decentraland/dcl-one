@@ -18,12 +18,11 @@ option (common.ecs_component_id) = 1215;
  * Renderer processes impulse with the unique ID only once. Increase eventID of the component to apply another impulse.
 */
 message PBPhysicsCombinedImpulse {
-    // An impulse under the legacy push rules, the ones deployed scenes rely on: it adds to a push velocity of its own
-    // that fades at 1.5/s (5.5/s on the ground) and is capped at 50 m/s, and an upward one also stops the player's
-    // fall. Includes impulse direction and magnitude.
+    // Physics 1 (default). Impulses add to a separate push velocity capped at 50 m/s that fades at
+    // 1.5/s (5.5/s on the ground). An upward impulse also stops a fall. The vector includes direction and magnitude.
     decentraland.common.Vector3 vector = 1;
     uint32 event_id = 2; // Monotonic counter to distinguish different impulses.
-    // An impulse that changes the player's velocity at once, as a push would: gravity and forces then act on the
-    // velocity it gives. Includes impulse direction and magnitude.
-    decentraland.common.Vector3 physics_vector = 3;
+    // Physics 2. The impulse changes the player's velocity immediately. Gravity and forces then act on
+    // that velocity. The vector includes direction and magnitude.
+    decentraland.common.Vector3 vector_2 = 3;
 }

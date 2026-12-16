@@ -22,20 +22,20 @@ export enum KnockbackFalloff {
  */
 export interface PushOptions {
   /**
-   * Physics 1.0 (default) adds impulses to a separate push velocity that fades over time.
+   * Physics 1 (default) adds impulses to a separate push velocity that fades over time.
    * The vertical component of a force acts against gravity.
-   * Physics 2.0 changes the player's velocity directly alongside gravity.
-   * Explorers that only support Physics 1.0 ignore Physics 2.0 pushes.
+   * Physics 2 changes the player's velocity directly alongside gravity.
+   * Explorers that only support Physics 1 ignore Physics 2 pushes.
    */
-  physics?: '1.0' | '2.0'
+  physics?: 1 | 2
 }
 
 /** @internal */
-export type PushField = 'vector' | 'physicsVector'
+export type PushField = 'vector' | 'vector2'
 
 /** @internal */
 export function pushField(options?: PushOptions): PushField {
-  return options?.physics === '2.0' ? 'physicsVector' : 'vector'
+  return options?.physics === 2 ? 'vector2' : 'vector'
 }
 
 /** @internal the magnitude and options of a call whose magnitude may be left out */
@@ -108,7 +108,7 @@ export function createPhysicsImpulseHelper(engine: IEngine): PhysicsImpulseHelpe
 
     lastWrittenTick = currentTick
 
-    const value = { vector: tickSoFar?.vector, physicsVector: tickSoFar?.physicsVector, eventId: lastWrittenEventId }
+    const value = { vector: tickSoFar?.vector, vector2: tickSoFar?.vector2, eventId: lastWrittenEventId }
     value[field] = finalVector
     PhysicsCombinedImpulse.createOrReplace(engine.PlayerEntity, value)
   }
