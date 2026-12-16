@@ -33,7 +33,7 @@ use sqlx::PgPool;
 use crate::jobs::{Jobs, PeriodicCfg};
 
 /// The settings `serve` resolves from `Config` (`SocialConfig`).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Settings {
     /// `SEGMENT_SIGNING_KEY`; unset, every route answers 503.
     pub signing_key: Option<String>,
@@ -47,6 +47,12 @@ pub struct Settings {
     pub web_project_id: String,
     /// `CLIENT_EVENTS_RETENTION_DAYS`.
     pub retention: Duration,
+}
+
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings").finish_non_exhaustive()
+    }
 }
 
 pub struct State {

@@ -1,6 +1,5 @@
 .update-settings {
-  gap: 8px;
-  margin-top: 8px;
+  gap: 24px;
   overflow: hidden;
   min-height: 0;
 }
@@ -9,6 +8,7 @@
   flex: 1;
   display: flex;
   flex-direction: column;
+  gap: 12px;
   overflow: hidden;
   min-height: 0;
 }
@@ -16,61 +16,136 @@
 .update-settings__button-area {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 16px;
 }
 
-/* The update button keeps the brand colour, the checking button its grey fill and the download
-   button its dark fill. */
-.update-settings__button-area .btn {
-  letter-spacing: 0.4px;
+/* The large buttons of the design: 48px, a 12px radius and a bold, tracked label. */
+.update-settings__button-area .btn.btn--lg {
+  min-height: 48px;
+  padding: 12px 24px;
+  border-radius: 12px;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 24px;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
 }
 
-.update-settings__button-area .btn--primary:not([data-tone]) {
+.update-settings__button-area .btn--primary.btn--lg {
   background: var(--brand);
+  color: var(--palette-neutral-softWhite);
 }
 
-.update-settings__button-area .btn--primary[data-tone="neutral"]:disabled {
-  background: #a09ba8;
-  color: var(--ctl-disabled-ink);
+.update-settings__button-area .btn--primary.btn--lg:not(:disabled):hover {
+  background: var(--brand-hover);
 }
 
-.update-settings__button-area .update-settings__progress.btn--primary:disabled {
-  background: rgba(255, 255, 255, 0.12);
+.update-settings__button-area .btn--secondary.btn--lg {
+  background: var(--white-10);
+  color: var(--palette-neutral-softWhite);
+}
+
+.update-settings__button-area .btn--secondary.btn--lg:not(:disabled):hover {
+  background: var(--palette-whiteTransparent-soft);
+}
+
+/* Checking keeps the button's look and shows only a spinner; the hidden label still names it. */
+.update-settings__button-area .update-settings__checking.btn {
+  position: relative;
+}
+
+.update-settings__checking .update-settings__button-label {
+  color: transparent;
+}
+
+.update-settings__checking .update-settings__checking-spinner {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
 }
 
 .update-settings__message-container {
-  gap: 8px;
+  gap: 4px;
   align-items: center;
   justify-content: center;
+  color: var(--palette-neutral-softWhite);
 }
 
 .update-settings__message-container svg {
-  width: 16px;
+  font-size: 20px;
 }
 
-.update-settings__progress-container {
-  max-width: 300px;
-  align-items: center;
+.update-settings__message-container [data-variant] {
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.update-settings__up-to-date-message[data-variant] {
+  color: var(--gray);
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.update-settings__download {
+  display: flex;
+  flex-direction: column;
   gap: 4px;
 }
 
-.update-settings__up-to-date-message {
-  color: var(--dcl-silver);
+.update-settings__download-title[data-variant] {
+  color: var(--palette-neutral-softWhite);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.5;
 }
 
-/* Release Notes Styles */
+.update-settings__download-message[data-variant] {
+  color: var(--gray);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.update-settings__download-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.update-settings__progress-bar {
+  --progress-height: 10px;
+  --progress-radius: 999px;
+  --progress-track: var(--white-10);
+}
+
+.update-settings__progress-bar > span {
+  background: var(--gradient-flare);
+}
+
+.update-settings__progress-value {
+  flex: 0 0 auto;
+  min-width: 40px;
+  color: var(--palette-neutral-softWhite);
+  font-size: 16px;
+  line-height: 1.5;
+  text-align: right;
+}
+
+/* Release notes */
 .update-settings__release-notes {
   display: flex;
   flex-direction: column;
   flex: 1;
   overflow: hidden;
-  margin-top: 8px;
   min-height: 0;
 }
 
-.update-settings__release-notes-header {
-  color: var(--white);
-  font-weight: 500;
+.update-settings__release-notes-header[data-variant] {
+  color: var(--palette-neutral-softWhite);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.5;
 }
 
 .update-settings__release-notes-content {
@@ -79,6 +154,34 @@
   padding-right: 8px;
 }
 
-.update-settings__release-notes-section {
-  margin-bottom: 16px;
+.update-settings__release-notes .MarkdownRenderer {
+  padding: 0;
+  color: var(--pearl);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.update-settings__release-notes .MarkdownRenderer h1,
+.update-settings__release-notes .MarkdownRenderer h2,
+.update-settings__release-notes .MarkdownRenderer h3,
+.update-settings__release-notes .MarkdownRenderer h4 {
+  margin: 12px 0 4px;
+  color: var(--pearl);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.update-settings__release-notes .MarkdownRenderer > :first-child {
+  margin-top: 0;
+}
+
+.update-settings__release-notes .MarkdownRenderer p,
+.update-settings__release-notes .MarkdownRenderer ul,
+.update-settings__release-notes .MarkdownRenderer ol {
+  margin: 4px 0;
+}
+
+.update-settings__release-notes .MarkdownRenderer li {
+  margin-top: 0;
 }

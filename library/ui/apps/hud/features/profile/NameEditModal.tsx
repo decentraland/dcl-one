@@ -13,11 +13,8 @@ import { track } from '@explorer-core/lib/analytics'
 import { NAME_MAX, isValidName } from '@explorer-core/features/profile/profileFields'
 import { addressSuffix } from '@explorer-core/engine/profileEdit'
 import styles from './NameEditModal.module.css'
-import { siteUrl } from '@hud-host'
+import { useShopLinks } from '../shop/whereShopOpens'
 import { Button } from '@dcl/one-ui'
-
-/** Where a NAME is bought. Same destination as the communities modal's "Get a NAME". */
-const NAMES_URL = siteUrl('/marketplace/names/claim')
 
 type Tab = 'unique' | 'custom'
 const NAME_TABS: TabItem<Tab>[] = [
@@ -27,6 +24,9 @@ const NAME_TABS: TabItem<Tab>[] = [
 
 export function NameEditModal({ onClose }: { onClose: () => void }): React.JSX.Element | null {
   const session = useSession()
+  // CLAIM NAME: the in-world Shop's Names where this HUD runs it; otherwise the claim page on the web, as the
+  // communities modal's GET A NAME.
+  const shop = useShopLinks()
   const { ownedNames, saving, saveError, save, dismissSaveError } = session.profile
   const profile = session.profile.data
   const editorAddress = useRef(profile?.address.toLowerCase())
@@ -174,7 +174,7 @@ export function NameEditModal({ onClose }: { onClose: () => void }): React.JSX.E
         </p>
         <Button appearance="hud" variant="primary" onClick={() => {
           track('name_claim_requested')
-          window.open(NAMES_URL, '_blank', 'noopener')
+          shop.names()
         }}>
           CLAIM NAME
         </Button>

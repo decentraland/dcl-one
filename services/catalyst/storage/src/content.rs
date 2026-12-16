@@ -740,6 +740,46 @@ impl Storage {
         opened.read_range(start, end).await.map(Some)
     }
 
+    /// Return sizes in request order up to and including the first miss (`None`).
+    /// Check each batch against moderation before starting filesystem work.
+    /// A mixed verdict needs individual checks to identify the first miss.
+    pub async fn deployment_sizes(
+        &self,
+        hashes: &[&str],
+    ) -> Result<Vec<Option<u64>>, StorageError> {
+        let mut sizes = Vec::with_capacity(hashes.len());
+        for batch in hashes.chunks(32) {
+            let valid = batch
+                .iter()
+                .all(|hash| resolve_file_path(&self.root, hash).is_ok());
+            if !valid || self.denylist.contains_any_authoritative(batch, &[]).await? {
+                for hash in batch {
+                    let size = match self.file_info(hash).await {
+                        Ok(info) => info.map(|info| info.size),
+                        Err(StorageError::InvalidId(_) | StorageError::PathTraversal(_)) => None,
+                        Err(error) => return Err(error),
+                    };
+                    sizes.push(size);
+                    if size.is_none() {
+                        return Ok(sizes);
+                    }
+                }
+                continue;
+            }
+            for group in batch.chunks(8) {
+                let reads = group.iter().map(|hash| self.file_info_checked(hash));
+                for info in futures::future::join_all(reads).await {
+                    let size = info?.map(|info| info.size);
+                    sizes.push(size);
+                    if size.is_none() {
+                        return Ok(sizes);
+                    }
+                }
+            }
+        }
+        Ok(sizes)
+    }
+
     pub async fn file_info(&self, hash: &str) -> Result<Option<FileInfo>, StorageError> {
         resolve_file_path(&self.root, hash)?;
         if self.denylist.contains_authoritative(hash).await? {
