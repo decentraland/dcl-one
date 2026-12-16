@@ -680,7 +680,7 @@ function HistoryTable({
     r.mana === null ? (
       '—'
     ) : (
-      <span className={styles.price}>
+      <span className={styles.priceFor}>
         <ShopCatalogueManaAmount
           wei={r.mana}
           network={r.network}

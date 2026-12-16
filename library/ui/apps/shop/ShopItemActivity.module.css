@@ -185,9 +185,9 @@
 }
 
 /* A price and what it is for, kept together. */
-.price {
+.priceFor {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   white-space: nowrap;
 }
 
@@ -319,6 +319,12 @@
   }
 
   .row[data-kind="sale"] .parties {
+    min-width: 0;
+  }
+
+  /* Two long names give way together, so neither is left as its first letter. */
+  .row[data-kind="sale"] .parties > .mobileOnly:last-child {
+    display: flex;
     min-width: 0;
   }
 
