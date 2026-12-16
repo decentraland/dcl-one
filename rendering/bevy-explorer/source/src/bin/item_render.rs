@@ -96,7 +96,6 @@ use bevy::{
     platform::time::Instant,
     prelude::*,
     render::{
-        camera::RenderTarget,
         render_resource::Extent3d,
         view::{
             screenshot::{Screenshot, ScreenshotCaptured},
@@ -121,7 +120,6 @@ use common::{
 };
 use comms::profile::UserProfile;
 use dcl_deno_ipc::init_runtime;
-use platform::default_camera_components;
 use scene_runner::initialize_scene::SceneHash;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -1336,33 +1334,20 @@ fn start_unit(
         camera.is_active = false;
     }
 
-    let ambient = texture_camera::layer_ambient_brightness(
-        Some(picture::AMBIENT_OVERRIDE),
-        1.0,
-        stage3d.config.graphics.ambient_brightness,
-    );
+    let ambient = stage3d.config.graphics.ambient_brightness;
     let owner = booth.camera;
     let camera =
         |commands: &mut Commands, target: Handle<Image>, transform: Transform, frame: f32| {
             commands
                 .spawn((
-                    Camera3d::default(),
-                    Camera {
-                        hdr: true,
-                        is_active: false,
-                        clear_color: ClearColorConfig::Custom(Color::NONE),
-                        target: RenderTarget::Image(target.into()),
-                        ..default()
-                    },
-                    picture::ortho(frame, CAMERA_DISTANCE, DEPTH_HALF_RANGE),
-                    default_camera_components(),
-                    AmbientLight {
-                        color: Color::WHITE,
-                        brightness: ambient,
-                        affects_lightmapped_meshes: false,
-                    },
-                    layer.clone(),
-                    transform,
+                    picture::shot_camera(
+                        target,
+                        picture::ortho(frame, CAMERA_DISTANCE, DEPTH_HALF_RANGE),
+                        transform,
+                        layer.clone(),
+                        ambient,
+                        false,
+                    ),
                     DespawnWith(owner),
                 ))
                 .id()
