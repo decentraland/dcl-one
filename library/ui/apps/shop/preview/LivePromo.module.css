@@ -1,14 +1,12 @@
 /* from: shop@2d3bf62:app/src/components/LivePromo/LivePromo.styles.ts */
 .root {
-  --lp-crest: 0%;
+  /* The room over the card for the avatar's head. Kept while the picture shows too, so the card doesn't move. */
+  --lp-crest: 9%;
   position: relative;
   display: block;
   aspect-ratio: 867 / 386;
   color: var(--dcl-neutrals-white);
   text-decoration: none;
-}
-.root[data-crest] {
-  --lp-crest: 9%;
 }
 .card {
   position: absolute;
@@ -60,12 +58,7 @@
   justify-content: center;
   gap: var(--dcl-space-24);
   padding: 0 var(--dcl-space-48);
-  opacity: 0;
-  transition: opacity 0.4s ease;
   pointer-events: none;
-}
-.inner[data-ready] {
-  opacity: 1;
 }
 .title {
   margin: 0;
@@ -77,25 +70,25 @@
   text-transform: uppercase;
   white-space: pre-line;
 }
-/* The design system's primary button, as the picture under it draws it. A span, since the whole card is the link. */
+/* The design system's primary button at md. A span, since the whole card is the link. */
 .cta {
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   height: 40px;
-  padding: 0 18px;
-  border-radius: var(--dcl-radius-sm);
+  padding: 0 var(--dcl-space-16);
+  border-radius: var(--dcl-radius-md);
   background: var(--dcl-primary-primary);
-  color: var(--dcl-neutrals-snow);
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.046em;
+  color: var(--dcl-neutrals-white);
+  font-size: var(--dcl-font-size-button-md);
+  font-weight: 700;
+  letter-spacing: 0.5px;
   text-transform: uppercase;
   white-space: nowrap;
   transition: background-color 0.15s ease;
 }
-.cta:hover {
+.root:hover .cta {
   background: var(--dcl-primary-primary-light-1);
 }
 .root:focus-visible {
@@ -107,5 +100,10 @@
   .inner {
     padding: 0 var(--dcl-space-24);
     gap: 14px;
+  }
+  /* The design system's sm label, so the longest one stays clear of the figure. */
+  .cta {
+    padding: 0 var(--dcl-space-12);
+    font-size: var(--dcl-font-size-button-sm);
   }
 }
