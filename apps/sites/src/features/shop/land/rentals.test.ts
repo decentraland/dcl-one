@@ -109,7 +109,10 @@ describe("rental periods and prices (MANA only)", () => {
 
   it("refuses a price under 1 MANA, a bad price and no periods", () => {
     expect(() => listingPeriods("0.5", [PeriodOption.ONE_DAY])).toThrow("cannot be less than 1 MANA");
-    expect(() => listingPeriods("abc", [PeriodOption.ONE_DAY])).toThrow(RentalInputError);
+    expect(() => listingPeriods("0", [PeriodOption.ONE_DAY])).toThrow("cannot be less than 1 MANA");
+    for (const bad of ["abc", "1,5", "-5", "9".repeat(80)]) expect(() => listingPeriods(bad, [PeriodOption.ONE_DAY]), bad).toThrow(RentalInputError);
+    // Never rounded to an amount it isn't.
+    expect(() => listingPeriods("1.9999999999999999999", [PeriodOption.ONE_DAY])).toThrow("MANA has up to 18 decimals.");
     expect(() => listingPeriods("5", [])).toThrow("at least one rent period");
   });
 

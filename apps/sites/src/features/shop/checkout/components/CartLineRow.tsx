@@ -95,7 +95,7 @@ function useLineFavorite(favKey: string | null) {
   const { account } = useShopWallet();
   const favorites = useFavorites();
   const [busy, setBusy] = useState(false);
-  const [failedFor, setFailedFor] = useState<string | null>();
+  const [failure, setFailure] = useState<{ account: string | null; text: string }>();
   const saved = !!favKey && !!favorites.items[favKey];
   useEffect(() => {
     if (favKey) shopFavorites.reloadFor(account);
@@ -105,20 +105,25 @@ function useLineFavorite(favKey: string | null) {
     // What the pressed heart offered. The saved list may arrive while the item is looked up, and already have it so.
     const wanted = !saved;
     setBusy(true);
-    setFailedFor(undefined);
+    setFailure(undefined);
     try {
       const owner = shopFavorites.getState().account;
       const item = shopFavorites.getState().items[favKey] ?? (await fetchCatalogByIds([favKey], shopClient()))[0];
-      if (!item) throw new Error("The item isn't in the catalogue");
+      if (!item) {
+        // Pressing again would find it missing again.
+        setFailure({ account, text: "This item can't be added to your favorites right now." });
+        return;
+      }
       if (shopFavorites.getState().account !== owner || shopFavorites.isFavorite(favKey) === wanted) return;
       if ((await shopFavorites.toggle(item)) === false) throw new Error("The favorites service refused it");
     } catch {
-      setFailedFor(account);
+      // A list read meanwhile may already have it as the press wanted.
+      if (shopFavorites.isFavorite(favKey) !== wanted) setFailure({ account, text: "We couldn't update your favorites. Press the heart to try again." });
     } finally {
       setBusy(false);
     }
   }
-  return { saved, busy, failed: failedFor !== undefined && failedFor === account, toggle };
+  return { saved, busy, failure: failure?.account === account ? failure.text : undefined, toggle };
 }
 
 export default function CartLineRow({ line, offer, view, changes, refusal, disabled = false, onMethod, onQuantity, onRemove, onRetry, guidance, priority = false }: CartLineRowProps) {
@@ -249,9 +254,9 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
             {changeText(c)}
           </p>
         ))}
-        {favorite.failed ? (
+        {favorite.failure ? (
           <p className="shop-cartline__change" data-kind="favorite" role="alert">
-            We couldn&apos;t update your favorites. Press the heart to try again.
+            {favorite.failure}
           </p>
         ) : null}
         {shownRefusal ? (

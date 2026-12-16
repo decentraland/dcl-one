@@ -20,7 +20,7 @@ import { fetchBidsByAsset, type Bid } from "@shop/market/lib/api";
 import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { chainLabel } from "@shop/model/chain";
-import { formatMana, parseManaWei, type ManaWei } from "@shop/model/money";
+import { formatMana, parseManaWei, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { useLeaveHold } from "../../checkout/components/CheckoutDialog";
@@ -37,7 +37,7 @@ import { readOpenOffers } from "../purchase/offerAllowance";
 import { useCancelledOffers } from "../store/cancelledOffers";
 import { CancelEthereumOffer } from "./CancelEthereumOffer";
 import { formatDate, LoadFailure, shortAddr, useShopProvider } from "./kit";
-import { manaInUsd, priceProblem, roughly, tomorrow, typedMana, WALLETS_HREF, type BidSubject } from "./OfferDialog";
+import { manaInUsd, roughly, tomorrow, WALLETS_HREF, type BidSubject } from "./OfferDialog";
 
 const DAY = 86_400_000;
 /** How long the typing has to rest before the fee is worked out for what was typed. */
@@ -132,7 +132,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_ETHEREUM_BID_DAYS * DAY));
   const [stage, setStage] = useState<Stage>({ kind: "form" });
   const [cancelling, setCancelling] = useState<Bid | null>(null);
-  const amount = useMemo(() => typedMana(price), [price]);
+  const amount = useMemo(() => parseTypedMana(price), [price]);
   const rested = useRested(amount, restMs);
   const expiresAtMs = dateInputMs(expiresAt);
   const invalidDate = !(expiresAtMs > now());
@@ -335,7 +335,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
                 price,
                 priceInUsd: manaInUsd(amount, rate),
                 onPrice: setPrice,
-                priceError: amount === null ? priceProblem(price) : undefined,
+                priceError: amount === null ? typedManaProblem(price) : undefined,
                 expiresAt,
                 minExpiresAt: dateInputValue(tomorrow(now())),
                 onExpiresAt: setExpiresAt,

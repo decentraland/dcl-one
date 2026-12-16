@@ -39,7 +39,6 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use crate::kept::Since;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{Postgres, QueryBuilder};
@@ -669,7 +668,8 @@ struct Paginated<T> {
     results: Vec<T>,
 }
 
-/// The committee's listing: every collection, any filter, full rows.
+/// The committee's listing: every collection submitted for review, any
+/// filter, full rows.
 pub struct CommitteeListing {
     listing: Listing,
 }
@@ -700,9 +700,11 @@ impl CommitteeListing {
         q: &ListQuery,
         review_flow: bool,
     ) -> Result<Self, ApiError> {
-        Ok(Self {
-            listing: Listing::everyone(q, review_flow)?,
-        })
+        let mut listing = Listing::everyone(q, review_flow)?;
+        listing
+            .filters
+            .push(Filter::Fragment(chain_state::published_by_any_pass().1));
+        Ok(Self { listing })
     }
 }
 
@@ -758,18 +760,18 @@ fn listing_row(
 
 /// The listing's rows; a third-party row of a provider the registry has
 /// carries the provider's `is_programmatic`, so a page that holds one reads
-/// the registry after its rows, with no connection held.
+/// the registry after its rows, with no connection held; while the registry
+/// can't tell, the row goes without it.
 async fn programmatic_rows(
     network: &crate::network::Network,
     rows: Vec<ListedRow>,
     state: &crate::State,
-) -> Result<Vec<CollectionListingRowOut>, ApiError> {
+) -> Vec<CollectionListingRowOut> {
     let registry = match rows.iter().any(|r| r.collection.third_party()) {
-        true => Some(state.third_parties.registry(state, Since::read()).await?),
+        true => state.third_parties.registry_for_listing(state).await,
         false => None,
     };
-    Ok(rows
-        .into_iter()
+    rows.into_iter()
         .map(|r| {
             let programmatic = r
                 .collection
@@ -779,7 +781,7 @@ async fn programmatic_rows(
                 .map(|p| p.is_programmatic);
             listing_row(network, r, programmatic)
         })
-        .collect())
+        .collect()
 }
 
 impl ItemsComponent {
@@ -900,7 +902,7 @@ impl ItemsComponent {
         state: &crate::State,
     ) -> Result<Value, ApiError> {
         let (rows, total, _) = self.list(&request.listing, true).await?;
-        let results = programmatic_rows(&self.network, rows, state).await?;
+        let results = programmatic_rows(&self.network, rows, state).await;
         Self::envelope(&request.listing, results, total, None)
     }
 
@@ -914,7 +916,7 @@ impl ItemsComponent {
     ) -> Result<Value, ApiError> {
         let (rows, total, _) = self.list(&search.listing, true).await?;
         let results: Vec<Value> = programmatic_rows(&self.network, rows, state)
-            .await?
+            .await
             .into_iter()
             .map(|r| project(r, Some(PUBLIC_LISTING)))
             .collect::<Result<_, _>>()?;
