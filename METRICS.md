@@ -1,5 +1,9 @@
 # Measured query workloads
 
+## Presence archive passes skipped while the population view is unavailable (2026-12-11)
+
+`presence_passes_skipped_total{reason="view_unavailable"}` counts collector passes that recorded nothing because the population view was `Unavailable` (nothing received yet, or silent for over 30 s). Such a pass writes no snapshot, still runs the roll-up and the retention sweep, and the job reports success, so the counter is the only signal. At the 60 s default a healthy node adds none; alert when it rises for several minutes while `DATA_WRITES_ENABLED` (or `PRESENCE_COLLECTOR_ENABLED`) is on, since Places then keeps serving the last archived snapshot. Pinned by `a_pass_while_the_view_is_unavailable_records_nothing` and `the_scheduled_job_keeps_the_upkeep_going_while_the_view_is_unavailable`.
+
 ## Explore mirror starts and derived-row reads (2026-12-08)
 
 A start no longer repeats a catalogue mirror's pass that completed within its interval, and the reads of the rows derived from this node's scenes have indexes (DATABASE.md, "Place catalogue mirror starts and derived-row reads").
@@ -1713,6 +1717,8 @@ timings, with no schema or writer changes.
 
 `catalyst_shop_activity_partial_sales_total{reason}` counts each activity response that omitted sales once. The reasons are `busy` for an exhausted seller permit, `snapshot` for a failed publication read, `read` for a failed role query, and `disabled` when the process does not serve the sales index. Both roles share one publication.
 
+`catalyst_shop_sales_admission_refusals_total{network,reason}` counts each time a read refused a network's sales publication (`sale_fold::published`, the sales snapshot and the latest-sale networks). The reasons are `no_publication`; `inputs` when an accounting cursor is not ready; `publication_moved` when the marker changed between the read's statements; `backfill_state` for a network without its state row; `changed`, `owed` and `undiscovered` for a late collection's intake at or below the marker's block (a collection provably above it is not counted); `store_issue`, `factory` and `store_lines` for Polygon store coverage; `unpublished`; `history` when an input changed since the publication; `late_count` when the covered late collections differ from the marker's count; and `stale` past the freshness deadline.
+
 A PostgreSQL 17 fixture held one million synthetic sales across Ethereum and Polygon, plus 32,000 sales for a single seller. The account plan used 40,004 published account totals and the creator plan included 9,900 mints. Timings are SQL execution times from local `EXPLAIN (ANALYZE, BUFFERS)`, measured with the publication present. The request statement budget is 10 seconds.
 
 | Read | Execution time |
@@ -3417,15 +3423,19 @@ inserted row. That is about 2,000 rows a day, deleted by the drain.
 - `content_deleter_checked_total{source}`: queue rows (`queue`) and older
   rows (`older_rows`) whose chains a chunk read;
 - `content_deleter_superseded_total{source}`: rows a chunk gave a deleter.
-  Under `queue` that means a writer skipped the pointer locks (DATABASE.md,
-  "The deleter queue"); under `older_rows`, a row the old whole-table pass
-  left active;
+  For `queue`, check for skipped pointer locks and old unpublish callers.
+  For `older_rows`, check the rows the previous repair left active.
 - `content_deleter_pending_rows` and
   `content_deleter_pending_oldest_age_seconds`: the queue, as read by the
   process draining it before and after every pass, and once per tick during
   a pass that runs longer (the repair of older rows runs for about 45 minutes
   on dev, and before this the gauges kept their value from before the pass
   for all of it). They are `NaN` in a process that does not drain.
+
+After explicit retirement (DATABASE.md, "Retiring and resuming the queue"),
+the job is absent and the gauges stay `NaN`. The stuck-queue alert cannot
+detect re-enabled producers on a running retired fleet. Check the database
+directly after a restore or a mode change.
 
 **Job progress** (`deleter-drain`):
 - each chunk shows "queue: last chunk R rows, D dirty keys, E extra keys,
