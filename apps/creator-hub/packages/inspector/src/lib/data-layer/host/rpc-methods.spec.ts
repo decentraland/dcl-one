@@ -126,29 +126,89 @@ describe('Init RPC Methods', () => {
   });
 
   describe('importAsset', () => {
-    it('should undo the files it wrote before one of them failed', async () => {
-      const mocked = await mockedRpcInit();
-      const methods = await initRpcMethods(mocked.fs, mocked.engine, mocked.addEngineListener);
-      await mocked.fs.writeFile('assets/Batch/a.glb', Buffer.from([1]));
-      const writeFile = mocked.fs.writeFile;
-      mocked.fs.writeFile = async (path, content) => {
-        if (path.endsWith('b.glb')) throw new Error('disk full');
+    // file undo entries are committed after a short window (undo-redo-provider deferred mode)
+    const settle = () => new Promise(resolve => setTimeout(resolve, 150));
+    const A = 'assets/Batch/a.glb';
+    const B = 'assets/Batch/b.glb';
+    const toContent = (value: number) =>
+      new Map([
+        ['Batch/a.glb', new Uint8Array([value])],
+        ['Batch/b.glb', new Uint8Array([value])],
+      ]);
+    const setup = async () => {
+      const { fs, engine, addEngineListener } = await mockedRpcInit();
+      const methods = await initRpcMethods(fs, engine, addEngineListener);
+      const read = async (path: string) =>
+        (await fs.existFile(path)) ? [...(await fs.readFile(path))] : null;
+      const importBoth = (value: number) =>
+        methods.importAsset({
+          content: toContent(value),
+          basePath: 'assets',
+          assetPackageName: '',
+        });
+      return { fs, methods, read, importBoth, writeFile: fs.writeFile };
+    };
+
+    it('should leave every file as it was, with nothing to undo, when one of them fails', async () => {
+      const { fs, methods, read, importBoth, writeFile } = await setup();
+      await importBoth(1);
+      await settle();
+      fs.writeFile = async (path, content) => {
+        if (path === B && content[0] === 2) throw new Error('disk full');
         return writeFile(path, content);
       };
-      const content = new Map<string, Uint8Array>([
-        ['Batch/a.glb', new Uint8Array([2])],
-        ['Batch/b.glb', new Uint8Array([2])],
-      ]);
 
-      await expect(
-        methods.importAsset({ content, basePath: 'assets', assetPackageName: '' }),
-      ).rejects.toThrow('disk full');
-      expect([...(await mocked.fs.readFile('assets/Batch/a.glb'))]).toEqual([2]);
+      await expect(importBoth(2)).rejects.toThrow('disk full');
+      expect([await read(A), await read(B)]).toEqual([[1], [1]]);
 
-      // file undo entries are committed after a short window (undo-redo-provider deferred mode)
-      await new Promise(resolve => setTimeout(resolve, 150));
+      await settle();
       await methods.undo({});
-      expect([...(await mocked.fs.readFile('assets/Batch/a.glb'))]).toEqual([1]);
+      expect([await read(A), await read(B)]).toEqual([null, null]);
+    });
+
+    it('should remove the new files it wrote before one of them failed', async () => {
+      const { fs, read, importBoth, writeFile } = await setup();
+      fs.writeFile = async (path, content) => {
+        if (path === B) throw new Error('disk full');
+        return writeFile(path, content);
+      };
+
+      await expect(importBoth(1)).rejects.toThrow('disk full');
+      expect([await read(A), await read(B)]).toEqual([null, null]);
+    });
+
+    it('should leave to undo the file that can not be put back', async () => {
+      const { fs, methods, read, importBoth, writeFile } = await setup();
+      await importBoth(1);
+      await settle();
+      fs.writeFile = async (path, content) => {
+        if (path === B || content[0] === 1) throw new Error('disk full');
+        return writeFile(path, content);
+      };
+      await expect(importBoth(2)).rejects.toThrow('disk full');
+      expect(await read(A)).toEqual([2]);
+
+      fs.writeFile = writeFile;
+      await settle();
+      await methods.undo({});
+      expect([await read(A), await read(B)]).toEqual([[1], [1]]);
+    });
+
+    it('should join a slow write to the one just before it into one undo step', async () => {
+      const { fs, methods, read, importBoth, writeFile } = await setup();
+      await importBoth(1);
+      await settle();
+      await importBoth(2);
+      fs.writeFile = async (path, content) => {
+        await settle();
+        return writeFile(path, content);
+      };
+      await importBoth(3);
+      fs.writeFile = writeFile;
+      await settle();
+      await methods.undo({});
+
+      expect([await read(A), await read(B)]).toEqual([[1], [1]]);
     });
   });
 

@@ -118,9 +118,10 @@ const SmartItemUpdates = withSdk(({ sdk }) => {
     return onSmartItemUpdateRequest(() =>
       run(async () => {
         // Looked for again: the scene may have changed since the notice came up.
-        const items = await findItems(sdk);
         const dataLayer = getDataLayerInterface();
-        if (!items.length || !dataLayer) return;
+        if (!dataLayer) throw new Error('The scene is not connected');
+        const items = await findItems(sdk);
+        if (!items.length) return notify({ status: 'up-to-date', count: 0 });
         const [notices, editedFiles] = await Promise.all([
           findNotices(sdk.engine, items),
           findEditedFiles(dataLayer, items),

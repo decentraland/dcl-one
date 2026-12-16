@@ -63,6 +63,12 @@ function createSmartItemsNotification(
             t('snackbar.generic.smart_items_updated', { count }),
             { duration: SUCCESS_DURATION_IN_MS, requestId, scene: path },
           );
+    case 'up-to-date':
+      return createGenericNotification('success', t('snackbar.generic.smart_items_up_to_date'), {
+        duration: SUCCESS_DURATION_IN_MS,
+        requestId,
+        scene: path,
+      });
     case 'failed':
       return createGenericNotification('error', t('snackbar.generic.smart_items_update_failed'), {
         duration: SUCCESS_DURATION_IN_MS,

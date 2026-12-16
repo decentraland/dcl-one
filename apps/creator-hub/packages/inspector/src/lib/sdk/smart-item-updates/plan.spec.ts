@@ -183,6 +183,30 @@ describe('updating placed smart items', () => {
     expect(scene.get(root, SmartItem)).toMatchObject({ version: 2 });
   });
 
+  it('should keep the sync of an item when there is no telling who gave it', async () => {
+    const text = childOf(scene.engine, scene.place(NEW_SIGN, OLD_SIGN));
+    const sync = structuredClone(scene.get(text, CoreComponents.SYNC_COMPONENTS));
+    scene.files.clear();
+    await scene.update(NEW_SIGN);
+
+    expect(scene.get(text, CoreComponents.SYNC_COMPONENTS)).toEqual(sync);
+  });
+
+  it('should not add again the part of a copy newer than the composite in its folder', async () => {
+    const root = scene.place(NEW_SIGN, NEW_SIGN.composite, { recorded: true });
+    const [, ...components] = NEW_SIGN.composite.components;
+    const withoutText = {
+      version: 1,
+      components: components.filter(({ name }) => name === 'core::GltfContainer'),
+    };
+    scene.files.set('assets/asset-packs/road_sign/composite.json', withoutText);
+    const sign = createAsset('Road Sign', { ...NEW_SIGN.composite, version: 3 });
+    await scene.update(sign);
+
+    expect(scene.childrenOf(root)).toHaveLength(1);
+    expect(scene.get(root, SmartItem)).toMatchObject({ version: 3 });
+  });
+
   describe('when the new version has no place for some settings', () => {
     const action = { type: 'action', optional: true, value: { entity: 0, action: '' } };
     const settings = { sound: { type: 'string', value: 'click.mp3' }, onOpen: action };

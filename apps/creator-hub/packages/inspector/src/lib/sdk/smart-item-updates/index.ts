@@ -21,7 +21,7 @@ export type { EditedFile } from './edited-files';
 export { findEditedFiles } from './edited-files';
 export type { UpdateNotice } from './plan';
 
-type Sdk = Pick<SdkContextValue, 'engine' | 'operations'>;
+type Sdk = Pick<SdkContextValue, 'engine' | 'events' | 'operations'>;
 type DataLayer = Pick<DataLayerRpcClient, 'getFilesList' | 'importAsset' | 'removeAsset'>;
 type Files = Map<string, Uint8Array>;
 
@@ -63,14 +63,22 @@ export async function findUpdatableItems(
 
 async function downloadFile(path: string, hash: string): Promise<[string, Uint8Array]> {
   const response = await fetch(getContentsUrl(hash));
-  if (!response.ok) throw new Error(`Failed to fetch "${path}": ${response.status}`);
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`Failed to fetch "${path}": ${response.status}`);
+  }
   return [path, new Uint8Array(await response.arrayBuffer())];
 }
+
+/** Whether a path of the catalog leads out of the folder of its item. */
+const isOutsideFolder = (path: string) => /^[\\/]|(^|[\\/])\.\.([\\/]|$)/.test(path);
 
 /** Every file of the new version, or null when one can't be read: half an item is a broken one. */
 async function downloadFiles({ asset }: PlacedItem): Promise<Files | null> {
   try {
     const files = getSceneFiles(asset);
+    const outside = files.find(([path]) => isOutsideFolder(path));
+    if (outside) throw new Error(`"${outside[0]}" is outside the folder of the item`);
     return new Map(await Promise.all(files.map(([path, hash]) => downloadFile(path, hash))));
   } catch (error) {
     console.error(`Failed to download the files of "${asset.name}":`, error);
@@ -113,16 +121,19 @@ export class HalfUpdatedError extends Error {}
 const hasSameBytes = (a: Uint8Array, b: Uint8Array | undefined) =>
   a.length === b?.length && a.every((byte, index) => byte === b[index]);
 
-/** Reads what `paths` hold now, and returns what puts it back. */
-async function backUpFiles(dataLayer: DataLayer, paths: string[]): Promise<() => Promise<void>> {
+/** Reads what `paths` hold now, and returns what puts it back once `written` was written over it. */
+async function backUpFiles(
+  dataLayer: DataLayer,
+  paths: string[],
+): Promise<(written?: Files) => Promise<void>> {
   const read = async (): Promise<Files> => {
     const { files } = await dataLayer.getFilesList({ paths });
     return new Map(files.filter(file => file.success).map(({ path, content }) => [path, content]));
   };
   const before = await read();
-  return async () => {
+  return async written => {
     // Only what changed: a file that could not be written can't be written back either.
-    const now = await read();
+    const now = written ?? (await read());
     const content: Files = new Map(
       [...before].filter(([path, file]) => !hasSameBytes(file, now.get(path))),
     );
@@ -138,7 +149,7 @@ async function backUpFiles(dataLayer: DataLayer, paths: string[]): Promise<() =>
  * the error is a `HalfUpdatedError`.
  */
 export async function updateItems(
-  { engine, operations }: Sdk,
+  { engine, events, operations }: Sdk,
   dataLayer: DataLayer,
   items: readonly PlacedItem[],
 ): Promise<PlacedItem[]> {
@@ -155,7 +166,7 @@ export async function updateItems(
 
   // An item can be deleted while its files download.
   const Transform = engine.getComponent(TransformEngine.componentId) as typeof TransformEngine;
-  const updated = items.filter(item => files.has(keyOf(item)) && Transform.has(item.root));
+  let updated = items.filter(item => files.has(keyOf(item)) && Transform.has(item.root));
   if (!updated.length) return [];
 
   const basePath = withAssetDir(DIRECTORY.ASSET_PACKS);
@@ -167,26 +178,50 @@ export async function updateItems(
     for (const [path, file] of itemFiles) content.set(`${folder}/${path}`, file);
     if (!methods.has(item.asset.id)) methods.set(item.asset.id, readMethods(itemFiles));
   }
-  const restoreFiles = await backUpFiles(
-    dataLayer,
-    [...content.keys()].map(path => `${basePath}/${path}`),
+  const newFiles: Files = new Map(
+    [...content].map(([path, file]) => [`${basePath}/${path}`, file]),
   );
-  const plans = planUpdate(engine, updated, methods);
+  const restoreFiles = await backUpFiles(dataLayer, [...newFiles.keys()]);
+
+  let hasSceneChanged = false;
+  const handleChange = () => {
+    hasSceneChanged = true;
+  };
+  events.on('change', handleChange);
+  // Planned before the files are written: the host joins a write to the scene that closely follows
+  // them into one undo step, and the plan of a big scene takes longer than that.
+  let plans = planUpdate(engine, updated, methods);
+  let written: Files | undefined;
   let revert = () => {};
   try {
-    // The host joins a write to the scene that closely follows the files into one undo step.
     await dataLayer.importAsset({ content, basePath, assetPackageName: '' });
+    written = newFiles;
+    if (hasSceneChanged) {
+      updated = updated.filter(({ root }) => Transform.has(root));
+      plans = planUpdate(engine, updated, methods);
+    }
+    if (!updated.length) {
+      await restoreFiles(written);
+      return [];
+    }
     revert = applyUpdate(engine, plans);
     await operations.dispatch();
   } catch (error) {
     revert();
-    // The failed dispatch may have reached the host, so it gets the old values again.
-    await operations.dispatch().catch(() => {});
-    await restoreFiles().catch(cause => {
-      console.error('Failed to put the files of the smart items back:', cause);
-      throw new HalfUpdatedError('Failed to update the smart items', { cause: error });
-    });
-    throw error;
+    const isRestored = await restoreFiles(written).then(
+      () => true,
+      cause => {
+        console.error('Failed to put the files of the smart items back:', cause);
+        return false;
+      },
+    );
+    // The failed dispatch may have reached the host, so it gets the old values again. They follow
+    // the files, as the new ones did, so that no undo step has only one of the two.
+    if (written) await operations.dispatch().catch(() => {});
+    if (isRestored) throw error;
+    throw new HalfUpdatedError('Failed to update the smart items', { cause: error });
+  } finally {
+    events.off('change', handleChange);
   }
   return updated;
 }

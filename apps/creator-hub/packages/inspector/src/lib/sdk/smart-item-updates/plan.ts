@@ -210,13 +210,14 @@ function mergeEntity(
   if (ownSync && !theirs.has(CoreComponents.SYNC_COMPONENTS)) {
     const before = base?.get(CoreComponents.SYNC_COMPONENTS) as typeof ownSync;
     // An action the creator gave the item, such as one that hides a wall, changes it in play, and
-    // without the sync only the player who runs it would see that.
+    // without the sync only the player who runs it would see that. Without the old version there is
+    // no telling what the creator gave it, so the sync stays.
     const isInUse =
-      base &&
-      (ownSync.components.some(name => !before?.components.includes(name)) ||
-        listOf<Action>(mine, Actions).some(
-          ({ name }) => !listOf<Action>(base, Actions).some(action => action.name === name),
-        ));
+      !base ||
+      ownSync.components.some(name => !before?.components.includes(name)) ||
+      listOf<Action>(mine, Actions).some(
+        ({ name }) => !listOf<Action>(base, Actions).some(action => action.name === name),
+      );
     if (isInUse) values.set(CoreComponents.SYNC_COMPONENTS, ownSync);
     else values.delete(CoreComponents.SYNC_COMPONENTS);
   }

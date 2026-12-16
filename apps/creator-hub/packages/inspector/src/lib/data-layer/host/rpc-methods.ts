@@ -247,20 +247,37 @@ export async function initRpcMethods(
       return stateManager.executeTransaction('external', async () => {
         const baseFolder = basePath.length ? basePath + '/' : '';
         const undoAcc: FileOperation[] = [];
+        const read = async (path: string) =>
+          (await fs.existFile(path)) ? await fs.readFile(path) : null;
 
+        undoRedoProvider.holdFileOperations();
         try {
           for (const [relativePath, fileContent] of content) {
             const importName = assetPackageName
               ? `${assetPackageName}/${relativePath}`
               : relativePath;
             const filePath = (baseFolder + importName).replaceAll('//', '/');
-            const prevValue = (await fs.existFile(filePath)) ? await fs.readFile(filePath) : null;
+            const prevValue = await read(filePath);
             undoAcc.push({ prevValue, newValue: fileContent, path: filePath });
             await upsertAsset(fs, filePath, fileContent);
           }
+        } catch (error) {
+          // All the files or none. Only one that can't be put back is left to undo.
+          for (const operation of undoAcc.splice(0).reverse()) {
+            const { path, prevValue } = operation;
+            try {
+              const value = await read(path);
+              const isSame =
+                value && prevValue ? Buffer.compare(value, prevValue) === 0 : value === prevValue;
+              if (!isSame) await upsertAsset(fs, path, prevValue);
+            } catch (cause) {
+              console.error(`Failed to put "${path}" back:`, cause);
+              undoAcc.push(operation);
+            }
+          }
+          throw error;
         } finally {
-          // Also when a write fails, so the files before it can be brought back.
-          if (undoAcc.length > 0) undoRedoProvider.addUndoFile(undoAcc);
+          undoRedoProvider.addUndoFile(undoAcc);
         }
         return {};
       });

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { SdkContextValue } from '../context';
+import { createEmitter } from '../../utils/emitter';
+import type { SdkContextEvents, SdkContextValue } from '../context';
 import { EditorComponentNames } from '../components';
 import {
   countItems,
@@ -11,6 +12,7 @@ import {
   updateItems,
 } from './index';
 import {
+  childOf,
   createScene,
   NEW_ARROW,
   NEW_BUTTON,
@@ -52,14 +54,16 @@ describe('smart item updates', () => {
   };
   const dataLayer = () => ({ importAsset, removeAsset, getFilesList });
   const fetchMock = vi.fn<(url: string) => Promise<Response>>();
+  let events = createEmitter<SdkContextEvents>();
 
   const sdk = () =>
-    ({ engine: scene.engine, operations: { dispatch } }) as unknown as SdkContextValue;
+    ({ engine: scene.engine, events, operations: { dispatch } }) as unknown as SdkContextValue;
   const respond = (ok: boolean) =>
     ({ ok, status: ok ? 200 : 404, arrayBuffer: async () => new ArrayBuffer(1) }) as Response;
 
   beforeEach(() => {
     scene = createScene();
+    events = createEmitter<SdkContextEvents>();
     disk.clear();
     disk.set(BUTTON_COMPOSITE, new Uint8Array([7]));
     importAsset = vi.fn<(request: ImportRequest) => Promise<object>>().mockImplementation(write);
@@ -129,6 +133,88 @@ describe('smart item updates', () => {
     expect(updated).toEqual([]);
     expect(importAsset).not.toHaveBeenCalled();
     expect(scene.get(button, EditorComponentNames.Script)).toBeNull();
+  });
+
+  it('should let go of the response of a file that fails to download', async () => {
+    const cancel = vi.fn<() => Promise<void>>().mockResolvedValue();
+    fetchMock.mockResolvedValue({ ok: false, status: 500, body: { cancel } } as never);
+    scene.place(NEW_SIGN, OLD_SIGN);
+    await updateItems(sdk(), dataLayer(), await scene.find(NEW_SIGN));
+
+    expect(cancel).toHaveBeenCalledTimes(Object.keys(NEW_SIGN.contents).length);
+  });
+
+  it.each(['../evil.ts', 'a/../../evil.ts', '/evil.ts', '\\evil.ts', 'a\\..\\evil.ts'])(
+    'should leave an item as it is when it has a file outside its folder: %s',
+    async path => {
+      const sign = { ...NEW_SIGN, contents: { ...NEW_SIGN.contents, [path]: 'hash' } };
+      scene.place(sign, OLD_SIGN);
+
+      expect(await updateItems(sdk(), dataLayer(), await scene.find(sign))).toEqual([]);
+      expect(importAsset).not.toHaveBeenCalled();
+    },
+  );
+
+  describe('when the scene changes while the files are written', () => {
+    const changeDuringWrite = (change: () => void) =>
+      importAsset.mockImplementationOnce(async request => {
+        change();
+        events.emit('change', {} as never);
+        return write(request);
+      });
+
+    it('should keep the edit', async () => {
+      const root = scene.place(NEW_SIGN, OLD_SIGN);
+      const text = childOf(scene.engine, root);
+      changeDuringWrite(() =>
+        scene.set(text, 'core::TextShape', { text: 'Edited meanwhile', fontSize: 2 }),
+      );
+      await updateItems(sdk(), dataLayer(), await scene.find(NEW_SIGN));
+
+      expect(scene.get(text, 'core::TextShape')).toMatchObject({
+        text: 'Edited meanwhile',
+        fontSize: 3,
+      });
+    });
+
+    it('should not bring back an item that was deleted', async () => {
+      const deleted = scene.place(NEW_BUTTON, OLD_BUTTON);
+      const kept = scene.place(NEW_SIGN, OLD_SIGN);
+      changeDuringWrite(() => scene.engine.removeEntity(deleted));
+      const updated = await updateItems(sdk(), dataLayer(), await scene.find(NEW_BUTTON, NEW_SIGN));
+
+      expect(updated.map(({ root }) => root)).toEqual([kept]);
+      expect(scene.get(deleted, EditorComponentNames.SmartItem)).toBeNull();
+      expect(scene.get(deleted, EditorComponentNames.Script)).toBeNull();
+    });
+
+    it('should put the files back when no item is left', async () => {
+      const deleted = scene.place(NEW_BUTTON, OLD_BUTTON);
+      const diskBefore = new Map(disk);
+      changeDuringWrite(() => scene.engine.removeEntity(deleted));
+
+      expect(await updateItems(sdk(), dataLayer(), await scene.find(NEW_BUTTON))).toEqual([]);
+      expect(disk).toEqual(diskBefore);
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+  });
+
+  it('should put the files back before the scene, so that one undo step has both', async () => {
+    scene.place(NEW_BUTTON, OLD_BUTTON);
+    const steps: string[] = [];
+    importAsset.mockImplementation(async request => {
+      steps.push('files');
+      return write(request);
+    });
+    dispatch.mockImplementation(async () => {
+      steps.push('scene');
+      if (steps.length === 2) throw new Error('no host');
+    });
+
+    await expect(updateItems(sdk(), dataLayer(), await scene.find(NEW_BUTTON))).rejects.toThrow(
+      'no host',
+    );
+    expect(steps).toEqual(['files', 'scene', 'files', 'scene']);
   });
 
   it('should have nothing to do the second time', async () => {

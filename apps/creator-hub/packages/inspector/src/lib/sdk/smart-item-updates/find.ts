@@ -20,7 +20,7 @@ export type PlacedItem = {
   /** Where its files are, e.g. `assets/asset-packs/red_button`. */
   folder: string;
   version: number;
-  /** The composite it was placed from, or null when the scene no longer has it. */
+  /** The composite it was placed from, or null when the scene doesn't have it. */
   placedFrom: AssetComposite | null;
 };
 
@@ -182,9 +182,12 @@ export async function findOutdatedItems(
     if (!parts.includes(entity)) continue;
     for (const part of parts) partOfItem.add(part);
 
-    const version = SmartItem.getOrNull(root)?.version ?? placedFrom?.version ?? UNRECORDED_VERSION;
+    const folderVersion = placedFrom?.version ?? UNRECORDED_VERSION;
+    const version = SmartItem.getOrNull(root)?.version ?? folderVersion;
     if (version >= (asset.version ?? UNRECORDED_VERSION)) continue;
-    outdated.push({ root, asset, folder, version, placedFrom });
+    // The folder keeps the composite of its older copies, whose defaults are not those of this one.
+    const isPlacedFrom = version === folderVersion;
+    outdated.push({ root, asset, folder, version, placedFrom: isPlacedFrom ? placedFrom : null });
   }
   return outdated;
 }

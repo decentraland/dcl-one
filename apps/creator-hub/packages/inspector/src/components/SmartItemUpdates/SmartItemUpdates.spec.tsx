@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   findNotices: vi.fn(),
   HalfUpdatedError: class extends Error {},
   updateItems: vi.fn(),
+  getDataLayerInterface: vi.fn(),
   notifySmartItems: vi.fn(),
   dispatch: vi.fn(),
   sdk: {
@@ -29,7 +30,7 @@ vi.mock('../../lib/rpc/scene', () => ({
 }));
 vi.mock('../../redux/data-layer', () => ({
   getAssetCatalog: () => 'get-asset-catalog',
-  getDataLayerInterface: () => ({}),
+  getDataLayerInterface: mocks.getDataLayerInterface,
 }));
 vi.mock('../../redux/hooks', () => ({ useAppDispatch: () => mocks.dispatch }));
 vi.mock('../../lib/sdk/smart-item-updates', () => ({
@@ -63,6 +64,7 @@ describe('SmartItemUpdates', () => {
   beforeEach(() => {
     mocks.sdk.components.Scene.has.mockReturnValue(true);
     mocks.notifySmartItems.mockResolvedValue(undefined);
+    mocks.getDataLayerInterface.mockReturnValue({});
     mocks.findUpdatableItems.mockResolvedValue(ITEMS);
     mocks.updateItems.mockImplementation(async (_sdk, _dataLayer, items) => items);
     mocks.findNotices.mockResolvedValue([]);
@@ -148,6 +150,24 @@ describe('SmartItemUpdates', () => {
     confirm();
 
     await waitFor(() => expect(notices().at(-1)).toMatchObject({ status: 'half-updated' }));
+  });
+
+  it('should say so when no item is outdated anymore', async () => {
+    await open();
+    mocks.findUpdatableItems.mockResolvedValue([]);
+    requestSmartItemUpdate();
+
+    await waitFor(() => expect(notices().at(-1)).toEqual({ status: 'up-to-date', count: 0 }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('should say that the update failed when it can not reach the scene', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await open();
+    mocks.getDataLayerInterface.mockReturnValue(null);
+    requestSmartItemUpdate();
+
+    await waitFor(() => expect(notices().at(-1)).toMatchObject({ status: 'failed' }));
   });
 
   it('should leave the scene as it is on Cancel', async () => {
