@@ -1,10 +1,35 @@
+import { encodeFunctionData } from "viem";
 import { describe, expect, it } from "vitest";
 
-import { describeRequest } from "./auth-request-telemetry";
+import { MANA_ABI } from "./auth-relay-abis";
+import {
+  acceptCall,
+  BUYER,
+  creditsCall,
+  creditsTypedData,
+  MARKETPLACE_V3,
+  NOW_SECONDS,
+  POLYGON_MANA,
+} from "./auth-credits-fixtures";
+import { describeRequest, type DescribeContext } from "./auth-request-telemetry";
 import type { TransactionRoute } from "./auth-request-route";
 
-const ACCOUNT = "0x1234567890abcdef1234567890abcdef12345678";
+// The values these tests expect are upstream's, from auth@e081cc6 classifyRequest.spec.ts and describeClassification:
+// registry contract names, `tip` and `gift_candidate`, and the recognition statuses and reasons.
 const TO = "0xfef5c99885c3036e591b6e6db52482891834a5f4";
+const ETHEREUM_MARKETPLACE_V3 = "0x0f11d0d1671519683bd48abf3dbe779e300941cd";
+const OTHER = "0x9999999999999999999999999999999999999999";
+
+function context(overrides: Partial<DescribeContext> = {}): DescribeContext {
+  return {
+    signer: BUYER,
+    relayChainId: 137,
+    isWithoutCode: async () => true,
+    isCollection: async () => false,
+    nowSeconds: NOW_SECONDS,
+    ...overrides,
+  };
+}
 
 const relayed = (kind: "mana" | "collection", functionName: string) =>
   ({
@@ -15,47 +40,159 @@ const relayed = (kind: "mana" | "collection", functionName: string) =>
     data: "0xa9059cbb",
   }) as unknown as TransactionRoute;
 
-const plain = { transfer: null, credits: null } as const;
+const wallet = { kind: "wallet" } as const;
+const send = (tx: Record<string, unknown>, route: TransactionRoute = wallet, ctx = context()) =>
+  describeRequest({ method: "eth_sendTransaction", params: [{ from: BUYER, ...tx }], route }, ctx);
+const signTyped = (typedData: unknown, ctx = context()) =>
+  describeRequest({ method: "eth_signTypedData_v4", params: [BUYER, JSON.stringify(typedData)], route: null }, ctx);
 
-describe("describeRequest", () => {
-  it("names a relayed Decentraland call by its contract and function, and its tip or gift screen", () => {
-    expect(
-      describeRequest({ method: "eth_sendTransaction", params: [], route: relayed("mana", "transfer"), transfer: "tip", credits: null }),
-    ).toEqual({ kind: "dcl_transaction", contractName: "MANA", functionName: "transfer", relayed: true, branded: "tip" });
-    expect(
-      describeRequest({ method: "eth_sendTransaction", params: [], route: relayed("collection", "safeTransferFrom"), ...plain }),
-    ).toEqual({ kind: "dcl_transaction", contractName: "Collection", functionName: "safeTransferFrom", relayed: true, branded: null });
+/** A MetaTransaction as decentraland-transactions builds one for a `functionSignature` contract. */
+function metaTransaction(verifyingContract: string, functionSignature: string, { chainId = 137, from = BUYER } = {}) {
+  return {
+    types: {
+      EIP712Domain: [
+        { name: "name", type: "string" },
+        { name: "version", type: "string" },
+        { name: "verifyingContract", type: "address" },
+        { name: "salt", type: "bytes32" },
+      ],
+      MetaTransaction: [
+        { name: "nonce", type: "uint256" },
+        { name: "from", type: "address" },
+        { name: "functionSignature", type: "bytes" },
+      ],
+    },
+    domain: {
+      name: "Decentraland MANA(PoS)",
+      version: "1",
+      verifyingContract,
+      salt: `0x${chainId.toString(16).padStart(64, "0")}`,
+    },
+    primaryType: "MetaTransaction",
+    message: { nonce: 1, from, functionSignature },
+  };
+}
+
+const manaTransfer = encodeFunctionData({ abi: MANA_ABI, functionName: "transfer", args: [OTHER, 10n ** 18n] });
+
+describe("describeRequest: a transaction", () => {
+  it("names a relayed call by upstream's contract name, and brands it from the call alone", async () => {
+    expect(await send({}, relayed("mana", "transfer"))).toEqual({
+      kind: "dcl_transaction",
+      contractName: "MANAToken",
+      functionName: "transfer",
+      relayed: true,
+      branded: "tip",
+    });
+    expect(await send({}, relayed("collection", "safeTransferFrom"))).toEqual({
+      kind: "dcl_transaction",
+      contractName: "ERC721CollectionV2",
+      functionName: "safeTransferFrom",
+      relayed: true,
+      branded: "gift_candidate",
+    });
   });
 
-  it("tells a call to another contract from a plain transfer, both handed to the wallet", () => {
-    const wallet = { kind: "wallet" } as const;
-    expect(
-      describeRequest({ method: "eth_sendTransaction", params: [{ from: ACCOUNT, to: TO, data: "0xa9059cbb" }], route: wallet, ...plain }),
-    ).toEqual({ kind: "unknown_transaction", reason: "unknown_contract" });
-    expect(
-      describeRequest({ method: "eth_sendTransaction", params: [{ from: ACCOUNT, to: TO, value: "0x1", data: "0x" }], route: wallet, ...plain }),
-    ).toEqual({ kind: "native_transfer" });
+  it("calls a plain transfer one only to an address confirmed without code", async () => {
+    expect(await send({ to: TO, value: "0x1" })).toEqual({ kind: "native_transfer" });
+    expect(await send({ to: TO, value: "0x1" }, wallet, context({ isWithoutCode: async () => false }))).toEqual({
+      kind: "unknown_transaction",
+      reason: "unverified_recipient",
+    });
+    const unavailable = context({ isWithoutCode: async () => Promise.reject(new Error("rpc down")) });
+    expect(await send({ to: TO, value: "0x1" }, wallet, unavailable)).toEqual({
+      kind: "unknown_transaction",
+      reason: "unverified_recipient",
+    });
   });
 
-  it("names a credits purchase by how the page could show it", () => {
-    const purchase = (credits: "screen" | "generic" | "refused") =>
-      describeRequest({ method: "eth_signTypedData_v4", params: [ACCOUNT, "{}"], route: null, transfer: null, credits });
-    expect(purchase("screen")).toEqual({
+  it("names another Decentraland contract the wallet sends to as not relayed, and any other as unknown", async () => {
+    expect(await send({ to: ETHEREUM_MARKETPLACE_V3, data: acceptCall(), chainId: "0x1" })).toEqual({
+      kind: "dcl_transaction",
+      contractName: "OffChainMarketplaceV3",
+      functionName: "accept",
+      relayed: false,
+      branded: null,
+    });
+    expect(await send({ to: TO, data: "0xa9059cbb" })).toEqual({ kind: "unknown_transaction", reason: "unknown_contract" });
+  });
+});
+
+describe("describeRequest: typed data", () => {
+  it("names a credits purchase recognized from its bytes, whatever the page could check of its charge", async () => {
+    expect(await signTyped(creditsTypedData())).toEqual({
       kind: "dcl_meta_transaction",
       contractName: "CreditsManager",
       functionName: "useCredits",
       credits: "recognized",
     });
-    expect(purchase("generic")).toMatchObject({ credits: "unverified" });
-    expect(purchase("refused")).toMatchObject({ credits: "refused" });
   });
 
-  it("names any other signature by its kind, and nothing of what it signs", () => {
-    expect(describeRequest({ method: "personal_sign", params: ["0x48656c6c6f", ACCOUNT], route: null, ...plain })).toEqual({
-      kind: "personal_sign",
+  it("names a credits call that isn't a purchase the screen stands in for by upstream's reason", async () => {
+    expect(await signTyped(creditsTypedData(creditsCall({ customExternalCallSignature: "0x1234" })))).toMatchObject({
+      credits: "custom_external_call",
     });
-    expect(describeRequest({ method: "eth_signTypedData_v4", params: [ACCOUNT, "{}"], route: null, ...plain })).toEqual({
-      kind: "unknown_typed_data",
+    expect(await signTyped(creditsTypedData(creditsCall({ maxUncreditedValue: 1n })))).toMatchObject({
+      credits: "own_wallet_spend",
+    });
+  });
+
+  it("describes nothing for a credits MetaTransaction upstream refuses: another account's", async () => {
+    expect(await signTyped(creditsTypedData(creditsCall(), OTHER))).toBeNull();
+  });
+
+  it("names a MetaTransaction for another Decentraland contract with credits unrelated", async () => {
+    expect(await signTyped(metaTransaction(POLYGON_MANA, manaTransfer))).toEqual({
+      kind: "dcl_meta_transaction",
+      contractName: "MANAToken",
+      functionName: "transfer",
+      credits: "unrelated",
+    });
+  });
+
+  it("names a MetaTransaction for a factory collection by the collection template", async () => {
+    const collection = "0x00000000000000000000000000000000000c011e";
+    const ctx = context({ isCollection: async (address) => address.toLowerCase() === collection });
+    expect(await signTyped(metaTransaction(collection, manaTransfer), ctx)).toMatchObject({
+      kind: "dcl_meta_transaction",
+      contractName: "ERC721CollectionV2",
+      credits: "unrelated",
+    });
+    const unavailable = context({ isCollection: async () => Promise.reject(new Error("rpc down")) });
+    expect(await signTyped(metaTransaction(collection, manaTransfer), unavailable)).toBeNull();
+  });
+
+  it("gives upstream's reason for a MetaTransaction Decentraland doesn't recognize", async () => {
+    expect(await signTyped(metaTransaction(TO, manaTransfer))).toEqual({
+      kind: "unknown_meta_transaction",
+      reason: "unknown_contract",
+    });
+    expect(await signTyped(metaTransaction(TO, manaTransfer, { chainId: 1 }))).toEqual({
+      kind: "unknown_meta_transaction",
+      reason: "other_chain",
+    });
+    expect(await signTyped(metaTransaction(TO, manaTransfer, { from: OTHER }))).toEqual({
+      kind: "unknown_meta_transaction",
+      reason: "from_mismatch",
+    });
+  });
+
+  it("names any other typed data and a personal message by their kind alone", async () => {
+    expect(await signTyped({ primaryType: "Mail", types: {}, domain: {}, message: {} })).toEqual({ kind: "unknown_typed_data" });
+    expect(await signTyped("not json")).toEqual({ kind: "unknown_typed_data" });
+    expect(
+      await describeRequest({ method: "personal_sign", params: ["0x48656c6c6f", BUYER], route: null }, context()),
+    ).toEqual({ kind: "personal_sign" });
+  });
+
+  it("is read on the relay chain of the site: Amoy on the development environment", async () => {
+    expect(await signTyped(creditsTypedData(creditsCall(), BUYER, 80002), context({ relayChainId: 80002 }))).toMatchObject({
+      contractName: "CreditsManager",
+    });
+    // Polygon's MANA is no contract on Amoy: unrecognized there.
+    expect(await signTyped(metaTransaction(MARKETPLACE_V3, manaTransfer, { chainId: 80002 }), context({ relayChainId: 80002 }))).toEqual({
+      kind: "unknown_meta_transaction",
+      reason: "unknown_contract",
     });
   });
 });

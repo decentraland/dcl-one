@@ -519,6 +519,18 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
       switch (outcome.kind) {
         case "ready": {
           tracker.interaction(outcome.request.method);
+          // Described from the request alone, as upstream classifies it, and on its own: the reviews below don't wait.
+          void describeRequest(
+            { method: outcome.request.method, params: outcome.request.params, route: outcome.route },
+            {
+              signer: outcome.request.sender ?? String(outcome.request.params[0] ?? ""),
+              relayChainId,
+              isWithoutCode: async (address, chainId) => (await rpc(chainId, "eth_getCode", [address, "latest"])) === "0x",
+              isCollection: (address, chainId) => isDecentralandCollection(address, chainId, rpc),
+            },
+          ).then((summary) => {
+            if (summary && !cancelled) tracker.classified(summary);
+          });
           const review =
             outcome.route?.kind === "relayed"
               ? await transferReview(outcome.route, outcome.request.sender ?? null, {
@@ -541,15 +553,6 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
                 })
               : null;
           if (cancelled) return;
-          tracker.classified(
-            describeRequest({
-              method: outcome.request.method,
-              params: outcome.request.params,
-              route: outcome.route,
-              transfer: review?.kind ?? null,
-              credits: purchase?.kind ?? null,
-            }),
-          );
           if (purchase?.kind === "refused") {
             // The ledger confirmed the credit debits something this purchase doesn't say, or the purchase stopped being one
             // this page signs (its credit or listing expired since loading): refused, and the app is told.

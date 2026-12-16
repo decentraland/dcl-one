@@ -1,61 +1,274 @@
-// from: auth@e081cc6:src/components/Pages/RequestPage/classifyRequest.ts (describeClassification, the kinds and reasons).
+// from: auth@e081cc6:src/components/Pages/RequestPage/classifyRequest.ts (classifyTransaction, classifyTypedData,
+//       describeClassification: the kinds, reasons and branding), src/shared/auth/metaTransactionTypedData.ts (the two
+//       MetaTransaction structs, parseChainId), src/shared/auth/decentralandContracts.ts (the registry lookup by chain).
 // decentraland/auth is Apache-2.0.
-// What `Request classified` says of a request, in upstream's kinds, from what this page decided once it loaded it: where
-// its transaction goes (auth-request-route.ts), the tip or gift screen (auth-transfer.ts) and the credits purchase
-// (auth-credits-review.ts). Kinds, contract and function names and reasons only, never a payload or an address.
+// What `Request classified` says of a request, in upstream's words: read off the request alone, as upstream's classifier
+// reads it, never off what the page then shows (a tip's place or a gift's item that couldn't be fetched, a credits
+// purchase whose charge couldn't be checked), so the same request is described the same way on both sites. Kinds,
+// registry contract names, function names, statuses and reasons only, never a payload or an address. Analytics only:
+// nothing here decides what the page shows, signs or sends.
+import type { Abi } from "viem";
+
 import type { RequestSummary } from "@/features/auth/telemetry";
+import { ContractName, getContract, replacedCreditsManager } from "@/data/lib/creators/chain/contracts";
+import { COLLECTION_STORE_ABI, CREDITS_MANAGER_ABI, MARKETPLACE_ABI } from "@shop/checkout/chain/abi";
 
-import type { TransactionRoute } from "./auth-request-route";
+import { COLLECTION_ABI, MANA_ABI } from "./auth-relay-abis";
+import { creditsManager, readCreditsMetaTransaction, recognizeCreditsPurchase } from "./auth-credits-purchase";
+import { AMOY, decodeCanonicalCall, POLYGON } from "./auth-relay-contracts";
+import { buildTransactionParams, isRecord } from "./auth-request-params";
+import { RefusedDecentralandCall, type TransactionRoute } from "./auth-request-route";
 
-/** What the credits review made of a typed-data request: its screen, the generic card, a refusal, or not a purchase. */
-export type CreditsVerdict = "screen" | "generic" | "refused" | null;
+const ETHEREUM = 1;
+const SEPOLIA = 11155111;
+/** The chains upstream reviews a call on, and so the only ones a Decentraland contract is looked up on. */
+const SUPPORTED_CHAINS: readonly number[] = [ETHEREUM, SEPOLIA, POLYGON, AMOY];
 
-const CONTRACT_NAMES = { mana: "MANA", collection: "Collection" } as const;
+/** Upstream's registry names for the two contracts the page relays to. */
+const RELAYED_CONTRACT_NAMES = { mana: "MANAToken", collection: "ERC721CollectionV2" } as const;
+/** Upstream's branding: a relayed MANA transfer may be a tip, a relayed collection transfer a gift. */
+const RELAYED_BRANDING = { mana: "tip", collection: "gift_candidate" } as const;
 
-/** Upstream's `credits` value: a purchase the page shows as one is `recognized`, any other its reason. */
-const CREDITS_STATUS: Record<Exclude<CreditsVerdict, null>, string> = {
-  screen: "recognized",
-  generic: "unverified",
-  refused: "refused",
+type KnownContract = { name: string; abi: Abi };
+
+/**
+ * Fuller ABIs than the registry's, which holds only the functions this site calls itself: a call to one of these
+ * contracts is named by its function wherever one of them declares it.
+ */
+const FULLER_ABIS: Partial<Record<string, Abi>> = {
+  MANAToken: MANA_ABI,
+  CreditsManager: CREDITS_MANAGER_ABI as Abi,
+  CollectionStore: COLLECTION_STORE_ABI as Abi,
+  OffChainMarketplace: MARKETPLACE_ABI as Abi,
+  OffChainMarketplaceV2: MARKETPLACE_ABI as Abi,
+  OffChainMarketplaceV3: MARKETPLACE_ABI as Abi,
 };
 
-function hasCallData(params: unknown[]): boolean {
-  const tx = params[0];
-  if (!tx || typeof tx !== "object") return false;
-  const data = (tx as { data?: unknown; input?: unknown }).data ?? (tx as { input?: unknown }).input;
-  return typeof data === "string" && data !== "" && data !== "0x";
+/** A known contract's call, read against its fuller ABI first, then the registry's. */
+function decodeKnownCall(contract: KnownContract, data: string) {
+  const fuller = FULLER_ABIS[contract.name];
+  return (fuller && decodeCanonicalCall(fuller, data)) || decodeCanonicalCall(contract.abi, data);
 }
 
-export function describeRequest(request: {
-  method: string;
-  params: unknown[];
-  route: TransactionRoute | null;
-  transfer: "tip" | "gift" | null;
-  credits: CreditsVerdict;
-}): RequestSummary {
-  const { method, params, route, transfer, credits } = request;
+export type DescribeContext = {
+  /** The account the request is for. */
+  signer: string;
+  /** The chain this site relays meta-transactions on (relayChainFor). */
+  relayChainId: number;
+  /** Whether `address` has no code on `chainId`, read from a trusted RPC. */
+  isWithoutCode: (address: string, chainId: number) => Promise<boolean>;
+  /** Whether a Decentraland collection factory deployed `address` on `chainId`. */
+  isCollection: (address: string, chainId: number) => Promise<boolean>;
+  /** Now, in unix seconds, for a credits purchase's expiry. */
+  nowSeconds?: number;
+};
+
+/** The Decentraland contract this site's registry has at `address` on `chainId`, by upstream's name; null if none. */
+function registryContract(address: string, chainId: number): KnownContract | null {
+  const wanted = address.toLowerCase();
+  if (replacedCreditsManager(chainId) === wanted) return { name: ContractName.CreditsManager, abi: [] };
+  for (const name of Object.keys(ContractName) as ContractName[]) {
+    try {
+      const contract = getContract(name, chainId);
+      if (contract.address.toLowerCase() === wanted) return { name, abi: contract.abi as Abi };
+    } catch {
+      // Not deployed on this chain.
+    }
+  }
+  return null;
+}
+
+/**
+ * The Decentraland contract at `address` on `chainId`: the registry, then, on the relay chain alone, a factory
+ * collection. Throws when the collection lookup couldn't answer: upstream classifies nothing then.
+ */
+async function knownContract(address: string, chainId: number, context: DescribeContext): Promise<KnownContract | null> {
+  const known = registryContract(address, chainId);
+  if (known || chainId !== context.relayChainId) return known;
+  return (await context.isCollection(address, chainId)) ? { name: "ERC721CollectionV2", abi: COLLECTION_ABI as Abi } : null;
+}
+
+/** A positive chain id from a domain field (hex or decimal string, number or bigint). */
+function parseChainId(value: unknown): number | undefined {
+  if (typeof value !== "string" && typeof value !== "number" && typeof value !== "bigint") return undefined;
+  try {
+    const parsed = Number(BigInt(value));
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The chain an `eth_sendTransaction` names, or null. */
+function requestedChain(transaction: unknown): number | null {
+  return isRecord(transaction) ? (parseChainId(transaction.chainId) ?? null) : null;
+}
+
+const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
+const CALLDATA_RE = /^0x([0-9a-fA-F]{2})*$/;
+/** The two MetaTransaction structs a Decentraland contract hashes, by the field that carries the call. */
+const META_TRANSACTION_SCHEMAS = ["functionSignature", "functionData"].map((calldataField) => ({
+  calldataField,
+  fields: [
+    { name: "nonce", type: "uint256" },
+    { name: "from", type: "address" },
+    { name: calldataField, type: "bytes" },
+  ],
+}));
+
+/**
+ * The call a well-formed MetaTransaction carries: its calldata, sender, contract and chain; null when it isn't shaped as
+ * a Decentraland contract signs one. Lighter than upstream's check, which also hashes the payload: telling a
+ * MetaTransaction from other typed data is all the description needs.
+ */
+function readMetaTransaction(typedData: Record<string, unknown>) {
+  const { types, domain, message } = typedData;
+  if (!isRecord(types) || !isRecord(domain) || !isRecord(message)) return null;
+  const declared = types.MetaTransaction;
+  const schema = META_TRANSACTION_SCHEMAS.find(
+    ({ fields }) =>
+      Array.isArray(declared) &&
+      declared.length === fields.length &&
+      fields.every((field, i) => isRecord(declared[i]) && declared[i].name === field.name && declared[i].type === field.type),
+  );
+  if (!schema) return null;
+  const keys = Object.keys(message);
+  if (keys.length !== schema.fields.length || schema.fields.some(({ name }) => !keys.includes(name))) return null;
+  const calldata = message[schema.calldataField];
+  const { from } = message;
+  const { verifyingContract } = domain;
+  if (typeof calldata !== "string" || calldata.length < 10 || !CALLDATA_RE.test(calldata)) return null;
+  if (typeof from !== "string" || !ADDRESS_RE.test(from)) return null;
+  if (typeof verifyingContract !== "string" || !ADDRESS_RE.test(verifyingContract)) return null;
+  const fromSalt = parseChainId(domain.salt);
+  const fromChainId = parseChainId(domain.chainId);
+  if (fromSalt !== undefined && fromChainId !== undefined && fromSalt !== fromChainId) return null;
+  const chainId = fromSalt ?? fromChainId;
+  if (chainId === undefined) return null;
+  return { calldata, from, verifyingContract, chainId };
+}
+
+async function describeTransaction(
+  params: unknown[],
+  route: TransactionRoute | null,
+  context: DescribeContext,
+): Promise<RequestSummary | null> {
   if (route?.kind === "relayed") {
     return {
       kind: "dcl_transaction",
-      contractName: CONTRACT_NAMES[route.contract.kind],
+      contractName: RELAYED_CONTRACT_NAMES[route.contract.kind],
       functionName: route.call.functionName,
       relayed: true,
-      branded: transfer,
+      branded: RELAYED_BRANDING[route.contract.kind],
     };
   }
-  if (method === "eth_sendTransaction") {
-    // Every other transaction goes to the wallet as it is: to a contract this page doesn't relay, or a plain transfer.
-    return hasCallData(params) ? { kind: "unknown_transaction", reason: "unknown_contract" } : { kind: "native_transfer" };
+  const [{ to, data }] = buildTransactionParams(params);
+  // The chain the wallet sends on: the one the request names, or, as upstream without a wallet's chain, the relay chain.
+  const chainId = requestedChain(params[0]) ?? context.relayChainId;
+  if (data === "0x") {
+    // Empty calldata still runs a contract's receive function: only an address confirmed without code is a plain transfer.
+    const withoutCode = await context.isWithoutCode(to, chainId).catch(() => false);
+    return withoutCode ? { kind: "native_transfer" } : { kind: "unknown_transaction", reason: "unverified_recipient" };
+  }
+  // Another Decentraland contract than the two the page relays to: the page hands its call to the wallet, as it is.
+  const known =
+    (chainId !== context.relayChainId ? registryContract(to, chainId) : null) ?? registryContract(to, context.relayChainId);
+  if (!known) return { kind: "unknown_transaction", reason: "unknown_contract" };
+  const call = decodeKnownCall(known, data);
+  return {
+    kind: "dcl_transaction",
+    contractName: known.name,
+    // A function none of the ABIs here declares is named by nobody.
+    functionName: call?.functionName ?? null,
+    relayed: false,
+    branded: null,
+  };
+}
+
+async function describeTypedData(params: unknown[], method: string, context: DescribeContext): Promise<RequestSummary | null> {
+  const param = params[1];
+  let parsed: unknown = param;
+  if (typeof param === "string") {
+    try {
+      parsed = JSON.parse(param);
+    } catch {
+      parsed = null;
+    }
+  }
+  if (!isRecord(parsed) || parsed.primaryType !== "MetaTransaction") return { kind: "unknown_typed_data" };
+
+  // A CreditsManager's MetaTransaction, read as the page reads it: a purchase recognized from the bytes, or why not.
+  let credits: ReturnType<typeof readCreditsMetaTransaction>;
+  try {
+    credits = readCreditsMetaTransaction(parsed, context.signer.toLowerCase(), context.relayChainId, method);
+  } catch (err) {
+    // Aimed at the CreditsManager but not as it hashes a MetaTransaction: refused, as upstream refuses it unclassified.
+    if (err instanceof RefusedDecentralandCall) return null;
+    throw err;
   }
   if (credits) {
+    const manager = creditsManager(context.relayChainId);
+    const recognition = recognizeCreditsPurchase(manager?.address ?? "", credits, {
+      signer: context.signer.toLowerCase(),
+      chainId: context.relayChainId,
+      nowSeconds: context.nowSeconds ?? Date.now() / 1000,
+    });
     return {
       kind: "dcl_meta_transaction",
-      contractName: "CreditsManager",
-      functionName: "useCredits",
-      credits: CREDITS_STATUS[credits],
+      contractName: ContractName.CreditsManager,
+      functionName: credits.functionName,
+      credits: recognition.status === "recognized" ? "recognized" : recognition.reason,
     };
   }
-  if (method === "personal_sign") return { kind: "personal_sign" };
-  if (method.startsWith("eth_signTypedData")) return { kind: "unknown_typed_data" };
-  return { kind: method };
+
+  const domain = isRecord(parsed.domain) ? parsed.domain : {};
+  const claimed = typeof domain.verifyingContract === "string" && ADDRESS_RE.test(domain.verifyingContract) ? domain.verifyingContract : null;
+  const claimedChain = parseChainId(domain.salt) ?? parseChainId(domain.chainId) ?? null;
+  let known: KnownContract | null = null;
+  if (claimed) {
+    const chains =
+      claimedChain === null
+        ? [...SUPPORTED_CHAINS.filter((id) => id !== context.relayChainId), context.relayChainId]
+        : claimedChain !== context.relayChainId
+          ? [claimedChain, context.relayChainId]
+          : [context.relayChainId];
+    for (const chainId of chains) {
+      known = await knownContract(claimed, chainId, context);
+      if (known) break;
+    }
+  }
+  const meta = readMetaTransaction(parsed);
+  // Not shaped as a Decentraland MetaTransaction: upstream refuses one for a known contract, and shows any other raw.
+  if (!meta) return known ? null : { kind: "unknown_typed_data" };
+  const unknown = (reason: string): RequestSummary | null => (known ? null : { kind: "unknown_meta_transaction", reason });
+  if (meta.chainId !== context.relayChainId) return unknown("other_chain");
+  if (meta.from.toLowerCase() !== context.signer.toLowerCase()) return unknown("from_mismatch");
+  if (!known) return { kind: "unknown_meta_transaction", reason: "unknown_contract" };
+  const call = decodeKnownCall(known, meta.calldata);
+  if (call?.forwardsCall) return null;
+  return {
+    kind: "dcl_meta_transaction",
+    contractName: known.name,
+    functionName: call?.functionName ?? null,
+    credits: "unrelated",
+  };
+}
+
+/**
+ * Upstream's `Request classified` facts for a request the page loaded; null where upstream would have refused it
+ * unclassified, or a lookup it needs couldn't answer.
+ */
+export async function describeRequest(
+  request: { method: string; params: unknown[]; route: TransactionRoute | null },
+  context: DescribeContext,
+): Promise<RequestSummary | null> {
+  const { method, params, route } = request;
+  try {
+    if (method === "eth_sendTransaction") return await describeTransaction(params, route, context);
+    if (method === "eth_signTypedData_v3" || method === "eth_signTypedData_v4") return await describeTypedData(params, method, context);
+    if (method === "personal_sign") return { kind: "personal_sign" };
+    return { kind: method };
+  } catch {
+    return null;
+  }
 }
