@@ -88,13 +88,12 @@ pub(super) fn set_jump_url_source(raw: &mut Map<String, Value>, generated: bool)
     raw.insert(JUMP_URL_SOURCE.into(), json!(source));
 }
 
-/// Recognize stored provenance, with exact URL matching for older records.
-pub(super) fn is_generated_target(base: &str, event: &Map<String, Value>, value: &str) -> bool {
+/// Use stored provenance, or an exact match for a known legacy-generated URL.
+pub(super) fn is_generated_target(event: &Map<String, Value>, value: &str) -> bool {
     match text(event, JUMP_URL_SOURCE) {
         Some(source) => source == "generated",
         None => {
-            value == target(base, event)
-                || value == target(LEGACY_JUMP_BASE, event)
+            value == target(LEGACY_JUMP_BASE, event)
                 || legacy_targets(event).iter().any(|old| old == value)
         }
     }
@@ -113,7 +112,7 @@ pub(super) fn refresh_target(
             set_jump_url_source(raw, true);
         }
         Some(value) if text(previous, "url") != Some(value) => set_jump_url_source(raw, false),
-        Some(value) if is_generated_target(base, previous, value) => {
+        Some(value) if is_generated_target(previous, value) => {
             let next = target(base, raw);
             if next != target(base, previous) {
                 raw.insert("url".into(), json!(next));
@@ -431,7 +430,6 @@ mod tests {
             "https://node.example.org/gateway/jump/events?position=0%2C0&realm=hello.dcl.eth%26position%3D1%2C2"
         );
         for url in [
-            doc["url"].as_str().unwrap(),
             "https://decentraland.org/jump/events?position=0%2C0&realm=hello.dcl.eth%26position%3D1%2C2",
             "https://decentraland.org/play/?realm=hello.dcl.eth%26position%3D1%2C2",
             "https://decentraland.org/play/?realm=hello.dcl.eth&position=1,2",
@@ -439,6 +437,7 @@ mod tests {
             let mut previous = doc.as_object().unwrap().clone();
             previous.insert("url".into(), json!(url));
             let mut edited = previous.clone();
+            edited.insert("name".into(), json!("Renamed world"));
             refresh_target(BASE, &mut edited, &previous);
             assert_eq!(edited["url"], url);
             edited.insert("server".into(), json!("new.dcl.eth&position=3,4"));
@@ -495,6 +494,7 @@ mod tests {
             "https://decentraland.org/jump/events?position=0%2C0&other=custom",
             "https://decentraland.org/jump-lookalike/events?position=0%2C0",
             "https://node.example.org.example.net/jump/events?position=0%2C0",
+            "https://node.example.org/jump/events?position=0%2C0",
         ] {
             let before = Map::from_iter([("url".into(), json!(url))]);
             let mut edited = before.clone();

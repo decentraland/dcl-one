@@ -197,8 +197,7 @@ pub struct Settings {
     pub snapshot_score_url: Option<String>,
     /// `EVENTS_BASE_URL`: the events site the sitemaps point at.
     pub events_base_url: String,
-    /// `JUMP_IN_SITE_URL`: the jump-in site the event notifications and the
-    /// Slack notices link to (`Notifications/index.ts:18`, `Slack/utils.ts:13`).
+    /// Effective Jump base for newly authored event targets and notifications.
     pub jump_in_site_url: String,
     /// Backend asset mount derived from the node public URL, never the events website.
     pub events_asset_base_url: String,
@@ -553,7 +552,6 @@ impl ExploreState {
                 endpoints,
                 events::hooks::Links {
                     base: self.settings.events_base_url.clone(),
-                    jump_in_site_url: self.settings.jump_in_site_url.clone(),
                     asset_base: self.settings.events_asset_base_url.clone(),
                     public_base: self.settings.configured_public_base.clone(),
                 },

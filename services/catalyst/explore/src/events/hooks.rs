@@ -20,8 +20,6 @@ pub struct Links {
     /// site (`eventSlackUrl`, `:19-21`, hard-coded `https://decentraland.org`
     /// upstream; equal on a decentraland.org deployment).
     pub base: String,
-    /// Current jump-in base, used to identify exact targets in older notices.
-    pub jump_in_site_url: String,
     /// The events asset mount (`<origin>/events`) the bundled default image is served on.
     pub asset_base: String,
     /// `PUBLIC_URL` as the read projection uses it for poster URLs.
@@ -306,9 +304,10 @@ fn message(event_id: &str, kind: &str, event: &Value, links: &Links) -> Value {
             let mut at = vec![format!("at <{review}|Events page>")];
             let url = text(event, "url");
             if !url.is_empty() {
-                if event.as_object().is_some_and(|event| {
-                    super::metadata::is_generated_target(&links.jump_in_site_url, event, url)
-                }) {
+                if event
+                    .as_object()
+                    .is_some_and(|event| super::metadata::is_generated_target(event, url))
+                {
                     let place = ["estate_name", "scene_name"]
                         .iter()
                         .map(|key| text(event, key))
@@ -531,7 +530,6 @@ mod tests {
     fn links() -> Links {
         Links {
             base: "https://example.org".into(),
-            jump_in_site_url: "https://decentraland.org/jump".into(),
             asset_base: "https://assets.example.org/events/".into(),
             public_base: Some("https://assets.example.org".into()),
         }
@@ -653,17 +651,14 @@ mod tests {
 
     #[test]
     fn submission_labels_only_generated_travel_links() {
-        let links = Links {
-            jump_in_site_url: "https://current.example.org/jump".into(),
-            ..links()
-        };
+        let links = links();
         let mut event = json!({
             "scene_name":"Plaza","x":10,"y":20,
             "url":"https://decentraland.org/jump/events?position=10%2C20"
         });
         let notice = message("event", "submitted", &labels(&event), &links);
         assert!(block_text(&notice, 2).contains("|Plaza (10,20)>"));
-        event["url"] = json!("https://current.example.org/jump/events?position=11%2C20");
+        event["url"] = json!("https://current.example.org/jump/events?position=10%2C20");
         let notice = message("event", "submitted", &labels(&event), &links);
         assert!(!block_text(&notice, 2).contains("|Plaza"));
         event["url"] = json!("https://old.example.org/jump/events?position=10%2C20");

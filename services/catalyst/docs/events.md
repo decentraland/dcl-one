@@ -8,7 +8,7 @@ Set `PUBLIC_URL` to the externally reachable gateway URL, including its port and
 
 `EVENTS_BASE_URL` supplies the legacy website base for sitemaps, world-event default posters and Slack links. It defaults to `https://events.decentraland.org`.
 
-Generated travel links record their source on new events. If the gateway changes, the next edit to coordinates or realm generates a link to the current gateway. A saved custom link takes precedence, including a supplied URL that looks like a generated one.
+Generated travel links record their source on new events. If the gateway changes, the next edit to coordinates or realm generates a link to the current gateway. A saved custom link takes precedence, including a supplied URL that looks like the current gateway default. For an older event without a source marker, an exact match to a known legacy-generated link refreshes only when coordinates or realm change. Other edits keep the stored URL.
 
 An event created without a poster gets the old service's default (`createEvent.ts:209-224`): the parcel map `https://api.decentraland.org/v1/parcels/<x>/<y>/map.png` (the estate map `/v1/estates/<id>/map.png` once the scene's estate is known) for a land event, `EVENTS_BASE_URL/images/event-default.jpg` for a world event. The default is regenerated when the event moves and when a world event's poster is cleared; an organizer's own poster is never replaced. A row whose image is the local default `/assets/event-default.webp` expands it to `PUBLIC_URL/events/assets/event-default.webp` in responses and notifications.
 
