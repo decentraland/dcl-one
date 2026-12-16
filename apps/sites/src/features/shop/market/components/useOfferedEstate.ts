@@ -34,7 +34,7 @@ let openings = 0;
 export type OfferedEstate = {
   /** The offer can go out as far as this goes: it isn't on an Estate, or its parcels are known and there are some. */
   ready: boolean;
-  /** An Estate with no parcels, and what to say: its owner would take the MANA and hand over no land. Null otherwise. */
+  /** An Estate with no parcels, and what to say: the registry doesn't transfer one, so nobody could accept. Null otherwise. */
   empty: string | null;
   /** Reads the parcels again when they couldn't be read; null otherwise. */
   retry: (() => void) | null;
