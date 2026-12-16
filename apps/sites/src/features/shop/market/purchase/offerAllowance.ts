@@ -44,21 +44,26 @@ export function offerTotal(terms: Pick<OfferTerms, "open">, priceWei: bigint): M
   return priceWei > 0n && total < MAX_UINT256 ? (total as ManaWei) : null;
 }
 
+const isAddress = (value: unknown): value is string => typeof value === "string" && ADDRESS.test(value);
+/** The last moment a date can hold, in milliseconds. */
+const MAX_DATE_MS = 8_640_000_000_000_000;
+
 /**
  * What one of `account`'s open bids takes from `spender`'s allowance: nothing for a legacy bid (another contract holds its
- * own) or one on another chain or marketplace. Throws on a row that isn't an open bid of the account, or whose terms
- * can't be told.
+ * own) or one on another chain or marketplace. The rows are the server's, so each field is checked as it came: it throws on
+ * one that isn't an open bid of the account, that is neither a trade nor a legacy bid, or whose terms can't be told.
  */
 function takes(bid: Bid, { account, chainId, spender }: Pick<OfferTerms, "account" | "chainId" | "spender">, now: number): bigint {
   if (lower(bid.bidder) !== account || bid.status !== "open" || !Number.isSafeInteger(bid.chainId)) throw new Error("Not an open bid of this account.");
-  if (!bid.tradeId) {
-    if (!ADDRESS.test(bid.bidAddress ?? "")) throw new Error("A bid on no contract.");
+  if (bid.tradeId === undefined) {
+    if (!isAddress(bid.bidAddress) || bid.tradeContractAddress !== undefined) throw new Error("Not a legacy bid.");
     return 0n;
   }
-  if (!ADDRESS.test(bid.tradeContractAddress ?? "")) throw new Error("A bid on no contract.");
+  if (typeof bid.tradeId !== "string" || bid.tradeId.trim() === "" || !isAddress(bid.tradeContractAddress) || bid.bidAddress !== undefined) throw new Error("Not a trade.");
   if (bid.chainId !== chainId || lower(bid.tradeContractAddress) !== spender.toLowerCase()) return 0n;
   const price = parseManaWei(bid.price);
-  if (price === null || price <= 0n || !(bid.expiresAt > now)) throw new Error("A bid without its price or past its date.");
+  if (price === null || price <= 0n) throw new Error("A bid without its price.");
+  if (!Number.isSafeInteger(bid.expiresAt) || bid.expiresAt <= now || bid.expiresAt > MAX_DATE_MS) throw new Error("A bid past its date, or without one.");
   return price;
 }
 
@@ -87,8 +92,9 @@ export async function readOfferTerms(account: string, chainId: ChainId): Promise
 }
 
 /**
- * `provider`, which signs nothing here but MANA's relayed approve of exactly `amount` for the terms' spender, from the
- * terms' account: what the buyer was shown. An in-app wallet signs approvals without asking, so this is what holds it.
+ * `provider` for the approval alone: it answers which account it is on, and signs MANA's relayed approve of exactly
+ * `amount` for the terms' spender, from the terms' account, which is what the buyer was shown. Anything else is refused.
+ * An in-app wallet signs approvals without asking, so this is what holds it.
  */
 export function approvingOnly(provider: Eip1193Provider, { account, chainId, spender }: OfferTerms, amount: bigint): Eip1193Provider {
   const call = encodeFunctionData({ abi: ERC20_ABI, functionName: "approve", args: [spender as `0x${string}`, amount] });
@@ -107,10 +113,8 @@ export function approvingOnly(provider: Eip1193Provider, { account, chainId, spe
   return {
     ...provider,
     request: async (args) => {
-      if (args.method === "eth_sendTransaction" || (args.method.startsWith("eth_sign") && !(args.method === "eth_signTypedData_v4" && shown(args.params)))) {
-        throw new Error("This isn't the approval you were shown, so nothing was signed.");
-      }
-      return provider.request(args);
+      if (args.method === "eth_accounts" || (args.method === "eth_signTypedData_v4" && shown(args.params))) return provider.request(args);
+      throw new Error("This isn't the approval you were shown, so nothing was signed.");
     },
   };
 }

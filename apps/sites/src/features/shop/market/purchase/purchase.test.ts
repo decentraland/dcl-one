@@ -63,13 +63,13 @@ describe("bids are MANA only", () => {
    * Reads the terms a 3 MANA bid would show, with `made` as the bidder's open bids and `allowance` already given, then
    * places it: `later` is what the bids and the allowance are by then.
    */
-  async function place(made: Made, allowance = 0n, opts: { later?: { made?: Made; allowance?: bigint }; provider?: (wallet: FakeWallet) => Eip1193Provider; terms?: null } = {}) {
+  async function place(made: Made, allowance: bigint | (() => bigint) = 0n, opts: { later?: { made?: Made; allowance?: bigint }; provider?: (wallet: FakeWallet) => Eip1193Provider; terms?: null } = {}) {
     const wallet = fakeWallet();
     const now = { made, allowance };
     restore = fakeChain({
       contracts: {
         [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
-        [MANA_POLYGON]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "allowance" ? now.allowance : 0n) },
+        [MANA_POLYGON]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "allowance" ? (typeof now.allowance === "function" ? now.allowance() : now.allowance) : 0n) },
       },
     });
     const phases: string[] = [];
@@ -215,6 +215,38 @@ describe("bids are MANA only", () => {
     nothingSent(placed);
   });
 
+  it.each<[string, bigint, bigint, string[], boolean]>([
+    ["is spent: an approval that wasn't shown is needed, so nothing is asked", 8n, 7n, [], false],
+    ["comes to cover it: the approval shown isn't asked for", 0n, 8n, ["signing", "publishing"], true],
+  ])("lets the allowance decide last, when while the open bids are read again it %s", async (_, shown, then, phases, goes) => {
+    let reads = 0;
+    const allowance = { now: manaFromWhole(shown) };
+    const placed = await place(
+      (wallet) => {
+        // The terms read them once; the second read is the write's own, and the allowance changes as it answers.
+        if (++reads === 2) allowance.now = manaFromWhole(then);
+        return { results: [mine("a", 5)(wallet)], total: 1 };
+      },
+      () => allowance.now,
+    );
+    expect(placed.phases).toEqual(phases);
+    expect(relayed).toHaveLength(0);
+    expect(placed.posted).toHaveLength(goes ? 1 : 0);
+    if (!goes) expect(placed.error).toBeInstanceOf(OfferTermsChangedError);
+  });
+
+  it("holds behind an approval still on its way when that one doesn't cover the open bids either", async () => {
+    const wallet = fakeWallet();
+    const hash = `0x${"e".repeat(64)}`;
+    restore = fakeChain({ contracts: { [MANA_POLYGON]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: () => 0n } }, pending: new Set([hash]) });
+    const order: string[] = [];
+    const ask = (before?: () => Promise<void>) => ensureManaAllowance({ provider: wallet, review: reviewAttempt(), chainId: CHAIN.POLYGON, spender: MARKET, amount: 5n, wait: noWait, before, onShort: () => order.push("short") });
+    await expect(ask()).rejects.toBeInstanceOf(TxPendingError);
+    await expect(ask(async () => void order.push("before"))).rejects.toBeInstanceOf(TxPendingError);
+    expect(order).toEqual(["short", "before"]);
+    expect(relayed).toHaveLength(1);
+  });
+
   it("skips the approval it showed when the allowance covers it by then", async () => {
     const { trade, phases } = await place(pages((wallet) => [mine("a", 5)(wallet)]), 0n, { later: { allowance: manaFromWhole(8) } });
     expect(trade?.id).toBe("t-9");
@@ -245,6 +277,16 @@ describe("bids are MANA only", () => {
     ["hold one for nothing", pages((wallet) => [mine("a", 0)(wallet)])],
     ["hold one with a price that isn't an amount", pages((wallet) => [mine("a", 5, { price: "-5" })(wallet)])],
     ["hold one on no contract", pages((wallet) => [mine("a", 5, { tradeContractAddress: undefined })(wallet)])],
+    ["hold one whose date is a word", pages((wallet) => [{ ...mine("a", 5)(wallet), expiresAt: "Infinity" }])],
+    ["hold one whose date is text", pages((wallet) => [{ ...mine("a", 5)(wallet), expiresAt: String(Date.now() + 86_400_000) }])],
+    ["hold one whose date isn't whole", pages((wallet) => [mine("a", 5, { expiresAt: Date.now() + 86_400_000.5 })(wallet)])],
+    ["hold one past any date", pages((wallet) => [mine("a", 5, { expiresAt: 8_640_000_000_000_001 })(wallet)])],
+    ["hold one with a blank trade", pages((wallet) => [mine("a", 5, { tradeId: " " })(wallet)])],
+    ["hold one whose trade isn't text", pages((wallet) => [{ ...mine("a", 5)(wallet), tradeId: 7 }])],
+    ["hold one that is a trade and a legacy bid at once", pages((wallet) => [mine("a", 5, { bidAddress: LEGACY_BID_ROW.bidAddress })(wallet)])],
+    ["hold a legacy one that names a trade's contract", pages((wallet) => [mine("a", 5, { tradeId: undefined, bidAddress: LEGACY_BID_ROW.bidAddress })(wallet)])],
+    ["hold one whose contract is a list", pages((wallet) => [{ ...mine("a", 5)(wallet), tradeContractAddress: [MARKET] }])],
+    ["hold one whose price is a number", pages((wallet) => [{ ...mine("a", 5)(wallet), price: 5 }])],
     ["add up to more than an approval carries", pages((wallet) => [mine("a", 5, { price: (2n ** 256n - 1n).toString() })(wallet), mine("b", 5)(wallet)])],
   ])("sends nothing when the other open bids %s", async (_, made) => {
     const placed = await place(none, 0n, { later: { made } });
@@ -307,7 +349,12 @@ describe("bids are MANA only", () => {
       expect(request).not.toHaveBeenCalled();
     });
 
-    it.each(["eth_sendTransaction", "eth_sign", "eth_signTypedData"])("refuses %s", async (method) => {
+    it("says which account it is on", async () => {
+      const request = vi.fn(async () => [terms.account]);
+      await expect(approvingOnly({ request } as never, terms, 1n).request({ method: "eth_accounts" })).resolves.toEqual([terms.account]);
+    });
+
+    it.each(["eth_sendTransaction", "eth_sign", "eth_signTypedData", "personal_sign", "wallet_sendCalls", "wallet_switchEthereumChain"])("refuses %s", async (method) => {
       const request = vi.fn();
       await expect(approvingOnly({ request } as never, terms, 1n).request({ method, params: [] })).rejects.toThrow(/isn't the approval you were shown/);
       expect(request).not.toHaveBeenCalled();

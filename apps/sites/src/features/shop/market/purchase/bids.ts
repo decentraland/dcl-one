@@ -61,10 +61,13 @@ export async function placeBid(opts: {
       provider: approvingOnly(opts.provider, terms, amount),
       owner: terms.account,
       amount,
-      before: async (short) => {
-        const open = await readOpenOffers(terms, opts.wait?.readTimeoutMs);
-        if (open !== terms.open || (short && terms.allowance >= amount)) throw new OfferTermsChangedError();
-        if (short) opts.onPhase?.("approving");
+      before: async () => {
+        if ((await readOpenOffers(terms, opts.wait?.readTimeoutMs)) !== terms.open) throw new OfferTermsChangedError();
+      },
+      onShort: () => {
+        // It covered them all when it was shown, so no approval was announced.
+        if (terms.allowance >= amount) throw new OfferTermsChangedError();
+        opts.onPhase?.("approving");
       },
     });
   } else {

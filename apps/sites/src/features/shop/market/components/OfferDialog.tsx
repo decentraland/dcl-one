@@ -88,6 +88,16 @@ function priceProblem(text: string): string | undefined {
   return "Enter a MANA amount, with a point for decimals, such as 2.5.";
 }
 
+/**
+ * MANA to two decimals, "about" it when it has more. The total rounds up and the balance down, so a total over the balance
+ * never reads as the smaller of the two.
+ */
+function roughly(wei: ManaWei, to: "up" | "down"): string {
+  const exact = formatMana(wei, { group: true });
+  const short = to === "up" ? formatManaPrice(wei) : formatMana(wei, { group: true, decimals: 2 });
+  return exact === short ? exact : `about ${short}`;
+}
+
 /** MANA in dollars at the marketplace's own rate, or none while it isn't known. */
 function manaInUsd(wei: ManaWei | null, rate: ManaUsdRate | undefined): string | undefined {
   const cents = wei !== null && rate ? manaUsdCentsCeil(wei, rate) : null;
@@ -301,11 +311,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                         chain: chainLabel(chainId),
                       }
                     : undefined,
-                // Rounded apart, the total up and the balance down, so the first never reads as the smaller one.
-                beyondBalance:
-                  beyond !== null && balance.isSuccess
-                    ? { total: formatManaPrice(beyond), balance: formatMana(balance.data, { group: true, decimals: 2 }), getManaHref: WALLETS_HREF }
-                    : undefined,
+                beyondBalance: beyond !== null && balance.isSuccess ? { total: roughly(beyond, "up"), balance: roughly(balance.data, "down"), getManaHref: WALLETS_HREF } : undefined,
                 canSend: ready && !invalidDate && !write.busy,
                 onSend: submit,
               };

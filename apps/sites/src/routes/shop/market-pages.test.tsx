@@ -1172,6 +1172,12 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         expect(m.posted.map((trade) => trade.sent[0]!.amount)).toEqual([(80n * 10n ** 18n).toString()]);
       });
 
+      it("says about how much, when either has more than two decimals", async () => {
+        mount({ balance: 150_123_456_789_012_345_678n, bids: others(100) });
+        await type("80.001");
+        expect(await screen.findByText(BEYOND)).toHaveTextContent("add up to about 180.01 MANA and you have about 150.12.");
+      });
+
       it("shows the warning and sends nothing when the balance fell under them since it was read", async () => {
         let held = 200n * 10n ** 18n;
         const m = mount({ balance: () => held, bids: others(100) });
