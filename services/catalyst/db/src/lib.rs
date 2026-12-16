@@ -1050,7 +1050,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn shared_cache_wakes_only_for_committed_revisions() {
+    async fn cache_revision_writes_do_not_publish_inside_the_transaction() {
         let Some(db) = scratch::OwnedDatabase::new("cache_wakes", scratch::Schema::Full, 3).await
         else {
             return;
@@ -1077,7 +1077,7 @@ mod tests {
                 .unwrap();
             (listener, message.payload().to_owned())
         };
-        let (mut listener, first) = next(listener).await;
+        let (listener, first) = next(listener).await;
         assert_eq!(first, "barrier");
 
         sqlx::raw_sql(
@@ -1091,23 +1091,13 @@ mod tests {
              INSERT INTO shop.picks_revision DEFAULT VALUES;
              INSERT INTO camera_reel.withheld_revision DEFAULT VALUES;"
         ).execute(&db.pool).await.unwrap();
-        let expected = [
-            "explorer-satellite-reload",
-            "explorer-denylist-reload",
-            "content-denylist-reload",
-            "explorer-manifest-reload",
-            "world-index-reload",
-            "credits-packs-reload",
-            "catalogue-picks-reload",
-            "camera-withheld-reload",
-        ];
-        let mut observed = std::collections::BTreeSet::new();
-        for _ in expected {
-            let topic;
-            (listener, topic) = next(listener).await;
-            observed.insert(topic);
-        }
-        assert_eq!(observed, expected.map(String::from).into_iter().collect());
+        // A barrier on the same queue makes this independent of delivery timing.
+        sqlx::query("SELECT pg_notify('catalyst_jobs','after-commit')")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let (listener, message) = next(listener).await;
+        assert_eq!(message, "after-commit");
         drop(listener);
         db.drop().await;
     }

@@ -51,8 +51,8 @@ for their own inputs.
 ## Shared refresh on serving replicas
 
 Each serving process uses the existing database listener for changes to the
-eight display caches. A transaction that updates a revision or publishes the
-world manifest signals the corresponding reader at commit. That reader keeps
+eight display caches. Writers signal the corresponding reader after commit
+in a separate statement so queue saturation cannot abort the source edit. That reader keeps
 ownership of its load and installation rules. Every five seconds the listener
 checks all enabled markers together for each pool. A missed signal, a rolling
 upgrade or a session outage therefore leaves a recovery path on each replica.

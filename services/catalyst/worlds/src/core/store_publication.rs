@@ -431,6 +431,7 @@ pub async fn deploy_scene_with_on(
 
     crate::explore::places::derive::mark_world_dirty(&mut tx, world.key()).await?;
     tx.commit().await?;
+    crate::jobs::notify(pool, "world-index-reload").await;
     Ok(Deployed {
         created_at_ms: created_ms,
         previous_owner: previous_owner
@@ -534,6 +535,7 @@ async fn delete_scenes_locked(
         crate::explore::places::derive::mark_world_dirty(&mut tx, world.key()).await?;
     }
     tx.commit().await?;
+    crate::jobs::notify(pool, "world-index-reload").await;
     Ok(affected)
 }
 

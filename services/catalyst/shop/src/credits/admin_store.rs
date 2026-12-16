@@ -696,6 +696,7 @@ impl Credits {
         .await?;
         tx.commit().await?;
         self.invalidate_packs().await;
+        crate::jobs::notify(&self.pool, "credits-packs-reload").await;
         Ok(pack)
     }
 
@@ -744,6 +745,7 @@ impl Credits {
         .await?;
         tx.commit().await?;
         self.invalidate_packs().await;
+        crate::jobs::notify(&self.pool, "credits-packs-reload").await;
         Ok(pack)
     }
 
@@ -774,6 +776,7 @@ impl Credits {
         .await?;
         tx.commit().await?;
         self.invalidate_packs().await;
+        crate::jobs::notify(&self.pool, "credits-packs-reload").await;
         Ok(())
     }
 

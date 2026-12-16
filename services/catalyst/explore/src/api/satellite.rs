@@ -1223,6 +1223,9 @@ pub async fn pass_body(
             .rows_affected();
         }
     }
+    if counts.fetched > 0 || counts.pruned > 0 {
+        crate::jobs::notify(&state.pool, "explorer-satellite-reload").await;
+    }
     state.satellite.load(&state.pool).await?;
     Ok(counts)
 }
