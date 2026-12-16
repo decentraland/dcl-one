@@ -1,0 +1,791 @@
+//! One notification dispatcher per eligible server. Modules register a
+//! bounded pass over durable work, never a task or a private scheduling loop.
+//! Queues keep their own lease names for upgrades and unequal replica capabilities.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::stream::FuturesUnordered;
+use futures::{FutureExt, StreamExt};
+use tokio::sync::Notify;
+use tokio::time::Instant;
+
+use super::{
+    JobBody, JobContext, Jobs, LeaseGuard, Leases, PeriodicCfg, boxed_body, catch_panic,
+    fixed_periodic_body, instrumentation::PeriodicJob,
+};
+
+const NAME: &str = "notification-dispatch";
+
+#[derive(Default)]
+pub(super) struct Deliveries {
+    handlers: Vec<Handler>,
+
+    pending: Vec<Route>,
+    started: bool,
+}
+
+struct Handler {
+    name: String,
+    registered: std::time::Instant,
+    trace: Arc<parking_lot::Mutex<super::Trace>>,
+}
+
+struct Route {
+    trace: Arc<parking_lot::Mutex<super::Trace>>,
+    name: String,
+    cfg: PeriodicCfg,
+    body: JobBody<Duration>,
+    wake: Option<Arc<Notify>>,
+    guard: Option<LeaseGuard>,
+    due: Instant,
+    earliest_wake: Option<Instant>,
+    failures: u32,
+}
+
+impl Jobs {
+    /// Register a notification source or channel before starting the dispatcher.
+    pub fn register_delivery<F, Fut>(&self, name: impl Into<String>, cfg: PeriodicCfg, body: F)
+    where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        let pass = fixed_periodic_body(cfg.interval, body);
+        self.register_route(name.into(), cfg, pass);
+    }
+
+    /// A source may have a separate deadline for remote reconciliation.
+    pub fn register_delivery_with_delay<F, Fut>(
+        &self,
+        name: impl Into<String>,
+        cfg: PeriodicCfg,
+        body: F,
+    ) where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
+    {
+        self.register_route(name.into(), cfg, boxed_body(body));
+    }
+
+    fn register_route(&self, name: String, cfg: PeriodicCfg, body: JobBody<Duration>) {
+        let eligible = self.eligible_for_lease(&name);
+        let mut routes = self.deliveries.lock();
+        assert!(!routes.started, "notification dispatcher already started");
+        assert!(
+            !routes.handlers.iter().any(|h| h.name == name),
+            "duplicate notification route {name}"
+        );
+        let trace = Arc::new(parking_lot::Mutex::new(super::Trace {
+            state: if !eligible {
+                Some(super::JobState::StoodDown)
+            } else if self.leases.is_some() {
+                Some(super::JobState::Standby)
+            } else {
+                None
+            },
+            fleet_wide: true,
+            ..Default::default()
+        }));
+        routes.handlers.push(Handler {
+            name: name.clone(),
+            registered: std::time::Instant::now(),
+            trace: trace.clone(),
+        });
+        if !eligible {
+            return;
+        }
+        if self.leases.is_some() {
+            self.leased.lock().push(name.clone());
+        }
+        let cfg = self.periodic_cfg(cfg);
+        routes.pending.push(Route {
+            trace,
+            wake: self.subscribe(&cfg),
+            guard: None,
+            due: Instant::now()
+                + if self.leases.is_some() {
+                    Duration::ZERO
+                } else {
+                    cfg.first_delay(&name)
+                },
+            earliest_wake: None,
+            failures: 0,
+            name,
+            cfg,
+            body,
+        });
+    }
+
+    /// Keep the handler names visible to the operator console after startup.
+    pub fn delivery_names(&self) -> Vec<String> {
+        self.deliveries
+            .lock()
+            .handlers
+            .iter()
+            .map(|h| h.name.clone())
+            .collect()
+    }
+
+    /// Handler observations are separate from running task registrations.
+    pub fn delivery_reports(&self) -> Vec<super::JobReport> {
+        self.deliveries
+            .lock()
+            .handlers
+            .iter()
+            .map(|h| {
+                let t = h.trace.lock();
+                super::JobReport {
+                    name: h.name.clone(),
+                    state: t.state.unwrap_or(super::JobState::Running),
+                    started_at: h.registered,
+                    progress: t.progress.clone(),
+                    last_error: t.lease_error.clone().or_else(|| t.last_error.clone()),
+                    passes: t.passes,
+                    fleet_wide: true,
+                }
+            })
+            .collect()
+    }
+
+    /// Start after all modules register. A plain API replica has no routes.
+    pub fn start_notification_dispatcher(&self) {
+        let routes = {
+            let mut routes = self.deliveries.lock();
+            if routes.started {
+                return;
+            }
+            routes.started = true;
+            std::mem::take(&mut routes.pending)
+        };
+        if routes.is_empty() {
+            return;
+        }
+        let mut topics = PeriodicCfg::every(Duration::ZERO);
+        for route in &routes {
+            for &topic in &route.cfg.wake_topics {
+                topics = topics.with_wake(topic);
+            }
+        }
+        // Subscribe last. When this permit arrives the matching routes already
+        // have theirs, even if several different topics arrived together.
+        let signal = self.subscribe(&topics).unwrap_or_default();
+        let leases = self.leases.clone();
+        self.spawn(NAME, move |ctx| dispatch(ctx, routes, signal, leases));
+    }
+}
+
+// A route lives either in the idle set or in one in-flight pass. Poll all
+// passes in this task so a slow provider never blocks other ready channels.
+async fn dispatch(
+    ctx: JobContext,
+    mut idle: Vec<Route>,
+    signal: Arc<Notify>,
+    leases: Option<Arc<Leases>>,
+) -> anyhow::Result<()> {
+    let mut active = FuturesUnordered::new();
+    loop {
+        if ctx.is_cancelled() {
+            break;
+        }
+        let now = Instant::now();
+        let mut next = None;
+        let mut index = 0;
+        while index < idle.len() {
+            let route = &mut idle[index];
+            if route
+                .guard
+                .as_ref()
+                .is_some_and(|g| g.lost().is_cancelled())
+            {
+                route.guard = None;
+                route.trace.lock().state = Some(super::JobState::Standby);
+                route.earliest_wake = None;
+                // A lost session must not shorten an outstanding retry delay.
+                if route.failures == 0 {
+                    route.due = now;
+                }
+            }
+            if let Some(wake) = &route.wake
+                && wake.notified().now_or_never().is_some()
+                && let Some(earliest) = route.earliest_wake
+            {
+                route.due = route.due.min(earliest);
+            }
+            if route.due <= now {
+                let route = idle.swap_remove(index);
+                active.push(route.run(ctx.clone(), leases.clone()));
+            } else {
+                next = Some(route.due.min(next.unwrap_or(route.due)));
+                index += 1;
+            }
+        }
+        // One session owns all held leases. A session loss cancels them all.
+        let session = idle
+            .iter()
+            .find_map(|route| route.guard.as_ref().map(|g| g.lost().clone()));
+        let watching = session.is_some();
+        tokio::select! {
+            _ = ctx.cancel.cancelled() => break,
+            Some(route) = active.next(), if !active.is_empty() => idle.push(route),
+            _ = signal.notified() => {},
+            _ = async { if let Some(at) = next { tokio::time::sleep_until(at).await } }, if next.is_some() => {},
+            _ = async { if let Some(token) = session { token.cancelled().await } }, if watching => {},
+        }
+    }
+    // Poll releases alongside in-flight passes. A slow channel cannot
+    // keep an idle or already finished channel off its replacement server.
+    futures::stream::iter(idle)
+        .chain(active)
+        .for_each_concurrent(None, |route| async move {
+            if let Some(guard) = route.guard {
+                guard.release().await;
+            }
+            route.trace.lock().state = Some(super::JobState::Finished);
+        })
+        .await;
+    Ok(())
+}
+
+impl Route {
+    fn interrupted(&self, outcome: &anyhow::Result<Duration>) -> bool {
+        let Some(guard) = &self.guard else {
+            return false;
+        };
+        if guard.lost().is_cancelled() {
+            return true;
+        }
+        // A successor can claim the next generation before the keeper sees
+        // the disconnect. A failed database query alone cannot prove that.
+        let Err(error) = outcome else {
+            return false;
+        };
+        matches!(
+            error.downcast_ref::<super::FenceError>(),
+            Some(super::FenceError::Fenced { name, held, .. })
+                if name == &self.name && *held == guard.fence().generation()
+        )
+    }
+
+    async fn run(mut self, ctx: JobContext, leases: Option<Arc<Leases>>) -> Self {
+        self.earliest_wake = None;
+        if let Some(leases) = leases
+            && self.guard.is_none()
+        {
+            match leases.try_acquire(&self.name).await {
+                Ok(guard) => {
+                    self.trace.lock().lease_error = None;
+                    self.guard = guard;
+                }
+                Err(error) => {
+                    tracing::warn!(route = %self.name, %error, "notification lease unavailable");
+                    self.trace.lock().lease_error = Some(format!("lease unavailable: {error}"));
+                }
+            }
+            if self.guard.is_none() {
+                self.due = Instant::now() + leases.settings.standby_wait(&self.name);
+                return self;
+            }
+            self.trace.lock().state = None;
+            // Apply startup jitter on every acquisition, including takeover.
+            let delay = self.cfg.first_delay(&self.name);
+            if !delay.is_zero() {
+                self.due = Instant::now() + delay;
+                return self;
+            }
+        }
+        if ctx.is_cancelled() {
+            return self;
+        }
+        let mut pass = ctx.clone();
+        pass.cancel = ctx.cancel.child_token();
+        pass.trace = self.trace.clone();
+        let version = pass.trace.lock().progress_version;
+        pass.name = Arc::from(self.name.as_str());
+        pass.lease = self.guard.as_ref().map(LeaseGuard::control);
+        let metrics = PeriodicJob::new(&self.name);
+        let measure = metrics.begin();
+        let started = Instant::now();
+        let cancel = pass.cancel.clone();
+        let result = {
+            let run = catch_panic(async { (self.body)(pass).await });
+            tokio::pin!(run);
+            if let Some(guard) = &self.guard {
+                tokio::select! {
+                    result = &mut run => result,
+                    _ = guard.lost().cancelled() => {
+                        cancel.cancel();
+                        run.await
+                    }
+                }
+            } else {
+                run.await
+            }
+        };
+        cancel.cancel();
+        // Panics always count as failures, even during a takeover.
+        if let Ok(outcome) = &result
+            && self.interrupted(outcome)
+        {
+            // A real delivery error can coincide with cancellation. Keep its
+            // details visible without changing the handler's retry history.
+            if let Err(error) = outcome {
+                tracing::warn!(route = %self.name, error = %format_args!("{error:#}"),
+                    "notification handler returned an error during lease loss");
+            }
+            measure.finish("interrupted", started.elapsed());
+            self.trace.lock().state = Some(super::JobState::Standby);
+            if let Some(guard) = self.guard.take()
+                && !guard.lost().is_cancelled()
+            {
+                guard.release().await;
+            }
+            return self;
+        }
+        let now = Instant::now();
+        let (outcome, error) = match result {
+            Ok(Ok(delay)) => {
+                self.due = now + delay;
+                self.earliest_wake = Some(now + self.cfg.wake_min_gap);
+                self.failures = 0;
+                self.trace.lock().last_error = None;
+                ("success", None)
+            }
+            Ok(Err(error)) => ("error", Some(format!("{error:#}"))),
+            Err(panic) => ("panic", Some(panic)),
+        };
+        measure.finish(outcome, started.elapsed());
+        if let Some(error) = error {
+            self.failures = self.failures.saturating_add(1);
+            self.due = now + self.cfg.wait_after_failure(self.failures);
+            tracing::warn!(route = %self.name, %error, "notification handler failed");
+            self.trace.lock().last_error = Some(error);
+        }
+        {
+            let mut trace = self.trace.lock();
+            trace.passes += 1;
+            if trace.progress_version == version {
+                trace.progress = Some(outcome.to_owned());
+            }
+        }
+        ctx.progress(format!("{}: {outcome}", self.name));
+        ctx.pass_done();
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::LeaseSettings;
+    use tokio::sync::mpsc::unbounded_channel;
+
+    #[tokio::test(start_paused = true)]
+    async fn one_dispatcher_handles_slow_and_failing_channels_independently() {
+        let jobs = Jobs::new();
+        let (tx, mut messages) = unbounded_channel();
+        let start = Instant::now();
+        let cfg =
+            PeriodicCfg::every(Duration::from_secs(5)).with_error_backoff(Duration::from_secs(30));
+        for name in ["slow", "retry", "ok"] {
+            let tx = tx.clone();
+            let mut passes = 0;
+            jobs.register_delivery(name, cfg.clone(), move |_| {
+                passes += 1;
+                let tx = tx.clone();
+                async move {
+                    if name == "slow" {
+                        tokio::time::sleep(Duration::from_secs(8)).await;
+                    }
+                    tx.send((name, start.elapsed().as_secs())).unwrap();
+                    if name == "retry" && passes <= 2 {
+                        anyhow::bail!("retry this route");
+                    }
+                    Ok(())
+                }
+            });
+        }
+        jobs.start_notification_dispatcher();
+        jobs.start_notification_dispatcher();
+        assert_eq!(jobs.report().len(), 1);
+        assert_eq!(jobs.report()[0].name, NAME);
+        let mut events = Vec::new();
+        for _ in 0..8 {
+            events.push(messages.recv().await.unwrap());
+        }
+        events.sort();
+        assert_eq!(
+            events,
+            [
+                ("ok", 0),
+                ("ok", 5),
+                ("ok", 10),
+                ("ok", 15),
+                ("retry", 0),
+                ("retry", 5),
+                ("retry", 15),
+                ("slow", 8)
+            ]
+        );
+        let reports = jobs.delivery_reports();
+        let recovered = reports.iter().find(|r| r.name == "retry").unwrap();
+        assert_eq!(recovered.passes, 3);
+        assert!(recovered.last_error.is_none());
+        assert!(jobs.shutdown(Duration::from_secs(10)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn api_only_replicas_start_no_dispatcher() {
+        let jobs = Jobs::new().with_fleet_jobs(false);
+        jobs.register_delivery(
+            "test",
+            PeriodicCfg::every(Duration::from_secs(60)),
+            |_| async {
+                panic!("ineligible route");
+            },
+        );
+        jobs.start_notification_dispatcher();
+        assert!(jobs.report().is_empty());
+        assert_eq!(jobs.delivery_reports()[0].state, crate::JobState::StoodDown);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wakes_during_a_pass_coalesce_respect_the_gap_and_keep_the_returned_deadline() {
+        let jobs = Jobs::new();
+        let (tx, mut events) = unbounded_channel();
+        let start = Instant::now();
+        let cfg = PeriodicCfg::every(Duration::from_secs(60))
+            .with_wake("fold")
+            .with_batched_wakes();
+        jobs.register_delivery_with_delay("fold", cfg, move |_| {
+            tx.send(start.elapsed().as_secs()).unwrap();
+            async {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                Ok(Duration::from_secs(23))
+            }
+        });
+        let wake = jobs.deliveries.lock().pending[0].wake.clone().unwrap();
+        jobs.start_notification_dispatcher();
+        assert_eq!(events.recv().await, Some(0));
+        for _ in 0..100 {
+            wake.notify_one();
+        }
+        assert_eq!(events.recv().await, Some(17));
+        assert_eq!(events.recv().await, Some(42));
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn handler_panic_retains_its_own_error_and_other_handlers_keep_running() {
+        let jobs = Jobs::new();
+        let cfg = PeriodicCfg::every(Duration::from_secs(5));
+        jobs.register_delivery("bad", cfg.clone(), |_| async { panic!("broken handler") });
+        let (tx, mut rx) = unbounded_channel();
+        jobs.register_delivery("healthy", cfg, move |ctx| {
+            ctx.progress("delivered");
+            tx.send(()).unwrap();
+            std::future::ready(Ok(()))
+        });
+        jobs.start_notification_dispatcher();
+        for _ in 0..2 {
+            rx.recv().await.unwrap();
+        }
+        tokio::task::yield_now().await;
+        let rows = jobs.delivery_reports();
+        assert!(rows[0].passes >= 1);
+        assert!(
+            rows[0]
+                .last_error
+                .as_ref()
+                .unwrap()
+                .contains("broken handler")
+        );
+        assert_eq!(rows[1].passes, 2);
+        assert!(rows[1].last_error.is_none());
+        assert_eq!(rows[1].progress.as_deref(), Some("delivered"));
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn session_loss_preserves_the_retry_deadline_and_failure_count() {
+        let Some(pool) = catalyst_db::scratch::pool(4).await else {
+            return;
+        };
+        let jobs = Jobs::with_leases(
+            pool.clone(),
+            LeaseSettings {
+                namespace: format!("retry-{}", uuid::Uuid::new_v4()),
+                ..Default::default()
+            },
+        );
+        let period = Duration::from_millis(300);
+        let (tx, mut rx) = unbounded_channel();
+        jobs.register_delivery(
+            "failing",
+            PeriodicCfg::every(period).with_error_backoff(Duration::from_secs(5)),
+            move |_| {
+                tx.send(Instant::now()).unwrap();
+                std::future::ready(Err(anyhow::anyhow!("retry")))
+            },
+        );
+        jobs.start_notification_dispatcher();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let first = rx.recv().await.unwrap();
+            let leases = jobs.leases().unwrap();
+            sqlx::query("SELECT pg_terminate_backend($1,3000)")
+                .bind(leases.backend_pid().await.unwrap())
+                .execute(&pool)
+                .await
+                .unwrap();
+            leases.keepalive_once().await;
+            let second = rx.recv().await.unwrap();
+            let third = rx.recv().await.unwrap();
+            assert!(second.duration_since(first) >= period);
+            assert!(third.duration_since(second) >= period * 2);
+        })
+        .await
+        .unwrap();
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_new_fence_interrupts_the_pass_before_keepalive_detects_session_loss() {
+        use anyhow::Context;
+        let Some(pool) = catalyst_db::scratch::pool(4).await else {
+            return;
+        };
+        let settings = LeaseSettings {
+            namespace: format!("fence-{}", uuid::Uuid::new_v4()),
+            ..Default::default()
+        };
+        // Drive the route without a background keeper so the old owner can
+        // only learn about the takeover from the transaction's fence check.
+        let owner = Arc::new(Leases::new(pool.clone(), settings.clone()));
+        let successor = Arc::new(Leases::new(pool.clone(), settings));
+        let guard = owner.try_acquire("mail").await.unwrap().unwrap();
+        let pid = owner.backend_pid().await.unwrap();
+        sqlx::query("SELECT pg_terminate_backend($1,3000)")
+            .bind(pid)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let next = successor.try_acquire("mail").await.unwrap().unwrap();
+        assert!(!guard.lost().is_cancelled());
+
+        let jobs = Jobs::new();
+        jobs.register_delivery(
+            "mail",
+            PeriodicCfg::every(Duration::from_secs(60)),
+            move |ctx| {
+                let pool = pool.clone();
+                async move {
+                    let mut tx = pool.begin().await?;
+                    ctx.check_fence(&mut tx).await.context("committing mail")?;
+                    tx.commit().await?;
+                    Ok(())
+                }
+            },
+        );
+        let mut route = jobs.deliveries.lock().pending.pop().unwrap();
+        route.guard = Some(guard);
+        let db_error = crate::FenceError::Database(sqlx::Error::PoolTimedOut);
+        assert!(!route.interrupted(&Err(db_error.into())));
+        route.failures = 2;
+        route.trace.lock().last_error = Some("previous failure".into());
+        let due = route.due;
+        let ctx = JobContext {
+            cancel: jobs.root_token().child_token(),
+            trace: Arc::default(),
+            name: Arc::from(NAME),
+            lease: None,
+        };
+        let route = route.run(ctx, Some(owner.clone())).await;
+        assert!(route.guard.is_none());
+        assert!(owner.held().is_empty());
+        assert_eq!(route.failures, 2);
+        assert_eq!(route.due, due);
+        let report = &jobs.delivery_reports()[0];
+        assert_eq!(report.state, crate::JobState::Standby);
+        assert_eq!(report.passes, 0);
+        assert_eq!(report.last_error.as_deref(), Some("previous failure"));
+        next.release().await;
+    }
+
+    #[tokio::test]
+    async fn session_loss_rearms_idle_and_busy_routes_and_shutdown_releases_idle_first() {
+        let Some(pool) = catalyst_db::scratch::pool(4).await else {
+            return;
+        };
+        let recorder = dcl_metrics::Registry::new(&[crate::instrumentation::FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let _local = dcl_metrics::set_default_local_recorder(&recorder);
+        let jobs = Jobs::with_leases(
+            pool.clone(),
+            LeaseSettings {
+                namespace: format!("drain-{}", uuid::Uuid::new_v4()),
+                ..Default::default()
+            },
+        );
+        let (tx, mut rx) = unbounded_channel();
+        let finish = Arc::new(Notify::new());
+        for name in ["busy", "idle"] {
+            let tx = tx.clone();
+            let finish = finish.clone();
+            let mut first = true;
+            jobs.register_delivery_with_delay(
+                name,
+                PeriodicCfg::every(Duration::from_millis(150)).after_first_interval(),
+                move |ctx| {
+                    let first = std::mem::take(&mut first);
+                    let finish = finish.clone();
+                    let tx = tx.clone();
+                    async move {
+                        tx.send((name, Instant::now())).unwrap();
+                        if name == "busy" {
+                            ctx.cancel.cancelled().await;
+                            if first {
+                                anyhow::bail!("cancelled by lease loss");
+                            }
+                            finish.notified().await;
+                        }
+                        Ok(Duration::from_secs(600))
+                    }
+                },
+            );
+        }
+        jobs.start_notification_dispatcher();
+        let leases = jobs.leases().unwrap();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            for _ in 0..2 {
+                rx.recv().await.unwrap();
+            }
+            let pid = leases.backend_pid().await.unwrap();
+            sqlx::query("SELECT pg_terminate_backend($1,3000)")
+                .bind(pid)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let lost = Instant::now();
+            leases.keepalive_once().await;
+            let mut names = Vec::new();
+            for _ in 0..2 {
+                let (name, at) = rx.recv().await.unwrap();
+                assert!(at.duration_since(lost) >= Duration::from_millis(150));
+                names.push(name);
+            }
+            names.sort();
+            assert_eq!(names, ["busy", "idle"]);
+            let busy = jobs
+                .delivery_reports()
+                .into_iter()
+                .find(|r| r.name == "busy")
+                .unwrap();
+            assert_eq!(busy.passes, 0, "a cancelled pass did not complete");
+            assert!(busy.last_error.is_none());
+            let metrics = recorder.handle().render();
+            assert!(
+                metrics.contains(r#"dcl_job_runs_total{worker="busy",outcome="interrupted"} 1"#)
+            );
+            assert!(!metrics.contains(r#"dcl_job_runs_total{worker="busy",outcome="error"}"#));
+            let drain = async {
+                while leases.held().iter().any(|n| n == "idle") {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                assert_eq!(leases.held(), vec!["busy"]);
+                finish.notify_one();
+            };
+            let (aborted, ()) = tokio::join!(jobs.shutdown(Duration::from_secs(5)), drain);
+            assert!(aborted.is_empty());
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn dispatch_respects_old_leases_and_routes_wakes_to_eligible_replicas() {
+        let Some(pool) = catalyst_db::scratch::pool(3).await else {
+            return;
+        };
+        let settings = LeaseSettings {
+            namespace: format!("dispatcher-{}", uuid::Uuid::new_v4()),
+            poll: Duration::from_millis(100),
+            keepalive: Duration::from_secs(5),
+        };
+        let old = Jobs::with_leases(pool.clone(), settings.clone());
+        let owner = Jobs::with_leases(pool.clone(), settings.clone());
+        let standby = Jobs::with_leases(pool.clone(), settings);
+        let legacy = old
+            .leases()
+            .unwrap()
+            .try_acquire("ws")
+            .await
+            .unwrap()
+            .unwrap();
+        let (tx, mut events) = unbounded_channel();
+        let register = |jobs: &Jobs, replica: &'static str, channel: &'static str| {
+            let tx = tx.clone();
+            let cfg = PeriodicCfg::every(Duration::from_secs(600)).with_wake(channel);
+            jobs.register_delivery(channel, cfg, move |ctx| {
+                assert!(ctx.fence().is_some());
+                tx.send((replica, channel)).unwrap();
+                std::future::ready(Ok(()))
+            });
+        };
+        async fn next(
+            rx: &mut tokio::sync::mpsc::UnboundedReceiver<(&'static str, &'static str)>,
+        ) -> (&'static str, &'static str) {
+            tokio::time::timeout(Duration::from_secs(10), rx.recv())
+                .await
+                .unwrap()
+                .unwrap()
+        }
+        // Complete listener initialization so startup catch-up is distinct
+        // from the two committed hints below.
+        for jobs in [&owner, &standby] {
+            let ready = jobs
+                .subscribe(&PeriodicCfg::every(Duration::from_secs(60)).with_wake("test"))
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(10), ready.notified())
+                .await
+                .unwrap();
+        }
+        register(&owner, "owner", "ws");
+        register(&owner, "owner", "email");
+        // Emulate a failed connection followed by a successful poll while
+        // the legacy server still owns this lease. No handler has run yet.
+        let ws = owner.deliveries.lock().handlers[0].trace.clone();
+        ws.lock().lease_error = Some("lease unavailable".into());
+        assert!(owner.delivery_reports()[0].last_error.is_some());
+        owner.start_notification_dispatcher();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while ws.lock().lease_error.is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let standby_report = &owner.delivery_reports()[0];
+        assert_eq!(standby_report.state, crate::JobState::Standby);
+        assert!(standby_report.last_error.is_none());
+        assert_eq!(standby_report.passes, 0);
+        let event = next(&mut events).await;
+        assert_eq!(event, ("owner", "email"));
+        legacy.release().await;
+        let event = next(&mut events).await;
+        assert_eq!(event, ("owner", "ws"));
+        register(&standby, "standby", "ws");
+        standby.start_notification_dispatcher();
+        crate::notify(&pool, "ws").await;
+        let event = next(&mut events).await;
+        assert_eq!(event, ("owner", "ws"));
+        assert!(owner.shutdown(Duration::from_secs(5)).await.is_empty());
+        let event = next(&mut events).await;
+        assert_eq!(event, ("standby", "ws"));
+        assert!(events.try_recv().is_err());
+        for jobs in [&standby, &old] {
+            assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        }
+    }
+}

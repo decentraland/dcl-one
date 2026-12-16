@@ -134,9 +134,27 @@ async function bounds(selector: string, vertical = true): Promise<Bounds> {
 }
 describe('when native public NavBar bounds are measured independently of captured Review selection', () => {
   it('should cover every native auth, surface and balance mode plus app composition', () => {
-    expect(nativeNavBarCases).toHaveLength(18)
-    expect(new Set(nativeNavBarCases.map((value) => value.id)).size).toBe(18)
+    expect(nativeNavBarCases).toHaveLength(19)
+    expect(new Set(nativeNavBarCases.map((value) => value.id)).size).toBe(19)
   })
+  for (const width of [1024, 1280])
+    it(`should keep seven compact links clear of the wordmark and join action at ${width}px`, async () => {
+      await openCase('out-compact', width)
+      const result = await evaluate<{ count: number; overlaps: string[] }>(
+        `(() => {
+          const links = [...document.querySelectorAll('#native-bounds-root > div > nav a')]
+            .filter(link => link.getBoundingClientRect().width > 0);
+          return {
+            count: links.length,
+            overlaps: links.slice(1).filter((link, i) =>
+              links[i].getBoundingClientRect().right > link.getBoundingClientRect().left + 1
+            ).map(link => link.textContent)
+          };
+        })()`
+      )
+      expect(result.count).toBe(10)
+      expect(result.overlaps).toEqual([])
+    }, 60_000)
   for (const width of [390, 768, 1024, 1440])
     it.each(nativeNavBarCases)(
       'should keep $id closed-header descendants inside their root at ' + width + 'px',
