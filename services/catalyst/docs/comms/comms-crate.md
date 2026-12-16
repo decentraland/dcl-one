@@ -806,11 +806,8 @@ rollout readiness through the private acceptance review before release.
 
 ## Scene host
 
-As built, hosting is still `worlds::scene_state`: the old own-socket contract (`/ws/{scene}`,
-one in-process V8 isolate per scene), which cannot run current SDK multiplayer scenes. The
-decided target uses the room-participant contract (the server joins the scene's LiveKit room
-as `authoritative-server`) with one pod per scene
-([ADR](../../../../docs/adr/2026-11-28-multiplayer-pod-per-scene.md)); none of it is merged yet.
+The multiplayer controller hosts one pod per scene. The server joins the scene's LiveKit room
+as `authoritative-server` ([ADR](../../../../docs/adr/2026-11-28-multiplayer-pod-per-scene.md)).
 Production moves to it in one switchover, with no period in which the earlier shared server hosts
 some scenes. LiveKit is the node's own server or LiveKit Cloud, chosen by the gatekeeper's
 configuration; nothing below depends on which.
@@ -964,8 +961,8 @@ control-channel additions, Pulse grant, telemetry export):
 
 **Telemetry.** A collector in the cluster alone holds the store's writer credentials and overwrites
 scene labels from the sending pod's identity. The store is a ClickHouse instance in the cluster
-with the legacy tables plus an `InsertedAt` column, and 7-day retention. A per-scene daily quota
-is not built. The creator insights service, `catalyst-scene-insights`, reads the store with
+with the legacy tables plus an `InsertedAt` column, and 7-day retention. A separate controller-only listener accepts lifecycle logs for the assigned execution.
+The collector applies the same daily scene quota to both log streams. The creator insights service, `catalyst-scene-insights`, reads the store with
 reader credentials only and serves scenes under `/v1/realms/{realm}/scenes/{parcel}/…` to the
 `insights` scoped login; its design is in `docs/adr/2026-11-29-scene-insights-server.md`. The
 legacy TypeScript service is not deployed.

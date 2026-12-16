@@ -127,6 +127,10 @@ async fn main() -> anyhow::Result<()> {
             .with_max_pods(cli.max_scene_pods as usize),
             cli.empty_grace(),
         )
+        .with_lifecycle_logs(
+            cli.lifecycle_logs_url.as_deref(),
+            cli.lifecycle_token_path.as_deref(),
+        )?
         .with_genesis_room_realm(genesis)
         .with_tuning(Tuning {
             concurrency: cli.reconcile_concurrency as usize,

@@ -607,7 +607,7 @@ impl Pods {
         }
     }
 
-    /// Idempotent: a pod already gone is success. `uid` (and `resource_version`, when the
+    /// Idempotent: a pod already gone returns `Ok(false)`. `uid` (and `resource_version`, when the
     /// decision was made on a snapshot of the pod) must still match, so a recreated or changed
     /// pod is never deleted on a stale reading.
     pub async fn delete(
@@ -615,7 +615,7 @@ impl Pods {
         name: &str,
         uid: Option<&str>,
         resource_version: Option<&str>,
-    ) -> kube::Result<()> {
+    ) -> kube::Result<bool> {
         let params = DeleteParams {
             preconditions: Some(kube::api::Preconditions {
                 uid: uid.map(str::to_owned),
@@ -623,7 +623,26 @@ impl Pods {
             }),
             ..DeleteParams::default()
         };
-        self.api.delete_opt(name, &params).await.map(|_| ())
+        self.api
+            .delete_opt(name, &params)
+            .await
+            .map(|deleted| deleted.is_some())
+    }
+
+    pub(crate) async fn claim_restarts(
+        &self,
+        name: &str,
+        version: &str,
+        counts: &str,
+    ) -> kube::Result<()> {
+        let patch = serde_json::json!({"metadata":{
+            "resourceVersion":version,
+            "annotations":{(crate::lifecycle::RESTARTS):counts}
+        }});
+        self.api
+            .patch(name, &PatchParams::default(), &Patch::Merge(&patch))
+            .await
+            .map(|_| ())
     }
 
     /// Stamps `failed-at` once, on that version of the pod.

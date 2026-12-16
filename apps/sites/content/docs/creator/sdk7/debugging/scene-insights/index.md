@@ -131,6 +131,8 @@ npx sdk-commands scene-insights logs --execution EXECUTION_ID --from 1d
 
 `executionId` identifies a server run; `entityId` identifies the deployed scene version. A new execution can mean an idle stop/start, a rollout, or a crash. Check surrounding logs before concluding that it crashed.
 
+When lifecycle logging is enabled, use `npx sdk-commands scene-insights logs --source engine --query "[scene controller]"` to find pod starts, stops, redeployments and failures. A restart summary includes the restart count and the latest known cause, such as a memory limit. Several restarts can share one summary. A quota limit or a delivery failure can leave gaps.
+
 Add `--json` for machine-readable output. The CLI returns historical logs as one JSON document; its `more: true` field means additional matches exist beyond the returned limit. Narrow the window or increase the limit. Direct API clients receive up to 1,000 rows per page and use a cursor for pagination.
 
 ## Follow Live Logs

@@ -1730,8 +1730,14 @@ async fn tokens_that_do_not_resolve_to_a_scene_pod_are_unauthenticated() {
 
 #[tokio::test]
 async fn a_superseded_scene_drains_and_its_replacement_starts() {
-    let h = harness().await;
+    let mut h = harness().await;
+    h.world.lock().rooms.insert("5,5".into(), vec![]);
+    let mut rx = capture_lifecycle(&mut h).await;
     h.controller.handle_event(&join(SCENE_A)).await;
+    assert_eq!(
+        next_lifecycle(&mut rx).await["body"]["stringValue"],
+        "[scene controller] Scene pod created."
+    );
     {
         let mut w = h.world.lock();
         w.entities
@@ -1739,6 +1745,10 @@ async fn a_superseded_scene_drains_and_its_replacement_starts() {
         w.active.insert("1,2".into(), "bafkreinewer".into());
     }
     h.controller.reconcile().await.unwrap();
+    assert_eq!(
+        next_lifecycle(&mut rx).await["body"]["stringValue"],
+        "[scene controller] Scene pod created."
+    );
     assert!(empty_since(&h, SCENE_A).is_string(), "the old pod drains");
     assert!(
         h.pod("bafkreinewer").is_some(),
@@ -1748,6 +1758,10 @@ async fn a_superseded_scene_drains_and_its_replacement_starts() {
         pod["metadata"]["annotations"][ANNOTATION_ROOM_EMPTY_SINCE] = json!("2026-01-01T00:00:00Z");
     });
     h.controller.reconcile().await.unwrap();
+    assert_eq!(
+        next_lifecycle(&mut rx).await["body"]["stringValue"],
+        "[scene controller] Scene pod stopped after a redeployment."
+    );
     assert!(h.pod(SCENE_A).is_none());
 }
 
@@ -2237,4 +2251,155 @@ async fn a_pod_of_another_schema_is_left_alone() {
     });
     h.controller.reconcile().await.unwrap();
     assert!(h.pod(SCENE_A).is_some());
+}
+
+struct TokenFile(std::path::PathBuf);
+impl Drop for TokenFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[tokio::test]
+async fn lifecycle_export_requires_both_url_and_token() {
+    let h = harness().await;
+    assert!(
+        h.controller
+            .with_lifecycle_logs(Some("http://collector/v1/logs"), None)
+            .is_err()
+    );
+    assert!(
+        h.second
+            .with_lifecycle_logs(None, Some(std::path::Path::new("/token")))
+            .is_err()
+    );
+}
+
+async fn capture_lifecycle(h: &mut Harness) -> tokio::sync::mpsc::UnboundedReceiver<Value> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1/logs", listener.local_addr().unwrap());
+    let token = Arc::new(TokenFile(
+        std::env::temp_dir().join(format!("controller-{}", uuid::Uuid::new_v4())),
+    ));
+    std::fs::write(&token.0, "test-1").unwrap();
+    let path = token.0.clone();
+    let app = axum::Router::new().route(
+        "/v1/logs",
+        post(move |headers: HeaderMap, Json(request): Json<Value>| {
+            let token = token.clone();
+            async move {
+                let expected = std::fs::read_to_string(&token.0).unwrap();
+                assert_eq!(headers["authorization"], format!("Bearer {expected}"));
+                assert!(!request.to_string().contains(&expected));
+                std::fs::write(&token.0, format!("{expected}x")).unwrap();
+                tx.send(request["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0].clone())
+                    .unwrap();
+                Json(json!({}))
+            }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    h.controller = harness_controller(h)
+        .with_lifecycle_logs(Some(&url), Some(&path))
+        .unwrap();
+    h.second = harness_controller(h)
+        .with_lifecycle_logs(Some(&url), Some(&path))
+        .unwrap();
+    rx
+}
+
+async fn next_lifecycle(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>) -> Value {
+    tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn replicas_report_a_restart_once_then_report_the_next_failure() {
+    let mut h = harness().await;
+    h.world.lock().rooms.insert("5,5".into(), vec![]);
+    let mut rx = capture_lifecycle(&mut h).await;
+    h.controller.handle_event(&join(SCENE_A)).await;
+    assert_eq!(
+        next_lifecycle(&mut rx).await["body"]["stringValue"],
+        "[scene controller] Scene pod created."
+    );
+    h.edit_pod(SCENE_A,|pod|{
+        let engine=&mut pod["status"]["containerStatuses"][0];
+        engine["restartCount"]=json!(1);
+        engine["lastState"]=json!({"terminated":{"exitCode":137,"reason":"OOMKilled","message":"private diagnostic"}});
+    });
+    tokio::try_join!(h.controller.reconcile(), h.second.reconcile()).unwrap();
+    let record = next_lifecycle(&mut rx).await;
+    assert!(
+        record["body"]["stringValue"]
+            .as_str()
+            .unwrap()
+            .contains("memory limit exceeded")
+    );
+    assert!(!record.to_string().contains("private diagnostic"));
+    let attrs = &record["attributes"];
+    let attr = |key: &str| {
+        attrs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["key"] == key)
+            .unwrap()["value"]["stringValue"]
+            .clone()
+    };
+    assert_eq!(attr("dcl.scene.key"), "genesis:1,2");
+    assert_eq!(attr("dcl.scene.entity_id"), SCENE_A);
+    assert_eq!(
+        attr("dcl.execution.id"),
+        h.pod(SCENE_A).unwrap()["metadata"]["annotations"][assignment::ANNOTATION_EXECUTION_ID]
+    );
+    assert_eq!(attr("dcl.log.source"), "engine");
+    assert!(uuid::Uuid::parse_str(attr("dcl.event.id").as_str().unwrap()).is_ok());
+    h.second.reconcile().await.unwrap();
+    fail(&h, SCENE_A, "evicted");
+    tokio::try_join!(h.controller.reconcile(), h.second.reconcile()).unwrap();
+    let failed = next_lifecycle(&mut rx).await;
+    assert_eq!(
+        failed["body"]["stringValue"],
+        "[scene controller] Scene pod was evicted."
+    );
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_stuck_start_reports_the_failed_execution_and_its_replacement() {
+    let mut h = harness().await;
+    h.world.lock().rooms.insert("5,5".into(), vec![]);
+    let mut rx = capture_lifecycle(&mut h).await;
+    h.controller.guards = guards(6, Duration::from_millis(1), Duration::ZERO);
+    h.controller.handle_event(&join(SCENE_A)).await;
+    assert_eq!(
+        next_lifecycle(&mut rx).await["body"]["stringValue"],
+        "[scene controller] Scene pod created."
+    );
+    fail(&h, SCENE_A, "stuck");
+    h.controller.reconcile().await.unwrap();
+    let failure = next_lifecycle(&mut rx).await;
+    assert_eq!(
+        failure["body"]["stringValue"],
+        "[scene controller] Scene pod failed to start."
+    );
+    let replacement = next_lifecycle(&mut rx).await;
+    assert_eq!(
+        replacement["body"]["stringValue"],
+        "[scene controller] Scene pod created."
+    );
+    let execution = |record: &Value| {
+        record["attributes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["key"] == "dcl.execution.id")
+            .unwrap()["value"]["stringValue"]
+            .clone()
+    };
+    assert_ne!(execution(&failure), execution(&replacement));
 }
