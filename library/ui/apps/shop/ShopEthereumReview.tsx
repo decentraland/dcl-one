@@ -104,6 +104,7 @@ export function ShopEthereumReview({
   // The price that was accepted, not whether one was: a price that moves again has to be accepted again.
   const [accepted, setAccepted] = useState<bigint | null>(null)
   const moved = quoted !== undefined && quoted !== price
+  const toAccept = moved && accepted !== price
   // Exact, as the purchase complete shows it: the amount the buyer authorizes is the amount they pay, unless the approve
   // step authorizes more (a price set in USD), which the step names.
   const shownPrice = formatMana(price as ManaWei, { group: true })
@@ -176,8 +177,8 @@ export function ShopEthereumReview({
             </Button>
           ) : (
             <>
-              {/* Guarded while busy, not disabled: a disabled button would drop the keyboard focus out of the dialog. */}
-              <Button size="lg" className={dialog.wide} onClick={onConfirm} loading={busy} disabled={moved && accepted !== price}>
+              {/* Guarded, not disabled: a disabled button would drop the keyboard focus out of the dialog. */}
+              <Button size="lg" className={dialog.wide} onClick={onConfirm} loading={busy} aria-disabled={toAccept || undefined}>
                 {action}
               </Button>
               <p className={dialog.footnote}>

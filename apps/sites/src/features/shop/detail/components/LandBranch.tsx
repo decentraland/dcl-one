@@ -688,7 +688,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
   const isTenant = !!rental?.tenant && !!account && sameAddress(rental.tenant, account);
   const brokenListing = isEstateListingAffectedByUpgrade(land.kind === "estate" ? land.size : 0, order?.createdAt);
   const maxPrice = rental ? maxPriceOfPeriods(rental) : null;
-  const [view, setView] = useState<"sale" | "rent">(!!order || !rentalOpen ? "sale" : "rent");
+  const [picked, setView] = useState<"sale" | "rent" | null>(null);
   // The order the buyer opened Buy on: its network, LAND, listing and price. The dialog it opened buys only that one; when
   // the page shows another (a replaced trade, a new price), the dialog is told (`changed`) and its token is revoked.
   const [buyingFor, setBuyingFor] = useState<string | null>(null);
@@ -714,15 +714,19 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
   const buyChanged = buying && buyingFor !== orderReviewKey;
   // An email account buys it here too, from its own address, where it can send on Ethereum.
   const onEthereum = useEthereumPay({
+    token: web3 ? null : { chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId },
     listing:
       buyable && !web3
-        ? { tradeId: order.tradeId ?? null, chainId: order.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId, price: priceWei as ManaWei, quoted: priceWei as ManaWei, marketplaceAddress: order.marketplaceAddress }
+        ? { tradeId: order.tradeId ?? null, chainId: order.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId, orderId: order.tradeId ? null : order.id, price: priceWei as ManaWei, quoted: priceWei as ManaWei, marketplaceAddress: order.marketplaceAddress, parcels: land.kind === "estate" ? land.parcels : undefined }
         : null,
-    subject: "This LAND",
-    item: { name: nft.name ?? "", kind: "LAND", image: landDisplay.thumbnail },
+    subject: land.kind === "estate" ? "This Estate" : "This LAND",
+    item: { name: nft.name ?? "", kind: land.kind === "estate" ? "Estate" : "LAND", image: landDisplay.thumbnail },
     onRead: onChanged,
     onMyItems: () => navigate(myItemsRouteFor([nft.category ?? undefined])),
   });
+
+  // Sale comes first while there is something in it: an order, or a purchase this account sent and hasn't seen end.
+  const view = picked ?? (order || !rentalOpen || onEthereum.underWay ? "sale" : "rent");
 
   return (
     <div className="shop-landtoken__sale" data-testid="land-sale-box">
@@ -862,6 +866,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
           tradeId={order.tradeId}
           quoted={priceWei as ManaWei}
           land={{ contractAddress: nft.contractAddress.toLowerCase(), tokenId: nft.tokenId }}
+          parcels={land.kind === "estate" ? land.parcels : undefined}
           changed={buyChanged}
           onClose={closeBuy}
           onDone={readAgainOnClose}
@@ -876,6 +881,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
           tokenId={nft.tokenId}
           order={{ id: order.id, marketplaceAddress: order.marketplaceAddress, price: order.price, chainId: order.chainId }}
           quoted={priceWei as ManaWei}
+          parcels={land.kind === "estate" ? land.parcels : undefined}
           changed={buyChanged}
           onClose={closeBuy}
           onDone={readAgainOnClose}
