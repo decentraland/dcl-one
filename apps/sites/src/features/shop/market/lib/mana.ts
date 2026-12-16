@@ -108,6 +108,11 @@ export async function ensureManaAllowance(opts: {
   wait?: WaitOptions;
   /** The buyer the caller's purchase is bound to (checked against the wallet when its decision starts); the wallet's account when absent. */
   owner?: string;
+  /**
+   * Called once this decision has read the allowance, with whether it falls short and the wallet is about to be asked:
+   * what the caller showed is checked against what is true now. Throwing ends the decision with nothing asked.
+   */
+  before?: (short: boolean) => Promise<void>;
   /** How long to wait behind an earlier decision on the same key; tests shorten it. */
   queueTimeoutMs?: number;
 }): Promise<string | null> {
@@ -123,7 +128,7 @@ async function stillOn(provider: Eip1193Provider, owner: string, ms: number): Pr
 }
 
 async function decideApproval(
-  opts: { provider: Eip1193Provider; review: ReviewToken; chainId: ChainId; spender: string; amount: bigint; wait?: WaitOptions },
+  opts: { provider: Eip1193Provider; review: ReviewToken; chainId: ChainId; spender: string; amount: bigint; before?: (short: boolean) => Promise<void>; wait?: WaitOptions },
   owner: string,
   key: string,
 ): Promise<string | null> {
@@ -135,6 +140,7 @@ async function decideApproval(
     if (!(await approvalEnded(opts.chainId, owner, earlier, ms))) {
       // A covering allowance lets this purchase pass, but says nothing about the earlier approval: it stays recorded.
       if (await covered().catch(() => false)) {
+        await opts.before?.(false);
         await stillOn(opts.provider, owner, ms);
         return null;
       }
@@ -149,6 +155,7 @@ async function decideApproval(
   } catch {
     throw new Error("We couldn't read your MANA allowance. Nothing was sent; try again in a moment.");
   }
+  await opts.before?.(!enough);
   if (enough) {
     await stillOn(opts.provider, owner, ms);
     return null;

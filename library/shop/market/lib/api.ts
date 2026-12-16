@@ -10,6 +10,7 @@
 
 import type { Account } from "@catalyst-api/market/Account";
 import type { Bid } from "@catalyst-api/market/Bid";
+import type { BidsEnvelope } from "@catalyst-api/market/BidsEnvelope";
 import type { Collection } from "@catalyst-api/market/Collection";
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import type { Order } from "@catalyst-api/market/Order";
@@ -240,16 +241,30 @@ function bidsPage(body: unknown): { results: Bid[]; total: number } {
 
 /** The most bids the server answers at once, whatever is asked. */
 const BIDS_PAGE = 100;
+/** The server reads no more than this many of an account's off-chain bids, nor counts more: a longer list may miss some. */
+const BIDS_COUNTED = 1000;
 
-/** Every open bid `bidder` made, over as many pages as they take. Throws when a page can't be read or comes back short. */
-export async function fetchOpenBidsOf(client: ShopClient, bidder: string): Promise<Bid[]> {
+/**
+ * Every open bid `bidder` made on `network`, over as many pages as they take, for a write that rests on all of them.
+ * Unlike the lists' reads it takes nothing on trust: it throws unless each page is the server's own envelope, full except
+ * the last, and the pages add up to one total, the same on all of them, of bids that don't repeat. `signal` stops it
+ * between pages.
+ */
+export async function fetchOpenBidsOf(client: ShopClient, bidder: string, network: "MATIC" | "ETHEREUM", signal?: AbortSignal): Promise<Bid[]> {
   const made = new Map<string, Bid>();
-  for (let offset = 0; ; offset += BIDS_PAGE) {
-    const { results, total } = bidsPage(await client.market.bids({ bidder: bidder.toLowerCase(), status: "open", limit: BIDS_PAGE, offset }));
-    for (const bid of results) made.set(bid.id, bid);
-    if (offset + results.length >= total) return [...made.values()];
-    if (results.length === 0) throw new Error("The list of bids ended early.");
-  }
+  let total: number | null = null;
+  do {
+    const { ok, data } = ((await client.market.bids<unknown>({ bidder: bidder.toLowerCase(), network, status: "open", limit: BIDS_PAGE, offset: made.size }, { signal })) ?? {}) as Partial<BidsEnvelope>;
+    signal?.throwIfAborted();
+    if (ok !== true || !Array.isArray(data?.results) || !Number.isSafeInteger(data.total) || data.total < 0) throw new Error("The list of bids can't be read.");
+    total ??= data.total;
+    if (data.total !== total || total >= BIDS_COUNTED || data.results.length !== Math.min(BIDS_PAGE, total - made.size)) throw new Error("The list of bids isn't whole.");
+    for (const bid of data.results) {
+      if (typeof bid?.id !== "string" || bid.id === "" || made.has(bid.id)) throw new Error("The list of bids repeats one, or doesn't name it.");
+      made.set(bid.id, bid);
+    }
+  } while (made.size < total);
+  return [...made.values()];
 }
 
 /** marketplace FETCH_BIDS_BY_ADDRESS: open bids an address received (as the owner) and made (as bidder). */

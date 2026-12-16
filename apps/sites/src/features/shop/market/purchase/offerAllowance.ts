@@ -1,0 +1,116 @@
+// The MANA an account's offers on Polygon may take, and the one approval they share. An offer is paid when it is
+// accepted, out of the marketplace's allowance, and approving sets that allowance rather than adding to it. So an
+// approval for a new offer alone would leave the account's other open offers short: it has to cover all of them.
+// The dialog shows these terms before the buyer sends the offer; the write asks for exactly what was shown, or stops.
+
+import { encodeFunctionData } from "viem";
+
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
+import { shopClient } from "@play/shop/api";
+import type { ChainId } from "@shop/model/chain";
+import { parseManaWei, type ManaWei } from "@shop/model/money";
+import { fetchOpenBidsOf, type Bid } from "@shop/market/lib/api";
+import { ERC20_ABI, latestOffChainMarketplace, manaToken } from "@shop/market/lib/contracts";
+import { typedDataSnapshot } from "@shop/market/lib/intentProvider";
+import { ADDRESS, isRecord, lower } from "@shop/market/lib/intentParts";
+import { readManaAllowance } from "../lib/mana";
+import { bounded, chainSalt, READ_TIMEOUT_MS } from "../lib/tx";
+
+const MAX_UINT256 = (1n << 256n) - 1n;
+
+/** What a new offer's approval rests on, as it was read and shown. */
+export type OfferTerms = Readonly<{
+  account: string;
+  chainId: ChainId;
+  /** The marketplace the offers are signed for, which takes the MANA. */
+  spender: string;
+  /** What the account's open offers there take if all of them are accepted, the new one aside. */
+  open: ManaWei;
+  /** What the marketplace may already take. */
+  allowance: bigint;
+}>;
+
+/** The offers or the allowance are no longer the ones the buyer was shown. Nothing was asked of the wallet. */
+export class OfferTermsChangedError extends Error {
+  override name = "OfferTermsChangedError";
+  constructor() {
+    super("Your open offers or your MANA approval changed, so nothing was sent. Check the amounts and send the offer again.");
+  }
+}
+
+/** The new offer and the open ones together; null for a total no approval can carry (nothing, or all of 256 bits). */
+export function offerTotal(terms: Pick<OfferTerms, "open">, priceWei: bigint): ManaWei | null {
+  const total = terms.open + priceWei;
+  return priceWei > 0n && total < MAX_UINT256 ? (total as ManaWei) : null;
+}
+
+/**
+ * What one of `account`'s open bids takes from `spender`'s allowance: nothing for a legacy bid (another contract holds its
+ * own) or one on another chain or marketplace. Throws on a row that isn't an open bid of the account, or whose terms
+ * can't be told.
+ */
+function takes(bid: Bid, { account, chainId, spender }: Pick<OfferTerms, "account" | "chainId" | "spender">, now: number): bigint {
+  if (lower(bid.bidder) !== account || bid.status !== "open" || !Number.isSafeInteger(bid.chainId)) throw new Error("Not an open bid of this account.");
+  if (!bid.tradeId) {
+    if (!ADDRESS.test(bid.bidAddress ?? "")) throw new Error("A bid on no contract.");
+    return 0n;
+  }
+  if (!ADDRESS.test(bid.tradeContractAddress ?? "")) throw new Error("A bid on no contract.");
+  if (bid.chainId !== chainId || lower(bid.tradeContractAddress) !== spender.toLowerCase()) return 0n;
+  const price = parseManaWei(bid.price);
+  if (price === null || price <= 0n || !(bid.expiresAt > now)) throw new Error("A bid without its price or past its date.");
+  return price;
+}
+
+/** The MANA `account`'s open offers take from `spender`, every one of them read within `ms` in all. */
+export async function readOpenOffers(scope: Pick<OfferTerms, "account" | "chainId" | "spender">, ms = READ_TIMEOUT_MS): Promise<ManaWei> {
+  const stop = new AbortController();
+  try {
+    const open = await bounded(fetchOpenBidsOf(shopClient(), scope.account, "MATIC", stop.signal), ms);
+    const now = Date.now();
+    const total = open.reduce((sum, bid) => sum + takes(bid, scope, now), 0n);
+    if (total >= MAX_UINT256) throw new Error("More than any approval can carry.");
+    return total as ManaWei;
+  } catch {
+    throw new Error("We couldn't check your other offers. Nothing was sent; try again in a moment.");
+  } finally {
+    // Out of time: the pages left aren't asked for.
+    stop.abort();
+  }
+}
+
+/** The terms a new offer by `account` on `chainId` goes out under, for the dialog to show. */
+export async function readOfferTerms(account: string, chainId: ChainId): Promise<OfferTerms> {
+  const scope = { account: account.toLowerCase(), chainId, spender: latestOffChainMarketplace(chainId).address };
+  const [open, allowance] = await Promise.all([readOpenOffers(scope), bounded(readManaAllowance(chainId, scope.account, scope.spender), READ_TIMEOUT_MS)]);
+  return Object.freeze({ ...scope, open, allowance });
+}
+
+/**
+ * `provider`, which signs nothing here but MANA's relayed approve of exactly `amount` for the terms' spender, from the
+ * terms' account: what the buyer was shown. An in-app wallet signs approvals without asking, so this is what holds it.
+ */
+export function approvingOnly(provider: Eip1193Provider, { account, chainId, spender }: OfferTerms, amount: bigint): Eip1193Provider {
+  const call = encodeFunctionData({ abi: ERC20_ABI, functionName: "approve", args: [spender as `0x${string}`, amount] });
+  const shown = (params: unknown): boolean => {
+    const [from, data] = (Array.isArray(params) ? params : []) as unknown[];
+    const typed = typedDataSnapshot(data);
+    if (!isRecord(typed) || typed.primaryType !== "MetaTransaction" || !isRecord(typed.domain) || !isRecord(typed.message)) return false;
+    return (
+      lower(from) === account &&
+      lower(typed.message.from) === account &&
+      lower(typed.domain.verifyingContract) === manaToken(chainId).address &&
+      lower(typed.domain.salt) === chainSalt(chainId) &&
+      lower(typed.message.functionSignature) === call
+    );
+  };
+  return {
+    ...provider,
+    request: async (args) => {
+      if (args.method === "eth_sendTransaction" || (args.method.startsWith("eth_sign") && !(args.method === "eth_signTypedData_v4" && shown(args.params)))) {
+        throw new Error("This isn't the approval you were shown, so nothing was signed.");
+      }
+      return provider.request(args);
+    },
+  };
+}

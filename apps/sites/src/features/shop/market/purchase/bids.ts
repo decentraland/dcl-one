@@ -9,14 +9,14 @@
 
 import type { ReviewToken } from "@shop/model/review";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
-import type { ChainId } from "@shop/model/chain";
-import { parseManaWei, type ManaWei } from "@shop/model/money";
+import { isPolygon, type ChainId } from "@shop/model/chain";
+import { parseManaWei } from "@shop/model/money";
 import { LEGACY_ACCEPT_BID_ABI, LEGACY_BID, LEGACY_BID_ABI, latestOffChainMarketplace } from "@shop/market/lib/contracts";
-import { fetchOpenBidsOf, type Bid } from "@shop/market/lib/api";
-import { shopClient } from "@play/shop/api";
+import type { Bid } from "@shop/market/lib/api";
 import { ensureManaAllowance } from "../lib/mana";
 import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, postTrade, type CancelMode, type Trade } from "../lib/trades";
-import { bounded, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, type WaitOptions } from "../lib/tx";
+import { sendCall, waitForReceipt, walletAccount, type WaitOptions } from "../lib/tx";
+import { approvingOnly, offerTotal, OfferTermsChangedError, readOpenOffers, type OfferTerms } from "./offerAllowance";
 
 export type BidTarget = { contractAddress: string; chainId: ChainId } & ({ tokenId: string } | { itemId: string });
 
@@ -31,22 +31,10 @@ export function isBidTrade(bid: Bid): boolean {
 }
 
 /**
- * The MANA the bidder's open bids on `marketplace` take if they are all accepted. One allowance pays for every bid there,
- * and approving sets it rather than adding to it, so a new bid's approval counts these too. A legacy bid, or one on
- * another chain or marketplace, draws on its own. Throws when they aren't all read within `ms`.
- */
-async function openBidsMana(bidder: string, chainId: ChainId, marketplace: string, ms: number): Promise<bigint> {
-  const open = await bounded(fetchOpenBidsOf(shopClient(), bidder), ms).catch(() => {
-    throw new Error("We couldn't check your other offers. Nothing was sent; try again in a moment.");
-  });
-  return open
-    .filter((b) => isBidTrade(b) && b.bidder.toLowerCase() === bidder && b.chainId === chainId && b.tradeContractAddress?.toLowerCase() === marketplace.toLowerCase())
-    .reduce((sum, b) => sum + (bidPrice(b) ?? 0n), 0n);
-}
-
-/**
- * PLACE_BID: allow the marketplace to take this bid's MANA, and that of the bidder's other open bids, when they are
- * accepted; sign the bid trade, post it. Returns the stored trade.
+ * PLACE_BID: allow the marketplace to take the MANA when the bid is accepted, sign the bid trade, post it. Returns the
+ * stored trade. On Polygon the approval covers the bidder's other open bids too, and is exactly what `terms` showed:
+ * when the open bids, or whether an approval is needed, are no longer as shown, it throws with nothing asked of the
+ * wallet (`offerAllowance.ts`). Elsewhere it is this bid's MANA alone.
  */
 export async function placeBid(opts: {
   provider: Eip1193Provider;
@@ -55,26 +43,34 @@ export async function placeBid(opts: {
   target: BidTarget;
   priceWei: bigint;
   expiresAtMs: number;
+  /** What the bidder was shown of the approval before sending this; on Polygon no bid goes out without it. */
+  terms: OfferTerms | null;
   fingerprint?: string;
-  /** `approving` comes with the MANA the approval covers when the bidder has other open bids there: theirs and this one's. */
-  onPhase?: (phase: BidPhase, covers?: ManaWei) => void;
+  onPhase?: (phase: BidPhase) => void;
   wait?: WaitOptions;
 }): Promise<Trade> {
-  const marketplace = latestOffChainMarketplace(opts.target.chainId);
-  const ms = opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS;
-  const owner = await bounded(walletAccount(opts.provider), ms);
-  const others = await openBidsMana(owner, opts.target.chainId, marketplace.address, ms);
-  const covers = (others + opts.priceWei) as ManaWei;
-  opts.onPhase?.("approving", others > 0n ? covers : undefined);
-  await ensureManaAllowance({
-    provider: opts.provider,
-    review: opts.review,
-    chainId: opts.target.chainId,
-    spender: marketplace.address,
-    amount: covers,
-    owner,
-    wait: opts.wait,
-  });
+  const { chainId } = opts.target;
+  const spender = latestOffChainMarketplace(chainId).address;
+  const approval = { review: opts.review, chainId, spender, wait: opts.wait };
+  if (isPolygon(chainId)) {
+    const { terms } = opts;
+    const amount = terms && offerTotal(terms, opts.priceWei);
+    if (!terms || amount === null || terms.chainId !== chainId || terms.spender !== spender) throw new OfferTermsChangedError();
+    await ensureManaAllowance({
+      ...approval,
+      provider: approvingOnly(opts.provider, terms, amount),
+      owner: terms.account,
+      amount,
+      before: async (short) => {
+        const open = await readOpenOffers(terms, opts.wait?.readTimeoutMs);
+        if (open !== terms.open || (short && terms.allowance >= amount)) throw new OfferTermsChangedError();
+        if (short) opts.onPhase?.("approving");
+      },
+    });
+  } else {
+    opts.onPhase?.("approving");
+    await ensureManaAllowance({ ...approval, provider: opts.provider, amount: opts.priceWei });
+  }
   opts.onPhase?.("signing");
   const trade = await createBidTrade({
     provider: opts.provider,
