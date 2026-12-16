@@ -236,6 +236,10 @@ across workers:
 
 ## ECS, app and scene
 
+- After an update leaves both component removal queues empty, the next writer gets
+  the larger of their two allocations. This lets intermittent scene unloads reuse
+  storage across frames without moving pending events or changing reader cursors.
+
 - `HierarchyPropagatePlugin`, `Propagate<C>`, `PropagateStop<C>`, `PropagateOver<C>` (upstream
   #17575): propagate a component down the hierarchy.
 - `children!` accepts more than twelve children (upstream #18865, #21099).
