@@ -1,0 +1,320 @@
+// @vitest-environment jsdom
+import "../../test-setup";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+
+import { ShopApiError } from "@shop/api/client";
+import { primeShopQuery, resetShopQueries } from "@shop/discovery/queryCache";
+import { landNetwork } from "@shop/land/contracts";
+import type { EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
+import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
+import type { BidSubject } from "./OfferDialog";
+
+const ACCOUNT = `0x${"a1".repeat(20)}`;
+const MANA = 10n ** 18n;
+const NOW = Date.UTC(2026, 11, 16, 12);
+const FINGERPRINT = `0x${"ab".repeat(32)}` as const;
+const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, seen: [] as unknown[], open: 0n, mine: [] as unknown[], intents: [] as unknown[] }));
+vi.mock("../ethereum/useEthereumPurchase", () => ({ useEthereumPurchase: (purchase: unknown) => (s.seen.push(purchase), s.view) }));
+vi.mock("../ethereum/lock", async (original) => ({ ...(await original<object>()), oneAtATime: (_a: string, _c: number, run: () => Promise<unknown>) => run() }));
+vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({ ...(await original<object>()), useShopWallet: () => ({ account: ACCOUNT, session: { kind: "web2", account: ACCOUNT }, host: { provider: () => ({ request: vi.fn() }) } }) }));
+vi.mock("../../credits/hooks", async (original) => ({ ...(await original<object>()), useManaRate: () => ({ data: undefined }) }));
+vi.mock("@dcl/one-ui/apps/shop/useShopProfiles", async (original) => ({ ...(await original<object>()), useProfile: () => null }));
+const api = vi.hoisted(() => ({ open: vi.fn(), mine: vi.fn(), sign: vi.fn(), post: vi.fn(), trade: vi.fn(), estate: vi.fn(), nfts: vi.fn() }));
+vi.mock("../purchase/offerAllowance", async (original) => ({ ...(await original<object>()), readOpenOffers: api.open }));
+vi.mock("@shop/market/lib/api", async (original) => ({ ...(await original<object>()), fetchBidsByAsset: api.mine }));
+vi.mock("../lib/trades", async (original) => ({ ...(await original<object>()), createBidTrade: api.sign, postTrade: api.post, fetchTrade: api.trade }));
+vi.mock("@shop/land/estate", async (original) => ({ ...(await original<object>()), readEstateAsShown: api.estate }));
+vi.mock("@/data/lib/auth/shop-client", () => ({ sitesShopClient: () => ({ market: { nfts: api.nfts } }) }));
+vi.mock("@shop/market/lib/intentProvider", async (original) => ({ ...(await original<object>()), intentProvider: (_p: unknown, intent: unknown) => (s.intents.push(intent), { request: vi.fn() }) }));
+
+const { EthereumOffer } = await import("./EthereumOffer");
+
+const net = landNetwork(1);
+const FUNDS = { mana: { needed: 80n * MANA, balance: 500n * MANA }, eth: { likelyFee: 1n, maxFee: 2n, balance: 10n ** 18n } };
+const REVIEW = { allowanceLeft: null, spender: "the Marketplace", price: 80n * MANA, approve: 80n * MANA, fee: { likely: 10n ** 15n, max: 2n * 10n ** 15n }, steps: ["approve"] };
+const DONE = { kind: "approved", steps: [] };
+let did: { refresh: ReturnType<typeof vi.fn>; confirm: ReturnType<typeof vi.fn>; confirmFee: ReturnType<typeof vi.fn> };
+const show = (over: Partial<Record<keyof EthereumPurchaseView, unknown>> = {}) => {
+  s.view = { funds: FUNDS, review: REVIEW, usd: {}, send: null, done: null, tryAgain: null, lost: false, dismiss: null, waitsForAnother: null, historyBlocked: false, txUrl: null, mustStayOpen: false, busy: false, ...did, ...over };
+};
+const bid = (over = {}) => ({ id: "bid-1", tradeId: "trade-1", bidder: ACCOUNT, price: (120n * MANA).toString(), expiresAt: NOW + 7 * 86_400_000, chainId: 1, contractAddress: net.land, tokenId: "42", ...over });
+
+beforeEach(() => {
+  did = { refresh: vi.fn(async () => true), confirm: vi.fn(async () => true), confirmFee: vi.fn(async () => true) };
+  show();
+  s.seen = [];
+  s.intents = [];
+  for (const read of Object.values(api)) read.mockReset();
+  api.open.mockResolvedValue(0n);
+  api.mine.mockResolvedValue({ results: [], total: 0 });
+  api.sign.mockResolvedValue({ signature: "0xsigned" });
+  api.post.mockResolvedValue({ id: "trade-9" });
+  api.estate.mockResolvedValue({ fingerprint: FINGERPRINT, asShown: true });
+});
+
+async function mount(over: Partial<BidSubject> = {}, props: { isOwner?: boolean; restMs?: number } = {}) {
+  const onClose = vi.fn();
+  const subject = { target: { contractAddress: net.land, chainId: 1, tokenId: "42" }, name: "Parcel 1,2", image: "", owner: null, href: "/x", ...over } as Parameters<typeof EthereumOffer>[0]["subject"];
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const tree = (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <EthereumOffer subject={subject} isOwner={false} restMs={0} {...props} onClose={onClose} now={() => NOW} />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const view = render(tree);
+  await act(async () => {});
+  return { onClose, unmount: view.unmount, update: () => view.rerender(<QueryClientProvider client={client}><MemoryRouter><EthereumOffer subject={subject} isOwner={false} restMs={0} {...props} onClose={onClose} now={() => NOW} /></MemoryRouter></QueryClientProvider>) };
+}
+const type = async (price = "80") => {
+  fireEvent.change(await screen.findByLabelText("Price"), { target: { value: price } });
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 5)));
+};
+const sendButton = () => screen.getByRole("button", { name: /^(Offer|Send offer)/ });
+const send = async () => {
+  await waitFor(() => expect(sendButton()).toBeEnabled());
+  await act(async () => fireEvent.click(sendButton()));
+};
+
+describe("EthereumOffer", () => {
+  it("should last 7 days unless another date is picked, and say what ending it sooner costs", async () => {
+    await mount();
+    expect(await screen.findByLabelText("Expiration Date")).toHaveValue("2026-12-23");
+    expect(screen.getByText(/Offers last 7 days unless you pick another date/)).toHaveTextContent("Cancelling sooner costs a network fee.");
+  });
+
+  it("should ask for the approval of this offer and the open ones, show both, and send it all", async () => {
+    api.open.mockResolvedValue(100n * MANA);
+    await mount();
+    await type();
+    await waitFor(() => expect(s.seen.at(-1)).toMatchObject({ kind: "offer", chainId: 1, open: 100n * MANA, price: 80n * MANA }));
+    expect(screen.getByText(/Sending it also lets/)).toHaveTextContent("180 MANA on Ethereum: 80 for this offer and 100 for your other open offers");
+    await send();
+    expect(did.confirm).toHaveBeenCalledOnce();
+    expect(s.intents).toEqual([expect.objectContaining({ kind: "bid", account: ACCOUNT, chainId: 1, asset: { kind: "token", contract: net.land, tokenId: 42n }, priceWei: 80n * MANA })]);
+    expect(api.post).toHaveBeenCalledOnce();
+    expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+  });
+
+  it("should cost nothing, and ask for no approval, when the MANA is already authorized", async () => {
+    show({ review: null, done: DONE });
+    await mount();
+    await type();
+    expect(await screen.findByText(/costs no network fee/)).toBeInTheDocument();
+    await send();
+    expect(did.confirm).not.toHaveBeenCalled();
+    expect(api.post).toHaveBeenCalledOnce();
+  });
+
+  it("should say nothing of the cost of a price it hasn't read yet", async () => {
+    show({ review: null, done: DONE });
+    await mount({}, { restMs: 60_000 });
+    await type();
+    expect(screen.queryByText(/costs no network fee/)).not.toBeInTheDocument();
+    expect(sendButton()).toBeDisabled();
+  });
+
+  it("should sign nothing when the authorization falls short after all, once it was paid", async () => {
+    did.refresh.mockResolvedValue(false);
+    await mount();
+    await type();
+    await send();
+    expect(did.confirm).toHaveBeenCalledOnce();
+    expect(api.sign).not.toHaveBeenCalled();
+    expect(api.post).not.toHaveBeenCalled();
+    expect(await screen.findByLabelText("Price")).toHaveValue("80");
+  });
+
+  it.each([
+    ["MANA", { mana: { ...FUNDS.mana, balance: 1n }, eth: FUNDS.eth }],
+    ["ETH", { mana: FUNDS.mana, eth: { ...FUNDS.eth, balance: 0n } }],
+  ])("should say what is missing, and not send, without the %s", async (what, funds) => {
+    show({ funds });
+    await mount();
+    await type();
+    expect(await screen.findByText(`Add ${what} to your account`)).toBeInTheDocument();
+    expect(sendButton()).toBeDisabled();
+  });
+
+  it("should show the open offer with its cancel in place of the form, as the node takes only one", async () => {
+    api.mine.mockResolvedValue({ results: [bid()], total: 1 });
+    await mount();
+    expect(await screen.findByText("You already have an offer on this")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Price")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel it" }));
+    expect(await screen.findByTestId("cancel-offer")).toHaveTextContent("120");
+  });
+
+  it.each([
+    ["another offer went out", () => api.open.mockResolvedValue(5n * MANA), "Your open offers changed"],
+    ["there is one on this token now", () => api.mine.mockResolvedValue({ results: [bid()], total: 1 }), "You already have an offer on this"],
+    ["they can't be read", () => api.open.mockRejectedValue(new Error("down")), "We couldn't check your other offers"],
+  ])("should pay for nothing and sign nothing when %s since it was shown", async (_what, change, says) => {
+    await mount();
+    await type();
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    change();
+    await act(async () => fireEvent.click(sendButton()));
+    expect(await screen.findByText(new RegExp(says))).toBeInTheDocument();
+    expect(did.confirm).not.toHaveBeenCalled();
+    expect(api.sign).not.toHaveBeenCalled();
+  });
+
+  it("should stop at a fee that rose, and go on from there once it is confirmed", async () => {
+    did.confirm.mockResolvedValue(false);
+    const { update } = await mount();
+    await type();
+    await send();
+    expect(api.sign).not.toHaveBeenCalled();
+    show({ review: null, send: { kind: "fee-moved", steps: [{ step: "approve", state: "waiting" }], confirmedMax: 1n, fee: { likely: 1n, max: 2n }, ethBalance: 10n } });
+    update();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Confirm the new fee" })));
+    expect(did.confirmFee).toHaveBeenCalledOnce();
+    expect(api.post).toHaveBeenCalledOnce();
+  });
+
+  it("should sign nothing once it was closed", async () => {
+    let approved: (value: boolean) => void = () => {};
+    did.confirm.mockImplementation(() => new Promise((resolve) => (approved = resolve)));
+    const { unmount } = await mount();
+    await type();
+    await send();
+    unmount();
+    await act(async () => approved(true));
+    expect(api.sign).not.toHaveBeenCalled();
+  });
+
+  it("should say that it may be out when no answer came, and send only the same signed offer again", async () => {
+    api.post.mockRejectedValueOnce(new Error("network"));
+    await mount();
+    await type();
+    await send();
+    expect(await screen.findByText("Your offer may be out")).toBeInTheDocument();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Check again" })));
+    expect(api.sign).toHaveBeenCalledOnce();
+    expect(api.post).toHaveBeenCalledTimes(2);
+    expect(api.post.mock.calls[1]![0]).toBe(api.post.mock.calls[0]![0]);
+    expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+  });
+
+  it("should not say that it wasn't sent when it couldn't check", async () => {
+    const down = new ShopApiError("Failed to fetch", 0, "/v1/trades");
+    api.post.mockRejectedValue(down);
+    await mount();
+    await type();
+    await send();
+    api.mine.mockRejectedValue(new ShopApiError("Too many requests.", 429, "/v1/bids"));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Check again" })));
+    expect(await screen.findByText(/We couldn't check, so it may still be out/)).toBeInTheDocument();
+    expect(screen.queryByText(/wasn't sent/)).not.toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledOnce();
+  });
+
+  it("should go back to the form when the node refuses the same offer the second time", async () => {
+    api.post.mockRejectedValueOnce(new Error("network")).mockRejectedValueOnce(new ShopApiError("The offer is too low.", 400, "/v1/trades"));
+    await mount();
+    await type();
+    await send();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Check again" })));
+    expect(await screen.findByText("The offer is too low. The offer wasn't sent.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Price")).toBeInTheDocument();
+  });
+
+  it("should say that the balance doesn't pay for every open offer, and send it anyway", async () => {
+    api.open.mockResolvedValue(450n * MANA);
+    await mount();
+    await type();
+    expect(await screen.findByText(/Your open offers add up to 530 MANA and you have 500/)).toBeInTheDocument();
+    await send();
+    expect(api.post).toHaveBeenCalledOnce();
+  });
+
+  it("should say that a cancelled one is gone while the node still lists it, and take no other yet", async () => {
+    onTestFinished(resetCancelledOffersForTests);
+    markOfferCancelled("trade-1");
+    api.mine.mockResolvedValue({ results: [bid()], total: 1 });
+    await mount();
+    expect(await screen.findByText("Your offer was cancelled")).toBeInTheDocument();
+    for (const name of ["Cancel it", /^(Offer|Send offer)/]) expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    api.mine.mockResolvedValue({ results: [], total: 0 });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Check again" })));
+    expect(await screen.findByLabelText("Price")).toBeInTheDocument();
+  });
+
+  it("should say what the node refused", async () => {
+    api.post.mockRejectedValue(new ShopApiError("The offer is too low.", 400, "/v1/trades"));
+    await mount();
+    await type();
+    await send();
+    expect(await screen.findByText("The offer is too low. The offer wasn't sent.")).toBeInTheDocument();
+  });
+
+  it("should wait for another purchase or offer on its way", async () => {
+    show({ review: null, funds: "checking", waitsForAnother: { txUrl: null } });
+    await mount();
+    await type();
+    expect(await screen.findByText(/Another purchase or offer of yours is still on its way/)).toBeInTheDocument();
+    expect(sendButton()).toBeDisabled();
+  });
+
+  describe("on an Estate", () => {
+    const target = { contractAddress: net.estate, chainId: 1, tokenId: "7" };
+    const parcels = [{ x: 12, y: -4 }, { x: 13, y: -4 }];
+    beforeEach(() => {
+      api.nfts.mockResolvedValue({ data: [{ nft: { category: "estate", data: { estate: { size: 2, parcels, description: null } } } }] });
+    });
+
+    it("should bind it to the fingerprint of the parcels the page shows", async () => {
+      await mount({ target } as Partial<BidSubject>);
+      await type();
+      await send();
+      expect(api.estate).toHaveBeenCalledWith(expect.anything(), net.estate, "7", parcels, expect.anything());
+      expect(s.intents.at(-1)).toMatchObject({ asset: { contract: net.estate, extra: FINGERPRINT } });
+      expect(api.sign).toHaveBeenCalledWith(expect.objectContaining({ fingerprint: FINGERPRINT }));
+    });
+
+    it("should be for the parcels its page shows, whatever the index says by then, and say how many", async () => {
+      const shown = [...parcels, { x: 14, y: -4 }];
+      primeShopQuery(["land-token", net.estate.toLowerCase(), "7"], { nft: { category: "estate", data: { estate: { size: 3, parcels: shown, description: null } } } });
+      onTestFinished(resetShopQueries);
+      await mount({ target } as Partial<BidSubject>);
+      expect(screen.getByText("Estate · 3 parcels")).toBeInTheDocument();
+      await type();
+      await send();
+      expect(api.nfts).not.toHaveBeenCalled();
+      expect(api.estate.mock.calls.every((call) => call[3] === shown)).toBe(true);
+    });
+
+    it("should keep the parcels it opened on when the buyer comes back to the window", async () => {
+      await mount({ target } as Partial<BidSubject>);
+      api.nfts.mockResolvedValue({ data: [{ nft: { category: "estate", data: { estate: { size: 1, parcels: [parcels[0]], description: null } } } }] });
+      const { focusManager } = await import("@tanstack/react-query");
+      onTestFinished(() => focusManager.setFocused(undefined));
+      await act(async () => (focusManager.setFocused(false), focusManager.setFocused(true)));
+      await type();
+      await send();
+      expect(api.nfts).toHaveBeenCalledOnce();
+      expect(api.estate.mock.calls.at(-1)![3]).toEqual(parcels);
+    });
+
+    it("should send nothing when its parcels changed", async () => {
+      api.estate.mockResolvedValue({ fingerprint: FINGERPRINT, asShown: false });
+      await mount({ target } as Partial<BidSubject>);
+      await type();
+      await send();
+      expect(await screen.findByText(/This Estate's parcels changed/)).toBeInTheDocument();
+      expect(did.confirm).not.toHaveBeenCalled();
+    });
+  });
+
+  it("should take no offer from its owner", async () => {
+    await mount({}, { isOwner: true });
+    expect(await screen.findByRole("alert")).toHaveTextContent("You own Parcel 1,2");
+    expect(api.open).not.toHaveBeenCalled();
+  });
+});
+
