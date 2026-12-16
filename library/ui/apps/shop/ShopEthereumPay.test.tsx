@@ -780,6 +780,15 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
   })
 
   it.each([
+    ['MANA', funds({ mana: { needed: 120n * MANA, balance: 40n * MANA } })],
+    ['MANA and ETH', funds({ mana: { needed: 120n * MANA, balance: 40n * MANA }, eth: { likelyFee: micro(1200), maxFee: micro(3800), balance: 0n } })]
+  ])('should name what to send when %s is short and nothing here sells it', (what, held) => {
+    render(<ShopEthereumChecks subject="This LAND" funds={held} address={ADDRESS} onContinue={noop} onRetry={noop} onClose={noop} />)
+    expect(screen.getByText(`Add ${what} to your account`)).toBeVisible()
+    expect(screen.getByText(new RegExp(`Send ${what} on Ethereum to this address`))).toBeVisible()
+  })
+
+  it.each([
     ['the ETH covers the fee', funds(), undefined],
     ['the ETH could not be read', funds({ eth: { likelyFee: micro(1200), maxFee: micro(3800), balance: null } }), undefined],
     ['ETH can be bought here', shortEth, noop]

@@ -34,7 +34,7 @@ vi.mock("../components/EthereumPay", () => ({
 const { useEthereumPay } = await import("./useEthereumPay");
 
 const ITEM = { name: "Parcel 1,2", kind: "LAND" };
-const legacy: EthereumPayListing = { tradeId: null, chainId: CHAIN, contractAddress: landNetwork(CHAIN).land, tokenId: "42", price: 5n as ManaWei, marketplaceAddress: LEGACY_MARKETPLACE[CHAIN]!.address };
+const legacy: EthereumPayListing = { tradeId: null, chainId: CHAIN, contractAddress: landNetwork(CHAIN).land, tokenId: "42", price: 5n as ManaWei, quoted: 5n as ManaWei, marketplaceAddress: LEGACY_MARKETPLACE[CHAIN]!.address };
 
 function Page({ listing, onRead }: { listing: EthereumPayListing | null; onRead(): void }) {
   const pay = useEthereumPay({ listing, item: ITEM, subject: "This LAND", onRead });
@@ -49,20 +49,29 @@ function Page({ listing, onRead }: { listing: EthereumPayListing | null; onRead(
 function show(listing: EthereumPayListing | null) {
   const onRead = vi.fn();
   const client = new QueryClient();
-  const tree = () => (
+  const tree = (now: EthereumPayListing | null) => (
     <QueryClientProvider client={client}>
-      <Page listing={listing} onRead={onRead} />
+      <Page listing={now} onRead={onRead} />
     </QueryClientProvider>
   );
-  const view = render(tree());
-  return { onRead, again: () => view.rerender(tree()) };
+  const view = render(tree(listing));
+  return { onRead, again: (now: EthereumPayListing | null) => view.rerender(tree(now)) };
 }
 
 /** What this browser keeps of `purchase`. At the real time: the page's store reads that clock, not the tests' fixed one. */
-function keep(purchase: EthereumPurchase, outcome?: SendRecord["outcome"]) {
+function keep(purchase: EthereumPurchase, outcome?: SendRecord["outcome"], onItsWay?: EthereumPurchase) {
   const now = vi.getRealSystemTime();
-  const record = { purchase: purchaseKey(purchase, CHAIN), step: "buy", attempt: "a", hash: `0x${"1".repeat(64)}`, nonce: 1, maxFee: "1", sentAt: now, ...(outcome ? { outcome, settledAt: now, block: "1" } : {}) };
-  localStorage.setItem(`dcl:shop:eth-sends:v1:${wallet.account}`, JSON.stringify([record]));
+  const record = (of: EthereumPurchase, nonce: number, ended?: SendRecord["outcome"]) => ({
+    purchase: purchaseKey(of, CHAIN),
+    step: "buy",
+    attempt: "a",
+    hash: `0x${String(nonce).repeat(64)}`,
+    nonce,
+    maxFee: "1",
+    sentAt: now,
+    ...(ended ? { outcome: ended, settledAt: now, block: "1" } : {}),
+  });
+  localStorage.setItem(`dcl:shop:eth-sends:v1:${wallet.account}`, JSON.stringify([record(purchase, 1, outcome), ...(onItsWay ? [record(onItsWay, 2)] : [])]));
 }
 const order = (tokenId = "42"): EthereumPurchase => ({ kind: "legacy", order: { contractAddress: legacy.contractAddress, tokenId, price: "5", chainId: CHAIN }, item: ITEM });
 
@@ -107,6 +116,27 @@ describe("useEthereumPay", () => {
     expect(onRead).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ["the page loses its listing", () => null],
+    [
+      "the switch goes off",
+      () => {
+        capability.on = false;
+        return legacy;
+      },
+    ],
+  ])("should keep an open dialog on its listing when %s", async (_when, change) => {
+    const { again } = show(legacy);
+    fireEvent.click(screen.getByText("buy"));
+    await screen.findByText("close the purchase");
+    const listing = change();
+    again(listing);
+    expect(screen.getByText("close the purchase")).toBeInTheDocument();
+    expect(dialog.props).toMatchObject({ listing: legacy, gone: listing === null });
+    fireEvent.click(screen.getByText("close the purchase"));
+    expect(screen.queryByText("close the purchase")).not.toBeInTheDocument();
+  });
+
   it("should show a purchase on its way, and read the page at once when it ends with the dialog closed", async () => {
     keep(order());
     const { onRead } = show(legacy);
@@ -122,6 +152,12 @@ describe("useEthereumPay", () => {
     ["it is another token's", () => keep(order("43"))],
   ])("should offer a new purchase when what this browser keeps isn't on its way: %s", (_when, given) => {
     given();
+    show(legacy);
+    expect(screen.getByText("buy")).toBeInTheDocument();
+  });
+
+  it("should offer a new purchase of a token whose last one ended while another token's is on its way", () => {
+    keep(order(), "success", order("43"));
     show(legacy);
     expect(screen.getByText("buy")).toBeInTheDocument();
   });
@@ -158,6 +194,9 @@ describe("useEthereumPay", () => {
       fetchTrade.mockResolvedValue({ ...trade, sent: [{ ...trade.sent[0], tokenId: "43" }] });
       show(listing);
       await waitFor(() => expect(fetchTrade).toHaveBeenCalled());
+      // Once its answer is in.
+      await act(async () => {});
+      await act(async () => {});
       expect(screen.getByText("buy")).toBeInTheDocument();
     });
   });

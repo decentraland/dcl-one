@@ -52,7 +52,6 @@ describe("readsAgainOnOpen", () => {
   it.each([
     ["a review from before", { ...view, review }, true],
     ["funds read before", { ...view, funds: read }, true],
-    ["a failed purchase", { ...view, send: send("failed") }, true],
     ["a fee that rose", { ...view, send: send("fee-moved") }, true],
     ["a purchase not confirmed yet", { ...view, send: send("unconfirmed") }, true],
     ["a purchase still starting from the records", view, false],
@@ -60,6 +59,11 @@ describe("readsAgainOnOpen", () => {
     ["a purchase being sent", { ...view, send: send("sending") }, false],
     ["a finished purchase", { ...view, send: send("complete") }, false],
   ])("should decide on %s", (_what, given, expected) => {
-    expect(readsAgainOnOpen(given)).toBe(expected);
+    expect(readsAgainOnOpen(given, false)).toBe(expected);
+  });
+
+  it("should tell a failed purchase before reading again", () => {
+    expect(readsAgainOnOpen({ ...view, send: send("failed") }, false)).toBe(false);
+    expect(readsAgainOnOpen({ ...view, send: send("failed") }, true)).toBe(true);
   });
 });

@@ -32,6 +32,7 @@ import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { setShopChainReader } from "@/data/lib/shop/checkout/chain/rpc";
 import { createFakeChain } from "@dcl/one-ui/apps/shop/checkout/fakes";
 // The purchase's network (the item and token routes at an address Ethereum and Polygon share).
+import { formatMana, type ManaWei } from "@shop/model/money";
 import * as catalogFixtures from "../discovery/fixtures";
 import { storeMint, web3 } from "@shop/payment/fixtures";
 import { liveResolvers, purchaseTargetFor, resolveLine } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
@@ -83,6 +84,13 @@ function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?:
 }
 
 const capability = vi.hoisted(() => ({ on: false }));
+const ethereumPay = vi.hoisted(() => ({ props: null as object | null }));
+vi.mock("./components/EthereumPay", () => ({
+  default: (props: { open: boolean }) => {
+    ethereumPay.props = props;
+    return props.open ? <div data-testid="ethereum-pay" /> : null;
+  },
+}));
 vi.mock("@/features/shop/market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on, ethereumByEmailNow: () => capability.on }));
 
 describe("the item route (a collection item, sold by its creator)", () => {
@@ -853,13 +861,19 @@ describe("the token route (one existing copy)", () => {
     expect(screen.getByTestId("buy-guide").textContent).toContain("MANA on Ethereum");
   });
 
-  it("an email account that can send on Ethereum buys an Ethereum token there, reading what a holder of Polygon MANA reads", async () => {
-    onTestFinished(marketplaceOn());
-    onTestFinished(() => {
-      capability.on = false;
-    });
+  describe("for an email account that can send on Ethereum", () => {
     const ETHEREUM = { chainId: 1, network: "ETHEREUM" };
-    const visit = async ({ holds, sends, chain = ETHEREUM }: { holds: boolean; sends: boolean; chain?: { chainId: number; network: string } }) => {
+    const ORDER_PRICE = 12n * 10n ** 18n;
+    beforeEach(() => {
+      onTestFinished(marketplaceOn());
+      onTestFinished(() => {
+        capability.on = false;
+        ethereumPay.props = null;
+      });
+    });
+
+    /** The token page of one sale on `chain`, and everything the page asks for. */
+    const visit = async ({ holds = false, sends = true, chain = ETHEREUM, nft = {}, tradeId = null }: { holds?: boolean; sends?: boolean; chain?: { chainId: number; network: string }; nft?: object; tradeId?: string | null } = {}) => {
       capability.on = sends;
       invalidateShopQueries();
       const asked = new Set<string>();
@@ -869,39 +883,56 @@ describe("the token route (one existing copy)", () => {
         return Object.fromEntries(queries.map((q) => [q.key, offer]));
       };
       const row = catalogFixtures.tokenNft();
-      const order = { id: "order-42", marketplaceAddress: BOOK.ethMarketplace.contract, price: (12n * 10n ** 18n).toString(), chainId: chain.chainId, tradeId: null, owner: row.nft.owner };
-      const overrides: CatalogAnswers = {
-        "/v1/nfts": (url: URL) => {
-          asked.add(url.pathname + url.search);
-          return url.searchParams.get("tokenId") && !url.searchParams.get("owner") ? { data: [{ ...row, nft: { ...row.nft, ...chain }, order }], total: 1 } : { data: [], total: 0 };
-        },
-        "/v1/orders": (url: URL) => {
-          asked.add(url.pathname + url.search);
-          return { data: [], total: 0 };
-        },
-      };
+      const order = { id: "order-42", marketplaceAddress: BOOK.ethMarketplace.contract, price: ORDER_PRICE.toString(), chainId: chain.chainId, tradeId, owner: row.nft.owner };
+      const client = catalogClient("ok", {
+        "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") && !url.searchParams.get("owner") ? { data: [{ ...row, nft: { ...row.nft, ...chain, ...nft }, order }], total: 1 } : { data: [], total: 0 }),
+        "/v1/orders": { data: [], total: 0 },
+      });
       const view = render(
         <ShopManaHeldContext.Provider value={holds}>
-          <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${COLLECTION}/${TOKEN_ID}`} session="web2" overrides={overrides} offers={offers}>
+          <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${COLLECTION}/${TOKEN_ID}`} session="web2" client={client} offers={offers}>
             <ItemDetailRoute />
           </ShopHarness>
         </ShopManaHeldContext.Provider>,
       );
-      expect(await screen.findByRole("heading", { level: 1, name: "Nacho Hat #42" })).toBeTruthy();
-      return { view, asked };
+      expect(await screen.findByRole("heading", { level: 1 })).toBeTruthy();
+      const all = () => [...new Set([...asked, ...client.calls.map((call) => `${call.method} ${call.url} ${call.body ?? ""}`)])].sort();
+      return { view, all };
     };
-    const holder = await visit({ holds: true, sends: false });
-    await screen.findByTestId("cta-buy-guide");
-    holder.view.unmount();
-    const sender = await visit({ holds: false, sends: true });
-    expect(await screen.findByTestId("cta-buy-ethereum")).toHaveAccessibleName("Buy with MANA");
-    expect(screen.queryByTestId("what-you-need")).toBeNull();
-    await waitFor(() => expect([...sender.asked].sort()).toEqual([...holder.asked].sort()));
-    sender.view.unmount();
-    // The token's own chain decides: the same account sees no resale of a Polygon copy.
-    const polygon = await visit({ holds: false, sends: true, chain: { chainId: 137, network: "MATIC" } });
-    expect(screen.queryByTestId("payment-panel")).toBeNull();
-    polygon.view.unmount();
+
+    it("offers the token of an Ethereum sale, asking for exactly what a holder of Polygon MANA asks", async () => {
+      const holder = await visit({ holds: true, sends: false });
+      await screen.findByTestId("cta-buy-guide");
+      const asked = holder.all();
+      expect(asked.some((request) => request.startsWith("offer "))).toBe(true);
+      holder.view.unmount();
+      const sender = await visit();
+      expect(await screen.findByTestId("cta-buy-ethereum")).toHaveAccessibleName("Buy with MANA");
+      expect(screen.queryByTestId("what-you-need")).toBeNull();
+      await waitFor(() => expect(sender.all()).toEqual(asked));
+    });
+
+    it("offers no resale of a Polygon copy: the token's own chain decides", async () => {
+      await visit({ chain: { chainId: 137, network: "MATIC" } });
+      expect(screen.queryByTestId("payment-panel")).toBeNull();
+    });
+
+    it("hands the purchase the order's price, and the one the page shows to compare it with", async () => {
+      await visit();
+      fireEvent.click(await screen.findByTestId("cta-buy-ethereum"));
+      await waitFor(() => expect(ethereumPay.props).toMatchObject({ open: true, manaQuote: null, listing: { tradeId: null, price: ORDER_PRICE } }));
+      const { quoted } = (ethereumPay.props as unknown as { listing: { quoted: bigint } }).listing;
+      expect(quoted).not.toBe(ORDER_PRICE);
+      expect(screen.getByTestId("item-price")).toHaveTextContent(formatMana(quoted as ManaWei, { group: true }));
+    });
+
+    it("offers a NAME sold by a signed trade, which no resale list names", async () => {
+      await visit({ nft: { category: "ens", itemId: null, name: "juanito" }, tradeId: "trade-9" });
+      fireEvent.click(await screen.findByTestId("cta-buy-ethereum"));
+      await waitFor(() => expect(ethereumPay.props).toMatchObject({ subject: "This NAME", listing: { tradeId: "trade-9" } }));
+      const { listing, manaQuote } = ethereumPay.props as unknown as { listing: { quoted: bigint }; manaQuote: bigint };
+      expect(manaQuote).toBe(listing.quoted);
+    });
   });
 
   it("a web2 session sees the token but no resale to buy: resales are the Marketplace's", async () => {

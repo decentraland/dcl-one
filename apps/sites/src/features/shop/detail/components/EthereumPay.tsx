@@ -22,7 +22,13 @@ import { venueOf, type EthereumPurchase } from "../../market/ethereum/venue";
 import { fetchTrade, type Trade } from "../../market/lib/trades";
 import { readsAgainOnOpen, tradeFault, type EthereumListing } from "../lib/ethereumPay";
 
-export type EthereumPayListing = EthereumListing & { price: ManaWei; marketplaceAddress?: string | null };
+export type EthereumPayListing = EthereumListing & {
+  /** What the order asks, in MANA. A trade is its own price: this is then the page's reading of it. */
+  price: ManaWei;
+  /** The price the page shows for it: a review at another one has to be accepted. */
+  quoted: ManaWei;
+  marketplaceAddress?: string | null;
+};
 
 export type EthereumPayProps = {
   /** Closed, it shows nothing but keeps following a purchase on its way, so the page learns when it ends. */
@@ -30,11 +36,13 @@ export type EthereumPayProps = {
   /** What is bought, as the first screen names it: "This LAND". */
   subject: string;
   item: ShopEthereumItem;
-  /** The listing on the page now. The one the dialog opened on is the one it buys. */
+  /** The listing on the page, or the last one it had: the one the dialog opened on is the one it buys. */
   listing: EthereumPayListing;
+  /** The page has no listing any more. */
+  gone?: boolean;
   /** The node's MANA quote for this very trade, when its price is in USD. */
   manaQuote?: ManaWei | null;
-  /** This browser holds a purchase of this token that hasn't ended: it opens even when the listing can't be read. */
+  /** This browser holds a purchase of this token that hasn't ended: what was sent shows before the Estate is read. */
   underWay?: boolean;
   onClose(): void;
   /** The purchase went through: the page reads its token again. */
@@ -47,8 +55,12 @@ export type EthereumPayProps = {
 
 const estateFingerprint = (listing: EthereumListing, signal: AbortSignal) => readEstateFingerprint(rpcReader(listing.chainId), listing.contractAddress, listing.tokenId, signal);
 
-const listingKey = (listing: EthereumPayListing): string =>
-  [listing.chainId, listing.contractAddress.toLowerCase(), listing.tokenId, listing.tradeId ?? "", listing.marketplaceAddress?.toLowerCase() ?? "", listing.price].join("|");
+/** Which listing it is. A trade can't change: its price in MANA moves with the rate when it is set in USD. */
+const listingKey = ({ chainId, contractAddress, tokenId, tradeId, marketplaceAddress, price }: EthereumPayListing): string =>
+  [chainId, contractAddress.toLowerCase(), tokenId, ...(tradeId ? [tradeId] : [marketplaceAddress?.toLowerCase() ?? "", price])].join("|");
+
+/** The failed purchases the buyer has seen, by the state the store holds: one that failed unseen is told first. */
+const seenFailures = new WeakSet<object>();
 
 /** Each opening is a purchase of the listing as the page holds it then; a closed one stays only while it is followed. */
 export default function EthereumPay({ open, ...props }: EthereumPayProps) {
@@ -59,7 +71,7 @@ export default function EthereumPay({ open, ...props }: EthereumPayProps) {
       key={session.id}
       {...session.props}
       open={open}
-      changed={listingKey(props.listing) !== listingKey(session.props.listing)}
+      changed={!!props.gone || listingKey(props.listing) !== listingKey(session.props.listing)}
       onClose={props.onClose}
       onBought={props.onBought}
       onMyItems={props.onMyItems}
@@ -67,10 +79,14 @@ export default function EthereumPay({ open, ...props }: EthereumPayProps) {
   );
 }
 
-/** The purchase the dialog opened on, once everything it is made of was read, or why there is none. */
+/**
+ * The purchase the dialog opened on, or why there is none. `reading`: it can show what was sent, but a new review waits
+ * for the Estate's composition.
+ */
 function useListedPurchase({ item, listing, manaQuote, underWay, loadTrade = fetchTrade, loadFingerprint = estateFingerprint }: Omit<EthereumPayProps, "open">): {
   purchase: EthereumPurchase | null;
   fault: ShopEthereumNoticeReason | null;
+  reading?: boolean;
   retry?: () => void;
 } {
   const { tradeId } = listing;
@@ -80,7 +96,7 @@ function useListedPurchase({ item, listing, manaQuote, underWay, loadTrade = fet
   const fingerprint = useQuery({
     queryKey: ["ethereum-pay-fingerprint", listing.chainId, listing.contractAddress, listing.tokenId],
     queryFn: ({ signal }) => loadFingerprint(listing, signal),
-    enabled: estate && !underWay,
+    enabled: estate,
     staleTime: 0,
     gcTime: 0,
     retry: false,
@@ -92,34 +108,36 @@ function useListedPurchase({ item, listing, manaQuote, underWay, loadTrade = fet
     const fault = tradeFault(trade.data, listing, manaQuote != null);
     return fault ? { purchase: null, fault } : { purchase: { kind: "trade", trade: trade.data, manaQuote: manaQuote ?? null, item }, fault: null };
   }
-  // What was sent is shown without the composition, which only a new review needs.
-  if (estate && !underWay) {
-    if (fingerprint.isError) return { purchase: null, fault: "estate-unread", retry: () => void fingerprint.refetch() };
-    if (!fingerprint.data) return { purchase: null, fault: null };
-  }
+  const retry = fingerprint.isError ? () => void fingerprint.refetch() : undefined;
+  const reading = estate && !fingerprint.data;
+  if (reading && !underWay) return { purchase: null, fault: retry ? "estate-unread" : null, retry };
   const { chainId, contractAddress, tokenId, price, marketplaceAddress } = listing;
   const order = { contractAddress, tokenId, price: price.toString(), chainId, marketplaceAddress };
-  return { purchase: { kind: "legacy", order, fingerprint: estate ? (fingerprint.data ?? null) : null, item }, fault: null };
+  return { purchase: { kind: "legacy", order, fingerprint: fingerprint.data ?? null, item }, fault: null, reading, retry };
 }
 
 function PaySession(props: EthereumPayProps & { changed: boolean }) {
-  const { open, changed, subject, item, listing, underWay, onClose, onBought, onMyItems, env } = props;
+  const { open, changed, subject, item, listing, onClose, onBought, onMyItems, env } = props;
   const qc = useQueryClient();
   const capable = useEthereumByEmail();
   const { account } = useShopWallet();
   const listed = useListedPurchase(props);
   // The purchase this opening is about, one object until the next: the hook reviews again whatever newer one it is given.
-  const [held, setHeld] = useState<EthereumPurchase | null>(null);
-  if (held === null && listed.purchase !== null) setHeld(listed.purchase);
-  const purchase = held ?? listed.purchase;
+  const [held, setHeld] = useState<{ purchase: EthereumPurchase; reading: boolean } | null>(null);
+  if (listed.purchase !== null && (held === null || (held.reading && !listed.reading))) setHeld({ purchase: listed.purchase, reading: !!listed.reading });
+  const purchase = held?.purchase ?? listed.purchase;
+  const reading = held?.reading ?? false;
   const view = useEthereumPurchase(purchase, env);
   const opened = useRef(false);
   useLayoutEffect(() => {
-    if (purchase === null || opened.current) return;
+    if (!open || purchase === null || reading || opened.current) return;
     opened.current = true;
     // Before the first paint, so a review left from an earlier opening never shows.
-    if (readsAgainOnOpen(view)) view.refresh();
-  }, [purchase, view]);
+    if (readsAgainOnOpen(view, view.send !== null && seenFailures.has(view.send))) view.refresh();
+  }, [open, purchase, reading, view]);
+  useEffect(() => {
+    if (open && view.send?.kind === "failed") seenFailures.add(view.send);
+  }, [open, view.send]);
 
   useLeaveHold(view.mustStayOpen);
   // Once per opening, with the dialog open or closed.
@@ -148,11 +166,12 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
     const sent = last.current;
     return sent?.send ? <ShopEthereumSend state={sent.send} txUrl={sent.txUrl} usd={sent.usd} onClose={onClose} /> : <ShopEthereumNotice reason="off" onClose={onClose} />;
   }
-  if (listed.fault && held === null) return <ShopEthereumNotice reason={listed.fault} onRetry={listed.retry} onClose={onClose} />;
+  if (listed.fault && purchase === null) return <ShopEthereumNotice reason={listed.fault} onRetry={listed.retry} onClose={onClose} />;
   // Everything was read and it still isn't something an email account can buy: reading again would never end.
-  if (purchase && account && !underWay && !view.send && venueOf(purchase, account, env?.chainId ?? (landChainId() as EthereumChainId)) === null)
+  if (purchase && account && !reading && !view.send && venueOf(purchase, account, env?.chainId ?? (landChainId() as EthereumChainId)) === null)
     return <ShopEthereumNotice reason="unsupported" onClose={onClose} />;
-  if (view.historyBlocked && view.send?.kind === "failed") return <ShopEthereumNotice reason="history" onRetry={view.refresh} onClose={onClose} />;
+  // Nothing was sent: with a step gone through, the failed screen says what it cost.
+  if (view.historyBlocked && view.send?.kind === "failed" && view.send.steps.every((step) => step.state === "waiting")) return <ShopEthereumNotice reason="history" onRetry={view.refresh} onClose={onClose} />;
   if (view.send)
     return (
       <ShopEthereumSend
@@ -162,8 +181,8 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
         busy={view.busy}
         changed={changed}
         onConfirmFee={view.confirmFee}
-        onTryAgain={view.tryAgain ?? undefined}
-        onCheckAgain={view.send.kind === "unconfirmed" && !view.tryAgain ? view.refresh : undefined}
+        onTryAgain={reading ? undefined : (view.tryAgain ?? undefined)}
+        onCheckAgain={view.send.kind !== "unconfirmed" ? undefined : reading ? listed.retry : view.tryAgain ? undefined : view.refresh}
         onMyItems={onMyItems}
         onClose={wait}
       />
@@ -173,7 +192,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
       <ShopEthereumReview
         item={item}
         {...view.review}
-        quoted={listing.price}
+        quoted={listing.quoted}
         usd={view.usd}
         blocked={changed ? "changed" : view.historyBlocked ? "history" : null}
         busy={view.busy}

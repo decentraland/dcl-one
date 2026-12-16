@@ -19,11 +19,11 @@ export type ShopEthereumChecksProps = {
   /** The balances and the fee, or `checking` while they are read. */
   funds: ShopEthereumFunds | 'checking'
   onContinue(): void
-  /** Get MANA on Ethereum (Buy MANA). Without it a short MANA row offers nothing. */
+  /** Get MANA on Ethereum (Buy MANA). Without it a short MANA row offers nothing, and `address` says where to send some. */
   onBuyMana?: () => void
   /** Get ETH on Ethereum (Buy ETH). Without it a short ETH row offers nothing, and `address` says where to send some. */
   onBuyEth?: () => void
-  /** The account's address on Ethereum: where to send ETH when it is short and there is no `onBuyEth`. */
+  /** The account's address on Ethereum: where to send what is short and nothing here sells. */
   address?: string
   /** Read the balances and the fee again. */
   onRetry(): void
@@ -113,6 +113,10 @@ function CheckRow({ icon, label, check, buy, onRetry, focusOwner }: RowProps) {
 export function ShopEthereumChecks({ subject, funds, onContinue, onBuyMana, onBuyEth, address, onRetry, onClose, returnFocusRef }: ShopEthereumChecksProps) {
   const checks = funds === 'checking' ? null : shopEthereumChecks(funds)
   const focusOwner = useRef<string | null>(null)
+  // What is short and no button here gets more of.
+  const missing = [checks?.mana.state === 'short' && !onBuyMana ? 'MANA' : null, checks?.eth.state === 'short' && !onBuyEth ? 'ETH' : null]
+    .filter(Boolean)
+    .join(' and ')
   return (
     <Modal layout="titled" title="Buy on Ethereum" onClose={onClose} returnFocusRef={returnFocusRef}>
       <div className={dialog.column} data-testid="ethereum-checks">
@@ -138,9 +142,9 @@ export function ShopEthereumChecks({ subject, funds, onContinue, onBuyMana, onBu
             focusOwner={focusOwner}
           />
         </ul>
-        {address && !onBuyEth && checks?.eth.state === 'short' ? (
-          <Alert tone="info" title="Add ETH to your account">
-            Send ETH on Ethereum to this address, then check again.
+        {address && missing ? (
+          <Alert tone="info" title={`Add ${missing} to your account`}>
+            Send {missing} on Ethereum to this address, then check again.
             <span className={styles.address}>{address}</span>
             <span className={styles.alertActions}>
               <CopyFeedback value={address} successAnnouncement="Address copied" errorAnnouncement="Could not copy the address">

@@ -661,14 +661,15 @@ export default function ItemDetail() {
   const ethereumPrice = orderQuote?.method === "mana" ? orderQuote.amount : null;
   const onEthereum = useEthereumPay({
     listing:
-      sendsOnEthereum && forSale && routeTokenId && ethereumPrice !== null && (legacyOrder || tokenResale?.tradeId)
+      sendsOnEthereum && forSale && routeTokenId && ethereumPrice !== null && (legacyOrder || listingRef.tradeId)
         ? {
-            tradeId: legacyOrder ? null : (tokenResale?.tradeId ?? null),
+            tradeId: legacyOrder ? null : (listingRef.tradeId ?? null),
             chainId: current.chainId,
             contractAddress,
             tokenId: routeTokenId,
-            // The order's own price is what is paid; the node's quote is a trade's, in USD or not.
+            // The order's own price is what is paid; the page shows the node's quote for it.
             price: (legacyOrder ? BigInt(legacyOrder.price) : ethereumPrice) as ManaWei,
+            quoted: ethereumPrice,
             marketplaceAddress: legacyOrder?.marketplaceAddress,
           }
         : null,

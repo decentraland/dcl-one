@@ -39,13 +39,15 @@ export function tradeFault(trade: Trade, listing: EthereumListing, quoted: boole
 /**
  * Whether opening the dialog reads its purchase again. The listing may have changed while the dialog was closed, so what
  * was read before isn't shown as it is. Not while the purchase is starting from this browser's records (reading again
- * would hide one on its way behind a new review), nor over one being sent, done, or that a new try would replace.
+ * would hide one on its way behind a new review), nor over one being sent, done, or that a new try would replace. One that
+ * failed while the dialog was closed is told first (`seen`: the buyer has seen it).
  */
-export function readsAgainOnOpen(view: Pick<EthereumPurchaseView, "funds" | "review" | "send" | "tryAgain">): boolean {
+export function readsAgainOnOpen(view: Pick<EthereumPurchaseView, "funds" | "review" | "send" | "tryAgain">, seen: boolean): boolean {
   switch (view.send?.kind) {
     case undefined:
       return view.review !== null || view.funds !== "checking";
     case "failed":
+      return seen;
     case "fee-moved":
       return true;
     case "unconfirmed":

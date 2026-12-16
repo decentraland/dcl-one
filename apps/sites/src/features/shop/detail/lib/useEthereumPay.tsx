@@ -1,7 +1,7 @@
 // A token page's way into a purchase on Ethereum by an email account (EthereumPay), for the LAND page and the item
 // page: whether the page offers it, whether one of this token is already on its way, and the dialog.
 import { useQuery } from "@tanstack/react-query";
-import { Suspense, useState, type ReactNode } from "react";
+import { Suspense, useRef, useState, type ReactNode } from "react";
 
 import type { ShopEthereumItem } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -40,6 +40,9 @@ export function useEthereumPay({ listing, item, subject, manaQuote, onRead, onMy
   const offered = useSendsOnEthereum(listing?.chainId);
   const { account } = useShopWallet();
   const [open, setOpen] = useState(false);
+  // The last listing the page had: an open dialog stays on it when the page loses its own, or the switch goes off.
+  const last = useRef(listing);
+  if (listing !== null) last.current = listing;
   const { arm, fire } = useReadOnClose(onRead);
   const active = offered && listing !== null && account !== null;
   const underWay = useUnderWay(active ? listing : null, item, account);
@@ -53,14 +56,15 @@ export function useEthereumPay({ listing, item, subject, manaQuote, onRead, onMy
     open: () => setOpen(true),
     // Mounted closed only to follow a purchase on its way: nothing of the sender loads for anyone else.
     dialog:
-      active && (open || underWay) ? (
+      last.current !== null && (open || (active && underWay)) ? (
         <DialogBoundary onClose={close}>
           <Suspense fallback={null}>
             <EthereumPay
               open={open}
               subject={subject}
               item={item}
-              listing={listing}
+              listing={last.current}
+              gone={listing === null}
               manaQuote={manaQuote}
               underWay={underWay}
               onClose={close}
