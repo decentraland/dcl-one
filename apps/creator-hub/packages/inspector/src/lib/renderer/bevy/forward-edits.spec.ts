@@ -48,6 +48,7 @@ describe('createForwardEditBridge', () => {
         parent: ctx.engine.RootEntity,
       });
       await ctx.engine.update(1);
+      await new Promise(r => setTimeout(r, 0));
 
       const write = sent.find(s => s.cmd === 'set_component');
       expect(write).toBeDefined();
@@ -636,7 +637,10 @@ describe('createForwardEditBridge', () => {
       // writes are Transform ones (no stray sends for internal editor components).
       ctx.Transform.create(entity, { ...IDENTITY, position: { x: 0, y: 0, z: 0 } });
       await ctx.engine.update(1);
-      expect(sent.every(s => s.args[1] === 'Transform' || s.cmd === 'delete_entity')).toBe(true);
+      await new Promise(r => setTimeout(r, 0));
+      const writes = sent.filter(s => s.cmd !== 'scene_stats');
+      expect(writes.length).toBeGreaterThan(0);
+      expect(writes.every(s => s.args[1] === 'Transform' || s.cmd === 'delete_entity')).toBe(true);
     });
   });
 
@@ -2099,6 +2103,160 @@ describe('createForwardEditBridge', () => {
       expect(armSent.some(s => s.cmd === 'time' && s.args.join(' ') === '12 0 --force')).toBe(true);
       armed.disconnect();
     });
+
+    describe('and the engine has no settled scene yet', () => {
+      const FROZEN = 'tick: 3\nstatus: blocked({"frozen", "gltfs loading"})\nbroken: false';
+      const STARTING = 'tick: 1\nstatus: running\nbroken: false';
+      let sceneStats: string | null;
+      let statsAsked: number;
+      let accepted: Array<{ cmd: string; args: string[] }>;
+      let errors: string[];
+      let armed: ReturnType<typeof createForwardEditBridge>;
+      let hiddenModel: Entity;
+
+      const visibilityWrites = () =>
+        accepted
+          .filter(s => s.cmd === 'set_component' && s.args[1] === 'VisibilityComponent')
+          .map(s => [s.args[0], JSON.parse(s.args[2])]);
+
+      beforeEach(async () => {
+        vi.useFakeTimers();
+        sceneStats = null;
+        statsAsked = 0;
+        vi.spyOn(console, 'debug').mockImplementation(() => {});
+        accepted = [];
+        errors = [];
+        hiddenModel = ctx.engine.addEntity();
+        ctx.Name.create(hiddenModel, { value: 'Admin Tools' });
+        components.VisibilityComponent(ctx.engine).create(hiddenModel, { visible: false });
+        await ctx.engine.update(1);
+        armed = createForwardEditBridge({
+          context: ctx,
+          engineWindow,
+          send: async (cmd, args) => {
+            if (cmd === 'scene_stats') statsAsked++;
+            if (sceneStats === null) throw new Error('player is not in any scene');
+            if (cmd === 'scene_stats') return sceneStats;
+            accepted.push({ cmd, args });
+            return cmd === 'crdt_snapshot' ? '{}' : '';
+          },
+          onError: label => errors.push(label),
+        });
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+
+      afterEach(() => {
+        armed.disconnect();
+        vi.restoreAllMocks();
+      });
+
+      it('should show a model authored invisible once the scene loads', async () => {
+        sceneStats = FROZEN;
+        await vi.advanceTimersByTimeAsync(1000);
+
+        expect(visibilityWrites()).toEqual([[String(hiddenModel), { visible: true }]]);
+        expect(errors).toEqual([]);
+      });
+
+      it('should send nothing while the scene is still starting', async () => {
+        sceneStats = STARTING;
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(accepted).toEqual([]);
+
+        sceneStats = FROZEN;
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(visibilityWrites()).toHaveLength(1);
+      });
+
+      it('should keep an edit made meanwhile and send it after the overrides', async () => {
+        ctx.Transform.create(hiddenModel, { ...IDENTITY, position: { x: 5, y: 0, z: 5 } });
+        await ctx.engine.update(1);
+        sceneStats = FROZEN;
+        await vi.advanceTimersByTimeAsync(1000);
+
+        const written = accepted.filter(s => s.cmd === 'set_component').map(s => s.args[1]);
+        expect(written).toEqual(['VisibilityComponent', 'Transform']);
+      });
+
+      it('should send once a scene that keeps running is past its start', async () => {
+        sceneStats = 'tick: 9\nstatus: running\nbroken: false';
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(accepted).toEqual([]);
+
+        sceneStats = 'tick: 10\nstatus: running\nbroken: false';
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(visibilityWrites()).toEqual([[String(hiddenModel), { visible: true }]]);
+      });
+
+      it('should hold the overrides replayed by a Stop meanwhile, then send them', async () => {
+        sceneStats = STARTING;
+        armed.noteReloadStarted(1);
+        armed.reconcileAfterReload(1);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(accepted).toEqual([]);
+
+        sceneStats = FROZEN;
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(visibilityWrites().at(-1)).toEqual([String(hiddenModel), { visible: true }]);
+        expect(errors).toEqual([]);
+      });
+
+      it('should stop asking for the scene once disconnected', async () => {
+        expect(statsAsked).toBeGreaterThan(1);
+
+        armed.disconnect();
+        await vi.advanceTimersByTimeAsync(1000);
+        const askedBefore = statsAsked;
+        sceneStats = FROZEN;
+        await vi.advanceTimersByTimeAsync(5000);
+
+        expect(statsAsked).toBe(askedBefore);
+        expect(accepted).toEqual([]);
+        expect(vi.getTimerCount()).toBe(0);
+      });
+
+      it('should log once that edits are held', async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+
+        expect(console.debug).toHaveBeenCalledTimes(1);
+      });
+
+      describe('and the scene never finishes starting', () => {
+        it('should report it once and send the held edits anyway', async () => {
+          sceneStats = STARTING;
+          await vi.advanceTimersByTimeAsync(59_000);
+          expect(accepted).toEqual([]);
+          expect(errors).toEqual([]);
+
+          await vi.advanceTimersByTimeAsync(2000);
+          expect(errors).toEqual(['scene_stats']);
+          expect(visibilityWrites()).toEqual([[String(hiddenModel), { visible: true }]]);
+
+          await vi.advanceTimersByTimeAsync(120_000);
+          expect(errors).toEqual(['scene_stats']);
+        });
+      });
+
+      describe('and no scene loads in time', () => {
+        beforeEach(async () => {
+          await vi.advanceTimersByTimeAsync(180_000);
+        });
+
+        it('should report it once, and not for every held edit', () => {
+          expect(errors).toEqual(['scene_stats']);
+        });
+
+        it('should still show the model when the scene loads late', async () => {
+          sceneStats = STARTING;
+          await vi.advanceTimersByTimeAsync(1000);
+          expect(accepted).toEqual([]);
+
+          sceneStats = FROZEN;
+          await vi.advanceTimersByTimeAsync(1000);
+          expect(visibilityWrites()).toEqual([[String(hiddenModel), { visible: true }]]);
+        });
+      });
+    });
   });
 
   describe('when a console command fails', () => {
@@ -2109,6 +2267,7 @@ describe('createForwardEditBridge', () => {
         context: failCtx,
         engineWindow,
         shouldForward: () => true,
+        waitForScene: async () => {},
         send: async () => {
           throw new Error('engine console gone');
         },
@@ -2119,8 +2278,7 @@ describe('createForwardEditBridge', () => {
       failCtx.Transform.create(entity, { ...IDENTITY, position: { x: 1, y: 1, z: 1 } });
       await failCtx.engine.update(1);
       // let the fire-and-forget rejection settle
-      await Promise.resolve();
-      await Promise.resolve();
+      await new Promise(r => setTimeout(r, 0));
 
       expect(errors.length).toBeGreaterThanOrEqual(1);
       off.disconnect();
