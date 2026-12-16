@@ -78,8 +78,10 @@ impl Reader {
         self.population.clone()
     }
     /// A reader that feeds `population`, a view built for the node's Genesis realm name.
-    #[cfg(test)]
-    pub(crate) fn with_population(population: Arc<crate::population::View>) -> Self {
+    /// A seam for tests that move the view's clock; serve uses the reader's own view.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn with_population(population: Arc<crate::population::View>) -> Self {
         Self {
             population,
             ..Self::default()

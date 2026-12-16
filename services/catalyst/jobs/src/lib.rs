@@ -14,9 +14,11 @@
 //! polling for the lock while another process holds it, and is cancelled and
 //! sent back to standby when the lease connection is lost. A process built
 //! with [`Jobs::with_fleet_jobs`] false stands fleet-wide jobs down unless
-//! [`Jobs::with_standby_jobs`] explicitly enables their leases. One built
-//! with [`Jobs::new`] and no leases (tests, a node
-//! that never runs a second process) runs them unconditionally.
+//! [`Jobs::with_standby_jobs`] explicitly enables their leases or the
+//! operation allows every configured replica to contend. With leases
+//! disabled, fleet-enabled processes run their shared jobs without a
+//! fence. Database-only work explicitly open to every configured replica
+//! runs on each of them, including API-only processes.
 //!
 //! The local notification dispatcher runs fleet-wide handlers registered
 //! through [`Jobs::register_delivery`]. Each handler follows the same lease
