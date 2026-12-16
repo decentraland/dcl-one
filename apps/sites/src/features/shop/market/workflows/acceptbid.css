@@ -65,6 +65,12 @@
   align-items: center;
   gap: 12px;
 }
+/* What can be done with a bid, lined up at the rows' end. */
+.shop-ta .shop-bids__actions {
+  display: flex;
+  gap: var(--dcl-space-8);
+  margin-left: auto;
+}
 @media (max-width: 768px) {
   .shop-ta .shop-bids {
     padding: 0 16px 48px;

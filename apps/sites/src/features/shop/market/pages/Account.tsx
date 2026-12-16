@@ -192,8 +192,17 @@ export function AccountView({ address }: { address: string }) {
     );
   const [search, setSearch] = useTypedSearch(b.search, (v) => update({ search: v }));
   const status = (next: FilterStatus) => ({ onlyOnSale: next === "on_sale" ? "true" : null, onlyNotOnSale: next === "not_for_sale" ? "true" : null, sortBy: null });
-  // Another list or section starts without the filters of the one before; its search and status stay.
-  const show = (assetType: AssetType, section: Section) => update({ assetType, section, rarities: null, sortBy: null });
+  // Another list or section starts without the filters of the one before; its search and status stay. A wearable's or an
+  // emote's category is the same section still.
+  const show = (assetType: AssetType, section: Section) => {
+    const same = assetType === b.assetType && ((isWearableSection(section) && isWearableSection(b.section)) || (isEmoteSection(section) && isEmoteSection(b.section)));
+    update({ assetType, section, ...(same ? {} : { rarities: null, sortBy: null }) });
+  };
+  // A phone's sheet closes on a pick, to show what was picked, as My Items' does.
+  const pick = (section: Section) => {
+    setFiltersOpen(false);
+    show(b.assetType, section);
+  };
   const toggleRarity = (r: string) => update({ rarities: (b.rarities.includes(r) ? b.rarities.filter((x) => x !== r) : [...b.rarities, r]).join("_") });
   // The toolbar's Clear all clears what it shows; the empty panel's, the search as well.
   const clearChips = { ...status("all"), rarities: null, ...(subCategoryOf(b.section) ? { section: isEmoteSection(b.section) ? "emotes" : "wearables" } : {}) };
@@ -272,7 +281,7 @@ export function AccountView({ address }: { address: string }) {
           sidebarWidth={291}
           open={filtersOpen}
           onClose={() => setFiltersOpen(false)}
-          sidebar={<AccountFilters browse={b} onSection={(section) => show(b.assetType, section)} onRarity={toggleRarity} onStatus={(next) => update(status(next))} />}
+          sidebar={<AccountFilters browse={b} onSection={pick} onRarity={toggleRarity} onStatus={(next) => update(status(next))} />}
         >
           <FilterBar
             sort={b.sortBy}

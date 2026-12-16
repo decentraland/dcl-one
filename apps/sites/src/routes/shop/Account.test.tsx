@@ -90,6 +90,31 @@ describe("Account (upstream Marketplace AccountPage)", () => {
     expect(seen.at(-1)!.get("isOnSale")).toBeNull();
   });
 
+  it("keeps the rarity and the sort when only the category changes, and drops them for another section", async () => {
+    const { router } = mountShop({ path: `/shop/accounts/${BOOK.creator}?section=wearables_upper_body&rarities=mythic&sortBy=name`, who: "signedOut", routes: [nfts([]), catalog] });
+    await screen.findAllByTestId("shop-asset-tile");
+    const search = () => Object.fromEntries(new URLSearchParams(router.state.location.search));
+    fireEvent.click(within(screen.getByTestId("filter-chips")).getByRole("button", { name: /Upper Body/ }));
+    await waitFor(() => expect(search().section).toBe("wearables"));
+    expect(search()).toMatchObject({ rarities: "mythic", sortBy: "name" });
+    fireEvent.click(await screen.findByRole("button", { name: "Head" }));
+    await waitFor(() => expect(search().section).toBe("wearables_head"));
+    expect(search()).toMatchObject({ rarities: "mythic", sortBy: "name" });
+    fireEvent.click(screen.getByRole("button", { name: "Lands" }));
+    await waitFor(() => expect(search().section).toBe("land"));
+    expect(search()).not.toHaveProperty("rarities");
+    expect(search()).not.toHaveProperty("sortBy");
+  });
+
+  it("closes the filters' sheet on a pick", async () => {
+    mountShop({ path: `/shop/accounts/${BOOK.creator}`, who: "signedOut", routes: [nfts([]), catalog] });
+    await screen.findAllByTestId("shop-asset-tile");
+    fireEvent.click(screen.getByRole("button", { name: /^Filters/i }));
+    expect(screen.getByTestId("browse-sidebar")).toHaveAttribute("data-open", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Lands" }));
+    expect(screen.getByTestId("browse-sidebar")).not.toHaveAttribute("data-open");
+  });
+
   it("opens a link's section, status and sort", async () => {
     const seen: URLSearchParams[] = [];
     mountShop({ path: `/shop/accounts/${BOOK.creator}?section=wearables_head&onlyOnSale=true&sortBy=cheapest&rarities=epic_nothing`, who: "signedOut", routes: [nfts(seen), catalog] });
