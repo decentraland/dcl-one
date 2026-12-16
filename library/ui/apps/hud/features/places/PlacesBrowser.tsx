@@ -3,7 +3,7 @@
 // A search runs over every place; its header's back button returns to the section it started from.
 // Shared by the in-world PlacesPage and the post-jump-in PlacesPicker; the host supplies a pick action.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   BrowseLoading,
   Button,
@@ -34,6 +34,7 @@ import {
 } from '@dcl/one-ui'
 import { siteUrl } from '@hud-host'
 import { OptionMenu, SearchField } from '../../design'
+import { releasePointerFocus, useMenuOpener } from '../../lib/pressedWith'
 import { PlaceCard } from './PlaceCard'
 import { FEED_SEARCH_MIN, usePlaces, type PlacesSection, type PlacesSort } from './usePlaces'
 import { isHiddenPlace, type DiscoverPlace } from '@explorer-core/features/places/placesApi'
@@ -107,7 +108,9 @@ export function PlacesBrowser({
   const { places: list, total, loading, loadingMore, hasMore, loadMore, retry, error, signedOut, search, setSearch, category, setCategory, sort, setSort, compatibleOnly, setCompatibleOnly, section, setSection } = places
   // Local input value, debounced into the hook's `search` so we don't refetch on every keystroke.
   const [draft, setDraft] = useState(search)
-  const [filtersOpen, setFiltersOpen] = useState(false)
+  // Filter & Sort: opened from the keyboard, its list takes the focus; from the pointer, neither keeps it.
+  const filters = useMenuOpener()
+  const filtersOpen = filters.openedWith != null
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
@@ -124,12 +127,12 @@ export function PlacesBrowser({
     setSearch(value)
   }
   const searching = search !== ''
-  const closeFilters = useCallback(() => setFiltersOpen(false), [])
+  const closeFilters = filters.close
 
   const pickSection = (id: string): void => {
     const next = SECTIONS.find((s) => s.id === id)
     if (!next) return
-    setFiltersOpen(false)
+    closeFilters()
     if (searching) applySearch('')
     setSection(next.id)
   }
@@ -234,7 +237,7 @@ export function PlacesBrowser({
         controls={{
           filters: (
             <div className={styles.filterWrap}>
-              <Button appearance="hud" variant="light" className={styles.filterButton} aria-haspopup="menu" aria-expanded={filtersOpen} disabled={!filterable} onClick={() => setFiltersOpen((open) => !open)}>
+              <Button appearance="hud" variant="light" className={styles.filterButton} aria-haspopup="menu" aria-expanded={filtersOpen} disabled={!filterable} onClick={(event) => (filtersOpen ? (releasePointerFocus(event), closeFilters()) : filters.press(event))}>
                 <GeneralFilters size={24} />
                 <span className={styles.filterLabel}>Filter &amp; Sort</span>
                 <GeneralDownArrow size={24} className={filtersOpen ? styles.chevronOpen : undefined} />
@@ -243,6 +246,7 @@ export function PlacesBrowser({
                 <OptionMenu
                   className={styles.filterMenu}
                   onClose={closeFilters}
+                  focusOnOpen={filters.openedWith === 'keyboard'}
                   sections={[
                     { label: 'Sort by', options: SORTS, value: sort, onChange: (id) => setSort(id as PlacesSort) },
                     {

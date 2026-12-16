@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import { GeneralCheck } from '../../foundations/icons/general'
+import { pressedWith } from '../ContextMenu/pressedWith'
 import styles from './OptionMenu.module.css'
 
 /** A single choice: one option is the section's value, marked with a check. */
@@ -38,16 +39,21 @@ export interface OptionMenuProps {
    * registers the list there with whatever closes its layers.
    */
   whileOpen?: (close: () => void) => () => void
+  /**
+   * Moves the focus into the list as it opens (the chosen option, else the first), for a list opened from the
+   * keyboard; it goes back to where it was as the list leaves with it inside. A pointer open leaves the focus alone.
+   */
+  focusOnOpen?: boolean
   className?: string
 }
 
 /**
  * A light list of sections: single-choice ones (sort by), each chosen option marked with a check, and toggle ones
- * (view), each option a box of its own. Opened from its holder, it takes the focus (the chosen option, else the first), moves
- * it with the arrows, Home and End, and gives the focus back to where it was as it leaves. It handles no Escape: the
- * host's `whileOpen` layer closes it, so one key never closes it and what lies under it.
+ * (view), each option a box of its own. The arrows, Home and End move the focus between its options and go no further
+ * (the game under a HUD hears none of them), and Tab closes it. A pointer press on an option keeps no focus. It
+ * handles no Escape: the host's `whileOpen` layer closes it, so one key never closes it and what lies under it.
  */
-export function OptionMenu({ sections, onClose, check, whileOpen, className }: OptionMenuProps) {
+export function OptionMenu({ sections, onClose, check, whileOpen, focusOnOpen = false, className }: OptionMenuProps) {
   const root = useRef<HTMLDivElement>(null)
   const noteId = useId()
   const opened = useRef(whileOpen)
@@ -67,12 +73,11 @@ export function OptionMenu({ sections, onClose, check, whileOpen, className }: O
       off?.()
     }
   }, [onClose])
+  const takeFocus = useRef(focusOnOpen)
   useEffect(() => {
     const node = root.current
     const before = document.activeElement
-    // Opened from its holder (the button that toggles it): the focus follows into the list. A list mounted with the
-    // focus elsewhere leaves it there.
-    if (node == null || before == null || !(node.parentElement?.contains(before) ?? false)) return
+    if (node == null || !takeFocus.current) return
     const items = menuItems(node)
     ;(items.find((item) => item.getAttribute('aria-checked') === 'true' && item.getAttribute('role') === 'menuitemradio') ?? items[0])?.focus()
     return () => {
@@ -83,6 +88,13 @@ export function OptionMenu({ sections, onClose, check, whileOpen, className }: O
     }
   }, [])
   const keyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key === 'Tab') {
+      onClose()
+      return
+    }
+    if (!MENU_KEYS.has(event.key)) return
+    event.preventDefault()
+    event.stopPropagation()
     const node = root.current
     if (node == null) return
     const items = menuItems(node)
@@ -94,12 +106,21 @@ export function OptionMenu({ sections, onClose, check, whileOpen, className }: O
       : event.key === 'Home' ? 0
       : event.key === 'End' ? items.length - 1
       : null
-    if (to == null) return
-    event.preventDefault()
-    items[to]?.focus()
+    if (to != null) items[to]?.focus()
   }
   return (
-    <div ref={root} className={[styles.menu, className].filter(Boolean).join(' ')} role="menu" onKeyDown={keyDown}>
+    <div ref={root} className={[styles.menu, className].filter(Boolean).join(' ')} role="menu"
+      onKeyDown={keyDown}
+      onKeyUp={(event) => {
+        if (MENU_KEYS.has(event.key)) event.stopPropagation()
+      }}
+      onClick={(event) => {
+        // a pointer press keeps no focus: the next key is the game's
+        if (event.target instanceof Element && event.target.closest('[role^="menuitem"]') != null && pressedWith(event) === 'pointer') {
+          ;(document.activeElement as HTMLElement | null)?.blur()
+        }
+      }}
+    >
       {sections.map((section, index) => (
         <div key={section.label} className={styles.section}>
           {index > 0 && <span className={styles.separator} aria-hidden="true" />}
@@ -152,6 +173,8 @@ export function OptionMenu({ sections, onClose, check, whileOpen, className }: O
     </div>
   )
 }
+
+const MENU_KEYS = new Set(['ArrowDown', 'ArrowUp', 'Home', 'End'])
 
 /** The options the arrows move between; a disabled one keeps the focus, so its note is read. */
 function menuItems(node: HTMLElement): HTMLElement[] {

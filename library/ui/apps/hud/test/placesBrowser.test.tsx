@@ -118,6 +118,16 @@ describe('when Filter & Sort is opened', () => {
     expect(filters()).toHaveFocus()
   })
 
+  it('should leave the focus off Filter & Sort and its list when the pointer opens it and picks a row', async () => {
+    await renderSettled(<PlacesBrowser onPick={vi.fn()} />)
+    await userEvent.click(filters())
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    expect(document.activeElement).toBe(document.body)
+    await userEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Compatible Only' }))
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Compatible Only' })).toHaveAttribute('aria-checked', 'false')
+    expect(document.activeElement).toBe(document.body)
+  })
+
   it('should read the busiest places when Most Active is chosen', async () => {
     render(<PlacesBrowser onPick={vi.fn()} />)
     await userEvent.click(filters())

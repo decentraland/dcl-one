@@ -13723,7 +13723,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/package.json",
-      "sha256": "f5317d9fc99f4e475d729215e7e848cdddf2b78e3f525215ff37dd97272b3188"
+      "sha256": "4fcc950ecf0a42b413857234a52ecc10e470b0f06ba010f0c891516a9c9fd860"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bevy-api.ts",
@@ -18306,7 +18306,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceActions.tsx",
-      "sha256": "16d26c32290f630ef4dcec8674403e8d9eadf616d5f5812e5600e00ca11638f4"
+      "sha256": "146f02218a2623c8271a0c00b83b80eec204f83042fa51243a9193c98c82b543"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceCard.tsx",
@@ -18322,11 +18322,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
-      "sha256": "662151bfb7325ae49b4a161e18e9d298782e46db77dd92833c7e99ee481b0fbd"
+      "sha256": "44947c5212ef528435ea9ddea2f9588bb1bad3086a4ab4eafc23d91544c668de"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesPage.module.css",
-      "sha256": "191a21d85fc0bc2a8c6cdc0f9798ef8cfd4d7792593e3a8a6448ddfc641de092"
+      "sha256": "6e12a1e159e29975e8626a72d47b0d75793133659483422e6db4cc859b217f2b"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesPage.tsx",
@@ -18806,7 +18806,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "53d6c13b1cff253fe283297338f5f7e56c504df4d26606d74aa7850c2d8fddbb"
+      "sha256": "16b390ef3b81654f6679f26f6746661c3fbd02225bdc879738f0d519d0d1fe34"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -19646,7 +19646,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/placesBrowser.test.tsx",
-      "sha256": "d60ffd4fd8cb1823e28f1c6ff1800f761f3359bda72e756f1f3d421ba9838a8e"
+      "sha256": "b4e157f1f6384fe9e0120b02face0a8aadd3668a753392e2502612c065d63a06"
     },
     {
       "path": "library/ui/apps/hud/test/popupLayers.test.tsx",
@@ -22574,7 +22574,7 @@
     },
     {
       "path": "library/ui/components/OptionMenu/OptionMenu.tsx",
-      "sha256": "7052458db51666ddf90c6992dc2efc4fa1812a1a94609a166e4d2f4843815126"
+      "sha256": "accc66b776cf8b504195c110e44fcc7b89664c0b0fb9b5f714ee3d8251ba8d69"
     },
     {
       "path": "library/ui/components/PagedRail/PagedRail.module.css",
@@ -48029,6 +48029,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
       "to": "library/ui/index.ts",
       "kind": "native:runtime"
     },
@@ -88900,6 +88915,21 @@
     {
       "from": "library/ui/components/NotificationsPanel/NotificationsPanel.tsx",
       "to": "library/ui/components/ScrollThumb/ScrollThumb.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/OptionMenu/OptionMenu.tsx",
+      "to": "library/ui/components/ContextMenu/pressedWith.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/OptionMenu/OptionMenu.tsx",
+      "to": "library/ui/components/ContextMenu/pressedWith.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/OptionMenu/OptionMenu.tsx",
+      "to": "library/ui/components/ContextMenu/pressedWith.ts",
       "kind": "test:runtime"
     },
     {

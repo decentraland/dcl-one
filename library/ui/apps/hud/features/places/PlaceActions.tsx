@@ -260,9 +260,6 @@ export function usePlaceActions(place: DetailPlace, { readSigned: read = true, s
       }
     )
   }
-  // The vote's answer carries raw counts; only the catalogue's share weighs the qualifying votes, so the rating is
-  // read again after each vote. A later vote on the place, from any view, supersedes the read, and a failed read keeps
-  // the last known rating.
   // Shown at once; sent now, or once the vote out answers.
   const vote = (next: boolean | null, error: string): void => {
     setVotes((v) => ({ ...v, like: next === true, dislike: next === false }))

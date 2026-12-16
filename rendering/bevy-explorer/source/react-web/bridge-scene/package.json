@@ -23,8 +23,7 @@
     "@dcl/sdk-commands": "npm:@dcl-regenesislabs/sdk-commands@7.35.3-48123900278.commit-7f53e72",
     "oxlint": "1.92.0",
     "prettier": "3.0.3",
-    "@dcl/hashing": "workspace:*",
-    "@dcl/js-runtime": "npm:@dcl-regenesislabs/js-runtime@7.35.3-48123900278.commit-7f53e72"
+    "@dcl/hashing": "workspace:*"
   },
   "engines": {
     "node": ">=24",

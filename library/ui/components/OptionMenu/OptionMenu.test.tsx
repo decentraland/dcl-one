@@ -128,8 +128,8 @@ describe('OptionMenu', () => {
     expect(onClose).not.toHaveBeenCalled()
   })
 
-  it('takes the focus as it opens, on the chosen option, and moves it with the arrows, Home and End', () => {
-    opened(<OptionMenu sections={sections()} onClose={() => {}} />)
+  it('takes the focus as it opens when asked, on the chosen option, and moves it with the arrows, Home and End', () => {
+    opened(<OptionMenu sections={sections()} onClose={() => {}} focusOnOpen />)
     const newest = screen.getByRole('menuitemradio', { name: 'Newest' })
     const oldest = screen.getByRole('menuitemradio', { name: 'Oldest' })
     const all = screen.getByRole('menuitemradio', { name: 'All Items' })
@@ -159,6 +159,7 @@ describe('OptionMenu', () => {
             <OptionMenu
               sections={[{ kind: 'toggle', label: 'View', options: [{ id: 'c', label: 'Compatible Only', checked: on, onChange: setOn }] }]}
               onClose={() => setOpen(false)}
+              focusOnOpen
             />
           )}
         </div>
@@ -190,7 +191,7 @@ describe('OptionMenu', () => {
           <button type="button" autoFocus>
             Open
           </button>
-          {open && <OptionMenu sections={sections()} onClose={() => setOpen(false)} whileOpen={(close) => ((closer = close), () => {})} />}
+          {open && <OptionMenu sections={sections()} onClose={() => setOpen(false)} whileOpen={(close) => ((closer = close), () => {})} focusOnOpen />}
         </div>
       )
     }
@@ -213,6 +214,7 @@ describe('OptionMenu', () => {
           }
         ]}
         onClose={() => {}}
+        focusOnOpen
       />
     )
     const toggle = screen.getByRole('menuitemcheckbox', { name: 'Compatible Only' })
@@ -233,5 +235,51 @@ describe('OptionMenu', () => {
     view.unmount()
     expect(elsewhere).toHaveFocus()
     elsewhere.remove()
+  })
+
+  it('leaves the focus on its button when not asked to take it, as after a pointer open', () => {
+    opened(<OptionMenu sections={sections()} onClose={() => {}} />)
+    expect(screen.getByRole('button', { name: 'Open' })).toHaveFocus()
+  })
+
+  it('keeps the keys it moves the focus with from the page under it, on press and release', () => {
+    opened(<OptionMenu sections={sections()} onClose={() => {}} focusOnOpen />)
+    const heard = vi.fn()
+    document.addEventListener('keydown', heard)
+    document.addEventListener('keyup', heard)
+    try {
+      const newest = screen.getByRole('menuitemradio', { name: 'Newest' })
+      for (const key of ['ArrowDown', 'ArrowUp', 'Home', 'End']) {
+        fireEvent.keyDown(document.activeElement ?? newest, { key })
+        fireEvent.keyUp(document.activeElement ?? newest, { key })
+      }
+      expect(heard).not.toHaveBeenCalled()
+      fireEvent.keyDown(document.activeElement ?? newest, { key: 'a' })
+      expect(heard).toHaveBeenCalledOnce()
+    } finally {
+      document.removeEventListener('keydown', heard)
+      document.removeEventListener('keyup', heard)
+    }
+  })
+
+  it('closes on Tab, letting the browser move the focus on', () => {
+    const onClose = vi.fn()
+    opened(<OptionMenu sections={sections()} onClose={onClose} focusOnOpen />)
+    const moved = fireEvent.keyDown(screen.getByRole('menuitemradio', { name: 'Newest' }), { key: 'Tab' })
+    expect(onClose).toHaveBeenCalledOnce()
+    expect(moved).toBe(true)
+  })
+
+  it('keeps no focus on an option pressed with the pointer, and keeps it on one pressed from the keyboard', () => {
+    const onSort = vi.fn()
+    opened(<OptionMenu sections={sections(onSort)} onClose={() => {}} focusOnOpen />)
+    const oldest = screen.getByRole('menuitemradio', { name: 'Oldest' })
+    oldest.focus()
+    fireEvent.click(oldest, { detail: 1 })
+    expect(onSort).toHaveBeenCalledWith('oldest')
+    expect(oldest).not.toHaveFocus()
+    oldest.focus()
+    fireEvent.click(oldest, { detail: 0 })
+    expect(oldest).toHaveFocus()
   })
 })
