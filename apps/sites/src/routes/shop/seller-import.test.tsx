@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { MemoryRouter } from "react-router";
 import type { Hex } from "viem";
@@ -12,6 +12,7 @@ import { setShopClient } from "@shop/api/document-client";
 import { MANA } from "@/features/shop/market/fixtures";
 import { fakeShop, fakeWallet } from "@/features/shop/market/testing";
 import { marketplaceOn } from "@/features/shop/market/testing-flags";
+import { TxPendingError } from "@/features/shop/market/lib/tx";
 import ImportListings from "@/features/shop/seller/components/ImportListings";
 import { importListing, RelistFailedError } from "@/features/shop/seller/lib/import";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -69,7 +70,10 @@ async function mount() {
 
 const UNLISTED = "Your old listing was removed, but listing it in the Shop failed. List it again from My Store.";
 
-afterEach(() => vi.mocked(importListing).mockReset());
+afterEach(() => {
+  vi.mocked(importListing).mockReset();
+  localStorage.clear();
+});
 
 /** The import under a signed-in account the test can sign out or switch, as the host page does. */
 function mountAccounts() {
@@ -169,6 +173,85 @@ describe("the listing import keeps its outcome until the creator closes it", () 
         expect(within(again).getByRole("checkbox", { name: "Include Neon Jacket" })).toBeEnabled();
       });
     }
+  });
+
+  describe("an import that stops after its old listing started coming down", () => {
+    /** The import of one item, up to its cancellation: the test says how it ends. */
+    function startedCancelling() {
+      let end!: { listed: () => void; failed: (e: unknown) => void };
+      vi.mocked(importListing).mockImplementationOnce((_item, _price, { onPhase }) => {
+        onPhase?.({ step: "cancelling" });
+        return new Promise<never>((resolve, reject) => (end = { listed: () => resolve(undefined as never), failed: reject }));
+      });
+      return { listed: () => act(async () => end.listed()), failed: (e: unknown) => act(async () => end.failed(e)) };
+    }
+    async function list() {
+      fireEvent.click(await screen.findByRole("button", { name: "Review and list" }));
+      const dialog = screen.getByRole("dialog", { name: "Bring your listings into the Shop" });
+      fireEvent.click(within(dialog).getByRole("button", { name: "List 1 item" }));
+      await waitFor(() => expect(importListing).toHaveBeenCalled());
+    }
+    const LEFT = "Neon Jacket may not be for sale: its old listing was being replaced and we couldn't confirm the new one. If it isn't for sale, list it again from My Store.";
+
+    it("is told to its creator when they come back to their account, and to nobody else, until dismissed", async () => {
+      importable([listing("o1", "Neon Jacket")], []);
+      const run = startedCancelling();
+      const sign = mountAccounts();
+      await list();
+      sign("b");
+      await run.failed(new RelistFailedError(new Error("This review ended")));
+      expect(await screen.findByTestId("shop-import-empty")).toBeInTheDocument();
+      expect(screen.queryByTestId("shop-import-unlisted")).toBeNull();
+      sign("a");
+      const left = await screen.findByTestId("shop-import-unlisted");
+      expect(left).toHaveTextContent(LEFT);
+      fireEvent.click(within(left).getByRole("button", { name: "Dismiss" }));
+      expect(screen.queryByTestId("shop-import-unlisted")).toBeNull();
+      sign(null);
+      sign("a");
+      await act(async () => {});
+      expect(screen.queryByTestId("shop-import-unlisted")).toBeNull();
+    });
+
+    it("is told after the page went away in the middle of it", async () => {
+      importable([listing("o1", "Neon Jacket")], []);
+      startedCancelling();
+      mountAccounts();
+      await list();
+      cleanup();
+      mountAccounts();
+      expect(await screen.findByTestId("shop-import-unlisted")).toHaveTextContent(LEFT);
+    });
+
+    it("says nothing while the old listing is still there", async () => {
+      importable([listing("o1", "Neon Jacket")]);
+      startedCancelling();
+      mountAccounts();
+      await list();
+      cleanup();
+      mountAccounts();
+      expect(await screen.findByRole("button", { name: "Review and list" })).toBeInTheDocument();
+      expect(screen.queryByTestId("shop-import-unlisted")).toBeNull();
+    });
+
+    it.each([
+      ["it was listed", null, false],
+      ["its cancellation was declined", Object.assign(new Error("declined"), { code: 4001 }), false],
+      ["its cancellation is still pending", new TxPendingError(`0x${"a".repeat(64)}`, "The cancellation"), true],
+      ["the new listing failed", new RelistFailedError(new Error("relay down")), true],
+    ])("once the dialog is closed because %s, says so only when the item may be unlisted", async (_, error, told) => {
+      importable([listing("o1", "Neon Jacket")], []);
+      const run = startedCancelling();
+      mountAccounts();
+      await list();
+      await (error ? run.failed(error) : run.listed());
+      const dialog = screen.getByRole("dialog", { name: "Bring your listings into the Shop" });
+      // While the dialog is open it says how each item ended.
+      expect(screen.queryByTestId("shop-import-unlisted")).toBeNull();
+      await screen.findByTestId("shop-import-empty");
+      fireEvent.click(within(dialog).getAllByRole("button", { name: error ? "Cancel" : "Close" })[0]!);
+      expect(screen.queryAllByTestId("shop-import-unlisted")).toHaveLength(told ? 1 : 0);
+    });
   });
 
   describe("a confirmed cancellation outlives later failures", () => {
