@@ -150,7 +150,7 @@ holds Collections. A can group NFT and Sales locally. B can query some
 of the same blocks independently. No process distributes a global stream
 of logs to the other replicas. If A stops, an eligible successor can
 acquire either lease, load that writer's cursor and verify its hash.
-The new lease clears local scheduling state and preserves committed history.
+Losing a lease clears local scheduling state and preserves committed history.
 
 The arrows show two replicas polling the same provider and committing
 to the same database. The writer names show the leases held in this
@@ -200,7 +200,7 @@ backoff. Each member gets a fresh budget on its next attempt.
 | Boundary | Contract | Invariant |
 | --- | --- | --- |
 | Registration | [`Registration::expected` and `bind`](../../services/catalyst/shop/src/market/chain_jobs/registration.rs) | Monitoring can retain a missing source. Execution needs a bound source, lease name and factory. |
-| Scheduling | [`Slot` and `IdleCadence`](../../services/catalyst/chain-index/src/runtime/schedule.rs) | A fallback spends its remaining budget. A new lease clears the in-memory checkpoint and fallback state. |
+| Scheduling | [`Slot` and `IdleCadence`](../../services/catalyst/chain-index/src/runtime/schedule.rs) | A fallback spends its remaining budget. Losing a lease clears the in-memory checkpoint and fallback state. |
 | Read admission | [`Budget` and `ScanRange`](../../services/catalyst/chain-index/src/runtime/scan.rs) | Shop allows a first paid read for progress. LAND applies a strict remaining allowance. A returned prefix must end inside the requested inclusive range. |
 | Source | [`LogSource`](../../services/catalyst/chain-index/src/logs.rs) | The chain walker validates headers, timestamps and coverage before offering a window to a writer. A network label such as `matic` alone cannot distinguish Polygon from Amoy. |
 | Projection | [`ChainIndex`](../../services/catalyst/shop/src/market/chain_walk.rs) | The writer defines filters, capture, extra coverage, rewind, fold, publication and repair. `walks_alone` controls sharing. `holds_fold` can defer folding while an existing publication is within `READY_WINDOW`. |
