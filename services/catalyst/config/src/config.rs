@@ -164,6 +164,43 @@ pub struct FlagInputs<'a> {
 }
 
 impl Config {
+    pub fn events_site_url(&self) -> String {
+        self.event_link_base(
+            self.explore.events_site_url.as_deref(),
+            "",
+            "https://decentraland.org",
+        )
+    }
+
+    pub fn jump_in_site_url(&self) -> String {
+        self.event_link_base(
+            self.explore.jump_in_site_url.as_deref(),
+            "/jump",
+            "https://decentraland.org/jump",
+        )
+    }
+
+    fn event_link_base(&self, configured: Option<&str>, path: &str, legacy: &str) -> String {
+        if let Some(configured) = configured {
+            return configured.to_owned();
+        }
+        if matches!(
+            self.node.node_posture.as_deref().map(str::trim),
+            Some("island" | "journey")
+        ) && let Some(public) = Self::non_empty(&self.node.public_url)
+            && let Ok(base) = url::Url::parse(&public)
+            && matches!(base.scheme(), "http" | "https")
+            && base.has_host()
+            && base.username().is_empty()
+            && base.password().is_none()
+            && base.query().is_none()
+            && base.fragment().is_none()
+        {
+            return format!("{}{path}", base.as_str().trim_end_matches('/'));
+        }
+        legacy.to_owned()
+    }
+
     pub fn flag_inputs(&self) -> FlagInputs<'_> {
         use std::time::Duration;
         let site = if self.shop.shop_feature_flags_origin.trim().is_empty() {

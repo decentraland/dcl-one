@@ -7534,6 +7534,18 @@
           "kind": "regular"
         },
         {
+          "name": "ShopRankings.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopRankings.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopRankings.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopSaleTag.module.css",
           "kind": "regular"
         },
@@ -20052,6 +20064,14 @@
       "sha256": "2b2d2f180f582b51dfa7c7906c1485dd9c76158a66fec0ba47a116eb3c523b08"
     },
     {
+      "path": "library/ui/apps/shop/ShopRankings.module.css",
+      "sha256": "4023352239f02ce5682d95fb81a3bbcf19f2818d445434ecb0f38d790b0ef10b"
+    },
+    {
+      "path": "library/ui/apps/shop/ShopRankings.tsx",
+      "sha256": "e7c3627d3b047d050db90da17cf39872d778c0381c0676bbefb29531dd25d675"
+    },
+    {
       "path": "library/ui/apps/shop/ShopSaleTag.module.css",
       "sha256": "4cac93dae85a7be3f1fe0c2ef81f2fb7af414d0f879f3586144fb67d36dd26fa"
     },
@@ -20309,7 +20329,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "2f485c2095a7ecf8be5c9d89f20e8c28fb31626b405c2a62e68e67141fd605a8"
+      "sha256": "c372dea8ba8171134dcd84614208df0f4985388a6c7c61fc1388143e19bc2c69"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -72384,6 +72404,141 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ShopRankings.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.tsx",
+      "to": "library/ui/apps/shop/ShopRankings.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.tsx",
+      "to": "library/ui/apps/shop/ShopRankings.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.tsx",
+      "to": "library/ui/apps/shop/ShopRankings.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.tsx",
+      "to": "library/ui/components/Dropdown/Dropdown.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.tsx",
+      "to": "library/ui/components/Dropdown/Dropdown.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.tsx",
+      "to": "library/ui/components/Dropdown/Dropdown.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.tsx",
+      "to": "library/ui/components/ItemThumb/ItemThumb.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.tsx",
+      "to": "library/ui/components/ItemThumb/ItemThumb.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.tsx",
+      "to": "library/ui/components/ItemThumb/ItemThumb.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.tsx",
+      "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.tsx",
+      "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.tsx",
+      "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.tsx",
+      "to": "library/ui/components/Tabs/Tabs.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.tsx",
+      "to": "library/ui/components/Tabs/Tabs.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.tsx",
+      "to": "library/ui/components/Tabs/Tabs.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.tsx",
+      "to": "library/ui/components/TabsBar/TabsBar.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.tsx",
+      "to": "library/ui/components/TabsBar/TabsBar.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.tsx",
+      "to": "library/ui/components/TabsBar/TabsBar.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopRankings.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/ShopSaleTag.tsx",
       "to": "library/shop/discovery/intl.ts",
       "kind": "native:runtime"
@@ -73701,6 +73856,21 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopPurchaseReceipt.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopRankings.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopRankings.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopRankings.tsx",
       "kind": "test:runtime"
     },
     {
@@ -97661,6 +97831,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopPurchaseReceipt.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/ShopRankings.tsx",
       "kind": "type"
     },
     {

@@ -75,24 +75,14 @@ pub struct ExploreConfig {
     )]
     pub events_base_url: String,
 
-    /// Public Sites origin for event notification page links.
-    #[arg(
-        long,
-        env = "EVENTS_SITE_URL",
-        default_value = "https://decentraland.org"
-    )]
-    pub events_site_url: String,
+    /// Sites base for event notification pages. Island and journey use their public gateway when unset.
+    #[arg(long, env = "EVENTS_SITE_URL")]
+    pub events_site_url: Option<String>,
 
-    /// The jump-in site the event notifications link to
-    /// (`JUMP_IN_SITE_URL/events?id=&position=&realm=`, the old service's
-    /// `Notifications/index.ts:18,30-39`); also the prefix the Slack
-    /// submission notice recognises as a generated event link.
-    #[arg(
-        long,
-        env = "JUMP_IN_SITE_URL",
-        default_value = "https://decentraland.org/jump"
-    )]
-    pub jump_in_site_url: String,
+    /// Travel link base for event notifications and authored events.
+    /// Island and journey derive it from their public gateway when unset.
+    #[arg(long, env = "JUMP_IN_SITE_URL")]
+    pub jump_in_site_url: Option<String>,
 
     /// Bearer for `GET /api/events/moderation` and the admin-only event
     /// filters; unset refuses them.

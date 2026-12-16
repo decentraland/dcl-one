@@ -69,6 +69,7 @@ const SWEEP_FUSE_MIN_CANDIDATES: i64 = 50;
 /// operator's `approved: false` clears the upstream's `approved_by`).
 /// Upstream timestamps are RFC 3339 with a zone; they land as UTC
 /// `timestamp without time zone`.
+/// Generated-link provenance is reserved for this node's authoring writes.
 const UPSERT: &str = r#"
     INSERT INTO explore.event
         (id, name, start_at, finish_at, next_start_at, next_finish_at, duration_ms,
@@ -80,7 +81,7 @@ const UPSERT: &str = r#"
            u.duration_ms, u.recurrent, COALESCE(m.highlighted, u.highlighted),
            COALESCE(m.trending, u.trending), COALESCE(m.approved, u.approved), u.attending,
            u.community_id, u.user_creator, u.coordinates_x, u.coordinates_y, u.description,
-           u.raw || jsonb_strip_nulls(jsonb_build_object(
+           (u.raw - '_jump_url_source') || jsonb_strip_nulls(jsonb_build_object(
                'approved', m.approved, 'rejected', m.rejected,
                'highlighted', m.highlighted, 'trending', m.trending,
                'deleted_by_admin', CASE WHEN m.hidden THEN true END,
@@ -159,7 +160,7 @@ pub async fn reclaim_local(pool: &PgPool) -> sqlx::Result<()> {
 /// adoption; its RSVPs and its `event_moderation` row stay (the last upsert
 /// projected that onto the row, and nothing reads it for a local row), and
 /// `events_local`, the audit of a local write, is written by the first one.
-const ADOPT_UPSTREAM: &str = "UPDATE explore.event SET origin = 'local' WHERE origin = 'upstream'";
+const ADOPT_UPSTREAM: &str = "UPDATE explore.event SET origin = 'local', raw = raw - '_jump_url_source' WHERE origin = 'upstream'";
 
 /// Runs [`ADOPT_UPSTREAM`] once per database: `mirror_state` records the
 /// adoption ([`mirror_state::claim_adoption`], the same transaction), so a
@@ -871,6 +872,40 @@ mod tests {
     fn events(fixture: &str) -> Vec<Value> {
         let body: Value = serde_json::from_str(fixture).expect("fixture is valid JSON");
         parse_page(&body).expect("fixture envelope parses")
+    }
+
+    #[tokio::test]
+    async fn import_and_adoption_discard_claimed_jump_provenance() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let mut event = events(ACTIVE_PAGE).remove(0);
+        let id = event["id"].as_str().unwrap().to_owned();
+        let source = super::super::metadata::JUMP_URL_SOURCE;
+        let url = "https://organizer.example.org/event";
+        event["url"] = serde_json::json!(url);
+        event[source] = serde_json::json!("generated");
+        assert!(upsert_event(&pool, &event).await.unwrap());
+        let stored = || async {
+            sqlx::query_scalar::<_, Value>("SELECT raw FROM explore.event WHERE id=$1")
+                .bind(&id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        let imported = stored().await;
+        assert!(imported.get(source).is_none());
+        assert_eq!(imported["url"], url);
+        sqlx::query("UPDATE explore.event SET raw=$2 WHERE id=$1")
+            .bind(&id)
+            .bind(&event)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(adopt_upstream(&pool).await.unwrap(), Some(1));
+        let adopted = stored().await;
+        assert!(adopted.get(source).is_none());
+        assert_eq!(adopted["url"], url);
     }
 
     #[test]
