@@ -7222,6 +7222,10 @@
           "kind": "regular"
         },
         {
+          "name": "ShopEthereumExplorer.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopEthereumNotice.test.tsx",
           "kind": "regular"
         },
@@ -19836,8 +19840,12 @@
       "sha256": "394318d097138be3e638309ea731001c03a3ff6736d0d0f299adb537152d210b"
     },
     {
+      "path": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
+      "sha256": "ab2b59dc68ead3b5e4e82fdffa6be875b8971fe448eda2d00d0379eac4a7de1e"
+    },
+    {
       "path": "library/ui/apps/shop/ShopEthereumNotice.tsx",
-      "sha256": "17d3e5818e2eb7a20c06209edd6bf30028979604a00e91881ca545f414e49989"
+      "sha256": "a96954ba35c790feac696f3fe75b99c3b37879cb86051fc0f91cc83527f90ca3"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumPay.module.css",
@@ -19849,7 +19857,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "sha256": "daa8a7d3a737112282671400668123fe0606f9534619dc11ab83183e2e0e1d43"
+      "sha256": "1d62d1ff7ecf728753f64bdd3e647513993f296ceaa1b9079aa34381a2354720"
     },
     {
       "path": "library/ui/apps/shop/ShopFavoriteDialogs.module.css",
@@ -20313,11 +20321,11 @@
     },
     {
       "path": "library/ui/apps/shop/credits/ShopCreditsCardArt.module.css",
-      "sha256": "fe57cbf5c2ca1d0e56fea16d33208d1132d6e2bc29a0ad8db4718c2f12095841"
+      "sha256": "228993bb4d862f1d0579f097cba43717146e24f747fb6322dfde3094483b671f"
     },
     {
       "path": "library/ui/apps/shop/credits/ShopCreditsCardArt.tsx",
-      "sha256": "e1ebbae02b82d8b0cffd0392d08e38269ec9fcbdcdfaaf9ba8ebb16d7c9ffd2f"
+      "sha256": "1a948b6407846ec7ed6dea839387d79b9fd437bac14272b071b8832d73f8c102"
     },
     {
       "path": "library/ui/apps/shop/holiday/HolidayLights.module.css",
@@ -20361,7 +20369,7 @@
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesHero.module.css",
-      "sha256": "b96f9057861430783b0950141a73d558a5f3211ef65e965e9903f7047cbe41ed"
+      "sha256": "5542666dc12f87dfb68ac303cdde9f44355f5907e654fe048d0f6adc6cd81837"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesHero.tsx",
@@ -21877,11 +21885,11 @@
     },
     {
       "path": "library/ui/components/Alert/Alert.module.css",
-      "sha256": "7b4e0d78cb2b0cdbc02c87329b769241a6046fa344e91c3b157de5f01a63ecb8"
+      "sha256": "6d716ebebf1042b3f68c27b25540a9d9e1bd923e869358099d814e1241f80764"
     },
     {
       "path": "library/ui/components/Alert/Alert.tsx",
-      "sha256": "345e9fda518f5237e618ddf0e04b16f8e7089da4579ed9e490a6a88ba5f91710"
+      "sha256": "43f9801ebac8574665aa7c5b0591c3bc6394c3ed4edd652ccec89c3254353982"
     },
     {
       "path": "library/ui/components/AnimatedBackground/AnimatedBackground.module.css",
@@ -22169,7 +22177,7 @@
     },
     {
       "path": "library/ui/components/CoverUploader/CoverUploader.tsx",
-      "sha256": "e1fc873b12482c9388d03cdfaa8c9f6d914f14c076fdeaf2f2588c95ed8cb7d7"
+      "sha256": "71719efcdd99ca8b24dbe9d1d1e3cb2972fd193c28c643a9907a9d8375117418"
     },
     {
       "path": "library/ui/components/CreditsButton/CreditsButton.module.css",
@@ -22181,7 +22189,7 @@
     },
     {
       "path": "library/ui/components/CreditsCard/CreditsCard.module.css",
-      "sha256": "6e3001433ba3ab364996809fcbdc2363bd4a7a5a0259f9842c75ab07bc0210f8"
+      "sha256": "b0c542fe2fddf6398ccf01385ecd064330309eb049b49079387b92e5705cd682"
     },
     {
       "path": "library/ui/components/CreditsCard/CreditsCard.tsx",
@@ -22329,7 +22337,7 @@
     },
     {
       "path": "library/ui/components/InputField/InputField.module.css",
-      "sha256": "daaeefffe7da58f0f64c38df8b11b3850757b7480c7016450183904bf2c651ff"
+      "sha256": "5f73c3737cc69f27ff719c846539560ab3fa1cb3f0ff2d188285b2ee471c9b99"
     },
     {
       "path": "library/ui/components/InputField/InputField.module.css.d.ts",
@@ -22389,7 +22397,7 @@
     },
     {
       "path": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "sha256": "8320b160ae9f0b7e8bbfada4b4e3001cc3a427da7ee9c8ef3600a98e183498cc"
+      "sha256": "403b431e4e325f3350ec284c11014369abcb1a510c5ffdbcc25336bbe8dc048e"
     },
     {
       "path": "library/ui/components/MaskIcon/MaskIcon.module.css",
@@ -69679,6 +69687,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
+      "to": "library/ui/apps/shop/ShopEthereumPay.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
+      "to": "library/ui/apps/shop/ShopEthereumPay.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
+      "to": "library/ui/apps/shop/ShopEthereumPay.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/ShopEthereumNotice.tsx",
       "to": "library/ui/apps/shop/ShopBuyManaDialog.module.css",
       "kind": "native:runtime"
@@ -69691,6 +69729,21 @@
     {
       "from": "library/ui/apps/shop/ShopEthereumNotice.tsx",
       "to": "library/ui/apps/shop/ShopBuyManaDialog.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumNotice.tsx",
+      "to": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumNotice.tsx",
+      "to": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumNotice.tsx",
+      "to": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
       "kind": "test:runtime"
     },
     {
@@ -69931,6 +69984,21 @@
     {
       "from": "library/ui/apps/shop/ShopEthereumSend.tsx",
       "to": "library/ui/apps/shop/ShopCataloguePrice.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumSend.tsx",
+      "to": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumSend.tsx",
+      "to": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopEthereumSend.tsx",
+      "to": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
       "kind": "test:runtime"
     },
     {
@@ -85156,6 +85224,21 @@
     {
       "from": "library/ui/components/Alert/Alert.tsx",
       "to": "library/ui/components/Alert/Alert.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Alert/Alert.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Alert/Alert.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Alert/Alert.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {
@@ -98256,6 +98339,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopEthereumChecks.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
       "kind": "type"
     },
     {

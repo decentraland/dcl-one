@@ -36,7 +36,7 @@ const REVIEW = { spender: "the Marketplace", price: 120n * MANA, approve: 120n *
 const acts = () => ({ refresh: vi.fn(), confirm: vi.fn(), confirmFee: vi.fn() });
 let did: ReturnType<typeof acts>;
 const show = (over: Partial<EthereumPurchaseView> = {}) => {
-  hook.view = { funds: FUNDS, review: REVIEW, usd: undefined, send: null, tryAgain: null, lost: false, historyBlocked: false, txUrl: null, mustStayOpen: false, busy: false, ...did, ...over };
+  hook.view = { funds: FUNDS, review: REVIEW, usd: undefined, send: null, tryAgain: null, lost: false, dismiss: null, waitsForAnother: null, historyBlocked: false, txUrl: null, mustStayOpen: false, busy: false, ...did, ...over };
 };
 
 const LISTING: NonNullable<Props["listing"]> = { tradeId: null, chainId: 1, contractAddress: net.land, tokenId: "42", price: (120n * MANA) as ManaWei, quoted: (120n * MANA) as ManaWei, orderId: "order-1", marketplaceAddress: LEGACY_MARKETPLACE[1]!.address };
@@ -270,6 +270,7 @@ describe("EthereumPay", () => {
     update();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(onClose).toHaveBeenCalledOnce();
+    expect(lastPurchase()).toBeNull();
     // Closed by the page and opened again, it starts from what the page has for that account.
     update({ open: false });
     show(capable ? {} : { funds: "checking", review: null });
@@ -329,6 +330,42 @@ describe("EthereumPay", () => {
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
       await waitFor(() => expect(loadTrade).toHaveBeenCalledTimes(2));
     });
+  });
+
+  describe("when another purchase of the account is on its way", () => {
+    it.each([
+      ["before its review", null],
+      ["as it is sent", { kind: "failed", reason: "rejected", steps: [{ step: "buy", state: "waiting" }] }],
+    ])("should say so %s, with nothing to confirm, and look again when asked", (_when, send) => {
+      show({ funds: "checking", review: null, send: send as EthereumPurchaseView["send"], waitsForAnother: { txUrl: "https://etherscan.io/tx/0xb" } });
+      mount();
+      expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xb");
+      expect(screen.getByTestId("ethereum-notice")).toHaveAttribute("data-reason", "waits");
+      expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
+      did.refresh.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      expect(did.refresh).toHaveBeenCalledOnce();
+    });
+
+    it("should still say what a step of this one cost", () => {
+      show({ review: null, waitsForAnother: { txUrl: null }, send: { kind: "failed", reason: "rejected", steps: [{ step: "approve", state: "confirmed", fee: 1n }, { step: "buy", state: "waiting" }] } });
+      mount();
+      expect(screen.getByTestId("ethereum-send")).toHaveTextContent("MANA authorized");
+    });
+  });
+
+  it("should read neither the listing nor the Estate while it is closed and only follows a purchase", async () => {
+    const loadTrade = vi.fn(async () => Promise.reject(new Error("not asked")));
+    const loadEstate = vi.fn(async () => Promise.reject(new Error("not asked")));
+    const kept = { kind: "kept" as const, key: "what was sent", item: base.item };
+    const { update } = mount({ open: false, kept, listing: { ...LISTING, contractAddress: net.estate, tradeId: "trade-1", orderId: null }, loadTrade, loadEstate });
+    await act(async () => {});
+    expect(lastPurchase()).toBe(kept);
+    expect(loadTrade).not.toHaveBeenCalled();
+    expect(loadEstate).not.toHaveBeenCalled();
+    update({ open: true });
+    await waitFor(() => expect(loadEstate).toHaveBeenCalledOnce());
+    expect(loadTrade).toHaveBeenCalledOnce();
   });
 
   describe("when it is an Estate sold by a trade", () => {
@@ -451,6 +488,40 @@ describe("EthereumPay", () => {
       const { onBought } = mount({ listing: null, gone: true, kept });
       expect(onBought).toHaveBeenCalledOnce();
       expect(invalidateAfterPurchase).toHaveBeenCalledWith(expect.anything(), { contractAddress: net.land.toLowerCase(), tokenId: "42" });
+    });
+
+    it("should let the buyer put away one the network lost, and close once it is", async () => {
+      const dismiss = vi.fn(async () => {});
+      show({ review: null, send: { kind: "unconfirmed" }, lost: true, dismiss });
+      const { onClose } = mount({ listing: null, gone: true, kept });
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+      expect(dismiss).toHaveBeenCalledOnce();
+      await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    });
+
+    it("should stay open when it can't be put away", async () => {
+      show({ review: null, send: { kind: "unconfirmed" }, lost: true, dismiss: vi.fn(async () => Promise.reject(new Error("storage"))) });
+      const { onClose } = mount({ listing: null, gone: true, kept });
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+      expect(await screen.findByText(/This browser couldn't save that/)).toBeInTheDocument();
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["can't be bought here", async () => ({ id: "trade-1", chainId: 1, sent: [], received: [] }) as unknown as Trade, false],
+      ["couldn't be read, beside another look", async () => Promise.reject(new Error("down")), true],
+    ])("should offer to put it away when the token's listing %s", async (_why, loadTrade, again) => {
+      show({ review: null, send: { kind: "unconfirmed" }, lost: true, dismiss: vi.fn(async () => {}) });
+      mount({ listing: { ...LISTING, tradeId: "trade-1", orderId: null }, loadTrade, kept });
+      expect(await screen.findByRole("button", { name: "Dismiss" })).toBeInTheDocument();
+      expect(screen.queryAllByRole("button", { name: "Check again" })).toHaveLength(again ? 1 : 0);
+    });
+
+    it("should not offer to put it away while the page still has a listing to read", () => {
+      show({ review: null, send: { kind: "unconfirmed" }, lost: true, dismiss: vi.fn(async () => {}) });
+      mount({ listing: { ...LISTING, tradeId: "trade-1", orderId: null }, loadTrade: () => new Promise<Trade>(() => {}), kept });
+      expect(screen.queryByRole("button", { name: "Dismiss" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Check again" })).toBeInTheDocument();
     });
 
     it("should move to the token's new listing once the network lost the one sent", () => {

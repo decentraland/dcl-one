@@ -532,6 +532,106 @@ describe("an email account's Ethereum purchase", () => {
     });
   });
 
+  describe("when another purchase of the account is on its way", () => {
+    const another = (over: Partial<SendRecord> = {}): SendRecord => ({ purchase: `${TEST_CHAIN}:name:another`, step: "buy", attempt: "a0", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock, ...over });
+    /** The node has it, and the allowance it is about to spend covers this purchase too. */
+    const pending = () => {
+      records.write(signer.address, [another()]);
+      chain.known.add(another().hash);
+      chain.pendingNonce = 5;
+      scriptCall(chain, MANA, ERC20_READS, "allowance", NAME_PRICE_WEI);
+    };
+
+    it("should review nothing until it ends, then what it left", async () => {
+      pending();
+      const s = store();
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: another().hash, review: null, send: null, busy: false });
+      await s.confirm();
+      expect(chain.sent).toEqual([]);
+      // Mined: the allowance is spent, so this one takes an approve of its own.
+      chain.receipts.set(another().hash, { status: 1, gasUsed: 1n, price: 1n, block: chain.block });
+      chain.minedNonce = 5n;
+      scriptCall(chain, MANA, ERC20_READS, "allowance", 0n);
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: null, review: { approve: NAME_PRICE_WEI, steps: ["approve", "register"] } });
+      await s.confirm();
+      await settle(s);
+      expect(s.snapshot().send).toMatchObject({ kind: "complete" });
+    });
+
+    it("should send nothing when it was sent after the review", async () => {
+      const s = store();
+      await s.refresh();
+      pending();
+      await s.confirm();
+      expect(chain.sent).toEqual([]);
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: another().hash, send: { kind: "failed", reason: "rejected" }, busy: false, mustStayOpen: false });
+    });
+
+    it("should tell which one it waits for, beside one the network never got", async () => {
+      pending();
+      const lost = another({ purchase: `${TEST_CHAIN}:name:lost`, hash: `0x${"ef".repeat(32)}`, nonce: 5, sentAt: clock - LOST_AFTER_MS });
+      for (const kept of [[another(), lost], [lost, another()]]) {
+        records.write(signer.address, kept);
+        const s = store();
+        await s.refresh();
+        expect(s.snapshot().waitsForAnother).toBe(another().hash);
+      }
+    });
+
+    it("should wait for one that may still be reaching the network", async () => {
+      records.write(signer.address, [another()]);
+      const s = store();
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: another().hash, review: null });
+    });
+
+    it("should not wait for one the network never got, and take its nonce", async () => {
+      records.write(signer.address, [another({ sentAt: clock - LOST_AFTER_MS })]);
+      const s = store();
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: null, review: { steps: ["approve", "register"] } });
+      await s.confirm();
+      await settle(s);
+      expect(s.snapshot().send).toMatchObject({ kind: "complete" });
+      expect(signer.signed[0]!.nonce).toBe(4);
+    });
+
+    it("should not wait for one on another chain", async () => {
+      records.write(signer.address, [another({ purchase: "11155111:name:another" })]);
+      const s = store();
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: null, review: { steps: ["approve", "register"] } });
+    });
+
+    it("should know nothing, rather than review, when it can't tell whether it ended", async () => {
+      pending();
+      Object.defineProperty(chain, "pendingNonce", {
+        get: () => {
+          throw new RpcError("no answer", -32000);
+        },
+      });
+      const s = store();
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: null, review: null, funds: { mana: { balance: null }, eth: null }, busy: false });
+    });
+
+    it("should read what it left where it shows, when the node that answers is behind", async () => {
+      // Another chain's blocks say nothing of this one's.
+      const elsewhere = another({ purchase: "11155111:name:another", hash: `0x${"cd".repeat(32)}`, outcome: "success", block: "9000", settledAt: clock });
+      records.write(signer.address, [another({ outcome: "success", block: "101", settledAt: clock }), elsewhere]);
+      chain.headAnswers = [100n, 101n];
+      const read: bigint[] = [];
+      chain.ethBalanceAt = (block) => {
+        read.push(block);
+        return 10n ** 18n;
+      };
+      await store().refresh();
+      expect(read).toEqual([101n]);
+    });
+  });
+
   describe("when another tab is sending the same purchase", () => {
     const other = (over: Partial<SendRecord> = {}): SendRecord => ({ purchase: purchaseKey(NAME, TEST_CHAIN), step: "buy", attempt: "other-tab", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock, ...over });
 
