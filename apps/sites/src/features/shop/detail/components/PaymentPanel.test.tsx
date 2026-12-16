@@ -34,6 +34,7 @@ function show(
     sale?: { was: number; until?: number; offerStock: { claimed: number; total: number } | null; unitsLeft: number | null } | null;
     resale?: { soldOut: boolean; onViewAll(): void } | null;
     onBuyNow?: () => void;
+    onEthereum?: { open(): void; underWay: boolean } | null;
   } = {},
 ) {
   const onBuy = vi.fn();
@@ -56,6 +57,7 @@ function show(
         sale={opts.sale}
         resale={opts.resale}
         onBuyNow={opts.onBuyNow}
+        onEthereum={opts.onEthereum}
         onRetry={onRetry}
         onBuy={onBuy}
         onAddToCart={onAddToCart}
@@ -348,6 +350,32 @@ describe("a MANA-only purchase", () => {
     show(nameResale(web2()), web2());
     fireEvent.click(screen.getByTestId("what-you-need"));
     expect(screen.getByTestId("buy-guide")).toBeInTheDocument();
+  });
+
+  it("web2 on Ethereum, paying from its own address: Buy opens that purchase, with no word of a wallet and no cart", () => {
+    const open = vi.fn();
+    const { onBuy } = show(nameResale(web2()), web2(), { onEthereum: { open, underWay: false } });
+    const buy = screen.getByTestId("cta-buy-ethereum");
+    expect(buy).toHaveAccessibleName("Buy with MANA");
+    expect(screen.queryByTestId("cta-buy-guide")).toBeNull();
+    expect(screen.queryByTestId("what-you-need")).toBeNull();
+    expect(screen.getByTestId("cta-add-to-cart")).toBeDisabled();
+    fireEvent.click(buy);
+    expect(open).toHaveBeenCalledOnce();
+    expect(onBuy).not.toHaveBeenCalled();
+  });
+
+  it("web2 on Ethereum with a purchase on its way: the button shows it", () => {
+    show(nameResale(web2()), web2(), { onEthereum: { open: vi.fn(), underWay: true } });
+    expect(screen.getByTestId("cta-buy-ethereum")).toHaveAccessibleName("View purchase");
+  });
+
+  it.each([
+    ["web2 on Polygon", () => show(wearableResale(web2()), web2(), { onEthereum: { open: vi.fn(), underWay: false } })],
+    ["web3 on Ethereum", () => show(nameResale(web3()), web3(), { onEthereum: { open: vi.fn(), underWay: false } })],
+  ])("%s never buys that way", (_who, render) => {
+    render();
+    expect(screen.queryByTestId("cta-buy-ethereum")).toBeNull();
   });
 
   it("web2 LAND on Ethereum: MANA on Ethereum, what it takes (gas included) in the guide, and no credit wording", () => {

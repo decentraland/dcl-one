@@ -777,8 +777,8 @@ impl<'a> Backfill<'a> {
     }
 }
 
-// Both the read fence and the conditional write bind generation and chain
-// immediately after the cursor key. A NULL chain must never admit an owner.
+// Bind $1 indexer, $2 network, $3 owner generation, $4 chain ID in every
+// statement using this fence. A NULL chain must never admit an owner.
 macro_rules! owner_fence {
     () => {
         "owner_generation = $3 AND chain_id = $4 AND quarantine_reason IS NULL"
@@ -791,22 +791,26 @@ impl Owner {
     /// in quarantine. Take this lock before writing projection tables
     /// covered by the publication trigger.
     pub async fn check(&self, conn: &mut PgConnection) -> anyhow::Result<()> {
-        self.verify(conn, true).await
+        self.verify(conn, true).await.map(|_| ())
     }
 
     // Only transactions that will write need a row lock.
-    async fn verify(&self, conn: &mut PgConnection, lock: bool) -> anyhow::Result<()> {
+    async fn verify(&self, conn: &mut PgConnection, lock: bool) -> anyhow::Result<i64> {
         macro_rules! select_owner {
             ($suffix:literal) => {
-                concat!("SELECT (", owner_fence!(), ") IS TRUE, owner_generation, chain_id, quarantine_reason FROM shop.chain_cursor WHERE indexer = $1 AND network = $2", $suffix)
+                concat!(
+                    "SELECT (",
+                    owner_fence!(),
+                    ") IS TRUE, owner_generation, chain_id, quarantine_reason, last_block ",
+                    "FROM shop.chain_cursor WHERE indexer = $1 AND network = $2",
+                    $suffix
+                )
             };
         }
-        let statement = if lock {
-            select_owner!(" FOR UPDATE")
-        } else {
-            select_owner!("")
-        };
-        let row: Option<(bool, i64, Option<i64>, Option<String>)> = sqlx::query_as(statement)
+        const READ: &str = select_owner!("");
+        const LOCK: &str = select_owner!(" FOR UPDATE");
+        type Status = (bool, i64, Option<i64>, Option<String>, i64);
+        let row: Option<Status> = sqlx::query_as(if lock { LOCK } else { READ })
             .bind(self.indexer)
             .bind(self.net.db_name())
             .bind(self.generation)
@@ -815,13 +819,13 @@ impl Owner {
             .await?;
         let reason = match row {
             None => "its cursor row is gone".to_string(),
-            Some((true, ..)) => return Ok(()),
-            Some((_, generation, _, _)) if generation != self.generation => format!(
+            Some((true, .., block)) => return Ok(block),
+            Some((_, generation, ..)) if generation != self.generation => format!(
                 "another job took it (generation {generation}; this job holds {})",
                 self.generation
             ),
-            Some((_, _, _, Some(why))) => format!("it is in quarantine ({why})"),
-            Some((_, _, chain, None)) => {
+            Some((_, _, _, Some(why), _)) => format!("it is in quarantine ({why})"),
+            Some((_, _, chain, None, _)) => {
                 format!("it is bound to chain {chain:?}, not {}", self.chain_id)
             }
         };
@@ -1228,34 +1232,34 @@ pub async fn record_fold(pool: &PgPool, owner: &Owner, block: i64) -> anyhow::Re
     .bind(block)
     .execute(pool)
     .await?;
-    checked_cursor_update(pool, owner, recorded).await?;
+    if recorded.rows_affected() == 0 {
+        let current = cursor_after_miss(pool, owner).await?;
+        anyhow::ensure!(
+            current != block,
+            "fold record missed the current cursor at block {block}"
+        );
+    }
     Ok(())
 }
 
-/// A single-statement update guarded by generation, chain and quarantine
-/// already checked its owner when it wrote the row. On a miss, distinguish
-/// an ineligible cursor from a lost claim that the supervisor must forget.
-async fn checked_cursor_update(
-    pool: &PgPool,
-    owner: &Owner,
-    updated: sqlx::postgres::PgQueryResult,
-) -> anyhow::Result<bool> {
-    if updated.rows_affected() == 1 {
-        return Ok(true);
-    }
+/// On a missed update distinguish a moved or ineligible cursor from a
+/// lost claim. A successful conditional write already checked this fence.
+async fn cursor_after_miss(pool: &PgPool, owner: &Owner) -> anyhow::Result<i64> {
     let mut conn = pool.acquire().await?;
-    owner.check(&mut conn).await?;
-    Ok(false)
+    owner.verify(&mut conn, true).await
 }
 
-// Both publication paths must fence the same cursor and completed fold.
 macro_rules! publication_eligible {
     () => {
-        "indexer = $1 AND network = $2 AND last_block = $3 AND full_history AND last_block_hash IS NOT NULL \
-         AND fold_through = $3 AND quarantine_reason IS NULL AND owner_generation = $4 AND chain_id = $5"
+        concat!("indexer = $1 AND network = $2 AND ", owner_fence!(),
+                " AND last_block = $5 AND full_history AND last_block_hash IS NOT NULL AND fold_through = $5")
     };
 }
 
+/// Cursor-only indexes skip `publish` and can return true by reusing an
+/// eligible publication less than a minute old without writing the row.
+/// Otherwise the transactional path works as follows.
+///
 /// Sets `folded_block` to the block a completed fold covered, only on the
 /// row still at that block, with its whole history walked and not in
 /// quarantine; and, in the same transaction, writes what `ix` derives from
@@ -1278,7 +1282,7 @@ pub async fn mark_folded(
         let published: bool = sqlx::query_scalar(concat!(
             "WITH standing AS (SELECT 1 FROM shop.chain_cursor WHERE ",
             publication_eligible!(),
-            " AND folded_block = $3
+            " AND folded_block = $5
               AND folded_at > timezone('UTC', now()) - interval '1 minute'
               AND folded_at <= timezone('UTC', now())
               AND NOT EXISTS (SELECT FROM shop.projection_write
@@ -1294,14 +1298,13 @@ pub async fn mark_folded(
         ))
         .bind(owner.indexer)
         .bind(owner.net.db_name())
-        .bind(block)
         .bind(owner.generation)
         .bind(owner.chain_id)
+        .bind(block)
         .fetch_one(pool)
         .await?;
         if !published {
-            let mut conn = pool.acquire().await?;
-            owner.check(&mut conn).await?;
+            cursor_after_miss(pool, owner).await?;
         }
         return Ok(published);
     }
@@ -1311,9 +1314,9 @@ pub async fn mark_folded(
     ))
     .bind(owner.indexer)
     .bind(owner.net.db_name())
-    .bind(block)
     .bind(owner.generation)
-    .bind(owner.chain_id);
+    .bind(owner.chain_id)
+    .bind(block);
     let mut tx = pool.begin().await?;
     let published = update.execute(&mut *tx).await?.rows_affected() == 1;
     if published
@@ -1338,7 +1341,25 @@ pub async fn mark_folded(
         owner.check(&mut tx).await?;
     }
     tx.commit().await?;
+    // An empty range can advance evidence another projection was waiting
+    // for, or the published clock used by rentals and tip expiry.
+    if published && let Some(topic) = publication_topic(owner.indexer, owner.net) {
+        crate::jobs::notify(pool, topic).await;
+    }
     Ok(published)
+}
+
+fn publication_topic(indexer: &str, net: ChainNet) -> Option<&'static str> {
+    use crate::shared::notifications::wake;
+    match (indexer, net) {
+        (INDEXER_NFT, ChainNet::Matic) => Some(wake::NFT),
+        (INDEXER_SALES, ChainNet::Matic) => Some(wake::SALES),
+        (INDEXER_TRADE_EVENTS, _) => Some(wake::TRADES),
+        (INDEXER_MANA, ChainNet::Matic) => Some(wake::TIPS),
+        (crate::rentals::index::INDEXER_RENTALS, ChainNet::Ethereum) => Some(wake::RENTALS),
+        (INDEXER_COLLECTIONS, _) => Some(wake::CATALOGUE),
+        _ => None,
+    }
 }
 
 /// Withdraws the publish of the row still at `block`: a fold that may not
@@ -1859,7 +1880,7 @@ pub trait ChainIndex: Send + Sync {
     ) -> anyhow::Result<()> {
         Ok(())
     }
-    /// After the publication at `upto` committed: what the index reports of
+    /// After committing or reusing a publication at `upto`, report
     /// the committed state (a gauge), read on `pool`. It never fails the
     /// pass; the index logs what it could not read. By default nothing.
     async fn published(&self, _pool: &PgPool, _upto: i64) {}
@@ -3413,6 +3434,32 @@ pub(crate) async fn test_owner(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn publication_wakes_only_consumers_of_that_chain() {
+        use super::{
+            ChainNet::{Ethereum, Matic},
+            INDEXER_COMMITTEE, INDEXER_MANA, INDEXER_NFT, INDEXER_SALES, INDEXER_TRADE_EVENTS,
+            publication_topic,
+        };
+        use crate::shared::notifications::wake;
+        for (indexer, net, topic) in [
+            (INDEXER_NFT, Matic, Some(wake::NFT)),
+            (INDEXER_SALES, Matic, Some(wake::SALES)),
+            (INDEXER_MANA, Matic, Some(wake::TIPS)),
+            (INDEXER_TRADE_EVENTS, Matic, Some(wake::TRADES)),
+            (INDEXER_TRADE_EVENTS, Ethereum, Some(wake::TRADES)),
+            (
+                crate::rentals::index::INDEXER_RENTALS,
+                Ethereum,
+                Some(wake::RENTALS),
+            ),
+            (INDEXER_NFT, Ethereum, None),
+            (INDEXER_COMMITTEE, Matic, None),
+        ] {
+            assert_eq!(publication_topic(indexer, net), topic);
+        }
+    }
+
     #[tokio::test]
     async fn only_an_incremental_fold_without_events_or_repairs_is_idle() {
         use super::{FoldPlan, FoldRange};

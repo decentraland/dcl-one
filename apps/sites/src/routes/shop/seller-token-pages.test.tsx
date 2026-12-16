@@ -124,7 +124,9 @@ describe("Remove from sale", () => {
     expect(confirm).toHaveAttribute("data-variant", "primary");
     expect(confirm).toHaveAttribute("data-tone", "danger");
     fireEvent.click(confirm);
-    expect(await screen.findByTestId("shop-gasless-failed")).toBeInTheDocument();
+    const failed = await screen.findByTestId("shop-gasless-failed");
+    expect(failed).toHaveAttribute("role", "alert");
+    expect(failed).toHaveTextContent("The free cancellation did not go through.");
     expect(wallet.sent).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Cancel and pay the gas" }));
     expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();
