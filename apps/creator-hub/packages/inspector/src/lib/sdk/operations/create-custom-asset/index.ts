@@ -12,6 +12,7 @@ import {
   ActionType,
   ComponentName as AssetPackComponentNames,
   COMPONENTS_WITH_ID,
+  getPayload,
 } from '@dcl/asset-packs';
 import type { AssetData } from '../../../logic/catalog';
 import { isValidHttpsUrl } from '../../../utils/url';
@@ -188,6 +189,7 @@ export function createCustomAsset(engine: IEngine) {
 
     // Phase 1b: Pre-pass to collect all resource paths and compute base path
     const collectedResources: string[] = [];
+    const scriptPaths = new Set<string>();
     for (const entity of allEntities) {
       for (const component of engine.componentsIter()) {
         const { componentName } = component;
@@ -238,7 +240,9 @@ export function createCustomAsset(engine: IEngine) {
           const scriptValue = value.value as { path?: string }[] | undefined;
           if (Array.isArray(scriptValue)) {
             for (const scriptItem of scriptValue) {
-              if (scriptItem.path && !isValidHttpsUrl(scriptItem.path)) {
+              if (!scriptItem.path) continue;
+              scriptPaths.add(scriptItem.path);
+              if (!isValidHttpsUrl(scriptItem.path)) {
                 collectedResources.push(scriptItem.path);
               }
             }
@@ -347,6 +351,18 @@ export function createCustomAsset(engine: IEngine) {
                   resources.push(originalValue);
                 }
                 action.jsonPayload = JSON.stringify(payload);
+              } else if (action.type === ActionType.CALL_SCRIPT_METHOD) {
+                // The scene finds the script by its exact path, so this follows the Script
+                // component's `path`. A script outside the item isn't copied and keeps its path.
+                const payload = getPayload<ActionType.CALL_SCRIPT_METHOD>(action);
+                if (scriptPaths.has(payload.scriptPath)) {
+                  const relativePath = getRelativeResourcePath(
+                    payload.scriptPath,
+                    resourcesBasePath,
+                  );
+                  payload.scriptPath = `{assetPath}/${relativePath}`;
+                  action.jsonPayload = JSON.stringify(payload);
+                }
               }
               return action;
             });
