@@ -130,6 +130,8 @@ function isBidsTrade(trade: Trade, bid: Bid): boolean {
     given.assetType === TRADE_ASSET.ERC721 &&
     sameAddress(given.contractAddress, bid.contractAddress) &&
     given.tokenId === bid.tokenId &&
+    // What an Estate held when the offer was made: the marketplace refuses it over anything else. Other tokens carry none.
+    (given.extra || "0x").toLowerCase() === (bid.fingerprint || "0x").toLowerCase() &&
     // Without one the marketplace gives it to the signer.
     (!given.beneficiary || sameAddress(given.beneficiary, ZERO_ADDRESS) || sameAddress(given.beneficiary, bid.bidder))
   );

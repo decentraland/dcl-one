@@ -506,6 +506,7 @@ describe("bids are MANA only", () => {
 
   describe("accepting a signed offer", () => {
     const PRICE = manaFromWhole(8) as bigint;
+    const FINGERPRINT = `0x${"ab".repeat(32)}`;
 
     const versions = deployedOffChainMarketplaces(CHAIN.POLYGON).map((m) => String(m.address));
     const [NEWEST, OLDER] = [versions[0]!, versions[1]!];
@@ -514,7 +515,7 @@ describe("bids are MANA only", () => {
      * The owner accepts an 8 MANA offer made for `market`, whose trade the node answers as `over` makes it. `approved` are
      * the marketplaces the owner let move these tokens already.
      */
-    async function accept(over: (trade: Trade) => unknown, { market = NEWEST, approved = [NEWEST] }: { market?: string; approved?: string[] } = {}) {
+    async function accept(over: (trade: Trade) => unknown, { market = NEWEST, approved = [NEWEST], fingerprint }: { market?: string; approved?: string[]; fingerprint?: string } = {}) {
       const asked: string[] = [];
       relayed = [];
       const bidder = fakeWallet({ key: `0x${"77".repeat(32)}` });
@@ -533,8 +534,8 @@ describe("bids are MANA only", () => {
           },
         },
       });
-      const signed = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: target, priceWei: PRICE, expiresAtMs: Date.now() + 86_400_000 });
-      const offer = bid({ id: "b9", tradeId: "t-9", bidder: bidder.address, seller: owner.address, price: PRICE.toString(), tradeContractAddress: market });
+      const signed = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: target, priceWei: PRICE, expiresAtMs: Date.now() + 86_400_000, fingerprint });
+      const offer = bid({ id: "b9", fingerprint: fingerprint ?? "", tradeId: "t-9", bidder: bidder.address, seller: owner.address, price: PRICE.toString(), tradeContractAddress: market });
       const trade: Trade = { ...signed, id: "t-9", contract: market };
       const { setShopClient } = await import("@play/shop/api");
       const { fakeShop } = await import("../testing");
@@ -543,7 +544,7 @@ describe("bids are MANA only", () => {
         .then((h) => ({ hash: h }), (error: unknown) => ({ error }))
         .finally(() => setShopClient(null));
       const approvals = relayed.map((tx) => decodeFunctionData({ abi: COLLECTION_V2_ABI, data: tx.params[1] }).args![1] as Hex).map((data) => lower(decodeFunctionData({ abi: ERC721_ABI, data }).args));
-      return { ...hash, sends: owner.sent.length + relayed.length, signs: owner.signed.length, asked, approvals, acceptedOn: owner.sent.map((tx) => tx.to.toLowerCase()) };
+      return { ...hash, sends: owner.sent.length + relayed.length, signs: owner.signed.length, asked, approvals, acceptedOn: owner.sent.map((tx) => tx.to.toLowerCase()), sent: owner.sent };
     }
     const sent = (t: Trade, over: object) => ({ ...t, sent: [{ ...t.sent[0]!, ...over }] });
     const received = (t: Trade, over: object) => ({ ...t, received: [{ ...t.received[0]!, ...over }] });
@@ -558,11 +559,27 @@ describe("bids are MANA only", () => {
       ["names nobody to give the token to", (t) => received(t, { beneficiary: undefined })],
       ["leaves who gets the token empty", (t) => received(t, { beneficiary: "0x0000000000000000000000000000000000000000" })],
       ["writes its addresses with their checksum", (t) => ({ ...received(t, { contractAddress: getAddress(BOOK.collection) }), contract: getAddress(NEWEST) })],
-      ["carries the fingerprint of an Estate", (t) => received(t, { extra: `0x${"ab".repeat(32)}` })],
+      ["writes that it carries no fingerprint", (t) => received(t, { extra: "0x" })],
     ])("sends it when the trade %s", async (_, over) => {
       const done = await accept(over);
       expect(done).not.toHaveProperty("error");
       expect(done.acceptedOn).toEqual([NEWEST]);
+    });
+
+    it("sends an offer on an Estate with the fingerprint its owner confirmed, however it is written", async () => {
+      const done = await accept((t) => received(t, { extra: FINGERPRINT.toUpperCase().replace("0X", "0x") }), { fingerprint: FINGERPRINT });
+      expect(done).not.toHaveProperty("error");
+      const [[trade]] = decodeFunctionData({ abi: MARKETPLACE_ABI, data: done.sent[0]!.data }).args as unknown as [[{ received: { extra: string }[] }]];
+      expect(trade.received.map((leg) => leg.extra.toLowerCase())).toEqual([FINGERPRINT]);
+    });
+
+    it.each([
+      ["another one", `0x${"cd".repeat(32)}`],
+      ["none", ""],
+    ])("sends nothing when the offer on an Estate was confirmed with a fingerprint and carries %s", async (_, extra) => {
+      const refused = await accept((t) => received(t, { extra }), { fingerprint: FINGERPRINT, approved: [] });
+      expect((refused as { error?: unknown }).error).toBeInstanceOf(OfferMismatchError);
+      expect([refused.sends, refused.signs, refused.asked]).toEqual([0, 0, []]);
     });
 
     it("asks about, approves and accepts on the marketplace an older offer was signed for", async () => {
@@ -587,6 +604,7 @@ describe("bids are MANA only", () => {
       ["pays nothing", (t) => ({ ...t, sent: [] })],
       ["pays in two parts", (t) => ({ ...t, sent: [t.sent[0], t.sent[0]] })],
       ["takes another token", (t) => received(t, { tokenId: "105313" })],
+      ["carries a fingerprint the offer doesn't", (t) => received(t, { extra: FINGERPRINT })],
       ["takes another collection's", (t) => received(t, { contractAddress: BOOK.creator })],
       ["takes an item, not this token", (t) => received(t, { assetType: 4, itemId: "105312", tokenId: undefined })],
       ["takes a second token too", (t) => ({ ...t, received: [t.received[0], { ...t.received[0]!, tokenId: "105313" }] })],
