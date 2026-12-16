@@ -3418,15 +3418,33 @@ async fn an_imported_purchase_follows_apples_latest_decision() {
     let (_, out) = notify(&app, at("REFUND", now_ms - 2_000)).await;
     assert_eq!(out["action"], "refunded", "{out}");
     reload_import(&pool, &id, &w.address).await;
-    assert_eq!(available(&pool, &w.address).await, "0");
+    assert_imported_balance(&pool, &id, &w.address, 0).await;
     let (_, out) = notify(&app, at("REFUND_REVERSED", now_ms - 3_000)).await;
     assert_eq!(out["action"], "superseded", "{out}");
-    assert_eq!(available(&pool, &w.address).await, "0");
+    assert_imported_balance(&pool, &id, &w.address, 0).await;
     let (_, out) = notify(&app, at("REFUND_REVERSED", now_ms - 1_000)).await;
     assert_eq!(out["action"], "reinstated", "{out}");
     reload_import(&pool, &id, &w.address).await;
     assert_eq!(row(&pool, &id).await.unwrap().0, "imported");
-    assert_eq!(available(&pool, &w.address).await, "100");
+    assert_imported_balance(&pool, &id, &w.address, 1000).await;
+}
+
+// Imported amounts have a decimal scale. Compare the balance and the
+// decision as exact cents, independent of PostgreSQL's text formatting.
+async fn assert_imported_balance(pool: &PgPool, id: &str, wallet: &str, cents: i64) {
+    let matches: bool = sqlx::query_scalar(
+        "SELECT w.available*10=$3::bigint AND t.amount_cents-t.refunded_cents=$3
+            AND (t.refunded_at IS NOT NULL)=($3<1000)
+         FROM credits.iap_transactions t JOIN credits.wallets w USING(address)
+         WHERE t.transaction_id=$1 AND t.address=$2 AND t.status='imported'",
+    )
+    .bind(id)
+    .bind(wallet)
+    .bind(cents)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(matches, "expected {cents} cents after import");
 }
 
 async fn reload_import(pool: &PgPool, id: &str, wallet: &str) {
