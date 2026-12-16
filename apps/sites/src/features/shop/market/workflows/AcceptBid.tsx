@@ -19,7 +19,7 @@ import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { fetchBidsByAsset, type Bid } from "@shop/market/lib/api";
-import { acceptBid, bidPrice, cancelBid, isBidExpired } from "../purchase/bids";
+import { acceptablePrice, acceptBid, bidPrice, cancelBid, isBidExpired } from "../purchase/bids";
 import { EnsureQueryClient, LoadFailure, Loading, ManaAmount, manaNetworkOf, NetworkNotice, shortAddr, useShopProvider, useWrite, WalletGate, WriteStatus } from "../components/kit";
 import { useIsOwner, WithRouteToken, type TokenRecord } from "../components/TokenAction";
 import { ConfirmValueModal, distanceToNow, TokenActionRoot } from "../pages/tokenActionUi";
@@ -31,26 +31,28 @@ function AcceptConfirm({ token, bid, onDone, onBack }: { token: TokenRecord; bid
   const { account } = useShopWallet();
   const provider = useShopProvider();
   const write = useWrite();
-  const price = bidPrice(bid);
+  const price = acceptablePrice(bid);
   const network = manaNetworkOf(bid.chainId);
+  // Its row says why. Without a price to type again there is nothing to confirm.
+  if (price === null) return null;
   return (
     <WalletGate what="Accepting a bid">
       <ConfirmValueModal
         testId="shop-accept-confirm"
-        value={price !== null ? formatEther(price) : null}
+        value={formatEther(price)}
         mana={network}
         busy={write.busy}
         content={
           <>
             <p>
-              You are about to accept a bid on <b>{token.name}</b> for {price !== null ? <ManaAmount wei={price} network={network} /> : "the bid's MANA"}.
+              You are about to accept a bid on <b>{token.name}</b> for <ManaAmount wei={price} network={network} />.
             </p>
             <p className="shop-ta-confirm__hint">
               {token.name} goes to {shortAddr(bid.bidder)} and you receive the MANA. This cannot be undone.
             </p>
             {token.isOnSale ? <p className="shop-ta-confirm__hint">Your open listing for this item stops working once it is sold.</p> : null}
             {token.openRentalId ? <p className="shop-ta-confirm__hint">This LAND has an open rental listing; accepting ends it.</p> : null}
-            {price !== null ? <p>Please re-enter the price to confirm:</p> : null}
+            <p>Please re-enter the price to confirm:</p>
           </>
         }
         footer={
@@ -101,6 +103,9 @@ function BidOffer({ bid, canAccept, isMine, onAccept }: { bid: Bid; canAccept: b
   const provider = useShopProvider();
   const write = useWrite();
   const price = bidPrice(bid);
+  const offered = canAccept && !isBidExpired(bid);
+  const unreadable = offered && acceptablePrice(bid) === null;
+  const reasonId = useId();
   return (
     <>
       <div className="shop-bids__offer">
@@ -122,13 +127,18 @@ function BidOffer({ bid, canAccept, isMine, onAccept }: { bid: Bid; canAccept: b
               Cancel
             </Button>
           ) : null}
-          {canAccept && !isBidExpired(bid) ? (
-            <Button size="sm" onClick={onAccept}>
+          {offered ? (
+            <Button size="sm" onClick={onAccept} aria-disabled={unreadable || undefined} aria-describedby={unreadable ? reasonId : undefined}>
               Accept
             </Button>
           ) : null}
         </span>
       </div>
+      {unreadable ? (
+        <p id={reasonId} className="shop-bids__reason">
+          We can&apos;t read this offer&apos;s price, so it can&apos;t be accepted.
+        </p>
+      ) : null}
       <WriteStatus state={write.state} />
     </>
   );
@@ -165,7 +175,7 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
       return;
     }
     opened.current = true;
-    if (bid && !isBidExpired(bid)) setReviewing(bid);
+    if (bid && !isBidExpired(bid) && acceptablePrice(bid) !== null) setReviewing(bid);
   }, [owner, linkedId, bids.data, rows, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
   // A bid picked by hand settles the link too: its bid, found later, never takes the place of this one or opens after it.
   const review = (bid: Bid) => {

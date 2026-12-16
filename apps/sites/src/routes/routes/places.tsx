@@ -402,7 +402,7 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     const place = places.get(card.id);
-    const inPlace = opens === "modal" || (opens === "busy-navigates" && (place?.user_count ?? 0) === 0);
+    const inPlace = opens === "modal" || (opens === "busy-navigates" && place?.user_count === 0);
     if (place && inPlace && platform.kind !== "mobile") setModal({ place, card });
     else void navigate(card.href, { state: { fromPlaces: true } });
   };

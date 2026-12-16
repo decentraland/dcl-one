@@ -1,4 +1,4 @@
-// The MANA an account's offers on Polygon may take, and the one approval they share. An offer is paid when it is
+// The MANA an account's offers on one network may take, and the one approval they share. An offer is paid when it is
 // accepted, out of the marketplace's allowance, and approving sets that allowance rather than adding to it. So an
 // approval for a new offer alone would leave the account's other open offers short: it has to cover all of them.
 // The dialog shows these terms before the buyer sends the offer; the write asks for exactly what was shown, or stops.
@@ -8,7 +8,7 @@ import { encodeFunctionData } from "viem";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { pageLocks } from "@web-core/web-lock";
 import { shopClient } from "@play/shop/api";
-import type { ChainId } from "@shop/model/chain";
+import { isPolygon, type ChainId } from "@shop/model/chain";
 import { parseManaWei, type ManaWei } from "@shop/model/money";
 import { fetchOpenBidsOf, type Bid } from "@shop/market/lib/api";
 import { ERC20_ABI, latestOffChainMarketplace, manaToken } from "@shop/market/lib/contracts";
@@ -16,6 +16,7 @@ import { typedDataSnapshot } from "@shop/market/lib/intentProvider";
 import { ADDRESS, isRecord, lower } from "@shop/market/lib/intentParts";
 import { readManaAllowance } from "../lib/mana";
 import { bounded, chainSalt, READ_TIMEOUT_MS } from "../lib/tx";
+import { isOfferCancelled } from "../store/cancelledOffers";
 
 const MAX_UINT256 = (1n << 256n) - 1n;
 
@@ -43,7 +44,7 @@ export class OfferTermsChangedError extends Error {
 export class OfferUnderWayError extends Error {
   override name = "OfferUnderWayError";
   constructor() {
-    super("Another of your offers is still being sent, maybe in another tab, so nothing was sent here. Finish that one, then send this offer.");
+    super("Another of your offers is still being sent, so nothing was sent here. It may be in another tab, or waiting for you in your wallet. Finish that one, then send this offer.");
   }
 }
 
@@ -51,7 +52,7 @@ export class OfferUnderWayError extends Error {
 export class OfferLockUnavailableError extends Error {
   override name = "OfferLockUnavailableError";
   constructor() {
-    super("This browser can't make sure your offers go out one at a time, so nothing was sent. Try an up-to-date browser.");
+    super("We couldn't make sure your offers go out one at a time, so nothing was sent. Reload the page and try again, or use another browser.");
   }
 }
 
@@ -100,6 +101,8 @@ function takes(bid: Bid, { account, chainId, spender }: Pick<OfferTerms, "accoun
   }
   if (typeof bid.tradeId !== "string" || bid.tradeId.trim() === "" || !isAddress(bid.tradeContractAddress) || bid.bidAddress !== undefined) throw new Error("Not a trade.");
   if (bid.chainId !== chainId || lower(bid.tradeContractAddress) !== spender.toLowerCase()) return 0n;
+  // Cancelled on the chain, and the server doesn't know yet.
+  if (isOfferCancelled(bid.tradeId)) return 0n;
   const price = parseManaWei(bid.price);
   if (price === null || price <= 0n) throw new Error("A bid without its price.");
   if (!Number.isSafeInteger(bid.expiresAt) || bid.expiresAt <= 0 || bid.expiresAt > MAX_DATE_MS) throw new Error("A bid without its date.");
@@ -110,7 +113,7 @@ function takes(bid: Bid, { account, chainId, spender }: Pick<OfferTerms, "accoun
 export async function readOpenOffers(scope: Pick<OfferTerms, "account" | "chainId" | "spender">, ms = READ_TIMEOUT_MS): Promise<ManaWei> {
   const stop = new AbortController();
   try {
-    const open = await bounded(fetchOpenBidsOf(shopClient(), scope.account, "MATIC", stop.signal), ms);
+    const open = await bounded(fetchOpenBidsOf(shopClient(), scope.account, isPolygon(scope.chainId) ? "MATIC" : "ETHEREUM", stop.signal), ms);
     const total = open.reduce((sum, bid) => sum + takes(bid, scope), 0n);
     if (total >= MAX_UINT256) throw new Error("More than any approval can carry.");
     return total as ManaWei;
