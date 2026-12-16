@@ -38,22 +38,26 @@ const EMPTY_AUTHOR_DATA: AuthorData = {
 };
 
 const SMART_TOOLTIP_DELAY = 500;
-// Room the name tooltip and its gap take above or below a tile.
-const NAME_TOOLTIP_HEADROOM = 40;
+// The name tooltip's box: 16px of padding above and below 20px lines of text (the dark-bold tip of
+// `InfoTooltip`), 8px from the tile. Its tile reserves that room before the tip is drawn.
+const NAME_TOOLTIP_PADDING = 32;
+const NAME_TOOLTIP_LINE = 20;
+const NAME_TOOLTIP_GAP = 8;
+// The tooltip keeps this far from the window's edge, and flips to the other side of the tile to do so.
+const VIEWPORT_EDGE = 8;
 
 type NamePosition = 'top center' | 'bottom center' | 'left center';
 
 // A tile scrolled to the top of the list has no room above it under the catalog header: a tip
 // there would cover the asset pack path. It opens below the tile, or, with no room there either,
 // to its left (the smart item preview takes the right).
-const getNameTooltipPosition = (tile: HTMLElement | null): NamePosition => {
+const getNameTooltipPosition = (tile: HTMLElement | null, lines: number): NamePosition => {
   const header = tile?.closest('.assets-catalog')?.querySelector('.assets-catalog-header');
   if (!tile || !header) return 'top center';
+  const headroom = NAME_TOOLTIP_PADDING + NAME_TOOLTIP_LINE * lines + NAME_TOOLTIP_GAP;
   const box = tile.getBoundingClientRect();
-  if (box.top - header.getBoundingClientRect().bottom >= NAME_TOOLTIP_HEADROOM) {
-    return 'top center';
-  }
-  if (window.innerHeight - box.bottom >= NAME_TOOLTIP_HEADROOM) return 'bottom center';
+  if (box.top - header.getBoundingClientRect().bottom >= headroom) return 'top center';
+  if (window.innerHeight - box.bottom >= headroom + VIEWPORT_EDGE) return 'bottom center';
   return 'left center';
 };
 
@@ -236,8 +240,11 @@ const AssetContainer: React.FC<AssetContainerProps> = ({ value, onAddToFilesyste
   const assetRef = useRef<HTMLDivElement>(null);
   const timeoutRef = useRef<NodeJS.Timeout>();
 
+  // A built-in emote's tip adds a line under the name.
+  const nameLines = useMemo(() => (getBuiltInEmote(value) ? 2 : 1), [value]);
+
   const handleInfoTooltipOpen = useCallback(() => {
-    setNamePosition(getNameTooltipPosition(assetRef.current));
+    setNamePosition(getNameTooltipPosition(assetRef.current, nameLines));
     setIsHovered(true);
     setHiddenByScroll(false);
     if (isSmartItem) {
@@ -245,7 +252,7 @@ const AssetContainer: React.FC<AssetContainerProps> = ({ value, onAddToFilesyste
         setIsOpen(true);
       }, SMART_TOOLTIP_DELAY);
     }
-  }, [isSmartItem]);
+  }, [isSmartItem, nameLines]);
 
   const handleInfoTooltipClose = useCallback(() => {
     if (timeoutRef.current) {

@@ -57,12 +57,13 @@ const smartItem = (author: string): AssetType =>
 
 const boxAt = (top: number, height = 80) => ({ top, bottom: top + height }) as DOMRect;
 
-const hoverTileInList = (tileTop: number) => {
+// The catalog header ends 100px down the window; a one-line name tip takes 60px with its gap.
+const hoverTileInList = (tileTop: number, asset: Partial<AssetType> = {}) => {
   render(
     <div className="assets-catalog">
       <div className="assets-catalog-header" />
       <AssetContainer
-        value={{ ...smartItem('someone'), composite: undefined } as unknown as AssetType}
+        value={{ ...smartItem('someone'), composite: undefined, ...asset } as unknown as AssetType}
       />
     </div>,
   );
@@ -97,18 +98,40 @@ describe('AssetContainer', () => {
     });
   });
 
+  describe('when the room above a tile is less than the name tooltip takes', () => {
+    it('should show the name below the tile', () => {
+      expect(hoverTileInList(147)).toBe('bottom center');
+    });
+  });
+
+  describe('when a built-in emote has room above it for one line only', () => {
+    it('should show its two lines below the tile', () => {
+      expect(hoverTileInList(160, { builtInEmote: 'wave' })).toBe('bottom center');
+    });
+  });
+
   describe('when a tile scrolled up against the catalog header is hovered', () => {
     it('should show the name below the tile, clear of the asset pack path', () => {
       expect(hoverTileInList(104)).toBe('bottom center');
     });
 
-    describe('and the tile also sits at the bottom of the window', () => {
+    describe('and the window ends where the tooltip would, short of its margin', () => {
       beforeEach(() => {
-        vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(200);
+        vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(104 + 80 + 60);
       });
 
       it('should show the name to the left of the tile', () => {
         expect(hoverTileInList(104)).toBe('left center');
+      });
+    });
+
+    describe('and the window leaves the tooltip its margin below the tile', () => {
+      beforeEach(() => {
+        vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(104 + 80 + 68);
+      });
+
+      it('should show the name below the tile', () => {
+        expect(hoverTileInList(104)).toBe('bottom center');
       });
     });
   });
