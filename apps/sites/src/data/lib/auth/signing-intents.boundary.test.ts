@@ -146,6 +146,10 @@ describe("signing intents", () => {
     expect(users("createEthereumSender", `${SHOP}/market/ethereum/sender.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
     // Only the web Shop's host hands the in-app wallet a sender: the in-world Shop, /play and the creators' pages don't.
     expect(users("defaultEthereumSend", `${SHOP}/market/ethereum/defaultSender.ts`)).toEqual([`${SITES}/routes/shop/host.tsx`]);
+    // The same for the one thing that wallet signs on Ethereum, an offer.
+    expect(users("createOfferSigner", `${SHOP}/market/ethereum/offerSigner.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
+    expect(users("defaultEthereumOffer", `${SHOP}/market/ethereum/defaultSender.ts`)).toEqual([`${SITES}/routes/shop/host.tsx`]);
+    expect(users("signWithInAppSession", `${SITES}/data/lib/auth/typed-data.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
     expect(users("thirdwebSigner", `${SHOP}/market/ethereum/thirdweb.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
   });
 

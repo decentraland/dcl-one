@@ -6,6 +6,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { RpcError, setRpcTransport } from "../lib/rpc";
+import { TurnTakenError, type Turn } from "./lock";
 import type { RecordStore, SendRecord } from "./records";
 import type { SignableTransaction, TransactionSigner } from "./thirdweb";
 
@@ -148,6 +149,21 @@ export function queueLock() {
     const next = tail.then(run, run);
     tail = next.catch(() => undefined);
     return next;
+  };
+}
+
+/** A turn within this page: one holder at a time, and the next is refused. */
+export function pageTurn(): Turn {
+  const held = new Set<string>();
+  return async (account, chainId, run) => {
+    const name = `${chainId}:${account.toLowerCase()}`;
+    if (held.has(name)) throw new TurnTakenError();
+    held.add(name);
+    try {
+      return await run();
+    } finally {
+      held.delete(name);
+    }
   };
 }
 

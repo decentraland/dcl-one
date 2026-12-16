@@ -32,7 +32,7 @@ type Props = Parameters<typeof EthereumPay>[0];
 
 const net = landNetwork(1);
 const FUNDS = { mana: { needed: 120n * MANA, balance: 150n * MANA }, eth: { likelyFee: 1n, maxFee: 2n, balance: 10n ** 18n } };
-const REVIEW = { spender: "the Marketplace", price: 120n * MANA, approve: 120n * MANA, fee: { likely: 10n ** 15n, max: 2n * 10n ** 15n }, steps: ["approve", "buy"] as const };
+const REVIEW = { allowanceLeft: null, spender: "the Marketplace", price: 120n * MANA, approve: 120n * MANA, fee: { likely: 10n ** 15n, max: 2n * 10n ** 15n }, steps: ["approve", "buy"] as const };
 const acts = () => ({ refresh: vi.fn(), confirm: vi.fn(), confirmFee: vi.fn() });
 let did: ReturnType<typeof acts>;
 const show = (over: Partial<EthereumPurchaseView> = {}) => {

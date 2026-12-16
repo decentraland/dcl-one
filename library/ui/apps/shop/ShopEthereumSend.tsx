@@ -38,9 +38,10 @@ export type ShopEthereumCompleteSteps =
 
 /**
  * Why a purchase was stopped before it was sent, as the check before sending found it: the item was `sold`, its listing
- * ended (`listing-ended`: cancelled or expired) or the NAME was registered first (`name-taken`).
+ * ended (`listing-ended`: cancelled or expired) or the NAME was registered first (`name-taken`). For a cancel, the offer
+ * was accepted first (`accepted`).
  */
-export type ShopEthereumRefusal = 'sold' | 'listing-ended' | 'name-taken'
+export type ShopEthereumRefusal = 'sold' | 'listing-ended' | 'name-taken' | 'accepted'
 
 export type ShopEthereumSendState =
   | { kind: 'sending'; steps: readonly ShopEthereumSentStep[] }
@@ -139,9 +140,9 @@ const TITLE = {
 /** What is sent, inside a sentence. */
 const THING = { purchase: 'your purchase', offer: 'the authorization', cancel: 'the cancellation' } as const
 
-const DONE = { approve: 'MANA authorized', buy: 'Bought', register: 'Registered' } as const
-const DOING = { approve: 'Authorizing MANA', buy: 'Buying', register: 'Registering' } as const
-const TURNED_DOWN = { approve: 'Authorization turned down', buy: 'Buy turned down', register: 'Registration turned down' } as const
+const DONE = { approve: 'MANA authorized', buy: 'Bought', register: 'Registered', cancel: 'Offer cancelled' } as const
+const DOING = { approve: 'Authorizing MANA', buy: 'Buying', register: 'Registering', cancel: 'Cancelling the offer' } as const
+const TURNED_DOWN = { approve: 'Authorization turned down', buy: 'Buy turned down', register: 'Registration turned down', cancel: 'Cancel turned down' } as const
 
 function stepLabel({ step, state }: ShopEthereumSentStep): string {
   if (state === 'confirmed') return DONE[step]
@@ -180,7 +181,8 @@ function Steps({ steps }: { steps: readonly ShopEthereumSentStep[] }) {
 const REFUSED: Record<ShopEthereumRefusal, string> = {
   sold: 'Someone else bought it first',
   'listing-ended': 'The listing is no longer available',
-  'name-taken': 'Someone else registered this NAME first'
+  'name-taken': 'Someone else registered this NAME first',
+  accepted: 'The seller already accepted this offer'
 }
 
 /** `charged`: a step before it went through, or reached Ethereum, and cost its fee (the steps list says which). */
