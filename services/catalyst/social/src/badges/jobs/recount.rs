@@ -127,7 +127,7 @@ pub(super) async fn run(pass: &Pass, cancel: &super::CancellationToken) -> anyho
 /// returns the wallets written.
 #[cfg(test)]
 pub(crate) async fn run_one(pass: &Pass, recount: Recount) -> anyhow::Result<u64> {
-    Ok(super::drain(&super::CancellationToken::new(), || batch(pass, recount)).await?)
+    super::drain(&super::CancellationToken::new(), || batch(pass, recount)).await
 }
 
 async fn batch(pass: &Pass, recount: Recount) -> Result<(u64, bool), sqlx::Error> {

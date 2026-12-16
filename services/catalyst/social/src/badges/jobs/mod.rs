@@ -140,7 +140,7 @@ const MAX_BATCHES_PER_TICK: usize = 50;
 /// Runs `batch` (one transaction: rows passed, a full batch was passed) until
 /// it reports no more rows or the tick's budget is spent; returns the rows
 /// passed. An error stops the drain; the batches before it stay committed.
-async fn drain<F, Fut>(cancel: &CancellationToken, mut batch: F) -> Result<u64, sqlx::Error>
+async fn drain<F, Fut>(cancel: &CancellationToken, mut batch: F) -> anyhow::Result<u64>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<(u64, bool), sqlx::Error>>,
@@ -149,7 +149,7 @@ where
     for _ in 0..MAX_BATCHES_PER_TICK {
         // Finish the current transaction, then yield the dispatcher on shutdown or lease loss.
         if cancel.is_cancelled() {
-            break;
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
         }
         let (n, more) = batch().await?;
         passed += n;

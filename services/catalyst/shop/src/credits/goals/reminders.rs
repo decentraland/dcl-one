@@ -323,6 +323,13 @@ pub fn spawn(state: &SharedState, jobs: &Jobs) {
             async move {
                 let now = crate::credits::store::now();
                 pass(&state, &ran, now, &ctx.cancel).await?;
+                if ctx.is_cancelled()
+                    && Kind::ALL
+                        .into_iter()
+                        .any(|kind| kind.due(now) && ran.lock().get(&kind) != Some(&now.date()))
+                {
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+                }
                 Ok(())
             }
         },
