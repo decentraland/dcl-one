@@ -618,6 +618,46 @@ mod tests {
         let Some(pool) = catalyst_db::scratch::pool(4).await else {
             return;
         };
+        #[derive(Clone, Default)]
+        struct Logs(Arc<parking_lot::Mutex<Vec<u8>>>);
+
+        impl std::io::Write for Logs {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        // This current-thread test drives both passes under the same subscriber.
+        let logs = Logs::default();
+        let sink = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || sink.clone())
+            .with_ansi(false)
+            .without_time()
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        // Prevent a callsite visited by another test from caching disabled interest.
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let warning = "handler returned an error during lease loss";
+        lose_lease_while_parked(pool.clone(), true).await;
+        let quiet = String::from_utf8(std::mem::take(&mut *logs.0.lock())).unwrap();
+        assert!(!quiet.contains(warning), "{quiet}");
+        lose_lease_while_parked(pool, false).await;
+        let failed = String::from_utf8(std::mem::take(&mut *logs.0.lock())).unwrap();
+        assert!(
+            failed.contains(warning) && failed.contains("delivery failed"),
+            "{failed}"
+        );
+    }
+
+    async fn lose_lease_while_parked(pool: sqlx::PgPool, cooperative: bool) {
+        use anyhow::Context;
         let owner = Arc::new(Leases::new(
             pool.clone(),
             LeaseSettings {
@@ -635,8 +675,12 @@ mod tests {
                 let signal = signal.clone();
                 async move {
                     signal.notify_one();
-                    ctx.interruptible(std::future::pending::<()>()).await?;
-                    Ok(())
+                    let result = ctx.interruptible(std::future::pending::<()>()).await;
+                    if cooperative {
+                        result.context("3 rows passed before interruption")
+                    } else {
+                        anyhow::bail!("delivery failed")
+                    }
                 }
             },
         );
