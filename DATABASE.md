@@ -5051,10 +5051,18 @@ Each producer queues durable work or publishes a range and signals its topic.
 One [notification dispatcher](docs/adr/2026-12-15-notification-wakes.md)
 per eligible server handles all the sources and channels below. These are
 handler and lease names. Only `notification-dispatch` appears in the job
-registry for these 23 handlers. Per-handler metrics keep the original
+registry for up to 28 handlers. Per-handler metrics keep the original
 names. The dispatcher checks each handler's lease, eligibility and deadline
 independently. Timers cover missed signals, older producers and future
 deadlines. An API-only replica does not start a dispatcher.
+
+Five handlers run on deadlines alone. Credits writers schedule
+`credits-reminders` and `credits-daily-summary` every five minutes. Social
+writers register `badges-presence-sweep` even when occupancy checks are
+disabled, so expiry and pruning continue. The badge processor registers
+`badges-recount` every five minutes when enabled. An enabled broadcast
+horizon adds `notification-broadcast-retention` hourly. These handlers
+use independent leases and retries. They need no wake subscription.
 
 | Input | Handlers that can run early | Decision checked again |
 |---|---|---|
@@ -6904,7 +6912,7 @@ operator must hear about (`shop/src/credits/alerts.rs`), one row per
     replayed debit), in the settlement's transaction, with its lines from
     `authorization_lines` (the primary key's prefix).
 - **the daily summary** (`daily_summary.rs`): `daily_summary`, keyed by the
-  closed UTC day (`YYYY-MM-DD`). The leased `credits-daily-summary` job runs
+  closed UTC day (`YYYY-MM-DD`). The leased `credits-daily-summary` handler runs
   every five minutes where `OPS_WRITES_ENABLED` is on, and does nothing
   before `CREDITS_DAILY_SUMMARY_HOUR_UTC` (9). From that hour:
   - one `EXISTS` on `alerts_kind_dedupe_key` ends the pass once yesterday is
@@ -8610,7 +8618,7 @@ the ordered `photosTaken` lookup; the pending-photo query uses the unique
 receipt identity. `METRICS.md` records the synthetic access-path measurement.
 Production volume and latency remain unmeasured.
 
-The `credits-reminders` job reads progress rows of the current week and grants
+The `credits-reminders` handler reads progress rows of the current week and grants
 for its weekly reminders by the progress and grant primary keys. Its usage
 reminders read claimed grants expiring within seven days or one day through
 the partial index on `credits.goal_grants (expires_at) WHERE claimed_at IS NOT
@@ -9337,7 +9345,7 @@ such row); a failed read keeps the last value, counts in
 `badges_presence_queue_age_read_failures` and does not fail the pass.
 
 Every presence transaction first takes one advisory lock: the engine and the
-`badges-presence-sweep` job are a single writer fleet-wide, so the runtime
+`badges-presence-sweep` handler are a single writer fleet-wide, so the runtime
 tables need no per-session locks. The runtime state is upstream's
 (`presence_visits` keyed by badge, wallet and room, cascading from
 `presence_badges`; `presence_applied_events`, `presence_pending_leaves` and

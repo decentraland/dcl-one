@@ -207,6 +207,46 @@ impl T {
     }
 }
 
+#[tokio::test]
+async fn timed_badge_handlers_keep_independent_eligibility() {
+    use std::sync::Arc;
+
+    use crate::badges;
+
+    for enabled in [false, true] {
+        let pool = PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+        let jobs = crate::jobs::Jobs::new();
+        let settings = badges::Settings {
+            processor: badges::jobs::ProcessorSettings {
+                enabled,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let state = Arc::new(badges::State::new(pool.clone(), settings));
+        badges::jobs::spawn(&state, &jobs);
+        // Expiry and pruning run even without occupancy checks.
+        super::spawn_jobs(
+            pool,
+            String::new(),
+            Arc::new(Seen(None)),
+            Settings {
+                sweeper_enabled: false,
+                ..Default::default()
+            },
+            &jobs,
+        );
+        let handlers = jobs.delivery_names();
+        assert_eq!(handlers.iter().any(|n| n == "badges-recount"), enabled);
+        assert!(handlers.iter().any(|n| n == "badges-presence"));
+        assert!(handlers.iter().any(|n| n == "badges-presence-sweep"));
+        jobs.start_notification_dispatcher();
+        assert_eq!(jobs.report().len(), 1);
+        assert_eq!(jobs.report()[0].name, "notification-dispatch");
+        jobs.shutdown(std::time::Duration::from_secs(1)).await;
+    }
+}
+
 struct Seen(Option<(i64, HashSet<String>)>);
 impl Occupancy for Seen {
     fn occupants(&self, _: &str, _: Option<&str>) -> Option<(i64, HashSet<String>)> {
@@ -1186,6 +1226,68 @@ async fn connections_past_the_maximum_age_are_forgotten_and_old_facts_pruned() {
         .await
         .pruned;
     assert_eq!(pruned as i64, applied, "every key is older than the window");
+}
+
+#[tokio::test]
+async fn interrupting_the_sweeper_rolls_back_earlier_prune_batches() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let Some(t) = T::new().await else { return };
+    sqlx::query(
+        "INSERT INTO social.presence_applied_events (event_id, applied_at) VALUES ('old', 0)",
+    )
+    .execute(&t.pool)
+    .await
+    .unwrap();
+    // Block the second table after the sweep has deleted the first table's row.
+    let mut blocker = t.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE social.presence_pending_leaves IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let jobs = crate::jobs::Jobs::new().with_first_pass_now(true);
+    super::spawn_jobs(
+        t.pool.clone(),
+        String::new(),
+        Arc::new(Seen(None)),
+        t.settings,
+        &jobs,
+    );
+    jobs.start_notification_dispatcher();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             AND relation = 'social.presence_pending_leaves'::regclass)",
+        )
+        .fetch_one(&t.pool)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    blocker.rollback().await.unwrap();
+    let report = jobs
+        .delivery_reports()
+        .into_iter()
+        .find(|report| report.name == "badges-presence-sweep")
+        .unwrap();
+    assert_eq!(report.passes, 0);
+    assert!(report.last_error.is_none());
+    // Wait for SQLx's deferred rollback before checking the committed state.
+    let mut check = t.pool.begin().await.unwrap();
+    super::engine::lock_flow(&mut check).await.unwrap();
+    let keys: Vec<String> =
+        sqlx::query_scalar("SELECT event_id FROM social.presence_applied_events")
+            .fetch_all(&mut *check)
+            .await
+            .unwrap();
+    assert_eq!(keys, ["old"]);
 }
 
 #[tokio::test]
