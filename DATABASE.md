@@ -7981,7 +7981,10 @@ every page, returns `mirroredTrades` and `localTrades`: the rows of
   row another transaction holds, so writers neither wait on each other nor
   fail to serialize under a REPEATABLE READ default, and an import batch
   holds only its own rows until it commits.
-- Fold: the `trades-count-fold` leased job, every 60 s in the index process.
+- The leased `trades-count-fold` job checks for a second visible journal row
+  every 60 seconds in the index process. An idle pass ends after this probe.
+  A concurrent commit is included in exact reads and the next probe.
+  When at least two rows are visible, the fold rechecks under its usual lock.
   One transaction pins READ COMMITTED, takes the advisory transaction lock
   keyed `hashtextextended('shop.trades_count_deltas', 0)`, then in one
   statement deletes the rows its snapshot sees, when there are two or more,

@@ -2338,6 +2338,14 @@ mod tests {
         };
         let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
         socket_state.auth_sockets.spawn(&socket_state, &jobs);
+        // No binding yet, so the worker must stay asleep past a polling interval.
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        let idle = jobs
+            .report()
+            .into_iter()
+            .find(|job| job.name == "auth-api-socket-push")
+            .unwrap();
+        assert_eq!(idle.passes, 0);
         let socket_router = crate::api::router(socket_state.clone());
         let http_router = crate::api::router(other_replica(&db).await);
         let endpoint = "/auth-api/socket.io/?EIO=4&transport=polling";

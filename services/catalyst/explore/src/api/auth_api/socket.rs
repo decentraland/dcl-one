@@ -42,7 +42,10 @@ const PATH: &str = "/auth-api/socket.io/";
 const PUSH_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
-pub(crate) struct SocketBindings(DashMap<String, Binding>);
+pub(crate) struct SocketBindings {
+    bindings: DashMap<String, Binding>,
+    bound: std::sync::Arc<tokio::sync::Notify>,
+}
 
 struct Binding {
     socket: SocketRef,
@@ -52,17 +55,31 @@ struct Binding {
 
 impl SocketBindings {
     pub(crate) fn spawn(&self, state: &AppState, jobs: &Jobs) {
+        let bound = self.bound.clone();
         let state = std::sync::Arc::downgrade(state);
         jobs.spawn_periodic(
             "auth-api-socket-push",
             PeriodicCfg::every(PUSH_INTERVAL),
-            move |_| {
+            move |ctx| {
                 let state = state.clone();
+                let bound = bound.clone();
                 async move {
-                    if let Some(state) = state.upgrade() {
-                        state.auth_sockets.push(&state).await?;
+                    loop {
+                        let Some(app) = state.upgrade() else {
+                            return Ok(());
+                        };
+                        if !app.auth_sockets.bindings.is_empty() {
+                            app.auth_sockets.push(&app).await?;
+                            return Ok(());
+                        }
+                        drop(app);
+                        // notify_one retains a permit across the empty check.
+                        // Recheck after waking since the socket may already be gone.
+                        tokio::select! {
+                            _ = ctx.cancel.cancelled() => return Ok(()),
+                            _ = bound.notified() => {}
+                        }
                     }
-                    Ok(())
                 }
             },
         );
@@ -70,10 +87,10 @@ impl SocketBindings {
 
     pub(super) async fn push(&self, state: &AppState) -> sqlx::Result<()> {
         let now = now_micros();
-        self.0
+        self.bindings
             .retain(|_, binding| binding.expiration >= now && binding.socket.connected());
         let ids: Vec<_> = self
-            .0
+            .bindings
             .iter()
             .map(|entry| (entry.key().clone(), !entry.validation_sent))
             .collect();
@@ -100,10 +117,10 @@ impl SocketBindings {
 
             for (id, code, needs_validation, status) in ready {
                 if status == "fulfilled" {
-                    self.0.remove(&id);
+                    self.bindings.remove(&id);
                     continue;
                 }
-                let Some(mut binding) = self.0.get_mut(&id) else {
+                let Some(mut binding) = self.bindings.get_mut(&id) else {
                     continue;
                 };
                 if needs_validation && !binding.validation_sent {
@@ -144,7 +161,7 @@ impl SocketBindings {
         }
 
         // An enqueued outcome must not be sent again on this socket if commit fails.
-        self.0.remove(id);
+        self.bindings.remove(id);
         tx.commit().await
     }
 }
@@ -265,7 +282,7 @@ fn register(socket: SocketRef, state: AppState) {
                     && ack.send(&body).is_ok()
                     && socket.connected()
                 {
-                    state.auth_sockets.0.insert(
+                    state.auth_sockets.bindings.insert(
                         created.request_id,
                         Binding {
                             socket,
@@ -273,6 +290,7 @@ fn register(socket: SocketRef, state: AppState) {
                             validation_sent: false,
                         },
                     );
+                    state.auth_sockets.bound.notify_one();
                 }
             }
         },
