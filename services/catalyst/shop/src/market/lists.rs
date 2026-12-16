@@ -301,6 +301,29 @@ pub async fn get_picks_by_list_id<'e>(
     ))
 }
 
+async fn begin_pick_read(
+    pool: &PgPool,
+) -> sqlx::Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('statement_timeout', CASE
+        WHEN current_setting('statement_timeout')::interval = interval '0' THEN '2500ms'
+        ELSE LEAST(EXTRACT(EPOCH FROM current_setting('statement_timeout')::interval) * 1000, 2500)::bigint::text || 'ms'
+        END, true)")
+        .execute(&mut *tx).await?;
+    Ok(tx)
+}
+
+pub(super) async fn picks_revision(pool: &PgPool) -> sqlx::Result<i64> {
+    let mut tx = begin_pick_read(pool).await?;
+    let revision = sqlx::query_scalar(
+        "SELECT COALESCE((SELECT revision FROM shop.picks_revision WHERE singleton), 0)",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(revision)
+}
+
 /// One row per requested id (never-picked ids at zero), `picked_by_user`
 /// only when a checking address was given.
 pub async fn picks_stats(
@@ -311,12 +334,7 @@ pub async fn picks_stats(
     if item_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT set_config('statement_timeout', CASE
-        WHEN current_setting('statement_timeout')::interval = interval '0' THEN '2500ms'
-        ELSE LEAST(EXTRACT(EPOCH FROM current_setting('statement_timeout')::interval) * 1000, 2500)::bigint::text || 'ms'
-        END, true)")
-        .execute(&mut *tx).await?;
+    let mut tx = begin_pick_read(pool).await?;
     let rows = sqlx::query(
         "SELECT items_to_find.item_id AS item_id, COUNT(DISTINCT p.user_address)::int8 AS count, \
                 CASE WHEN $2::text IS NULL THEN CAST(NULL AS boolean) ELSE COALESCE(BOOL_OR(p.user_address = $2), false) END AS picked_by_user \

@@ -22,6 +22,9 @@ pub(super) fn publish(population: &Population) {
             .handle([candidate.as_str()])
             .set(if candidate == state { 1.0 } else { 0.0 });
     }
+    families::POPULATION_KNOWN
+        .handle([])
+        .set(if population.is_known() { 1.0 } else { 0.0 });
     if let Some(age) = population.received_age() {
         families::POPULATION_AGE_SECONDS
             .handle([])

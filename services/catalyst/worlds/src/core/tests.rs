@@ -6947,6 +6947,72 @@ async fn world_storage_cors_sends_no_credentials_and_worlds_routes_do() {
     }
 }
 
+/// `/worlds/status` reads the comms block from the population view: `null` counts while
+/// the view is unavailable (before any member pass), then the Worlds' players.
+#[tokio::test]
+async fn worlds_status_comms_counts_follow_the_population_view() {
+    use crate::comms::population::View;
+    use crate::comms::protocol::bus::statistics::Member;
+    let Some(f) = fixture().await else { return };
+    let mut settings = crate::Settings::for_tests("https://worlds.example.org");
+    settings.livekit_client_url = "wss://dcl.livekit.cloud".into();
+    let presence = Arc::new(crate::comms::presence::Presence::new());
+    let state = Arc::new(
+        crate::WorldsState::new(
+            f.pool.clone(),
+            f.storage.clone(),
+            settings,
+            None,
+            crate::http::Outbound::for_tests(),
+        )
+        .with_presence(presence.clone()),
+    );
+    let app = crate::router(state);
+    let comms = || async {
+        let (status, _, body) = served_with(&app, "GET", "/worlds/status", &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        serde_json::from_slice::<Value>(&body).unwrap()["comms"].clone()
+    };
+
+    // No view attached: unknown, not zero.
+    let unknown = comms().await;
+    assert_eq!(unknown["adapterType"], "livekit");
+    assert_eq!(
+        (&unknown["rooms"], &unknown["users"]),
+        (&Value::Null, &Value::Null)
+    );
+    // A view that never received a member pass is unknown too.
+    let view = Arc::new(View::new("main"));
+    assert!(presence.attach_population(view.clone()));
+    let unknown = comms().await;
+    assert_eq!(
+        (&unknown["rooms"], &unknown["users"]),
+        (&Value::Null, &Value::Null)
+    );
+
+    let member = |wallet: &str, realm: &str| Member {
+        wallet: wallet.into(),
+        realm: Some(realm.into()),
+        position: [0.0; 3],
+        parcel: Some((0, 0)),
+        updated_ms: 1,
+    };
+    view.replace_members_for_test(
+        vec![
+            member("0xa1", "foo.dcl.eth"),
+            member("0xa2", "foo.dcl.eth"),
+            member("0xa3", "bar.dcl.eth"),
+            member("0xa4", "main"),
+        ],
+        1_800_000_000_000,
+    );
+    let known = comms().await;
+    assert_eq!((&known["rooms"], &known["users"]), (&json!(2), &json!(3)));
+    view.replace_members_for_test(Vec::new(), 1_800_000_001_000);
+    let empty = comms().await;
+    assert_eq!((&empty["rooms"], &empty["users"]), (&json!(0), &json!(0)));
+}
+
 async fn served_with(
     app: &Router,
     method: &str,
