@@ -150,7 +150,7 @@ impl Jobs {
         F: FnMut() -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
-        let signal = self.wakes.subscribers.subscribe(&[topic]);
+        let signal = self.cache_signal(topic);
         let cancel = self.root_token();
         let observer = async move {
             loop {
@@ -168,6 +168,25 @@ impl Jobs {
         };
         // Only startup registrations use this channel. Signals always coalesce
         // into the subscriber's single pending permit, even during a slow read.
+        let cancel = self.root_token();
+        self.observe(topic, async move {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {}
+                _ = observer => {}
+            }
+        });
+    }
+
+    pub(super) fn cache_signal(&self, topic: &'static str) -> Arc<Notify> {
+        self.wakes.subscribers.subscribe(&[topic])
+    }
+
+    pub(super) fn observe(
+        &self,
+        topic: &'static str,
+        observer: impl Future<Output = ()> + Send + 'static,
+    ) {
         if self
             .start_listener()
             .unbounded_send(observer.boxed())
@@ -193,8 +212,10 @@ impl Jobs {
             self.spawn("job-wakes", move |ctx| async move {
                 tokio::select! {
                     biased;
-                    _ = ctx.cancel.cancelled() => {}
-                    _ = readers.for_each_concurrent(None, std::convert::identity) => {}
+                    // Stop admitting readers, then drain their in-flight passes.
+                    // The registry's shutdown deadline still bounds the whole job.
+                    _ = readers.take_until(ctx.cancel.cancelled())
+                        .for_each_concurrent(None, std::convert::identity) => {}
                     _ = async {
                         if let Some(pool) = listener_pool {
                             listen(&ctx, &pool, routes, &subscribers, observer).await;
@@ -301,6 +322,50 @@ pub(super) async fn wait(
 mod tests {
     use super::*;
     use tokio::sync::mpsc::unbounded_channel;
+
+    #[tokio::test(start_paused = true)]
+    async fn shared_cache_keeps_one_signal_during_a_read_and_drains_on_shutdown() {
+        let jobs = Jobs::new();
+        let pool = PgPoolOptions::new().connect_lazy_with(Default::default());
+        let (tx, mut passes) = unbounded_channel();
+        let finish = Arc::new(Notify::new());
+        let release = finish.clone();
+        jobs.watch_cache(
+            &pool,
+            "reader",
+            "1",
+            Duration::from_secs(60),
+            move |_: Option<i32>| {
+                let release = release.clone();
+                tx.send(tokio::time::Instant::now()).unwrap();
+                async move {
+                    release.notified().await;
+                    Ok(())
+                }
+            },
+        );
+        jobs.wakes.subscribers.signal("reader");
+        let started = passes.recv().await.unwrap();
+        for _ in 0..100 {
+            jobs.wakes.subscribers.signal("reader");
+        }
+        tokio::time::advance(Duration::from_secs(2)).await;
+        finish.notify_one();
+        assert_eq!(
+            passes.recv().await.unwrap() - started,
+            Duration::from_secs(3)
+        );
+        jobs.wakes.subscribers.signal("reader");
+        let drain = async {
+            jobs.root_token().cancelled().await;
+            tokio::task::yield_now().await;
+            finish.notify_one();
+        };
+        let (aborted, ()) = tokio::join!(jobs.shutdown(Duration::from_secs(2)), drain);
+        assert!(aborted.is_empty());
+        assert_eq!(jobs.cache_reports()[0].passes, 2);
+        assert!(passes.try_recv().is_err());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn local_observers_share_the_listener_and_recover_without_signals() {

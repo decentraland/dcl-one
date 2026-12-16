@@ -308,8 +308,7 @@ pub struct CoreState {
     /// the signed-fetch routes; `None` refuses such chains.
     pub eip1654: Option<Arc<dyn Eip1654Validator>>,
     /// The live presence (`comms::presence`), shared with the read surface
-    /// (`WorldsState`), whose `/status` reports the occupied world rooms, and
-    /// read by the presence archive.
+    /// (`WorldsState`), whose `/status` reports the occupied world rooms.
     pub presence: Arc<Presence>,
     /// The name deny list, the same instance as `policy`'s ([`Policy::names`]).
     pub names: Arc<names::NameDenyList>,
