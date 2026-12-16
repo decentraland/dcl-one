@@ -43,19 +43,13 @@ fn the_goal_notice_names_whichever_goal_completed() {
             week: 3,
             amount: "40000000000000000000",
         };
-        goal_completed_notification(
-            owner,
-            &completed,
-            "https://cdn.example.org/",
-            NaiveDateTime::default(),
-        )
-        .unwrap()
+        goal_completed_notification(owner, &completed, NaiveDateTime::default()).unwrap()
     };
     let (key, photo) = notice(GOAL);
     assert_eq!(key, format!("{owner}-take-photo-7-3"));
     assert_eq!(
         photo.metadata,
-        json!({"goalId":"take-photo","creditsObtained":40.0,"image":"https://cdn.example.org/credits/notification-icon.png","title":"Weekly Goal Completed!","description":"Claim your Credits to unlock them"})
+        json!({"goalId":"take-photo","creditsObtained":40.0,"title":"Weekly Goal Completed!","description":"Claim your Credits to unlock them"})
     );
     let (other_key, other) = notice("visit-scene");
     assert_eq!(other_key, format!("{owner}-visit-scene-7-3"));
@@ -89,24 +83,67 @@ const OWNER: &str = "0x00000000000000000000000000000000000000a1";
 const OTHER: &str = "0x00000000000000000000000000000000000000a2";
 const MANAGER: &str = "0x00000000000000000000000000000000000000b1";
 #[tokio::test]
-async fn goal_flags_worker_requires_a_configured_url() {
+async fn disabled_goal_flags_do_not_read_shared_documents() {
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://localhost/credits_flags_test")
         .unwrap();
-    let mut state = fixture_state(pool, false);
-    let jobs = Jobs::new();
-    flags::spawn(&state, &jobs);
-    assert!(jobs.report().is_empty());
-    Arc::get_mut(&mut state).unwrap().goal_flags = flags::Flags::new(
+    pool.close().await;
+    let flags = flags::Flags::new(flags::Source::default(), pool);
+    flags.refresh().await.unwrap();
+    assert_eq!(flags.documents(), [None, None]);
+}
+
+#[tokio::test]
+async fn a_failed_database_read_clears_previous_goal_policies() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://localhost/credits_flags_test")
+        .unwrap();
+    pool.close().await;
+    let flags = flags::Flags::new(
         flags::Source {
-            url: "http://localhost".into(),
+            enabled: true,
             ..Default::default()
         },
-        crate::http::Outbound::for_tests(),
+        pool,
     );
-    flags::spawn(&state, &jobs);
-    assert_eq!(jobs.report()[0].name, "credits-goal-flags");
-    jobs.shutdown(std::time::Duration::from_secs(2)).await;
+    flags.set_documents(Some(json!({})), Some(json!({})));
+    assert!(flags.refresh().await.is_err());
+    assert_eq!(flags.documents(), [None, None]);
+}
+
+#[tokio::test]
+async fn readers_register_no_goal_jobs_even_with_a_flag_source() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://localhost/credits_flags_test")
+        .unwrap();
+    let mut state = fixture_state(pool.clone(), false);
+    let settings = Arc::get_mut(&mut state).unwrap();
+    settings.settings.writes_enabled = false;
+    settings.goal_flags = flags::Flags::new(
+        flags::Source {
+            enabled: true,
+            ..Default::default()
+        },
+        pool,
+    );
+    let jobs = Jobs::new();
+    spawn_job(&state, &jobs);
+    assert!(jobs.report().is_empty());
+    jobs.shutdown(Duration::from_secs(2)).await;
+}
+
+#[tokio::test]
+async fn writers_register_both_goal_jobs_without_a_flag_source() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://localhost/credits_flags_test")
+        .unwrap();
+    let state = fixture_state(pool, false);
+    let jobs = Jobs::new();
+    spawn_job(&state, &jobs);
+    let mut names: Vec<_> = jobs.report().into_iter().map(|job| job.name).collect();
+    names.sort();
+    assert_eq!(names, ["credits-photo-goals", "credits-reminders"]);
+    jobs.shutdown(Duration::from_secs(2)).await;
 }
 
 fn fixture_state(pool: sqlx::PgPool, signing: bool) -> SharedState {
@@ -925,45 +962,34 @@ async fn captcha_requires_solve_time_and_blocks_three_failures_for_a_day() {
 }
 
 #[tokio::test]
-async fn feature_flags_use_the_credits_referer_and_not_the_social_mirror() {
-    use axum::{Json, Router, extract::Path, http::HeaderMap, routing::get};
-    async fn serve(Path(app): Path<String>, headers: HeaderMap) -> Json<Value> {
-        let credits = headers.get("referer").and_then(|v| v.to_str().ok())
-            == Some("https://credits.example.org");
-        Json(if app == "dapps.json" {
-            json!({"flags":{"dapps-credits-server":credits},"variants":{}})
-        } else {
-            json!({"flags":{"explorer-alfa-marketplace-credits":true},"variants":{"explorer-alfa-marketplace-credits":{"payload":{"value":if credits{OWNER}else{OTHER}}}}})
-        })
-    }
+async fn goals_require_successful_shared_publications_and_enforce_the_published_allowlist() {
     let Some(db) = OwnDatabase::create("photo_goal_flags_context").await else {
         return;
     };
     seed(&db.pool, 1, "1000000000000000000", "1000000000000000000000").await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
-        axum::serve(listener, Router::new().route("/{app}", get(serve)))
-            .await
-            .unwrap()
-    });
     let mut state = fixture_state(db.pool.clone(), true);
     Arc::get_mut(&mut state).unwrap().goal_flags = flags::Flags::new(
         flags::Source {
-            url: base.clone(),
-            origin: "credits.example.org".into(),
+            enabled: true,
             ..Default::default()
-        }
-        .normalize()
-        .unwrap(),
-        crate::http::Outbound::for_tests(),
+        },
+        db.pool.clone(),
     );
     state.goal_flags.refresh().await.unwrap();
-    sqlx::query("UPDATE explore_api.feature_flags SET document=$1")
-        .bind(json!({"flags":{"dapps-credits-server":false},"variants":{}}))
+    assert_eq!(
+        state.goal_flags.documents(),
+        [None, None],
+        "unmarked rows are not shared publications"
+    );
+
+    sqlx::query("UPDATE explore_api.feature_flags SET published_at=fetched_at,
+        document=CASE WHEN app='explorer' THEN $1 ELSE document END
+        WHERE app IN ('dapps','explorer')")
+        .bind(json!({"flags":{"explorer-alfa-marketplace-credits":true},"variants":{"explorer-alfa-marketplace-credits":{"payload":{"value":OWNER}}}}))
         .execute(&db.pool)
         .await
         .unwrap();
+    state.goal_flags.refresh().await.unwrap();
     let owner = photo(&db.pool, OWNER).await;
     let other = photo(&db.pool, OTHER).await;
     process_event(&state, owner, super::super::store::now())
@@ -984,11 +1010,20 @@ async fn feature_flags_use_the_credits_referer_and_not_the_social_mirror() {
         .await,
         1
     );
-    // An observed disabled Credits-context response is terminal even without Explorer.
-    state.goal_flags.set_documents(
-        Some(json!({"flags":{"dapps-credits-server":false},"variants":{}})),
-        None,
-    );
+    // A failed Explorer attempt removes its allowlist. A disabled dapps policy remains terminal.
+    sqlx::query(
+        "UPDATE explore_api.feature_flags SET failed=(app='explorer'),
+        document=CASE WHEN app='dapps' THEN $1 ELSE document END
+        WHERE app IN ('dapps','explorer')",
+    )
+    .bind(json!({"flags":{"dapps-credits-server":false},"variants":{}}))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    state.goal_flags.refresh().await.unwrap();
+    let [dapps, explorer] = state.goal_flags.documents();
+    assert!(dapps.is_some());
+    assert!(explorer.is_none());
     let id = photo(&db.pool, OWNER).await;
     process_event(&state, id, super::super::store::now())
         .await
@@ -1001,17 +1036,18 @@ async fn feature_flags_use_the_credits_referer_and_not_the_social_mirror() {
         .await,
         1
     );
-    state.goal_flags.set_documents(
-        Some(json!({"flags":{"dapps-credits-server":true},"variants":{}})),
-        None,
-    );
+    sqlx::query("UPDATE explore_api.feature_flags SET document=$1 WHERE app='dapps'")
+        .bind(json!({"flags":{"dapps-credits-server":true},"variants":{}}))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    state.goal_flags.refresh().await.unwrap();
     let id = photo(&db.pool, OWNER).await;
     assert!(
         process_event(&state, id, super::super::store::now())
             .await
             .is_err()
     );
-    server.abort();
     db.drop().await;
 }
 

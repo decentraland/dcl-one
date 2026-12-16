@@ -115,3 +115,26 @@ export const GeneralGameplay = ({ size, ...props }: IconProps) => (
     />
   </svg>
 )
+
+// The general/user glyph (design system node 3741:474, "User / signed out"): a head over shoulders. The pinned capture
+// predates it, so there is no generated icon of this name: index.ts exports this one. It draws in currentColor like
+// the other monochrome icons.
+export const GeneralUser = ({ size, ...props }: IconProps) => (
+  <svg
+    width={size ?? 24}
+    height={size ?? 24}
+    viewBox="0 0 24 24"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    {...props}
+  >
+    <path
+      fill="currentColor"
+      d="M12 11.4118C14.5988 11.4118 16.7059 9.30471 16.7059 6.70588C16.7059 4.10706 14.5988 2 12 2C9.40117 2 7.29411 4.10706 7.29411 6.70588C7.29411 9.30471 9.40117 11.4118 12 11.4118Z"
+    />
+    <path
+      fill="currentColor"
+      d="M2.58823 20.2353C2.58823 16.6612 6.80234 13.7647 12 13.7647C17.1976 13.7647 21.4118 16.6612 21.4118 20.2353C21.4118 21.2094 20.6212 22 19.6471 22H4.35293C3.37881 22 2.58823 21.2094 2.58823 20.2353Z"
+    />
+  </svg>
+)
