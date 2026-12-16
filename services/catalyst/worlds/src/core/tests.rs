@@ -1605,6 +1605,55 @@ async fn publishing_an_older_entity_answers_400_and_keeps_the_newer_scene() {
     );
 }
 
+#[tokio::test]
+async fn admin_block_and_unblock_wake_the_world_index_after_commit() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "world-index-hints",
+        crate::db::scratch::Schema::Full,
+        2,
+    )
+    .await
+    else {
+        return;
+    };
+    let world = world_name();
+    sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+        .bind(world.key())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+    let revision = || async {
+        sqlx::query_scalar::<_, i64>("SELECT revision FROM worlds.index_revision WHERE singleton")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    };
+    for blocked in [true, false] {
+        let before = revision().await;
+        assert!(
+            store::admin_set_world_blocked(&db.pool, &world, blocked)
+                .await
+                .unwrap()
+        );
+        assert!(
+            revision().await > before,
+            "the fallback revision must advance"
+        );
+        let message = tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv())
+            .await
+            .expect("world block edit should wake index readers")
+            .unwrap();
+        assert_eq!(message.payload(), "world-index-reload");
+        assert_eq!(blocked_since(&db.pool, &world).await.is_some(), blocked);
+    }
+    drop(listener);
+    db.drop().await;
+}
+
 async fn blocked_since(pool: &PgPool, world: &WorldName) -> Option<chrono::NaiveDateTime> {
     sqlx::query_scalar("SELECT blocked_since FROM worlds.worlds WHERE name = $1")
         .bind(world.key())
@@ -9221,6 +9270,36 @@ fn ens_world_name() -> WorldName {
         &Uuid::new_v4().simple().to_string()[..12]
     ))
     .unwrap()
+}
+
+#[tokio::test]
+async fn owner_reconciliation_registers_only_with_a_reader() {
+    let Some(f) = fixture().await else { return };
+    let without_reader = Arc::new(super::CoreState::new(
+        f.pool.clone(),
+        f.storage.clone(),
+        Arc::new(Policy::new(
+            f.pool.clone(),
+            PersonalWorldsPolicy::disabled(),
+            None,
+        )),
+        test_settings(),
+        None,
+    ));
+    for (state, enabled) in [(without_reader, false), (f.state.clone(), true)] {
+        for fleet in [false, true] {
+            let jobs = super::Jobs::new().with_fleet_jobs(fleet);
+            state.spawn_jobs(&jobs);
+            let registered = |name: &str| jobs.report().iter().any(|job| job.name == name);
+            assert_eq!(registered("worlds-owner-reconcile"), enabled);
+            assert!(registered("worlds-scene-eviction"));
+            assert!(
+                jobs.shutdown(std::time::Duration::from_secs(3))
+                    .await
+                    .is_empty()
+            );
+        }
+    }
 }
 
 /// The reconcile job rewrites a stale `worlds.owner` from the authority and

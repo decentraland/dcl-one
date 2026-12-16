@@ -1561,6 +1561,7 @@ async fn delete_list_inner(
 ) -> Result<Response, ListsError> {
     let user = authenticate(state, headers, "delete", &format!("/v1/lists/{id}")).await?;
     delete_list(&state.pool, id, &user).await?;
+    state.catalog_cache.invalidate();
     Ok(Json(serde_json::json!({ "ok": true })).into_response())
 }
 
