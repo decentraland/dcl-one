@@ -624,7 +624,7 @@ describe("BuyManaModal", () => {
       expect(readPendingManaOrder(ACCOUNT)?.orderId).toBe("o-24");
     });
 
-    it("ends as no purchase one that was already late and nobody paid", async () => {
+    it("says that no payment arrived for one that is past its window and nobody paid", async () => {
       const { client } = stub({ orders: [{ status: 200, body: nodeOrder({ id: "o-24", status: "AWAITING_PAYMENT_FROM_USER" }) }] });
       clients.signed = client;
       const onClose = vi.fn();
@@ -634,8 +634,10 @@ describe("BuyManaModal", () => {
           <BuyManaModal account={ACCOUNT} network="polygon" resume={resume} pollMs={10} followMs={1_000} onClose={onClose} />
         </QueryClientProvider>,
       );
-      await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+      expect(await screen.findByText(/No payment arrived for this order/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
       expect(readPendingManaOrder(ACCOUNT)).toBeNull();
+      expect(onClose).not.toHaveBeenCalled();
     });
 
     it("follows as usual a new order made after one that was already late", async () => {

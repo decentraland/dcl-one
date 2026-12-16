@@ -92,11 +92,11 @@ export type ShopEthereumSendProps = {
    * place of the lost one, so at most one of the two goes through.
    */
   onTryAgain?: () => void
-  /** `unconfirmed` only, while there is no `onTryAgain`: look for the transaction again. */
+  /** `unconfirmed` only, while there is no `onTryAgain`: look for the transaction again, and for what is on sale. */
   onCheckAgain?: () => void
   /**
-   * `unconfirmed` only, once Ethereum no longer knows the transaction and the item isn't on sale any more, so there is
-   * nothing to try again: stop showing the purchase.
+   * `unconfirmed` only, once Ethereum no longer knows the transaction and there is nothing to try again with: stop showing
+   * the purchase. With `onCheckAgain` too, what is on sale couldn't be read: both are offered.
    */
   onDismiss?: () => void
   /** The purchase couldn't be put away: the browser didn't keep it. */
@@ -349,7 +349,7 @@ function Body({
         {onTryAgain
           ? "Ethereum doesn't have your purchase anymore, so it probably won't go through. If you try again, the new purchase takes its place: you can't be charged for both."
           : onDismiss
-            ? "Ethereum doesn't have your purchase anymore, so it probably won't go through. There is nothing on sale here to try again with."
+            ? `Ethereum doesn't have your purchase anymore, so it probably won't go through. ${onCheckAgain ? "We couldn't read what is on sale here now: check again, or stop showing this purchase." : 'There is nothing on sale here to try again with.'}`
             : "Ethereum hasn't confirmed your purchase yet. It can still go through: check Etherscan before trying again."}
       </Status>
       {dismissFailed ? (
@@ -361,15 +361,20 @@ function Body({
           <Button size="lg" className={dialog.wide} onClick={onTryAgain}>
             Try again
           </Button>
-        ) : onDismiss ? (
-          <Button size="lg" className={dialog.wide} onClick={onDismiss}>
-            Dismiss
-          </Button>
-        ) : onCheckAgain ? (
-          <Button size="lg" className={dialog.wide} onClick={onCheckAgain}>
-            Check again
-          </Button>
-        ) : null}
+        ) : (
+          <>
+            {onCheckAgain ? (
+              <Button size="lg" className={dialog.wide} onClick={onCheckAgain}>
+                Check again
+              </Button>
+            ) : null}
+            {onDismiss ? (
+              <Button size="lg" variant={onCheckAgain ? 'secondary' : 'primary'} className={dialog.wide} onClick={onDismiss}>
+                Dismiss
+              </Button>
+            ) : null}
+          </>
+        )}
         {done}
       </div>
     </>

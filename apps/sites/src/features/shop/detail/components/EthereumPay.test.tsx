@@ -507,10 +507,14 @@ describe("EthereumPay", () => {
       expect(onClose).not.toHaveBeenCalled();
     });
 
-    it("should offer to put it away when the token's listing can't be bought here", async () => {
+    it.each([
+      ["can't be bought here", async () => ({ id: "trade-1", chainId: 1, sent: [], received: [] }) as unknown as Trade, false],
+      ["couldn't be read, beside another look", async () => Promise.reject(new Error("down")), true],
+    ])("should offer to put it away when the token's listing %s", async (_why, loadTrade, again) => {
       show({ review: null, send: { kind: "unconfirmed" }, lost: true, dismiss: vi.fn(async () => {}) });
-      mount({ listing: { ...LISTING, tradeId: "trade-1", orderId: null }, loadTrade: async () => Promise.reject(new Error("gone")), kept });
+      mount({ listing: { ...LISTING, tradeId: "trade-1", orderId: null }, loadTrade, kept });
       expect(await screen.findByRole("button", { name: "Dismiss" })).toBeInTheDocument();
+      expect(screen.queryAllByRole("button", { name: "Check again" })).toHaveLength(again ? 1 : 0);
     });
 
     it("should not offer to put it away while the page still has a listing to read", () => {

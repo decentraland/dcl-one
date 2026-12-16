@@ -302,8 +302,8 @@ export default function BuyManaModal({
     },
   }));
 
-  // An order on its way is read again until it ends, the node refuses to read it, or `followMs` passes. Then the
-  // dialog says it stopped checking: the MANA may still arrive. Each read keeps what it says (the amount, the network,
+  // An order on its way is read again until it ends, less often once `followMs` has passed, for up to a day. When the node
+  // refuses to read it, the dialog says it stopped checking: the MANA may still arrive. Each read keeps what it says (the amount, the network,
   // the transaction). The follow keys on the order alone, so storing a read neither restarts it nor resets its cap.
   const following = phase.kind === "status" && phase.outcome === "pending" && phase.order ? phase.order.id : null;
   // When `orderId`'s follow started: the first time it is asked, unless the order came resumed with its own.
@@ -347,6 +347,8 @@ export default function BuyManaModal({
         // A closed-on order (resumed from the notice) still awaiting payment: no purchase, as when the widget closes.
         if (outcome === "none") {
           clearPendingManaOrder(account, following, currency);
+          // Nobody closed this one: its time ran out, so the dialog says why it ends.
+          if (phaseRef.current.kind === "status" && phaseRef.current.hint === null) return update((now) => ({ ...now, outcome: "cancelled", reason: "No payment arrived for this order." }));
           if (unpaidRef.current) retry();
           else onCloseRef.current();
           return;
