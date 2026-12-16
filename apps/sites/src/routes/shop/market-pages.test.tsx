@@ -1167,7 +1167,7 @@ describe("Accept a bid", () => {
       wallet,
       routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }],
     });
-    const row = await screen.findByTestId("shop-token-bid");
+    const row = (await screen.findByTestId("shop-token-bid")).closest("tr")!;
     fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByTestId("shop-accept-confirm");
     expect(confirm).toHaveTextContent("receive");
@@ -1176,6 +1176,32 @@ describe("Accept a bid", () => {
     fireEvent.click(within(confirm).getByRole("button", { name: "Proceed" }));
     expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
     expect(wallet.sent[0]!.data.slice(0, 10)).toBe("0xb88d4fde");
+  });
+
+  it("sorts the bids, and says when there are none, with a way to offer for anyone but the owner", async () => {
+    const asked: (string | null)[] = [];
+    const none: FakeRoute = { method: "GET", path: /^\/v1\/bids$/, reply: ({ url }) => { asked.push(url.searchParams.get("sortBy")); return { body: { ok: true, data: { results: [], total: 0 } } }; } };
+    const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: BOOK.reseller });
+    const m = mountShop({ path: `/shop/token/${BOOK.collection}/105312/bids`, who: "web3", routes: [nfts([token]), none] });
+    expect(await screen.findByTestId("shop-empty")).toHaveTextContent("There are no offers yet");
+    expect(screen.getByRole("link", { name: "Make an offer" })).toHaveAttribute("href", `/shop/token/${BOOK.collection}/105312/bid`);
+    fireEvent.click(screen.getByRole("combobox", { name: /^Sort by/ }));
+    fireEvent.click(await screen.findByRole("option", { name: "Recently offered" }));
+    await waitFor(() => expect(asked).toEqual(["most_expensive", "recently_offered"]));
+    m.unmount();
+    const wallet = fakeWallet();
+    mountShop({ path: `/shop/token/${BOOK.collection}/105312/bids`, who: "web3", wallet, routes: [nfts([{ ...token, nft: { ...token.nft, owner: wallet.address } }]), none] });
+    await screen.findByTestId("shop-empty");
+    expect(screen.queryByRole("link", { name: "Make an offer" })).toBeNull();
+  });
+
+  it("keeps who offers and how much on a phone", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: /max-width: 767px/.test(query), media: query, addEventListener: () => {}, removeEventListener: () => {} }));
+    onTestFinished(() => void vi.unstubAllGlobals());
+    const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: BOOK.reseller });
+    mountShop({ path: `/shop/token/${BOOK.collection}/105312/bids`, who: "web3", routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: RECEIVED_BIDS, total: 2 } } }) }] });
+    await screen.findAllByTestId("shop-token-bid");
+    expect(screen.getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["From", "Offer"]);
   });
 
   it("a visitor sees the bids but no Review", async () => {
