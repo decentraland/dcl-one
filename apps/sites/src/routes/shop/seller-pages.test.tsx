@@ -510,7 +510,7 @@ describe("My store", () => {
     });
     expect(await screen.findByTestId("store-discounts-error")).toBeInTheDocument();
     expect(screen.getByTestId("store-tab-discounts")).toHaveAttribute("aria-selected", "true");
-    expect(screen.queryByTestId("store-period-trigger")?.closest("[data-hidden]")).not.toBeNull();
+    expect(screen.getByRole("group", { name: "Period", hidden: true }).closest("[data-hidden]")).not.toBeNull();
   });
 
   it("draws its skeleton while the catalogue and the sales are in flight, and the store settings say they are loading", async () => {
@@ -837,8 +837,10 @@ describe("My store", () => {
     await waitFor(() => expect(screen.getAllByTestId("store-royalty")).toHaveLength(5));
     fireEvent.click(within(document.querySelector(".store-pager-royalties")!).getByRole("button", { name: "2" }));
     await waitFor(() => expect(screen.getAllByTestId("store-royalty")).toHaveLength(1));
-    fireEvent.click(screen.getByTestId("store-period-trigger"));
-    fireEvent.click(await screen.findByTestId("store-period-7d"));
+    fireEvent.click(screen.getByRole("button", { name: "Last 30 days" }));
+    const picker = await screen.findByRole("dialog", { name: "Last 30 days" });
+    fireEvent.click(within(picker).getByRole("button", { name: "Last 7 days" }));
+    fireEvent.click(within(picker).getByRole("button", { name: "Apply" }));
     await waitFor(() => expect(calls.some(([days]) => days === 7)).toBe(true));
     expect(calls.at(-1)).toEqual([7, 0]);
     expect(await screen.findAllByTestId("store-royalty")).toHaveLength(1);

@@ -1,0 +1,308 @@
+// What an email account confirmed when it buys on Ethereum from its own address, for the in-app wallet that asks it
+// nothing to send that and nothing else (`intentProvider.ts`'s bound sender). The account pays the price in Ethereum
+// MANA and the network fee in its own ETH: MANA's `approve` of the venue when the allowance is short, then the purchase
+// itself. Ethereum's MANA refuses to change an allowance that isn't zero to another that isn't, so an allowance that is
+// set but short is first reset to zero (`approve(spender, 0)`), in its own transaction before the approve.
+//
+// The venues, each at the chain's book address:
+//  - a legacy on-chain order (an L1 resale, a LAND parcel, an Estate): the legacy marketplace's `executeOrder`, or
+//    `safeExecuteOrder` with the fingerprint read for an Estate;
+//  - a signed trade: one of Decentraland's Ethereum marketplaces' `accept([trade])`;
+//  - a NAME: the controller's `register(name, account)` at its fixed price.
+//
+// What is checked does not rest on the intent alone. The allowance is the venue's own amount (the order's price, the
+// trade's MANA leg or the cap shown for a USD-pegged one, the NAME's price), and a trade must have the shape a resale
+// has whatever its signature says: exactly the reviewed NFT for exactly one MANA payment, signed by someone else, on a
+// book marketplace, not expired. Every transaction is then compared, byte for byte, with the one call its step may make.
+// The checks are pure: no reads; the clock comes in as a parameter.
+
+import { encodeFunctionData, type Hex } from "viem";
+
+import { CHAIN } from "../../model/chain";
+import { landNetwork } from "../../land/contracts";
+import { controllerAbi } from "../../names/mana";
+import { NAME_PRICE_WEI, validateName } from "../../names/name";
+import { deployedOffChainMarketplaces, ERC20_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken, MARKETPLACE_ABI } from "./contracts";
+import { ADDRESS, ASSET_TYPE, HEX, lower, mismatch, WORD, ZERO_ADDRESS } from "./intentParts";
+
+/** The chains an email account sends on: Ethereum, and Sepolia on a test build. */
+export type EthereumChainId = typeof CHAIN.ETHEREUM | typeof CHAIN.SEPOLIA;
+
+/** The most tip a send may offer, per gas: a bound on the account's ETH, not on who can take it. */
+export const MAX_PRIORITY_FEE_PER_GAS = 3_000_000_000n;
+
+/** One asset of a trade as `accept` takes it. */
+export type OnChainTradeAsset = { assetType: bigint; contractAddress: Hex; value: bigint; beneficiary: Hex; extra: Hex };
+
+/** A trade as `accept` takes it, with the buyer as the beneficiary of what it sends. */
+export type OnChainTrade = {
+  signer: Hex;
+  signature: Hex;
+  checks: {
+    uses: bigint;
+    expiration: bigint;
+    effective: bigint;
+    salt: Hex;
+    contractSignatureIndex: bigint;
+    signerSignatureIndex: bigint;
+    allowedRoot: Hex;
+    allowedProof: readonly Hex[];
+    externalChecks: readonly { contractAddress: Hex; selector: Hex; value: Hex; required: boolean }[];
+  };
+  sent: readonly OnChainTradeAsset[];
+  received: readonly OnChainTradeAsset[];
+};
+
+export type EthereumVenue =
+  /** A legacy order. `fingerprint`: an Estate's, read when the account confirmed; null for anything else. */
+  | { kind: "legacy"; marketplace: string; nft: string; tokenId: bigint; price: bigint; fingerprint: Hex | null }
+  /** A signed trade. `manaCap`: its MANA leg, or for a USD-pegged one the most MANA the review showed it may take. */
+  | { kind: "trade"; marketplace: string; nft: { contract: string; tokenId: bigint }; trade: OnChainTrade; manaCap: bigint }
+  | { kind: "name"; controller: string; name: string };
+
+export type EthereumPurchaseIntent = {
+  kind: "ethereumPurchase";
+  /** The account that sends, lowercase. */
+  account: string;
+  chainId: EthereumChainId;
+  venue: EthereumVenue;
+  /**
+   * MANA's approve of the venue, when the allowance was short; null when it already covered the price. `reset`: the
+   * allowance was set but short, so it is first reset to zero.
+   */
+  approve: { token: string; spender: string; amount: bigint; reset: boolean } | null;
+  /** The most the account confirmed paying the network: per gas, and the gas of each step (the reset's is the approve's). */
+  fee: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint; gas: { approve: bigint | null; buy: bigint } };
+};
+
+export type SendStep = "reset" | "approve" | "buy";
+
+/** An `eth_sendTransaction` request as a step makes it, read into numbers. The nonce is the sender's to choose. */
+export type SendRequest = {
+  chainId: number;
+  from: string;
+  to: string;
+  data: Hex;
+  value: bigint;
+  gas: bigint;
+  maxFeePerGas: bigint;
+  maxPriorityFeePerGas: bigint;
+};
+
+const SEND_FIELDS = ["chainId", "from", "to", "data", "value", "gas", "maxFeePerGas", "maxPriorityFeePerGas"] as const;
+const QUANTITY = /^0x(0|[1-9a-fA-F][0-9a-fA-F]*)$/;
+
+/** An `eth_sendTransaction` object with exactly the fields a step sends, as hex quantities; anything else is refused. */
+export function readSendRequest(value: unknown): SendRequest {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) mismatch("fields");
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (keys.length !== SEND_FIELDS.length || !SEND_FIELDS.every((key) => keys.includes(key))) mismatch("fields");
+  const quantity = (field: (typeof SEND_FIELDS)[number]): bigint => {
+    const raw = record[field];
+    if (typeof raw !== "string" || !QUANTITY.test(raw)) mismatch("fields");
+    return BigInt(raw);
+  };
+  const address = (field: "from" | "to"): string => {
+    const raw = record[field];
+    if (typeof raw !== "string" || !ADDRESS.test(raw)) mismatch("fields");
+    return raw.toLowerCase();
+  };
+  const data = record.data;
+  if (typeof data !== "string" || !HEX.test(data) || data.length < 10) mismatch("fields");
+  const chainId = quantity("chainId");
+  if (chainId > BigInt(Number.MAX_SAFE_INTEGER)) mismatch("chain");
+  return {
+    chainId: Number(chainId),
+    from: address("from"),
+    to: address("to"),
+    data: data.toLowerCase() as Hex,
+    value: quantity("value"),
+    gas: quantity("gas"),
+    maxFeePerGas: quantity("maxFeePerGas"),
+    maxPriorityFeePerGas: quantity("maxPriorityFeePerGas"),
+  };
+}
+
+/** The request a step sends, as hex quantities: what `readSendRequest` reads back. */
+export function sendRequestParams(tx: SendRequest): Record<(typeof SEND_FIELDS)[number], string> {
+  const hex = (value: bigint | number) => `0x${value.toString(16)}`;
+  return {
+    chainId: hex(tx.chainId),
+    from: tx.from,
+    to: tx.to,
+    data: tx.data,
+    value: hex(tx.value),
+    gas: hex(tx.gas),
+    maxFeePerGas: hex(tx.maxFeePerGas),
+    maxPriorityFeePerGas: hex(tx.maxPriorityFeePerGas),
+  };
+}
+
+const isEthereumChain = (chainId: number): chainId is EthereumChainId => chainId === CHAIN.ETHEREUM || chainId === CHAIN.SEPOLIA;
+const sameAddress = (value: unknown, expected: string) => typeof value === "string" && ADDRESS.test(value) && value.toLowerCase() === expected.toLowerCase();
+
+/** The contract the purchase step calls: the venue's book address. */
+export function venueContract(intent: EthereumPurchaseIntent): string {
+  const venue = intent.venue;
+  return (venue.kind === "name" ? venue.controller : venue.marketplace).toLowerCase();
+}
+
+/** The MANA the venue itself takes, whatever the intent's approve says: the allowance may be exactly this. */
+export function venueManaAmount(venue: EthereumVenue): bigint {
+  switch (venue.kind) {
+    case "legacy":
+      return venue.price;
+    case "trade": {
+      const leg = venue.trade.received[0];
+      if (!leg) mismatch("received");
+      return leg.assetType === ASSET_TYPE.ERC20 ? leg.value : venue.manaCap;
+    }
+    case "name":
+      return NAME_PRICE_WEI;
+  }
+}
+
+function checkLegacy(venue: Extract<EthereumVenue, { kind: "legacy" }>, chainId: EthereumChainId, account: string): void {
+  const book = LEGACY_MARKETPLACE[chainId];
+  if (!book || !sameAddress(venue.marketplace, book.address)) mismatch("venue");
+  if (!ADDRESS.test(venue.nft)) mismatch("contract");
+  const land = landNetwork(chainId);
+  const nft = venue.nft.toLowerCase();
+  // The token is the reviewed one: never MANA, a venue, the controller or the account itself.
+  const notTokens = [manaToken(chainId).address, book.address, land.nameController, land.nameRegistrar, account, ZERO_ADDRESS];
+  if (notTokens.some((address) => address.toLowerCase() === nft)) mismatch("contract");
+  if (venue.tokenId < 0n || venue.price <= 0n) mismatch("intent");
+  // An Estate is bought only against the composition the account reviewed; nothing else carries a fingerprint.
+  const estate = nft === land.estate.toLowerCase();
+  if (estate !== (venue.fingerprint !== null)) mismatch("intent");
+  if (venue.fingerprint !== null && !WORD.test(venue.fingerprint)) mismatch("intent");
+}
+
+function checkTradeShape(venue: Extract<EthereumVenue, { kind: "trade" }>, chainId: EthereumChainId, account: string, nowMs: number): void {
+  const market = deployedOffChainMarketplaces(chainId).find((m) => m.address === lower(venue.marketplace));
+  if (!market) mismatch("venue");
+  const trade = venue.trade;
+  if (!ADDRESS.test(trade.signer) || trade.signer.toLowerCase() === account) mismatch("from");
+  if (!HEX.test(trade.signature) || trade.signature.length < 4) mismatch("message");
+  const nowSeconds = BigInt(Math.floor(nowMs / 1000));
+  if (trade.checks.expiration <= nowSeconds) mismatch("expiration");
+  if (trade.checks.effective > nowSeconds) mismatch("checks");
+  // Exactly the reviewed NFT, sent to the account (or to whoever accepts, unset).
+  if (trade.sent.length !== 1) mismatch("sent");
+  const sent = trade.sent[0]!;
+  if (sent.assetType !== ASSET_TYPE.ERC721 || !sameAddress(sent.contractAddress, venue.nft.contract) || sent.value !== venue.nft.tokenId) mismatch("sent");
+  if (!(sameAddress(sent.beneficiary, account) || sameAddress(sent.beneficiary, ZERO_ADDRESS))) mismatch("sent");
+  // An Estate is signed for with the fingerprint of what it holds, which the marketplace checks when it hands it over. One
+  // signed without it can't be bought.
+  if (sameAddress(sent.contractAddress, landNetwork(chainId).estate) && sent.extra === "0x") mismatch("sent");
+  // Exactly one MANA payment, never an NFT or an item that would pull the account's own token.
+  if (trade.received.length !== 1) mismatch("received");
+  const received = trade.received[0]!;
+  if (received.assetType !== ASSET_TYPE.ERC20 && received.assetType !== ASSET_TYPE.USD_PEGGED_MANA) mismatch("received");
+  if (!sameAddress(received.contractAddress, manaToken(chainId).address) || received.value <= 0n) mismatch("received");
+  if (sameAddress(received.beneficiary, account)) mismatch("received");
+  if (venue.manaCap <= 0n || (received.assetType === ASSET_TYPE.ERC20 && venue.manaCap !== received.value)) mismatch("received");
+}
+
+function checkName(venue: Extract<EthereumVenue, { kind: "name" }>, chainId: EthereumChainId): void {
+  if (!sameAddress(venue.controller, landNetwork(chainId).nameController)) mismatch("venue");
+  if (!validateName(venue.name).ok) mismatch("intent");
+}
+
+/**
+ * Throws `IntentMismatchError` unless `intent` is one this build may send: its own Ethereum chain, a book venue of the
+ * right shape, an allowance of exactly the venue's amount to that venue, and fee terms within the bounds. A confirmation
+ * point runs it before it confirms; the bound sender runs it again before each step.
+ */
+export function checkEthereumPurchaseIntent(intent: EthereumPurchaseIntent, buildChainId: number, nowMs: number): void {
+  if (intent.kind !== "ethereumPurchase") mismatch("kind");
+  if (!isEthereumChain(intent.chainId) || intent.chainId !== buildChainId) mismatch("chain");
+  if (!ADDRESS.test(intent.account) || intent.account !== intent.account.toLowerCase()) mismatch("intent");
+  const venue = intent.venue;
+  if (venue.kind === "legacy") checkLegacy(venue, intent.chainId, intent.account);
+  else if (venue.kind === "trade") checkTradeShape(venue, intent.chainId, intent.account, nowMs);
+  else if (venue.kind === "name") checkName(venue, intent.chainId);
+  else mismatch("venue");
+  const approve = intent.approve;
+  if (approve !== null) {
+    if (!sameAddress(approve.token, manaToken(intent.chainId).address)) mismatch("approve");
+    if (!sameAddress(approve.spender, venueContract(intent))) mismatch("approve");
+    if (approve.amount !== venueManaAmount(venue)) mismatch("approve");
+    if (typeof approve.reset !== "boolean") mismatch("approve");
+  }
+  const fee = intent.fee;
+  if (fee.maxFeePerGas <= 0n || fee.maxPriorityFeePerGas < 0n || fee.maxPriorityFeePerGas > fee.maxFeePerGas) mismatch("fee");
+  if (fee.maxPriorityFeePerGas > MAX_PRIORITY_FEE_PER_GAS) mismatch("fee");
+  if (fee.gas.buy <= 0n || (approve === null) !== (fee.gas.approve === null) || (fee.gas.approve !== null && fee.gas.approve <= 0n)) mismatch("fee");
+}
+
+/** The one call the purchase step may make, encoded. */
+export function venueCallData(intent: EthereumPurchaseIntent): Hex {
+  const venue = intent.venue;
+  switch (venue.kind) {
+    case "legacy":
+      return venue.fingerprint === null
+        ? encodeFunctionData({ abi: LEGACY_MARKETPLACE_ABI, functionName: "executeOrder", args: [venue.nft as Hex, venue.tokenId, venue.price] })
+        : encodeFunctionData({ abi: LEGACY_MARKETPLACE_ABI, functionName: "safeExecuteOrder", args: [venue.nft as Hex, venue.tokenId, venue.price, venue.fingerprint] });
+    case "trade":
+      return encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [[venue.trade]] } as never);
+    case "name":
+      return encodeFunctionData({ abi: controllerAbi, functionName: "register", args: [venue.name, intent.account as Hex] });
+  }
+}
+
+/** The one call the approve step may make, encoded; null when the intent takes no approve. */
+export function approveCallData(intent: EthereumPurchaseIntent): Hex | null {
+  if (intent.approve === null) return null;
+  return encodeFunctionData({ abi: ERC20_ABI, functionName: "approve", args: [intent.approve.spender as Hex, intent.approve.amount] });
+}
+
+/** The one call the reset step may make (the venue's allowance to zero), encoded; null when the intent takes none. */
+export function resetCallData(intent: EthereumPurchaseIntent): Hex | null {
+  if (intent.approve === null || !intent.approve.reset) return null;
+  return encodeFunctionData({ abi: ERC20_ABI, functionName: "approve", args: [intent.approve.spender as Hex, 0n] });
+}
+
+/** The steps an intent takes, in order. */
+export function stepsOf(intent: Pick<EthereumPurchaseIntent, "approve">): SendStep[] {
+  if (intent.approve === null) return ["buy"];
+  return intent.approve.reset ? ["reset", "approve", "buy"] : ["approve", "buy"];
+}
+
+/**
+ * The step `tx` is, once it is exactly that step's one call under `intent`: from the account, on its chain, to the
+ * step's contract with no value, its calldata byte for byte, and gas and fees within what was confirmed for it. The
+ * steps go in order, each once: the reset when the intent takes one, the approve, the purchase. `spent` holds the steps
+ * already sent. Throws `IntentMismatchError` otherwise.
+ */
+export function checkSendIntent(intent: EthereumPurchaseIntent, tx: SendRequest, spent: ReadonlySet<SendStep>, buildChainId: number, nowMs: number): SendStep {
+  checkEthereumPurchaseIntent(intent, buildChainId, nowMs);
+  if (tx.chainId !== intent.chainId) mismatch("chain");
+  if (tx.from.toLowerCase() !== intent.account) mismatch("from");
+  if (tx.value !== 0n) mismatch("value");
+  const to = tx.to.toLowerCase();
+  let step: SendStep;
+  let expected: Hex | null;
+  let gas: bigint | null;
+  if (intent.approve !== null && to === intent.approve.token.toLowerCase()) {
+    // The reset first, when the intent takes one; then the approve.
+    step = intent.approve.reset && !spent.has("reset") ? "reset" : "approve";
+    expected = step === "reset" ? resetCallData(intent) : approveCallData(intent);
+    gas = intent.fee.gas.approve;
+  } else if (to === venueContract(intent)) {
+    step = "buy";
+    expected = venueCallData(intent);
+    gas = intent.fee.gas.buy;
+  } else {
+    mismatch("to");
+  }
+  if (spent.has(step)) mismatch("step");
+  const order = stepsOf(intent);
+  if (order.slice(0, order.indexOf(step)).some((before) => !spent.has(before))) mismatch("step");
+  if (expected === null || tx.data.toLowerCase() !== expected.toLowerCase()) mismatch("call");
+  if (gas === null || tx.gas <= 0n || tx.gas > gas) mismatch("fee");
+  if (tx.maxFeePerGas <= 0n || tx.maxFeePerGas > intent.fee.maxFeePerGas) mismatch("fee");
+  if (tx.maxPriorityFeePerGas > tx.maxFeePerGas || tx.maxPriorityFeePerGas > intent.fee.maxPriorityFeePerGas) mismatch("fee");
+  return step;
+}

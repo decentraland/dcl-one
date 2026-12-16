@@ -88,6 +88,7 @@ pub async fn run_once(credits: &Credits) -> Result<(), ApiError> {
         );
     }
     if alerted > 0 {
+        crate::jobs::notify(&credits.pool, super::alerts::WAKE).await;
         tracing::warn!(alerted, "the expiry sweep queued credits alerts");
     }
     if captcha_purged > 0 {
