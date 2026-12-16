@@ -55,6 +55,24 @@
     flex: none;
   }
 
+  /* The account's address, whole, with its copy button after it. */
+  .address {
+    display: flex;
+    gap: var(--dcl-space-8);
+    align-items: center;
+    margin-block-start: var(--dcl-space-8);
+  }
+
+  .addressText {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--dcl-text-primary);
+  }
+
+  .accept {
+    margin-block-start: var(--dcl-space-8);
+  }
+
   .ready {
     composes: text626f64792f736d2d7374726f6e67 from '../../foundations/typography/text-styles.module.css';
     display: inline-flex;

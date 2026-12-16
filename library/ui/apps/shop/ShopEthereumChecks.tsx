@@ -2,7 +2,9 @@
 // network fee, each ready, short (with the button that gets more) or not checked (with Try again). Continue only when
 // both are ready. On the web modal with its title bar, in the Buy MANA dialog's look (ShopBuyManaDialog).
 import { useLayoutEffect, useRef, type FocusEvent, type MutableRefObject, type ReactNode, type RefObject } from 'react'
+import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
+import { CopyFeedback } from '../../components/CopyFeedback/CopyFeedback'
 import { Modal } from '../../components/Modal/Modal'
 import { Spinner } from '../../components/Spinner/Spinner'
 import { GeneralCheck, GeneralEthereum, GeneralWarning } from '../../foundations/icons/general'
@@ -19,8 +21,10 @@ export type ShopEthereumChecksProps = {
   onContinue(): void
   /** Get MANA on Ethereum (Buy MANA). Without it a short MANA row offers nothing. */
   onBuyMana?: () => void
-  /** Get ETH on Ethereum (Buy ETH). Without it a short ETH row offers nothing. */
+  /** Get ETH on Ethereum (Buy ETH). Without it a short ETH row offers nothing, and `address` says where to send some. */
   onBuyEth?: () => void
+  /** The account's address on Ethereum: where to send ETH when it is short and there is no `onBuyEth`. */
+  address?: string
   /** Read the balances and the fee again. */
   onRetry(): void
   onClose(): void
@@ -106,7 +110,7 @@ function CheckRow({ icon, label, check, buy, onRetry, focusOwner }: RowProps) {
 }
 
 /** The checks before a purchase on Ethereum, and the way on once both are ready. */
-export function ShopEthereumChecks({ subject, funds, onContinue, onBuyMana, onBuyEth, onRetry, onClose, returnFocusRef }: ShopEthereumChecksProps) {
+export function ShopEthereumChecks({ subject, funds, onContinue, onBuyMana, onBuyEth, address, onRetry, onClose, returnFocusRef }: ShopEthereumChecksProps) {
   const checks = funds === 'checking' ? null : shopEthereumChecks(funds)
   const focusOwner = useRef<string | null>(null)
   return (
@@ -134,6 +138,29 @@ export function ShopEthereumChecks({ subject, funds, onContinue, onBuyMana, onBu
             focusOwner={focusOwner}
           />
         </ul>
+        {address && !onBuyEth && checks?.eth.state === 'short' ? (
+          <Alert
+            tone="info"
+            title="Add ETH to your account"
+            control={
+              <Button size="sm" variant="secondary" onClick={onRetry}>
+                Check again
+              </Button>
+            }
+          >
+            Send ETH on Ethereum to this address, then check again.
+            <span className={styles.address}>
+              <span className={styles.addressText}>{address}</span>
+              <CopyFeedback value={address} successAnnouncement="Address copied" errorAnnouncement="Could not copy the address">
+                {(copy) => (
+                  <Button size="sm" variant="secondary" onClick={copy} aria-label="Copy the address">
+                    Copy
+                  </Button>
+                )}
+              </CopyFeedback>
+            </span>
+          </Alert>
+        ) : null}
         <div className={dialog.action}>
           <Button size="lg" className={dialog.wide} disabled={!checks?.ready} onClick={onContinue}>
             Continue
