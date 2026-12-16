@@ -11,7 +11,7 @@ import type { ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useEffect, useMemo, useState, type RefObject } from "react";
 
-import { Button, Modal } from "@dcl/one-ui";
+import { Button, CheckboxLabel, InputWebCreatorTools, Modal } from "@dcl/one-ui";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import type { ShopClient } from "@shop/api/shop";
 import { landCategoryOf, landNetwork } from "@shop/land/contracts";
@@ -270,39 +270,37 @@ export default function RentalListingModal({
             }}
           >
             {editing ? <p>Editing the listing requires a new transaction, and you will need to pay its network fee.</p> : null}
-            <label>
-              Price per day (MANA)
-              <input
-                className="shop-land-input"
-                inputMode="decimal"
-                placeholder="1000"
-                value={price}
-                maxLength={20}
-                aria-invalid={!!priceError && price !== ""}
-                onChange={(e) => setPrice(e.target.value.replace(/[^0-9.]/g, ""))}
-              />
-              {price !== "" && priceError ? <small role="alert">{priceError}</small> : <small>2.5% of the price goes to the DAO. The minimum is {RENTAL_MIN_PRICE_MANA} MANA per day.</small>}
-            </label>
+            <InputWebCreatorTools
+              label="Price per day (MANA)"
+              inputMode="decimal"
+              placeholder="1000"
+              value={price}
+              maxLength={20}
+              error={price !== "" && priceError ? priceError : undefined}
+              hint={`2.5% of the price goes to the DAO. The minimum is ${RENTAL_MIN_PRICE_MANA} MANA per day.`}
+              onChange={(e) => setPrice(e.target.value.replace(/[^0-9.]/g, ""))}
+            />
             <fieldset className="shop-land-periods">
               <legend>Rent periods (the days you are willing to rent your LAND for)</legend>
               {PERIOD_OPTIONS.map((p) => (
-                <label key={p}>
-                  <span>{PERIOD_LABEL[p]}</span>
-                  <input
-                    type="checkbox"
-                    checked={periods.includes(p)}
-                    onChange={() =>
-                      setPeriods((cur) => (cur.includes(p) ? cur.filter((x) => x !== p) : [...cur, p].sort((a, b) => daysByPeriod[a] - daysByPeriod[b])))
-                    }
-                  />
-                </label>
+                <CheckboxLabel
+                  key={p}
+                  className="shop-land-period"
+                  labelPosition="start"
+                  label={PERIOD_LABEL[p]}
+                  checked={periods.includes(p)}
+                  onCheckedChange={(on) => setPeriods((cur) => (on ? [...cur, p].sort((a, b) => daysByPeriod[a] - daysByPeriod[b]) : cur.filter((x) => x !== p)))}
+                />
               ))}
             </fieldset>
-            <label>
-              Listing expiration date
-              <input className="shop-land-input" type="date" value={expiry} onChange={(e) => setExpiry(e.target.value || dateInput(Date.now() + 30 * DAY_MS))} aria-invalid={expiryInvalid} />
-              {expiryInvalid ? <small role="alert">Invalid date</small> : <small>If no one rents your LAND, the listing is removed on this date.</small>}
-            </label>
+            <InputWebCreatorTools
+              label="Listing expiration date"
+              type="date"
+              value={expiry}
+              error={expiryInvalid ? "Invalid date" : undefined}
+              hint="If no one rents your LAND, the listing is removed on this date."
+              onChange={(e) => setExpiry(e.target.value || dateInput(Date.now() + 30 * DAY_MS))}
+            />
             <div className="shop-land-actions">
               <Button size="md" type="submit" disabled={invalid || !changed}>
                 {listForRentAgain ? "List for Rent Again" : editing ? "Update listing" : "List for rent"}

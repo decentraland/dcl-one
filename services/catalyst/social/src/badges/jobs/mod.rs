@@ -626,16 +626,18 @@ where
     Ok(applied)
 }
 
-/// Spawns the processor's jobs (leased: only the primary runs them).
+/// Spawns the processor's jobs under their individual fleet leases.
 pub fn spawn(state: &SharedState, jobs: &crate::jobs::Jobs) {
     if !state.settings.processor.enabled {
         tracing::info!("BADGES_PROCESSOR_ENABLED=false: no badge processor");
         return;
     }
+    use crate::shared::notifications::wake;
     let pass = Arc::new(Pass::new(state));
     spawn_one(
         jobs,
         "badges-client-events",
+        &[crate::segment_webhooks::store::CLIENT_EVENTS_CHANNEL],
         Duration::from_secs(15),
         pass.clone(),
         |p| Box::pin(async move { client_events::run(&p).await }),
@@ -643,6 +645,7 @@ pub fn spawn(state: &SharedState, jobs: &crate::jobs::Jobs) {
     spawn_one(
         jobs,
         "badges-deployments",
+        &[wake::DEPLOYMENT],
         Duration::from_secs(30),
         pass.clone(),
         |p| Box::pin(async move { deployments::run(&p).await }),
@@ -651,6 +654,7 @@ pub fn spawn(state: &SharedState, jobs: &crate::jobs::Jobs) {
         spawn_one(
             jobs,
             "badges-sales",
+            &[wake::NFT, wake::SALES, wake::TRADES, wake::CATALOGUE],
             Duration::from_secs(60),
             pass.clone(),
             |p| Box::pin(async move { sales::run(&p).await }),
@@ -663,6 +667,7 @@ pub fn spawn(state: &SharedState, jobs: &crate::jobs::Jobs) {
     spawn_one(
         jobs,
         "badges-recount",
+        &[],
         Duration::from_secs(300),
         pass,
         |p| Box::pin(async move { recount::run(&p).await }),
@@ -675,24 +680,30 @@ type PassFuture = std::pin::Pin<Box<dyn Future<Output = anyhow::Result<u64>> + S
 fn spawn_one(
     jobs: &crate::jobs::Jobs,
     name: &'static str,
+    topics: &[&'static str],
     every: Duration,
     pass: Arc<Pass>,
     run: fn(Arc<Pass>) -> PassFuture,
 ) {
-    jobs.spawn_periodic_leased(
-        name,
-        crate::jobs::PeriodicCfg::every(every)
-            .with_jitter(every / 4)
-            .with_error_backoff(Duration::from_secs(600)),
-        move |ctx| {
-            let pass = pass.clone();
-            async move {
-                let written = run(pass).await?;
-                if written > 0 {
-                    ctx.progress(format!("{written} rows passed"));
-                }
-                Ok(())
+    let mut cfg = crate::jobs::PeriodicCfg::every(every)
+        .with_jitter(every / 4)
+        .with_error_backoff(Duration::from_secs(600));
+    for &topic in topics {
+        cfg = cfg.with_batched_wakes().with_wake(topic);
+    }
+    let handler = move |ctx: crate::jobs::JobContext| {
+        let pass = pass.clone();
+        async move {
+            let written = run(pass).await?;
+            if written > 0 {
+                ctx.progress(format!("{written} rows passed"));
             }
-        },
-    );
+            Ok(())
+        }
+    };
+    if topics.is_empty() {
+        jobs.spawn_periodic_leased(name, cfg, handler);
+    } else {
+        jobs.register_delivery(name, cfg, handler);
+    }
 }

@@ -7657,7 +7657,7 @@ mod tests {
     ) -> (T, std::time::Duration) {
         let (release, guard) = std::sync::mpsc::channel::<()>();
         let mut watchdog = tokio::task::spawn_blocking(move || {
-            guard.recv_timeout(std::time::Duration::from_secs(60))
+            guard.recv_timeout(crate::shared::test_wait::HANG_GUARD)
         });
         tokio::time::pause();
         let start = tokio::time::Instant::now();
@@ -7696,7 +7696,11 @@ mod tests {
                 (at + std::time::Duration::from_millis(1))
                     .saturating_duration_since(tokio::time::Instant::now())
             },
-            work,
+            // Keep SQL on the same real-time hang guard as the clock driver.
+            super::super::curation_attestation::TEST_SQL_DEADLINE.scope(
+                std::time::Instant::now() + crate::shared::test_wait::HANG_GUARD,
+                work,
+            ),
         )
         .await;
         for due in dues {
@@ -8278,10 +8282,10 @@ mod tests {
             } else if query.contains("block: { hash: $h }") || query.contains("_meta {") {
                 json!({ "_meta": meta() })
             } else {
-                let delay = chain.numbered_delay.load(Ordering::SeqCst);
-                if delay > 0 {
-                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-                }
+                chain
+                    .due
+                    .wait(chain.numbered_delay.load(Ordering::SeqCst))
+                    .await;
                 let mut out = serde_json::Map::new();
                 for part in query.split("b").skip(1) {
                     let Some(n) = part
@@ -10244,7 +10248,14 @@ mod tests {
         graph.numbered_delay.store(230, Ordering::SeqCst);
         chain.delay_ms.store(155, Ordering::SeqCst);
         let budget = Duration::from_millis(600);
-        repair_within(&pool, &rpc_url, &graph_url, 1000, usize::MAX, budget).await;
+        let attempt = async || {
+            on_replies(
+                &[&chain.due, &graph.due],
+                repair_within(&pool, &rpc_url, &graph_url, 1000, usize::MAX, budget),
+            )
+            .await
+        };
+        attempt().await;
         let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.curation_attestation_height")
             .fetch_one(&pool)
             .await
@@ -10255,7 +10266,7 @@ mod tests {
                 .execute(&pool)
                 .await
                 .unwrap();
-            repair_within(&pool, &rpc_url, &graph_url, 1000, usize::MAX, budget).await;
+            attempt().await;
         }
         assert_eq!(counts(&pool).await.rowless, 0);
     }

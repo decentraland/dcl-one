@@ -96,12 +96,18 @@ export function ShopCatalogueManaAmount({
   network = 'polygon',
   testId,
   size,
-  markSize
+  markSize,
+  wrap = false
 }: {
   wei: ManaWei
   network?: 'polygon' | 'ethereum'
   testId?: string
   size?: ShopCatalogueAmountSize
+  /**
+   * Lets a figure too long for its column (a resale's exact wei price) break onto more lines instead of running past
+   * it, so every digit stays readable. One line, as a price is drawn elsewhere, by default.
+   */
+  wrap?: boolean
   /**
    * The MANA mark's size where it differs from the figure's: Figma's table-cell price draws the 20px (`lg`) mark
    * beside a `sm` figure. The figure's own size by default.
@@ -117,6 +123,7 @@ export function ShopCatalogueManaAmount({
       className={`${styles.mana} shop-price__mana`}
       data-testid={testId || undefined}
       data-size={size}
+      data-wrap={wrap || undefined}
       title={tips ? undefined : title}
     >
       <ShopManaMark

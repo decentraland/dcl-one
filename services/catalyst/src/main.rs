@@ -378,26 +378,17 @@ enum CameraReelCommand {
 enum CommunitiesCommand {
     /// One pass of the upstream communities mirror (the `communities-mirror`
     /// job of `COMMUNITIES_MIRROR_UPSTREAM`, on demand): pages the upstream
-    /// public listing into `social.communities` as read-only mirrored rows
-    /// (no local roles; writes on them answer 403), resuming an interrupted
+    /// public listing into `social.communities` as mirrored rows. Join and
+    /// leave are local; other writes answer 409. It resumes an interrupted
     /// pass, and prints the outcome as JSON. A complete pass deactivates the
     /// mirrored communities not listed for `--grace-secs`. Not behind
     /// SOCIAL_WRITES_ENABLED: a mirror is not local authority.
     Mirror {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
-        #[arg(
-            long,
-            env = "COMMUNITIES_UPSTREAM_URL",
-            default_value = "https://social-api.decentraland.org"
-        )]
+        /// Social API base URL for the public listing. The mirror posture supplies a default.
+        #[arg(long, env = "COMMUNITIES_UPSTREAM_URL")]
         upstream_url: String,
-        #[arg(
-            long,
-            env = "COMMUNITIES_MIRROR_THUMBNAIL_URL",
-            default_value = "https://assets-cdn.decentraland.org"
-        )]
-        thumbnail_url: String,
         #[arg(long, default_value_t = 7200)]
         grace_secs: u64,
     },
@@ -1279,7 +1270,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 CommunitiesCommand::Mirror {
                     database_url,
                     upstream_url,
-                    thumbnail_url,
                     grace_secs,
                 },
         } => {
@@ -1288,8 +1278,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let cfg = mirror::MirrorConfig {
                 source: explore::MirrorSource::checked(&upstream_url, &[])
                     .context("COMMUNITIES_UPSTREAM_URL")?,
-                thumbnail_base: explore::MirrorSource::checked(&thumbnail_url, &[])
-                    .context("COMMUNITIES_MIRROR_THUMBNAIL_URL")?,
                 interval: std::time::Duration::from_secs(grace_secs),
             };
             let pool = db::connect_pool(

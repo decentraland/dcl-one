@@ -5916,6 +5916,20 @@ async fn a_rewind_fails_profile_ownership_until_the_refill_publishes() {
             ),
             "pass {refill_passes}: a profile read fails, never an empty inventory"
         );
+        let (source, why) = nft_refusal(&db.pool).await;
+        assert_eq!(source, super::Source::NftIndex, "nothing is owed: {why}");
+        assert!(why.contains("rewound after a reorg"), "{why}");
+        if refill_passes == 0 {
+            let (code, body) = get_json(
+                &super::router(st.clone()),
+                &format!("/lambdas/users/{ALICE}/emotes"),
+            )
+            .await;
+            assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(body["source"], "nft-index");
+            assert_eq!(body["message"], why);
+            assert_eq!(body["configure"], "MARKETPLACE_NFT_INDEX_ENABLED");
+        }
         let outcome = pass(&st, &url, &NftIndex::new(ChainNet::Matic)).await;
         refill_passes += 1;
         if outcome.published {
@@ -6070,6 +6084,42 @@ impl LateAdmission {
     }
 }
 
+/// The source and message of the matic nft index's refusal of a profile read.
+async fn nft_refusal(pool: &PgPool) -> (super::Source, String) {
+    let mut conn = pool.acquire().await.unwrap();
+    match super::owned_items::check(
+        &mut conn,
+        nft_index::Catalogue::Mainnet,
+        &[ChainNet::Matic],
+        super::owned_items::Rule::Complete,
+        super::owned_items::Naming::Ownership,
+        chrono::Utc::now(),
+    )
+    .await
+    {
+        Err(super::owned_items::ReadError::NotReady(source, why)) => (source, why),
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+const OWED_BACKFILL: &str = "the matic nft index is not published: a late collection's backfill is owed (it publishes when the backfill folds)";
+
+async fn assert_backfill_503(st: &SharedState) {
+    let (code, body) = get_json(
+        &super::router(st.clone()),
+        &format!("/lambdas/users/{ALICE}/emotes"),
+    )
+    .await;
+    assert_eq!(
+        (code, body),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({ "error": "Service Unavailable", "message": OWED_BACKFILL, "source": "nft-index" })
+        ),
+        "backfill refusal omits the configure hint"
+    );
+}
+
 /// The pass that takes in a late collection holds its fold: the standing
 /// publication, which never held that collection, keeps serving, and the
 /// next pass backfills, folds both passes and publishes.
@@ -6186,6 +6236,11 @@ async fn a_held_fold_is_withdrawn_once_its_publication_is_past_the_ready_window(
         t.read(super::owned_items::Rule::Complete).await,
         Err(super::owned_items::ReadError::NotReady(..))
     ));
+    assert_eq!(
+        nft_refusal(&t.db.pool).await,
+        (super::Source::NftIndexBackfill, OWED_BACKFILL.to_string())
+    );
+    assert_backfill_503(&t.st).await;
 
     assert!(pass(&t.st, &t.url, &t.ix).await.published);
     t.assert_all_owned().await;
@@ -6551,6 +6606,24 @@ async fn a_backfill_lane_that_writes_rows_withdraws_the_publication() {
     );
     lanes(filled).await;
     assert_eq!(marker().await, (None, None), "a window with rows clears it");
+    assert_eq!(
+        nft_refusal(&db.pool).await,
+        (super::Source::NftIndexBackfill, OWED_BACKFILL.to_string()),
+        "the refold the lane owes is named"
+    );
+
+    assert_backfill_503(&st).await;
+
+    // Leave a single refold on a watch without a backfill range.
+    sqlx::query(
+        "UPDATE shop.nft_contract SET refold_owed = (contract_address = $1 AND backfill_from_block IS NULL)
+         WHERE network = 'matic'",
+    )
+    .bind(c1)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_backfill_503(&st).await;
     db.drop().await;
 }
 

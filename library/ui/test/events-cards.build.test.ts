@@ -1268,6 +1268,40 @@ describe('when the Events cards page opens on a touch screen', () => {
     await session.send('Emulation.clearDeviceMetricsOverride')
   })
 
+  it.each([360, 390, 1024])(
+    'keeps the decorative icon out of the visible live actions at %ipx',
+    async (width) => {
+      const errorStart = session.runtimeErrors.length
+      await session.send('Emulation.setDeviceMetricsOverride', {
+        width,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: true
+      })
+      await session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 })
+      await session.navigate(server.resolvedUrls!.local[0]!)
+      await session.send('Page.bringToFront')
+      await expect
+        .poll(() => evaluate(`document.querySelectorAll('[data-live-fallback] article').length`))
+        .toBe(1)
+      for (const selector of [LIVE_NOW_CARD, '[data-live-fallback] article']) {
+        const card = await evaluate<{ hidden: string; painted: boolean; share: number }>(`(() => {
+          const root = document.querySelector(${JSON.stringify(selector)})
+          const decor = root.querySelector('[class*="decor"]')
+          return {
+            hidden: decor.getAttribute('aria-hidden'),
+            painted: decor.checkVisibility({ opacityProperty: true }),
+            share: root.querySelector('button[aria-label*="Share"]').getBoundingClientRect().width
+          }
+        })()`)
+        expect(card.share).toBeGreaterThan(0)
+        expect(card.hidden).toBe('true')
+        expect(card.painted).toBe(false)
+      }
+      expect(session.runtimeErrors.slice(errorStart)).toEqual([])
+    }
+  )
+
   it.each([360, 390])(
     'should open both compact covers by touch and keep card actions separate at %ipx',
     async (width) => {

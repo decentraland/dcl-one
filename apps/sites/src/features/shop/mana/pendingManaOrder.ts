@@ -1,16 +1,23 @@
-// The card order a Buy MANA dialog left on its way, kept in this browser so the page can go on following it after the
-// dialog closes, across reloads and tabs: one record per wallet, in localStorage. The dialog writes it when it starts
+// The card order a Buy MANA or Buy ETH dialog left on its way, kept in this browser so the page can go on following it
+// after the dialog closes, across reloads and tabs: one record per wallet and currency, in localStorage. The dialog writes it when it starts
 // following an order; whoever sees the order end (the dialog or the page's notice) removes it. Also: which surface of
 // which tab reads the order (one per browser), and which Buy MANA dialogs are open on the page.
 
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 
-import { TRANSAK_FOLLOW_MS, TRANSAK_MAX_BACKOFF_POLLS, isTransakOrderId, type TransakNetwork } from "@shop/checkout/lib/transak";
+import { TRANSAK_FOLLOW_MS, TRANSAK_MAX_BACKOFF_POLLS, isTransakOrderId, type TransakCurrency, type TransakNetwork } from "@shop/checkout/lib/transak";
 
 import type { TransakFollowHint } from "./followTransakOrder";
 
-/** The record's key, before the wallet's lowercased address. */
+/** The MANA record's key, before the wallet's lowercased address. */
 export const PENDING_MANA_ORDER_PREFIX = "dcl-shop-buy-mana-pending:";
+
+/**
+ * The records' keys. The currency is in the key alone: a tab on an older build ignores a field it doesn't know, and would
+ * read an ETH order as MANA, but it never looks at another key. No prefix starts with another: they are matched with
+ * `startsWith`.
+ */
+const PENDING_PREFIX: Record<TransakCurrency, string> = { MANA: PENDING_MANA_ORDER_PREFIX, ETH: "dcl-shop-buy-eth-pending:" };
 
 export type PendingManaOrder = {
   orderId: string;
@@ -22,8 +29,12 @@ export type PendingManaOrder = {
   hint: TransakFollowHint;
 };
 
-/** One key per wallet, whatever the case the entry spells the address in. */
-export const pendingManaOrderKey = (account: string) => PENDING_MANA_ORDER_PREFIX + account.toLowerCase();
+/** One key per wallet and currency, whatever the case the entry spells the address in. */
+export const pendingManaOrderKey = (account: string, currency: TransakCurrency = "MANA") => PENDING_PREFIX[currency] + account.toLowerCase();
+
+/** The currency whose record `key` holds, or null for any other key. */
+const currencyOfKey = (key: string): TransakCurrency | null =>
+  key.startsWith(PENDING_PREFIX.MANA) ? "MANA" : key.startsWith(PENDING_PREFIX.ETH) ? "ETH" : null;
 
 /** Whether `record`'s follow window is still open at `now`. */
 export const isPendingManaOrderLive = (record: PendingManaOrder, now = Date.now(), followMs = TRANSAK_FOLLOW_MS) =>
@@ -37,8 +48,11 @@ function storage(): Storage | null {
   }
 }
 
-/** A stored record, or null for anything that isn't a well-formed one (a started time in the future included). */
-export function parsePendingManaOrder(raw: string | null | undefined, now = Date.now()): PendingManaOrder | null {
+/**
+ * A stored record, or null for anything that isn't a well-formed one (a started time in the future, or an ETH order
+ * anywhere but on Ethereum, included).
+ */
+export function parsePendingManaOrder(raw: string | null | undefined, now = Date.now(), currency: TransakCurrency = "MANA"): PendingManaOrder | null {
   if (!raw) return null;
   let value: unknown;
   try {
@@ -49,7 +63,7 @@ export function parsePendingManaOrder(raw: string | null | undefined, now = Date
   if (!value || typeof value !== "object") return null;
   const { v, orderId, network, startedAt, hint } = value as Record<string, unknown>;
   if (v !== 1 || !isTransakOrderId(orderId)) return null;
-  if (network !== "ethereum" && network !== "polygon") return null;
+  if (network !== "ethereum" && (network !== "polygon" || currency === "ETH")) return null;
   if (typeof startedAt !== "number" || !Number.isFinite(startedAt) || startedAt > now) return null;
   if (hint !== null && hint !== "failed" && hint !== "cancelled" && hint !== "closed") return null;
   return { orderId, network, startedAt, hint };
@@ -62,7 +76,7 @@ const notify = () => listeners.forEach((listener) => listener());
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   const fromAnotherTab = (event: StorageEvent) => {
-    if (event.key === null || event.key.startsWith(PENDING_MANA_ORDER_PREFIX)) listener();
+    if (event.key === null || currencyOfKey(event.key) !== null) listener();
   };
   window.addEventListener("storage", fromAnotherTab);
   return () => {
@@ -71,42 +85,43 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-function readRaw(account: string): string | null {
+function readRaw(account: string, currency: TransakCurrency): string | null {
   try {
-    return storage()?.getItem(pendingManaOrderKey(account)) ?? null;
+    return storage()?.getItem(pendingManaOrderKey(account, currency)) ?? null;
   } catch {
     return null;
   }
 }
 
 /** `account`'s record, or null. */
-export function readPendingManaOrder(account: string): PendingManaOrder | null {
-  return parsePendingManaOrder(readRaw(account));
+export function readPendingManaOrder(account: string, currency: TransakCurrency = "MANA"): PendingManaOrder | null {
+  return parsePendingManaOrder(readRaw(account, currency), Date.now(), currency);
 }
 
 /**
- * Keeps `record` as `account`'s order on its way, replacing any earlier one. Records of other wallets whose window has
- * passed (or that aren't well-formed) are swept on the way, and so are lapsed leases on reading an order (a tab closed
+ * Keeps `record` as `account`'s order on its way, replacing any earlier one of that currency. Other records, of either
+ * currency, whose window has passed (or that aren't well-formed) are swept on the way, and so are lapsed leases on reading an order (a tab closed
  * while it held one), so a wallet never signed into again leaves nothing behind. A browser that refuses storage keeps
  * nothing: the follow then lasts as long as the dialog.
  */
-export function writePendingManaOrder(account: string, record: PendingManaOrder): void {
+export function writePendingManaOrder(account: string, record: PendingManaOrder, currency: TransakCurrency = "MANA"): void {
   const store = storage();
   if (!store) return;
-  const key = pendingManaOrderKey(account);
+  const key = pendingManaOrderKey(account, currency);
   const raw = JSON.stringify({ v: 1, ...record });
   try {
     const now = Date.now();
     for (let index = store.length - 1; index >= 0; index -= 1) {
       const other = store.key(index);
       if (!other) continue;
-      if (other.startsWith(MANA_FOLLOWER_PREFIX)) {
+      if (isFollowerKey(other)) {
         const lease = parseFollower(store.getItem(other));
         if (!lease || lease.until <= now) store.removeItem(other);
         continue;
       }
-      if (other === key || !other.startsWith(PENDING_MANA_ORDER_PREFIX)) continue;
-      const kept = parsePendingManaOrder(store.getItem(other), now);
+      const kind = currencyOfKey(other);
+      if (other === key || kind === null) continue;
+      const kept = parsePendingManaOrder(store.getItem(other), now, kind);
       if (!kept || !isPendingManaOrderLive(kept, now)) store.removeItem(other);
     }
     if (store.getItem(key) === raw) return;
@@ -118,31 +133,33 @@ export function writePendingManaOrder(account: string, record: PendingManaOrder)
 }
 
 /**
- * Removes `account`'s record, and the lease on reading it. With `orderId`, only while the record is still that order's:
+ * Removes `account`'s record of that currency, and the lease on reading it. With `orderId`, only while the record is still that order's:
  * an order another tab started since is left alone.
  */
-export function clearPendingManaOrder(account: string, orderId?: string): void {
+export function clearPendingManaOrder(account: string, orderId?: string, currency: TransakCurrency = "MANA"): void {
   const store = storage();
   if (!store) return;
   try {
-    const key = pendingManaOrderKey(account);
+    const key = pendingManaOrderKey(account, currency);
     const raw = store.getItem(key);
     if (raw === null) return;
-    const record = parsePendingManaOrder(raw);
+    const record = parsePendingManaOrder(raw, Date.now(), currency);
     if (orderId !== undefined && record && record.orderId !== orderId) return;
     store.removeItem(key);
-    store.removeItem(manaFollowerKey(account));
+    store.removeItem(manaFollowerKey(account, currency));
   } catch {
     return;
   }
   notify();
 }
 
-/** The read lease's key, before the wallet's lowercased address. */
-const MANA_FOLLOWER_PREFIX = "dcl-shop-buy-mana-follower:";
+/** The read leases' keys, before the wallet's lowercased address: a MANA and an ETH order are followed side by side. */
+const FOLLOWER_PREFIX: Record<TransakCurrency, string> = { MANA: "dcl-shop-buy-mana-follower:", ETH: "dcl-shop-buy-eth-follower:" };
 
-/** One key per wallet, as the record's. */
-export const manaFollowerKey = (account: string) => MANA_FOLLOWER_PREFIX + account.toLowerCase();
+const isFollowerKey = (key: string) => key.startsWith(FOLLOWER_PREFIX.MANA) || key.startsWith(FOLLOWER_PREFIX.ETH);
+
+/** One key per wallet and currency, as the record's. */
+export const manaFollowerKey = (account: string, currency: TransakCurrency = "MANA") => FOLLOWER_PREFIX[currency] + account.toLowerCase();
 
 /** Which surface of which tab reads a wallet's order, until when (epoch ms). `by` is null for a lease without one. */
 type ManaFollower = { orderId: string; tab: string; by: ManaFollowerKind | null; until: number };
@@ -199,12 +216,12 @@ export function claimManaFollow(
   orderId: string,
   by: ManaFollowerKind,
   holdMs: number,
-  { tab = THIS_TAB, now = Date.now() }: { tab?: string; now?: number } = {},
+  { tab = THIS_TAB, now = Date.now(), currency = "MANA" }: { tab?: string; now?: number; currency?: TransakCurrency } = {},
 ): boolean {
   const store = storage();
   if (!store) return true;
   try {
-    const key = manaFollowerKey(account);
+    const key = manaFollowerKey(account, currency);
     const held = parseFollower(store.getItem(key));
     const own = held !== null && held.tab === tab && held.by === by;
     if (by === "notice" && held && held.orderId === orderId && !own && isLiveLease(held, now)) return false;
@@ -220,11 +237,11 @@ export function claimManaFollow(
  * once. Only the surface that holds a lease gives it up: a notice that stops as its tab's dialog opens leaves the
  * dialog's fresh lease alone, so no other window reads while that dialog follows.
  */
-export function releaseManaFollow(account: string, orderId: string, by: ManaFollowerKind, { tab = THIS_TAB }: { tab?: string } = {}): void {
+export function releaseManaFollow(account: string, orderId: string, by: ManaFollowerKind, { tab = THIS_TAB, currency = "MANA" }: { tab?: string; currency?: TransakCurrency } = {}): void {
   const store = storage();
   if (!store) return;
   try {
-    const key = manaFollowerKey(account);
+    const key = manaFollowerKey(account, currency);
     const held = parseFollower(store.getItem(key));
     if (held && held.orderId === orderId && held.tab === tab && held.by === by) store.removeItem(key);
   } catch {
@@ -237,11 +254,11 @@ export function releaseManaFollow(account: string, orderId: string, by: ManaFoll
  * a read, before it acts on an end: if its lease lapsed while it read and another surface took it, that one acts. A
  * browser that refuses storage shares no lease, so there every follower holds its own.
  */
-export function holdsManaFollow(account: string, orderId: string, by: ManaFollowerKind, { tab = THIS_TAB }: { tab?: string } = {}): boolean {
+export function holdsManaFollow(account: string, orderId: string, by: ManaFollowerKind, { tab = THIS_TAB, currency = "MANA" }: { tab?: string; currency?: TransakCurrency } = {}): boolean {
   const store = storage();
   if (!store) return true;
   try {
-    const held = parseFollower(store.getItem(manaFollowerKey(account)));
+    const held = parseFollower(store.getItem(manaFollowerKey(account, currency)));
     return held !== null && held.orderId === orderId && held.tab === tab && held.by === by;
   } catch {
     return true;
@@ -249,23 +266,24 @@ export function holdsManaFollow(account: string, orderId: string, by: ManaFollow
 }
 
 /**
- * `account`'s record as it changes, in this tab and in others. A stored value that isn't a well-formed record is
+ * `account`'s record of that currency as it changes, in this tab and in others. A stored value that isn't a well-formed record is
  * removed. The window isn't checked here: whoever shows the record decides what a passed window means.
  */
-export function usePendingManaOrder(account: string | null): PendingManaOrder | null {
+export function usePendingManaOrder(account: string | null, currency: TransakCurrency = "MANA"): PendingManaOrder | null {
   const raw = useSyncExternalStore(
     subscribe,
-    () => (account ? readRaw(account) : null),
+    () => (account ? readRaw(account, currency) : null),
     () => null,
   );
-  const record = useMemo(() => parsePendingManaOrder(raw), [raw]);
+  const record = useMemo(() => parsePendingManaOrder(raw, Date.now(), currency), [raw, currency]);
   useEffect(() => {
-    if (account && raw !== null && record === null) clearPendingManaOrder(account);
-  }, [account, raw, record]);
+    if (account && raw !== null && record === null) clearPendingManaOrder(account, undefined, currency);
+  }, [account, raw, record, currency]);
   return record;
 }
 
-// The Buy MANA dialogs open on this page. While one is, it follows its own order, so the page's notice doesn't.
+// The Buy MANA and Buy ETH dialogs open on this page. While one is, it follows its own order, so the page's notice
+// doesn't; and neither currency's end opens over it.
 let openDialogs = 0;
 const dialogListeners = new Set<() => void>();
 const notifyDialogs = () => dialogListeners.forEach((listener) => listener());
