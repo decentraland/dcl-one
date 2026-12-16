@@ -93,6 +93,11 @@ export type ShopEthereumSendProps = {
   onTryAgain?: () => void
   /** `unconfirmed` only, while there is no `onTryAgain`: look for the transaction again. */
   onCheckAgain?: () => void
+  /**
+   * `unconfirmed` only, once Ethereum no longer knows the transaction and the item isn't on sale any more, so there is
+   * nothing to try again: stop showing the purchase.
+   */
+  onDismiss?: () => void
   /** `complete` only: open My Items. Without it the purchase complete offers only Continue shopping. */
   onMyItems?: () => void
   /** ETH/USD: the new fee shows about what it is in USD. */
@@ -205,6 +210,7 @@ function Body({
   changed,
   onTryAgain,
   onCheckAgain,
+  onDismiss,
   onMyItems,
   usd,
   onClose
@@ -347,13 +353,19 @@ function Body({
       <Status art={<GeneralTime size={40} aria-hidden="true" focusable="false" />}>
         {onTryAgain
           ? "Ethereum doesn't have your purchase anymore, so it probably won't go through. If you try again, the new purchase takes its place: you can't be charged for both."
-          : "Ethereum hasn't confirmed your purchase yet. It can still go through: check Etherscan before trying again."}
+          : onDismiss
+            ? "Ethereum doesn't have your purchase anymore, so it probably won't go through. It's no longer on sale here, so there is nothing to try again."
+            : "Ethereum hasn't confirmed your purchase yet. It can still go through: check Etherscan before trying again."}
       </Status>
       <div className={dialog.action}>
         <Explorer txUrl={txUrl} />
         {onTryAgain ? (
           <Button size="lg" className={dialog.wide} onClick={onTryAgain}>
             Try again
+          </Button>
+        ) : onDismiss ? (
+          <Button size="lg" className={dialog.wide} onClick={onDismiss}>
+            Dismiss
           </Button>
         ) : onCheckAgain ? (
           <Button size="lg" className={dialog.wide} onClick={onCheckAgain}>

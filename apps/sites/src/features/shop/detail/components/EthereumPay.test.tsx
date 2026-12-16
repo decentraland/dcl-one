@@ -36,7 +36,7 @@ const REVIEW = { spender: "the Marketplace", price: 120n * MANA, approve: 120n *
 const acts = () => ({ refresh: vi.fn(), confirm: vi.fn(), confirmFee: vi.fn() });
 let did: ReturnType<typeof acts>;
 const show = (over: Partial<EthereumPurchaseView> = {}) => {
-  hook.view = { funds: FUNDS, review: REVIEW, usd: undefined, send: null, tryAgain: null, lost: false, historyBlocked: false, txUrl: null, mustStayOpen: false, busy: false, ...did, ...over };
+  hook.view = { funds: FUNDS, review: REVIEW, usd: undefined, send: null, tryAgain: null, lost: false, waitsForAnother: false, historyBlocked: false, txUrl: null, mustStayOpen: false, busy: false, ...did, ...over };
 };
 
 const LISTING: NonNullable<Props["listing"]> = { tradeId: null, chainId: 1, contractAddress: net.land, tokenId: "42", price: (120n * MANA) as ManaWei, quoted: (120n * MANA) as ManaWei, orderId: "order-1", marketplaceAddress: LEGACY_MARKETPLACE[1]!.address };
@@ -329,6 +329,27 @@ describe("EthereumPay", () => {
       await waitFor(() => expect(screen.getByTestId("ethereum-notice")).toHaveAttribute("data-reason", "listing-unread"));
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
       await waitFor(() => expect(loadTrade).toHaveBeenCalledTimes(2));
+    });
+  });
+
+  describe("when another purchase of the account is on its way", () => {
+    it.each([
+      ["before its review", null],
+      ["as it is sent", { kind: "failed", reason: "rejected", steps: [{ step: "buy", state: "waiting" }] }],
+    ])("should say so %s, with nothing to confirm, and look again when asked", (_when, send) => {
+      show({ funds: "checking", review: null, send: send as EthereumPurchaseView["send"], waitsForAnother: true });
+      mount();
+      expect(screen.getByTestId("ethereum-notice")).toHaveAttribute("data-reason", "waits");
+      expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
+      did.refresh.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      expect(did.refresh).toHaveBeenCalledOnce();
+    });
+
+    it("should still say what a step of this one cost", () => {
+      show({ review: null, waitsForAnother: true, send: { kind: "failed", reason: "rejected", steps: [{ step: "approve", state: "confirmed", fee: 1n }, { step: "buy", state: "waiting" }] } });
+      mount();
+      expect(screen.getByTestId("ethereum-send")).toHaveTextContent("MANA authorized");
     });
   });
 

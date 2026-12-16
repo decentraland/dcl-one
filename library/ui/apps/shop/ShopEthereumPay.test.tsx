@@ -891,6 +891,15 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
     expect(onCheckAgain).toHaveBeenCalledOnce()
   })
 
+  it('should offer to dismiss a purchase Ethereum no longer knows when nothing is on sale to try again', () => {
+    const onDismiss = vi.fn()
+    render(<ShopEthereumSend state={{ kind: 'unconfirmed' }} onDismiss={onDismiss} onCheckAgain={noop} onClose={noop} />)
+    expect(screen.getByTestId('ethereum-send')).toHaveTextContent("It's no longer on sale here")
+    expect(screen.queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(onDismiss).toHaveBeenCalledOnce()
+  })
+
   it('should not confirm a new fee once the listing changed', () => {
     const onConfirmFee = vi.fn()
     render(

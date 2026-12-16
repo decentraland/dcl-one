@@ -21,6 +21,8 @@ export type ShopEthereumNoticeReason =
   | 'unsupported'
   /** Paying on Ethereum was switched off, or the account's session ended. */
   | 'off'
+  /** Another purchase of the account is on its way: this one waits until it ends. */
+  | 'waits'
 
 export type ShopEthereumNoticeProps = {
   reason: ShopEthereumNoticeReason
@@ -39,13 +41,16 @@ const TEXT: Record<ShopEthereumNoticeReason, string> = {
     "This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see what is on sale now. Nothing was sent.",
   'not-in-mana': "This listing isn't priced in MANA, so it can't be bought here.",
   unsupported: "This listing can't be bought with an email account.",
-  off: "Paying on Ethereum with an email account isn't available right now. Nothing was sent."
+  off: "Paying on Ethereum with an email account isn't available right now. Nothing was sent.",
+  waits: 'Ethereum is still confirming it. You can buy this one once it ends. Nothing was sent for this one.'
 }
+
+const titleOf = (reason: ShopEthereumNoticeReason) => (reason === 'waits' ? 'Another purchase is on its way' : "Can't buy this here")
 
 /** A purchase on Ethereum that can't start, or can't go on. */
 export function ShopEthereumNotice({ reason, onRetry, onClose, returnFocusRef }: ShopEthereumNoticeProps) {
   return (
-    <Modal layout="titled" title="Can't buy this here" onClose={onClose} returnFocusRef={returnFocusRef}>
+    <Modal layout="titled" title={titleOf(reason)} onClose={onClose} returnFocusRef={returnFocusRef}>
       <div className={dialog.column} data-testid="ethereum-notice" data-reason={reason}>
         <div className={dialog.group}>
           <GeneralWarning size={40} aria-hidden="true" focusable="false" />
@@ -56,7 +61,7 @@ export function ShopEthereumNotice({ reason, onRetry, onClose, returnFocusRef }:
         <div className={dialog.action}>
           {onRetry ? (
             <Button size="lg" className={dialog.wide} onClick={onRetry}>
-              Try again
+              {reason === 'waits' ? 'Check again' : 'Try again'}
             </Button>
           ) : null}
           {/* "Done", not "Close": the title bar's close already has that name. */}

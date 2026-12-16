@@ -261,7 +261,9 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean 
   if (purchase && purchase.kind !== "kept" && account && !view.send && venueOf(purchase, account, chain) === null)
     return <ShopEthereumNotice reason="unsupported" onClose={onClose} />;
   // Nothing was sent: with a step gone through, the failed screen says what it cost.
-  if (view.historyBlocked && view.send?.kind === "failed" && view.send.steps.every((step) => step.state === "waiting")) return <ShopEthereumNotice reason="history" onRetry={view.refresh} onClose={onClose} />;
+  const nothingSent = view.send?.kind === "failed" && view.send.steps.every((step) => step.state === "waiting");
+  if (view.historyBlocked && nothingSent) return <ShopEthereumNotice reason="history" onRetry={view.refresh} onClose={onClose} />;
+  if (view.waitsForAnother && (view.send === null || nothingSent)) return <ShopEthereumNotice reason="waits" onRetry={view.refresh} onClose={onClose} />;
   if (funding.dialog) return funding.dialog;
   if (view.send)
     return (
