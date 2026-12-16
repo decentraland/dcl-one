@@ -28,6 +28,9 @@ import {
   MenusSettings,
   MenusShare,
   GeneralStar,
+  MapAll,
+  MapMusic,
+  MapSocial,
   ButtonDownload,
   CreditsButton,
   JumpInCTA,
@@ -698,7 +701,7 @@ export const actionEntries: GalleryEntry[] = [
       {
         id: 'variants',
         title:
-          'Light and dark, at rest, selected, and selected with a clear button; then dark pills with the plain label',
+          'Light and dark, at rest, selected, and selected with a clear button; then icon pills, and dark pills with the plain label',
         render: () => (
           <div className={layout.rows}>
             <div className={layout.strip}>
@@ -721,6 +724,11 @@ export const actionEntries: GalleryEntry[] = [
                 icon={<GeneralStar size={24} aria-hidden="true" />}
                 selected
               />
+            </div>
+            <div className={layout.strip}>
+              <Chip variant="pill" label="all" icon={<MapAll size={24} />} selected />
+              <Chip variant="pill" label="social" icon={<MapSocial size={24} />} />
+              <Chip variant="pill" label="music" icon={<MapMusic size={24} />} />
             </div>
             <div className={layout.strip}>
               <Chip variant="dark" labelStyle="plain" label="All" selected />

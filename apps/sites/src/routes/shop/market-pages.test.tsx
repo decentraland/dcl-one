@@ -11,7 +11,8 @@ import { manaRateQueryOptions } from "@dcl/one-ui/apps/shop/checkout/lib/mana-ra
 import { resetArchivedBidsForTests } from "@/features/shop/market/store/archivedBids";
 import { FIXTURE_NOW, LEGACY_BID_ROW, MADE_BIDS, MANA, nftRow, OWNED_NAMES, OWNED_WEARABLES, RECEIVED_BIDS } from "@/features/shop/market/fixtures";
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
-import { fakeChain, fakeWallet, PENDING, STALL, type FakeRoute } from "@/features/shop/market/testing";
+import type { Bid } from "@shop/market/lib/api";
+import { fakeChain, fakeWallet, legacyBidStub, PENDING, STALL, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop, testIdentity } from "./market-test-harness";
 import { createBidTrade } from "@/features/shop/market/lib/trades";
 import { resetShopQueries } from "@shop/discovery/queryCache";
@@ -51,9 +52,10 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
-function chain(overrides: { approved?: boolean; balance?: bigint | (() => bigint | typeof STALL); allowance?: bigint } = {}) {
+function chain(overrides: { legacy?: Bid; approved?: boolean; balance?: bigint | (() => bigint | typeof STALL); allowance?: bigint } = {}) {
   restoreChain = fakeChain({
     contracts: {
+      ...legacyBidStub(overrides.legacy ?? LEGACY_BID_ROW),
       [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
       [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" || fn === "globalMinters" ? (overrides.approved ?? true) : 0n) },
       [MANA_POLYGON]: {
@@ -1319,18 +1321,20 @@ describe("Accept a bid", () => {
 
   /** The owner's offers page with one bid, by hand or from a link to it. */
   async function offersWith(over: Record<string, unknown>, linked = false) {
+    let read = 0;
     const wallet = fakeWallet();
-    chain();
     const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
     const bid = { ...LEGACY_BID_ROW, seller: wallet.address, ...over };
+    chain({ legacy: bid });
     mountShop({
       path: `/shop/token/${BOOK.collection}/105312/bids${linked ? `?bid=${bid.id}` : ""}`,
       who: "web3",
       wallet,
-      routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [bid], total: 1 } } }) }],
+      routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => (read++, { body: { ok: true, data: { results: [bid], total: 1 } } }) },
+        { method: "GET", path: /^\/v1\/trades\/t-gone$/, reply: () => ({ status: 404, body: { ok: false, message: "Trade not found" } }) }],
     });
     const row = (await screen.findByTestId("shop-token-bid")).closest("tr")!;
-    return { wallet, row };
+    return { wallet, row, reads: () => read };
   }
 
   it.each([
@@ -1366,6 +1370,19 @@ describe("Accept a bid", () => {
     );
     expect(within(confirm).getByRole("link", { name: `Decentraland Marketplace ${version} (opens in a new tab)` })).toHaveAttribute("href", `${explorer}/address/${contract.toLowerCase()}`);
     expect(wallet.sent).toEqual([]);
+  });
+
+  it("says an offer isn't open any more when it is gone, and reads the offers again", async () => {
+    const { wallet, row, reads } = await offersWith({ tradeId: "t-gone", tradeContractAddress: MARKET });
+    fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
+    const confirm = await screen.findByTestId("shop-accept-confirm");
+    const typed = within(confirm).getByLabelText("Confirm the price") as HTMLInputElement;
+    fireEvent.change(typed, { target: { value: typed.placeholder } });
+    const before = reads();
+    fireEvent.click(within(confirm).getByRole("button", { name: "Proceed" }));
+    expect(await within(confirm).findByText("This offer isn't open any more, so nothing was sent.")).toBeInTheDocument();
+    await waitFor(() => expect(reads()).toBe(before + 1));
+    expect([wallet.sent, wallet.signed]).toEqual([[], []]);
   });
 
   it("says nothing of an approval for a legacy offer, which needs none", async () => {

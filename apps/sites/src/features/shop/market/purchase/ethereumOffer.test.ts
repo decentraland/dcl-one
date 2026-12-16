@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ShopApiError } from "@shop/api/client";
 import { TurnTakenError, type Turn } from "../ethereum/lock";
 import type { TradeCreation } from "../lib/trades";
-import { OfferStoppedError, sendAgain, sendEthereumOffer, type EthereumOfferSteps } from "./ethereumOffer";
+import { OfferStoppedError, sendAgain, sendEthereumOffer, type EthereumOfferSteps, type HeldOffer } from "./ethereumOffer";
 
 const TRADE = { signature: "0xsigned" } as unknown as TradeCreation;
 const refused = (status: number) => new ShopApiError("no", status, "/v1/trades");
@@ -74,6 +74,14 @@ describe("sendEthereumOffer", () => {
     for (const step of never) expect(did).not.toContain(step);
   });
 
+  it("should read no allowance once the dialog closed during the second check", async () => {
+    let checks = 0;
+    const { all, did, close } = steps();
+    const check = async () => void (++checks === 2 && close());
+    await expect(sendEthereumOffer({ ...all, check })).rejects.toThrow("closed");
+    expect(did).not.toContain("covered");
+  });
+
   it("should leave it unsure when no answer came, and say what the node refused", async () => {
     const lost = steps({ post: async () => Promise.reject(new Error("network")) });
     expect(await sendEthereumOffer(lost.all)).toEqual({ kind: "unsure", trade: TRADE });
@@ -93,35 +101,66 @@ describe("sendEthereumOffer", () => {
 describe("sendAgain", () => {
   it("should post nothing when the dialog closed while it was looked for, as another tab may have the turn by then", async () => {
     const { all, did, close } = steps();
-    let found!: (out: boolean) => void;
-    const again = sendAgain({ ...all, trade: TRADE, isOut: () => new Promise<boolean>((resolve) => (found = resolve)) });
+    let found!: (held: HeldOffer) => void;
+    const again = sendAgain({ ...all, trade: TRADE, held: () => new Promise<HeldOffer>((resolve) => (found = resolve)) });
     await vi.waitFor(() => expect(found).toBeDefined());
     close();
-    found(false);
+    found("none");
     await expect(again).rejects.toThrow("closed");
     expect(did).toEqual(["turn", "turn ends"]);
   });
 
-  const again = (isOut: boolean, post = vi.fn(async () => ({}))) => {
+  const again = (held: HeldOffer | HeldOffer[], post = vi.fn(async () => ({}))) => {
     const { all, did } = steps();
-    return { post, did, end: sendAgain({ ...all, trade: TRADE, isOut: async () => isOut, post }) };
+    return { post, did, end: sendAgain({ ...all, trade: TRADE, held: async () => (Array.isArray(held) ? held.shift()! : held), post }) };
   };
 
   it("should post the same signed offer once more when it isn't out", async () => {
-    const { post, did, end } = again(false);
+    const { post, did, end } = again("none");
     expect(await end).toEqual({ kind: "sent" });
     expect(post).toHaveBeenCalledExactlyOnceWith(TRADE);
     expect(did).not.toContain("sign");
   });
 
   it("should post nothing when it is out", async () => {
-    const { post, end } = again(true);
+    const { post, end } = again("this");
     expect(await end).toEqual({ kind: "sent" });
     expect(post).not.toHaveBeenCalled();
   });
 
+  it("should send nothing when the account has another offer there, made elsewhere", async () => {
+    const { post, end } = again("another");
+    await expect(end).rejects.toThrow("You have another offer on this");
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["this one, which arrived first", "this", { kind: "sent" }],
+    ["none open, as this one may have arrived and ended since", "none", { kind: "unsure", trade: TRADE }],
+    ["another one", "another", null],
+  ] as const)("should tell which offer a node that refuses a second one has: %s", async (_which, after, end) => {
+    const tried = again(["none", after], vi.fn(async () => Promise.reject(refused(409))));
+    if (end) expect(await tried.end).toEqual(end);
+    else await expect(tried.end).rejects.toThrow(OfferStoppedError);
+  });
+
+  it("should say it was sent when the node already has that signature, though no offer is open", async () => {
+    const held = vi.fn(async (): Promise<HeldOffer> => "none");
+    const { all } = steps({ post: async () => Promise.reject(new ShopApiError("a trade with this signature already exists", 409, "/v1/trades")) });
+    expect(await sendAgain({ ...all, trade: TRADE, held })).toEqual({ kind: "sent" });
+    expect(held).toHaveBeenCalledOnce();
+  });
+
+  it("should read nothing more when the dialog closed while it was posted", async () => {
+    const { all, close } = steps();
+    const held = vi.fn(async (): Promise<HeldOffer> => "none");
+    const post = vi.fn(async () => (close(), Promise.reject(refused(409))));
+    await expect(sendAgain({ ...all, trade: TRADE, held, post })).rejects.toThrow("closed");
+    expect(held).toHaveBeenCalledOnce();
+  });
+
   it("should stay unsure when no answer comes again", async () => {
-    const { end } = again(false, vi.fn(async () => Promise.reject(new Error("network"))));
+    const { end } = again("none", vi.fn(async () => Promise.reject(new Error("network"))));
     expect(await end).toEqual({ kind: "unsure", trade: TRADE });
   });
 });

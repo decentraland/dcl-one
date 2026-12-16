@@ -21,7 +21,7 @@ import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { fetchBidsByAsset, type Bid } from "@shop/market/lib/api";
-import { acceptablePrice, acceptBid, bidPrice, cancelBid, isBidExpired, isBidTrade, OfferMismatchError } from "../purchase/bids";
+import { acceptablePrice, acceptBid, bidPrice, cancelBid, isBidExpired, isBidTrade, OfferClosedError, OfferMismatchError } from "../purchase/bids";
 import { EnsureQueryClient, LoadFailure, Loading, ManaAmount, manaNetworkOf, NetworkNotice, shortAddr, useShopProvider, useWrite, WalletGate, WriteStatus } from "../components/kit";
 import { useIsOwner, WithRouteToken, type TokenRecord } from "../components/TokenAction";
 import { ConfirmValueModal, distanceToNow, TokenActionRoot } from "../pages/tokenActionUi";
@@ -94,7 +94,7 @@ function AcceptConfirm({ token, bid, onDone, onBack }: { token: TokenRecord; bid
           void write.run("Confirm in your wallet…", "Bid accepted. The MANA is on its way to your wallet.", async (progress, review) => {
             const hash = await acceptBid({ provider: provider!, review, bid, token, onSubmitted: () => progress("Waiting for the network to confirm…") }).catch((e: unknown) => {
               // The list is read again, so going back shows the offer as it is now.
-              if (e instanceof OfferMismatchError) void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
+              if (e instanceof OfferMismatchError || e instanceof OfferClosedError) void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
               throw e;
             });
             patchManageCaches(qc, { address: account ?? undefined, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "gone" });
