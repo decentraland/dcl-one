@@ -6379,13 +6379,19 @@ admin, `POST /credits/admin/flags {addresses, source, ip}` (the shape the
 events-notifier posted to the credits server's `/flag`): one row per flagged
 wallet, keyed by address, with the source that raised it, the IP it reported
 and the wallets it was linked with (`linked_addresses`, the body's list). The
-node runs no detector: it keeps the flags it is told of. The listener retries
+node stores flags supplied by producers. When enabled, the writer retries
 connection-pool acquisition timeouts and known rolled-back transactions in arrival
 order while it holds the lease. Producers that require acknowledgement across
 listener restarts can submit flags through the admin HTTP endpoint.
 
+With `CREDITS_WALLET_FLAGS_API_ONLY=true` on every serving replica, only
+the admin API accepts flag commands. Writers require an admin bearer.
+The shared listener counts ignored messages without applying them or
+logging their contents. A writer left in the default mode can still
+acquire the lease and apply notifications.
+
 Writers are the leased `credits-wallet-flags` listener (where
-`OPS_WRITES_ENABLED` is on) and the admin's `POST /credits/admin/flags`, the
+`OPS_WRITES_ENABLED` is on and `CREDITS_WALLET_FLAGS_API_ONLY` is off) and the admin's `POST /credits/admin/flags`, the
 same upsert per address with one `ops.admin_audit` row per wallet in the same
 transaction (the listener's actor is `pg:credits.wallet_flags`), the notified
 or admin unflag (`DELETE /credits/admin/flags/{address}`) and the credits
@@ -6400,8 +6406,8 @@ studio's own checks) and the admin list
 (`GET /credits/admin/flags`, by address or paged by `flagged_at`). Rows are
 small and few: a flag per wallet reported.
 
-The listener checks its lease's fence ("Fleet job leases") in each flag and
-unflag transaction. A listener whose lease another process took stays
+When enabled, the writer checks its lease's fence ("Fleet job leases") in
+each flag and unflag transaction. A listener whose lease another process took stays
 subscribed until it notices, and both would apply each notification: two audit
 rows, and a flag possibly committed after the unflag that followed it. The
 stale listener rolls back the refused write and drops its subscription. The job
@@ -6410,11 +6416,11 @@ listener applies a notification that commits between the new holder's claim
 and its `LISTEN`, as happens when no listener is up. The admin routes take no
 lease and make no check. Workload: one keyed `FOR SHARE` read per notification.
 
-The channel's writers are whoever can connect: Postgres grants no privilege on
-`NOTIFY`, so every role of the database can raise or release a flag, and the
-listener applies it as an audited admin action. The roles are the node's own
+When a leased writer is enabled, every database role can raise or release
+a flag because Postgres has no per-channel `NOTIFY` privilege. The writer
+applies it as an audited admin action. The roles are the node's own
 and the flagging service's; a role granted to anyone else can flag wallets, and
-a flag raised while no listener is connected is lost. A queue table under `GRANT
+a notification sent without a subscribed writer is lost. A queue table under `GRANT
 INSERT` to one role, or a `SECURITY DEFINER` function, would name the writer
 and keep the flags raised while no listener is up: the next step if the
 database gains other roles.
@@ -8133,7 +8139,11 @@ every page, returns `mirroredTrades` and `localTrades`: the rows of
   row another transaction holds, so writers neither wait on each other nor
   fail to serialize under a REPEATABLE READ default, and an import batch
   holds only its own rows until it commits.
-- Fold: the `trades-count-fold` leased job, every 60 s in the index process.
+- The leased `trades-count-fold` job checks for a second visible journal row
+  every 60 seconds in the index process. An idle pass registers a zero
+  increment on the folded-delta counter and ends after this probe.
+  A concurrent commit is included in exact reads and the next probe.
+  When at least two rows are visible, the fold rechecks under its usual lock.
   One transaction pins READ COMMITTED, takes the advisory transaction lock
   keyed `hashtextextended('shop.trades_count_deltas', 0)`, then in one
   statement deletes the rows its snapshot sees, when there are two or more,
@@ -12489,7 +12499,11 @@ Socket.IO sessions hold the requests they create on the replica that owns
 the connection. The gateway consistently routes Engine.IO polling and
 upgrades by client address. While the replica has bound requests, it checks
 their live validation and outcome state through one primary-key batch query
-per 500 ms pass. The socket and HTTP poll share a row-locked outcome claim.
+per 500 ms pass. With no bindings, the worker checks the local registry
+once a minute without querying PostgreSQL. An insertion wakes it early.
+Idle time falls outside the measured pass, so the job reports completed
+checks without recording an idle minute as work.
+The socket and HTTP poll share a row-locked outcome claim.
 If the socket cannot queue the event, the claim rolls back for HTTP pickup.
 
 Workload: a sign-in is one create, one or two recover reads, a validation mark

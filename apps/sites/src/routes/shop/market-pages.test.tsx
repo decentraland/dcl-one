@@ -1334,16 +1334,16 @@ describe("Accept a bid", () => {
   }
 
   it.each([
-    ["missing", undefined],
-    ["malformed", "invalid"],
-    ["zero", "0"],
-    ["over uint256", (2n ** 256n).toString()],
-  ])("a bid whose price is %s can't be accepted, by hand or from its link, and says why", async (_, price) => {
+    ["missing", undefined, "We can't read this offer's price, so it can't be accepted."],
+    ["malformed", "invalid", "We can't read this offer's price, so it can't be accepted."],
+    ["zero", "0", "This offer is for 0 MANA, so it can't be accepted."],
+    ["over uint256", (2n ** 256n).toString(), "We can't read this offer's price, so it can't be accepted."],
+  ])("a bid whose price is %s can't be accepted, by hand or from its link, and says why", async (_, price, why) => {
     for (const linked of [false, true]) {
       const { wallet, row } = await offersWith({ price }, linked);
       const accept = within(row).getByRole("button", { name: "Accept" });
       expect(accept).toHaveAttribute("aria-disabled", "true");
-      expect(accept).toHaveAccessibleDescription("We can't read this offer's price, so it can't be accepted.");
+      expect(accept).toHaveAccessibleDescription(why);
       fireEvent.click(accept);
       await act(async () => {});
       expect(screen.queryByTestId("shop-accept-confirm")).toBeNull();
@@ -1352,8 +1352,32 @@ describe("Accept a bid", () => {
     }
   });
 
-  it("the bidder still cancels a bid whose price can't be read", async () => {
-    const { row } = await offersWith({ price: "invalid", bidder: fakeWallet().address });
+  it.each([
+    ["V3", CHAIN.POLYGON, "0xe38ef22abe871513555cba89adfe45ab4f548ada", "Polygon", "https://polygonscan.com"],
+    ["V2", CHAIN.POLYGON, "0xA40b1d129B8906888720686f3a01921ddF37716f", "Polygon", "https://polygonscan.com"],
+    ["V1", CHAIN.POLYGON, "0x540fb08edb56aae562864b390542c97f562825ba", "Polygon", "https://polygonscan.com"],
+    ["V2", CHAIN.ETHEREUM, "0x1b67d0e31eeb6b52d8eeed71d3616c2f5b33b8e7", "Ethereum", "https://etherscan.io"],
+  ])("says what approving the marketplace of a signed offer covers before anything is asked: %s on chain %s", async (version, chainId, contract, network, explorer) => {
+    const { wallet, row } = await offersWith({ tradeId: "t-9", tradeContractAddress: contract, chainId });
+    fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
+    const confirm = await screen.findByTestId("shop-accept-confirm");
+    expect(within(confirm).getByTestId("shop-accept-approval")).toHaveTextContent(
+      `This offer uses Decentraland Marketplace ${version} on ${network}. If you haven't approved it, you'll be asked to let it transfer all your tokens in this collection until you revoke that permission.`,
+    );
+    expect(within(confirm).getByRole("link", { name: `Decentraland Marketplace ${version} (opens in a new tab)` })).toHaveAttribute("href", `${explorer}/address/${contract.toLowerCase()}`);
+    expect(wallet.sent).toEqual([]);
+  });
+
+  it("says nothing of an approval for a legacy offer, which needs none", async () => {
+    const { row } = await offersWith({});
+    fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
+    const confirm = await screen.findByTestId("shop-accept-confirm");
+    expect(within(confirm).queryByTestId("shop-accept-approval")).toBeNull();
+  });
+
+  it("whoever made a bid can still cancel it when its price can't be read", async () => {
+    const me = fakeWallet().address;
+    const { row } = await offersWith({ price: "invalid", bidder: me });
     expect(within(row).getByRole("button", { name: "Cancel" })).toBeEnabled();
   });
 

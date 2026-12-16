@@ -7,8 +7,7 @@
 // matters. OK returns the user to the destination picker; there's no Reload, it would re-hit the
 // same URL.
 
-import { openPopup, ModalShell } from '../../design'
-import styles from './RealmErrorModal.module.css'
+import { openPopup, ExplorerDialog } from '../../design'
 import { Button } from '@dcl/one-ui'
 
 /** Open the world-not-found dialog. `onDismiss` runs exactly once, on any USER close path (OK,
@@ -30,29 +29,18 @@ export function openRealmError(opts: { title: string; message: string; onDismiss
   }
   const close = openPopup(
     (close) => (
-      <ModalShell
-        // Alert-style dialog: centered header with title-scale type, centered footer button.
-        header={
-          <div className={styles.head}>
-            <h2 className={styles.title}>{opts.title}</h2>
-            {/* The message is human-readable (it names the world) — it IS the subtitle. */}
-            <p className={styles.subtitle}>{opts.message}</p>
-          </div>
-        }
+      <ExplorerDialog
+        title={opts.title}
         role="alertdialog"
-        ariaLabel={opts.title}
-        closeButton={false}
-        actionsAlign="center"
         actions={
-          <Button appearance="hud" variant="primary" className={styles.btn} onClick={close}>
+          <Button appearance="hud" variant="primary" size="dialog" onClick={close}>
             OK
           </Button>
         }
       >
-        {/* No body: the message lives in the header as the subtitle, and there's no panic text to
-            show. The empty body block keeps the header/footer spacing the crash card has. */}
-        {null}
-      </ModalShell>
+        {/* The message is human-readable: it names the world. */}
+        {opts.message}
+      </ExplorerDialog>
     ),
     { onClose: done }
   )
