@@ -1,5 +1,5 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Chat } from '../../features/chat/Chat'
 import { PING_LABEL } from '../../features/chat/ConversationMenu'
@@ -184,11 +184,16 @@ describe('community chat panel', () => {
     await userEvent.unhover(options)
     expect(screen.getByRole('menu')).toBeInTheDocument()
     expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(true)
-    // a gamepad's Cancel closes it with no DOM event at all
+    // a gamepad's Cancel closes it with no DOM event at all; one Cancel closes the menu only
     act(() => {
       dispatchCancelLayer()
     })
     expect(screen.queryByRole('menu')).toBeNull()
+    expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(true)
+    // the next Cancel is the chat's
+    act(() => {
+      dispatchCancelLayer()
+    })
     expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(false)
     await userEvent.click(options)
     await userEvent.unhover(options)
@@ -196,6 +201,31 @@ describe('community chat panel', () => {
     await userEvent.click(document.body)
     expect(screen.queryByRole('menu')).toBeNull()
     await waitFor(() => expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(false))
+  })
+
+  it('ends the hold a Cancel left after closing a pointer-opened menu on another key or a press outside the chat', async () => {
+    const chat = chatWith({ setActive: vi.fn() })
+    render(<Chat chat={chat} />)
+    const options = screen.getByRole('button', { name: 'Conversation options' })
+    const closeByCancel = async (): Promise<void> => {
+      await userEvent.click(options)
+      await userEvent.unhover(options)
+      act(() => {
+        dispatchCancelLayer()
+      })
+      expect(screen.queryByRole('menu')).toBeNull()
+      expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(true)
+    }
+    await closeByCancel()
+    // a hotkey (the map's) must leave the next Cancel to what it opens
+    fireEvent.keyDown(document.body, { key: 'm', code: 'KeyM' })
+    await waitFor(() => expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(false))
+    expect(dispatchCancelLayer()).toBe(false)
+
+    await closeByCancel()
+    fireEvent.pointerDown(document.body)
+    await waitFor(() => expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(false))
+    expect(dispatchCancelLayer()).toBe(false)
   })
 
   it("the title's menu opened with the pointer leaves no focus on the title or its rows", async () => {
