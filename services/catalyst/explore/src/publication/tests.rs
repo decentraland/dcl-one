@@ -912,15 +912,17 @@ async fn the_staging_sweep_spares_young_files_and_quarantine() {
     assert_eq!(names(&quarantined), vec!["k.abc"]);
 }
 
-/// The store's owner runs the sweep as a periodic job of its own, hourly.
+/// A lone publication store uses the same scheduler as a full node.
 #[tokio::test]
-async fn the_staging_sweep_runs_as_a_named_periodic_job() {
+async fn the_staging_sweep_runs_under_file_maintenance() {
     let dir = tempdir("publication-sweep-job");
     let store = store_at(&dir.0.join("pub"));
     let jobs = crate::jobs::Jobs::new();
-    store.spawn_staging_sweep(&jobs, "test-staging-sweep");
+    let mut files = crate::jobs::file_maintenance::FileMaintenance::default();
+    store.register_staging_sweep(&mut files, "test-staging-sweep");
+    files.spawn(&jobs);
     let names: Vec<String> = jobs.report().into_iter().map(|r| r.name).collect();
-    assert_eq!(names, vec!["test-staging-sweep"]);
+    assert_eq!(names, vec!["file-maintenance"]);
     assert_eq!(STAGING_SWEEP_INTERVAL, Duration::from_secs(3600));
     assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
 }

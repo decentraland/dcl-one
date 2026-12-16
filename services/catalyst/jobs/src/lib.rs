@@ -38,6 +38,7 @@
 //! guard (a durable claim on the row, a compare against a value read).
 
 mod dispatch;
+pub mod file_maintenance;
 mod instrumentation;
 mod wake;
 pub use instrumentation::FAMILIES;

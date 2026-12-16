@@ -234,7 +234,6 @@ impl std::fmt::Display for ResultsUnavailable {
 }
 
 impl std::error::Error for ResultsUnavailable {}
-pub const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(600);
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 /// The producer's policy for the keys it rewrites in place.
 const REWRITTEN_CACHE_CONTROL: &str = "private, max-age=0, no-cache";
@@ -2273,40 +2272,38 @@ async fn adopt_unrecorded(published: &PublishedStore, rels: &[String]) -> anyhow
     Ok(adopted)
 }
 
-/// Registers the store's jobs: on each pod, `ab-cdn-staging-sweep` removes
-/// stale staged files and the manifest tombstones older than
-/// [`TOMBSTONE_RETENTION`] every hour; under its lease,
-/// [`HOLDING_SWEEP_JOB`] runs [`Cache::sweep_not_held`] every
-/// [`HOLDING_SWEEP_INTERVAL`]. Nothing without publications.
+impl Cache {
+    pub(super) fn register_cleanup(
+        &self,
+        files: &mut crate::jobs::file_maintenance::FileMaintenance,
+    ) {
+        let Some(published) = &self.published else {
+            return;
+        };
+        published.register_staging_sweep(files, "ab-cdn-staging-sweep");
+        // The row sweep is independent of the mount and can run even if staging fails.
+        if let Some(manifests) = self.manifests.clone() {
+            files.register(
+                "ab-cdn-tombstones",
+                crate::publication::STAGING_SWEEP_INTERVAL,
+                move || {
+                    let manifests = manifests.clone();
+                    async move {
+                        let swept = manifests.sweep_tombstones(TOMBSTONE_RETENTION).await?;
+                        Ok(format!("removed {swept} old manifest tombstones"))
+                    }
+                },
+            );
+        }
+    }
+}
+
+/// The holding sweep changes published content and requires the fleet lease.
 pub fn spawn_jobs(state: &Shared, jobs: &crate::jobs::Jobs) {
     use crate::jobs::PeriodicCfg;
-    let Some(published) = state.ab_cdn.published.clone() else {
+    if state.ab_cdn.published.is_none() {
         return;
-    };
-    let manifests = state.ab_cdn.manifests.clone();
-    jobs.spawn_periodic(
-        "ab-cdn-staging-sweep",
-        PeriodicCfg::every(crate::publication::STAGING_SWEEP_INTERVAL).after_first_interval(),
-        move |ctx| {
-            let (published, manifests) = (published.clone(), manifests.clone());
-            async move {
-                // Each sweep runs whatever the other did; the first error is the job's.
-                let removed = tokio::task::spawn_blocking(move || published.sweep_staging())
-                    .await
-                    .context("publication staging sweep")
-                    .and_then(|swept| swept);
-                let swept = match &manifests {
-                    Some(manifests) => manifests.sweep_tombstones(TOMBSTONE_RETENTION).await,
-                    None => Ok(0),
-                };
-                let (removed, swept) = (removed?, swept?);
-                ctx.progress(format!(
-                    "removed {removed} stale staged files and {swept} old manifest tombstones"
-                ));
-                Ok(())
-            }
-        },
-    );
+    }
     let state = state.clone();
     jobs.spawn_periodic_leased(
         HOLDING_SWEEP_JOB,
@@ -2993,6 +2990,36 @@ mod tests {
                 .with_holdings(holdings.clone())
                 .with_manifests(holdings.table()),
         )
+    }
+
+    #[tokio::test]
+    async fn file_maintenance_runs_tombstones_even_when_staging_is_broken() {
+        let dir = crate::filecache::tests::tempdir("ab-maintenance");
+        let ledger = crate::publication::MemoryLedger::shared();
+        let cache = pod(&dir, "a", &ledger, &holding(&[]));
+        let staging = shared_dir(&dir).join(crate::publication::STAGING_DIR);
+        if staging.is_dir() {
+            std::fs::remove_dir(&staging).unwrap();
+        }
+        std::fs::write(&staging, b"not a directory").unwrap();
+
+        let jobs = crate::jobs::Jobs::new()
+            .with_fleet_jobs(false)
+            .with_first_pass_now(true);
+        let mut files = crate::jobs::file_maintenance::FileMaintenance::default();
+        cache.register_cleanup(&mut files);
+        files.spawn(&jobs);
+        assert!(crate::shared::test_wait::until(async || jobs.report()[0].passes == 2).await);
+        let reports = jobs.report();
+        assert_eq!(reports.len(), 1);
+        assert!(
+            reports[0]
+                .last_error
+                .as_ref()
+                .unwrap()
+                .contains("ab-cdn-staging-sweep")
+        );
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 
     /// Ages this pod's memory copy of `key` past [`REWRITTEN_KEY_LIFETIME`].

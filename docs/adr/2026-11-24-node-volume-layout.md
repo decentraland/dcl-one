@@ -326,9 +326,17 @@ the same three attempts as a changed generation. A route keeps at most 16 fetche
 kept.
 
 Each pod removes regular files directly under `.staging/` that are older than
-24 hours, when it opens the store and every hour (`ab-cdn-staging-sweep`,
-`imposters-staging-sweep`). A live writer's staged file is never older than 15
-minutes.
+24 hours, when it opens the store and every hour thereafter. A live writer's
+staged file is never older than 15 minutes.
+
+One `file-maintenance` job runs on each pod with configured stores, including
+API-only pods. It checks transient files and each cache's own byte budget
+every ten minutes for asset bundles, satellite maps and imposters. Publication
+staging and manifest tombstones have separate hourly deadlines. Each operation
+waits a full interval after it finishes. Other stores can continue while one
+mount is slow. The job reports the last completed operation, counts completed
+operations and keeps separate metrics for each. The holding sweep and baking
+retain their fleet leases.
 
 #### Manifests
 
@@ -395,7 +403,7 @@ timed out.
 A retirement turns a live row into a tombstone (no body, `retired_at` set,
 a new generation) and leaves a tombstone or a missing row alone. A key with no
 row gets no tombstone. Tombstones are deleted 7 days after their retirement by
-the hourly `ab-cdn-staging-sweep` job on each pod.
+the hourly manifest cleanup in `file-maintenance` on each pod.
 
 One pod runs at most 4 manifest completions at once. Past that bound, and
 whenever the row's generation cannot be read within 5 s, the manifest is

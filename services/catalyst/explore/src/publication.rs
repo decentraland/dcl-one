@@ -20,8 +20,8 @@
 //! filesystem, so it runs on a network mount such as S3 Files, which refuses
 //! `link(2)`. [`PublishedStore::sweep_staging`] removes staged files older
 //! than [`STAGING_MAX_AGE`] (a writer that died before its rename); the store
-//! runs it when it opens and its owner's hourly job
-//! ([`PublishedStore::spawn_staging_sweep`]) after that, and it never touches
+//! runs it when it opens and the shared file maintenance job runs it hourly
+//! ([`PublishedStore::register_staging_sweep`]) after that, and it never touches
 //! `.quarantined/`. A live writer
 //! never loses its staged file to a sweep: it renames within
 //! [`WRITER_DEADLINE`] of staging, far below that age, or gives up and
@@ -1649,30 +1649,28 @@ impl PublishedStore {
     /// [`STAGING_MAX_AGE`], and nothing else (no link, no directory, nothing
     /// under `.quarantined/`); returns how many it removed. A file that
     /// cannot be removed is logged and skipped. [`Self::open`] and
-    /// [`Self::spawn_staging_sweep`] run it; no live writer's file is that old
+    /// [`Self::register_staging_sweep`] run it; no live writer's file is that old
     /// ([`WRITER_DEADLINE`]).
     pub fn sweep_staging(&self) -> Result<usize> {
         self.sweep_staging_older_than(STAGING_MAX_AGE)
     }
 
-    /// Runs [`Self::sweep_staging`] every [`STAGING_SWEEP_INTERVAL`] as the
-    /// periodic job `name`, on each pod.
-    pub fn spawn_staging_sweep(&self, jobs: &crate::jobs::Jobs, name: &'static str) {
+    /// Schedule hourly cleanup on each replica, including API-only replicas.
+    pub(crate) fn register_staging_sweep(
+        &self,
+        files: &mut crate::jobs::file_maintenance::FileMaintenance,
+        name: &'static str,
+    ) {
         let store = self.clone();
-        jobs.spawn_periodic(
-            name,
-            crate::jobs::PeriodicCfg::every(STAGING_SWEEP_INTERVAL).after_first_interval(),
-            move |ctx| {
-                let store = store.clone();
-                async move {
-                    let removed = tokio::task::spawn_blocking(move || store.sweep_staging())
-                        .await
-                        .context("publication staging sweep")??;
-                    ctx.progress(format!("removed {removed} stale staged files"));
-                    Ok(())
-                }
-            },
-        );
+        files.register(name, STAGING_SWEEP_INTERVAL, move || {
+            let store = store.clone();
+            async move {
+                let removed = tokio::task::spawn_blocking(move || store.sweep_staging())
+                    .await
+                    .context("publication staging sweep")??;
+                Ok(format!("removed {removed} stale staged files"))
+            }
+        });
     }
 
     fn sweep_staging_older_than(&self, max_age: Duration) -> Result<usize> {

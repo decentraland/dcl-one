@@ -446,6 +446,23 @@ impl FileCache {
         }
     }
 
+    pub(crate) fn register_maintenance(
+        self: &Arc<Self>,
+        files: &mut crate::jobs::file_maintenance::FileMaintenance,
+        name: &'static str,
+    ) {
+        let store = self.clone();
+        files.register(name, Duration::from_secs(600), move || {
+            let store = store.clone();
+            async move {
+                tokio::task::spawn_blocking(move || store.maintenance_pass())
+                    .await
+                    .context("cache maintenance")?;
+                Ok("checked transient files and cache budget".into())
+            }
+        });
+    }
+
     /// The periodic pass: sweep, then evict if over budget (blocking work).
     pub fn maintenance_pass(&self) {
         self.sweep_transient();
