@@ -3,8 +3,8 @@
 //! /v1/lists/{id}/picks`, `DELETE /v1/lists/{id}/picks/{item_id}`,
 //! `POST`/`DELETE /v1/picks/{item_id}`), their sharing (`POST`/`DELETE
 //! /v1/lists/{id}/access`: a `view` or `edit` grant to one wallet or to
-//! everyone, `*`) and the per-item reads (`GET /v1/picks/{item_id}`, who
-//! picked it; `GET /v1/picks/{item_id}/stats` and `GET /v1/picks/stats`)
+//! everyone, `*`) and the per-item counts (`GET /v1/picks/{item_id}/stats`
+//! and `GET /v1/picks/stats`; who picked an item is not served)
 //! over the local `shop.lists`, `picks` and `list_acl` (the old
 //! `favorites` schema). Local authority: the writes sit behind
 //! `DATA_WRITES_ENABLED` (`market::DataWrites`, applied by the router).
@@ -1294,48 +1294,6 @@ pub async fn delete_access(
     Ok(())
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct ItemPicker {
-    pub user_address: String,
-}
-
-/// Upstream `getPicksByItemId` without the `voting` table (v2 has none, as
-/// `get_picks_stats` notes): every distinct picker of the item, the caller
-/// first, then newest first.
-pub async fn picks_by_item(
-    pool: &PgPool,
-    item_id: &str,
-    user: Option<&str>,
-    limit: i64,
-    offset: i64,
-) -> Result<(Vec<ItemPicker>, i64), ApiError> {
-    let rows = sqlx::query(
-        "SELECT user_address, COUNT(*) OVER()::int8 AS picks_count FROM ( \
-             SELECT DISTINCT ON (p.user_address) p.user_address, p.created_at, (p.user_address = $2) AS picked_by_user \
-             FROM shop.picks p WHERE p.item_id = $1 ORDER BY p.user_address, p.created_at DESC \
-         ) AS pickers ORDER BY picked_by_user DESC, created_at DESC LIMIT $3 OFFSET $4",
-    )
-    .bind(item_id)
-    .bind(user.map(|u| u.to_lowercase()).unwrap_or_default())
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(pool)
-    .await?;
-    let total = rows
-        .first()
-        .map(|r| r.get::<i64, _>("picks_count"))
-        .unwrap_or(0);
-    Ok((
-        rows.iter()
-            .map(|r| ItemPicker {
-                user_address: r.get("user_address"),
-            })
-            .collect(),
-        total,
-    ))
-}
-
 /// Upstream's list-shaped 404s and 422s: each carries the ids it is about.
 #[derive(Debug)]
 pub enum ListsError {
@@ -1726,70 +1684,6 @@ pub async fn delete_access_route(
         return error.into_response();
     }
     access_inner(&state, &id, &headers, body.map(|Json(b)| b), false)
-        .await
-        .unwrap_or_else(IntoResponse::into_response)
-}
-
-#[derive(Debug, Serialize)]
-pub struct PickersPage {
-    pub results: Vec<ItemPicker>,
-    pub total: i64,
-    pub page: i64,
-    pub pages: i64,
-    pub limit: i64,
-}
-
-async fn picks_by_item_inner(
-    state: &MarketplaceState,
-    item_id: &str,
-    headers: &HeaderMap,
-    pairs: &[(String, String)],
-) -> Result<Response, ApiError> {
-    let user = optional_signer(
-        state.eip1654.as_deref(),
-        headers,
-        "get",
-        &format!("/v1/picks/{item_id}"),
-    )
-    .await?;
-    get_number_parameter("power", pairs)?;
-    let pg = get_pagination_params(pairs);
-    let (results, count) = picks_by_item(
-        &state.pool,
-        &item_id.to_lowercase(),
-        user.as_deref(),
-        pg.limit,
-        pg.offset,
-    )
-    .await?;
-    let page = if pg.limit > 0 {
-        pg.offset / pg.limit
-    } else {
-        0
-    };
-    let pages = if !results.is_empty() && pg.limit > 0 {
-        (count + pg.limit - 1) / pg.limit
-    } else {
-        0
-    };
-    let total = if results.is_empty() { 0 } else { count };
-    Ok(ok(PickersPage {
-        results,
-        total,
-        page,
-        pages,
-        limit: pg.limit,
-    }))
-}
-
-/// `GET /v1/picks/{item_id}` (signature optional): who picked the item, the caller first.
-pub async fn get_picks_by_item(
-    State(state): State<SharedState>,
-    Path(item_id): Path<String>,
-    headers: HeaderMap,
-    Query(pairs): Query<Vec<(String, String)>>,
-) -> Response {
-    picks_by_item_inner(&state, &item_id, &headers, &pairs)
         .await
         .unwrap_or_else(IntoResponse::into_response)
 }

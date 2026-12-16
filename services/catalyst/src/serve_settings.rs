@@ -50,8 +50,7 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
     }
     shop::credits::Settings::parse(shop::credits::RawSettings {
         goal_flags_source: shop::credits::goals::flags::Source {
-            url: config.shop.credits_feature_flags_url.clone(),
-            origin: config.shop.credits_server_url.clone(),
+            enabled: !config.shop.credits_feature_flags_url.trim().is_empty(),
             refresh: Duration::from_secs(config.shop.credits_feature_flags_refresh_secs),
         },
         writes_enabled: config.ops.ops_writes_enabled,
@@ -140,7 +139,6 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         trial_mode: config.shop.credits_trial_mode,
         trial_buyers: non_empty(&config.shop.credits_trial_buyers),
         shop_base_url: config.shop.shop_base_url.clone(),
-        notifications_cdn_url: config.stored_notification_icon_base().into(),
     })
     .context("CREDITS_* / STRIPE_* / CHECKOUT_* configuration")
 }
@@ -360,12 +358,6 @@ mod tests {
             ("PUBLIC_URL", "https://node.example.org"),
         ])
         .unwrap();
-        assert_eq!(
-            super::credits_settings(&config)
-                .unwrap()
-                .notifications_cdn_url,
-            DEFAULT_CDN_URL
-        );
         assert_eq!(super::referral_settings(&config).cdn_url, DEFAULT_CDN_URL);
     }
 

@@ -336,6 +336,24 @@ function DateRangeDemo() {
   )
 }
 
+function MonthSelectDemo({ variant }: { variant?: 'shop' }) {
+  const [range, setRange] = useState(sampleDateRange)
+  return (
+    <DateRangeDropdown
+      variant={variant}
+      monthSelect
+      triggerLabel={formatDateRange(range, 'en-US')}
+      value={range}
+      min="2020-01-01"
+      max="2026-10-26"
+      locale="en-US"
+      presets={rangePresets}
+      onApply={setRange}
+      onCancel={() => undefined}
+    />
+  )
+}
+
 function StartingDayDemo() {
   const [value, setValue] = useState('2026-10-26')
   // As Sites' All Events names it: the trigger is an icon on phones, so its name carries the chosen day.
@@ -430,7 +448,10 @@ function BodyShapeDemo({ device }: { device: 'mobile' | 'desktop' }) {
   )
 }
 
-type PaymentRow = Omit<PaymentOptionProps, 'name' | 'checked' | 'onSelect'>
+type PaymentRow = Omit<
+  Extract<PaymentOptionProps, { name: string }>,
+  'name' | 'checked' | 'onSelect'
+>
 
 const paymentRows: PaymentRow[] = [
   {
@@ -473,6 +494,49 @@ function PaymentChoice() {
         />
       ))}
     </fieldset>
+  )
+}
+
+// Rows the buyer may tick together, Credits and Polygon MANA paying one price; a refused one stays reachable.
+function PaymentTicks() {
+  const [ticked, setTicked] = useState({ credits: true, polygon: false })
+  return (
+    <div role="group" aria-label="Pay with" className={layout.purchaseSurface}>
+      <PaymentOption
+        multiple
+        currency="credits"
+        label="Credits"
+        balanceLabel="Credits Balance:"
+        balance="200"
+        price="50"
+        checked={ticked.credits}
+        onCheckedChange={(credits) => setTicked((all) => ({ ...all, credits }))}
+      />
+      <PaymentOption
+        multiple
+        currency="mana"
+        network="polygon"
+        label="Polygon MANA"
+        balanceLabel="MANA Balance:"
+        balance="3,400"
+        price="500"
+        checked={ticked.polygon}
+        onCheckedChange={(polygon) => setTicked((all) => ({ ...all, polygon }))}
+      />
+      <PaymentOption
+        multiple
+        currency="mana"
+        network="polygon"
+        label="Polygon MANA"
+        balanceLabel="MANA Balance:"
+        balance="12"
+        price="500"
+        checked={false}
+        disabled
+        unavailableText="Not enough MANA"
+        onCheckedChange={() => {}}
+      />
+    </div>
   )
 }
 
@@ -529,6 +593,11 @@ export const formEntries: GalleryEntry[] = [
         id: 'choice',
         title: 'Credits (not enough) and Ethereum MANA (picked)',
         render: () => <PaymentChoice />
+      },
+      {
+        id: 'multiple',
+        title: 'Rows ticked together: Credits, Polygon MANA, and one that cannot pay',
+        render: () => <PaymentTicks />
       }
     ]
   },
@@ -785,6 +854,16 @@ export const formEntries: GalleryEntry[] = [
     minHeight: 600,
     examples: [
       { id: 'choose', title: 'Pick an interval', render: () => <DateRangeDemo /> },
+      {
+        id: 'month-select',
+        title: 'Pick an interval years back, with month and year selects',
+        render: () => <MonthSelectDemo />
+      },
+      {
+        id: 'shop',
+        title: "The Shop's look, as My Store's period",
+        render: () => <MonthSelectDemo variant="shop" />
+      },
       { id: 'starting-day', title: 'Pick a starting day', render: () => <StartingDayDemo /> },
       {
         id: 'parts',
