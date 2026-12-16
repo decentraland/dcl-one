@@ -676,7 +676,8 @@ export default function ItemDetail() {
     manaQuote: legacyOrder ? null : ethereumPrice,
     subject: current.category === "ens" ? "This NAME" : "This item",
     item: {
-      name: current.name,
+      // The copy being bought, as the page's heading names it: no wallet window says which one.
+      name: current.issuedId ? `${current.name} #${current.issuedId}` : current.name,
       kind: current.category === "ens" ? "NAME" : current.category === "emote" ? "Emote" : "Wearable",
       image: current.thumbnail,
       rarity: knownRarity(current.rarity),

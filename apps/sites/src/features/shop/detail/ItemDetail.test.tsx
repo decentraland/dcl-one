@@ -921,6 +921,8 @@ describe("the token route (one existing copy)", () => {
       await visit();
       fireEvent.click(await screen.findByTestId("cta-buy-ethereum"));
       await waitFor(() => expect(ethereumPay.props).toMatchObject({ open: true, manaQuote: null, listing: { tradeId: null, price: ORDER_PRICE } }));
+      // The copy it buys, named as the page's heading names it.
+      expect(ethereumPay.props).toMatchObject({ item: { name: screen.getByRole("heading", { level: 1 }).textContent } });
       const { quoted } = (ethereumPay.props as unknown as { listing: { quoted: bigint } }).listing;
       expect(quoted).not.toBe(ORDER_PRICE);
       expect(screen.getByTestId("item-price")).toHaveTextContent(formatMana(quoted as ManaWei, { group: true }));
