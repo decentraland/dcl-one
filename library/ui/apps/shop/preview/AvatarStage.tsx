@@ -66,7 +66,7 @@ export function AvatarStage({
   babylonOnly = false,
   babylonTimeoutMs
 }: AvatarStageProps) {
-  // A renderer failing sends the stage to the next one for the rest of its life.
+  // A renderer that fails to start or stays silent sends the stage to the next one for the rest of its life.
   const [bevyFailed, setBevyFailed] = useState(false)
   const [unityFailed, setUnityFailed] = useState(false)
   // An error from a frame that has drawn is about the options it was last sent (a wearable that did not resolve): they
