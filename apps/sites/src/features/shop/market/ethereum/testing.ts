@@ -18,6 +18,8 @@ export type FakeChain = {
   baseFee: bigint;
   tip: bigint;
   ethBalance: bigint;
+  /** The account's ETH at a block, instead of `ethBalance` at any. It may throw (a failed read). */
+  ethBalanceAt?: (block: bigint) => bigint;
   /** eth_call answers by `${to}:${selector}`; a function gets the call. Missing ones fail. */
   calls: Map<string, Hex | ((call: ChainCall) => Hex)>;
   /** eth_estimateGas: a number, or a function that may throw (a revert). */
@@ -71,7 +73,7 @@ export function installChain(chain: FakeChain): () => void {
       case "eth_estimateGas":
         return hex(chain.estimate(params[0] as ChainCall));
       case "eth_getBalance":
-        return hex(chain.ethBalance);
+        return hex(chain.ethBalanceAt?.(BigInt(params[1] as string)) ?? chain.ethBalance);
       case "eth_feeHistory":
         return { baseFeePerGas: [hex(chain.baseFee), hex(chain.baseFee)] };
       case "eth_maxPriorityFeePerGas":

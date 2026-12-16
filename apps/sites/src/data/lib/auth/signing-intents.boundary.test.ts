@@ -51,7 +51,7 @@ const CONFIRMATION_POINTS: Record<string, { binds: string }> = {
   [`${SHOP}/seller/pages/TokenSell.tsx`]: { binds: `${SHOP}/seller/pages/TokenSell.tsx` },
   [`${SHOP}/seller/components/PrimaryListModal.tsx`]: { binds: `${SHOP}/seller/components/PrimaryListModal.tsx` },
   [`${SHOP}/seller/components/ImportListings.tsx`]: { binds: `${SHOP}/seller/components/ImportListings.tsx` },
-  [`${SHOP}/market/pages/TokenBid.tsx`]: { binds: `${SHOP}/market/pages/TokenBid.tsx` },
+  [`${SHOP}/market/components/OfferDialog.tsx`]: { binds: `${SHOP}/market/components/OfferDialog.tsx` },
   [`${SHOP}/market/pages/TokenTransfer.tsx`]: { binds: `${SHOP}/market/pages/TokenTransfer.tsx` },
   [`${SITES}/data/lib/creators/sales.ts`]: { binds: `${SITES}/features/creators/hooks/useSales.ts` },
   ["apps/bevy-explorer/src/play/shell/gift/guard.ts"]: { binds: "apps/bevy-explorer/src/play/shell/gift/guard.ts" },
@@ -81,12 +81,15 @@ const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[]
   },
   { name: "importListing", definedIn: `${SHOP}/seller/lib/import.ts`, users: [`${SHOP}/seller/components/ImportListings.tsx`] },
   { name: "createBidTrade", definedIn: `${SHOP}/market/lib/trades.ts`, users: [`${SHOP}/market/purchase/bids.ts`] },
-  { name: "placeBid", definedIn: `${SHOP}/market/purchase/bids.ts`, users: [`${SHOP}/market/pages/TokenBid.tsx`] },
+  { name: "placeBid", definedIn: `${SHOP}/market/purchase/bids.ts`, users: [`${SHOP}/market/components/OfferDialog.tsx`] },
   { name: "transferItem", definedIn: `${SHOP}/market/purchase/transfer.ts`, users: [`${SHOP}/market/pages/TokenTransfer.tsx`] },
   { name: "tradeSigner", definedIn: `${SITES}/data/lib/creators/trades.ts`, users: [`${SITES}/features/creators/hooks/useSales.ts`] },
   { name: "sellItem", definedIn: `${SITES}/data/lib/creators/sales.ts`, users: [`${SITES}/features/creators/hooks/useSales.ts`] },
   { name: "updatePrice", definedIn: `${SITES}/data/lib/creators/sales.ts`, users: [`${SITES}/features/creators/hooks/useSales.ts`] },
   { name: "guardedGiftProvider", definedIn: "apps/bevy-explorer/src/play/shell/gift/guard.ts", users: ["apps/bevy-explorer/src/play/shell/gift/gifting.ts"] },
+  // Its `confirm` and `confirmFee` send an email account's purchase with no wallet window: only the dialog that shows the
+  // review may call them.
+  { name: "useEthereumPurchase", definedIn: `${SHOP}/market/ethereum/useEthereumPurchase.ts`, users: [`${SHOP}/detail/components/EthereumPay.tsx`] },
   // The calls that buy, and the useCredits around them. `encodeUseCredits` is the cart's (encoding.ts) and the NAME's
   // (names.ts); the checkout's fakes decode what the demo relays.
   { name: "wrapInUseCredits", definedIn: `${RAILS}/encoding.ts`, users: [] },

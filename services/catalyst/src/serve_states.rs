@@ -758,7 +758,7 @@ pub(super) fn social_states(
         pool.clone(),
         notifications::Settings {
             admin_token: non_empty(&config.social.catalyrst_notifications_admin_token),
-            events_base_url: config.explore.events_site_url.clone(),
+            events_base_url: config.events_site_url(),
             events_asset_base_url: explore.settings.events_asset_base_url.clone(),
             events_public_base: explore.settings.configured_public_base.clone(),
             signing_key: non_empty(&config.social.signing_key),
@@ -1043,7 +1043,7 @@ mod social_configuration_tests {
         settings.events_base_url = config.explore.events_base_url.clone();
         settings.configured_public_base = config.node.public_url.clone();
         settings.events_asset_base_url = "https://node.example.org/events".into();
-        settings.jump_in_site_url = config.explore.jump_in_site_url.clone();
+        settings.jump_in_site_url = config.jump_in_site_url();
         let explore = Arc::new(explore::ExploreState::new(pool.clone(), settings, None));
         social_states(
             config,
