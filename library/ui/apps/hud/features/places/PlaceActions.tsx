@@ -61,11 +61,13 @@ let voteSeq = 0
 const votesOf = (p: Partial<SignedPlace>): Votes => ({ like: p.user_like === true, dislike: p.user_dislike === true, favorite: p.user_favorite === true })
 // The player's own votes the service last answered for a place, per wallet and session reader: a list's rows carry
 // none, so a card shown again (the Places page closed and reopened) has them at once, not only once its signed read
-// answers. Its signed read still runs and wins.
+// answers. Only the fields an answer named are kept. A row that already carries the player's votes (signed) shows its
+// own, and a vote changed from another view (the minimap, the map's place panel) drops the place's entry.
 type SignedReader = (id: string) => Promise<SignedPlace | null>
-const knownVotes = new WeakMap<SignedReader, Map<string, Votes>>()
+const knownVotes = new WeakMap<SignedReader, Map<string, Partial<Votes>>>()
+const everyKnown = new Set<Map<string, Partial<Votes>>>()
 const knownKey = (wallet: string | null, id: string): string | null => (wallet ? `${wallet.toLowerCase()}|${id}` : null)
-const known = (read: SignedReader, wallet: string | null, id: string): Votes | undefined => {
+const known = (read: SignedReader, wallet: string | null, id: string): Partial<Votes> | undefined => {
   const key = knownKey(wallet, id)
   return key == null ? undefined : knownVotes.get(read)?.get(key)
 }
@@ -73,8 +75,16 @@ const know = (read: SignedReader, wallet: string | null, id: string, votes: Part
   const key = knownKey(wallet, id)
   if (key == null) return
   let kept = knownVotes.get(read)
-  if (kept == null) knownVotes.set(read, (kept = new Map()))
-  kept.set(key, { ...(kept.get(key) ?? { like: false, dislike: false, favorite: false }), ...votes })
+  if (kept == null) {
+    knownVotes.set(read, (kept = new Map()))
+    everyKnown.add(kept)
+  }
+  kept.set(key, { ...kept.get(key), ...votes })
+}
+/** Drop what the cards remember of a place's votes: a view outside them (the minimap, the map's place panel) changed
+ *  them, so a card shown again starts from its row and its signed read. */
+export function forgetPlaceVotes(id: string): void {
+  for (const kept of everyKnown) for (const key of kept.keys()) if (key.endsWith(`|${id}`)) kept.delete(key)
 }
 
 export interface PlaceActions {
@@ -119,17 +129,17 @@ function sharedAccess(read: AccessReader, world: string, wallet: string | null):
   return verdict
 }
 
-/** `readSigned`: add the player's own votes with a signed read. `sharedAccess`: a World's access
- *  answered for another card of it a moment ago serves this one (a list of cards); Place Detail
- *  asks afresh. */
-export function usePlaceActions(place: DetailPlace, { readSigned: read = true, sharedAccess: share = false, readAccess = true }: { readSigned?: boolean; sharedAccess?: boolean; readAccess?: boolean } = {}): PlaceActions {
+/** `readSigned`: add the player's own votes with a signed read. `signedRow`: the place already carries them, so the
+ *  votes a card remembers don't replace them. `sharedAccess`: a World's access answered for another card of it a
+ *  moment ago serves this one (a list of cards); Place Detail asks afresh. */
+export function usePlaceActions(place: DetailPlace, { readSigned: read = true, signedRow = false, sharedAccess: share = false, readAccess = true }: { readSigned?: boolean; signedRow?: boolean; sharedAccess?: boolean; readAccess?: boolean } = {}): PlaceActions {
   const session = useSession()
   const { readSigned, worldAccess } = session.places
   const wallet = session.profile.data?.address ?? null
   const world = isWorldPlace(place)
 
   const [signed, setSigned] = useState<SignedPlace | null>(null)
-  const [votes, setVotes] = useState<Votes>(() => known(readSigned, wallet, place.id) ?? votesOf(place as Partial<SignedPlace>))
+  const [votes, setVotes] = useState<Votes>(() => ({ ...votesOf(place as Partial<SignedPlace>), ...(signedRow ? undefined : known(readSigned, wallet, place.id)) }))
   // the last votes the service confirmed, which a refused change goes back to
   const confirmed = useRef(votes)
   // The signed read can predate a vote or favourite. Per field: before a write it sets the field;

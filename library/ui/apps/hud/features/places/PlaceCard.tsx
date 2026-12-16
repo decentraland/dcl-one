@@ -48,7 +48,7 @@ export function PlaceCard({ place, onClick, onTravel, signedRow = false, keepDet
 
 function BrowsablePlace({ place, card, onTravel, signedRow }: { place: DiscoverPlace; card: ComponentProps<typeof SharedPlaceCard>; onTravel: Travel; signedRow: boolean }): React.JSX.Element {
   const [reached, setReached] = useState(false)
-  const actions = usePlaceActions(place, { readSigned: !signedRow && reached, readAccess: signedRow || reached, sharedAccess: true })
+  const actions = usePlaceActions(place, { readSigned: !signedRow && reached, signedRow, readAccess: signedRow || reached, sharedAccess: true })
   const { access, counts, signingIn } = actions
   const jump = () => onTravel(place)
   return (
