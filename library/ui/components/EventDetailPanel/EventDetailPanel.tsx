@@ -1,11 +1,11 @@
 import { useId, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import {
   GeneralAddToCalendar,
-  GeneralClock,
-  GeneralPinOutline,
+  GeneralMapPin,
   GeneralReminderOff,
   GeneralReminderOn,
-  GeneralShareOutline
+  GeneralShareOutline,
+  GeneralTime
 } from '../../foundations'
 import { Button } from '../Button/Button'
 import { CloseButton } from '../CloseButton/CloseButton'
@@ -186,7 +186,7 @@ export function EventDetailPanel({
             <>
               <hr className={styles.line} />
               <div className={styles.dates}>
-                <GeneralClock size={24} className={styles.clock} aria-hidden="true" />
+                <GeneralTime size={24} className={styles.clock} aria-hidden="true" />
                 <ul className={styles.dateList} aria-label="Dates">
                   {dates.map((date) => {
                     const when = <time dateTime={date.dateTime}>{date.label}</time>
@@ -231,7 +231,7 @@ export function EventDetailPanel({
             <>
               <hr className={styles.line} />
               <div className={styles.place}>
-                <GeneralPinOutline size={22} className={styles.pin} aria-hidden="true" />
+                <GeneralMapPin size={24} className={styles.pin} aria-hidden="true" />
                 <span id={locationId} className={styles.placeName}>
                   {location}
                 </span>

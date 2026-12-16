@@ -9,7 +9,7 @@ import arrowUpIcon from '../../assets/events/arrow-up.png'
 import { SCROLL_ARROWS_OCCUPANCY, addDays, columnOccupancy, dayLabel, emptySlotCount, eventCardSize, sameDay, startOfDay } from './eventFormat'
 import { CalendarEventCard, HighlightedBanner, communityOf, type EventCardContext } from './SharedEventCard'
 import styles from './EventsCalendar.module.css'
-import { CalendarDate, EmptyState, EventCardEmptySlot, EventCardSkeleton, MaskIcon, NavArrow, ScrollThumb } from '@dcl/one-ui'
+import { Button, CalendarDate, EditorPause, EditorPlay, EmptyState, EventCardEmptySlot, EventCardSkeleton, MaskIcon, NavArrow, ScrollThumb } from '@dcl/one-ui'
 
 export type { EventCardContext }
 
@@ -71,12 +71,12 @@ function Column({ day, events, loading, context }: { day: Date; events: EventDat
             {events.map((event, i) => (
               <CalendarEventCard key={event.id} event={event} size={sizes[i]!} context={context} />
             ))}
-            {/* every column ends in a slot that creates a hangout; an empty or near-empty one shows more */}
+            {/* every column ends in a slot that creates an event; an empty or near-empty one shows more */}
             {Array.from({ length: emptySlotCount(occupancy) }, (_, i) => (
-              <EventCardEmptySlot key={`empty-${i}`} aria-label={`Create hangout on ${dayLabel(day)}`} onCreate={() => context.actions.createEvent(false)} />
+              <EventCardEmptySlot key={`empty-${i}`} createLabel="Create event" aria-label={`Create event on ${dayLabel(day)}`} onCreate={() => context.actions.createEvent(false)} />
             ))}
           </div>
-          <ScrollThumb target={scroller} tone="dark" className={styles.columnThumb} />
+          <ScrollThumb target={scroller} tone="dark" size="md" className={styles.columnThumb} />
           {arrows && !edge.top && (
             <button type="button" className={`${styles.more} ${styles.moreUp}`} aria-label="Earlier events" onClick={() => scroll(-SCROLL_STEP_PX)}>
               <MaskIcon src={arrowUpIcon} size={20} />
@@ -97,16 +97,37 @@ function Carousel({ events, context }: { events: EventData[]; context: EventCard
   const [index, setIndex] = useState(0)
   const current = Math.min(index, events.length - 1)
   const count = events.length
-  // each event stays its time, counted again from a pick
+  // The banner holds still while the player is on it (pointer or focus) or its share menu is open, so an
+  // action never lands on the next event, and stops for good with Pause.
+  const [paused, setPaused] = useState(false)
+  const [pointer, setPointer] = useState(false)
+  const [focus, setFocus] = useState(false)
+  const [menu, setMenu] = useState(false)
+  const held = paused || pointer || focus || menu
+  // each event stays its time, counted again from a pick or a release
   useEffect(() => {
-    if (count < 2) return
+    if (count < 2 || held) return
     const timer = setTimeout(() => setIndex((current + 1) % count), CAROUSEL_DELAY_MS)
     return () => clearTimeout(timer)
-  }, [current, count])
+  }, [current, count, held])
   const event = events[current]!
   return (
-    <section className={styles.carousel} aria-label="Highlighted events">
-      <HighlightedBanner event={event} context={context} pagination={{ count, current, onSelect: setIndex }} />
+    <section
+      className={styles.carousel}
+      aria-label="Highlighted events"
+      onPointerEnter={() => setPointer(true)}
+      onPointerLeave={() => setPointer(false)}
+      onFocus={() => setFocus(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setFocus(false)
+      }}
+    >
+      <HighlightedBanner event={event} context={context} pagination={{ count, current, onSelect: setIndex }} onShareMenu={setMenu} />
+      {count > 1 && (
+        <Button square="sm" iconOnly variant="translucent" className={styles.carouselPause} aria-label={paused ? 'Play highlighted events' : 'Pause highlighted events'} onClick={() => setPaused((p) => !p)}>
+          {paused ? <EditorPlay size={22} /> : <EditorPause size={22} />}
+        </Button>
+      )}
     </section>
   )
 }

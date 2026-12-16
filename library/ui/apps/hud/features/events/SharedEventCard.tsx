@@ -65,8 +65,6 @@ function CardActions({ event, size, actions }: { event: EventData; size: EventCa
       <EventCardAction
         aria-label="Remind me"
         aria-pressed={event.attending}
-        aria-busy={actions.reminding(event)}
-        disabled={actions.reminding(event)}
         label={big ? 'Remind me' : undefined}
         icon={event.attending ? <GeneralReminderOn size={24} /> : <GeneralReminderOff size={24} />}
         onClick={() => actions.remind(event)}
@@ -101,11 +99,14 @@ export function CalendarEventCard({ event, size, context }: { event: EventData; 
 export function HighlightedBanner({
   event,
   context,
-  pagination
+  pagination,
+  onShareMenu
 }: {
   event: EventData
   context: EventCardContext
   pagination: { count: number; current: number; onSelect: (index: number) => void }
+  /** Told when the share menu opens and closes. */
+  onShareMenu?: (open: boolean) => void
 }): React.JSX.Element {
   const { actions } = context
   return (
@@ -119,11 +120,13 @@ export function HighlightedBanner({
       {...liveCount(event)}
       attendees={attendeesOf(event, context.friends)}
       reminded={event.attending}
-      reminding={actions.reminding(event)}
       onRemind={() => actions.remind(event)}
       onAddToCalendar={() => actions.addToCalendar(event)}
       onJumpIn={() => actions.jumpIn(event)}
-      onShare={(e) => openShareMenu(e.currentTarget, event, actions)}
+      onShare={(e) => {
+        onShareMenu?.(true)
+        openShareMenu(e.currentTarget, event, actions, () => onShareMenu?.(false))
+      }}
       pagination={{ ...pagination, label: 'Highlighted events', pageLabel: (page, total) => `Highlighted event ${page} of ${total}` }}
     />
   )

@@ -46,7 +46,6 @@ function EventDetail({ eventId, onJumpIn, onClose }: { eventId: string; onJumpIn
         }))}
         location={eventPlaceText(event, place)}
         reminded={event.attending}
-        reminding={actions.reminding(event)}
         onRemind={() => actions.remind(event)}
         addToCalendar={{ onClick: () => actions.addToCalendar(event) }}
         onShare={(e) => openShareMenu(e.currentTarget, event, actions)}

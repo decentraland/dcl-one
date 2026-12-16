@@ -1,5 +1,5 @@
 // explorer-automation `EventsTests` (3): the Events section's day switcher, event detail and
-// header buttons. The page, headed Hangouts, opens on a calendar of day columns under a bar of day
+// header buttons. The page, headed Events, opens on a calendar of day columns under a bar of day
 // names; a day's name opens that day's events, and the header's Today returns to the calendar. An
 // event card's title is a heading holding a button named by the event, which opens a dialog named
 // by the event. The events are the service's own, so the detail scenario reads the first card it
@@ -8,7 +8,7 @@
 // | Unity test                      | Here                                                                 | Class   |
 // | TestSwitchEventsDay             | Tomorrow opens the day's list; Today returns to the calendar         | Port    |
 // | TestOpenEventDetail             | the first event card opens a dialog with its name, when there is one | Partial |
-// | TestCreateEventButtonPresent    | the header offers Create hangout and Today                           | Port    |
+// | TestCreateEventButtonPresent    | the header offers Create event and Today                             | Port    |
 import assert from 'node:assert/strict'
 import { spec, type Explorer } from '../driver/index.ts'
 import { PAGES, closePage, openFromRail } from './pages.ts'
@@ -19,10 +19,10 @@ const scenario = spec(import.meta.url)
 const EVENTS_TIMEOUT_MS = 40_000
 const TEXT_TIMEOUT_MS = 10_000
 /** The page's own heading. */
-const PAGE_TITLE = 'Hangouts'
+const PAGE_TITLE = 'Events'
 
 const TODAY = { name: 'Go to today', role: 'button' } as const
-const CREATE = { name: 'Create hangout', role: 'button' } as const
+const CREATE = { name: 'Create event', role: 'button' } as const
 const NEXT_DAYS = { name: 'Next days', role: 'button' } as const
 const TOMORROW = { name: 'Tomorrow', role: 'button' } as const
 const BACK = { name: 'Back to the calendar', role: 'button' } as const
@@ -54,7 +54,7 @@ scenario('an event card opens the event detail with the same name', async ({ exp
     if (name !== PAGE_TITLE && (await explorer.hud.isVisible({ name, role: 'button', index: 0 }))) cards.push(name)
   }
   if (cards.length === 0) {
-    assert.ok(await explorer.hud.isVisible({ name: 'Create hangout on ', role: 'button', exact: false, index: 0 }), 'an empty calendar should offer its slots')
+    assert.ok(await explorer.hud.isVisible({ name: 'Create event on ', role: 'button', exact: false, index: 0 }), 'an empty calendar should offer its slots')
     await closePage(explorer, 'events')
     return
   }
@@ -67,10 +67,10 @@ scenario('an event card opens the event detail with the same name', async ({ exp
   await closePage(explorer, 'events')
 })
 
-scenario('the Events header offers Create hangout and Today', async ({ explorer }) => {
+scenario('the Events header offers Create event and Today', async ({ explorer }) => {
   await openFromRail(explorer, 'events')
   await explorer.hud.wait(PAGES.events.marker, { timeoutMs: TEXT_TIMEOUT_MS })
-  assert.ok(await explorer.hud.isVisible(CREATE), 'the header should offer Create hangout')
+  assert.ok(await explorer.hud.isVisible(CREATE), 'the header should offer Create event')
   assert.ok(await explorer.hud.isVisible(TODAY), 'the header should offer Today')
   await closePage(explorer, 'events')
 })

@@ -52,7 +52,7 @@ export function EventImage({ src, className = '' }: { src: string | null; classN
 }
 
 /** The Share button's menu, beside `anchor`. The card (an `article`) it is in keeps its hovered look while the menu is open. */
-export function openShareMenu(anchor: HTMLElement, event: EventLinkSource, actions: Pick<EventActions, 'shareOnX' | 'copyLink'>): void {
+export function openShareMenu(anchor: HTMLElement, event: EventLinkSource, actions: Pick<EventActions, 'shareOnX' | 'copyLink'>, onClose?: () => void): void {
   const rect = anchor.getBoundingClientRect()
   // the menu's layer takes the pointer from the card: the card keeps its hovered look meanwhile
   const card = anchor.closest('article')
@@ -82,7 +82,13 @@ export function openShareMenu(anchor: HTMLElement, event: EventLinkSource, actio
         />
       </div>
     ),
-    { dim: false, onClose: () => card?.removeAttribute('data-menu-open') }
+    {
+      dim: false,
+      onClose: () => {
+        card?.removeAttribute('data-menu-open')
+        onClose?.()
+      }
+    }
   )
 }
 
@@ -121,8 +127,6 @@ export function EventActionButtons({
           size={actionSize} iconSize={actionIconSize}
           aria-label="Remind me"
           aria-pressed={event.attending}
-          aria-busy={actions.reminding(event)}
-          disabled={actions.reminding(event)}
           onClick={() => actions.remind(event)}
           icon={<MaskIcon src={reminderOffIcon} size={actionIconSize} />}
           pressedIcon={<MaskIcon src={reminderOnIcon} size={actionIconSize} />}
@@ -135,8 +139,6 @@ export function EventActionButtons({
           className={`${remind} ${styles.remind}`}
           aria-label="Remind me"
           aria-pressed={event.attending}
-          aria-busy={actions.reminding(event)}
-          disabled={actions.reminding(event)}
           onClick={() => actions.remind(event)}
         >
           <MaskIcon src={event.attending ? reminderOnIcon : reminderOffIcon} size={icon} />

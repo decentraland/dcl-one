@@ -34,7 +34,7 @@ export const PAGES: Record<PageName, Page> = {
   gallery: { key: 'KeyK', rail: { button: 'Camera', row: 'Gallery' }, tab: 'Gallery [K]', marker: { name: 'Gallery', role: 'heading' } },
   settings: { key: 'KeyP', rail: { button: 'System', row: 'Settings' }, tab: 'Settings [P]', marker: { name: 'Settings', role: 'heading' } },
   places: { key: 'KeyZ', rail: { button: 'Discover', row: 'Places' }, tab: 'Places [Z]', marker: { name: 'Places sections', role: 'tablist' } },
-  events: { key: 'KeyX', rail: { button: 'Discover', row: 'Events' }, tab: 'Events [X]', marker: { name: 'Hangouts', role: 'heading' } },
+  events: { key: 'KeyX', rail: { button: 'Discover', row: 'Events' }, tab: 'Events [X]', marker: { name: 'Events', role: 'heading' } },
   map: { key: 'KeyM', tab: 'Map [M]', marker: { name: 'Search', role: 'textbox' } }
 }
 

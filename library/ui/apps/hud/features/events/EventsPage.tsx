@@ -1,4 +1,4 @@
-// Events — a full-screen MainMenuShell page headed Hangouts: the calendar of the coming days with the
+// Events — a full-screen MainMenuShell page headed Events: the calendar of the coming days with the
 // highlighted events beside it, and one day's events in a grid. Every visit opens on the calendar at today.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -109,7 +109,7 @@ export function EventsPage({
       <MenuBackdrop />
       <TitleBar
         variant="events"
-        title="Hangouts"
+        title="Events"
         headingLevel={1}
         className={styles.header}
         controls={{
@@ -128,7 +128,7 @@ export function EventsPage({
           // the lobby's modal offers no create
           create: inModal ? null : (
             <Button variant="outline" size="md" startIcon={<GeneralAdd size={20} />} onClick={() => actions.createEvent(true)}>
-              Create hangout
+              Create event
             </Button>
           )
         }}

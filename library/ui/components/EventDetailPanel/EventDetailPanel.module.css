@@ -187,9 +187,11 @@
   .date:is(button, a) {
     cursor: pointer;
   }
+  /* Snow on Primary Alt is 2.6:1, and Snow on its darkest shade 4.3:1: black text and icon there are 7.8:1. */
   .date:is(button, a):hover,
   .date:is(button, a):focus-visible {
     background: var(--dcl-primary-alt-primary-alt);
+    color: var(--dcl-neutrals-black);
   }
   .date:focus-visible {
     outline: 2px solid var(--dcl-neutrals-snow, #fcfcfc);
@@ -206,11 +208,11 @@
     gap: 14px;
     min-height: 36px;
   }
+  /* the design system's map pin, in the dates' clock column */
   .pin {
     flex: none;
-    width: 22px;
-    height: 22px;
-    margin-left: 4px;
+    width: 24px;
+    height: 24px;
   }
   .placeName {
     flex: 1;

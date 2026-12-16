@@ -95,10 +95,12 @@
 .columnScroll::-webkit-scrollbar {
   display: none;
 }
+/* Figma's handle: 12px wide, 13px inside the column's top and bottom and 11px inside its right edge, over the
+   cards' right edge. */
 .columnThumb {
-  top: 10px;
-  right: 1px;
-  bottom: 10px;
+  top: 13px;
+  right: 11px;
+  bottom: 13px;
   opacity: 0;
   transition: opacity var(--dur-mid) linear;
 }
@@ -150,6 +152,13 @@
   right: 18px;
   bottom: 20px;
   width: 358px;
+}
+/* Not in the design: the carousel's pause, which a timed rotation needs, over the banner's free corner. */
+.carouselPause {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 2;
 }
 @media (prefers-reduced-motion: reduce) {
   .more,
