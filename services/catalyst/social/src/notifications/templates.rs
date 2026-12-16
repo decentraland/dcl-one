@@ -30,6 +30,13 @@ macro_rules! templates {
 // One list with the shared writer's `EMAILABLE_TYPES`.
 crate::shared::with_emailable_kinds!(templates);
 
+const EVENT_POSTER_EMAIL_TYPES: &[&str] = &[
+    "event_approved",
+    "event_rejected",
+    "events_started",
+    "events_starts_soon",
+];
+
 pub fn is_emailable(kind: &str) -> bool {
     EMAILABLE_TYPES.contains(&kind)
 }
@@ -174,10 +181,8 @@ pub fn render(
     });
     super::assets::resolve_icon(&mut ctx["metadata"], &config.notifications_cdn_url);
     // Same-origin poster paths are usable in the app, but email has no node origin.
-    if matches!(
-        kind,
-        "event_approved" | "event_rejected" | "events_started" | "events_starts_soon"
-    ) && let Some(image) = ctx["metadata"].get_mut("image")
+    if EVENT_POSTER_EMAIL_TYPES.contains(&kind)
+        && let Some(image) = ctx["metadata"].get_mut("image")
         && image.as_str().is_some_and(|url| url.starts_with('/'))
     {
         *image = Json::Null;
@@ -335,12 +340,7 @@ mod tests {
     #[test]
     fn event_emails_render_a_poster_only_when_present() {
         let poster = "https://node.example/events/assets/event-default.webp";
-        for kind in [
-            "event_approved",
-            "event_rejected",
-            "events_started",
-            "events_starts_soon",
-        ] {
+        for &kind in EVENT_POSTER_EMAIL_TYPES {
             let render_event = |image: &str| {
                 render(
                     kind,

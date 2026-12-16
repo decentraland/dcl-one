@@ -8,6 +8,7 @@ use crate::api::posters::{HOST_PREFIX, valid_file};
 
 const POSTER_BUCKET: &str = "events-assets-099ac00.decentraland.org";
 pub const DEFAULT_EVENT_IMAGE: &str = "/assets/event-default.webp";
+pub(crate) const EVENTS_MOUNT: &str = "/events";
 
 pub(crate) fn is_legacy_event_default(image: &str) -> bool {
     matches!(
@@ -43,7 +44,7 @@ pub(crate) fn event_image_url(
     if uses_bundled_event_default(image) {
         let mount = configured_public_base
             .map(|_| events_asset_base.trim_end_matches('/'))
-            .unwrap_or("/events");
+            .unwrap_or(EVENTS_MOUNT);
         return format!("{mount}{DEFAULT_EVENT_IMAGE}");
     }
     to_node(image, rewrite_base)
@@ -99,7 +100,7 @@ pub fn is_event_poster_url(image: &str, node: Option<&Url>) -> bool {
     else {
         return false;
     };
-    relative.strip_prefix("/events") == Some(DEFAULT_EVENT_IMAGE)
+    relative.strip_prefix(EVENTS_MOUNT) == Some(DEFAULT_EVENT_IMAGE)
         || mounted_path(relative).and_then(poster_path).is_some()
 }
 
@@ -121,7 +122,7 @@ pub(crate) fn event_poster_input<'a>(
     if let Some(path) = mounted_path(image) {
         return valid_kind(path).then_some(PosterInput::Mounted(path));
     }
-    if image.strip_prefix("/events") == Some(DEFAULT_EVENT_IMAGE) {
+    if image.strip_prefix(EVENTS_MOUNT) == Some(DEFAULT_EVENT_IMAGE) {
         return Some(PosterInput::Default);
     }
     if let Some(input) = legacy(image) {

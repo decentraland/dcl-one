@@ -226,7 +226,7 @@ fn absolute_schema_posters(
         };
         if path.starts_with('/') && !path.starts_with("//") {
             let path = path
-                .strip_prefix("/events")
+                .strip_prefix(crate::node_assets::EVENTS_MOUNT)
                 .filter(|path| *path == crate::node_assets::DEFAULT_EVENT_IMAGE)
                 .unwrap_or(path);
             let absolute = format!(

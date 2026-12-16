@@ -744,13 +744,13 @@ export interface components {
             /** @description Accepted and ignored. */
             trending?: boolean;
             /**
-             * Format: uri
-             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an absolute URL on its own origin or the router-local `/poster/<file>` path answered by POST /api/poster). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503. Default: the parcel or estate map image for a land event, or the bundled poster at `<node public URL>/events/assets/event-default.webp` for a world event. When `PUBLIC_URL` is unset, responses give the bundled poster as the same-origin path `/events/assets/event-default.webp`. Both legacy `EVENTS_BASE_URL` values (`https://events.decentraland.org` and `https://decentraland.org/events`) use the bundled poster. A custom base supplies its own world-event default at `/images/event-default.jpg`.
+             * Format: uri-reference
+             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an accepted absolute URL, a `/poster/<file>` key or `/events-assets-099ac00/poster/<file>` path returned by this node, or the bundled poster path `/events/assets/event-default.webp`). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503. Default: the parcel or estate map image for a land event, or the bundled poster at `<node public URL>/events/assets/event-default.webp` for a world event. When `PUBLIC_URL` is unset, responses give the bundled poster as the same-origin path `/events/assets/event-default.webp`. Both legacy `EVENTS_BASE_URL` values (`https://events.decentraland.org` and `https://decentraland.org/events`) use the bundled poster. A custom base supplies its own world-event default at `/images/event-default.jpg`.
              */
             image?: string | null;
             /**
-             * Format: uri
-             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an absolute URL on its own origin or the router-local `/poster/<file>` path answered by POST /api/poster). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503.
+             * Format: uri-reference
+             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an accepted absolute URL, a `/poster-vertical/<file>` key or `/events-assets-099ac00/poster-vertical/<file>` path returned by this node, or the bundled poster path `/events/assets/event-default.webp`). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503.
              */
             image_vertical?: string | null;
             /** Format: date-time */
@@ -967,13 +967,13 @@ export interface components {
             /** @description edit_any_event grants only. */
             trending?: boolean;
             /**
-             * Format: uri
-             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an absolute URL on its own origin or the router-local `/poster/<file>` path answered by POST /api/poster). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503. Default: the parcel or estate map image for a land event, or the bundled poster at `<node public URL>/events/assets/event-default.webp` for a world event. When `PUBLIC_URL` is unset, responses give the bundled poster as the same-origin path `/events/assets/event-default.webp`. Both legacy `EVENTS_BASE_URL` values (`https://events.decentraland.org` and `https://decentraland.org/events`) use the bundled poster. A custom base supplies its own world-event default at `/images/event-default.jpg`.
+             * Format: uri-reference
+             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an accepted absolute URL, a `/poster/<file>` key or `/events-assets-099ac00/poster/<file>` path returned by this node, or the bundled poster path `/events/assets/event-default.webp`). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503. Default: the parcel or estate map image for a land event, or the bundled poster at `<node public URL>/events/assets/event-default.webp` for a world event. When `PUBLIC_URL` is unset, responses give the bundled poster as the same-origin path `/events/assets/event-default.webp`. Both legacy `EVENTS_BASE_URL` values (`https://events.decentraland.org` and `https://decentraland.org/events`) use the bundled poster. A custom base supplies its own world-event default at `/images/event-default.jpg`.
              */
             image?: string | null;
             /**
-             * Format: uri
-             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an absolute URL on its own origin or the router-local `/poster/<file>` path answered by POST /api/poster). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503.
+             * Format: uri-reference
+             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an accepted absolute URL, a `/poster-vertical/<file>` key or `/events-assets-099ac00/poster-vertical/<file>` path returned by this node, or the bundled poster path `/events/assets/event-default.webp`). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503.
              */
             image_vertical?: string | null;
             /** Format: date-time */
@@ -1037,13 +1037,13 @@ export interface components {
             /** @description edit_any_event grants only. */
             trending?: boolean;
             /**
-             * Format: uri
-             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an absolute URL on its own origin or the router-local `/poster/<file>` path answered by POST /api/poster). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503. Default: the parcel or estate map image for a land event, or the bundled poster at `<node public URL>/events/assets/event-default.webp` for a world event. When `PUBLIC_URL` is unset, responses give the bundled poster as the same-origin path `/events/assets/event-default.webp`. Both legacy `EVENTS_BASE_URL` values (`https://events.decentraland.org` and `https://decentraland.org/events`) use the bundled poster. A custom base supplies its own world-event default at `/images/event-default.jpg`.
+             * Format: uri-reference
+             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an accepted absolute URL, a `/poster/<file>` key or `/events-assets-099ac00/poster/<file>` path returned by this node, or the bundled poster path `/events/assets/event-default.webp`). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503. Default: the parcel or estate map image for a land event, or the bundled poster at `<node public URL>/events/assets/event-default.webp` for a world event. When `PUBLIC_URL` is unset, responses give the bundled poster as the same-origin path `/events/assets/event-default.webp`. Both legacy `EVENTS_BASE_URL` values (`https://events.decentraland.org` and `https://decentraland.org/events`) use the bundled poster. A custom base supplies its own world-event default at `/images/event-default.jpg`.
              */
             image?: string | null;
             /**
-             * Format: uri
-             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an absolute URL on its own origin or the router-local `/poster/<file>` path answered by POST /api/poster). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503.
+             * Format: uri-reference
+             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an accepted absolute URL, a `/poster-vertical/<file>` key or `/events-assets-099ac00/poster-vertical/<file>` path returned by this node, or the bundled poster path `/events/assets/event-default.webp`). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503.
              */
             image_vertical?: string | null;
             /** Format: date-time */
