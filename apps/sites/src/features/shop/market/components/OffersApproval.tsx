@@ -3,7 +3,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { Alert, ShopApproveOffers, ShopEthereumSend, ShopOffersUnauthorized } from "@dcl/one-ui";
+import { Alert, ShopApproveOffers, ShopEthereumNotice, ShopEthereumSend, ShopOffersUnauthorized } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
 import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
@@ -60,11 +60,16 @@ export function OffersApproval({ address, env }: { address: string; env?: Ethere
     if (!view.mustStayOpen) setShown(false);
   };
   const figure = formatMana(total, { group: true });
+  const nothingSent = view.send === null || (view.send.kind === "failed" && view.send.steps.every((step) => step.state === "waiting"));
   return (
     <>
       {/* Only once it is known to be short, or while its authorization is being followed. */}
-      {view.review || view.send ? <ShopOffersUnauthorized total={figure} sent={view.send !== null} onOpen={() => setShown(true)} /> : null}
-      {!shown ? null : funding.dialog ? (
+      {view.review || view.send ? <ShopOffersUnauthorized total={figure} sent={!nothingSent} onOpen={() => setShown(true)} /> : null}
+      {!shown ? null : view.historyBlocked && nothingSent ? (
+        <ShopEthereumNotice forOffers reason="history" onRetry={() => void refresh()} onClose={close} />
+      ) : view.waitsForAnother && nothingSent ? (
+        <ShopEthereumNotice forOffers reason="waits" txUrl={view.waitsForAnother.txUrl} onRetry={() => void refresh()} onClose={close} />
+      ) : funding.dialog ? (
         funding.dialog
       ) : view.send ? (
         <ShopEthereumSend

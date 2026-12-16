@@ -29,6 +29,8 @@ export type ShopEthereumNoticeReason =
 
 export type ShopEthereumNoticeProps = {
   reason: ShopEthereumNoticeReason
+  /** What couldn't start is about the account's offers, not a purchase: `history` and `waits` say so. */
+  forOffers?: boolean
   /** Read it again. Without it the notice only closes. */
   onRetry?: () => void
   /** `waits` only: the other purchase's transaction, on the block explorer. */
@@ -51,18 +53,31 @@ const TEXT: Record<ShopEthereumNoticeReason, string> = {
   waits: 'Ethereum is still confirming it. You can buy this one once it ends. Nothing was sent for this one.'
 }
 
+/** The two that stop an offer's transaction too, in words that fit it. */
+const FOR_OFFERS: Partial<Record<ShopEthereumNoticeReason, { title: string; text: string }>> = {
+  history: {
+    title: "Can't send this here",
+    text: "This browser can't keep track of what you send, so nothing can be sent from it. Allow site data for this page, free up storage, or use another browser."
+  },
+  waits: {
+    title: 'Another purchase or offer is on its way',
+    text: 'You can send this one once it ends. Nothing was sent for this one.'
+  }
+}
+
 const titleOf = (reason: ShopEthereumNoticeReason) =>
   reason === 'waits' ? 'Another purchase is on its way' : reason === 'offer-unread' ? 'Cancel your offer' : "Can't buy this here"
 
 /** A purchase on Ethereum that can't start, or can't go on. */
-export function ShopEthereumNotice({ reason, onRetry, txUrl, onClose, returnFocusRef }: ShopEthereumNoticeProps) {
+export function ShopEthereumNotice({ reason, forOffers = false, onRetry, txUrl, onClose, returnFocusRef }: ShopEthereumNoticeProps) {
+  const words = forOffers ? FOR_OFFERS[reason] : undefined
   return (
-    <Modal layout="titled" title={titleOf(reason)} onClose={onClose} returnFocusRef={returnFocusRef}>
+    <Modal layout="titled" title={words?.title ?? titleOf(reason)} onClose={onClose} returnFocusRef={returnFocusRef}>
       <div className={dialog.column} data-testid="ethereum-notice" data-reason={reason}>
         <div className={dialog.group}>
           <GeneralWarning size={40} aria-hidden="true" focusable="false" />
           <p className={dialog.lead} role="status">
-            {TEXT[reason]}
+            {words?.text ?? TEXT[reason]}
           </p>
         </div>
         <div className={dialog.action}>

@@ -1,7 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { ShopApproveOffers } from './ShopApproveOffers'
+import { ShopApproveOffers, ShopOffersUnauthorized } from './ShopApproveOffers'
 import { ShopCancelOffer } from './ShopCancelOffer'
+import { ShopEthereumNotice } from './ShopEthereumNotice'
 import { ShopEthereumReview } from './ShopEthereumReview'
 import { ShopEthereumSend } from './ShopEthereumSend'
 import type { ShopEthereumFunds } from './shopEthereumFunds'
@@ -79,6 +80,26 @@ describe('ShopEthereumReview over open offers', () => {
     expect(screen.getByText(/open offers \(180 MANA\)/)).toHaveTextContent('in My items, under Bids')
     rerender(review())
     expect(screen.queryByText(/open offers/)).not.toBeInTheDocument()
+  })
+})
+
+describe('ShopEthereumNotice for offers', () => {
+  it.each(['waits', 'history'] as const)('should not speak of buying when an offer is stopped by %s', (reason) => {
+    const { rerender } = render(<ShopEthereumNotice reason={reason} onClose={noop} />)
+    expect(screen.getByRole('dialog')).toHaveTextContent(/buy|your purchases/)
+    rerender(<ShopEthereumNotice forOffers reason={reason} onClose={noop} />)
+    expect(screen.getByRole('dialog')).not.toHaveTextContent(/buy|your purchases/)
+  })
+})
+
+describe('ShopOffersUnauthorized', () => {
+  it('should offer to authorize them, or to see where that stands once sent', () => {
+    const onOpen = vi.fn()
+    const { rerender } = render(<ShopOffersUnauthorized total="180" onOpen={onOpen} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Authorize again' }))
+    rerender(<ShopOffersUnauthorized total="180" sent onOpen={onOpen} />)
+    fireEvent.click(screen.getByRole('button', { name: 'View status' }))
+    expect(onOpen).toHaveBeenCalledTimes(2)
   })
 })
 

@@ -40,7 +40,7 @@ async function mount() {
   const invalidated = vi.spyOn(client, "invalidateQueries");
   const tree = () => (
     <QueryClientProvider client={client}>
-      <CancelEthereumOffer bid={BID} item={{ name: "Parcel 1,2", kind: "LAND" }} onClose={onClose} onCancelled={onCancelled} />
+      <CancelEthereumOffer bid={BID} item={{ name: "Parcel 1,2", kind: "LAND" }} onClose={onClose} onCancelled={() => onCancelled()} />
     </QueryClientProvider>
   );
   const view = render(tree());
@@ -77,6 +77,13 @@ describe("CancelEthereumOffer", () => {
     expect(screen.queryByTestId("cancel-offer")).not.toBeInTheDocument();
     await act(async () => fireEvent.click(again));
     expect(await screen.findByTestId("cancel-offer")).toBeInTheDocument();
+  });
+
+  it("should send nothing from a browser that can't keep it", async () => {
+    show({ review: null, historyBlocked: true });
+    await mount();
+    expect(await screen.findByRole("dialog", { name: "Can't send this here" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel the offer" })).not.toBeInTheDocument();
   });
 
   it("should stay open while it is being sent", async () => {

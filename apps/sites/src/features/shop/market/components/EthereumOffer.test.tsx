@@ -53,20 +53,20 @@ beforeEach(() => {
   api.estate.mockResolvedValue({ fingerprint: FINGERPRINT, asShown: true });
 });
 
-async function mount(over: Partial<BidSubject> = {}, props: { isOwner?: boolean } = {}) {
+async function mount(over: Partial<BidSubject> = {}, props: { isOwner?: boolean; restMs?: number } = {}) {
   const onClose = vi.fn();
   const subject = { target: { contractAddress: net.land, chainId: 1, tokenId: "42" }, name: "Parcel 1,2", image: "", owner: null, href: "/x", ...over } as Parameters<typeof EthereumOffer>[0]["subject"];
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const tree = (
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <EthereumOffer subject={subject} isOwner={false} {...props} onClose={onClose} now={() => NOW} restMs={0} />
+        <EthereumOffer subject={subject} isOwner={false} restMs={0} {...props} onClose={onClose} now={() => NOW} />
       </MemoryRouter>
     </QueryClientProvider>
   );
   const view = render(tree);
   await act(async () => {});
-  return { onClose, unmount: view.unmount, update: () => view.rerender(<QueryClientProvider client={client}><MemoryRouter><EthereumOffer subject={subject} isOwner={false} {...props} onClose={onClose} now={() => NOW} restMs={0} /></MemoryRouter></QueryClientProvider>) };
+  return { onClose, unmount: view.unmount, update: () => view.rerender(<QueryClientProvider client={client}><MemoryRouter><EthereumOffer subject={subject} isOwner={false} restMs={0} {...props} onClose={onClose} now={() => NOW} /></MemoryRouter></QueryClientProvider>) };
 }
 const type = async (price = "80") => {
   fireEvent.change(await screen.findByLabelText("Price"), { target: { value: price } });
@@ -106,6 +106,25 @@ describe("EthereumOffer", () => {
     await send();
     expect(did.confirm).not.toHaveBeenCalled();
     expect(api.post).toHaveBeenCalledOnce();
+  });
+
+  it("should say nothing of the cost of a price it hasn't read yet", async () => {
+    show({ review: null, done: DONE });
+    await mount({}, { restMs: 60_000 });
+    await type();
+    expect(screen.queryByText(/costs no network fee/)).not.toBeInTheDocument();
+    expect(sendButton()).toBeDisabled();
+  });
+
+  it("should sign nothing when the authorization falls short after all, once it was paid", async () => {
+    did.refresh.mockResolvedValue(false);
+    await mount();
+    await type();
+    await send();
+    expect(did.confirm).toHaveBeenCalledOnce();
+    expect(api.sign).not.toHaveBeenCalled();
+    expect(api.post).not.toHaveBeenCalled();
+    expect(await screen.findByLabelText("Price")).toHaveValue("80");
   });
 
   it.each([

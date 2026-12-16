@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
@@ -38,7 +38,8 @@ async function mount(address = ACCOUNT) {
     </QueryClientProvider>
   );
   const view = render(tree());
-  await act(async () => {});
+  // Past the read of the open offers.
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
   return { update: () => view.rerender(tree()) };
 }
 const again = () => screen.findByRole("button", { name: "Authorize again" });
@@ -87,6 +88,19 @@ describe("OffersApproval", () => {
     update();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(await screen.findByText("Your open offers on Ethereum are authorized.")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["another purchase or offer is on its way", { waitsForAnother: { txUrl: null } }, "Another purchase or offer is on its way"],
+    ["this browser can't keep what it sends", { historyBlocked: true }, "Can't send this here"],
+  ])("should say why nothing was sent when %s", async (_why, over, title) => {
+    show({ ...over, send: { kind: "failed", reason: "rejected", steps: [{ step: "approve", state: "waiting" }] } });
+    await mount();
+    fireEvent.click(await again());
+    const dialog = await screen.findByRole("dialog", { name: title });
+    did.refresh.mockClear();
+    fireEvent.click(within(dialog).getByRole("button", { name: /again/i }));
+    expect(did.refresh).toHaveBeenCalledOnce();
   });
 
   it("should keep the way back to one on its way", async () => {

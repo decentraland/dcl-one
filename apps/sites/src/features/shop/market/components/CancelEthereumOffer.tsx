@@ -39,6 +39,9 @@ export function CancelEthereumOffer({ bid, item, onClose, onCancelled, env }: { 
     if (!view.mustStayOpen) onClose();
   };
   if (trade.isError) return <ShopEthereumNotice reason="offer-unread" onRetry={() => void trade.refetch()} onClose={onClose} />;
+  // A cancel waits for nobody, but this browser has to keep what it sends.
+  if (view.historyBlocked && (view.send === null || (view.send.kind === "failed" && view.send.steps.every((step) => step.state === "waiting"))))
+    return <ShopEthereumNotice forOffers reason="history" onRetry={() => void view.refresh()} onClose={onClose} />;
   if (funding.dialog) return funding.dialog;
   if (view.send)
     return (
