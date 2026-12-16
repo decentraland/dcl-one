@@ -81,6 +81,26 @@ describe('createAreaSelectBridge', () => {
     expect(selections).toEqual([{ entities: [LEFT], mode: 'replace' }]);
   });
 
+  it('should ignore a release without a usable camera', async () => {
+    press(0, 0);
+    pointer('pointerup', 1000, 1000);
+    post({ kind: 'area-release' });
+    post({ kind: 'area-release', camera: { ...camera, fovY: null } });
+    await new Promise(resolve => setTimeout(resolve));
+    expect(hulls.read).not.toHaveBeenCalled();
+    expect(selections).toEqual([]);
+  });
+
+  it('should select nothing when the items can not be read', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    hulls.read.mockRejectedValue(new Error('broken'));
+    press(0, 0);
+    await release(1000, 1000);
+    expect(selections).toEqual([]);
+    expect(logged).toHaveBeenCalledTimes(1);
+    logged.mockRestore();
+  });
+
   it('should report an empty area', async () => {
     press(450, 10);
     await release(550, 60);

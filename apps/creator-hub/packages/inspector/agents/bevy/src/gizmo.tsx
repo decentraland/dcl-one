@@ -24,6 +24,7 @@ import type { Entity } from '@dcl/sdk/ecs';
 // oxlint-disable-next-line typescript/consistent-type-imports
 import ReactEcs, { ReactEcsRenderer, UiEntity } from '@dcl/sdk/react-ecs';
 import { Vector3, Quaternion, Color4, Color3 } from '@dcl/sdk/math';
+import { FIRST_SCENE_ENTITY } from '@dcl/inspector-bevy-protocol';
 import type { GizmoMode } from '@dcl/inspector-bevy-protocol';
 
 import {
@@ -38,6 +39,7 @@ import { isGizmoActive } from './gizmo-visibility';
 import { shiftSelectionToOffset } from './scene-origin';
 import { getSpawnMarkerTarget } from './spawn-markers';
 import { AVATAR_HITBOX_MESH, resolveAvatarHitbox } from './avatar-hitbox-owners';
+import { createViewportPress } from './viewport-press';
 
 /**
  * Minimal translate gizmo (prototype). Three axis handles attached to the
@@ -426,11 +428,7 @@ interface DragState {
 let drag: DragState | null = null;
 // A pointer-down sets this until its pick raycast resolves.
 let grabPending = false;
-// A press that grabbed no handle is held until the button is up, and only then picks:
-// until then it can still become an area selection, which must not select what it
-// started on.
-let pressHeld = false;
-let pressResult: { hits: readonly SceneHit[] } | null = null;
+const press = createViewportPress<{ hits: readonly SceneHit[] }>();
 let pendingModifiers = { shift: false, ctrl: false };
 // Viewport EDITING: when false, a pointer-down does NOT pick or grab, so the click
 // reaches the running scene instead (test a mechanic, e.g. a button — #1458), and
@@ -446,8 +444,7 @@ let editingEnabled = true;
 export function setEditingEnabled(enabled: boolean): void {
   editingEnabled = enabled;
   if (!enabled) {
-    pressHeld = false;
-    pressResult = null;
+    press.cancel();
     hideGizmo();
     setHover(null);
   }
@@ -1388,8 +1385,7 @@ function gizmoSystemInner(): void {
           direction: { $case: 'globalDirection', globalDirection: { ...ray.dir } },
         });
         grabPending = true;
-        pressHeld = true;
-        pressResult = null;
+        press.start();
         bus.postToPage({ kind: 'area-press' });
         pendingModifiers = readModifiers();
       }
@@ -1401,17 +1397,12 @@ function gizmoSystemInner(): void {
     const result = RaycastResult.getOrNull(picker);
     if (result !== null && result.timestamp === rayTs) {
       grabPending = false;
-      if (editingEnabled) pressResult = result;
+      if (editingEnabled) press.resolve(result);
     }
   }
-  if (pressHeld && up) {
-    pressHeld = false;
-    postAreaRelease();
-  }
-  if (!pressHeld && pressResult !== null) {
-    emitPick(pressResult, pendingModifiers);
-    pressResult = null;
-  }
+  const { released, pick } = press.update(up);
+  if (released) postAreaRelease();
+  if (pick !== null) emitPick(pick, pendingModifiers);
 
   // Hover hint (#1476): with editing OFF (Interact toggled ON), report the scene
   // entity under the pointer so the host can surface its PointerEvents hoverText
@@ -1515,7 +1506,7 @@ function sceneHits(result: { hits: readonly SceneHit[] }): SceneHit[] {
     .sort((a, b) => (a.length ?? 0) - (b.length ?? 0))
     .filter(h => {
       const id = Number(h.entityId);
-      return id >= 512 && !isGizmoHandle(id);
+      return id >= FIRST_SCENE_ENTITY && !isGizmoHandle(id);
     });
 }
 

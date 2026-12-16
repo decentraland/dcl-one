@@ -1,9 +1,17 @@
-import { getGlbBinaryChunk, isColliderName, parseGltfJson } from '../../utils/gltf';
+import {
+  GLB_CHUNK_HEADER_BYTES,
+  getGlbJsonChunkEnd,
+  isColliderName,
+  parseGltfJson,
+  readGltfJson,
+} from '../../utils/gltf';
+import type { ReadRange } from '../../utils/gltf';
 
 /**
  * The space a model takes, read from its file: one box per mesh, as corner points in the
  * entity's local space. The engine reports only the centre of an entity's bounds, and the
- * glTF format requires every mesh to declare its extents, so no vertex has to be read.
+ * glTF format requires every mesh to declare its extents, so the meshes themselves, nearly
+ * all of the file, are not read.
  */
 
 export type Point = { x: number; y: number; z: number };
@@ -38,10 +46,15 @@ interface GltfDocument {
   scenes?: { nodes?: number[] }[];
   nodes?: GltfNode[];
   meshes?: { name?: string; primitives?: { attributes?: { POSITION?: number } }[] }[];
-  skins?: { joints: number[]; inverseBindMatrices?: number }[];
+  skins?: { joints?: number[]; inverseBindMatrices?: number }[];
   accessors?: GltfAccessor[];
   bufferViews?: { buffer: number; byteOffset?: number }[];
 }
+
+const FLOAT = 5126;
+const MATRIX_BYTES = 64;
+// Each skin costs a read. Real models have a few.
+const MAX_SKINS = 16;
 
 const IDENTITY: Matrix = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 
@@ -110,19 +123,30 @@ function meshHull(gltf: GltfDocument, meshIndex: number): Hull | null {
   return min.every(Number.isFinite) && max.every(Number.isFinite) ? boxHull(min, max) : null;
 }
 
-/** The first inverse bind matrix of a skin; identity when the file does not embed it. */
-function inverseBindMatrix(
+/**
+ * The first inverse bind matrix of each skin, by skin index. Null for one that can't be read: it
+ * is in a separate `.bin` file, or the file is malformed.
+ */
+async function readInverseBinds(
   gltf: GltfDocument,
-  accessorIndex: number | undefined,
-  binary: Uint8Array | null,
-): Matrix {
-  const accessor = gltf.accessors?.[accessorIndex ?? -1];
-  const bufferView = gltf.bufferViews?.[accessor?.bufferView ?? -1];
-  if (!accessor || !bufferView || bufferView.buffer !== 0 || !binary) return IDENTITY;
-  const offset = (bufferView.byteOffset ?? 0) + (accessor.byteOffset ?? 0);
-  if (offset + 64 > binary.byteLength) return IDENTITY;
-  const view = new DataView(binary.buffer, binary.byteOffset + offset, 64);
-  return Array.from({ length: 16 }, (_, i) => view.getFloat32(i * 4, true));
+  glbJsonEnd: number | null,
+  read: ReadRange,
+): Promise<(Matrix | null)[]> {
+  const readMatrix = async (accessorIndex: number | undefined): Promise<Matrix | null> => {
+    if (accessorIndex === undefined) return IDENTITY;
+    const accessor = gltf.accessors?.[accessorIndex];
+    const bufferView = gltf.bufferViews?.[accessor?.bufferView ?? -1];
+    if (glbJsonEnd === null || accessor?.componentType !== FLOAT || bufferView?.buffer !== 0) {
+      return null;
+    }
+    const offset = (bufferView.byteOffset ?? 0) + (accessor.byteOffset ?? 0);
+    const bytes = await read(glbJsonEnd + GLB_CHUNK_HEADER_BYTES + offset, MATRIX_BYTES);
+    if (bytes.byteLength < MATRIX_BYTES) return null;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, MATRIX_BYTES);
+    return Array.from({ length: 16 }, (_, i) => view.getFloat32(i * 4, true));
+  };
+  const skins = Array.isArray(gltf.skins) ? gltf.skins.slice(0, MAX_SKINS) : [];
+  return Promise.all(skins.map(skin => readMatrix(skin?.inverseBindMatrices)));
 }
 
 function worldMatrices(gltf: GltfDocument): Map<number, Matrix> {
@@ -153,31 +177,48 @@ function toEntitySpace(m: Matrix, { x, y, z }: Point): Point {
   };
 }
 
-/**
- * One hull per visible mesh of a GLB or glTF file. A model with collider meshes only (an
- * invisible wall) returns those. Empty when the file is malformed or draws nothing.
- */
-export function parseGltfHulls(bytes: Uint8Array): Hull[] {
-  const gltf = parseGltfJson(bytes) as GltfDocument | null;
-  if (!gltf) return [];
-  const binary = getGlbBinaryChunk(bytes);
+function placedHulls(gltf: GltfDocument, inverseBinds: (Matrix | null)[]): Hull[] {
   const world = worldMatrices(gltf);
+  const meshHulls = new Map<number, Hull | null>();
   const visible: Hull[] = [];
   const colliders: Hull[] = [];
   for (const [index, matrix] of world) {
     const node = gltf.nodes![index];
     if (node.mesh === undefined) continue;
-    const hull = meshHull(gltf, node.mesh);
+    let hull = meshHulls.get(node.mesh);
+    if (hull === undefined) {
+      hull = meshHull(gltf, node.mesh);
+      meshHulls.set(node.mesh, hull);
+    }
     if (!hull) continue;
-    // A skinned mesh follows its joints and ignores its own node's transform.
-    const skin = gltf.skins?.[node.skin ?? -1];
-    const joint = skin && world.get(skin.joints[0]);
-    const placement = joint
-      ? multiply(joint, inverseBindMatrix(gltf, skin.inverseBindMatrices, binary))
-      : matrix;
+    // A skinned mesh follows its joints and ignores its own node's transform. The node is still
+    // the best guess when the skin can't be read: the two usually agree in the rest pose.
+    const joint = world.get(gltf.skins?.[node.skin ?? -1]?.joints?.[0] ?? -1);
+    const inverseBind = inverseBinds[node.skin ?? -1];
+    const placement = joint && inverseBind ? multiply(joint, inverseBind) : matrix;
+    const placed = hull.map(point => toEntitySpace(placement, point));
+    if (!placed.every(({ x, y, z }) => Number.isFinite(x + y + z))) continue;
     const names = [node.name, gltf.meshes?.[node.mesh]?.name];
     const isCollider = names.some(name => typeof name === 'string' && isColliderName(name));
-    (isCollider ? colliders : visible).push(hull.map(point => toEntitySpace(placement, point)));
+    (isCollider ? colliders : visible).push(placed);
   }
   return visible.length > 0 ? visible : colliders;
+}
+
+/**
+ * One hull per visible mesh of a GLB or glTF file. A model with collider meshes only (an
+ * invisible wall) returns those. Empty when the file is malformed, draws nothing or has too
+ * much JSON to read (`MAX_GLB_READ_BYTES`). Rejects when a read does.
+ */
+export async function readGltfHulls(read: ReadRange): Promise<Hull[]> {
+  const bytes = await readGltfJson(read);
+  const gltf = bytes && (parseGltfJson(bytes) as GltfDocument | null);
+  if (!gltf) return [];
+  const inverseBinds = await readInverseBinds(gltf, getGlbJsonChunkEnd(bytes), read);
+  try {
+    return placedHulls(gltf, inverseBinds);
+  } catch {
+    // The document is not shaped as the format says, such as a null node.
+    return [];
+  }
 }

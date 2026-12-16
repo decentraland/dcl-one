@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { GetFileRequest } from '../../lib/data-layer/proto/gen/data-layer.gen';
 import { forgetRiggedModels } from '../../lib/logic/rigged-model-cache';
-import { GLB_HEAD_BYTES, MAX_INSPECTED_MODELS } from '../../lib/logic/wearable-models';
+import { MAX_INSPECTED_MODELS } from '../../lib/logic/wearable-models';
+import { GLB_HEAD_BYTES } from '../../lib/utils/gltf';
 import { useRiggedWearableModels } from './useRiggedWearableModels';
 
 const mocks = vi.hoisted(() => ({ getFile: vi.fn(), getAssetData: vi.fn() }));

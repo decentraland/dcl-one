@@ -98,6 +98,17 @@ describe('connectReverseChannel', () => {
       expect(operations.dispatch).toHaveBeenCalledTimes(1);
     });
 
+    it('should take locked and hidden items out of the selection', () => {
+      authoredNodes.mockReturnValueOnce(
+        [0, 40, 41].map(entity => ({ entity, children: [] as never[] })),
+      );
+      vi.mocked(context.editorComponents.Lock.getOrNull).mockReturnValue({ value: true } as never);
+
+      events.emit('areaSelect', { entities: [40, 41] as never[], mode: 'remove' });
+
+      expect(operations.updateSelectedEntities).toHaveBeenCalledWith([40, 41], 'remove');
+    });
+
     it('should leave the tree as it is when the area is empty', () => {
       events.emit('areaSelect', { entities: [], mode: 'replace' });
 

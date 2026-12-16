@@ -128,7 +128,7 @@ export function registerBevyRenderer(): void {
   registerRenderer({
     id: 'bevy',
     label: 'Bevy',
-    mount: async ({ canvas, container, loadAsset }) => {
+    mount: async ({ canvas, container, loadAsset, openAsset }) => {
       // The engine runs in its own iframe in the viewport container; the shared
       // (Babylon) canvas is hidden while Bevy is active and restored on dispose.
       const previousDisplay = canvas.style.display;
@@ -230,7 +230,7 @@ export function registerBevyRenderer(): void {
       // Model extents, for area selection.
       const entityHulls = createEntityHulls({
         context: bevy.context,
-        loadAsset,
+        openAsset,
         isStopped: () => sceneRunBridge.isStopped(),
       });
       const onAssetCatalogChange = (cb: () => void) => {
@@ -277,6 +277,7 @@ export function registerBevyRenderer(): void {
         // A rebooted engine reloaded the scene: its first entity list must trigger a
         // re-read even when it matches the list from before the reboot.
         lastSceneEntities = null;
+        entityHulls.clear();
         disconnectPreview();
         disconnectInputFocus();
         disconnectFlyInput();
@@ -533,6 +534,8 @@ export function registerBevyRenderer(): void {
           // replays (placeholders, editor lighting) that Play would swap back.
           if (bevy.hasPendingRun()) sceneRunBridge.markRunPending();
           forwardBridge?.reconcileAfterReload(id);
+          // The reload shows model files edited in place, which no catalog change reports.
+          entityHulls.clear();
           bevy.notifyResetComplete();
         },
         // The inspected scene threw at runtime (#1448) — main() on load, or a
@@ -712,12 +715,12 @@ export function registerBevyRenderer(): void {
         // the Selection write (also clears the prior entity's Selection, since it's
         // a single-select updateSelectedEntity).
         onPick: (index, target) => {
-          if (areaSelect?.isDrag()) return;
           if (target === 'cameraTarget') bevy.spawnPoints.selectCameraTarget(index);
           else bevy.spawnPoints.select(index);
           bevy.context.operations.updateSelectedEntity(bevy.context.engine.PlayerEntity);
           void bevy.context.operations.dispatch();
         },
+        isDrag: () => areaSelect?.isDrag() ?? false,
       });
 
       // The spawn markers show only while the scene is stopped, and not while a Play
@@ -802,6 +805,7 @@ export function registerBevyRenderer(): void {
         dispose: () => {
           areaSelect?.disconnect();
           offEntityHulls();
+          entityHulls.clear();
           disconnectWheelZoom();
           disconnectFlyInput();
           disconnectInputFocus();

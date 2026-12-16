@@ -88,8 +88,7 @@ export function connectReverseChannel(
   const gizmoDeltas = options.gizmoDeltas ?? false;
 
   // Locked or hidden entities can't be selected from the viewport (a default ground is
-  // locked so it isn't moved by accident; a hidden entity is invisible) — matching
-  // Babylon, which checks both before emitting a pick.
+  // locked so it isn't moved by accident; a hidden entity is invisible).
   function isSelectable(entity: Entity): boolean {
     return (
       !editorComponents.Lock.getOrNull(entity)?.value &&
@@ -152,9 +151,12 @@ export function connectReverseChannel(
 
   function applyAreaSelect({ entities, mode }: RendererEvents['areaSelect']) {
     const authored = new Set(getNodes(engine).map(node => node.entity));
-    const selectable = entities.filter(entity => authored.has(entity) && isSelectable(entity));
-    if (mode !== 'remove' && selectable.length > 0) expandAncestors(selectable);
-    operations.updateSelectedEntities(selectable, mode);
+    // One selected from the tree, or locked since, can still be taken out of the selection.
+    const affected = entities.filter(
+      entity => authored.has(entity) && (mode === 'remove' || isSelectable(entity)),
+    );
+    if (mode !== 'remove' && affected.length > 0) expandAncestors(affected);
+    operations.updateSelectedEntities(affected, mode);
     void operations.dispatch();
   }
 

@@ -512,6 +512,8 @@ export interface IRenderer {
   readonly audio?: RendererAudio;
   /** Present when the renderer can report pointer/play activity for the session recorder. */
   readonly activity?: RendererActivityTracking;
+  /** Whether dragging over the viewport selects items by area (it emits `areaSelect`). */
+  readonly areaSelect?: boolean;
 
   /** Set the editor selection by entity ID (the renderer draws it however it likes). */
   setSelection(entities: Entity[]): void;

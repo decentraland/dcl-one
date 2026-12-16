@@ -61,13 +61,28 @@ interface Gesture {
   mode: SelectionMode | null;
 }
 
+function isCamera(value: unknown): value is BusCamera {
+  const { position, rotation, fovY } = (value ?? {}) as Partial<BusCamera>;
+  return [
+    position?.x,
+    position?.y,
+    position?.z,
+    rotation?.x,
+    rotation?.y,
+    rotation?.z,
+    rotation?.w,
+    fovY,
+  ].every(Number.isFinite);
+}
+
 function toAreaMsg(
   data: unknown,
 ): Extract<AgentToPage, { kind: 'area-press' | 'area-release' }> | null {
   const env = data as Partial<BusEnvelope> | null;
   if (env?.to !== 'page') return null;
   const msg = env.msg as AgentToPage | undefined;
-  return msg?.kind === 'area-press' || msg?.kind === 'area-release' ? msg : null;
+  if (msg?.kind === 'area-press') return msg;
+  return msg?.kind === 'area-release' && isCamera(msg.camera) ? msg : null;
 }
 
 function selectionMode(event: PointerEvent): SelectionMode {
@@ -199,7 +214,9 @@ export function createAreaSelectBridge(options: AreaSelectBridgeOptions): AreaSe
       gesture.confirmed = true;
       draw();
     } else {
-      void select(gesture, msg.camera);
+      select(gesture, msg.camera).catch(error =>
+        console.error('[Bevy] Area selection failed', error),
+      );
     }
   };
 

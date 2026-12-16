@@ -1,9 +1,12 @@
 import type { ComponentDefinition, Entity } from '@dcl/ecs';
 import { Vector3 } from '@dcl/ecs-math';
+import { AVATAR_HITBOX, FIRST_SCENE_ENTITY } from '@dcl/inspector-bevy-protocol';
 
+import type { ReadRange } from '../../utils/gltf';
 import { getWorldTransform } from '../../logic/transform-input/apply';
 import type { BevySceneContext } from './BevySceneContext';
-import { boxHull, parseGltfHulls } from './gltf-hulls';
+import { findPlayerAttachments } from './engine-scene-state';
+import { boxHull, readGltfHulls } from './gltf-hulls';
 import type { Hull } from './gltf-hulls';
 
 /**
@@ -11,13 +14,13 @@ import type { Hull } from './gltf-hulls';
  * components and the model files, since the engine cannot report it for a frozen scene.
  */
 
-// Below this are reserved entities, which are not items.
-const FIRST_SCENE_ENTITY = 512;
-
 const UNIT_BOX = boxHull([-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]);
 const UNIT_PLANE = boxHull([-0.5, -0.5, 0], [0.5, 0.5, 0]);
 // The same box the editor agent puts over an NPC to make it clickable.
-const AVATAR = boxHull([-0.4, 0, -0.4], [0.4, 1.9, 0.4]);
+const AVATAR = boxHull(
+  [-AVATAR_HITBOX.width / 2, 0, -AVATAR_HITBOX.width / 2],
+  [AVATAR_HITBOX.width / 2, AVATAR_HITBOX.height, AVATAR_HITBOX.width / 2],
+);
 const NFT = boxHull([-0.25, -0.25, 0], [0.25, 0.25, 0]);
 // The extent of a text depends on its font, which only the engine knows.
 const TEXT: Hull = [{ x: 0, y: 0, z: 0 }];
@@ -32,20 +35,23 @@ export interface EntityHullsOptions {
     BevySceneContext,
     'engine' | 'Transform' | 'editorComponents' | 'getForwardableComponent'
   >;
-  /** Load a scene file's bytes by path; null when unavailable. */
-  loadAsset(src: string): Promise<Uint8Array | null>;
+  /** Read parts of a scene file by path. A read rejects when the file is unavailable. */
+  openAsset(src: string): ReadRange;
   /** While stopped, the viewport shows an item's placeholder model in place of its own. */
   isStopped(): boolean;
-  /** How long a read waits for models that are still loading. */
+  /** How long one model may take to load, and a read may wait for all of them. */
   loadTimeoutMs?: number;
 }
 
 export interface EntityHulls {
   /** Start loading the models a later {@link EntityHulls.read} needs. */
   preload(): void;
-  /** Every item's hulls, in scene space. Items that draw nothing are left out. */
+  /**
+   * Every item's hulls, in scene space. Left out: items that draw nothing, follow the player or
+   * the camera, or have a model whose size is still unknown after the wait.
+   */
   read(): Promise<Map<Entity, Hull[]>>;
-  /** Forget the models, after the scene's files changed. */
+  /** Forget the models, and drop the loads in flight, after the scene's files may have changed. */
   clear(): void;
 }
 
@@ -55,36 +61,63 @@ function meshHull({ mesh }: Mesh): Hull {
   return mesh?.$case === 'plane' ? UNIT_PLANE : UNIT_BOX;
 }
 
+interface ModelCache {
+  /** Null for a model that could not be read. A model still loading has no entry. */
+  models: Map<string, Hull[] | null>;
+  loading: Map<string, Promise<void>>;
+  active: number;
+  waiting: (() => void)[];
+}
+
+const createCache = (): ModelCache => ({
+  models: new Map(),
+  loading: new Map(),
+  active: 0,
+  waiting: [],
+});
+
+async function withTimeout(work: Promise<void>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<void>(resolve => {
+    timer = setTimeout(resolve, ms);
+  });
+  await Promise.race([work, timeout]);
+  clearTimeout(timer);
+}
+
 export function createEntityHulls(options: EntityHullsOptions): EntityHulls {
-  const { context, loadAsset, isStopped } = options;
+  const { context, openAsset, isStopped } = options;
   const { Placeholder } = context.editorComponents;
   const timeoutMs = options.loadTimeoutMs ?? DEFAULT_LOAD_TIMEOUT_MS;
 
-  let models = new Map<string, Hull[]>();
-  const loading = new Map<string, Promise<void>>();
-  const queues: Promise<void>[] = Array.from({ length: CONCURRENT_LOADS }, () => Promise.resolve());
-  let nextQueue = 0;
+  let cache = createCache();
 
   const loadModel = (src: string): Promise<void> => {
-    const pending = loading.get(src);
+    const current = cache;
+    const pending = current.loading.get(src);
     if (pending) return pending;
-    const target = models;
-    const load = queues[nextQueue]
-      .then(() => loadAsset(src))
-      .then(bytes => {
-        if (bytes) target.set(src, parseGltfHulls(bytes));
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (loading.get(src) === load) loading.delete(src);
-      });
-    queues[nextQueue] = load;
-    nextQueue = (nextQueue + 1) % CONCURRENT_LOADS;
-    loading.set(src, load);
-    return load;
+
+    const load = async () => {
+      if (current.active < CONCURRENT_LOADS) current.active++;
+      else await new Promise<void>(takeSlot => current.waiting.push(takeSlot));
+      if (current !== cache) return;
+      // Past the timeout only the wait and the slot are given up: a late answer is still kept.
+      const hulls = readGltfHulls(openAsset(src)).then(
+        model => void current.models.set(src, model),
+        () => void (current.models.get(src) ?? current.models.set(src, null)),
+      );
+      await withTimeout(hulls, timeoutMs);
+      current.loading.delete(src);
+      const passSlot = current.waiting.shift();
+      if (passSlot) passSlot();
+      else current.active--;
+    };
+    const loading = load();
+    current.loading.set(src, loading);
+    return loading;
   };
 
-  const entries = <T>(componentName: string): Iterable<[Entity, T]> => {
+  const entries = <T>(componentName: string): [Entity, T][] => {
     const component = context.getForwardableComponent(componentName) as ComponentDefinition<T>;
     return Array.from(context.engine.getEntitiesWith(component)) as [Entity, T][];
   };
@@ -102,12 +135,33 @@ export function createEntityHulls(options: EntityHullsOptions): EntityHulls {
     return sources;
   };
 
-  const loadModels = () =>
-    Promise.all(
-      Array.from(new Set(modelSources().values()))
-        .filter(src => !models.has(src))
-        .map(loadModel),
+  // A model that could not be read is tried again: the file may have arrived since.
+  const loadModels = async (): Promise<void> => {
+    const sources = Array.from(new Set(modelSources().values()));
+    await Promise.all(sources.filter(src => !cache.models.get(src)).map(loadModel));
+  };
+
+  const loadCurrentModels = async (): Promise<void> => {
+    let loaded: ModelCache;
+    do {
+      loaded = cache;
+      await loadModels();
+    } while (loaded !== cache);
+  };
+
+  const playerAttachments = (): Set<Entity> => {
+    const { engine, Transform } = context;
+    const parents = new Map<Entity, Entity | undefined>();
+    for (const [entity, { parent }] of engine.getEntitiesWith(Transform)) {
+      parents.set(entity, parent);
+    }
+    const attached = new Set(entries('core::AvatarAttach').map(([entity]) => entity));
+    return findPlayerAttachments(
+      parents,
+      attached,
+      new Set([engine.PlayerEntity, engine.CameraEntity]),
     );
+  };
 
   const localHulls = (): Map<Entity, Hull[]> => {
     const hulls = new Map<Entity, Hull[]>();
@@ -116,7 +170,8 @@ export function createEntityHulls(options: EntityHullsOptions): EntityHulls {
       hulls.set(entity, [...(hulls.get(entity) ?? []), ...added]);
     };
     for (const [entity, src] of modelSources()) {
-      const model = models.get(src);
+      const model = cache.models.get(src);
+      if (model === undefined) continue;
       add(entity, model?.length ? model : [UNREADABLE_MODEL]);
     }
     for (const name of ['core::MeshRenderer', 'core::MeshCollider']) {
@@ -125,20 +180,15 @@ export function createEntityHulls(options: EntityHullsOptions): EntityHulls {
     for (const [entity] of entries('core::AvatarShape')) add(entity, [AVATAR]);
     for (const [entity] of entries('core::NftShape')) add(entity, [NFT]);
     for (const [entity] of entries('core::TextShape')) add(entity, [TEXT]);
-    // Drawn on the player or the camera, not at its own place in the scene.
-    for (const [entity] of entries('core::AvatarAttach')) hulls.delete(entity);
+    // Drawn on an avatar or the camera, not at their own place in the scene.
+    for (const entity of playerAttachments()) hulls.delete(entity);
     return hulls;
   };
 
   return {
     preload: () => void loadModels(),
     read: async () => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const timeout = new Promise<void>(resolve => {
-        timer = setTimeout(resolve, timeoutMs);
-      });
-      await Promise.race([loadModels(), timeout]);
-      clearTimeout(timer);
+      await withTimeout(loadCurrentModels(), timeoutMs);
 
       const placed = new Map<Entity, Hull[]>();
       for (const [entity, hulls] of localHulls()) {
@@ -156,8 +206,9 @@ export function createEntityHulls(options: EntityHullsOptions): EntityHulls {
       return placed;
     },
     clear: () => {
-      models = new Map();
-      loading.clear();
+      const { waiting } = cache;
+      cache = createCache();
+      for (const release of waiting) release();
     },
   };
 }

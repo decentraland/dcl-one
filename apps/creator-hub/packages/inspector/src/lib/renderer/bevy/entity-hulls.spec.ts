@@ -23,7 +23,7 @@ describe('createEntityHulls', () => {
   const other = 601 as Entity;
   let context: BevySceneContext;
   let files: Record<string, Uint8Array>;
-  let loadAsset: ReturnType<typeof vi.fn>;
+  let readAsset: ReturnType<typeof vi.fn>;
   let stopped: boolean;
 
   const component = (name: string) => context.getForwardableComponent(name) as any;
@@ -32,7 +32,7 @@ describe('createEntityHulls', () => {
   const create = (loadTimeoutMs?: number) =>
     createEntityHulls({
       context,
-      loadAsset: loadAsset as any,
+      openAsset: src => (offset, length) => readAsset(src, offset, length) as any,
       isStopped: () => stopped,
       loadTimeoutMs,
     });
@@ -40,7 +40,10 @@ describe('createEntityHulls', () => {
   beforeEach(() => {
     context = new BevySceneContext();
     files = { 'a.gltf': model(1), 'b.gltf': model(3) };
-    loadAsset = vi.fn(async (src: string) => files[src] ?? null);
+    readAsset = vi.fn(
+      async (src: string, offset: number, length: number) =>
+        files[src]?.slice(offset, offset + length) ?? Promise.reject(new Error('missing')),
+    );
     stopped = true;
   });
 
@@ -70,7 +73,7 @@ describe('createEntityHulls', () => {
     hulls.preload();
     await hulls.read();
     await hulls.read();
-    expect(loadAsset).toHaveBeenCalledTimes(1);
+    expect(readAsset).toHaveBeenCalledTimes(1);
     files['a.gltf'] = model(5);
     hulls.clear();
     expect(height((await hulls.read()).get(item))).toEqual([[0, 5]]);
@@ -84,10 +87,38 @@ describe('createEntityHulls', () => {
     expect(height((await hulls.read()).get(item))).toEqual([[0, 2]]);
   });
 
-  it('should not wait forever for a model that never loads', async () => {
-    loadAsset.mockReturnValue(new Promise(() => {}));
-    setModel(item, 'a.gltf');
-    expect(height((await create(1).read()).get(item))).toEqual([[-0.25, 0.25]]);
+  describe('when some models never load', () => {
+    const stuck = [610, 611, 612, 613] as Entity[];
+
+    beforeEach(() => {
+      const answer = readAsset.getMockImplementation()!;
+      readAsset.mockImplementation((src: string, ...range: unknown[]) =>
+        src.startsWith('stuck') ? new Promise(() => {}) : answer(src, ...range),
+      );
+      for (const entity of stuck) setModel(entity, `stuck${entity}.glb`);
+      setModel(item, 'a.gltf');
+    });
+
+    it('should stop waiting, and leave out the items whose size is unknown', async () => {
+      const items = await create(1).read();
+      for (const entity of stuck) expect(items.has(entity)).toBe(false);
+    });
+
+    it('should free their places for the models behind them', async () => {
+      const hulls = create(5);
+      await hulls.read();
+      expect(height((await hulls.read()).get(item))).toEqual([[0, 1]]);
+    });
+
+    it('should load at most four at a time, and start over when cleared', async () => {
+      const hulls = create(1000);
+      hulls.preload();
+      expect(readAsset).toHaveBeenCalledTimes(4);
+      for (const entity of stuck) component('core::GltfContainer').deleteFrom(entity);
+      const read = hulls.read();
+      hulls.clear();
+      expect(height((await read).get(item))).toEqual([[0, 1]]);
+    });
   });
 
   it('should leave out items that draw nothing, and reserved entities', async () => {
@@ -96,10 +127,14 @@ describe('createEntityHulls', () => {
     expect((await create().read()).size).toBe(0);
   });
 
-  it('should leave out items attached to an avatar', async () => {
+  it('should leave out items that follow an avatar or the camera, and what they hold', async () => {
+    const [worn, inHand, onCamera] = [602, 603, 604] as Entity[];
     setModel(item, 'a.gltf');
-    component('core::AvatarAttach').create(item, { anchorPointId: 0 });
-    expect((await create().read()).has(item)).toBe(false);
+    for (const entity of [worn, inHand, onCamera]) setModel(entity, 'a.gltf');
+    component('core::AvatarAttach').create(worn, { anchorPointId: 0 });
+    context.Transform.create(inHand, { parent: worn } as any);
+    context.Transform.create(onCamera, { parent: context.engine.CameraEntity } as any);
+    expect(Array.from((await create().read()).keys())).toEqual([item]);
   });
 
   it('should cover primitives and NPCs', async () => {

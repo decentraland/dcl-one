@@ -15,6 +15,15 @@
 /** The BroadcastChannel name both sides open. */
 export const EDITOR_BUS_CHANNEL = 'dcl-editor-bus';
 
+/** The lowest entity id a scene can use for its own items; the ones below are reserved. */
+export const FIRST_SCENE_ENTITY = 512;
+
+/**
+ * The box that makes an NPC clickable, in metres, standing on the entity's origin: a standing
+ * avatar is about 1.8 m tall.
+ */
+export const AVATAR_HITBOX = { width: 0.8, height: 1.9 };
+
 /**
  * Whether a `/scene_stats` reply says the engine has frozen the scene. It reports
  * `status: blocked({"frozen", "gltfs loading"})`, one set of reasons, while frozen,
