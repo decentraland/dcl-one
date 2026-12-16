@@ -631,16 +631,9 @@
   line-height: 1.25;
   white-space: nowrap;
 }
-.optionRate {
-  color: var(--silver);
-  font-size: var(--type-12);
-  line-height: 1.5;
-  white-space: nowrap;
-}
 /* Off (its balance can't pay): the texts in text/disabled, the marks and the amount dimmed. */
 .option[data-disabled] .optionLabel,
-.option[data-disabled] .optionBalance,
-.option[data-disabled] .optionRate {
+.option[data-disabled] .optionBalance {
   color: var(--ink-muted);
 }
 .option[data-disabled] .optionMark,

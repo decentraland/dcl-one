@@ -12,7 +12,7 @@
 
 import { Button, CopyFeedback, Dropdown, EmptyState, GeneralCalendar, GeneralEthereum, GeneralInfoButton, GeneralMapPin, MenusShare, ShopActivityFooter, ShopManaMark, ShopOffer, Tabs, TabsBar, Tag, useShopQuery } from "@dcl/one-ui";
 import { useContext, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
-import { Link, useNavigate } from "react-router";
+import { Link, useNavigate, useHref, useLinkClickHandler } from "react-router";
 import { QueryClientContext } from "@tanstack/react-query";
 
 import type { NftResult } from "@catalyst-api/market/NftResult";
@@ -737,7 +737,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
           <Tabs variant="pill" id={`${viewsId}-rent`} aria-controls={viewsId} label="Rent" selected={view === "rent"} onClick={() => setView("rent")} />
         </TabsBar>
       ) : null}
-      <div className="shop-landtoken__actions" {...(rentalOpen && maxPrice ? { id: viewsId, role: "tabpanel", "aria-labelledby": `${viewsId}-${view}` } : {})}>
+      <div className="shop-landtoken__actions" {...(rentalOpen && maxPrice ? { id: viewsId, role: "tabpanel", tabIndex: 0, "aria-labelledby": `${viewsId}-${view}` } : {})}>
         {view === "rent" && rentalOpen && maxPrice ? (
           <>
             <div className="shop-landtoken__price">
@@ -752,16 +752,14 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
             </div>
             {rental ? <PeriodPicker periods={rental.periods} value={period} onChange={setPeriod} /> : null}
             {!isOwner && web3 ? (
-              <Link
-                className="shop-landtoken__primary"
+              <LinkButton
                 to={`${shopPath("tokenRent", params)}${period !== null ? `?period=${period}` : ""}`}
-                data-testid="land-rent"
-                aria-disabled={partOfEstate || period === null || undefined}
+                testId="land-rent"
+                unavailable={partOfEstate || period === null}
                 title={partOfEstate ? "This parcel is part of an Estate and can't be rented on its own." : undefined}
-                onClick={partOfEstate || period === null ? (e) => e.preventDefault() : undefined}
               >
                 Rent
-              </Link>
+              </LinkButton>
             ) : null}
           </>
         ) : (
@@ -799,9 +797,9 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
             {!isOwner ? (
               <>
                 {isTenant && !ended ? (
-                  <a className="shop-landtoken__primary shop-landtoken__primary--builder" href="/download/creator-hub">
+                  <Button className="shop-landtoken__wide shop-landtoken__builder" contentLayout="center" href="/download/creator-hub">
                     Manage in Creator Hub
-                  </a>
+                  </Button>
                 ) : null}
                 <div className="shop-landtoken__sale-buttons">
                   {(buyable && web3) || onEthereum.offered ? (
@@ -837,10 +835,9 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
                       </span>
                     </>
                   ) : (
-                    <Link className="shop-landtoken__bid" to={shopPath("tokenBid", params)} data-testid="make-offer">
-                      <img src={offerIcon} alt="" aria-hidden />
+                    <LinkButton to={shopPath("tokenBid", params)} testId="make-offer" variant="secondary" icon={<img src={offerIcon} alt="" width={24} height={24} />}>
                       Make an offer
-                    </Link>
+                    </LinkButton>
                   )}
                 </div>
               </>
@@ -848,9 +845,9 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
           </>
         )}
         {isOwner && web3 ? (
-          <Link className="shop-landtoken__manage" to={shopPath("tokenManage", params)} data-testid="land-manage">
+          <LinkButton to={shopPath("tokenManage", params)} testId="land-manage" variant="secondary">
             Manage
-          </Link>
+          </LinkButton>
         ) : null}
       </div>
       {executed && endDate && !ended && !isTenant && !isOwner ? (
@@ -979,6 +976,17 @@ function ParcelCoordinates({ parcels: unsorted, total }: { parcels: { x: number;
 
 const SHORT_DAY = new Intl.DateTimeFormat("en-US", { month: "short", day: "2-digit" });
 
+/** A full-width Button that goes to a page of the Shop; `unavailable` keeps it in reach, with its reason, going nowhere. */
+function LinkButton({ to, testId, variant = "primary", icon, unavailable = false, title, children }: { to: string; testId: string; variant?: "primary" | "secondary"; icon?: ReactNode; unavailable?: boolean; title?: string; children: string }) {
+  const href = useHref(to);
+  const onClick = useLinkClickHandler<HTMLAnchorElement>(to);
+  return (
+    <Button className="shop-landtoken__wide" variant={variant} contentLayout="center" startIcon={icon} href={href} onClick={onClick} aria-disabled={unavailable || undefined} title={title} data-testid={testId}>
+      {children}
+    </Button>
+  );
+}
+
 function PeriodPicker({ periods, value, onChange }: { periods: RentalListing["periods"]; value: number | null; onChange(i: number | null): void }) {
   const start = Date.now();
   return (
@@ -994,7 +1002,6 @@ function PeriodPicker({ periods, value, onChange }: { periods: RentalListing["pe
       })}
       value={value === null ? null : String(value)}
       onChange={(i) => onChange(Number(i))}
-      data-testid="land-rent-period"
     />
   );
 }
