@@ -156,7 +156,7 @@ pub struct ExploreConfig {
     /// the `places-derive` job (a new place, an updated place, places
     /// overwritten by a deployment, a scene whose metadata cannot be read,
     /// repeated failed passes). Unset, the default, queues and posts none;
-    /// set, it also runs the `moderation-hook` delivery job without
+    /// set, it also runs the `moderation-hook` delivery handler without
     /// OPS_WRITES_ENABLED. Also accepts PLACES_INGESTION_WEBHOOK_FILE.
     #[arg(long, env = "PLACES_INGESTION_WEBHOOK", hide_env_values = true)]
     pub places_ingestion_webhook: Option<String>,
@@ -235,8 +235,7 @@ pub struct ExploreConfig {
     #[arg(long, env = "AB_CDN_STORE_ON_REQUEST", default_value_t = true, action = clap::ArgAction::Set)]
     pub ab_cdn_store_on_request: bool,
 
-    /// The explorer mirrors' sources (the mirror posture's: Decentraland's);
-    /// an empty one runs no mirror of it.
+    /// Base URL of the banned-name policy. Empty disables its mirror.
     #[arg(long, env = "EXPLORER_LISTS_SOURCE_URL", default_value = "")]
     pub explorer_lists_source_url: String,
 
