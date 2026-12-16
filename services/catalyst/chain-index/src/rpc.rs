@@ -262,7 +262,9 @@ pub struct BlockHeader {
 }
 
 impl BlockHeader {
-    /// Compare chain witnesses without depending on a provider's hex casing.
+    /// RPC decoding normalizes hashes to lowercase. Derived equality compares
+    /// the exact strings. Use this comparison for witnesses from other sources
+    /// that may preserve a provider's hex casing.
     pub fn same_block(&self, other: &Self) -> bool {
         self.number == other.number
             && self.timestamp == other.timestamp

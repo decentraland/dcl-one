@@ -412,8 +412,9 @@ Request counts alone cannot establish which reads were interchangeable.
 
 ### Adopting the shared window reader
 
-Shop shares a reader for solo and grouped passes. Historical bid repair
-still uses a separate header bracket for its checkpoint and predecessor. Before another
+Shop shares a reader for solo and grouped passes. Historical bid repair,
+NFT estate repair and third-party registry repair each check their own
+block anchors around historical reads. Before another
 domain adopts it, replay the same history through its current reader and
 through the shared reader. Compare checkpoints, persisted rows and consumer
 answers. Shop supplies the supervisor, pass lifecycle, `ChainIndex`

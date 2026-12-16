@@ -223,6 +223,8 @@ mod tests {
 
     #[tokio::test]
     async fn checkpoint_hash_casing_does_not_require_recovery() {
+        // Model a source without normalization. RPC decoding and the database
+        // schema both enforce lowercase hashes for production checkpoints.
         let source = Source {
             reached: 9,
             headers: Mutex::new([header(1, "0xAb"), header(9, "tip")].into()),
