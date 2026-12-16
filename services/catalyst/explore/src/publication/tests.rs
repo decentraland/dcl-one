@@ -875,6 +875,24 @@ pub(super) fn age(path: &Path, by: Duration) {
         .unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn the_staging_sweep_leaves_links_to_expired_files_alone() {
+    let dir = tempdir("publication-staging-link");
+    let root = dir.0.join("pub");
+    let store = store_at(&root);
+    let target = dir.0.join("outside");
+    let link = root.join(STAGING_DIR).join("link");
+    std::fs::create_dir_all(root.join(STAGING_DIR)).unwrap();
+    std::fs::write(&target, b"kept").unwrap();
+    age(&target, STAGING_MAX_AGE + Duration::from_secs(3600));
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    assert_eq!(store.sweep_staging().unwrap(), 0);
+    assert_eq!(std::fs::read_link(&link).unwrap(), target);
+    assert_eq!(std::fs::read(&target).unwrap(), b"kept");
+}
+
 /// The sweep removes only regular files directly under `.staging/` older
 /// than [`STAGING_MAX_AGE`]: a younger staged file, a directory there and
 /// everything under `.quarantined/` stay. Opening a store sweeps too.

@@ -1705,7 +1705,7 @@ impl PublishedStore {
             }
             let entry = entry?;
             let path = entry.path();
-            let md = match entry.metadata() {
+            let md = match std::fs::symlink_metadata(&path) {
                 Ok(md) => md,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(e).with_context(|| format!("inspecting {}", path.display())),

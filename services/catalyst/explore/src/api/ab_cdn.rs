@@ -3000,7 +3000,27 @@ mod tests {
     async fn file_maintenance_runs_tombstones_even_when_staging_is_broken() {
         let dir = crate::filecache::tests::tempdir("ab-maintenance");
         let ledger = crate::publication::MemoryLedger::shared();
-        let cache = pod(&dir, "a", &ledger, &holding(&[]));
+        let holdings = holding(&[]);
+        let cache = pod(&dir, "a", &ledger, &holdings);
+        let table = holdings.table();
+        for key in ["expired", "recent"] {
+            table
+                .put(
+                    key,
+                    "entity",
+                    b"{}",
+                    None,
+                    Assets {
+                        listed: &[],
+                        relied: &[],
+                    },
+                )
+                .await
+                .unwrap();
+            table.retire(key).await.unwrap();
+            assert!(table.has_row(key));
+        }
+        table.age_tombstone("expired", TOMBSTONE_RETENTION + Duration::from_secs(60));
         let staging = shared_dir(&dir).join(crate::publication::STAGING_DIR);
         if staging.is_dir() {
             std::fs::remove_dir(&staging).unwrap();
@@ -3021,6 +3041,25 @@ mod tests {
                 .unwrap()
                 .contains("ab-cdn-staging-sweep")
         );
+        let operations = jobs.file_maintenance_reports();
+        let staging = operations
+            .iter()
+            .find(|r| r.name == "ab-cdn-staging-sweep")
+            .unwrap();
+        assert_eq!(staging.passes, 1);
+        assert!(staging.last_error.is_some());
+        let cleanup = operations
+            .iter()
+            .find(|r| r.name == "ab-cdn-tombstones")
+            .unwrap();
+        assert_eq!(cleanup.passes, 1);
+        assert!(cleanup.last_error.is_none());
+        assert_eq!(
+            cleanup.progress.as_deref(),
+            Some("removed 1 old manifest tombstones")
+        );
+        assert!(!table.has_row("expired"));
+        assert!(table.has_row("recent"));
         assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 

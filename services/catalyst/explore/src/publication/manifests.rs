@@ -502,6 +502,12 @@ impl MemoryManifests {
         self.writes.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    pub(crate) fn age_tombstone(&self, key: &str, age: Duration) {
+        let mut rows = self.rows.lock();
+        let retired = rows.get_mut(key).unwrap().retired.as_mut().unwrap();
+        *retired -= age;
+    }
+
     /// Whether `key` has a row, live or tombstone.
     pub(crate) fn has_row(&self, key: &str) -> bool {
         self.rows.lock().contains_key(key)
