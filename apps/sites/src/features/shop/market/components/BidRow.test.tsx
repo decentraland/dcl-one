@@ -1,0 +1,65 @@
+// @vitest-environment jsdom
+import "../../test-setup";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+
+import { landNetwork } from "@shop/land/contracts";
+import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
+import { MADE_BIDS } from "../fixtures";
+import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
+
+const ACCOUNT = `0x${"a1".repeat(20)}`;
+const s = vi.hoisted(() => ({ capable: true, kind: "web2" }));
+vi.mock("../ethereum/capability", () => ({ useEthereumByEmail: () => s.capable }));
+vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({ ...(await original<object>()), useShopWallet: () => ({ account: ACCOUNT, session: { kind: s.kind, account: ACCOUNT } }) }));
+vi.mock("./CancelEthereumOffer", () => ({ CancelEthereumOffer: ({ bid }: { bid: { tradeId: string } }) => <p>cancelling {bid.tradeId}</p> }));
+
+const { default: BidRow } = await import("./BidRow");
+
+const ON_ETHEREUM = { ...MADE_BIDS[0]!, bidder: ACCOUNT, chainId: 1 as const, network: "ETHEREUM", tradeContractAddress: latestOffChainMarketplace(1).address, contractAddress: landNetwork(1).land };
+const mount = (over: object = {}) =>
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <ul>
+          <BidRow bid={{ ...ON_ETHEREUM, ...over } as never} viewer={ACCOUNT} />
+        </ul>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+const cancel = () => screen.getByRole("button", { name: "Cancel bid" });
+
+describe("BidRow, for an email account's offer on Ethereum", () => {
+  beforeEach(() => {
+    s.capable = true;
+    s.kind = "web2";
+  });
+
+  it.each([
+    ["a LAND", {}],
+    ["a used NAME, though it can make no other there", { contractAddress: landNetwork(1).nameRegistrar }],
+  ])("should open the dialog with its fee before cancelling one on %s", (_what, over) => {
+    mount(over);
+    fireEvent.click(cancel());
+    expect(screen.getByText(`cancelling ${ON_ETHEREUM.tradeId}`)).toBeInTheDocument();
+  });
+
+  it("should say that it was cancelled, and offer no second cancel, while the list still has it", () => {
+    onTestFinished(resetCancelledOffersForTests);
+    markOfferCancelled(ON_ETHEREUM.tradeId!);
+    mount();
+    expect(screen.getByText("Cancelled")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel bid" })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["it can't pay on Ethereum", () => void (s.capable = false), {}],
+    ["the offer is a classic one, which isn't a trade", () => {}, { tradeId: undefined, tradeContractAddress: undefined, bidAddress: `0x${"b9".repeat(20)}` }],
+  ])("should not offer it when %s", (_when, arrange, over) => {
+    arrange();
+    mount(over);
+    expect(cancel()).toBeDisabled();
+  });
+});
