@@ -8337,6 +8337,38 @@ async fn a_coupon_is_stored_once_for_its_collections_creator_and_its_state_refre
         .await
         .unwrap();
     assert_eq!(kept, (11, false), "the newer state is kept");
+
+    // A full batch of older, unreadable coupons must not starve this one.
+    // None of the failed rows has a state observation.
+    sqlx::query("INSERT INTO shop.coupons
+            (network,chain_id,signer,signature,hashed_signature,state_key,coupon_manager,
+             coupon_address,checks,discount_type,discount_ppm,root,collections,effective_since,expires_at)
+         SELECT network,chain_id,signer,'bad-'||n,'hash-'||n,'key-'||n,'unknown',
+             coupon_address,checks,discount_type,discount_ppm,root,collections,effective_since,expires_at
+         FROM shop.coupons CROSS JOIN generate_series(1,200) n")
+        .execute(&db.pool).await.unwrap();
+    assert_eq!(component.refresh_state().await.unwrap(), 0);
+    let failed: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.coupon_refresh_failure")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(failed, 200);
+    assert_eq!(component.refresh_state().await.unwrap(), 1);
+    let states: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.coupon_state")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(states, 1);
+    sqlx::query(
+        "UPDATE shop.coupon_refresh_failure SET attempted_at=attempted_at - interval '2 minutes'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(component.refresh_state().await.unwrap(), 0);
+    let retried: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.coupon_refresh_failure WHERE attempted_at > timezone('UTC', now()) - interval '1 minute'")
+        .fetch_one(&db.pool).await.unwrap();
+    assert_eq!(retried, 200);
     db.drop().await;
 }
 
