@@ -27,8 +27,8 @@ import { track } from "@/core/lib/telemetry/track";
 import type { AgentMarkdownHandle } from "@/data/lib/agent/markdown";
 import { useAuth } from "@/data/lib/auth/context";
 import { withDeadline } from "@/data/lib/request-deadline";
-import { readJumpTarget } from "@/data/lib/catalyst/jump/jump";
-import { loadJumpPlace } from "@/data/lib/catalyst/jump/place-lookup";
+import { fetchPlaceDetail, readPlaceTarget, type PlaceTarget } from "@/data/lib/catalyst/places/events-page";
+import { ttlMemo } from "@/data/lib/ttl-memo";
 import type { Destination } from "@/data/lib/catalyst/places/destinations";
 import {
   browsePlacesQuery,
@@ -111,7 +111,11 @@ const COPY = {
 
 export function meta({ loaderData, matches }: Route.MetaArgs) {
   const share = loaderData && "share" in loaderData && !loaderData.unavailable ? loaderData.share : null;
-  return destinationMeta(share?.card ?? sectionCard(PLACES_SECTION), { url: absoluteUrl(publicBase(matches), share?.path ?? "/places") });
+  const base = publicBase(matches);
+  return destinationMeta(share?.card ?? sectionCard(PLACES_SECTION), {
+    url: absoluteUrl(base, share?.path ?? "/places"),
+    canonicalUrl: absoluteUrl(base, "/places"),
+  });
 }
 
 export const handle = { agentMarkdown: "placesIndex" } satisfies AgentMarkdownHandle;
@@ -131,24 +135,27 @@ function showsLive(view: View): boolean {
   return view.section !== "all" || !view.search;
 }
 
+const SHARE_TIMEOUT_MS = 1000;
+
+// The catalogue read has its own deadline so a departing visitor cannot cancel another visitor's preview.
+const sharePlace = ttlMemo({
+  ttlMs: 60_000,
+  maxEntries: 500,
+  keyOf: (target: PlaceTarget) => "world" in target ? target.world : target.position.join(","),
+  load: (target: PlaceTarget) => withDeadline((signal) => fetchPlaceDetail(target, { signal }), SHARE_TIMEOUT_MS),
+});
+
 async function selectedPlace(request: Request) {
   const input = new URL(request.url).searchParams;
-  const positions = input.getAll("position");
-  const worlds = input.getAll("world");
-  if (positions.length + worlds.length !== 1) return null;
-  const value = (positions[0] ?? worlds[0])?.trim();
-  if (!value) return null;
-  const key = worlds.length ? "world" : "position";
-  const target = readJumpTarget(new URLSearchParams({ [key]: value }));
-  if (!target.validPosition || !target.validRealm || (key === "world" && !target.realm)) return null;
-  if (target.realm && (target.realm.length > 255 || target.realm.split(".").some((label) => !label))) return null;
+  if (input.getAll("position").length + input.getAll("world").length !== 1) return null;
+  const target = readPlaceTarget(input);
+  if (!target) return null;
   try {
-    // A share preview must not hold up a healthy catalogue during an outage.
-    const row = await withDeadline((signal) => loadJumpPlace(target, { signal }), 1000, request.signal);
+    const row = await withDeadline(() => sharePlace(target), SHARE_TIMEOUT_MS, request.signal);
     if (!row) return null;
-    const position = target.coordinates.join(",");
-    const card = target.realm ? worldCard(target.realm, row) : parcelCard(position, row);
-    return { card, path: "/places?" + new URLSearchParams({ [key]: target.realm ?? position }) };
+    if ("world" in target) return { card: worldCard(target.world, row), path: `/places?world=${target.world}` };
+    const position = target.position.join(",");
+    return { card: parcelCard(position, row), path: `/places?position=${position}` };
   } catch (error) {
     if (request.signal.aborted) throw error;
     console.warn("Places share lookup failed");
