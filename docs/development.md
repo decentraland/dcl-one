@@ -90,6 +90,28 @@ again with a fresh generation, without limit. A stack started before this policy
 - Keep `settings.json` with the database; without it startup refuses to create credentials.
 - Use Linux for exact `en_US.utf8` collation comparisons.
 
+## Worlds isolation and manual imports
+
+Set these values in the `catalyst serve` deployment environment to stop the
+Worlds mirror and read-through. Apply them even if some Worlds or their files
+and grants are still awaiting import.
+Publish and manage Worlds on this node after the handoff.
+
+```dotenv
+WORLDS_CONTENT_MIRROR_ENABLED=false
+WORLDS_CONTENT_MIRROR_SOURCE=
+WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS=false
+```
+
+With `NODE_POSTURE=mirror`, omitting the source restores the default Worlds
+host. With an empty source and the schedule off, an absent world gives 404 on
+`/about` and an empty unfiltered `/scenes` list. The node also stops using the
+Worlds source for blob misses. `READ_THROUGH_ENABLED` and `SYNC_SOURCE` still
+control direct CID reads from configured Content peers on both mounts. With
+the retired source unreachable, verify a held World and the expected missing
+or denied responses on a cold node and after restart. Import wanted data
+manually using the [Worlds migration mapping](../tooling/migration/sources/worlds-content-server/MAPPING.md).
+
 ## Production APIs in use
 
 dcl-one still reads these Decentraland-operated services. Each row is temporary until its exit criteria are met. Hosts are `*.decentraland.org` unless a row says otherwise, and the repo records no upstream owner for any of them.
@@ -115,7 +137,7 @@ Status values:
 | Places `places` (`/api/places`, `/api/worlds`). `PLACES_UPSTREAM_URL`, `WORLDS_UPSTREAM_URL`. Status: mirror | `services/catalyst/explore/src/places/mirror.rs` | `@decentraland/apis` | No target yet |
 | Events `events` (`/api/events`, `/api/events/{id}`). `EVENTS_UPSTREAM_URL`. Status: mirror | `explore/src/events/mirror.rs` | `@decentraland/apis` | `EVENTS_MIRROR_ADOPT` adopts the mirrored rows as local once the old service stops ([explore API parity ADR](adr/2026-11-05-explore-api-parity-contract.md)) |
 | Event posters `events-assets-099ac00` (`/poster/{file}`, `/poster-vertical/{file}`). `EVENTS_POSTER_UPSTREAM_URL`. Status: mirror | `explore/src/api/posters.rs` | `@decentraland/apis` | With a rewrite domain, event records use the node's `/events-assets-099ac00/poster/{file}` and `/events-assets-099ac00/poster-vertical/{file}` paths. A cache miss reads the poster from the upstream bucket. |
-| Worlds content server `worlds-content-server` (`/index`, `/world/{name}/{about,scenes,permissions}`, content). `WORLDS_CONTENT_MIRROR_SOURCE`. Read-through only in dev. Status: mirror | `services/catalyst/worlds/src/mirror.rs`, `content/src/read_through.rs` | `@decentraland/apis` | No target yet |
+| Worlds content server `worlds-content-server`. The scheduled mirror reads `/index`, `/world/{name}/{about,scenes,settings,permissions}` and scene files. With `READ_THROUGH_ENABLED` and a Worlds source set, a world with no held scenes can fill on `/about` or an unfiltered `/scenes` independently of the schedule. A CID miss on the Content and Worlds mounts can use `WORLDS_CONTENT_MIRROR_SOURCE` after `SYNC_SOURCE`. `WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS` controls acceptance of a deployment grant asserted by the source during a fill. Status: mirror | `services/catalyst/worlds/src/mirror.rs`, `worlds/src/mirror_catalogue.rs`, `worlds/src/mirror_reconcile.rs`, `worlds/src/mirror_upstream.rs`, `content/src/read_through.rs` | `@decentraland/apis` | Move publishing and permission changes to the node. Verify local reads, access checks and expected misses with the origin unreachable. [Disable the Worlds source](#worlds-isolation-and-manual-imports) and import wanted data manually. |
 | Communities `social-api` (`/v1/communities`). The mirror posture supplies `COMMUNITIES_UPSTREAM_URL` for the job and the `catalyst communities mirror` command. The command also accepts `--upstream-url` and needs a configured source. Off in dev. Status: mirror | `services/catalyst/social/src/communities/mirror.rs` | `@decentraland/apis` | Import the catalog and [copy its thumbnails](../tooling/migration/README.md), verify local reads and membership authority, then disable the communities mirror. |
 | Banned-name policy `dcl-lists` (`POST /banned-names`, every 15 minutes). `EXPLORER_LISTS_SOURCE_URL`. Worlds reads the effective banned names. Status: mirror | `explore/src/api/lists.rs`, `worlds/src/core/names.rs` | `@decentraland/apis` | Publish ban additions and lifts through local authority and verify the public list and Worlds checks with the origin unavailable. |
 | Curated points of interest (`POST /dcl-lists/pois`). The node uses stored parcels and operator edits for both the list and derived place categories. Status: served by the node | `explore/src/api/lists.rs`, `explore/src/places/poi.rs` | `@decentraland/apis` | The server uses [manual POI publication](../tooling/migration/README.md#curated-points-of-interest). Explorer's direct default still reads the upstream, as listed under direct client reads. |
@@ -362,9 +384,11 @@ every scratch database a test drops forces a checkpoint. The flag has no effect
 on a cluster created without it, so it never weakens a stack that holds data.
 Locally, set it only for a checkout whose `.cache/dev/postgres` does not exist yet.
 
-The Rust tests run in three jobs that each compile the tests and run a third of
-the test executables; on PRs they run on Linux (`CATALYST_TEST_SHARD=i/n` for
-`tooling/catalyst-test.sh`). The provisioned Archipelago tests take a fixed
+The Rust tests run in three shards per platform (`CATALYST_TEST_SHARD=i/n` for
+`tooling/catalyst-test.sh`). Each shard selects its binary and integration test
+targets plus the required inventory checks. It skips unassigned Catalyst library
+test harnesses when Cargo reports the same features for retained dependencies.
+The provisioned Archipelago tests take a fixed
 time, so only the shard that `CATALYST_TEST_PROVISIONED_SHARD` names runs them,
 beside its test executables, since they mostly wait on timers; the step fails
 when either fails. The other shards check that the tests are present. A run
@@ -396,7 +420,9 @@ the test binaries by source file and kind and cuts that list by the times
 recorded in `tooling/catalyst-test-durations.tsv`, so the three take one list
 on any runner (`tooling/catalyst-test.sh`): longest first, each binary goes to
 the shard it lengthens least, with the `node_*` and `sockets_*` groups spread
-across the shards, and each shard starts its longest binaries first. A binary
+across the shards, and each shard starts its longest binaries first. The scheduler
+charges at least one second for each parallel test binary so that even tests
+recorded at zero seconds share the linking work across shards. A binary
 without a recorded time keeps its place in the byte-order cut (every third from
 the shard's own). Refresh the times from a recent `main` run (the `finished in`
 of each binary's summary line on Linux) when binaries are added or change much.

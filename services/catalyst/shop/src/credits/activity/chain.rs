@@ -539,6 +539,8 @@ async fn enrich(
         "Registration"
     } else if f.facts["primary"] == true || f.kind == "store" {
         "Primary sale"
+    } else if f.facts["sourceKind"] == "raw" {
+        "Trade"
     } else {
         "Resale"
     });
@@ -1763,7 +1765,7 @@ pub(super) async fn resolve(pool: &PgPool, s: &Settings) -> Result<()> {
             .filter_map(Value::as_str)
             .collect();
         let buyer = funding["buyer"].as_str().context("missing credit buyer")?;
-        let total:Option<String>=sqlx::query_scalar("WITH expected AS (
+        let settlement:Option<(String,Option<String>)>=sqlx::query_as("WITH expected AS (
             SELECT x->>'contract' AS contract,x->>'item' AS item FROM jsonb_array_elements($7::jsonb) x
         ), authorized AS (
             SELECT l.authorization_id,l.asset_contract::text AS contract,l.asset_item_id::text AS item
@@ -1774,8 +1776,10 @@ pub(super) async fn resolve(pool: &PgPool, s: &Settings) -> Result<()> {
                        $8 IN (t.hashed_signature,d.digest) AND lower(t.network)='matic'
                        AND lower(t.contract)=$9 AND t.signer=$10))
         )
-        SELECT trim_scale(sum(s.debited_credits))::text
+        SELECT trim_scale(sum(s.debited_credits))::text,
+               CASE WHEN count(a.source)=count(*) AND min(a.source)=max(a.source) THEN min(a.source) END
             FROM credits.usages u JOIN credits.usage_settlements s USING(chain_id,block_number,log_index)
+            LEFT JOIN credits.authorizations a ON a.id=s.authorization_id AND a.address=s.address
             WHERE u.chain_id=137 AND u.salt=ANY($1) AND u.tx_hash=$2 AND u.sender=$3 AND s.address=$3 AND s.kind='purchase'
             AND s.authorization_id=u.salt AND u.block_number=$4 AND u.contract=$5
             HAVING count(*)=cardinality($1) AND count(DISTINCT u.salt)=cardinality($1) AND sum(s.value_wei)=$6::text::numeric AND sum(s.debited_credits)>0
@@ -1785,7 +1789,9 @@ pub(super) async fn resolve(pool: &PgPool, s: &Settings) -> Result<()> {
                UNION ALL (SELECT contract,item FROM authorized EXCEPT ALL TABLE expected))")
             .bind(salts).bind(e.field("hash")).bind(buyer).bind(e.data["validation"]["block"].as_i64()).bind(funding["manager"].as_str())
             .bind(funding["coverage"].as_str()).bind(&e.data["lines"]).bind(e.data["signature"].as_str()).bind(e.data["marketplace"].as_str()).bind(e.data["signer"].as_str()).fetch_optional(&mut *tx).await?;
-        let Some(total) = total else { continue };
+        let Some((total, source)) = settlement else {
+            continue;
+        };
         let topup = funding["topup"].as_str().context("missing top-up")?;
         let (method, payment) = if topup == "0" {
             ("Credits", format!("{total} Credits"))
@@ -1795,7 +1801,7 @@ pub(super) async fn resolve(pool: &PgPool, s: &Settings) -> Result<()> {
                 format!("{total} Credits + {} MANA", alerts::mana(topup)),
             )
         };
-        let patch = json!({"method":method,"payment":payment,"address":buyer});
+        let patch = json!({"method":method,"payment":payment,"address":buyer,"source":source});
         let updated=sqlx::query("UPDATE credits.shop_activity SET data=(data-'funding')||$3 WHERE live=$1 AND epoch=$4 AND identity=$2 AND state='pending' AND batch IS NULL AND canonical=$5 AND data?'funding'")
             .bind(live).bind(&e.identity).bind(patch).bind(s.activation).bind(&e.data["validation"]).execute(&mut *tx).await?;
         if updated.rows_affected() == 1 {

@@ -709,6 +709,13 @@ pub const DEFERRED: &str = "deferred";
 /// bought: no feed line, no purchase event, and an alert instead.
 pub const NAME_ROUTE_OTHER_CREDIT: &str = "name_route_other_credit";
 
+/// The kind of a credit spent on something other than what it was authorized
+/// for. Today only a NAME's credit can be told: its route hands it out signed,
+/// the chain does not bind it to that route, and a use of it with no
+/// `Executed` of the NAME executor registered no NAME. Debited as its purchase
+/// or remainder would be, with no feed line or purchase event, and an alert.
+pub const SPENT_ELSEWHERE: &str = "spent_elsewhere";
+
 /// The NAME executor's execution the CreditUsed log at `(block, log)` of
 /// `tx` was spent in, if any: an indexed `Executed` before it in the same
 /// `useCredits` (after it, the call's closing `CreditsUsed`). With the hash
@@ -721,6 +728,34 @@ const EXECUTION_SQL: &str = "SELECT e.data_hash, $5::text = ANY (e.route_authori
      WHERE e.chain_id = $1 AND e.block_number = $2 AND e.manager = $3 AND e.tx_hash = $4 \
        AND e.log_index < $6 AND $6 < e.credits_used_log_index \
      ORDER BY e.log_index DESC LIMIT 1";
+
+/// Whether the absence of an `Executed` proves that the credit `salt` was not
+/// spent through its NAME route: the registry pairs an executor with this
+/// manager, so the index asks for its logs, and no route this node issued for
+/// the credit calls another one (an executor the registry listed before, whose
+/// logs the index no longer reads). A purged route leaves it to the registry.
+async fn routes_are_read(
+    conn: &mut sqlx::PgConnection,
+    chain_id: i64,
+    contract: &str,
+    salt: &str,
+) -> Result<bool, ApiError> {
+    let executor = u64::try_from(chain_id)
+        .ok()
+        .zip(Address::from_str(contract).ok())
+        .and_then(|(chain, manager)| super::name_route::registry_executor(chain, manager));
+    let Some(executor) = executor else {
+        return Ok(false);
+    };
+    let another: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM credits.name_routes WHERE authorization_id = $1 AND target IS DISTINCT FROM $2)",
+    )
+    .bind(salt)
+    .bind(format!("{executor:#x}"))
+    .fetch_one(conn)
+    .await?;
+    Ok(!another)
+}
 
 /// One line of a settled credit, as its event reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -900,20 +935,26 @@ impl Credits {
         .bind(&c.salt)
         .fetch_one(&mut *tx)
         .await?;
-        let lines: Vec<GroupLineCharge> = sqlx::query(
-            "SELECT position, charged_cents, trade_id FROM credits.authorization_lines \
+        let line_rows = sqlx::query(
+            "SELECT position, charged_cents, trade_id, sale_kind, registered_name FROM credits.authorization_lines \
              WHERE authorization_id = $1 ORDER BY position",
         )
         .bind(&c.salt)
         .fetch_all(&mut *tx)
-        .await?
-        .iter()
-        .map(|r| GroupLineCharge {
-            position: r.get("position"),
-            charged_cents: r.get("charged_cents"),
-            trade_id: r.get("trade_id"),
-        })
-        .collect();
+        .await?;
+        let lines: Vec<GroupLineCharge> = line_rows
+            .iter()
+            .map(|r| GroupLineCharge {
+                position: r.get("position"),
+                charged_cents: r.get("charged_cents"),
+                trade_id: r.get("trade_id"),
+            })
+            .collect();
+        // The NAME the credit was authorized for, when it is a NAME's.
+        let for_name: Option<Option<String>> = line_rows
+            .iter()
+            .find(|r| r.get::<String, _>("sale_kind") == "primary_name_registration")
+            .map(|r| r.get("registered_name"));
         if c.sender != address {
             tracing::warn!(credit = %c.salt, %address, sender = %c.sender, "credits-settlement: a credit this node signed for one wallet was used by another; debiting the signer's wallet");
         }
@@ -945,9 +986,21 @@ impl Credits {
             .bind(c.log_index)
             .fetch_optional(&mut *tx)
             .await?;
+        // A NAME's credit used by no route at all paid for something else.
+        let elsewhere = match for_name {
+            Some(name)
+                if route.is_none()
+                    && routes_are_read(&mut tx, chain_id, contract, &c.salt).await? =>
+            {
+                Some(name)
+            }
+            _ => None,
+        };
         let other_credit = route.filter(|(_, own, _)| !own);
         let kind = if other_credit.is_some() {
             NAME_ROUTE_OTHER_CREDIT
+        } else if elsewhere.is_some() {
+            SPENT_ELSEWHERE
         } else {
             paid_as
         };
@@ -1024,6 +1077,29 @@ impl Credits {
                 serde_json::json!({
                     "salt": c.salt, "address": address, "txHash": c.tx_hash, "dataHash": data_hash,
                     "name": name, "debitedCredits": amount, "valueWei": c.value_wei,
+                }),
+            )
+            .await?;
+        }
+        if let Some(name) = &elsewhere {
+            // Its route may have been paid first, whatever that use settled
+            // as: the purchase, or a remainder when another use came before.
+            let name_bought: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM credits.usage_settlements \
+                 WHERE authorization_id = $1 AND kind IN ('purchase', 'remainder'))",
+            )
+            .bind(&c.salt)
+            .fetch_one(&mut *tx)
+            .await?;
+            tracing::warn!(credit = %c.salt, %address, tx = %c.tx_hash, name = ?name, "credits-settlement: a NAME's credit was spent on something else; debited, not reported as bought");
+            alerts::record(
+                &mut tx,
+                alerts::SPENT_ELSEWHERE,
+                &format!("{chain_id}:{}:{}", c.block_number, c.log_index),
+                serde_json::json!({
+                    "salt": c.salt, "address": address, "txHash": c.tx_hash,
+                    "name": name, "nameBought": name_bought, "debitedCredits": amount,
+                    "valueWei": c.value_wei,
                 }),
             )
             .await?;
