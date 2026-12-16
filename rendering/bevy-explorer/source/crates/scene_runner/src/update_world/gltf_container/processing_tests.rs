@@ -79,6 +79,41 @@ fn give_context(app: &mut App, root: Entity) {
 /// A glTF container in `root` whose model is a node named `nodes[0]` with the other names as
 /// its children, spawned the way `update_gltf` spawns it.
 fn spawn_container(app: &mut App, root: Entity, nodes: &[&str]) -> (Entity, InstanceId) {
+    let (h_scene, gltf) = model(app, nodes);
+    let world = app.world_mut();
+    let h_gltf = world.resource_mut::<Assets<Gltf>>().add(gltf);
+
+    let container = world
+        .spawn((
+            scene_entity(root),
+            GltfDefinition(PbGltfContainer::default()),
+            GltfHandle(h_gltf),
+        ))
+        .id();
+    let instance = world
+        .resource_mut::<SceneSpawner>()
+        .spawn_as_child_hidden(h_scene, container);
+    world
+        .entity_mut(container)
+        .insert(GltfLoaded::start(Some(instance)));
+    (container, instance)
+}
+
+/// The scene entity of a glTF container in `root`.
+fn scene_entity(root: Entity) -> SceneEntity {
+    SceneEntity {
+        root,
+        scene_id: SceneId(root),
+        id: SceneEntityId {
+            id: 512,
+            generation: 0,
+        },
+    }
+}
+
+/// A glTF whose scene is a node named `nodes[0]` with the other names as its children, and that
+/// scene.
+fn model(app: &mut App, nodes: &[&str]) -> (Handle<Scene>, Gltf) {
     let world = app.world_mut();
 
     let mut model = World::new();
@@ -98,7 +133,7 @@ fn spawn_container(app: &mut App, root: Entity, nodes: &[&str]) -> (Entity, Inst
         ));
     }
     let h_scene = world.resource_mut::<Assets<Scene>>().add(Scene::new(model));
-    let h_gltf = world.resource_mut::<Assets<Gltf>>().add(Gltf {
+    let gltf = Gltf {
         scenes: vec![h_scene.clone()],
         named_scenes: HashMap::default(),
         meshes: Vec::new(),
@@ -113,29 +148,8 @@ fn spawn_container(app: &mut App, root: Entity, nodes: &[&str]) -> (Entity, Inst
         animations: Vec::new(),
         named_animations: HashMap::default(),
         source: None,
-    });
-
-    let container = world
-        .spawn((
-            SceneEntity {
-                root,
-                scene_id: SceneId(root),
-                id: SceneEntityId {
-                    id: 512,
-                    generation: 0,
-                },
-            },
-            GltfDefinition(PbGltfContainer::default()),
-            GltfHandle(h_gltf),
-        ))
-        .id();
-    let instance = world
-        .resource_mut::<SceneSpawner>()
-        .spawn_as_child_hidden(h_scene, container);
-    world
-        .entity_mut(container)
-        .insert(GltfLoaded::start(Some(instance)));
-    (container, instance)
+    };
+    (h_scene, gltf)
 }
 
 /// From now on processing starts past its deadline each frame, so it processes one node.
@@ -1284,15 +1298,8 @@ fn written_app() -> App {
     app
 }
 
-/// A glTF container as [`spawn_mesh_node`] spawns it, in a scene of [`written_app`].
-fn spawn_written(app: &mut App, name: &str) -> (Entity, Entity) {
-    spawn_written_nodes(app, &[name, PRIMITIVE])
-}
-
-/// A glTF container in a scene of [`written_app`]: under the scene's root, whose definition
-/// `update_gltf` resolves a file in, and holding the value its model was loaded for. Its model
-/// is the node `nodes[0]` with a primitive for each other name.
-fn spawn_written_nodes(app: &mut App, nodes: &[&str]) -> (Entity, Entity) {
+/// A scene root of [`written_app`], whose definition `update_gltf` resolves a file in.
+fn written_root(app: &mut App) -> Entity {
     let root = scene_root(app);
     let definition = app
         .world_mut()
@@ -1304,6 +1311,19 @@ fn spawn_written_nodes(app: &mut App, nodes: &[&str]) -> (Entity, Entity) {
     app.world_mut()
         .entity_mut(root)
         .insert(SceneEntityDefinitionHandle(definition));
+    root
+}
+
+/// A glTF container as [`spawn_mesh_node`] spawns it, in a scene of [`written_app`].
+fn spawn_written(app: &mut App, name: &str) -> (Entity, Entity) {
+    spawn_written_nodes(app, &[name, PRIMITIVE])
+}
+
+/// A glTF container in a scene of [`written_app`]: under the scene's root, whose definition
+/// `update_gltf` resolves a file in, and holding the value its model was loaded for. Its model
+/// is the node `nodes[0]` with a primitive for each other name.
+fn spawn_written_nodes(app: &mut App, nodes: &[&str]) -> (Entity, Entity) {
+    let root = written_root(app);
     let (container, _) = spawn_container(app, root, nodes);
     app.world_mut()
         .entity_mut(container)
@@ -1679,32 +1699,10 @@ fn a_stand_ins_part_does_not_follow_its_masks() {
     assert_loaded_again(&mut app, root, container, Some((PHYSICS | POINTER, 1)));
 }
 
-/// A model the asset server reports loaded once a frame has passed: one node named `name`.
+/// A model the asset server loads: one node named `name`.
 fn loaded_model(app: &mut App, name: &str) -> Handle<Gltf> {
-    let mut model = World::new();
-    model.spawn((
-        Transform::default(),
-        Visibility::Inherited,
-        Name::new(name.to_owned()),
-    ));
-    let world = app.world_mut();
-    let h_scene = world.resource_mut::<Assets<Scene>>().add(Scene::new(model));
-    world.resource::<AssetServer>().add(Gltf {
-        scenes: vec![h_scene.clone()],
-        named_scenes: HashMap::default(),
-        meshes: Vec::new(),
-        named_meshes: HashMap::default(),
-        materials: Vec::new(),
-        named_materials: HashMap::default(),
-        nodes: Vec::new(),
-        named_nodes: HashMap::default(),
-        skins: Vec::new(),
-        named_skins: HashMap::default(),
-        default_scene: Some(h_scene),
-        animations: Vec::new(),
-        named_animations: HashMap::default(),
-        source: None,
-    })
+    let (_, gltf) = model(app, &[name]);
+    app.world().resource::<AssetServer>().add(gltf)
 }
 
 fn model_file(src: &str) -> PbGltfContainer {
@@ -1714,43 +1712,50 @@ fn model_file(src: &str) -> PbGltfContainer {
     }
 }
 
+/// A container in `root` that holds `model` and was loaded for `loaded_for`, its model not
+/// spawned.
+fn spawn_unspawned(
+    app: &mut App,
+    root: Entity,
+    definition: PbGltfContainer,
+    loaded_for: PbGltfContainer,
+    model: Handle<Gltf>,
+) -> Entity {
+    app.world_mut()
+        .spawn((
+            scene_entity(root),
+            GltfDefinition(definition),
+            GltfSource(loaded_for),
+            GltfHandle(model),
+            ChildOf(root),
+        ))
+        .id()
+}
+
+fn is_spawned(app: &App, container: Entity) -> bool {
+    matches!(
+        app.world().get::<GltfLoaded>(container),
+        Some(GltfLoaded(Some(_)))
+    )
+}
+
 #[test]
 fn a_src_changed_before_the_loaded_model_spawns_spawns_the_new_model() {
     let mut app = written_app();
-    let root = scene_root(&mut app);
-    let definition = app
-        .world_mut()
-        .resource_mut::<Assets<EntityDefinition>>()
-        .add(EntityDefinition {
-            id: "hash".to_owned(),
-            ..Default::default()
-        });
-    app.world_mut()
-        .entity_mut(root)
-        .insert(SceneEntityDefinitionHandle(definition));
+    let root = written_root(&mut app);
     let old = loaded_model(&mut app, "old");
     let new = loaded_model(&mut app, "new");
     app.update();
 
     // the old file has loaded and its model is not spawned yet, and the scene has written
     // another src
-    let container = app
-        .world_mut()
-        .spawn((
-            SceneEntity {
-                root,
-                scene_id: SceneId(root),
-                id: SceneEntityId {
-                    id: 512,
-                    generation: 0,
-                },
-            },
-            GltfDefinition(model_file("new.glb")),
-            GltfSource(model_file("old.glb")),
-            GltfHandle(old),
-            ChildOf(root),
-        ))
-        .id();
+    let container = spawn_unspawned(
+        &mut app,
+        root,
+        model_file("new.glb"),
+        model_file("old.glb"),
+        old,
+    );
     app.update();
 
     assert!(app.world().get::<GltfLoaded>(container).is_none());
@@ -1762,10 +1767,26 @@ fn a_src_changed_before_the_loaded_model_spawns_spawns_the_new_model() {
         .insert(GltfHandle(new));
     app.update();
 
-    assert!(matches!(
-        app.world().get::<GltfLoaded>(container),
-        Some(GltfLoaded(Some(_)))
-    ));
+    assert!(is_spawned(&app, container));
     assert!(has_node(&mut app, "new"));
     assert!(!has_node(&mut app, "old"));
+}
+
+#[test]
+fn a_model_whose_value_is_put_again_every_frame_is_spawned() {
+    let mut app = written_app();
+    let root = written_root(&mut app);
+    let model = loaded_model(&mut app, "model");
+    let file = model_file("model.glb");
+    let container = spawn_unspawned(&mut app, root, file.clone(), file.clone(), model);
+
+    for _ in 0..3 {
+        app.world_mut()
+            .entity_mut(container)
+            .insert(GltfDefinition(file.clone()));
+        app.update();
+    }
+
+    assert!(is_spawned(&app, container));
+    assert!(has_node(&mut app, "model"));
 }
