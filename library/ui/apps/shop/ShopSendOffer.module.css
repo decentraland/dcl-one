@@ -50,6 +50,36 @@
     vertical-align: -0.125em;
   }
 
+  /* What the offer's approval covers, and the warning when the open offers add up to more than the balance. */
+  .terms {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-16);
+  }
+
+  .approval {
+    composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    color: var(--dcl-text-secondary-on-brand);
+    overflow-wrap: anywhere;
+  }
+
+  /* The mark stays with its amount, which breaks only when it is longer than the line. */
+  .approval strong {
+    display: inline-block;
+    max-width: 100%;
+    color: var(--dcl-text-primary);
+  }
+
+  .approval svg {
+    vertical-align: -0.2em;
+  }
+
+  .approval a {
+    color: inherit;
+    text-decoration: underline;
+  }
+
   .price {
     display: inline-flex;
     flex-wrap: wrap;

@@ -14,6 +14,8 @@ export type RecordOutcome = "success" | "reverted" | "dropped" | "refused";
 export type SendRecord = {
   /** The purchase it belongs to (`purchaseKey`). */
   purchase: string;
+  /** The token a trade gives, as `<contract>:<id>`: an order's is in `purchase`, and a record from before this has none. */
+  token?: string;
   step: SendStep;
   /** The confirmation it was sent under: one per confirmed intent. */
   attempt: string;
@@ -69,6 +71,7 @@ function isRecord(value: unknown): value is SendRecord {
   const r = value as Record<string, unknown>;
   return (
     typeof r.purchase === "string" &&
+    (r.token === undefined || typeof r.token === "string") &&
     (r.step === "reset" || r.step === "approve" || r.step === "buy") &&
     typeof r.attempt === "string" &&
     r.attempt !== "" &&

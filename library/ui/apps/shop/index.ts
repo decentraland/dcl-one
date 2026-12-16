@@ -209,6 +209,7 @@ export {
 } from './ShopStoreSettings'
 export {
   ShopSendOffer,
+  type ShopSendOfferApproval,
   type ShopSendOfferItem,
   type ShopSendOfferNetwork,
   type ShopSendOfferProps,
