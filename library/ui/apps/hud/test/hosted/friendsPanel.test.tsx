@@ -150,6 +150,36 @@ describe('friends panel beside the bar', () => {
     expect(friendsPanel()).toBeNull()
   })
 
+  it.each([true, false])('restores chat open=%s after closing Friends with X', async (open) => {
+    const h = await barWithFriends()
+    if (h.session().chat.open !== open) await press('Chat')
+    await press('Friends')
+    expect(h.session().chat.open).toBe(false)
+    await userEvent.click(screen.getByRole('button', { name: 'Close friends' }))
+    expect(h.session().friends.open).toBe(false)
+    expect(h.session().chat.open).toBe(open)
+  })
+
+  it.each(['Friends', 'Escape', 'world'])('returns to open chat after dismissing Friends with %s', async (via) => {
+    const h = await barWithFriends()
+    if (!h.session().chat.open) await press('Chat')
+    await press('Friends')
+    if (via === 'Friends') await press('Friends')
+    else if (via === 'Escape') h.driver.emit({ kind: 'systemAction', action: 'Cancel', pressed: true })
+    else await userEvent.click(screen.getByTestId('world'))
+    expect(h.session().friends.open).toBe(false)
+    expect(h.session().chat.open).toBe(true)
+  })
+
+  it('switches directly back to Chat when Friends has hidden it', async () => {
+    const h = await barWithFriends()
+    if (!h.session().chat.open) await press('Chat')
+    await press('Friends')
+    await press('Chat')
+    expect(h.session().friends.open).toBe(false)
+    expect(h.session().chat.open).toBe(true)
+  })
+
   it.each([true, false])('closing Friends preserves chat open=%s', async (open) => {
     const h = await barWithFriends()
     await press('Friends')

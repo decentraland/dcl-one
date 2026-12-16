@@ -25,8 +25,8 @@ import jumpInIcon from '../../assets/friends/jump-in.png'
 import styles from './FriendsPanel.module.css'
 import { getHudScale } from '@explorer-core/lib/hudScale'
 
-/** The bar's Friends button (Sidebar marks it), whose own press toggles the panel. */
-const FRIENDS_BUTTON = '[data-rail-friends]'
+/** Sidebar buttons that switch between Friends and Chat. */
+const DOCK_BUTTONS = '[data-rail-friends], [data-rail-chat]'
 
 type Tab = 'friends' | 'requests' | 'blocked'
 /** Open the user menu for `address` above the element that was clicked. */
@@ -320,16 +320,15 @@ export function FriendsPanel({
         })
       }
 
-  // A press anywhere outside it (and outside popups opened from here) closes it, the bar's other
-  // buttons included, so it leaves the place beside the bar to the panel they open. Its own button
-  // is the exception: that button toggles it.
+  // Outside presses close Friends. The Friends and Chat buttons handle their own clicks.
+  // Restoring chat on pointerdown would make the Chat click immediately close it.
   const close = friends.close
   useEffect(() => {
     if (!friends.open) return
     const onDown = (e: PointerEvent): void => {
       const t = e.target as Node | null
       if (t == null || rootRef.current?.contains(t) || hasOpenPopup()) return
-      if (t instanceof Element && t.closest(FRIENDS_BUTTON)) return
+      if (t instanceof Element && t.closest(DOCK_BUTTONS)) return
       close()
     }
     document.addEventListener('pointerdown', onDown, true)

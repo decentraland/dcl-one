@@ -412,6 +412,7 @@ export function Sidebar({
             active={session.chat.open}
             quiet={session.chat.open}
             onClick={session.chat.toggle}
+            data-rail-chat=""
           />
         </div>
       </nav>

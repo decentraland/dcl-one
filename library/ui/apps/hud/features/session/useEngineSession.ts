@@ -1911,6 +1911,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     loading: boolean
   }>({ available: false, friends: [], received: [], sent: [], blocked: [], blockedUsers: [], blockedBy: [], loading: false })
   const [friendsOpen, setFriendsOpen] = useState(false)
+  const restoreChatAfterFriends = useRef(false)
   // In-flight friend actions as `op:address`, so their buttons disable until the service answers.
   const [friendPending, setFriendPending] = useState<ReadonlySet<string>>(new Set())
   const trackedFriendActions = useRef(new Set<string>())
@@ -2526,6 +2527,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           requestFocusChat()
           break
         case 'chatVisibility':
+          restoreChatAfterFriends.current = false
           setChatOpen(msg.open)
           break
         case 'members':
@@ -4039,8 +4041,17 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const anyPanelOpenExceptLobby =
     settingsOpen || backpackOpen || communitiesOpen || mapOpen || placesOpen || eventsOpen || shopOpen || galleryOpen ||
     friendsOpen || profileOpen || notificationsOpen || emotesOpen
-  const toggleFriends = useCallback(() => exclusive(setFriendsOpen), [exclusive])
-  const closeFriends = useCallback(() => setFriendsOpen(false), [])
+  // Friends borrows the chat dock. Return it on dismissal unless a new visibility request took precedence.
+  const closeFriends = useCallback(() => {
+    setFriendsOpen(false)
+    if (restoreChatAfterFriends.current) setChatOpen(true)
+    restoreChatAfterFriends.current = false
+  }, [])
+  const toggleFriends = useCallback(() => {
+    if (friendsOpen) return closeFriends()
+    restoreChatAfterFriends.current = chatOpenRef.current
+    exclusive(setFriendsOpen)
+  }, [friendsOpen, closeFriends, exclusive])
   const friendsVisitReported = useRef(false)
   useEffect(() => {
     if (friendsOpen && !friendsVisitReported.current) track('friends_panel_opened')
@@ -6367,6 +6378,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       if (dispatchCancelLayer(topPopupOrder())) return
       if (hasOpenPopup()) closeTopPopup()
       // the lobby sits under the panels it opens: close those first, then the lobby
+      else if (friendsOpen) closeFriends()
       else if (anyPanelOpenExceptLobby) panelSetters.forEach((set) => set(false))
       // the debug panel closes after every popup, leaf layer, panel and the lobby
       else if (isDebugPanelOpen() && !lobbyOpen) closeDebugPanel()
