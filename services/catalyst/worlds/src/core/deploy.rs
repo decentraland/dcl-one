@@ -1281,6 +1281,7 @@ pub(super) async fn finish_publish(
     } = validated;
     let replacement = replacement.as_ref().expect("persisted authorization");
     let name_owner = name_owner.as_ref().expect("persisted owner");
+    crate::jobs::notify(&state.pool, "world-index-reload").await;
     // A new holder's publish moved worlds.owner: re-decide the previous one now.
     if let Some(previous) = &deployed.previous_owner {
         state.policy.note_owner(world, Some(name_owner));
