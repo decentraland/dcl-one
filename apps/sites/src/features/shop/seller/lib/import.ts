@@ -25,7 +25,7 @@ import {
   type Trade,
   type TradeCreation,
 } from "../../market/lib/trades";
-import { declined, isTxReverted, type WaitOptions } from "../../market/lib/tx";
+import { declined, TxRevertedError, type WaitOptions } from "../../market/lib/tx";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 
 /** How long an imported listing stays up: six months from the seller's confirmation. */
@@ -129,22 +129,32 @@ export async function postListingWithRetry(
 
 /**
  * What is known of an old listing's cancellation while it is sent. `may-be-sent`: the wallet signed it or was asked to send it,
- * so from here a lost answer proves nothing. `not-sent`: the one thing asked was declined, or reverted. `confirmed`: it is down.
+ * so from here a lost answer proves nothing. `not-sent`: it can't have taken effect. `confirmed`: it is down.
  */
 export type CancellationStep = "may-be-sent" | "not-sent" | "confirmed";
 
-/** `provider`, unchanged in what it is asked and answers, telling when a cancellation may have gone out. */
+/** `provider`, unchanged in what it is asked and answers, telling what that says of a cancellation sent through it. */
 function watched(provider: Eip1193Provider, on: (step: CancellationStep) => void): { provider: Eip1193Provider; ended(e: unknown): void } {
-  let given = 0;
-  const may = () => {
-    given += 1;
-    on("may-be-sent");
-  };
+  let signatures = 0;
+  let sends = 0;
   const request: Eip1193Provider["request"] = async (args) => {
-    // The wallet sends this one itself, so it counts from the moment it is asked.
-    if (args.method === "eth_sendTransaction") may();
+    if (args.method === "eth_sendTransaction") {
+      // The wallet sends this one itself, so it counts from the moment it is asked.
+      sends += 1;
+      on("may-be-sent");
+      try {
+        return await provider.request(args);
+      } catch (e) {
+        // The wallet's own answer to this very request, with no signature out: nothing was sent.
+        if (signatures === 0 && sends === 1 && declined(e)) on("not-sent");
+        throw e;
+      }
+    }
     const answer = await provider.request(args);
-    if (args.method === "eth_signTypedData_v4") may();
+    if (args.method === "eth_signTypedData_v4") {
+      signatures += 1;
+      on("may-be-sent");
+    }
     return answer;
   };
   return {
@@ -155,9 +165,9 @@ function watched(provider: Eip1193Provider, on: (step: CancellationStep) => void
         return typeof value === "function" ? (value.bind(target) as unknown) : value;
       },
     }),
-    // Only when a single thing was given: after a relay that never answered, declining the next one says nothing of the first.
+    // A receipt that says it reverted, of the only one there was. Any other error says nothing of what went out.
     ended(e) {
-      if (given === 1 && (declined(e) || isTxReverted(e))) on("not-sent");
+      if (signatures + sends === 1 && e instanceof TxRevertedError) on("not-sent");
     },
   };
 }

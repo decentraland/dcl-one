@@ -15,6 +15,7 @@ import { marketplaceOn } from "@/features/shop/market/testing-flags";
 import { TxPendingError } from "@/features/shop/market/lib/tx";
 import ImportListings from "@/features/shop/seller/components/ImportListings";
 import { importListing, RelistFailedError } from "@/features/shop/seller/lib/import";
+import { cancellationMayBeSent, oldListingDown, type OldListing } from "@/features/shop/seller/lib/movingListings";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { StoryShell, testIdentity } from "./market-test-harness";
 
@@ -237,6 +238,69 @@ describe("the listing import keeps its outcome until the creator closes it", () 
       remount();
       expect(await screen.findByTestId("shop-import-empty")).toBeInTheDocument();
       expect(screen.getByTestId("shop-import-unlisted")).toHaveTextContent(GONE);
+    });
+
+    it("isn't offered to import again once its creator dismissed it, until the list catches up", async () => {
+      // The same stale row, read again and again, then gone, then a new listing of the same item.
+      importable([row], [row], [row], [], [listing("o9", "Neon Jacket")]);
+      importing("may-be-sent", "confirmed");
+      mountAccounts();
+      await list();
+      remount();
+      const left = await screen.findByTestId("shop-import-unlisted");
+      await screen.findByTestId("shop-import-empty");
+      fireEvent.click(within(left).getByRole("button", { name: "Dismiss" }));
+      const onlyEmpty = async () => {
+        expect(await screen.findByTestId("shop-import-empty")).toBeInTheDocument();
+        expect(nothingSaid()).toEqual([null, null]);
+        expect(screen.queryByRole("button", { name: "Review and list" })).toBeNull();
+      };
+      await onlyEmpty();
+      remount();
+      await onlyEmpty();
+      expect(localStorage).not.toHaveLength(0);
+      remount();
+      await onlyEmpty();
+      await waitFor(() => expect(localStorage).toHaveLength(0));
+      remount();
+      expect(await screen.findByRole("button", { name: "Review and list" })).toBeInTheDocument();
+    });
+
+    it("isn't offered again after it was listed, while the list still holds the old one", async () => {
+      importable([row], [row]);
+      const run = importing("may-be-sent", "confirmed");
+      mountAccounts();
+      await list();
+      await run.listed();
+      close();
+      expect(await screen.findByTestId("shop-import-empty")).toBeInTheDocument();
+      remount();
+      expect(await screen.findByTestId("shop-import-empty")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Review and list" })).toBeNull();
+      expect(nothingSaid()).toEqual([null, null]);
+    });
+
+    it.each<[string, (account: string, old: OldListing) => void, "shop-import-unlisted" | "shop-import-unsure"]>([
+      ["saw it come down", (account, old) => oldListingDown(account, old), "shop-import-unlisted"],
+      ["doesn't know how its own ended", (account, old) => cancellationMayBeSent(account, "another tab's", old), "shop-import-unsure"],
+    ])("a declined attempt erases only what it left when another tab %s", async (_, elsewhere, told) => {
+      importable([row]);
+      let decline!: () => void;
+      vi.mocked(importListing).mockImplementationOnce((_item, _price, { onCancellation }) => {
+        onCancellation?.("may-be-sent");
+        return new Promise<never>((_resolve, reject) => {
+          decline = () => {
+            onCancellation?.("not-sent");
+            reject(new Error("declined"));
+          };
+        });
+      });
+      mountAccounts();
+      await list();
+      elsewhere(fakeWallet().address, { id: "o1", name: "Neon Jacket", contractAddress: BOOK.collection, itemId: "1" });
+      await act(async () => decline());
+      close();
+      expect(await screen.findByTestId(told)).toBeInTheDocument();
     });
 
     it("is told when the listings can't be read", async () => {

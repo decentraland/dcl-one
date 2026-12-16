@@ -22,7 +22,7 @@ import { LoadFailure, Loading, useShopProvider, useWalletBlock, writeFailureText
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { useImportable } from "../hooks";
 import { countConfirmations, importListing, IMPORTED_LISTING_TERM_MS, RELIST_FAILED_MESSAGE, RelistFailedError, type ImportItem, type ImportPhase } from "../lib/import";
-import { forgetMoving, keepMoving, movingListings, useMovingListings, type MovingListing } from "../lib/movingListings";
+import { cancellationMayBeSent, cancellationNotSent, forgetSettled, oldListingDown, settleMoving, useMovingListings, type MovingListing } from "../lib/movingListings";
 import styles from "./SellerForms.module.css";
 
 const PHASE_TEXT: Record<ImportPhase["step"], string> = {
@@ -83,8 +83,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
     for (const item of chosen) {
       const price = priceOf(item)!;
       const moving = { id: item.oldTradeId, name: item.name, contractAddress: item.contractAddress, itemId: item.itemId ?? "" };
-      const isThis = (m: { id: string }) => m.id === item.oldTradeId;
-      const known = movingListings(account).some(isThis);
+      const attempt = crypto.randomUUID();
       setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "working", phase: "Starting" } }));
       try {
         // One listing per item, as confirmed here: every unit left, at this price, paid to this account.
@@ -106,13 +105,14 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
           cancelOld: !removed[item.oldTradeId],
           // Kept from the moment it may be sent until the item is listed: the run may not be there to say how it ended.
           onCancellation: (step) => {
-            if (step !== "not-sent") keepMoving(account, { ...moving, state: step === "confirmed" ? "removed" : "sent" });
-            // What an earlier attempt left unknown still is.
-            else if (!known) forgetMoving(account, isThis);
+            if (step === "may-be-sent") cancellationMayBeSent(account, attempt, moving);
+            else if (step === "not-sent") cancellationNotSent(account, attempt, moving.id);
+            else oldListingDown(account, moving);
           },
           onPhase: (p) => setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "working", phase: p.step === "indexing" ? `${PHASE_TEXT.indexing} (attempt ${p.attempt} of ${p.of})` : PHASE_TEXT[p.step] } })),
         });
-        forgetMoving(account, isThis);
+        // For sale again. The old one is down, though the list may hold it a little longer.
+        oldListingDown(account, moving, true);
         setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "done" } }));
       } catch (e) {
         const gone = !!removed[item.oldTradeId] || e instanceof RelistFailedError;
@@ -267,11 +267,16 @@ export default function ImportListings() {
   const moving = useMovingListings(account);
   // An old listing seen to come down is not there to import again, whatever the list still says.
   const removed = useMemo(() => new Set(moving.filter((m) => m.state === "removed").map((m) => m.id)), [moving]);
+  const list = query.isSuccess ? query.data.creations : null;
+  const readAt = query.dataUpdatedAt;
+  useEffect(() => {
+    if (account && list) forgetSettled(account, list.map((c) => c.oldTradeId), readAt);
+  }, [account, list, readAt, moving]);
   if (!account) return null;
   // The dialog keeps its place whatever the panel shows, so a panel that changes under it never remounts it.
   return (
     <>
-      {dialog ? null : <LeftUnlisted account={account} moving={moving} query={query} />}
+      {dialog ? null : <LeftUnlisted account={account} moving={moving.filter((m) => !m.told)} query={query} />}
       <ImportPanel query={query} removed={removed} marketplace={marketplace} hidden={!!dialog} onOpen={(creations, owned) => setSession({ account: account.toLowerCase(), creations, owned })} />
       {dialog}
     </>
@@ -288,7 +293,7 @@ function LeftUnlisted({ account, moving, query }: { account: string; moving: rea
   const unsure = query.isPending ? [] : moving.filter((m) => !gone.includes(m));
   const names = (rows: readonly MovingListing[]) => new Intl.ListFormat("en").format(rows.map((m) => m.name));
   const dismiss = (rows: readonly MovingListing[]) => (
-    <Button size="sm" variant="secondary" onClick={() => forgetMoving(account, (m) => rows.some((r) => r.id === m.id))}>
+    <Button size="sm" variant="secondary" onClick={() => settleMoving(account, (m) => rows.some((r) => r.id === m.id))}>
       Dismiss
     </Button>
   );

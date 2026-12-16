@@ -16,7 +16,7 @@ import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { SellerDiscountModal, salePrice } from "@/features/shop/seller/components/CreatorSales";
 import { IssueModal } from "@/features/shop/seller/components/IssueModal";
 import { PrimaryListModal } from "@/features/shop/seller/components/PrimaryListModal";
-import { forgetMoving, keepMoving, useMovingListings } from "@/features/shop/seller/lib/movingListings";
+import { oldListingDown, useMovingListings } from "@/features/shop/seller/lib/movingListings";
 import ImportListings, { ImportListingsView } from "@/features/shop/seller/components/ImportListings";
 import { MyStoreView, StoreTiles } from "@/features/shop/seller/pages/MyStore";
 import { hashV1 } from "@/features/shop/seller/lib/entity";
@@ -493,9 +493,9 @@ describe("My store", () => {
     const boots = items.find((i) => i.textContent?.includes("Cyber Boots"))!;
     expect(boots).toHaveTextContent("Not listed");
     // What an earlier import left unlisted: the one listed here is no longer told, the other still is.
-    const left = (itemId: string) => ({ id: `old-${itemId}`, name: `Item ${itemId}`, contractAddress: BOOK.collection, itemId, state: "removed" as const });
-    for (const itemId of ["8", "9"]) keepMoving(wallet.address, left(itemId));
-    onTestFinished(() => forgetMoving(wallet.address, () => true));
+    const left = (itemId: string) => ({ id: `old-${itemId}`, name: `Item ${itemId}`, contractAddress: BOOK.collection, itemId });
+    for (const itemId of ["8", "9"]) oldListingDown(wallet.address, left(itemId));
+    onTestFinished(() => localStorage.clear());
     fireEvent.click(within(boots).getByTestId("store-item-list"));
     fireEvent.change(await screen.findByPlaceholderText("10"), { target: { value: "15" } });
     expect(screen.getByText(/\$1\.50/)).toBeInTheDocument();
@@ -506,7 +506,7 @@ describe("My store", () => {
     expect(posted[0]).toMatchObject({ type: "public_item_order", sent: [{ assetType: 4, itemId: "8" }], received: [{ assetType: 2, amount: "1500000000000000000", beneficiary: wallet.address }] });
     expect((posted[0] as { checks: { uses: number } }).checks.uses).toBe(990);
     const { result } = renderHook(() => useMovingListings(wallet.address));
-    expect(result.current).toEqual([left("9")]);
+    expect(result.current.map((m) => [m.id, m.told])).toEqual([["old-8", true], ["old-9", false]]);
   });
 
   it("the discounts tab says when the creator's discounts cannot be read, and the tab follows the URL", async () => {
