@@ -197,7 +197,14 @@ describe("bids are MANA only", () => {
   it("counts the open bids past the first page", async () => {
     const { offsets } = await place(pages((wallet) => Array.from({ length: 120 }, (_, i) => mine(`${i}`, 1)(wallet))));
     expect(approved()).toEqual([MARKET, manaFromWhole(123)]);
-    expect(offsets).toEqual(["0", "100"]);
+    // The first page again at the end: nothing was added while the others were read.
+    expect(offsets).toEqual(["0", "100", "0"]);
+  });
+
+  it("counts a bid the server still has open, whatever this device's clock says of its date", async () => {
+    const { trade } = await place(pages((wallet) => [mine("a", 5, { expiresAt: Date.now() - 3_600_000 })(wallet)]));
+    expect(trade?.id).toBe("t-9");
+    expect(approved()).toEqual([MARKET, manaFromWhole(8)]);
   });
 
   it.each<[string, { made?: Made; allowance?: bigint }]>([
@@ -269,10 +276,19 @@ describe("bids are MANA only", () => {
     ["fall short on a full page", (wallet, offset) => ({ results: offset ? [] : Array.from({ length: 99 }, (_, i) => mine(`${i}`, 1)(wallet)), total: 100 })],
     ["repeat one on the next page", (wallet, offset) => ({ results: offset ? [mine("0", 1)(wallet)] : Array.from({ length: 100 }, (_, i) => mine(`${i}`, 1)(wallet)), total: 101 })],
     ["change their count between pages", (wallet, offset) => ({ results: Array.from({ length: offset ? 1 : 100 }, (_, i) => mine(`${offset + i}`, 1)(wallet)), total: offset ? 102 : 101 })],
+    ["gain one while they are read, as another on a page already read ends", (() => {
+      let read = false;
+      return (wallet, offset) => {
+        const bids = Array.from({ length: 120 }, (_, i) => mine(`${i}`, 1)(wallet));
+        const list = read ? [mine("new", 50)(wallet), ...bids.filter((b) => b.id !== "5")] : bids;
+        read = true;
+        return { results: list.slice(offset, offset + 100), total: list.length };
+      };
+    })()],
     ["may be more than the server counts", (wallet, offset) => ({ results: Array.from({ length: 100 }, (_, i) => mine(`${offset + i}`, 1)(wallet)), total: 1000 })],
     ["hold someone else's", pages(() => [mine("a", 5)(BOOK.creator)])],
     ["hold one that isn't open", pages((wallet) => [mine("a", 5, { status: "cancelled" })(wallet)])],
-    ["hold one past its date", pages((wallet) => [mine("a", 5, { expiresAt: Date.now() - 1 })(wallet)])],
+    ["hold one with no date", pages((wallet) => [mine("a", 5, { expiresAt: 0 })(wallet)])],
     ["hold one with no price", pages((wallet) => [mine("a", 5, { price: "" })(wallet)])],
     ["hold one for nothing", pages((wallet) => [mine("a", 0)(wallet)])],
     ["hold one with a price that isn't an amount", pages((wallet) => [mine("a", 5, { price: "-5" })(wallet)])],

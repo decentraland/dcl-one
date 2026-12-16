@@ -51,9 +51,10 @@ const MAX_DATE_MS = 8_640_000_000_000_000;
 /**
  * What one of `account`'s open bids takes from `spender`'s allowance: nothing for a legacy bid (another contract holds its
  * own) or one on another chain or marketplace. The rows are the server's, so each field is checked as it came: it throws on
- * one that isn't an open bid of the account, that is neither a trade nor a legacy bid, or whose terms can't be told.
+ * one that isn't an open bid of the account, that is neither a trade nor a legacy bid, or whose terms can't be told. The
+ * server's clock says which are open: a bid this device's clock has past its date still counts.
  */
-function takes(bid: Bid, { account, chainId, spender }: Pick<OfferTerms, "account" | "chainId" | "spender">, now: number): bigint {
+function takes(bid: Bid, { account, chainId, spender }: Pick<OfferTerms, "account" | "chainId" | "spender">): bigint {
   if (lower(bid.bidder) !== account || bid.status !== "open" || !Number.isSafeInteger(bid.chainId)) throw new Error("Not an open bid of this account.");
   if (bid.tradeId === undefined) {
     if (!isAddress(bid.bidAddress) || bid.tradeContractAddress !== undefined) throw new Error("Not a legacy bid.");
@@ -63,7 +64,7 @@ function takes(bid: Bid, { account, chainId, spender }: Pick<OfferTerms, "accoun
   if (bid.chainId !== chainId || lower(bid.tradeContractAddress) !== spender.toLowerCase()) return 0n;
   const price = parseManaWei(bid.price);
   if (price === null || price <= 0n) throw new Error("A bid without its price.");
-  if (!Number.isSafeInteger(bid.expiresAt) || bid.expiresAt <= now || bid.expiresAt > MAX_DATE_MS) throw new Error("A bid past its date, or without one.");
+  if (!Number.isSafeInteger(bid.expiresAt) || bid.expiresAt <= 0 || bid.expiresAt > MAX_DATE_MS) throw new Error("A bid without its date.");
   return price;
 }
 
@@ -72,8 +73,7 @@ export async function readOpenOffers(scope: Pick<OfferTerms, "account" | "chainI
   const stop = new AbortController();
   try {
     const open = await bounded(fetchOpenBidsOf(shopClient(), scope.account, "MATIC", stop.signal), ms);
-    const now = Date.now();
-    const total = open.reduce((sum, bid) => sum + takes(bid, scope, now), 0n);
+    const total = open.reduce((sum, bid) => sum + takes(bid, scope), 0n);
     if (total >= MAX_UINT256) throw new Error("More than any approval can carry.");
     return total as ManaWei;
   } catch {
