@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000
+Subject: Reuse idle component removal buffers across bursts
+Date: 2026-12-16T13:58:02+00:00
+
+---
+diff --git a/crates/bevy_ecs/src/removal_detection.rs b/crates/bevy_ecs/src/removal_detection.rs
+index 64cc63a7ce2540b249d59cfb9c7eb362b993bbb0..5d719da72a36f9d6683fb74c46445411bd9078a2 100644
+--- a/crates/bevy_ecs/src/removal_detection.rs
++++ b/crates/bevy_ecs/src/removal_detection.rs
+@@ -79,6 +79,12 @@ impl RemovedComponentEvents {
+     pub fn update(&mut self) {
+         for (_component_id, events) in self.event_sets.iter_mut() {
+             events.update();
++            // When neither generation has pending events, let the next burst use
++            // the larger allocation. Leave the cursors and event counts alone.
++            if events.events_a.is_empty() && events.events_a.capacity() > events.events_b.capacity()
++            {
++                core::mem::swap(&mut events.events_a.events, &mut events.events_b.events);
++            }
+         }
+     }
+ 
+@@ -266,3 +272,51 @@ unsafe impl<'a> SystemParam for &'a RemovedComponentEvents {
+         world.removed_components()
+     }
+ }
++
++#[cfg(test)]
++mod buffer_reuse_tests {
++    use super::*;
++
++    #[test]
++    fn idle_frames_keep_capacity_in_the_writer() {
++        let mut set = RemovedComponentEvents::new();
++        let id = ComponentId::new(0);
++        let mut reader = EventCursor::default();
++        for _ in 0..256 {
++            set.send(id, Entity::PLACEHOLDER);
++        }
++        let capacity = set.get(id).unwrap().events_b.capacity();
++        set.update();
++        assert_eq!(reader.read(set.get(id).unwrap()).count(), 256);
++        for _ in 0..4 {
++            set.update();
++            let events = set.get(id).unwrap();
++            assert!(events.is_empty());
++            assert_eq!(events.events_b.capacity(), capacity);
++            assert_eq!(events.events_a.capacity(), 0);
++        }
++        for _ in 0..256 {
++            set.send(id, Entity::PLACEHOLDER);
++        }
++        assert_eq!(reader.read(set.get(id).unwrap()).count(), 256);
++        assert_eq!(set.get(id).unwrap().events_b.capacity(), capacity);
++    }
++
++    #[test]
++    fn delayed_reader_still_sees_both_generations() {
++        let mut set = RemovedComponentEvents::new();
++        let id = ComponentId::new(0);
++        let mut reader = EventCursor::default();
++        let first = Entity::from_raw(1);
++        let second = Entity::from_raw(2);
++        set.send(id, first);
++        set.update();
++        set.send(id, second);
++        assert!(reader
++            .read(set.get(id).unwrap())
++            .map(|event| event.0)
++            .eq([first, second]));
++        set.update();
++        assert_eq!(reader.read(set.get(id).unwrap()).count(), 0);
++    }
++}
