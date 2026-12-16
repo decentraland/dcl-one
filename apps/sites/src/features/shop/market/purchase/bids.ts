@@ -24,6 +24,8 @@ export type BidTarget = { contractAddress: string; chainId: ChainId } & ({ token
 export type BidPhase = "approving" | "signing" | "publishing";
 
 export const DEFAULT_BID_DAYS = 30;
+/** On Ethereum ending an offer before its date costs a network fee, so it lasts less unless the buyer says otherwise. */
+export const DEFAULT_ETHEREUM_BID_DAYS = 7;
 
 /** marketplace `isBidTrade`: an off-chain bid carries its trade id. */
 export function isBidTrade(bid: Bid): boolean {

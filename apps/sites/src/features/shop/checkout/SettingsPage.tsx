@@ -179,7 +179,7 @@ function Authorization({ grant, account, canChange }: { grant: Grant; account: s
         <div className="shop-settings-auth__error" role="alert">
           {error.text}{" "}
           {error.switchTo ? (
-            <Button variant="inline" className="shop-settings__link" onClick={() => void wallet.switchTo(error.switchTo!)} disabled={wallet.pendingChainId != null}>
+            <Button variant="secondary" size="sm" onClick={() => void wallet.switchTo(error.switchTo!)} disabled={wallet.pendingChainId != null}>
               Switch to {chainLabel(error.switchTo)}
             </Button>
           ) : null}
