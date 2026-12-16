@@ -110,11 +110,30 @@ pub(crate) fn shutdown_signal() -> impl std::future::Future<Output = ()> {
     }
 }
 
+// Axum polls this alongside the listener. A slow catalog cannot delay readiness or shutdown.
+async fn wait_for_shutdown(
+    shutdown: impl Future<Output = ()>,
+    check: impl Future<Output = Result<Vec<String>, sqlx::Error>>,
+) {
+    tokio::pin!(shutdown);
+    tokio::select! {
+        biased;
+        _ = &mut shutdown => return,
+        result = tokio::time::timeout(Duration::from_secs(5), check) => match result {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => tracing::warn!(%error, "badge catalog check failed"),
+            Err(_) => tracing::warn!("badge catalog check timed out"),
+        }
+    }
+    shutdown.await;
+}
+
 pub(super) async fn run_http(
     addr: String,
     app: axum::Router,
     connector_lifecycle: comms::archipelago::AppState,
     jobs: &Arc<jobs::Jobs>,
+    catalog: crate::social::badges::SharedState,
 ) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
@@ -135,7 +154,7 @@ pub(super) async fn run_http(
         >(app),
     )
     .with_graceful_shutdown(async move {
-        shutdown.await;
+        wait_for_shutdown(shutdown, catalog.badges.warn_ahead_of_code()).await;
         comms::archipelago::shutdown(&connector_lifecycle).await;
         let aborted = shutdown_jobs.shutdown(JOBS_SHUTDOWN_TIMEOUT).await;
         if !aborted.is_empty() {
@@ -149,6 +168,49 @@ pub(super) async fn run_http(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test(start_paused = true)]
+    async fn catalog_timeout_cancels_the_read_and_keeps_serving() {
+        let (signal, stopped) = tokio::sync::oneshot::channel();
+        let (guard, dropped) = tokio::sync::oneshot::channel::<()>();
+        let wait = tokio::spawn(super::wait_for_shutdown(
+            async { stopped.await.unwrap() },
+            async move {
+                let _guard = guard;
+                std::future::pending().await
+            },
+        ));
+        assert!(dropped.await.is_err());
+        assert!(!wait.is_finished());
+        signal.send(()).unwrap();
+        wait.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_preempts_the_catalog_read() {
+        let start = tokio::time::Instant::now();
+        super::wait_for_shutdown(async {}, std::future::pending()).await;
+        assert_eq!(start.elapsed(), std::time::Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn catalog_result_never_triggers_shutdown() {
+        for result in [Ok(vec!["unknown".to_owned()]), Err(sqlx::Error::PoolClosed)] {
+            let (signal, stopped) = tokio::sync::oneshot::channel();
+            let (done, checked) = tokio::sync::oneshot::channel();
+            let wait = tokio::spawn(super::wait_for_shutdown(
+                async { stopped.await.unwrap() },
+                async move {
+                    done.send(()).unwrap();
+                    result
+                },
+            ));
+            checked.await.unwrap();
+            assert!(!wait.is_finished());
+            signal.send(()).unwrap();
+            wait.await.unwrap();
+        }
+    }
+
     #[test]
     fn all_serve_metric_declarations_can_share_one_recorder() {
         super::registry().unwrap();
