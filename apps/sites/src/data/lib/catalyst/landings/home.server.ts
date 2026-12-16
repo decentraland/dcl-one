@@ -92,12 +92,13 @@ export type HomeLiveData = HomeData & {
   profiles: Record<string, Profile>;
 };
 
-/** Hot scenes with at least five people, those with a live event first, then Genesis Plaza when fewer than three. */
+/** Up to three cards, with live events first (including unmatched events in quiet mode) and Genesis Plaza if space remains. */
 export function buildHomeLiveCards(
   liveEvents: LiveEvent[],
   hotScenes: HotScene[],
+  includeQuiet = false,
 ): LiveNowCard[] {
-  const cards = joinLiveNow(liveEvents, hotScenes);
+  const cards = joinLiveNow(liveEvents, hotScenes, includeQuiet ? 0 : undefined);
   if (cards.length < LIVE_CARDS) {
     const plaza = plazaCard(hotScenes);
     if (!cards.some((card) => card.id === plaza.id)) cards.push(plaza);
@@ -129,7 +130,9 @@ function withLiveCards(content: HomeContent, cards: LiveNowCard[]): HomeContent 
 // `homeLiveMemo` asks again.
 const HOME_LIVE_TIMEOUT_MS = 2_000;
 
-async function loadHomeLiveNow(opts: GetOptions): Promise<HomeLiveData> {
+type HomeLiveOptions = GetOptions & { includeQuiet?: boolean };
+
+async function loadHomeLiveNow({ includeQuiet, ...opts }: HomeLiveOptions): Promise<HomeLiveData> {
   const read: Pick<HomeLiveData, "cards" | "profiles" | "unreadable"> = {
     cards: [],
     profiles: {},
@@ -140,7 +143,7 @@ async function loadHomeLiveNow(opts: GetOptions): Promise<HomeLiveData> {
       const bounded = { ...opts, signal };
       const { events, scenes } = await readLiveNow(bounded, { world: false });
       signal.throwIfAborted();
-      const built = buildHomeLiveCards(events ?? [], scenes ?? []);
+      const built = buildHomeLiveCards(events ?? [], scenes ?? [], includeQuiet);
       read.cards = built;
       // The creators are still to read: a deadline from here on leaves the cards and names them unread.
       read.unreadable =
@@ -178,14 +181,19 @@ const homeLiveMemo = ttlMemo({
   ttlMs: HOME_TTL_MS,
   ttlMsForValue: (data: HomeLiveData) =>
     data.unreadable.length === 0 ? HOME_TTL_MS : HOME_EVENTS_FAILURE_TTL_MS,
-  keyOf: (opts: GetOptions) => (opts.fetchImpl || opts.base ? null : ""),
+  keyOf: (opts: HomeLiveOptions) =>
+    opts.fetchImpl || opts.base ? null : opts.includeQuiet ? "all" : "default",
   // An expired value serves for one more period while one reload runs behind it, so a visitor waits
   // for the node only when the memo is cold.
   staleMs: HOME_TTL_MS,
-  load: (opts: GetOptions) => loadHomeLiveNow(opts),
+  load: loadHomeLiveNow,
 });
 
 /** Visitor-independent: one read serves a minute of requests, five seconds after an unreadable one. */
-export function loadHomeLive(opts: GetOptions = {}): Promise<HomeLiveData> {
+export function loadHomeLive(opts: HomeLiveOptions = {}): Promise<HomeLiveData> {
   return homeLiveMemo(opts);
+}
+
+export function resetHomeLive(): void {
+  homeLiveMemo.reset();
 }
