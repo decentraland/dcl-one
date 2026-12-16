@@ -18786,7 +18786,7 @@
     },
     {
       "path": "library/ui/apps/hud/lib/useFocusTrap.ts",
-      "sha256": "f5cd97cd46ab1956b42550552f8885b5ff6b34061702f93667e5582ad2a14676"
+      "sha256": "135914eae5e6502ac206bfb83f4dc23443f418636b689bb836dff087204bdaee"
     },
     {
       "path": "library/ui/apps/hud/lib/useFps.ts",
@@ -19646,7 +19646,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/popupLayers.test.tsx",
-      "sha256": "9454c26b36f7cdeabd7685e63de93b4721491b6d255f9200c197836defa0e48e"
+      "sha256": "e8ad5c50f7eddc1f4998e0d340606669907bbe9428ce6f5938d9bc5884d9640c"
     },
     {
       "path": "library/ui/apps/hud/test/popups.test.tsx",
