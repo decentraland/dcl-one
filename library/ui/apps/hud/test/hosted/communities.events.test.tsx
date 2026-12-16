@@ -119,7 +119,7 @@ describe('community card events', () => {
   it("closes the card when the jump is made from the event's detail", async () => {
     const { onClose } = renderCard({ events: listOf([live]) })
     await userEvent.click(screen.getByRole('button', { name: 'Event: Open Mic' }))
-    await userEvent.click(within(screen.getByRole('dialog', { name: 'Open Mic' })).getByRole('button', { name: 'JUMP IN' }))
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'Open Mic' })).getAllByRole('button', { name: /jump in/i })[0]!)
     expect(onClose).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole('dialog', { name: 'Open Mic' })).toBeNull()
   })

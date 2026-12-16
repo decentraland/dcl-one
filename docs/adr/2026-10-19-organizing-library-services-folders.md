@@ -32,3 +32,6 @@ never a peer).
   ([avatar preview ADR](2026-11-05-avatar-preview-renderer.md)).
 - Exception: `services/catalyst/comms-e2e/` is a tool crate that nothing links and the
   root `lib.rs` does not re-export ([comms-e2e ADR](2026-11-19-comms-e2e-tool-crate.md)).
+- Exception: `services/wearable-validator/` is a TypeScript job outside the `catalyst`
+  workspace, and `library/wearable-validator/` the TypeScript package it shares with Sites
+  ([wearable validator ADR](2026-12-10-wearable-validator-in-dcl-one.md)).

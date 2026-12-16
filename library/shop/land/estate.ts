@@ -15,11 +15,6 @@ export const estateRegistryAbi = parseAbi([
   "function estateLandIds(uint256 estateId, uint256 index) view returns (uint256)",
 ]);
 
-/** The registry's `getFingerprintV2` for an estate, read now. */
-export function readEstateFingerprint(reader: ChainReader, registry: string, estateId: string, signal?: AbortSignal): Promise<Hex> {
-  return readContract<Hex>(reader, registry, estateRegistryAbi, "getFingerprintV2", [BigInt(estateId)], signal);
-}
-
 /** Multicall3, at this address on every chain the Shop reads: it answers many reads from one block. */
 const MULTICALL3 = "0xcA11bde05977b3631167028862bE2a173976CA11";
 const multicallAbi = parseAbi([
@@ -35,7 +30,7 @@ const PARCELS_PER_CALL = 1_500;
 export type EstateAsShown = { fingerprint: Hex; asShown: boolean };
 
 /**
- * The fingerprint a purchase of the Estate is bound to, read together with its parcels, which are compared with `shown`
+ * The fingerprint a purchase, a rental or an offer of the Estate is bound to, read together with its parcels, which are compared with `shown`
  * as a set: the registry keeps them in an order of its own, and one can be swapped for another at the same size. Each
  * call reads the fingerprint too, which stands for every parcel, so calls that answer the same one read the same Estate.
  */

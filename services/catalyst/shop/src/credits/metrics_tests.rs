@@ -46,6 +46,15 @@ fn value(handle: &dcl_metrics::PrometheusHandle, series: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
+#[test]
+fn wallet_flags_count_every_ignored_message() {
+    let (recorder, handle) = recorder();
+    let _local = dcl_metrics::set_default_local_recorder(&recorder);
+    super::wallet_flags::observe_stray();
+    super::wallet_flags::observe_stray();
+    assert_eq!(value(&handle, "credits_wallet_flags_ignored_total"), 2.0);
+}
+
 fn paid_session(session: &str, pi: &str, cents: i64, currency: &str) -> String {
     json!({ "id": unique("evt_metrics"), "type": "checkout.session.completed", "data": { "object": {
         "id": session, "payment_status": "paid", "amount_total": cents, "currency": currency, "payment_intent": pi,
