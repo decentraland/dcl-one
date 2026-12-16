@@ -289,54 +289,6 @@
   flex-direction: column;
   gap: var(--dcl-space-12);
 }
-.shop-landpdp .shop-landtoken__primary,
-.shop-landpdp .shop-landtoken__bid,
-.shop-landpdp .shop-landtoken__manage {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--dcl-space-12);
-  width: 100%;
-  height: 56px;
-  padding: 0 var(--dcl-space-32);
-  border: 0;
-  border-radius: var(--dcl-radius-lg);
-  font-size: var(--dcl-font-size-button-xl);
-  font-weight: 700;
-  letter-spacing: 0.5px;
-  line-height: 1.25;
-  text-decoration: none;
-  text-transform: uppercase;
-  cursor: pointer;
-}
-.shop-landpdp .shop-landtoken__primary {
-  background: var(--dcl-brand-ruby);
-  color: var(--dcl-neutrals-white);
-}
-.shop-landpdp .shop-landtoken__primary:hover {
-  background: var(--dcl-action-primary-hover);
-}
-.shop-landpdp .shop-landtoken__primary svg {
-  width: 24px;
-  height: 24px;
-}
-.shop-landpdp .shop-landtoken__bid,
-.shop-landpdp .shop-landtoken__manage {
-  background: var(--dcl-bg-hover);
-  color: var(--dcl-text-primary);
-}
-.shop-landpdp .shop-landtoken__bid:hover,
-.shop-landpdp .shop-landtoken__manage:hover {
-  background: var(--dcl-transparencies-white-20);
-}
-.shop-landpdp .shop-landtoken__bid img {
-  width: 24px;
-  height: 24px;
-}
-.shop-landpdp .shop-landtoken__primary[aria-disabled="true"] {
-  opacity: 0.4;
-  cursor: default;
-}
 
 /* Explore Nearby LAND: Figma shop-carousel's header (heading, View all) over the cards, both flush with the
    land-preview's left edge (the arrows reach into the page's gutter), and its cards 305px wide (Figma's 305.8),

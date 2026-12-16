@@ -2291,7 +2291,7 @@ export interface SignedPlace {
   user_like?: boolean
   user_dislike?: boolean
   user_favorite?: boolean
-  user_count?: number
+  user_count?: number | null
   user_visits?: number
   updated_at?: string | null
   creator_address?: string | null
@@ -3336,7 +3336,7 @@ export interface DiscoverPlace {
   favorites?: number
   likes?: number
   dislikes?: number
-  user_count?: number
+  user_count?: number | null
   user_name?: string
   world?: boolean
   world_name?: string

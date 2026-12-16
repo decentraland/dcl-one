@@ -263,12 +263,12 @@ Upstream: `statusHandler` (`src/controllers/handlers/status-handler.ts:14-39`). 
 |---|---|---|
 | `content.commitHash` | `COMMIT_HASH` or `"unknown"`. | `commit_hash` or `"unknown"` (`status.rs:164-168`). MATCH. |
 | `content.worldsCount` | `{ens, dcl}` over worlds with `deployed_scene_count > 0`, split on the `.dcl.eth` suffix (`worlds-manager.ts:802-820`). | Distinct `world_name` of `worlds.world_scenes`, split on `LIKE '%.dcl.eth'` (`queries.rs:263-275`). Mirrored worlds count as deployed here. MATCH. |
-| `comms` | The LiveKit adapter's status, cached 60 s: `{adapterType:"livekit", statusUrl:"https://<host>/", rooms, users, timestamp}`, `details` dropped; world rooms with players, scene rooms excluded; a LiveKit error reads as 0/0 (`comms-adapter.ts:137-172,222-245`). | `{adapterType, statusUrl, rooms, users, timestamp}` in that order from this node's presence registry, live; `adapterType:"offline"` with no `statusUrl` when no LiveKit host is set (`status.rs:121-144`) (WR-21). |
+| `comms` | The LiveKit adapter's status, cached 60 s: `{adapterType:"livekit", statusUrl:"https://<host>/", rooms, users, timestamp}`, `details` dropped; world rooms with players, scene rooms excluded; a LiveKit error reads as 0/0 (`comms-adapter.ts:137-172,222-245`). | `{adapterType, statusUrl, rooms, users, timestamp}` in that order from the population view (the Worlds with a player and their sum, from the wallets with a native Pulse session), live; `rooms` and `users` are `null` while the view is unavailable (unknown, not zero); `adapterType:"offline"` with no `statusUrl` and counts 0 when no LiveKit host is set (`status.rs:121-144`) (WR-21). |
 | Extra | — | `personalWorlds` (`null` when off) and `mirror` (`status.rs:88-96,152-187`). |
 | CORS | `*`. | `shared::cors` (WR-06; shape WR-32). |
 
 Upstream test `test/integration/get-endpoints.spec.ts:42-61` expects `comms.rooms`/`users` from its
-LiveKit mock; the equivalent here depends on the presence feed (Pulse/LiveKit webhook). The root
+LiveKit mock; the equivalent here depends on the population view (Pulse members). The root
 `/status` is the catalyst status (`content/src/status.rs:17-49`), a different shape (WR-12).
 
 ---
@@ -553,7 +553,7 @@ documented in `docs/worlds-compatibility.md` "Mounts" (WR-23).
 21. **WR-21 · `/status` · comms block source and extra fields.** Status: intended (worlds-compatibility.md).
     - Upstream: always `adapterType: "livekit"` with `statusUrl`, counts from LiveKit's room listing
       cached 60 s; no other top-level fields.
-    - dcl-one: counts from the presence registry (empty while presence is stale), live;
+    - dcl-one: counts from the population view, live, `null` while it is unavailable;
       `adapterType: "offline"` without `statusUrl` when no LiveKit host is set; extra `personalWorlds`
       and `mirror` (`worlds/src/status.rs:88-96,119-144`). Listed under "`/status`".
     - Severity: none (closed).

@@ -108,7 +108,7 @@ function ViewToggle({ isMap, onChange, toggled }: { isMap: boolean; onChange(isM
   useLayoutEffect(() => {
     const asked = toggled.current;
     toggled.current = false;
-    if (asked && document.activeElement === document.body) root.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus();
+    if (asked && document.activeElement === document.body) root.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
   }, [toggled]);
   return (
     <div ref={root} className="shop-lb-view">

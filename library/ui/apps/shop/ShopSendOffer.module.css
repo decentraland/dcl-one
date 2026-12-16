@@ -30,6 +30,13 @@
     align-items: start;
   }
 
+  /* A line under the fields, such as how long the offer lasts. */
+  .note {
+    composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    color: var(--dcl-text-secondary-on-brand);
+  }
+
   /* The MANA mark level with the words on either side. */
   .offer {
     display: inline-flex;

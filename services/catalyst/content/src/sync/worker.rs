@@ -344,8 +344,10 @@ pub async fn start(
 /// at most [`UNSYNCED_PASS_BUDGET`] and lets the lease go, so a syncing
 /// process that starts waits at most one pass for it. While a sync leader
 /// holds the lease, it does nothing. Its first pass is one tick after start.
-pub fn spawn_deleter_drain(jobs: &Arc<Jobs>, pool: PgPool) {
-    spawn_deleter_drain_with(jobs, pool, deleter_drain::LoopSettings::default());
+pub async fn spawn_deleter_drain(jobs: &Arc<Jobs>, pool: PgPool) {
+    if !deleter_drain::retired(&pool).await {
+        spawn_deleter_drain_with(jobs, pool, deleter_drain::LoopSettings::default());
+    }
 }
 
 /// [`spawn_deleter_drain`] on its own schedule (the tests run it on a short tick).
@@ -408,13 +410,16 @@ const UNSYNCED_PASS_BUDGET: Duration = Duration::from_secs(10);
 /// of the leader's bootstrap (the node `Syncing`), whatever that bootstrap
 /// inserted included, then every [`deleter_drain::TICK`]. Steady-state sync
 /// never waits for it: the drain is correct beside the flushes.
-pub(crate) fn spawn_leader_deleter_drain(
+pub(crate) async fn spawn_leader_deleter_drain(
     jobs: &Arc<Jobs>,
     ctx: &JobContext,
     pool: PgPool,
     bootstrapped: watch::Receiver<bool>,
     settings: deleter_drain::LoopSettings,
 ) {
+    if deleter_drain::retired(&pool).await {
+        return;
+    }
     jobs.spawn_scoped(ctx, "deleter-drain", move |job| async move {
         wait_to_start(&job, "deleter-drain", Some(bootstrapped), None).await;
         if !job.is_cancelled() {
@@ -529,7 +534,8 @@ impl Leader {
             self.pool.clone(),
             bootstrapped.clone(),
             deleter_drain::LoopSettings::default(),
-        );
+        )
+        .await;
         spawn_failed_deployment_jobs(
             &self.jobs,
             &ctx,

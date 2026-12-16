@@ -543,7 +543,7 @@ fn dispatch_attempt(
     tasks: &mut JoinSet<Done>,
     running: &mut HashMap<tokio::task::Id, Running>,
 ) {
-    let budget = slot.begin_attempt(|| Budget::fresh(&supervisor.settings));
+    let budget = slot.begin_attempt(|| Budget::fresh(supervisor.settings.requests_per_pass));
     let acquisition = slot
         .acquisition
         .as_ref()
@@ -2041,10 +2041,7 @@ mod tests {
         assert!(rpc.head_block().await.is_err());
         let until = sup.cooldowns.until(&url).unwrap();
         let now = Instant::now();
-        let budget = Budget {
-            remaining: 3,
-            first_window_used: true,
-        };
+        let budget = Budget::strict(3, 0);
         for (i, p) in sup.projections.iter().enumerate() {
             let mut s = slot(p, Some(checkpoint(50)), now);
             fall_back(&mut s, budget, now);
