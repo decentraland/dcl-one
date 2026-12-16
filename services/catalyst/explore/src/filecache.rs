@@ -59,6 +59,8 @@ pub struct FileCache {
     root: PathBuf,
     max_bytes: u64,
     usage: Mutex<Usage>,
+    // Only the final rename and the eviction check need to exclude each other.
+    mutations: [Mutex<()>; 64],
     touched: Mutex<HashSet<String>>,
     maintenance: Arc<tokio::sync::Mutex<ScanState>>,
     /// Consecutive failed reads per entry, bounded by [`MAX_TRACKED_READ_FAILURES`].
@@ -117,6 +119,7 @@ impl FileCache {
             root,
             max_bytes,
             usage: Mutex::default(),
+            mutations: std::array::from_fn(|_| Mutex::new(())),
             touched: Mutex::new(HashSet::new()),
             maintenance: Arc::default(),
             read_failures: Mutex::new(HashMap::new()),
@@ -136,10 +139,20 @@ impl FileCache {
         *self.usage.lock()
     }
 
-    fn record_landing(&self, len: usize) {
+    fn mutation(&self, path: &Path) -> &Mutex<()> {
+        use std::hash::{DefaultHasher, Hasher};
+        let mut hash = DefaultHasher::new();
+        path.hash(&mut hash);
+        &self.mutations[hash.finish() as usize % self.mutations.len()]
+    }
+
+    fn install(&self, tmp: &Path, target: &Path, len: usize) -> Result<()> {
+        let _guard = self.mutation(target).lock();
+        std::fs::rename(tmp, target).with_context(|| format!("landing {}", target.display()))?;
         let mut usage = self.usage.lock();
         usage.bytes += len as u64;
         usage.entries += 1;
+        Ok(())
     }
 
     pub fn store_dir(&self) -> PathBuf {
@@ -289,10 +302,9 @@ impl FileCache {
                 .await
                 .with_context(|| format!("creating {}", parent.display()))?;
         }
-        tokio::fs::rename(&tmp, &target)
-            .await
-            .with_context(|| format!("landing {}", target.display()))?;
-        self.record_landing(bytes.len());
+        let store = self.clone();
+        let len = bytes.len();
+        tokio::task::spawn_blocking(move || store.install(&tmp, &target, len)).await??;
         drop(self.spawn_evict_if_over_budget());
         Ok(())
     }
@@ -318,14 +330,12 @@ impl FileCache {
                 std::fs::create_dir_all(parent)
                     .with_context(|| format!("creating {}", parent.display()))?;
             }
-            std::fs::rename(&tmp, &target).with_context(|| format!("landing {}", target.display()))
+            self.install(&tmp, &target, bytes.len())
         })();
         if written.is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
-        written?;
-        self.record_landing(bytes.len());
-        Ok(())
+        written
     }
 
     /// Reserve the scan before submitting blocking work so a burst of landings
@@ -428,6 +438,28 @@ impl FileCache {
                 }
                 if now.duration_since(mtime).unwrap_or_default() < EVICT_MIN_AGE {
                     break;
+                }
+                let _guard = self.mutation(&path).lock();
+                // A replacement landed after the scan. Its usage is already
+                // included in the landing delta below. Retire only the old entry.
+                match std::fs::symlink_metadata(&path) {
+                    Ok(md) if md.is_file() && md.len() == len && md.modified()? == mtime => {}
+                    Ok(_) => {
+                        total -= len;
+                        remaining -= 1;
+                        continue;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        total -= len;
+                        remaining -= 1;
+                        continue;
+                    }
+                    Err(e) => {
+                        failure.get_or_insert_with(|| {
+                            anyhow::anyhow!("checking {}: {e}", path.display())
+                        });
+                        continue;
+                    }
                 }
                 match self.evict_file(&path) {
                     Ok(()) => {
@@ -1291,6 +1323,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn eviction_preserves_a_fresh_replacement_and_counts_it_once() {
+        let dir = tempdir("evict-replaced");
+        let store = cache(&dir, 4);
+        let path = put(&store, "old", 10, EVICT_MIN_AGE * 2);
+        let before = store.usage_snapshot();
+        let scan = store.scan().unwrap();
+        store.land_blocking("old", b"new").unwrap();
+        let freed = store.evict_scanned(scan.entries, before).unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), b"new");
+        assert_eq!((freed.bytes, freed.entries), (0, 0));
+        let usage = store.usage_snapshot();
+        assert_eq!((usage.bytes, usage.entries), (3, 1));
+    }
+
+    #[test]
     fn a_failed_unlink_does_not_evict_an_extra_entry() {
         let dir = tempdir("deferred-unlink");
         let store = cache(&dir, 10);
@@ -1301,7 +1348,9 @@ pub(crate) mod tests {
         std::fs::remove_file(&old).unwrap();
         std::fs::create_dir(&old).unwrap();
         let freed = store.evict_scanned(scan.entries, Usage::default()).unwrap();
-        assert_eq!((freed.entries, freed.bytes), (1, 10));
+        assert_eq!((freed.entries, freed.bytes), (0, 0));
+        assert!(old.is_dir());
+        store.evict_file(&old).unwrap();
         assert_eq!(store.usage_snapshot().bytes, 10);
         assert!(keep.exists());
         assert_eq!(store.sweep_transient().unwrap(), 1);

@@ -929,7 +929,15 @@ async fn the_staging_sweep_spares_young_files_and_quarantine() {
         PublishedStore::open_for_serve(root.clone(), ASSET_BUNDLES, MemoryLedger::shared())
             .unwrap();
     assert_eq!(names(&staging), vec!["dir", "young"]);
-    assert_eq!(serving.sweep_staging_until(|| true).unwrap(), (0, 0));
+    assert_eq!(
+        serving
+            .sweep_staging_until(|| true)
+            .unwrap_err()
+            .downcast::<std::io::Error>()
+            .unwrap()
+            .kind(),
+        std::io::ErrorKind::Interrupted
+    );
     assert_eq!(names(&staging), vec!["dir", "young"]);
     store_at(&root);
     assert_eq!(names(&staging), vec!["dir"]);
