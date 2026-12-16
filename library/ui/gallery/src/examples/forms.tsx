@@ -188,6 +188,29 @@ function SingleDropdownDemo({
   )
 }
 
+const plots = Array.from({ length: 24 }, (_, index) => ({
+  value: `plot-${index + 1}`,
+  label: `Plot ${index + 1}`
+}))
+
+function CompactDropdownDemo() {
+  const [value, setValue] = useState<string | null>('plot-3')
+  return (
+    <div className={layout.field}>
+      <Dropdown
+        variant="white"
+        size="compact"
+        label="Plot"
+        labelHidden
+        placeholder="Select an option"
+        options={plots}
+        value={value}
+        onChange={setValue}
+      />
+    </div>
+  )
+}
+
 const languages = [
   { code: 'en', label: 'English', flag: flagEn },
   { code: 'es', label: 'Español', flag: flagEs },
@@ -336,10 +359,11 @@ function DateRangeDemo() {
   )
 }
 
-function MonthSelectDemo() {
+function MonthSelectDemo({ variant }: { variant?: 'shop' }) {
   const [range, setRange] = useState(sampleDateRange)
   return (
     <DateRangeDropdown
+      variant={variant}
       monthSelect
       triggerLabel={formatDateRange(range, 'en-US')}
       value={range}
@@ -496,6 +520,49 @@ function PaymentChoice() {
   )
 }
 
+// Rows the buyer may tick together, Credits and Polygon MANA paying one price; a refused one stays reachable.
+function PaymentTicks() {
+  const [ticked, setTicked] = useState({ credits: true, polygon: false })
+  return (
+    <div role="group" aria-label="Pay with" className={layout.purchaseSurface}>
+      <PaymentOption
+        multiple
+        currency="credits"
+        label="Credits"
+        balanceLabel="Credits Balance:"
+        balance="200"
+        price="50"
+        checked={ticked.credits}
+        onCheckedChange={(credits) => setTicked((all) => ({ ...all, credits }))}
+      />
+      <PaymentOption
+        multiple
+        currency="mana"
+        network="polygon"
+        label="Polygon MANA"
+        balanceLabel="MANA Balance:"
+        balance="3,400"
+        price="500"
+        checked={ticked.polygon}
+        onCheckedChange={(polygon) => setTicked((all) => ({ ...all, polygon }))}
+      />
+      <PaymentOption
+        multiple
+        currency="mana"
+        network="polygon"
+        label="Polygon MANA"
+        balanceLabel="MANA Balance:"
+        balance="12"
+        price="500"
+        checked={false}
+        disabled
+        unavailableText="Not enough MANA"
+        onCheckedChange={() => {}}
+      />
+    </div>
+  )
+}
+
 const galleryPacks = [
   { value: 'pack_5', credits: '40', usd: '$5.99' },
   { value: 'pack_10', credits: '100', usd: '$11.99' },
@@ -549,6 +616,11 @@ export const formEntries: GalleryEntry[] = [
         id: 'choice',
         title: 'Credits (not enough) and Ethereum MANA (picked)',
         render: () => <PaymentChoice />
+      },
+      {
+        id: 'multiple',
+        title: 'Rows ticked together: Credits, Polygon MANA, and one that cannot pay',
+        render: () => <PaymentTicks />
       }
     ]
   },
@@ -809,6 +881,11 @@ export const formEntries: GalleryEntry[] = [
         id: 'month-select',
         title: 'Pick an interval years back, with month and year selects',
         render: () => <MonthSelectDemo />
+      },
+      {
+        id: 'shop',
+        title: "The Shop's look, as My Store's period",
+        render: () => <MonthSelectDemo variant="shop" />
       },
       { id: 'starting-day', title: 'Pick a starting day', render: () => <StartingDayDemo /> },
       {
@@ -1310,6 +1387,13 @@ export const formEntries: GalleryEntry[] = [
             description="The network the purchase settles on."
           />
         )
+      },
+      {
+        id: 'white-compact',
+        title:
+          'White, compact, with more options than its panel holds (the Explorer profile editor)',
+        note: "Not in the design system: a 36px trigger in regular type for a dense form. Its panel is the White dropdown-panel, whose options scroll beside the dark Scrollbar at size sm, 4px from the panel's edge.",
+        render: () => <CompactDropdownDemo />
       },
       {
         id: 'semi-transparent',

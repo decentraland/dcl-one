@@ -47,7 +47,9 @@ use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Row};
 
-use super::ingestion_notices::{Change, Kind, Notices, PassNotices, Problem, Pruned, SceneError};
+use super::ingestion_notices::{
+    Change, Kind, Notices, PassNotices, Problem, Pruned, SceneError, commit_with_notices,
+};
 use super::query::{EXCLUDE_FROM_RANKING_SQL, raw_float8_sql};
 use crate::jobs::{Jobs, PeriodicCfg};
 
@@ -611,9 +613,9 @@ async fn refresh_queued_worlds(
     .bind(crate::casts::len_i64(WORLD_UPDATE_BATCH))
     .fetch_all(&mut *tx)
     .await?;
+    let mut pass = notices.map(|cfg| PassNotices::new(cfg, Utc::now().naive_utc()));
     if !worlds.is_empty() {
         lock_world_projection(&mut tx).await?;
-        let mut pass = notices.map(|cfg| PassNotices::new(cfg, Utc::now().naive_utc()));
         let refreshed =
             upsert_local_worlds(&mut tx, content_public_url, Some(&worlds), pass.as_mut()).await?;
         sqlx::query(DISPLACE_MIRRORED_WORLDS)
@@ -628,11 +630,11 @@ async fn refresh_queued_worlds(
         .bind(&refreshed)
         .execute(&mut *tx)
         .await?;
-        if let Some(pass) = pass {
+        if let Some(pass) = pass.as_mut() {
             pass.finish(&mut tx).await?;
         }
     }
-    tx.commit().await?;
+    commit_with_notices(pool, tx, pass.as_mut()).await?;
     Ok(worlds.len())
 }
 
@@ -960,7 +962,7 @@ async fn derive_catalogue(
                 .await?;
             let n = u64::try_from(rows.len()).unwrap_or(u64::MAX);
             pass.pruned(&mut tx, rows).await?;
-            tx.commit().await?;
+            commit_with_notices(pool, tx, Some(pass)).await?;
             n
         }
     };
@@ -978,10 +980,10 @@ async fn derive_catalogue(
         .execute(&mut *tx)
         .await?
         .rows_affected();
-    if let Some(pass) = pass {
+    if let Some(pass) = pass.as_mut() {
         pass.finish(&mut tx).await?;
     }
-    tx.commit().await?;
+    commit_with_notices(pool, tx, pass.as_mut()).await?;
     Ok(PassSummary { derived, pruned })
 }
 
@@ -1002,7 +1004,7 @@ fn positions_of(p: &DerivedPlace) -> Vec<String> {
 pub(super) async fn upsert_page(
     pool: &PgPool,
     page: Vec<DerivedPlace>,
-    pass: Option<&mut PassNotices<'_>>,
+    mut pass: Option<&mut PassNotices<'_>>,
 ) -> Result<()> {
     let mut slot_of: HashMap<&str, usize> = HashMap::new();
     let mut order: Vec<usize> = Vec::with_capacity(page.len());
@@ -1064,7 +1066,7 @@ pub(super) async fn upsert_page(
             )
         })
         .collect();
-    if let Some(pass) = pass {
+    if let Some(pass) = pass.as_deref_mut() {
         let changes = rows
             .iter()
             .filter_map(|p| {
@@ -1096,7 +1098,7 @@ pub(super) async fn upsert_page(
         .filter(|(_, positions)| !positions.is_empty())
         .collect();
     if fresh.is_empty() {
-        tx.commit().await?;
+        commit_with_notices(pool, tx, pass).await?;
         return Ok(());
     }
     let mut candidates: HashMap<String, Vec<(String, CurationCandidate)>> = HashMap::new();
@@ -1175,7 +1177,7 @@ pub(super) async fn upsert_page(
             .execute(&mut *tx)
             .await?;
     }
-    tx.commit().await?;
+    commit_with_notices(pool, tx, pass).await?;
     Ok(())
 }
 
@@ -3134,6 +3136,10 @@ mod tests {
             .await
             .unwrap();
 
+        let mut listener = sqlx::postgres::PgListener::connect_with(&pool)
+            .await
+            .unwrap();
+        listener.listen("catalyst_jobs").await.unwrap();
         let a = scene(&pool, "bafya", "1,1", &["1,1"], None).await;
         pass(&pool, Some(&cfg)).await;
         assert_eq!(
@@ -3185,6 +3191,23 @@ mod tests {
         let out = pass(&pool, Some(&cfg)).await;
         assert_eq!(out.pruned, 1);
         assert_eq!(queued(&pool).await.len(), 4);
+        // One new page, one update, and a replacement whose new page and
+        // prune commit separately. Unchanged passes and empty prunes stay quiet.
+        sqlx::query("SELECT pg_notify('catalyst_jobs', 'done')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for expected in [crate::shared::notifications::wake::MODERATION; 4]
+            .into_iter()
+            .chain(["done"])
+        {
+            let msg = tokio::time::timeout(Duration::from_secs(5), listener.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(msg.payload(), expected);
+        }
+        drop(listener);
         db.drop().await;
     }
 

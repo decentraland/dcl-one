@@ -254,24 +254,64 @@ describe('when the first month is named by its month and year selects', () => {
   }
 
   // Spanish has the longest month name of the languages tried: septiembre.
-  it.each([320, 360, 389, 390, 767, 768, 820, 1023, 1024, 1440])(
-    'should show them whole and clear of the arrows beside the presets at %ipx',
-    async (width) => {
-      await openWide(width, '&months=select&presets=1&min=2020-01-01&locale=es')
-      await b.evaluate(
-        '[...document.querySelectorAll("[role=dialog] button")].find(b => b.textContent === "Custom")?.click()'
-      )
-      await frames()
-      expect(await selects()).toEqual(whole)
-    }
-  )
+  describe.each(['default', 'shop'])('in the %s look', (variant) => {
+    const query = `&months=select&presets=1&min=2020-01-01&locale=es&variant=${variant}`
 
-  it.each([320, 360, 389, 390, 641, 767])(
-    'should show them whole in the two-month layout a host keeps at %ipx',
-    async (width) => {
-      await openWide(width, '&months=select&presets=1&min=2020-01-01&locale=es&compact=0')
-      await frames()
-      expect(await selects()).toEqual(whole)
+    it.each([320, 360, 389, 390, 767, 768, 820, 1023, 1024, 1440])(
+      'should show them whole and clear of the arrows beside the presets at %ipx',
+      async (width) => {
+        await openWide(width, query)
+        await b.evaluate(
+          '[...document.querySelectorAll("[role=dialog] button")].find(b => b.textContent === "Custom")?.click()'
+        )
+        await frames()
+        expect(await selects()).toEqual(whole)
+      }
+    )
+
+    it.each([320, 360, 389, 390, 641, 767])(
+      'should show them whole in the two-month layout a host keeps at %ipx',
+      async (width) => {
+        await openWide(width, `${query}&compact=0`)
+        await frames()
+        expect(await selects()).toEqual(whole)
+      }
+    )
+  })
+})
+
+describe("when the Shop's trigger has a long period", () => {
+  afterEach(async () => {
+    await b.session.send('Emulation.clearDeviceMetricsOverride')
+  })
+
+  const label = 'Dec 20, 2025 – Jan 9, 2026'
+  const trigger = () =>
+    b.evaluate<{ overflow: number; cut: boolean; text: string }>(`
+      (() => {
+        const button = document.querySelector('button[aria-expanded]')
+        const span = button.querySelector('span')
+        const row = document.querySelector('main').getBoundingClientRect()
+        return {
+          overflow: Math.max(0, Math.ceil(button.getBoundingClientRect().right - row.right)),
+          cut: span.scrollWidth > span.clientWidth,
+          text: button.textContent.trim()
+        }
+      })()
+    `)
+
+  it.each([
+    [288, false],
+    [160, true]
+  ])(
+    'should stay inside a row of %ipx, cutting its text short only when it has to',
+    async (row, cut) => {
+      await open(
+        390,
+        'start',
+        `&months=select&presets=1&min=2020-01-01&variant=shop&row=${row}&label=${encodeURIComponent(label)}`
+      )
+      expect(await trigger()).toEqual({ overflow: 0, cut, text: label })
     }
   )
 })

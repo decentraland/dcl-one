@@ -107,7 +107,8 @@ export function createFavoritesStore(getClient: () => ShopClient = shopClient) {
     isFavorite(key: string | null) {
       return !!key && !!state.items[key];
     },
-    toggle(item: FavoriteItem) {
+    /** Saves the item, or removes it when it is saved. Signed in, it answers false when the service refused and this took it back. */
+    toggle(item: FavoriteItem): Promise<boolean> | undefined {
       const key = favoriteKey(item);
       if (!key) return;
       const was = !!state.items[key];
@@ -124,13 +125,15 @@ export function createFavoritesStore(getClient: () => ShopClient = shopClient) {
       const seq = ++toggleSeq;
       recent.set(key, { item, faved: !was, seq });
       const at = epoch;
-      return setFavorite(getClient(), key, !was).catch(error => {
-        if (at !== epoch || generation.get(key) !== gen) return;
+      return setFavorite(getClient(), key, !was).then(() => true, error => {
+        // A later press, or another account, has the say by now.
+        if (at !== epoch || generation.get(key) !== gen) return true;
         recent.delete(key);
         const rolled = { ...state.items };
         if (was) rolled[key] = item;
         else delete rolled[key];
         set({ items: rolled, error });
+        return false;
       });
     },
   };

@@ -10,6 +10,7 @@
 // an item, the packs that finish a purchase the Credits fall short of, the progress and the failure panel.
 import { ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import {
+  Children,
   useCallback,
   useEffect,
   useId,
@@ -30,11 +31,9 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { MAX_OFFER_PACKS, offerablePacks } from "@shop/credits/packs";
 import { createPackCheckout } from "@dcl/one-ui/apps/shop/credits/payments";
-import { Alert, Button, CartItem, CreditsPack, CurrencyTip, DclLogo, ItemLabel, ItemThumb, Modal, ProgressBar, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopGlyph, ShopManaMark, shopCreditsCoinUrl, shopModalIllustrationErrorUrl, type RarityTagRarity } from "@dcl/one-ui";
-import { slotIcon } from "../../discovery/lib/itemIcons";
-import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
+import { Alert, Button, CartItem, CreditsPack, CurrencyTip, DclLogo, ItemLabel, ItemThumb, Modal, ProgressBar, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, cardRarity, shopCreditsCoinUrl, shopModalIllustrationErrorUrl, useMediaQuery } from "@dcl/one-ui";
+import { flapGlyph, useCartCreator } from "./itemRow";
 import { formatMana, type ManaWei } from "@shop/model/money";
-import { useCreatorName } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import type { CartLineDisplay } from "@shop/model/purchase";
 import { Link } from "react-router";
 import { friendlyError } from "@shop/checkout/lib/errors";
@@ -149,11 +148,17 @@ export function DialogShell(props: {
   status?: string;
   children: ReactNode;
 }) {
-  // The status region mounts empty and takes its text after: a region inserted with its text already in it (the shell
-  // coming back from a wallet approval, the cart's dialog opening on a running purchase) is not read out.
-  const { status } = props;
-  const [said, setSaid] = useState("");
-  useEffect(() => setSaid(status ?? ""), [status]);
+  // The status region stays empty through the dialog's first paint, then holds the current status: a region inserted with
+  // its text already in it (the shell coming back from a wallet approval, the cart's dialog opening on a running
+  // purchase) is not read out, and an effect alone runs in the same task as the click that opened the dialog. A step
+  // that ends before that paint is never read.
+  const [painted, setPainted] = useState(false);
+  useEffect(() => {
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => setPainted(true));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
   // The dialog element, read from the content: `Modal` keeps its own ref. It is the first focus, and where a lost focus
   // comes back to.
   const dialogRef = useRef<HTMLElement | null>(null);
@@ -210,7 +215,7 @@ export function DialogShell(props: {
       <div ref={setContent} className={styles.content} data-tall={props.tall || undefined} data-phase={props.phase} data-method={props.method || undefined}>
         {props.status !== undefined ? (
           <p className={styles.sr} role="status" aria-atomic="true" data-testid={`${props.testId}-status`}>
-            {said}
+            {painted ? props.status : ""}
           </p>
         ) : null}
         {props.children}
@@ -257,7 +262,7 @@ export function DialogBalanceLine({ balance, testId }: { balance: DialogBalance;
  * A warning (Figma `alert`, tone warning): a `status` that waits its turn, or an `alert` for what the buyer must act on
  * (a price that moved).
  */
-export function DialogWarning({ testId, alert, children }: { testId?: string; status?: boolean; alert?: boolean; children: ReactNode }) {
+export function DialogWarning({ testId, alert, children }: { testId?: string; alert?: boolean; children: ReactNode }) {
   return (
     <Alert tone="warning" role={alert ? "alert" : "status"} data-testid={testId}>
       {children}
@@ -276,25 +281,6 @@ export function DialogTextButton({ onClick, children }: { onClick(): void; child
     </Button>
   );
 }
-
-/** Whether an item's thumbnail carries the category flap: a wearable's or an emote's, never a LAND's or a NAME's. */
-function flapped(category: string | undefined): boolean {
-  return category === undefined || category === "wearable" || category === "emote";
-}
-
-/** The category flap's 16px glyph for an item that carries one (a wearable's slot, an emote's), else none. */
-function flapGlyph(display: Pick<CartLineDisplay, "category" | "wearableCategory">): ReactNode {
-  if (!flapped(display.category)) return undefined;
-  const glyph = slotIcon({ category: (display.category ?? "wearable") as CatalogItem["category"], wearableCategory: display.wearableCategory });
-  return glyph ? <ShopGlyph name={glyph} size={16} /> : undefined;
-}
-
-/** The rarities the item-card draws a glow for; any other is the base gray. */
-const CARD_RARITIES = new Set<string>(["base", "common", "uncommon", "rare", "epic", "legendary", "exotic", "mythic", "unique"]);
-const cardRarity = (rarity: string | undefined): RarityTagRarity | undefined => {
-  const key = rarity?.toLowerCase();
-  return key && CARD_RARITIES.has(key) ? (key as RarityTagRarity) : undefined;
-};
 
 /**
  * An item (Figma `cart-item` in the purchase modals): its item-card on its rarity's glow with the category flap, its name
@@ -317,7 +303,7 @@ export function DialogAsset({
   priceTestId?: string;
   testId?: string;
 }) {
-  const creator = useCreatorName(display.creator);
+  const creator = useCartCreator(display.creator);
   return (
     <CartItem
       data-testid={testId}
@@ -331,7 +317,7 @@ export function DialogAsset({
           {quantity > 1 ? <span className={styles.qty}>{`× ${quantity}`}</span> : null}
         </span>
       }
-      creator={display.creator ? { name: creator || "\u00a0" } : undefined}
+      creator={creator}
       price={
         priceMana ? (
           <ShopCatalogueManaAmount wei={priceMana.wei} network={priceMana.network} markSize="lg" wrap testId={priceTestId} />
@@ -537,15 +523,22 @@ export function DialogNote({ testId, children }: { testId?: string; children: Re
   );
 }
 
+/** The phone layout of the stylesheet's `(max-width: 767px)` rules, which stacked buttons follow. */
+const PHONE = "(max-width: 767px)";
+
 /**
- * The screen's buttons (Figma `shop-purchase-modal`'s Buttons): side by side at the same width, 12px apart, 32px under
- * the body and 16px over the card's edge; or, with `stack`, one over the other on a phone, the main one first, for a
- * label too long to share a phone's row ("Switch to Ethereum", "View transaction").
+ * The screen's buttons (Figma `shop-purchase-modal`'s Buttons), the main one last: side by side at the same width, 12px
+ * apart, 32px under the body and 16px over the card's edge. With `stack`, for a label too long to share a phone's row
+ * ("Switch to Ethereum", "View transaction"), a phone shows them one over the other with the main one on top, and first
+ * in the document too, so the keyboard reaches them in the order they show, as `Modal`'s `stack-on-phone` does.
  */
-export function DialogCtas({ stack, children }: { stack?: boolean; children: ReactNode }) {
+export function DialogCtas({ stack = false, children }: { stack?: boolean; children: ReactNode }) {
+  const phone = useMediaQuery(PHONE, false, stack);
+  // Each button keeps its key in either order, so a resize moves it with its state and focus.
+  const buttons = Children.toArray(children);
   return (
     <div className={styles.ctas} data-stack={stack || undefined}>
-      {children}
+      {phone ? buttons.reverse() : buttons}
     </div>
   );
 }
@@ -554,10 +547,10 @@ export function DialogCtas({ stack, children }: { stack?: boolean; children: Rea
 type Variant = "primary" | "secondary";
 const LOOK = { primary: "primary", secondary: "secondaryLight" } as const;
 
-/** A dialog button: the design system's lg Button, larger on a phone. `full` is the screen's only button. */
-export function DialogButton({ variant, full, children, ...rest }: { variant: Variant; full?: boolean; children: Label } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "dangerouslySetInnerHTML">) {
+/** A dialog button: the design system's lg Button, larger on a phone. */
+export function DialogButton({ variant, children, ...rest }: { variant: Variant; children: Label } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "dangerouslySetInnerHTML">) {
   return (
-    <Button type="button" {...rest} size="lg" viewport="responsive" variant={LOOK[variant]} data-full={full || undefined}>
+    <Button type="button" {...rest} size="lg" viewport="responsive" variant={LOOK[variant]}>
       {children}
     </Button>
   );
@@ -660,7 +653,7 @@ export function ErrorBody({ message, onClose, onRetry, link }: { message: string
       <div className={styles.outcome} data-testid="buy-error">
         <img className={styles.illustration} src={shopModalIllustrationErrorUrl} alt="" width={60} height={60} />
         <p className={styles.outcomeText} role="alert">
-          <span>{TEXT.errorHeadline}</span> {message ?? TEXT.errorBody}
+          <span>{TEXT.errorHeadline}</span> {message ?? (onRetry ? TEXT.errorBody : null)}
         </p>
         {link ? (
           <Link className={styles.errorLink} to={link.href} data-testid="buy-error-link">
@@ -669,7 +662,7 @@ export function ErrorBody({ message, onClose, onRetry, link }: { message: string
         ) : null}
       </div>
       <DialogCtas>
-        <DialogButton variant="secondary" full={!onRetry} onClick={onClose}>
+        <DialogButton variant="secondary" onClick={onClose}>
           {TEXT.cancel}
         </DialogButton>
         {onRetry ? (
