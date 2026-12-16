@@ -1130,14 +1130,18 @@ const ui = (() => {
 window.addEventListener('message', async (event) => {
   const data = event.data;
   if (!data || typeof data !== 'object') return;
-  if (data.type === 'park' && event.source === parent && event.origin === location.origin && state.started) {
+  const fromHost = event.source === parent && event.origin === location.origin;
+  const options = data.payload?.options;
+  const isUpdate = data.type === 'update' && typeof options === 'object';
+  // Active embeds can reset their options with null. Only a host update with options can wake the renderer.
+  if (state.parked && (!fromHost || !isUpdate || !options || Array.isArray(options))) return;
+  if (data.type === 'park' && fromHost && state.started) {
     state.parked = true;
     command({ op: 'park' });
     return;
   }
-  if (data.type === 'update' && data.payload && typeof data.payload.options === 'object') {
+  if (isUpdate) {
     if (state.parked) {
-      if (event.source !== parent || event.origin !== location.origin) return;
       // A capture can hold this update until it receives another rendered frame.
       state.parked = false;
       command({ op: 'resume' });
@@ -1148,17 +1152,19 @@ window.addEventListener('message', async (event) => {
     // during a sized capture it waits for the capture to end (only the latest one is applied)
     if (state.captures > 0) {
       state.heldUpdate = true;
-      state.heldOverrides = data.payload.options;
+      state.heldOverrides = options;
     } else {
-      state.overrides = data.payload.options;
+      state.overrides = options;
       apply();
     }
   } else if (data.type === 'bevy_effect' && data.payload && typeof data.payload === 'object') {
     // not part of the preview protocol: web/compare.html tunes the jesus particles with it
-    command({ op: 'effect', ...data.payload });
+    const { shown, rate, lifeMin, lifeMax, velocityMin, velocityMax, sizeMin, sizeMax, color, intensity } = data.payload;
+    command({ op: 'effect', shown, rate, lifeMin, lifeMax, velocityMin, velocityMax, sizeMin, sizeMax, color, intensity });
   } else if (data.type === 'bevy_light' && data.payload && typeof data.payload === 'object') {
     // not part of the preview protocol: web/compare.html tunes the light rig with it
-    command({ op: 'light', ...data.payload });
+    const { illuminance, ambient, yaw, pitch, shadow, shadowReach, exposure, glow, platformBase, platformEmission } = data.payload;
+    command({ op: 'light', illuminance, ambient, yaw, pitch, shadow, shadowReach, exposure, glow, platformBase, platformEmission });
   } else if (data.type === 'controller_request' && data.payload && typeof data.payload.id === 'string') {
     const { id, namespace, method, params } = data.payload;
     const ns = controller[namespace];
