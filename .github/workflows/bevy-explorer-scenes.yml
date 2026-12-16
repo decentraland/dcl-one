@@ -221,7 +221,7 @@ jobs:
         if: ${{ !cancelled() && steps.engine.outcome == 'success' && inputs.suite != 'snapshots' }}
         with:
           workspaces: apps/dcl-scene-cli
-          key: e2e-scene-cli
+          key: e2e-scene-cli-${{ steps.image.outputs.release }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build dcl-scene-cli
         if: ${{ !cancelled() && steps.engine.outcome == 'success' && inputs.suite != 'snapshots' }}
