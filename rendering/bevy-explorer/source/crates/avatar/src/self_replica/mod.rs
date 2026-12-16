@@ -44,8 +44,9 @@ use common::{
     dynamics::landed,
     sets::PostUpdateSets,
     structs::{
-        AvatarDynamicState, Clips, ForeignAvatar, GroundCarry, HeadSync, LocomotionSpeeds,
-        MoveKind, PlayerTeleported, PointAtSync, PreviewMode, PrimaryUser, SceneDrivenAnim,
+        AvatarDynamicState, Clips, ForeignAvatar, GroundCarry, HeadSync, LocalFilePathsClip,
+        LocomotionSpeeds, MoveKind, PlayerTeleported, PointAtSync, PreviewMode, PrimaryUser,
+        SceneDrivenAnim,
     },
 };
 use comms::{
@@ -1419,6 +1420,7 @@ type SendingPlayer<'w, 's> = Query<
         &'static GlobalTransform,
         &'static AvatarDynamicState,
         Option<&'static SceneDrivenAnim>,
+        Option<&'static LocalFilePathsClip>,
         Option<&'static HeadSync>,
         Option<&'static PointAtSync>,
         Option<&'static LocomotionSpeeds>,
@@ -1459,7 +1461,9 @@ fn send_to_loopback(
         return;
     };
     let player = player.single().ok();
-    if let Some((transform, dynamics, scene_anim, head_sync, point_at, speeds, carry)) = player {
+    if let Some((transform, dynamics, scene_anim, local_clip, head_sync, point_at, speeds, carry)) =
+        player
+    {
         let (_, rotation, translation) = transform.to_scale_rotation_translation();
         let frame = PlayerFrame {
             time: time.elapsed_secs_f64(),
@@ -1467,6 +1471,7 @@ fn send_to_loopback(
             rotation,
             dynamics,
             scene_anim: scene_anim.and_then(|anim| anim.active.as_ref()),
+            local_clip,
             head_sync: head_sync.copied().unwrap_or_default(),
             point_at: point_at.copied().unwrap_or_default(),
             speeds: speeds.copied().unwrap_or_default(),

@@ -1,0 +1,177 @@
+.card {
+  /* the buttons grow past the column under the pointer */
+  overflow-x: hidden;
+}
+
+/* 18px above the centre of a card whose lines keep their 48px: it stays under the picture when the card grows. */
+.light {
+  position: absolute;
+  left: 50%;
+  top: calc(175.5px + var(--confirmation-light-faces, 0px) + var(--confirmation-light-sub, 0px));
+  width: 380px;
+  max-width: 100%;
+  height: 114px;
+  transform: translate(-50%, -50%);
+  background: url('../assets/confirmation/picture-light.png') center / 100% 100% no-repeat;
+  pointer-events: none;
+}
+.light[data-faces] {
+  --confirmation-light-faces: -10px;
+}
+.light[data-sub] {
+  --confirmation-light-sub: 36.5px;
+}
+
+.column {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 25px;
+}
+
+/* The rim is the slot's 2.5px around the picture. */
+.picture {
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  width: 80px;
+  height: 80px;
+  padding: 2.5px;
+  border-radius: 14.5px;
+}
+.picture[data-rim] {
+  background: var(--dcl-neutrals-white);
+}
+.pictureImage {
+  display: block;
+  width: 75px;
+  height: 75px;
+  border-radius: var(--dcl-radius-md);
+  object-fit: cover;
+}
+.pictureImage[data-fit='contain'] {
+  object-fit: contain;
+}
+.badge {
+  position: absolute;
+  right: -2px;
+  bottom: -4.7px;
+  width: 36px;
+  height: 36px;
+}
+.badge > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.faces {
+  display: flex;
+  flex: none;
+  height: 60px;
+}
+.faces > * + * {
+  margin-left: -11px;
+}
+.face {
+  position: relative;
+  display: flex;
+}
+/* The ring is white at 20% over the disc's colour, mixed in linear light: a see-through white, blended in sRGB,
+   would be too light on a dark name colour and too dark on a pale one. */
+.disc {
+  display: flex;
+  --avatar-inset-x: 3.3px;
+  --avatar-inset-y: 3.3px;
+  --avatar-ring-width: 3px;
+  --avatar-ring: color-mix(in srgb-linear, var(--dcl-neutrals-white) 20%, var(--confirmation-face, var(--fill-4)));
+}
+.mark {
+  position: absolute;
+  right: -0.5px;
+  bottom: -0.5px;
+  width: 25px;
+  height: 25px;
+}
+
+.text,
+.subText {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 48px;
+  margin: 0;
+  color: var(--dcl-text-primary);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.text {
+  /* two lines are 48.4px and take 48px of the column */
+  min-height: 48.4px;
+  margin-block: -0.2px;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.21;
+}
+.subText {
+  font-size: var(--dcl-font-size-body-md);
+  font-weight: 400;
+  line-height: 1.21;
+}
+.subText[data-block] {
+  display: block;
+}
+
+.buttons {
+  display: flex;
+  gap: 16px;
+  width: 100%;
+  /* a 1px spacer row and one more gap */
+  margin-top: 26px;
+}
+.button {
+  flex: 1 1 0;
+  min-width: 0;
+  padding-inline: 8px;
+}
+
+/* Inside the card's bottom padding. */
+.link {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 8.8px;
+  height: 50px;
+  margin: 0 auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--dcl-font-size-body-md);
+  line-height: 1.21;
+  color: var(--confirmation-link);
+  cursor: pointer;
+  width: fit-content;
+}
+.link:hover {
+  text-decoration: underline;
+}
+.link:focus-visible {
+  outline: 2px solid var(--dcl-text-primary);
+  outline-offset: 2px;
+  border-radius: var(--dcl-radius-xs);
+}
+
+/* The dialog's scrim on the popup layer: not blurred, and with no entrance. */
+.scrim {
+  background: var(--confirmation-scrim);
+  backdrop-filter: none;
+  animation: none;
+}
+.scrim > * {
+  animation: none;
+}

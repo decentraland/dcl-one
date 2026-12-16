@@ -212,8 +212,13 @@
         },
         {
           "path": "services/catalyst/explore/src/api/tests.rs",
-          "test": "dapps_flags_refresh_preserves_the_audience_and_last_good_document",
-          "scope": "Bounded fake HTTP provider, Referer audience, valid snapshot persistence, last-good state after malformed/failing response and process reload."
+          "test": "flag_publisher_shares_four_parallel_requests_and_isolates_failure",
+          "scope": "A local HTTP fixture checks the shared site Referer and concurrent requests. A malformed dapps response preserves the stored document and marks it unhealthy while explorer stays healthy."
+        },
+        {
+          "path": "services/catalyst/src/cross_tests/platform_moderators_tests.rs",
+          "test": "two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_it",
+          "scope": "Two local replicas share one publisher and both load the platform moderator switch from PostgreSQL. The standby can take over after shutdown."
         },
         {
           "path": "services/catalyst/social/src/communities/tests/native_notifications.rs",
@@ -1411,8 +1416,13 @@
         },
         {
           "path": "services/catalyst/explore/src/api/tests.rs",
-          "test": "dapps_flags_refresh_preserves_the_audience_and_last_good_document",
-          "scope": "Bounded fake HTTP provider, Referer audience, valid snapshot persistence, last-good state after malformed/failing response and process reload."
+          "test": "flag_publisher_shares_four_parallel_requests_and_isolates_failure",
+          "scope": "A local HTTP fixture checks the shared site Referer and concurrent requests. A malformed dapps response preserves the stored document and marks it unhealthy while explorer stays healthy."
+        },
+        {
+          "path": "services/catalyst/src/cross_tests/platform_moderators_tests.rs",
+          "test": "two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_it",
+          "scope": "Two local replicas share one publisher and both load the platform moderator switch from PostgreSQL. The standby can take over after shutdown."
         },
         {
           "path": "services/catalyst/social/src/communities/tests/body_limit.rs",
@@ -2148,8 +2158,13 @@
         },
         {
           "path": "services/catalyst/explore/src/api/tests.rs",
-          "test": "dapps_flags_refresh_preserves_the_audience_and_last_good_document",
-          "scope": "Bounded fake HTTP provider, Referer audience, valid snapshot persistence, last-good state after malformed/failing response and process reload."
+          "test": "flag_publisher_shares_four_parallel_requests_and_isolates_failure",
+          "scope": "A local HTTP fixture checks the shared site Referer and concurrent requests. A malformed dapps response preserves the stored document and marks it unhealthy while explorer stays healthy."
+        },
+        {
+          "path": "services/catalyst/src/cross_tests/platform_moderators_tests.rs",
+          "test": "two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_it",
+          "scope": "Two local replicas share one publisher and both load the platform moderator switch from PostgreSQL. The standby can take over after shutdown."
         },
         {
           "path": "services/catalyst/social/src/communities/tests/body_limit.rs",
