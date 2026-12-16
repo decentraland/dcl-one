@@ -6227,21 +6227,16 @@ admin, `POST /credits/admin/flags {addresses, source, ip}` (the shape the
 events-notifier posted to the credits server's `/flag`): one row per flagged
 wallet, keyed by address, with the source that raised it, the IP it reported
 and the wallets it was linked with (`linked_addresses`, the body's list). The
-node runs no detector: it keeps the flags it is told of. The listener retries
+node stores flags supplied by producers. When enabled, the writer retries
 connection-pool acquisition timeouts and known rolled-back transactions in arrival
 order while it holds the lease. Producers that require acknowledgement across
 listener restarts can submit flags through the admin HTTP endpoint.
 
-For an HTTP-only deployment, first move every producer to an already
-authorized admin service. Keep the operator bearer private. Serialize changes
-per wallet and reconcile an ambiguous response against the flag list and
-audit history before submitting another command. Repeating a POST can write
-another audit entry. Stop channel producers, drain outstanding writes and
-compare the intended wallet set with `GET /credits/admin/flags`. Then set
-`CREDITS_WALLET_FLAGS_API_ONLY=true` on every serving replica. Writers require
-a configured admin bearer in that mode. To roll back, restore a listening
-owner and verify its subscription before resuming notifications. Notifications
-sent without a listener cannot be replayed.
+With `CREDITS_WALLET_FLAGS_API_ONLY=true` on every serving replica, only
+the admin API accepts flag commands. Writers require an admin bearer.
+The shared listener counts ignored messages without applying them or
+logging their contents. A writer left in the default mode can still
+acquire the lease and apply notifications.
 
 Writers are the leased `credits-wallet-flags` listener (where
 `OPS_WRITES_ENABLED` is on and `CREDITS_WALLET_FLAGS_API_ONLY` is off) and the admin's `POST /credits/admin/flags`, the
@@ -6259,8 +6254,8 @@ studio's own checks) and the admin list
 (`GET /credits/admin/flags`, by address or paged by `flagged_at`). Rows are
 small and few: a flag per wallet reported.
 
-The listener checks its lease's fence ("Fleet job leases") in each flag and
-unflag transaction. A listener whose lease another process took stays
+When enabled, the writer checks its lease's fence ("Fleet job leases") in
+each flag and unflag transaction. A listener whose lease another process took stays
 subscribed until it notices, and both would apply each notification: two audit
 rows, and a flag possibly committed after the unflag that followed it. The
 stale listener rolls back the refused write and drops its subscription. The job
@@ -6269,11 +6264,11 @@ listener applies a notification that commits between the new holder's claim
 and its `LISTEN`, as happens when no listener is up. The admin routes take no
 lease and make no check. Workload: one keyed `FOR SHARE` read per notification.
 
-The channel's writers are whoever can connect: Postgres grants no privilege on
-`NOTIFY`, so every role of the database can raise or release a flag, and the
-listener applies it as an audited admin action. The roles are the node's own
+When a leased writer is enabled, every database role can raise or release
+a flag because Postgres has no per-channel `NOTIFY` privilege. The writer
+applies it as an audited admin action. The roles are the node's own
 and the flagging service's; a role granted to anyone else can flag wallets, and
-a flag raised while no listener is connected is lost. A queue table under `GRANT
+a notification sent without a subscribed writer is lost. A queue table under `GRANT
 INSERT` to one role, or a `SECURITY DEFINER` function, would name the writer
 and keep the flags raised while no listener is up: the next step if the
 database gains other roles.

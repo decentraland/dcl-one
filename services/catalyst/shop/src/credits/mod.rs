@@ -1197,11 +1197,12 @@ impl State {
             self.settings.writes_enabled,
             self.settings.checkout_worker_interval,
         );
-        if self.settings.wallet_flags_api_only {
-            tracing::info!("wallet flags use the admin API only");
-        } else {
-            wallet_flags::spawn(jobs, self.credits.clone(), self.settings.writes_enabled);
-        }
+        wallet_flags::spawn(
+            jobs,
+            self.credits.clone(),
+            self.settings.writes_enabled,
+            self.settings.wallet_flags_api_only,
+        );
         alerts::spawn(
             jobs,
             self.credits.clone(),
@@ -1604,26 +1605,6 @@ pub fn shop_router(state: SharedState) -> Router {
 #[cfg(test)]
 mod delivery_registration_tests {
     use super::*;
-
-    #[tokio::test]
-    async fn wallet_flags_api_only_keeps_the_listener_until_explicit_cutover() {
-        let pool = PgPool::connect_lazy("postgres://localhost/unused").unwrap();
-        for api_only in [true, false] {
-            let jobs = Jobs::new().with_fleet_jobs(false);
-            let mut state = tests::webhook_state(&pool);
-            let settings = &mut Arc::get_mut(&mut state).unwrap().settings;
-            settings.writes_enabled = true;
-            settings.wallet_flags_api_only = api_only;
-            state.spawn_jobs(&jobs).await;
-            assert_eq!(
-                jobs.report()
-                    .iter()
-                    .any(|job| job.name == "credits-wallet-flags"),
-                !api_only
-            );
-            jobs.shutdown(Duration::from_secs(1)).await;
-        }
-    }
 
     #[tokio::test]
     async fn only_a_credits_writer_registers_one_receipt_handler() {

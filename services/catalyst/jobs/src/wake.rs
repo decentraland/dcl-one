@@ -34,12 +34,14 @@ pub async fn notify(pool: &PgPool, topic: &str) {
 
 type Observers = mpsc::UnboundedSender<BoxFuture<'static, ()>>;
 
+type ChannelObserver = (&'static str, fn());
 type Routes = &'static [(&'static str, &'static str, &'static str)];
 
 #[derive(Default)]
 pub(super) struct Wakes {
     pool: Option<PgPool>,
     routes: Routes,
+    channel_observer: Option<ChannelObserver>,
     observers: OnceLock<Observers>,
     subscribers: Arc<Subscribers>,
 }
@@ -104,6 +106,15 @@ impl Jobs {
         self
     }
 
+    /// Observe real messages on one additional channel using the shared listener.
+    /// Configure after wake routes and before registering jobs. The callback runs
+    /// inline, receives no payload and must never block.
+    pub fn with_channel_observer(mut self, channel: &'static str, observe: fn()) -> Self {
+        self.wakes.channel_observer = Some((channel, observe));
+        self.start_listener();
+        self
+    }
+
     pub(super) fn subscribe(&self, cfg: &PeriodicCfg) -> Option<Arc<Notify>> {
         if cfg.wake_topics.is_empty() {
             return None;
@@ -154,6 +165,7 @@ impl Jobs {
         self.wakes.observers.get_or_init(|| {
             let subscribers = self.wakes.subscribers.clone();
             let routes = self.wakes.routes;
+            let observer = self.wakes.channel_observer;
             // LISTEN belongs to a session. A separate one-slot pool
             // bounds reconnects and leaves the serving pool available.
             let listener_pool = self.wakes.pool.as_ref().map(|pool| {
@@ -169,7 +181,7 @@ impl Jobs {
                     _ = readers.for_each_concurrent(None, std::convert::identity) => {}
                     _ = async {
                         if let Some(pool) = listener_pool {
-                            listen(&ctx, &pool, routes, &subscribers).await;
+                            listen(&ctx, &pool, routes, &subscribers, observer).await;
                         } else {
                             std::future::pending::<()>().await;
                         }
@@ -182,8 +194,19 @@ impl Jobs {
     }
 }
 
-async fn listen(ctx: &JobContext, pool: &PgPool, routes: Routes, subscribers: &Subscribers) {
+async fn listen(
+    ctx: &JobContext,
+    pool: &PgPool,
+    routes: Routes,
+    subscribers: &Subscribers,
+    observer: Option<ChannelObserver>,
+) {
     let mut channels = vec![CHANNEL];
+    if let Some((channel, _)) = observer
+        && channel != CHANNEL
+    {
+        channels.push(channel);
+    }
     for &(source, _, _) in routes {
         if !channels.contains(&source) {
             channels.push(source);
@@ -206,6 +229,11 @@ async fn listen(ctx: &JobContext, pool: &PgPool, routes: Routes, subscribers: &S
             loop {
                 match tokio::time::timeout(Duration::from_secs(30), listener.try_recv()).await {
                     Ok(Ok(Some(message))) => {
+                        if let Some((channel, observe)) = observer
+                            && message.channel() == channel
+                        {
+                            observe();
+                        }
                         subscribers.dispatch(routes, message.channel(), message.payload());
                     }
                     Ok(Ok(None)) => subscribers.catch_up(),
@@ -395,9 +423,14 @@ mod tests {
         let Some(pool) = catalyst_db::scratch::pool(1).await else {
             return;
         };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static OBSERVED: AtomicUsize = AtomicUsize::new(0);
         let jobs = Jobs::new()
             .with_wake_pool(pool.clone())
-            .with_wake_channels(&[("test_native_job", "changed:", "native")]);
+            .with_wake_channels(&[("test_native_job", "changed:", "native")])
+            .with_channel_observer("test.observed", || {
+                OBSERVED.fetch_add(1, Ordering::Relaxed);
+            });
         let cfg = PeriodicCfg::every(Duration::from_secs(600));
         let a = jobs.subscribe(&cfg.clone().with_wake("test_hint")).unwrap();
         let b = jobs.subscribe(&cfg.with_wake("native")).unwrap();
@@ -432,11 +465,17 @@ mod tests {
             .await
             .unwrap();
         tx.rollback().await.unwrap();
+        assert_eq!(OBSERVED.load(Ordering::Relaxed), 0);
+        sqlx::query("SELECT pg_notify('test.observed', 'one'), pg_notify('test.observed', 'two')")
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query("SELECT pg_notify('test_native_job', 'changed:1')")
             .execute(&pool)
             .await
             .unwrap();
         receive(b).await;
+        assert_eq!(OBSERVED.load(Ordering::Relaxed), 2);
         assert!(a.notified().now_or_never().is_none());
         assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
     }

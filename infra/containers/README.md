@@ -314,6 +314,25 @@ Past the server's limit PostgreSQL refuses the new connection. The pool keeps tr
 acquire timeout, 10 s, and the request then fails as it does while the database is unreachable.
 A request also waits those 10 s when every connection of its own pool is in use.
 
+## Switching wallet flags to the admin API
+
+For an HTTP-only deployment, first move every producer to an already
+authorized admin service. Keep the operator bearer private. Serialize changes
+per wallet and reconcile an ambiguous response against the flag list and
+audit history before submitting another command. Repeating a POST can write
+another audit entry. Stop channel producers, drain outstanding writes and
+compare the intended wallet set with `GET /credits/admin/flags`. Then set
+`CREDITS_WALLET_FLAGS_API_ONLY=true` on every serving replica. Writers require
+a configured admin bearer in that mode. To roll back, restore the leased
+`credits-wallet-flags` writer and verify its subscription before resuming
+notifications. Messages sent without a subscribed writer cannot be replayed.
+
+In API-only mode the shared `job-wakes` listener warns once per process and
+increments `credits_wallet_flags_ignored_total` for each message it receives.
+Check for increases on any serving replica. Each subscribed replica sees
+the same notifications. A quiet counter during a disconnect is inconclusive.
+The observer never applies a command or logs wallet details.
+
 ## Magic account deletion
 
 Set `MAGIC_CLIENT_ID`, `MAGIC_SECRET_KEY_FILE`, and
