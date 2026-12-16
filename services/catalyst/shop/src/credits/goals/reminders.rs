@@ -275,7 +275,15 @@ pub(crate) async fn pass(
         if cancel.is_cancelled() {
             break;
         }
-        match run(state, &gate, kind, now, cancel).await {
+        let result = run(state, &gate, kind, now, cancel).await;
+        if matches!(result, Ok(n) if n > 0) {
+            crate::jobs::notify(
+                &state.credits.pool,
+                crate::shared::notifications::wake::DELIVERY,
+            )
+            .await;
+        }
+        match result {
             Ok(n) if !cancel.is_cancelled() => {
                 tracing::info!(
                     kind = kind.notification_type(),

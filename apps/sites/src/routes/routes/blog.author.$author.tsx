@@ -16,8 +16,8 @@ export function loader({ request, context, params }: Route.LoaderArgs) {
   return blogResponse(request, context, loadBlogAuthor(request, params.author));
 }
 
-export function meta({ loaderData, matches }: Route.MetaArgs) {
-  return blogListMeta(loaderData, publicBase(matches));
+export function meta({ loaderData, matches, location }: Route.MetaArgs) {
+  return blogListMeta(loaderData, publicBase(matches), location.search);
 }
 
 export default function BlogAuthorRoute({ loaderData }: Route.ComponentProps) {

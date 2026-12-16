@@ -322,18 +322,10 @@ impl State {
         let batch_size = self.settings.private_voice_chat_expiration_batch_size;
         let interval =
             Duration::from_millis(self.settings.private_voice_chat_job_interval_ms.max(1));
-        let community_context = self.ctx.clone();
-        jobs.spawn_periodic_leased(
-            "community-voice-chat-notifications",
-            PeriodicCfg::every(Duration::from_millis(
-                self.settings
-                    .community_voice_chat_polling_job_interval_ms
-                    .max(1),
-            )),
-            move |_job| {
-                let ctx = community_context.clone();
-                async move { ctx.poll_community_voice_notifications().await }
-            },
+        register_voice_notifications(
+            jobs,
+            self.ctx.clone(),
+            self.settings.community_voice_chat_polling_job_interval_ms,
         );
         jobs.spawn_periodic_leased(
             "private-voice-chat-expiry",
@@ -348,6 +340,18 @@ impl State {
             },
         );
     }
+}
+
+fn register_voice_notifications(jobs: &Jobs, context: Context, interval_ms: u64) {
+    jobs.register_delivery(
+        "community-voice-chat-notifications",
+        PeriodicCfg::every(Duration::from_millis(interval_ms.max(1)))
+            .with_wake(crate::shared::notifications::wake::VOICE),
+        move |_| {
+            let ctx = context.clone();
+            async move { ctx.poll_community_voice_notifications().await }
+        },
+    );
 }
 
 /// The close every socket gets at shutdown (upstream `src/logic/ws-pool/component.ts:85`).

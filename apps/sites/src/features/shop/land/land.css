@@ -131,7 +131,6 @@
   grid-template-columns: 1fr 1fr;
   gap: 8px;
 }
-.shop-land-input,
 .shop-lands__filters input[type="text"],
 .shop-lands__filters input[type="number"],
 .shop-lands__toolbar input[type="search"],
@@ -344,21 +343,32 @@
   padding: 0;
   border: 0;
 }
-.shop-land-periods label {
+/* A rent period: its terms, then its radio or checkbox at the end. */
+.shop-land-period {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 10px 12px;
-  border: 1px solid rgba(255,255,255,.08);
-  border-radius: 10px;
+  gap: var(--dcl-space-12);
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: var(--dcl-space-4) var(--dcl-space-12);
+  border: 1px solid var(--dcl-transparencies-white-10);
+  border-radius: var(--dcl-radius-md);
   cursor: pointer;
 }
-.shop-land-periods label:has(input:checked) {
+.shop-land-period:has(input:checked) {
   border-color: var(--dcl-brand-ruby);
-  background: rgba(255,255,255,.06);
+  background: var(--dcl-bg-hover);
 }
-.shop-land-periods small {
+.shop-land-period > label {
+  flex: 1;
+}
+.shop-land-period__price {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dcl-space-8);
+}
+.shop-land-period small {
   display: block;
   color: var(--dcl-transparencies-white-60);
 }
@@ -379,25 +389,6 @@
 .shop-land-form {
   display: grid;
   gap: var(--dcl-space-12);
-}
-.shop-land-form > label {
-  display: grid;
-  gap: 6px;
-  font-size: 13px;
-}
-.shop-land-form .shop-land-check {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.shop-land-form small {
-  color: var(--dcl-transparencies-white-60);
-}
-.shop-land-form small[role="alert"] {
-  color: var(--dcl-feedback-error);
-}
-.shop-land-dialog .shop-land-form small[role="alert"] {
-  color: var(--dcl-feedback-error-subtle);
 }
 .shop-land-dialog {
   --shop-land-dialog-width: 440px;

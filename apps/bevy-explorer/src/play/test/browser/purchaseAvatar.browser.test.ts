@@ -518,7 +518,7 @@ describe("the purchase dialog's message steps", () => {
     expect(at.waiting).toBe(224);
   });
 
-  it("draws Purchase in progress's and Sign in to buy's illustrations in the 60px slot above the title, where the design places them", async () => {
+  it("draws Purchase in progress's, Sign in to buy's and the Error modal's illustrations in the 60px slot above the title, where the design places them", async () => {
     const illustration = () =>
       evaluate<{ loaded: boolean; slot: [number, number]; at: [number, number, number, number] }>(`(() => {
         const img = document.querySelector('[data-shell-dialog-layers] [role=group] [aria-hidden=true] > img');
@@ -529,6 +529,7 @@ describe("the purchase dialog's message steps", () => {
     for (const [view, title, at] of [
       [{ step: "pending" }, "Purchase in progress", [0, 0, 60, 60]],
       [{ step: "signIn" }, "Sign in to buy", [1, 0, 59, 61]],
+      [{ step: "failed", message: "You declined the signature.", retry: true }, "Oops! Something went wrong", [0, 0, 60, 60]],
     ] as const) {
       await step(view, title);
       await until("document.querySelector('[data-shell-dialog-layers] [role=group] [aria-hidden=true] > img')?.complete");

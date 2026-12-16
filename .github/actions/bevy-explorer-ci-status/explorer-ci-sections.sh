@@ -42,9 +42,12 @@ set -euo pipefail
 OUT_DIR="${OUT_DIR:-.}"
 # The preview link's launch options, one per line: `gateway` names dcl.dev's one host, the rest are what it does not carry.
 PREVIEW_HOST='dcl.dev'
+# Keep pulseServer and abgenCdn aligned with dcl.dev Sites and apps/sites/scripts/preview/data.mts.
+# BEVY_PREVIEW_QUERY replaces the whole list. Include pulseServer and abgenCdn in custom queries targeting dcl.dev.
 PREVIEW_PARAMS=(
   "position=0,-2"
   "gateway=https://$PREVIEW_HOST"
+  "abgenCdn=https://abgen-cdn.decentraland.org/dcl-dev"
   "ethereumRpc=wss://$PREVIEW_HOST/rpc"
   "socialRpc=wss://$PREVIEW_HOST/social-rpc"
   "reels=https://$PREVIEW_HOST/reels"
