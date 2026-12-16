@@ -23,7 +23,7 @@ import { t } from "@shop/discovery/intl";
 import { campaignLabel, useActiveCampaign, useCampaignLocale } from "@/features/shop/discovery/campaign";
 import { MarketFooter } from "./MarketChrome";
 import { useMarketplace, useMyStoreAccess } from "@dcl/one-ui/apps/shop/capabilities";
-import { ShopHeldCredits, WhileCardOpen } from "./ShopCreditsChip";
+import { ShopHeldCredits } from "./ShopCreditsChip";
 import ShopFooter from "./ShopFooter";
 import { setHolidayDecorations, useHolidayDecorations } from "./holidayDecorations";
 import "./shoptheme.css";
@@ -122,7 +122,8 @@ function ShopSubnav({ tabs, active, iap, signedIn, set, decor, decorSwitch }: { 
   const market = set === "marketplace";
   const FavoriteIcon = favActive ? GeneralFavoritesFilled : GeneralFavorites;
   const CartIcon = count > 0 ? ShopCartFilled : ShopCart;
-  // The Shop row's Buy Credits link, LAND's included: a way to the Credits page, while LAND itself is paid in MANA.
+  // The Shop row's Buy Credits link, LAND's included: a way to the Credits page, while LAND itself is paid in MANA. It
+  // stays while the node takes no card payment: the Credits page says so.
   const creditsCta = !iap && !market;
   // The design system's credits button, as a link the router follows without reloading the page.
   const creditsHref = useHref(`${SHOP_BASE}/credits`);
@@ -139,9 +140,7 @@ function ShopSubnav({ tabs, active, iap, signedIn, set, decor, decorSwitch }: { 
     >
       {signedIn ? <ShopHeldCredits /> : null}
       {!creditsCta ? null : (
-        <WhileCardOpen>
-          <CreditsButton className="shop-subnav__credits" href={creditsHref} onClick={openCredits} label={t("nav.getCredits")} />
-        </WhileCardOpen>
+        <CreditsButton className="shop-subnav__credits" href={creditsHref} onClick={openCredits} label={t("nav.getCredits")} />
       )}
       {decorSwitch}
       <Link className="shop-subnav__icon" data-kind="fav" data-active={favActive || undefined} to={`${SHOP_BASE}/my-favorites`} aria-label={t("nav.myFavorites")}>

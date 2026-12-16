@@ -1,6 +1,6 @@
 # ADR: A preview grant reads an unpublished collection's files for its signer
 
-- Status: Accepted
+- Status: Accepted; amended by [Everyone with a role on a Builder collection reads its latest items and files](2026-12-15-builder-roles-read-the-latest-state.md)
 - Date: 2026-12-08
 - Amends: [Builder item files and documents](2026-11-19-builder-item-files-and-documents.md),
   "Files are private until published"
@@ -70,29 +70,24 @@ every asset read would spread identity handling across the asset pipeline.
   grant the signer makes for that collection would open files. It grants
   nothing: any identity can sign a grant for any collection, and every read
   decides again. It is decided as the collection's item listing
-  (`access::collection_items`) is, with the listing's errors, with one
-  exception: a signer whose only standing on a collection not yet submitted
-  for review is the committee is refused with the listing's 403. Such a
-  collection is refused to any signer without a role before the committee is
-  read, so while the committee can't tell, the check answers 403 where the
-  listing answers 503. The file rule gives the committee only published
-  files, so a grant would open nothing there; the refusal lets a client show
-  that the account has no access instead of items whose files all fail. A
-  collection under review is published, so a curator previews it.
-  `access::preview_grant` decides. One grant covers one collection: its id is
+  (`access::collection_items`) is, with the listing's errors. The committee is
+  refused a collection not yet submitted for review, with the listing's 403,
+  and previews one under review. One grant covers one collection: its id is
   inside the signed message.
 - **What a grant opens.** `GET` and `HEAD
   /v1/storage/preview/{grant}/contents/{hash}` serve a file only while an item
   of the granted collection names the hash, in its contents or as its video,
-  and `access::read_file` would open it to a request the grant's signer had
-  signed (`access::read_granted_file`). A grant never opens a file its signer
-  couldn't read with a signature, so the committee, on-chain managers and other
-  wallets still read only published files. The decision is made on every read
-  against current rows and the current registry.
+  in a name that counts. A signer with a role on the collection (its owner or
+  a manager) reads every such file; another signer, a curator or the file's
+  uploader included, reads a published item's alone
+  (`access::read_granted_file`). The decision is made on every read against
+  current rows and the current registry.
 - **Answers.** A grant that doesn't verify answers 401 `Invalid grant`, and a
   verified one past its expiry 401 `Expired grant`, before anything about the
   hash is read. A delegation that has expired makes the grant invalid, not
-  expired, since a new grant from the same delegation would fail too. A grant
+  expired, since a new grant from the same delegation would fail too. While the
+  chain copy or the registry can't tell the signer's role, a published item's
+  file still opens and any other hash answers 503. A grant
   or hash segment that doesn't percent-decode answers 400, as on the file
   routes; every other refusal is the file routes' one 404. Every answer on the granted route
   is `Cache-Control: private, no-store` and `Referrer-Policy: no-referrer`,
@@ -176,8 +171,8 @@ every asset read would spread identity handling across the asset pipeline.
   ([serving node ADR](2026-12-08-web-consumes-its-serving-node.md)), so the
   Explorer pre-checks and reads at that node; no builder-server fallback is
   involved. A node that answers the pre-check 404 or 405 has no grants.
-- Each granted read runs one indexed statement before `read_file`'s
-  (`DATABASE.md`, "Builder item files workload"); no table, job, setting or
+- Each granted read decides the collection as its item listing does, then runs
+  one statement (`DATABASE.md`, "Builder item files workload"); no table, job, setting or
   release is added.
 - Contract wallets are refused: they could pre-check, but the client emits no
   token for them, and a node answers kinds `0x03` and `0x04` 401
@@ -206,8 +201,9 @@ Evidence: `dcl_auth::verify_login_chain` checks exactly the chain a grant
 rebuilds, and its delegation rules plus the three strictness checks match the
 builder's signed requests. The engine signs an arbitrary message with the
 identity and returns the chain (`Wallet::sign_message` in the engine's wallet
-crate); on web the shell signs it. The read reuses `read_file` for the grant's
-signer plus a collection check, and the engine fetches `{base}{hash}`, so a
+crate); on web the shell signs it. The read reuses the item listing's
+decision for the grant's signer plus one statement over the collection, and
+the engine fetches `{base}{hash}`, so a
 base URL that carries the grant needs no URL change in the engine; both
 routes are reads, so they answer with creator writes off.
 

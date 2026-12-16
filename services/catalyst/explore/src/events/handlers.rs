@@ -575,30 +575,47 @@ async fn list_as(
     Ok(Json(ApiData::ok(data)))
 }
 
+/// `connected_addresses` for each event: the wallets standing at its place
+/// (the parcels of the place the event names, else the event's own parcel) or
+/// in its World. `null` when the population is unavailable and nothing is
+/// known; `[]` for a place known to be empty.
 pub(super) async fn fill_connected(
     events: &mut [EventRecord],
     live: &std::sync::Arc<crate::places::live::Live>,
 ) {
-    let keys = events
+    let headcount = live.headcount();
+    let world_of = |event: &EventRecord| {
+        event
+            .server
+            .as_deref()
+            .filter(|server| event.world && !server.is_empty())
+            .map(str::to_ascii_lowercase)
+    };
+    let place_ids: Vec<String> = events
         .iter()
-        .map(|event| connected_key(event.world, event.server.as_deref(), event.x, event.y))
-        .collect::<std::collections::HashSet<_>>()
+        .filter(|event| world_of(event).is_none())
+        .filter_map(|event| event.place_id.clone())
+        .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
-    let connected = live.connected_by_key(keys).await;
+    let parcels = if headcount.is_known() {
+        live.parcels_of_places(&place_ids).await
+    } else {
+        std::collections::HashMap::new()
+    };
     for e in events {
-        let key = connected_key(e.world, e.server.as_deref(), e.x, e.y);
-        // `addConnectedUsersToEvents` (`getEventList.ts:317-323`): every item
-        // carries the array, an unknown observation as an empty one (upstream
-        // fell back to `[]` when the gatekeeper failed).
-        e.connected_addresses = Some(connected.get(&key).cloned().flatten().unwrap_or_default());
-    }
-}
-
-fn connected_key(world: bool, server: Option<&str>, x: i32, y: i32) -> (bool, String) {
-    match server.filter(|server| world && !server.is_empty()) {
-        Some(server) => (true, server.to_ascii_lowercase()),
-        None => (false, format!("{x},{y}")),
+        e.connected_addresses = Some(match world_of(e) {
+            Some(world) => headcount.wallets_in(Some(&world), None),
+            None => {
+                let named = e
+                    .place_id
+                    .as_ref()
+                    .and_then(|id| parcels.get(id))
+                    .filter(|parcels| !parcels.is_empty());
+                let own = [(e.x, e.y)];
+                headcount.wallets_in(None, Some(named.map_or(&own[..], Vec::as_slice)))
+            }
+        });
     }
 }
 
