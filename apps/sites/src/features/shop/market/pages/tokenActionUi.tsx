@@ -1,10 +1,9 @@
 // from: marketplace@3bf3662f:webapp/src/components/AssetAction (AssetAction.css), ManaField, ConfirmInputValueModal,
-//       Wallet (the signed-out redirect of ProtectedRoute), lib/date (formatDistanceToNow);
-//       decentraland-ui Field / Button (dark theme)
-// Copyright 2020 Metaverse Holdings Ltd. (marketplace, decentraland-ui), Apache-2.0.
+//       Wallet (the signed-out redirect of ProtectedRoute), lib/date (formatDistanceToNow)
+// Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
-import { Button, Modal, ShopManaMark } from "@dcl/one-ui";
-import type { ButtonHTMLAttributes, CSSProperties, ReactNode } from "react";
+import { Button, InputWebCreatorTools, Modal, ShopManaMark } from "@dcl/one-ui";
+import type { CSSProperties, ReactNode } from "react";
 import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -36,39 +35,6 @@ export function RequireSignIn({ children }: { children: ReactNode }) {
 
 export function manaNetwork(chainId: number): "polygon" | "ethereum" {
   return isPolygon(chainId) ? "polygon" : "ethereum";
-}
-
-export function TaField({
-  label,
-  htmlFor,
-  invalid,
-  message,
-  mana,
-  children,
-}: {
-  label: ReactNode;
-  htmlFor?: string;
-  invalid?: boolean;
-  message?: ReactNode;
-  mana?: "polygon" | "ethereum";
-  children: ReactNode;
-}) {
-  return (
-    <div className="shop-ta-field">
-      <label className="shop-ta-field__label" htmlFor={htmlFor}>
-        {label}
-      </label>
-      <span className="shop-ta-field__control" data-invalid={invalid ? "" : undefined}>
-        {mana ? <ShopManaMark size={16} network={mana} /> : null}
-        {children}
-      </span>
-      {message ? <p className={invalid ? "shop-ta-field__error" : "shop-ta-field__help"}>{message}</p> : null}
-    </div>
-  );
-}
-
-export function TaButton({ primary, className = "", ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean }) {
-  return <button type="button" className={"shop-ta-btn" + (primary ? " shop-ta-btn--primary" : "") + (className ? " " + className : "")} {...rest} />;
 }
 
 export function ConfirmValueModal({
@@ -118,13 +84,17 @@ export function ConfirmValueModal({
       }
     >
       {expected !== null ? (
-        <label className="shop-ta-confirm__field">
-          <span className="shop-ta-confirm__label">{label}</span>
-          <span className="shop-ta-confirm__control">
-            {mana ? <ShopManaMark size={16} network={mana} /> : null}
-            <input ref={priceInputRef} inputMode="decimal" value={typed} placeholder={expected} aria-label={`Confirm the ${label.toLowerCase()}`} disabled={busy} onChange={(e) => setTyped(e.target.value.replace(/[^\d.]/g, ""))} />
-          </span>
-        </label>
+        <InputWebCreatorTools
+          ref={priceInputRef}
+          label={label}
+          aria-label={`Confirm the ${label.toLowerCase()}`}
+          inputMode="decimal"
+          value={typed}
+          placeholder={expected}
+          leadingIcon={mana ? <ShopManaMark size={16} network={mana} tip={false} /> : undefined}
+          disabled={busy}
+          onChange={(e) => setTyped(e.target.value.replace(/[^\d.]/g, ""))}
+        />
       ) : null}
       {footer}
     </Modal>,
