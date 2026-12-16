@@ -109,7 +109,7 @@ export type NavBarLabels = {
 /** Slot content owns its labels, loading state and events. Controls remount when moved between header and drawer. */
 type NavBarCommonProps = {
   sections: readonly NavBarSection[]
-  /** Drawer disclosures. An empty array hides the menu button when there is no other drawer content. Omit to reuse sections as expanded groups. */
+  /** Drawer disclosures. Omitted or empty lists reuse desktop sections as expanded groups. Pass both lists empty to hide an otherwise empty drawer. */
   mobileSections?: readonly NavBarSection[]
   /** Defaults to `/`. */
   logoHref?: string
@@ -943,7 +943,7 @@ function Drawer({
 
 export function NavBar({
   sections,
-  mobileSections,
+  mobileSections: drawerGroups,
   logoHref = '/',
   account,
   signIn: signInAction,
@@ -1041,6 +1041,8 @@ export function NavBar({
   }, [dismissDrawer])
 
   const hasAccountOverride = accountControl !== null && accountControl !== undefined
+  const mobileSections =
+    drawerGroups?.length === 0 && sections.length > 0 ? undefined : drawerGroups
   const hasDrawerContent =
     mobileSections?.length !== 0 ||
     typeof mobileSecondaryNavigation === 'function' ||

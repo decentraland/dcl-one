@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { decodeFunctionData, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 
@@ -1306,10 +1306,70 @@ describe("Accept a bid", () => {
     const confirm = await screen.findByTestId("shop-accept-confirm");
     expect(confirm).toHaveTextContent("receive");
     const typed = within(confirm).getByLabelText("Confirm the price") as HTMLInputElement;
+    // Kept as typed, with what is wrong: a comma doesn't drop out to make another amount match.
+    fireEvent.change(typed, { target: { value: `${typed.placeholder},0` } });
+    expect(typed).toHaveValue(`${typed.placeholder},0`);
+    expect(within(confirm).getByText(/with a point for decimals/)).toBeInTheDocument();
+    expect(within(confirm).getByRole("button", { name: "Proceed" })).toBeDisabled();
     fireEvent.change(typed, { target: { value: typed.placeholder } });
     fireEvent.click(within(confirm).getByRole("button", { name: "Proceed" }));
     expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
     expect(wallet.sent[0]!.data.slice(0, 10)).toBe("0xb88d4fde");
+  });
+
+  /** The owner's offers page with one bid, by hand or from a link to it. */
+  async function offersWith(over: Record<string, unknown>, linked = false) {
+    const wallet = fakeWallet();
+    chain();
+    const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
+    const bid = { ...LEGACY_BID_ROW, seller: wallet.address, ...over };
+    mountShop({
+      path: `/shop/token/${BOOK.collection}/105312/bids${linked ? `?bid=${bid.id}` : ""}`,
+      who: "web3",
+      wallet,
+      routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [bid], total: 1 } } }) }],
+    });
+    const row = (await screen.findByTestId("shop-token-bid")).closest("tr")!;
+    return { wallet, row };
+  }
+
+  it.each([
+    ["missing", undefined],
+    ["malformed", "invalid"],
+    ["zero", "0"],
+    ["over uint256", (2n ** 256n).toString()],
+  ])("a bid whose price is %s can't be accepted, by hand or from its link, and says why", async (_, price) => {
+    for (const linked of [false, true]) {
+      const { wallet, row } = await offersWith({ price }, linked);
+      const accept = within(row).getByRole("button", { name: "Accept" });
+      expect(accept).toHaveAttribute("aria-disabled", "true");
+      expect(accept).toHaveAccessibleDescription("We can't read this offer's price, so it can't be accepted.");
+      fireEvent.click(accept);
+      await act(async () => {});
+      expect(screen.queryByTestId("shop-accept-confirm")).toBeNull();
+      expect(wallet.sent).toEqual([]);
+      cleanup();
+    }
+  });
+
+  it("the bidder still cancels a bid whose price can't be read", async () => {
+    const { row } = await offersWith({ price: "invalid", bidder: fakeWallet().address });
+    expect(within(row).getByRole("button", { name: "Cancel" })).toBeEnabled();
+  });
+
+  it("takes only the exact price of a bid: one wei less doesn't confirm it", async () => {
+    const { wallet, row } = await offersWith({ price: "14000000000000000001" });
+    fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
+    const confirm = await screen.findByTestId("shop-accept-confirm");
+    const typed = within(confirm).getByLabelText("Confirm the price");
+    const proceed = within(confirm).getByRole("button", { name: "Proceed" });
+    expect(proceed).toBeDisabled();
+    fireEvent.change(typed, { target: { value: "14" } });
+    expect(proceed).toBeDisabled();
+    fireEvent.change(typed, { target: { value: "14.000000000000000001" } });
+    fireEvent.click(proceed);
+    expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
+    expect(wallet.sent).toHaveLength(1);
   });
 
   it("sorts the bids, and says when there are none, with a way to offer for anyone but the owner", async () => {

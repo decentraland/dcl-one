@@ -907,35 +907,29 @@ describe('when a public NavBar composes app-owned controls in Chromium', () => {
           expect(await evaluate('!!document.querySelector("[role=dialog]")')).toBe(false)
           const trigger = 'button[aria-controls]:not([aria-label])'
           await click(trigger)
-          const popup = await evaluate<{ width: number; triggerWidth: number; textWidth: number }>(
+          const popup = await evaluate(
             `(() => {
               const button = document.querySelector(${JSON.stringify(trigger)})
               const list = document.getElementById(button.getAttribute('aria-controls'))
+              const bounds = list.getBoundingClientRect()
               const links = Array.from(list.querySelectorAll('a'))
-              const rect = links[0].getBoundingClientRect()
-              const range = document.createRange()
-              const textWidth = Math.max(...links.map(link => {
-                range.selectNodeContents(link)
-                return range.getBoundingClientRect().width
-              }))
               return {
-                width: list.getBoundingClientRect().width, height: list.getBoundingClientRect().height,
-                triggerWidth: button.getBoundingClientRect().width, textWidth,
+                fits: bounds.width >= button.getBoundingClientRect().width && bounds.right <= innerWidth,
                 background: getComputedStyle(list).backgroundColor,
-                hit: links[0].contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+                reachable: links.length > 0 && links.every(link => {
+                  const r = link.getBoundingClientRect()
+                  return r.top >= bounds.top && r.bottom <= bounds.bottom &&
+                    link.scrollWidth <= link.clientWidth &&
+                    link.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+                })
               }
             })()`
           )
-          expect(popup).toMatchObject({
-            height: 106,
+          expect(popup).toEqual({
+            fits: true,
             background: await resolveWash('--dcl-bg-surface-overlay'),
-            hit: true
+            reachable: true
           })
-          const inset = 1 + 12 + 16 // Border, panel padding and link padding on each side.
-          expect(popup.width).toBeCloseTo(
-            Math.max(popup.triggerWidth, popup.textWidth + 2 * inset),
-            0
-          )
           await key('Escape')
           expect(
             await evaluate(

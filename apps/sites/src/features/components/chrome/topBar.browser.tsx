@@ -4,7 +4,7 @@ import "@dcl/one-ui/foundations/layout/layout.css";
 import "@dcl/one-ui/apps/sites/inter.css";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
-import { NavBar, NavCreditsBalance, NavManaBalance, decentralandPublicNavSections } from "@dcl/one-ui";
+import { dclLogoUrl, NavBar, NavCreditsBalance, NavManaBalance, decentralandPublicNavSections } from "@dcl/one-ui";
 import { sitesNavigationLabel } from "./sites-navigation-copy";
 import styles from "./SitesTopBar.module.css";
 
@@ -22,6 +22,7 @@ function Fixture() {
     <>
       <header aria-label="Decentraland" className={styles.root}>
         <NavBar
+          icons={{ logo: <img src={dclLogoUrl} width={40} height={40} alt="" /> }}
           sections={desktop}
           mobileSections={mobile}
           {...(signedIn

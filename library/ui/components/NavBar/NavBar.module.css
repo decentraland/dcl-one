@@ -45,7 +45,7 @@
   }
 
   .root[data-signed-out] {
-    --nav-logo-size: var(--dcl-space-48);
+    --nav-logo-size: var(--dcl-navbar-signed-out-logo-size, var(--dcl-space-48));
     block-size: var(--dcl-navbar-block-size, calc(var(--dcl-space-48) + 2 * var(--dcl-space-12)));
   }
 

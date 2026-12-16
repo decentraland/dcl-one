@@ -3,7 +3,8 @@
   --sites-top-bar-bg: var(--dcl-bg-navbar-mobile);
   /* The server cannot know the local session. Keep the same height through hydration. */
   --dcl-navbar-block-size: var(--dcl-space-64);
-  --dcl-navbar-padding-inline: var(--site-nav-pad, var(--dcl-space-16));
+  --dcl-navbar-padding-inline: var(--dcl-space-16);
+  --dcl-navbar-signed-out-logo-size: 40px;
   --dcl-navbar-background: transparent;
   --dcl-navbar-backdrop-filter: none;
   --dcl-navbar-avatar-background: var(--dcl-rarities-mythic);

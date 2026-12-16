@@ -58,6 +58,14 @@ describe('NavBar', () => {
       expect(screen.queryByRole('button', { name: 'Open menu' })).not.toBeInTheDocument()
     })
 
+    it('should keep desktop links reachable when the mobile list is empty', async () => {
+      render(<NavBar sections={sections} mobileSections={[]} signIn={{ href: '/login' }} />)
+      await user.click(screen.getByRole('button', { name: 'Open menu' }))
+      const drawer = within(screen.getByRole('dialog'))
+      expect(drawer.getByRole('link', { name: 'Shop' })).toHaveAttribute('href', '/shop')
+      expect(drawer.getByRole('link', { name: 'Jump in' })).toHaveAttribute('href', '/play/')
+    })
+
     it('should still open the drawer for app-owned links', async () => {
       render(
         <NavBar
