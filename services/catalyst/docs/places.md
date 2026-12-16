@@ -77,9 +77,13 @@ Each row becomes a fact marked as imported in its `source` column, with its voti
 A place derived from this node's scene deployments carries the `poi` category when one of its parcels is on the effective list served by `POST /dcl-lists/pois`. That list combines stored parcels and the operator's additions and removals. After each full `places-derive` pass and on an independent daily deadline in the same job, the node adds `poi` to enabled derived Genesis places with a listed parcel and removes it from places without one. A successful empty list clears stale tags from those places. A database read failure aborts the reconciliation. Scene tags do not supply `poi`. Disabled places and worlds keep their categories. A mirrored place takes its categories from the upstream Places catalogue.
 
 The daily repair runs serially with derivation, even after a failed derive pass.
-It still checks the `places-poi-category` lease so an older worker can finish
-during an upgrade. A busy lease is retried after a minute. A failed daily
-repair is retried after an hour.
+While an older server holds `places-poi-category`, it keeps doing the daily
+repair for its lifetime. The new derive owner retries the lease after a
+minute and continues its ordinary derive passes between attempts. Those
+passes can overlap the older server’s repair. A successful unrestricted
+repair sets the deadline 24 hours ahead without startup jitter. A failed
+daily repair retries after an hour. Its pass metrics use the
+`places-poi-category` worker label and leave the derive report intact.
 
 ## Visits
 

@@ -767,6 +767,24 @@ fn needs_poi_repair(previous: Option<&FullPass>) -> bool {
     !matches!(previous, Some(Ok((_, Ok(_)))))
 }
 
+/// A successful unrestricted check covers the next day. A first failed
+/// derive must leave time for a repair even on a short-lived owner.
+fn update_repair_deadline(
+    mut next: std::pin::Pin<&mut tokio::time::Sleep>,
+    unrestricted: bool,
+    failures: u32,
+    result: &FullPass,
+) -> bool {
+    let needs_repair = needs_poi_repair(Some(result));
+    if unrestricted && !needs_repair {
+        next.as_mut()
+            .reset(tokio::time::Instant::now() + super::poi::INTERVAL);
+    } else if unrestricted && failures == 0 && result.is_err() {
+        next.as_mut().reset(tokio::time::Instant::now());
+    }
+    needs_repair
+}
+
 /// One full pass as the job runs it: the derive pass, then the
 /// points-of-interest list applied ([`super::poi::sync`]), since a newly
 /// derived row carries no `poi` until then. The sync's outcome is returned
@@ -1194,6 +1212,7 @@ pub fn spawn_job(
     tracing::info!(scope = ?scope, interval_secs = interval.as_secs(), "place catalogue: deriving from content deployments");
     let full_pass = jobs
         .periodic_cfg(PeriodicCfg::every(interval).with_error_backoff(Duration::from_secs(3600)));
+    jobs.register_nested_lease(JOB_NAME, super::poi::JOB_NAME);
     let leases = jobs.leases().cloned();
     jobs.spawn_leased(JOB_NAME, move |ctx| {
         let leases = leases.clone();
@@ -1223,14 +1242,13 @@ pub fn spawn_job(
                     _ = &mut next_repair => {
                         let wait = match super::poi::daily_repair(&pool, leases.as_ref()).await {
                             Ok(Some(out)) => {
-                                ctx.progress(format!("poi category: {} added, {} removed", out.added, out.removed));
+                                tracing::info!(added = out.added, removed = out.removed, "daily poi repair completed");
                                 super::poi::INTERVAL
                             }
-                            Ok(None) => Duration::from_secs(60),
+                            Ok(None) => super::poi::BUSY_RETRY,
                             Err(error) => {
-                                ctx.error(format!("daily poi repair: {error}"));
                                 tracing::warn!(%error, "daily poi repair failed");
-                                Duration::from_secs(3600)
+                                super::poi::ERROR_RETRY
                             }
                         };
                         next_repair.as_mut().reset(tokio::time::Instant::now() + wait);
@@ -1238,13 +1256,7 @@ pub fn spawn_job(
                     _ = &mut next_full => {
                         let requested = requests.begin(&pool).await;
                         let result = run_full_pass(&pool, scope, &url, storage.as_deref(), notices.as_ref(), full_poi_repair).await;
-                        if full_poi_repair && !needs_poi_repair(Some(&result)) {
-                            next_repair.as_mut().reset(tokio::time::Instant::now() + super::poi::INTERVAL);
-                        } else if full_poi_repair && failures == 0 && result.is_err() {
-                            // A short-lived owner must still attempt repair if its first derive failed.
-                            next_repair.as_mut().reset(tokio::time::Instant::now());
-                        }
-                        full_poi_repair = needs_poi_repair(Some(&result));
+                        full_poi_repair = update_repair_deadline(next_repair.as_mut(), full_poi_repair, failures, &result);
                         let wait = match result {
                             Ok((out, poi)) => {
                                 failures = 0;
@@ -1323,6 +1335,30 @@ pub fn spawn_job(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn daily_repair_deadline_follows_unrestricted_passes_only() {
+        use super::super::poi;
+        use tokio::time::{Instant, advance, sleep};
+        let next = sleep(poi::INTERVAL);
+        tokio::pin!(next);
+        let failed = Err(anyhow::anyhow!("derive"));
+        let success = Ok((PassSummary::default(), Ok(poi::SyncSummary::default())));
+        advance(Duration::from_secs(30)).await;
+        assert!(update_repair_deadline(next.as_mut(), true, 0, &failed));
+        assert_eq!(next.deadline(), Instant::now());
+        next.as_mut().reset(Instant::now() + poi::BUSY_RETRY);
+        let retry = next.deadline();
+        advance(Duration::from_secs(10)).await;
+        assert!(update_repair_deadline(next.as_mut(), true, 1, &failed));
+        assert_eq!(next.deadline(), retry);
+        assert!(!update_repair_deadline(next.as_mut(), true, 2, &success));
+        let tomorrow = Instant::now() + poi::INTERVAL;
+        assert_eq!(next.deadline(), tomorrow);
+        advance(poi::ERROR_RETRY).await;
+        assert!(!update_repair_deadline(next.as_mut(), false, 0, &success));
+        assert_eq!(next.deadline(), tomorrow);
+    }
 
     #[test]
     fn poi_repair_follows_failed_passes_and_overflow_discards_the_candidates() {

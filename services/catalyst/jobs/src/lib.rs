@@ -439,6 +439,14 @@ impl Jobs {
         self.leases.as_ref()
     }
 
+    /// Include a lease taken inside a job in startup collision checks without
+    /// registering another task. Only replicas eligible for the parent use it.
+    pub fn register_nested_lease(&self, parent: &str, name: &str) {
+        if self.leases.is_some() && self.eligible_for_lease(parent) {
+            self.leased.lock().push(name.to_owned());
+        }
+    }
+
     /// Fails when two leased jobs spawned so far have one lock key: they
     /// would share one advisory lock and run together, or never. A process
     /// calls it once its jobs are spawned and refuses to start on an error.
@@ -870,6 +878,23 @@ impl Jobs {
 
 type JobFuture<T = ()> = std::pin::Pin<Box<dyn Future<Output = anyhow::Result<T>> + Send>>;
 type JobBody<T = ()> = Box<dyn FnMut(JobContext) -> JobFuture<T> + Send>;
+
+/// Record an independently timed operation inside another job without
+/// replacing the parent job's progress or error report.
+pub async fn measure_pass<T, E>(
+    name: &'static str,
+    pass: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    let metrics = instrumentation::PeriodicJob::new(name);
+    let observation = metrics.begin();
+    let started = tokio::time::Instant::now();
+    let result = pass.await;
+    observation.finish(
+        if result.is_ok() { "success" } else { "error" },
+        started.elapsed(),
+    );
+    result
+}
 
 /// Erases a job body so the job machinery is compiled once, not per caller.
 fn boxed_body<F, Fut, T>(mut body: F) -> JobBody<T>
@@ -2072,6 +2097,21 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+    #[tokio::test]
+    async fn nested_lease_uses_parent_eligibility_for_the_startup_check() {
+        let Some(pool) = catalyst_db::scratch::pool(3).await else {
+            return;
+        };
+        let jobs = Jobs::with_leases(pool, LeaseSettings::default())
+            .with_fleet_jobs(false)
+            .with_standby_jobs(&["parent"]);
+        jobs.register_nested_lease("other", "skipped");
+        jobs.register_nested_lease("parent", "nested");
+        assert_eq!(*jobs.leased.lock(), ["nested"]);
+        jobs.verify_lease_names().await.unwrap();
+        jobs.shutdown(Duration::from_secs(5)).await;
+    }
 
     #[tokio::test(start_paused = true)]
     async fn jobs_report_progress_and_stop_under_one_deadline() {

@@ -13,6 +13,7 @@
 //! Unrestricted repair runs on lease acquisition, after failure and once a day
 //! within the derive loop. The daily pass also takes [`JOB_NAME`] for mixed fleets.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -22,8 +23,10 @@ use sqlx::PgPool;
 use crate::api::lists::POIS;
 use crate::jobs::Leases;
 
-pub const JOB_NAME: &str = "places-poi-category";
-pub const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+pub(super) const JOB_NAME: &str = "places-poi-category";
+pub(super) const BUSY_RETRY: Duration = Duration::from_secs(60);
+pub(super) const ERROR_RETRY: Duration = Duration::from_secs(3600);
+pub(super) const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 pub const CATEGORY: &str = "poi";
 
 /// What one sync changed.
@@ -53,7 +56,7 @@ static REMOVE_DERIVED: std::sync::LazyLock<String> =
 /// the owned rows whose parcels are absent, in one transaction. A successful
 /// empty read removes the category from owned rows. A failed read aborts the
 /// pass before either update.
-pub async fn sync(pool: &PgPool) -> Result<SyncSummary> {
+pub(super) async fn sync(pool: &PgPool) -> Result<SyncSummary> {
     sync_after_derive(pool, None).await
 }
 
@@ -98,21 +101,30 @@ pub(super) async fn sync_after_derive(
 /// its lease key until it drains. A busy lease leaves the repair due.
 pub(super) async fn daily_repair(
     pool: &PgPool,
-    leases: Option<&std::sync::Arc<Leases>>,
+    leases: Option<&Arc<Leases>>,
 ) -> Result<Option<SyncSummary>> {
     let Some(leases) = leases else {
-        return sync(pool).await.map(Some);
+        return crate::jobs::measure_pass(JOB_NAME, sync(pool))
+            .await
+            .map(Some);
     };
     let Some(guard) = leases.try_acquire(JOB_NAME).await? else {
         return Ok(None);
     };
-    let result = tokio::select! {
-        biased;
-        _ = guard.lost().cancelled() => Ok(None),
-        result = sync(pool) => result.map(Some),
-    };
+    let result = repair_while_owned(pool, guard.lost()).await;
     guard.release().await;
     result
+}
+
+async fn repair_while_owned(
+    pool: &PgPool,
+    lost: &tokio_util::sync::CancellationToken,
+) -> Result<Option<SyncSummary>> {
+    tokio::select! {
+        biased;
+        _ = lost.cancelled() => Ok(None),
+        result = crate::jobs::measure_pass(JOB_NAME, sync(pool)) => result.map(Some),
+    }
 }
 
 #[cfg(test)]
@@ -155,6 +167,29 @@ mod tests {
         crate::api::lists::replace(pool, POIS, &values)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_lost_repair_stands_down_and_an_unleased_server_still_repairs() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        store_base(&pool, &["11,11"]).await;
+        place(&pool, "derived", &["11,11"], json!({})).await;
+        let lost = tokio_util::sync::CancellationToken::new();
+        lost.cancel();
+        assert!(repair_while_owned(&pool, &lost).await.unwrap().is_none());
+        assert_eq!(categories(&pool, "derived").await, ["art"]);
+        let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        assert_eq!(daily_repair(&pool, None).await.unwrap().unwrap().added, 1);
+        assert_eq!(categories(&pool, "derived").await, ["art", "poi"]);
+        assert!(
+            handle.render().contains(
+                r#"dcl_job_runs_total{worker="places-poi-category",outcome="success"} 1"#
+            )
+        );
     }
 
     #[tokio::test]
