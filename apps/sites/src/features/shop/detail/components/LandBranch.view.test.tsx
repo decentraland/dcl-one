@@ -341,6 +341,18 @@ describe("the LAND page", () => {
     expect(rent).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/rent?period=1`);
   });
 
+  it("sends its owner to the page that manages it", async () => {
+    renderLand({ nft: parcel({ owner: BOOK.buyer }), account: BOOK.buyer });
+    const manage = await screen.findByRole("link", { name: "Manage" });
+    expect(manage).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/manage`);
+    expect(screen.queryByTestId("make-offer")).toBeNull();
+  });
+
+  it("sends its tenant to the Creator Hub while the rental runs", async () => {
+    renderLand({ nft: parcel({ owner: RENTALS, rental: listing("executed", LESSOR) }), account: BOOK.buyer });
+    expect(await screen.findByRole("link", { name: "Manage in Creator Hub" })).toHaveAttribute("href", "/download/creator-hub");
+  });
+
   it("locks the sale box's offer while the Rentals contract holds the LAND, as the activity says", async () => {
     renderLand({ nft: parcel({ owner: RENTALS }) });
     const offer = await screen.findByTestId("make-offer");
