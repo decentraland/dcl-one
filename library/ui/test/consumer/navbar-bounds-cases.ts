@@ -5,6 +5,7 @@ export type NativeNavBarCase = {
   surface: 'solid' | 'overlay'
   balances?: NavBarBalances
   composition?: boolean
+  compact?: boolean
 }
 const balances: readonly (NavBarBalances | undefined)[] = [
   undefined,
@@ -14,6 +15,7 @@ const balances: readonly (NavBarBalances | undefined)[] = [
 ]
 // The native public API owns this matrix. Add new layout modes here when that API changes.
 export const nativeNavBarCases: NativeNavBarCase[] = [
+  { id: 'out-compact', signedIn: false, surface: 'solid', compact: true },
   ...[false, true].flatMap((signedIn) =>
     (['solid', 'overlay'] as const).flatMap((surface) =>
       balances.map((value, index) => ({
