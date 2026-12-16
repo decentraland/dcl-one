@@ -129,6 +129,7 @@ export {
   type ShopManaGuidanceProps,
   type GuidanceRevalidation
 } from './ShopManaGuidance'
+export { cardRarity } from './cardRarity'
 export { ShopPaymentChoice, type PaymentChoiceProps } from './ShopPaymentChoice'
 export {
   ShopPaymentMethodStep,
@@ -138,6 +139,9 @@ export {
 } from './ShopPaymentMethodStep'
 // The full-colour Credits coin (library/ui/assets), for an app's own Credits price.
 export { default as shopCreditsCoinUrl } from '../../assets/credits-coin.svg'
+// The design system's modal-illustration `error` (a red cross in a white ring), for an app's own failure screen; Modal's
+// illustration slot takes the caller's artwork. `illustration-error.png` beside it holds the set's `bug` art.
+export { default as shopModalIllustrationErrorUrl } from './assets/modal/illustration-error-cross.png'
 export { HolidayLights } from './holiday/HolidayLights'
 export { HolidaySnowflake } from './holiday/HolidaySnowflake'
 export { Snowfall, type SnowArea, type SnowDepth } from './holiday/Snowfall'
@@ -195,3 +199,10 @@ export {
   type ShopStoreLinkField,
   type ShopStoreLinkType
 } from './ShopStoreSettings'
+export {
+  ShopSendOffer,
+  type ShopSendOfferItem,
+  type ShopSendOfferNetwork,
+  type ShopSendOfferProps,
+  type ShopSendOfferStep
+} from './ShopSendOffer'

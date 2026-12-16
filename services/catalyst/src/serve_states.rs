@@ -712,9 +712,6 @@ pub(super) fn social_states(
             ),
             features: communities::features::Settings {
                 base_url: config.social.social_feature_flags_url.clone(),
-                audience: config.social.social_service_base_url.clone(),
-                interval: Duration::from_millis(config.social.social_feature_flags_refresh_ms),
-                timeout: Duration::from_millis(config.social.social_feature_flags_timeout_ms),
                 overrides: [
                     (
                         communities::features::AI_COMPLIANCE,

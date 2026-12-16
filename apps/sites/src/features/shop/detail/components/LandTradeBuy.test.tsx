@@ -322,11 +322,11 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
     expect(status).toHaveTextContent(/^$/);
     await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
     await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
-    expect(status).toHaveTextContent("Allow the marketplace to use your MANA in your wallet…");
+    await vi.waitFor(() => expect(status).toHaveTextContent("Allow the marketplace to use your MANA in your wallet…"));
     act(() => step("confirming"));
-    expect(status).toHaveTextContent("Confirm the purchase in your wallet…");
+    await vi.waitFor(() => expect(status).toHaveTextContent("Confirm the purchase in your wallet…"));
     await act(async () => wallet.settle(`0x${"e".repeat(64)}`));
-    expect(status).toHaveTextContent("Purchase complete. Parcel 1,2 is on its way to your wallet.");
+    await vi.waitFor(() => expect(status).toHaveTextContent("Purchase complete. Parcel 1,2 is on its way to your wallet."));
     // The same region the whole time: a screen reader keeps reading the one it was given.
     expect(status.isConnected).toBe(true);
   });
@@ -355,7 +355,7 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
       await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
       await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
       await screen.findByTestId("order-complete");
-      await act(async () => fireEvent.click(screen.getByRole("button", { name: "My items" })));
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Go to my items" })));
       expect(here).toBe("/shop/my-items?section=land");
       cleanup();
     }

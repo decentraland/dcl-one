@@ -488,6 +488,7 @@ where
         }
     }
     tx.commit().await?;
+    super::notifications::after_commit(pool, settings).await;
     tracing::info!(event = %event_id, actor, mirrored, "event moderation recorded");
     Ok(true)
 }
@@ -1390,6 +1391,7 @@ pub async fn create_as(
     .await?;
     super::notifications::record_transition(&mut tx, &id, None, &doc, true, settings).await?;
     tx.commit().await?;
+    super::notifications::after_commit(pool, settings).await;
     tracing::info!(event = %id, signer = operator, creator, "event created");
     Ok(id)
 }

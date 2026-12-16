@@ -45,12 +45,8 @@ pub fn hash_dynamic(bytes: &[u8]) -> [u8; 32] {
     alloy_primitives::keccak256(bytes).0
 }
 
-/// Wires the connector over the gatekeeper's NATS link: registers the feed's subscriptions on
-/// it, dials it and spawns the feed job (`archipelago-feed`) on `jobs`, so shutdown stops it
-/// with the rest. A test hands in a gatekeeper over an in-process bus and drives the feed
-/// through it. The gatekeeper's island subscriber starts afterwards, with the returned state
-/// as its sockets (`CommsState::start_island_feed`).
-/// `logins` is credited for every wallet that completes the challenge handshake.
+/// Builds a connector primary with login recording for socket tests.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn build_state(
     settings: Settings,
     gatekeeper: crate::gatekeeper::SharedState,
@@ -60,9 +56,13 @@ pub async fn build_state(
     build_state_for_role(settings, gatekeeper, Some(logins), true, jobs).await
 }
 
-/// Every serve receives the feed. Only the process that mounts the sockets
-/// runs their jobs, including across connector lease loss and reacquisition.
-/// Pass no recorder when social writes are disabled.
+/// Wires the connector to the gatekeeper's bus. Every process receives the
+/// feed through `archipelago-feed`, which stops with the other jobs. The
+/// primary starts the gatekeeper's island subscriber with the returned state
+/// and keeps its socket jobs across connector lease loss and reacquisition.
+///
+/// Pass no recorder when Social writes are disabled. Only a primary records
+/// successful challenge handshakes. Replicas ignore any supplied recorder.
 pub async fn build_state_for_role(
     settings: Settings,
     gatekeeper: crate::gatekeeper::SharedState,
@@ -417,8 +417,9 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn primary_sweeps_connected_wallets_with_social_writes_off() {
+    async fn primary_sweeps_connected_wallets_across_terms_with_social_writes_off() {
         use super::test_support::{comms_state, lazy_pool};
+        use crate::gatekeeper::admission::cluster::ConnectorTerm;
         use crate::gatekeeper::moderation::test_support::StubBanStatus;
         use std::time::Duration;
 
@@ -430,14 +431,25 @@ mod tests {
         let state = super::build_state_for_role(settings, gatekeeper, None, true, &jobs)
             .await
             .unwrap();
+        // A leased connector starts with admission closed. Its jobs start once.
+        state.restart.close_term();
         super::spawn_jobs(&state, &jobs);
         let wallet = "0x0000000000000000000000000000000000000001";
-        let (link, _events, _) = state.registry.on_peer_connected(wallet, "session");
-        assert!(!link.was_kicked());
-        tokio::time::timeout(Duration::from_secs(2), link.cancelled())
-            .await
-            .expect("sweep left the banned socket open");
-        assert!(link.was_kicked());
+        for session in ["first", "reacquired"] {
+            state.clone().open().await;
+            assert!(!state.restart.is_cancelled());
+            let (link, _events, _) = state.registry.on_peer_connected(wallet, session);
+            assert!(!link.was_kicked());
+            tokio::time::timeout(Duration::from_secs(2), link.cancelled())
+                .await
+                .expect("sweep left the banned socket open");
+            assert!(link.was_kicked());
+            state
+                .registry
+                .on_peer_disconnected(wallet, session, link.id);
+            state.clone().close().await;
+            assert!(state.restart.is_cancelled());
+        }
         assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
     }
 

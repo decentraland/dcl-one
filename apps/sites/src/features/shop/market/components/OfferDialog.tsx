@@ -1,0 +1,282 @@
+// from: marketplace@3bf3662f:webapp/src/components/BidPage (BidPage.tsx, BidModal/BidModal.{tsx,css}),
+//       webapp/src/modules/bid/sagas.ts (PLACE_BID); catalyrst-v2 ui3/src/marketplace/pages/{MkBidPage,MkBidPage2}.tsx
+// Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
+// An offer on an item or a token, in the design system's Send Offer modal (ShopSendOffer): the price and the expiry the
+// buyer sets, then the MANA approval, the signature and the publication, then "Offer sent!". The page that opens it
+// owns the item; this owns the offer's reads and its write.
+
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useRef, useState } from "react";
+import { useLinkClickHandler, useLocation } from "react-router";
+
+import { Alert, Button, cardRarity, ShopCreditsAmount, ShopManaAmount, ShopSendOffer, type ShopSendOfferStep } from "@dcl/one-ui";
+import { useProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
+import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import type { EvmAddress } from "@shop/model/address";
+import { chainLabel, isPolygon, nativeGasRequired, type ChainId } from "@shop/model/chain";
+import { formatMana, formatUsd, manaUsdCentsCeil, type ManaUsdRate, type ManaWei } from "@shop/model/money";
+import type { CreditCatalogItem } from "@catalyst-api/market/CreditCatalogItem";
+import { ReviewEndedError } from "@shop/model/review";
+import type { WalletGuidance } from "@shop/model/settlement";
+import { shopPath } from "@shop/route-pages";
+import { invalidateShopQueries } from "@shop/discovery/queryCache";
+import { fetchBidsByAsset } from "@shop/market/lib/api";
+import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
+import { useManaRate } from "../../credits/hooks";
+import ManaGuidance from "../../wallet/ManaGuidance";
+import { parseManaInput, readManaBalance } from "../lib/mana";
+import { DEFAULT_BID_DAYS, placeBid, type BidPhase, type BidTarget } from "../purchase/bids";
+import { dateInputMs, dateInputValue, manaNetwork } from "../pages/tokenActionUi";
+import { LoadFailure, NetworkNotice, shortAddr, useShopProvider, useWalletBlock, useWrite, WriteStatus } from "./kit";
+import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
+
+const DAY = 86_400_000;
+
+const PHASE_TEXT: Record<BidPhase, string> = {
+  approving: "Allowing the marketplace to take the MANA if your bid is accepted…",
+  signing: "Sign your bid in your wallet…",
+  publishing: "Publishing your bid…",
+};
+
+/** What an offer is made on: the token or the item, and what the dialog shows of it. */
+export type BidSubject = {
+  target: BidTarget;
+  name: string;
+  image: string;
+  owner: string | null;
+  href: string;
+  rarity?: string | null;
+  /** The item's creator, for the card's creator line. */
+  creator?: string | null;
+  /** What the item or token sells for now, when it is on sale: the card's price, beside the offer. */
+  price?: OfferPrice | null;
+};
+
+/** The next local day: an offer lasts until its date starts, so today's has already begun. */
+function tomorrow(ms: number): number {
+  const day = new Date(ms);
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime();
+}
+
+/** A price in what it is sold for: an item's in Credits, a token's resale in MANA. */
+export type OfferPrice = { kind: "credits"; credits: number } | { kind: "mana"; wei: ManaWei };
+
+/**
+ * An item's price in Credits while it is on sale, or none. Never its `price`: that is MANA for some items and dollars for
+ * those priced in Credits, and the row doesn't say which.
+ */
+export function itemPrice(item: Pick<CreditCatalogItem, "isOnSale"> & Partial<Pick<CreditCatalogItem, "priceCredits">>): OfferPrice | null {
+  return item.isOnSale && item.priceCredits && item.priceCredits > 0 ? { kind: "credits", credits: item.priceCredits } : null;
+}
+
+/** What is typed, as exact MANA. "2." and ".5" are amounts too, on the way to "2.5" or whole; anything else is not. */
+function typedMana(text: string): ManaWei | null {
+  return parseManaInput(text.trim().replace(/^(\d+)\.$/, "$1").replace(/^\.(?=\d)/, "0."));
+}
+
+/** What is wrong with a price that isn't an amount; nothing while it is still zero, as "0." on the way to "0.5". */
+function priceProblem(text: string): string | undefined {
+  const typed = text.trim();
+  if (/^0*\.?0*$/.test(typed)) return undefined;
+  if (/^\d*\.\d{19,}$/.test(typed)) return "MANA has up to 18 decimals.";
+  return "Enter a MANA amount, with a point for decimals, such as 2.5.";
+}
+
+/** MANA in dollars at the marketplace's own rate, or none while it isn't known. */
+function manaInUsd(wei: ManaWei | null, rate: ManaUsdRate | undefined): string | undefined {
+  const cents = wei !== null && rate ? manaUsdCentsCeil(wei, rate) : null;
+  return cents === null ? undefined : `≈ ${formatUsd(cents)}`;
+}
+
+export function BidGuidance({ subject, amount }: { subject: BidSubject; amount: ManaWei | null }) {
+  const wallet = useShopWallet();
+  const location = useLocation();
+  const chainId = subject.target.chainId;
+  const guidance: WalletGuidance = {
+    chainId,
+    nativeGasRequired: nativeGasRequired(chainId),
+    account: wallet.session.kind === "web2" ? (wallet.session.account as EvmAddress) : null,
+  };
+  return (
+    <ManaGuidance
+      guidance={guidance}
+      required={amount}
+      requiredNote={`The MANA you offer, held on ${chainLabel(chainId)}.`}
+      reasons={["secondarySale"]}
+      item={{ name: subject.name, href: subject.href }}
+      returnTo={location.pathname + location.search}
+      onSignIn={wallet.host?.onSignIn}
+      onConnectWallet={wallet.host?.onConnectWallet}
+      onSwitchAccount={wallet.host?.onSwitchAccount}
+    />
+  );
+}
+
+/**
+ * The offer dialog on `subject`. An owner is told they can't offer; a buyer who can't sign here is told what they need
+ * (sign in, a wallet, MANA); otherwise the price and the expiry, then the offer's write. Closing it while the write runs
+ * is not offered: the dialog waits.
+ */
+export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { subject: BidSubject; isOwner: boolean; onClose: () => void; now?: () => number }) {
+  const qc = useQueryClient();
+  const { session, account } = useShopWallet();
+  const chainId = subject.target.chainId;
+  // On Polygon a web2 account bids with its in-app signer too (the route lets it in while it holds MANA): the MANA
+  // approval is relayed and the bid is a signed trade. Elsewhere a bid's MANA approval is a transaction that needs a
+  // web3 wallet's gas.
+  const relayed = isPolygon(chainId);
+  const provider = useShopProvider({ managed: relayed });
+  const signs = !!provider && (session.kind === "web3" || (relayed && session.kind === "web2"));
+  const block = useWalletBlock("Placing a bid", { managed: relayed });
+  const existing = useQuery({
+    // Token 0 and item 0 of a collection are two assets, and each account has its own offers on them.
+    queryKey: ["bids-by-asset", subject.target.contractAddress, "tokenId" in subject.target ? "token" : "item", "tokenId" in subject.target ? subject.target.tokenId : subject.target.itemId, account],
+    queryFn: () => fetchBidsByAsset(shopClient(), subject.target, { bidder: account!, first: 1 }),
+    enabled: signs && !isOwner && !!account,
+  });
+  const mine = existing.data?.total ?? 0;
+  const balanceRead = {
+    queryKey: ["mana-balance", chainId, account],
+    queryFn: () => readManaBalance(chainId as ChainId, account!),
+  };
+  const balance = useQuery({ ...balanceRead, enabled: signs && !!account, staleTime: 30_000 });
+  const creator = useProfile(subject.creator ?? null);
+  const rate = useManaRate().data;
+  const [price, setPrice] = useState("");
+  const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_BID_DAYS * DAY));
+  // An account that can't make this offer any more (it owns the item now, or its wallet changed) stops the one under way.
+  const write = useWrite(isOwner || !signs || !!block);
+  const amount = useMemo(() => typedMana(price), [price]);
+  const expiresAtMs = dateInputMs(expiresAt);
+  const invalidDate = !(expiresAtMs > now());
+  const short = amount !== null && balance.isSuccess && balance.data < amount;
+  // Only a balance read for this account and chain that covers the offer lets it go out: an unread one doesn't.
+  const covered = amount !== null && balance.isSuccess && balance.data >= amount;
+  // Held from the click, before the write's own state is drawn, so a second click can't start a second offer.
+  const sending = useRef(false);
+  const myOffersHref = `${shopPath("myItems")}?section=bids`;
+  const openMyOffers = useLinkClickHandler<HTMLAnchorElement>(myOffersHref);
+
+  const submit = () => {
+    if (!amount || !covered || invalidDate || write.busy || sending.current || !provider) return;
+    const target = subject.target;
+    sending.current = true;
+    const sent = write.run("Checking your MANA balance…", "Bid placed.", async (progress, review) => {
+      // The balance on screen may be half a minute old, and the dialog may have been open past the expiry.
+      const held = await qc.fetchQuery({ ...balanceRead, staleTime: 0 }).catch(() => {
+        throw new Error("We couldn't check your MANA balance. Nothing was sent.");
+      });
+      if (held < amount) throw new Error("You don't have enough MANA for this offer. Nothing was sent.");
+      if (!(expiresAtMs > now())) throw new Error("The expiration date has already passed. Nothing was sent.");
+      if (!review.live()) throw new ReviewEndedError("This offer changed before it was signed. Nothing was sent.");
+      // The wallet signs this bid and no other: the item, the MANA and the expiry confirmed here.
+      const confirmed = confirmIntent({
+        kind: "bid",
+        account: account ?? "",
+        chainId: target.chainId,
+        asset: "tokenId" in target ? { kind: "token", contract: target.contractAddress, tokenId: BigInt(target.tokenId) } : { kind: "item", contract: target.contractAddress, itemId: BigInt(target.itemId) },
+        priceWei: amount,
+        expiresAtMs,
+      });
+      const bound = intentProvider(provider, confirmed, () => review.live());
+      const trade = await placeBid({ provider: bound, review, target, priceWei: amount, expiresAtMs, onPhase: (phase) => progress(PHASE_TEXT[phase]) });
+      // The offer is out: the lists read again on their own, and a slow one doesn't hold the dialog.
+      void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
+      void qc.invalidateQueries({ queryKey: ["bids-by-address"] });
+      // The page under the dialog lists the offers from its own cache.
+      invalidateShopQueries('["activity-offers"');
+      invalidateShopQueries('["land-bids"');
+      return trade.id;
+    });
+    void sent.finally(() => {
+      sending.current = false;
+    });
+  };
+
+  const step: ShopSendOfferStep =
+    write.state.kind === "done"
+      ? { kind: "sent", myOffers: { href: myOffersHref, onClick: openMyOffers }, onContinue: onClose }
+      : isOwner
+        ? {
+            kind: "message",
+            message: (
+              <p role="alert" data-testid="shop-own-item">
+                You own {subject.name}, so you can&apos;t make an offer on it. Offers others make show up in My items.
+              </p>
+            ),
+          }
+        : !signs
+          ? { kind: "message", message: <BidGuidance subject={subject} amount={null} /> }
+          : block
+            ? { kind: "message", message: block }
+            : {
+                kind: "form",
+                network: manaNetwork(chainId),
+                price,
+                priceInUsd: manaInUsd(amount, rate),
+                // Kept as typed: dropping a character could turn one amount into another ("2,5" into 25).
+                onPrice: setPrice,
+                priceError: short ? "You don't have enough MANA." : amount === null ? priceProblem(price) : undefined,
+                expiresAt,
+                minExpiresAt: dateInputValue(tomorrow(now())),
+                onExpiresAt: setExpiresAt,
+                expiresAtError: expiresAt === "" ? "Choose an expiration date." : invalidDate ? "Choose a date after today." : undefined,
+                status: (
+                  <>
+                    <WriteStatus state={write.state} />
+                    {write.busy ? null : balance.isError ? (
+                      <Alert
+                        tone="error"
+                        control={
+                          <Button size="sm" variant="secondary" onClick={() => void balance.refetch()}>
+                            Try again
+                          </Button>
+                        }
+                      >
+                        We couldn&apos;t read your MANA balance, so the offer can&apos;t go out yet.
+                      </Alert>
+                    ) : balance.isPending ? (
+                      <p role="status">Checking your MANA balance…</p>
+                    ) : null}
+                  </>
+                ),
+                busy: write.busy,
+                amount: amount === null ? undefined : formatMana(amount, { group: true }),
+                canSend: covered && !invalidDate && !write.busy,
+                onSend: submit,
+              };
+
+  const notice =
+    step.kind === "form" ? (
+      <>
+        {!relayed ? <NetworkNotice chainId={chainId} /> : null}
+        {existing.isError ? <LoadFailure error={existing.error} what="Your existing bids" onRetry={() => void existing.refetch()} /> : null}
+        {mine > 0 ? (
+          <p role="status">
+            You already have {mine === 1 ? "a bid" : `${mine} bids`} on this item. A new bid does not replace it; cancel the old one from My items if you like.
+          </p>
+        ) : null}
+      </>
+    ) : null;
+
+  const creatorName = subject.creator ? creator?.name?.trim() || shortAddr(subject.creator) : null;
+  return (
+    <ShopSendOffer
+      item={{
+        name: subject.name,
+        image: subject.image,
+        rarity: cardRarity(subject.rarity),
+        creator: creatorName ? { name: creatorName, picture: creator?.picture ?? undefined } : undefined,
+        ...(subject.price?.kind === "credits"
+          ? { price: <ShopCreditsAmount credits={subject.price.credits} size={20} /> }
+          : subject.price
+            ? { price: <ShopManaAmount wei={subject.price.wei} chainId={chainId} size={20} />, priceInUsd: manaInUsd(subject.price.wei, rate) }
+            : {}),
+      }}
+      step={step}
+      balance={signs && balance.isSuccess ? <ShopManaAmount wei={balance.data} chainId={chainId} /> : undefined}
+      notice={notice}
+      onClose={onClose}
+    />
+  );
+}

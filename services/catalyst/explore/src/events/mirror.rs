@@ -332,7 +332,7 @@ async fn pass(
         // A replica still configured with the upstream after the cut-over
         // would write `origin = 'upstream'` rows nothing adopts again.
         tracing::warn!(
-            "event catalogue: adopted as this node's; the mirror writes nothing (unset EVENTS_MIRROR_UPSTREAM)"
+            "event catalogue: adopted as this node's; the mirror writes nothing (set EVENTS_MIRROR_UPSTREAM=false)"
         );
         return Ok(PassOutcome {
             adopted: true,
