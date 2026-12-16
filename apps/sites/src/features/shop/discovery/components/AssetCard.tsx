@@ -346,7 +346,7 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
           buyable ? (
             <Button
               className={styles.add}
-              variant="secondary"
+              variant="secondaryLight"
               size="md"
               contentLayout="center"
               startIcon={<ShopCart size={20} />}
