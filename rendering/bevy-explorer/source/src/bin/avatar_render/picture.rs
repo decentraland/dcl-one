@@ -108,7 +108,8 @@ pub fn target_image(images: &mut Assets<Image>, width: u32, height: u32) -> Hand
 
 /// A shot's camera: it draws `layer` to `target` as a texture camera does, with the engine's
 /// tonemapping, grading and bloom and a flat ambient; no light is spawned. `ambient_brightness` is
-/// the graphics settings' own.
+/// the graphics settings' own. With `is_active` false the camera draws nothing until it is turned
+/// on.
 pub fn shot_camera(
     target: Handle<Image>,
     projection: Projection,

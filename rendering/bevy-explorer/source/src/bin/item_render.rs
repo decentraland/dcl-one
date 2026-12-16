@@ -67,8 +67,9 @@
 //!
 //! The deadline is the only bound on a whole job. Frames run uncapped while the base avatar
 //! downloads, so a count of them passes in seconds on a fast machine and says nothing of how long
-//! the download has had. Once the avatar is built every wait has a frame bound of its own: a hold
-//! is `--settle-frames`, a probe 60 frames, a readback 60 frames.
+//! the download has had. Loading (the base avatar, the item and any pose or emote clip) is bounded
+//! by the deadline alone; after it every wait has a frame bound of its own: a hold is
+//! `--settle-frames`, a readback 60 frames, a probe 60 frames and one more readback.
 
 #[path = "avatar_render/picture.rs"]
 mod picture;
