@@ -308,7 +308,8 @@ function SettingsScreen() {
               <span className="shop-settings__address-full">{account}</span>
               <span className="shop-settings__address-short">{shortAddress(account)}</span>
             </div>
-            <CopyFeedback value={account} showTooltip={false} durationMs={1200} successAnnouncement="Address copied" errorAnnouncement="Couldn't copy the address">
+            {/* keyed: a copy of the wallet shown before never reads as one of this wallet */}
+            <CopyFeedback key={account} value={account} showTooltip={false} durationMs={1200} successAnnouncement="Address copied" errorAnnouncement="Couldn't copy the address">
               {(copy, state) => (
                 <Button variant="secondary" size="sm" leadingIcon={state === "copied" ? <GeneralCheck size={16} /> : <GeneralCopy size={16} />} onClick={copy}>
                   {state === "copied" ? "Copied" : state === "failed" ? "Couldn't copy" : "Copy address"}
