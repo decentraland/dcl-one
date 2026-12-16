@@ -827,9 +827,9 @@ pub fn spawn(jobs: &Jobs, credits: Credits, summary: DailySummary, writes_enable
                     ctx.progress(WRITES_DISABLED_MESSAGE);
                     return Ok(());
                 }
-                let outcome = summary
-                    .run_pass_on(&credits, now)
-                    .await
+                let outcome = ctx
+                    .interruptible(summary.run_pass_on(&credits, now))
+                    .await?
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
                 if let PassOutcome::Queued(day) = outcome {
                     ctx.progress(format!("queued the summary of {day}"));

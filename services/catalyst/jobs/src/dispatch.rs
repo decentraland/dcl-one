@@ -43,6 +43,17 @@ struct Route {
     failures: u32,
 }
 
+impl JobContext {
+    /// Stop a cancellation-safe delivery operation on shutdown or lease loss.
+    /// Only use this for work that can be dropped and safely retried.
+    pub async fn interruptible<T>(&self, work: impl Future<Output = T>) -> std::io::Result<T> {
+        self.cancel
+            .run_until_cancelled(work)
+            .await
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::Interrupted))
+    }
+}
+
 impl Jobs {
     /// Register a notification source or channel before starting the dispatcher.
     pub fn register_delivery<F, Fut>(&self, name: impl Into<String>, cfg: PeriodicCfg, body: F)
@@ -501,8 +512,8 @@ mod tests {
                         anyhow::bail!("previous failure");
                     }
                     tx.send(()).unwrap();
-                    ctx.cancel.cancelled().await;
-                    Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into())
+                    ctx.interruptible(std::future::pending::<()>()).await?;
+                    Ok(())
                 }
             },
         );

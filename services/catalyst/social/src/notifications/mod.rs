@@ -281,12 +281,12 @@ impl State {
             jobs.register_delivery(
                 "notification-broadcast-retention",
                 PeriodicCfg::every(Duration::from_secs(3600)).with_jitter(Duration::from_secs(60)),
-                move |_ctx| {
+                move |ctx| {
                     let store = store.clone();
                     async move {
-                        let pruned = store
-                            .prune_broadcasts(crate::shared::now_utc(), 100)
-                            .await?;
+                        let pruned = ctx
+                            .interruptible(store.prune_broadcasts(crate::shared::now_utc(), 100))
+                            .await??;
                         if pruned > 0 {
                             tracing::info!(pruned, "expired broadcasts pruned");
                         }

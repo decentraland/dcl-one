@@ -20,6 +20,13 @@ and move blocking computation to a blocking pool. On shutdown the
 dispatcher releases idle leases immediately and releases each remaining
 lease when its pass finishes, within the server's shutdown budget.
 
+A handler that stops cooperatively during shutdown returns an I/O error
+with `std::io::ErrorKind::Interrupted`. The dispatcher leaves the pass
+count, last error and failure count unchanged. Use `JobContext::interruptible`
+only for operations that are safe to drop and retry. A handler with
+external effects must finish the current effect and record its outcome
+before stopping at a safe boundary.
+
 ## Channels and delivery
 
 | Source | Decision and result |
