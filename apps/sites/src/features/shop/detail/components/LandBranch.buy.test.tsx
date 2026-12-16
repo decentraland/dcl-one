@@ -22,6 +22,12 @@ vi.mock("@/features/shop/market/purchase/executeOrder", async (importOriginal) =
   executeLegacyOrder: vi.fn(async () => `0x${"e".repeat(64)}`),
 }));
 
+const capability = vi.hoisted(() => ({ on: false }));
+vi.mock("@/features/shop/market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on, ethereumByEmailNow: () => capability.on }));
+vi.mock("@/features/shop/detail/components/EthereumPay", () => ({
+  default: ({ open, listing }: { open: boolean; listing: { tokenId: string; price: bigint } }) => (open ? <div data-testid="ethereum-pay">{`${listing.tokenId} for ${listing.price}`}</div> : null),
+}));
+
 const { PRICE } = vi.hoisted(() => ({ PRICE: "4000000000000000000000" }));
 vi.mock("@/features/shop/market/lib/trades", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../market/lib/trades")>();
@@ -216,5 +222,37 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
     expect(within(screen.getByTestId("bought")).getByTestId("land-buy")).toBeTruthy();
     await act(async () => {});
     expect(reads).toEqual(before);
+  });
+});
+
+describe("an email account on a LAND for sale", () => {
+  const page = () => {
+    const client = catalogClient("ok", { "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") ? { data: [parcel(BOUGHT)], total: 1 } : { data: [], total: 0 }), "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 } });
+    render(
+      <ShopHarness session="web2" client={client}>
+        <QueryClientProvider client={new QueryClient()}>
+          <LandBranch contractAddress={BOOK.land} tokenId={BOUGHT} viewer={BOOK.buyer} />
+        </QueryClientProvider>
+      </ShopHarness>,
+    );
+  };
+
+  afterEach(() => {
+    capability.on = false;
+  });
+
+  it("sees the price and no way to buy it while it can't send on Ethereum", async () => {
+    page();
+    expect(await screen.findByTestId("land-price")).toBeTruthy();
+    expect(screen.queryByTestId("land-buy")).toBeNull();
+  });
+
+  it("buys it from its own address where it can, and still sees no offer, rent nor manage", async () => {
+    capability.on = true;
+    page();
+    fireEvent.click(await screen.findByTestId("land-buy"));
+    expect(await screen.findByTestId("ethereum-pay")).toHaveTextContent(`${BOUGHT} for ${PRICE}`);
+    expect(screen.queryByTestId("order-buy")).toBeNull();
+    for (const id of ["make-offer", "land-rent", "land-manage"]) expect(screen.queryByTestId(id)).toBeNull();
   });
 });

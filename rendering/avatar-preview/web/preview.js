@@ -201,8 +201,9 @@ const nextId = (() => { let n = 0; return () => `p${++n}`; })();
 // it has (`apply`), so a controller call in between is dropped
 function command(cmd) {
   if (typeof preview_command !== 'function') return;
-  state.log(`-> ${JSON.stringify(cmd)}`);
-  preview_command(JSON.stringify(cmd));
+  const json = JSON.stringify(cmd);
+  state.log(`-> ${json}`);
+  preview_command(json);
 }
 
 function request(op, extra = {}) {
@@ -372,7 +373,7 @@ async function profileBodyShape(peer, profile) {
 // a representation for. Hosts pass emote items by urn (the shop does), and only the catalyst knows
 // what a urn names; a urn it does not answer for stays a wearable, as before.
 async function describe(peer, urns) {
-  const found = new Map(); // lowercased pointer -> { isEmote, category, bodyShapes }
+  const found = new Map(); // lowercased pointer -> { entity, isEmote, category, bodyShapes }
   if (!urns.length) return found;
   try {
     const response = await fetch(`${peer}/content/entities/active`, {
@@ -383,6 +384,7 @@ async function describe(peer, urns) {
       const isEmote = entity.type === 'emote';
       const data = isEmote ? entity.metadata?.emoteDataADR74 : entity.metadata?.data;
       const info = {
+        entity,
         isEmote,
         category: data?.category ?? null,
         bodyShapes: (data?.representations || []).flatMap((r) => r.bodyShapes || []),
@@ -623,6 +625,12 @@ async function resolveOutfit(o) {
   // locked to it when the item has no representation for the avatar's body shape
   const solo = modeOf(o) === 'marketplace' && !itemEmote && wearables.length === 1 ? wearables[0] : null;
   const locked = !!solo && !fits(solo);
+  // Only the explicit marketplace view can supply a published wearable. Drafts,
+  // profiles, custom peers and unsupported body shapes keep their own resolution.
+  if (marketplace && solo && !locked && !drafts.length && !o.peerUrl &&
+      solo.entity?.type === 'wearable' && solo.urn.startsWith('urn:decentraland:matic:collections-v2:')) {
+    outfit.resolved = { peer, entity: solo.entity };
+  }
   const worn = wearables.filter(fits);
   outfit.wearables = [...worn.map((i) => i.urn), ...outfit.wearables];
   outfit.requested = ownItems(own, named, worn);

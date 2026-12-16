@@ -56,6 +56,10 @@ alloy-consensus.workspace = true
 alloy-eips.workspace = true
 alloy-signer.workspace = true
 alloy-signer-local.workspace = true
+base64.workspace = true
+ring = "0.17.14"
+openssl = "0.10.81"
+x509-parser = { version = "0.18.1", features = ["verify"] }
 ts-rs = { workspace = true, optional = true }
 
 [features]
@@ -63,7 +67,6 @@ ts = ["dep:ts-rs", "catalyst-shared/ts", "catalyst-config/ts", "catalyst-storage
 test-support = ["catalyst-fed/test-support", "catalyst-shared/test-support", "catalyst-config/test-support", "catalyst-storage/test-support", "catalyst-price/test-support", "catalyst-chain-index/test-support", "catalyst-land-authz/test-support", "catalyst-content/test-support"]
 
 [dev-dependencies]
-base64.workspace = true
 catalyst-shared = { path = "../shared", features = ["test-support"] }
 catalyst-config = { path = "../config", features = ["test-support"] }
 catalyst-storage = { path = "../storage", features = ["test-support"] }
@@ -78,6 +81,7 @@ tokio = { workspace = true, features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 tracing-subscriber.workspace = true
 alloy = { version = "2", default-features = false, features = ["std", "signer-local"] }
+rcgen = "0.14.10"
 
 [lints]
 workspace = true

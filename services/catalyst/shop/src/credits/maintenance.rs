@@ -33,6 +33,9 @@ pub(crate) static TICK_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
     format!("WITH {}, purged AS (
         DELETE FROM credits.captcha_challenges WHERE ctid = ANY (ARRAY(
             SELECT ctid FROM credits.captcha_challenges WHERE expires_at < $2 ORDER BY expires_at LIMIT $3)) RETURNING 1),
+        notices_purged AS (
+        DELETE FROM credits.iap_notifications WHERE ctid = ANY (ARRAY(
+            SELECT ctid FROM credits.iap_notifications WHERE signed_at < $5 ORDER BY signed_at LIMIT $3)) RETURNING 1),
         routes_purged AS (
         DELETE FROM credits.name_routes WHERE ctid = ANY (ARRAY(
             SELECT ctid FROM credits.name_routes
@@ -71,6 +74,7 @@ pub async fn run_once(credits: &Credits) -> Result<(), ApiError> {
         .bind(now - CAPTCHA_PURGE_AFTER)
         .bind(CAPTCHA_PURGE_BATCH)
         .bind(credits.usage_chain)
+        .bind(now - chrono::Duration::seconds(super::apple::NOTIFICATION_RECORD_SECS))
         .fetch_one(&credits.pool)
         .await?;
     let expired: i64 = row.get("expired");

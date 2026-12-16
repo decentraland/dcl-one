@@ -27,11 +27,11 @@ import { approveCallData, checkSendIntent, resetCallData, stepsOf, venueCallData
 import { ReviewEndedError } from "@shop/model/review";
 import { newAttemptId } from "@web-core/web-lock";
 import { ERC20_ABI } from "@shop/market/lib/contracts";
-import { broadcast, callAt, estimateGasAt, headAtLeast, isRevert, onceBlockIsThere, pendingNonce, type BroadcastOutcome, type Sleep } from "./chain";
+import { broadcast, callAt, estimateGasAt, headAtLeast, isRevert, onceBlockIsThere, type BroadcastOutcome, type Sleep } from "./chain";
 import { withDeadline } from "./deadline";
 import { SendLockUnavailableError, type SendLock } from "./lock";
 import { minedFloor, onChain, recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
-import { resolveRecords, standingOf, type Standing } from "./resolve";
+import { nonceFor, resolveRecords } from "./resolve";
 import type { SignerFactory } from "./thirdweb";
 import { ethereumMana, intentPurchaseKey, isUsdPegged, pairedCause, venueState } from "./venue";
 
@@ -156,7 +156,7 @@ export function createEthereumSender(deps: SenderDeps) {
       const block = await readable(() => headAtLeast(chainId, minedFloor(mine, purchase), deps.sleep));
       if (block === null) throw new SendRefusedError("unreadable");
       if (step === order[0] && step !== "buy") {
-        const state = await venueState(intent.venue, chainId, block, now);
+        const state = await venueState(intent.venue, chainId, block, now, deps.sleep);
         if (state.kind === "ended") throw new SendRefusedError("simulation", pairedCause(state.cause, intent.venue));
         if (state.kind === "unknown") throw new SendRefusedError("unreadable");
       }
@@ -170,7 +170,7 @@ export function createEthereumSender(deps: SenderDeps) {
       try {
         estimate = await onceBlockIsThere(() => estimateGasAt(chainId, call, block), deps.sleep);
       } catch (e) {
-        const state = await venueState(intent.venue, chainId, block, now);
+        const state = await venueState(intent.venue, chainId, block, now, deps.sleep);
         if (state.kind === "ended") throw new SendRefusedError("simulation", pairedCause(state.cause, intent.venue));
         // Only a revert says the step wouldn't go through: a node that didn't answer says nothing of it.
         throw new SendRefusedError(isRevert(e) ? "simulation" : "unreadable");
@@ -239,30 +239,14 @@ async function readable<T>(read: () => Promise<T>): Promise<T> {
   }
 }
 
-/**
- * The nonce a step of `purchase` is sent at: the account's next one, past the steps of its own that the node knows. A
- * step it doesn't know leaves a gap nothing above can be mined over, so while one may still be reaching it nothing is
- * sent, and once it is lost its nonce is the one used. The same purchase may only take the place of its own lost step.
- */
+/** The nonce a step of `purchase` is sent at (`nonceFor`), looked for again while an earlier step may be reaching the node. */
 async function nextNonce(account: string, chainId: EthereumChainId, all: readonly SendRecord[], purchase: string, deps: Pick<SenderDeps, "now" | "sleep">): Promise<number> {
-  const here = all.filter((r) => onChain(r, chainId));
-  const open = here.filter(unresolved);
-  // A node that lags behind a mined step of ours still counts its nonce as free.
-  const used = here.reduce((next, r) => (unresolved(r) || r.outcome === "refused" ? next : Math.max(next, r.nonce + 1)), 0);
-  let next = 0;
-  let standings: Standing[] = [];
   for (let tries = 1; ; tries++) {
-    next = Math.max(await pendingNonce(chainId, account), used);
-    standings = await Promise.all(open.map((r) => standingOf(chainId, r, next, deps.now())));
-    if (!standings.includes("reaching")) break;
-    if (tries >= REACHING_TRIES) throw new SendRefusedError("pending");
+    const found = await nonceFor(chainId, account, all, purchase, deps.now());
+    if (found.kind === "free") return found.nonce;
+    if (found.kind === "taken" || tries >= REACHING_TRIES) throw new SendRefusedError("pending");
     await deps.sleep(REACHING_WAIT_MS);
   }
-  const taken = new Set(open.filter((_, i) => standings[i] === "known").map((r) => r.nonce));
-  let nonce = next;
-  while (taken.has(nonce)) nonce++;
-  if (open.some((r, i) => r.purchase === purchase && (standings[i] !== "lost" || r.nonce !== nonce))) throw new SendRefusedError("pending");
-  return nonce;
 }
 
 /** The account's records with every unresolved one read again; what changed is written back. Kept nowhere, none is sent. */

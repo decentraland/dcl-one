@@ -2,7 +2,7 @@
 // (an L1 resale, a LAND parcel, an Estate with the fingerprint read on open), a signed trade, or a NAME. From it come the
 // venue the guard checks (`@shop/market/lib/sendIntent`), the key its records are kept under, and the reads that tell,
 // before anything is sent, whether the venue would still sell: a cause is given only on positive evidence.
-import { encodeAbiParameters, hashTypedData, keccak256, parseAbi, type Hex } from "viem";
+import { encodeAbiParameters, hashTypedData, keccak256, parseAbi, type Abi, type Hex } from "viem";
 
 import type { ShopEthereumItem, ShopEthereumRefusal, ShopEthereumStep } from "@dcl/one-ui";
 import { withCapHeadroom, type ManaWei } from "@shop/model/money";
@@ -12,7 +12,7 @@ import { ERC721_ABI, LEGACY_MARKETPLACE, manaToken, marketplaceForTrade } from "
 import { registrarAbi } from "@shop/names/name";
 import type { EthereumChainId, EthereumPurchaseIntent, EthereumVenue, OnChainTrade } from "@shop/market/lib/sendIntent";
 import { OFFCHAIN_MARKETPLACE_TYPES, onChainTrade, TRADE_ASSET, tradeDomain, type Trade } from "../lib/trades";
-import { callAt } from "./chain";
+import { callAt, onceBlockIsThere, type Sleep } from "./chain";
 
 /** A legacy order as the item page holds it. */
 export type LegacyOrderInput = { contractAddress: string; tokenId: string; price: string; chainId: number; marketplaceAddress?: string | null };
@@ -207,42 +207,44 @@ export function tradeSignatureKeys(trade: OnChainTrade, marketplace: string, cha
  */
 export type VenueState = { kind: "live" } | { kind: "ended"; cause: ShopEthereumRefusal | null } | { kind: "unknown" };
 
-export async function venueState(venue: EthereumVenue, chainId: EthereumChainId, block: bigint, nowMs: number): Promise<VenueState> {
+export async function venueState(venue: EthereumVenue, chainId: EthereumChainId, block: bigint, nowMs: number, sleep: Sleep): Promise<VenueState> {
+  // Any of the nodes behind the RPC may answer, and one that lags doesn't have the block yet.
+  const at = (call: { address: string; abi: Abi; functionName: string; args?: readonly unknown[] }) => onceBlockIsThere(() => callAt(chainId, block, call as never), sleep);
   const nowSeconds = BigInt(Math.floor(nowMs / 1000));
   try {
     switch (venue.kind) {
       case "legacy": {
-        const [, seller, , price, expiresAt] = (await callAt(chainId, block, {
+        const [, seller, , price, expiresAt] = (await at({
           address: venue.marketplace,
           abi: LEGACY_ORDER_ABI,
           functionName: "orderByAssetId",
           args: [venue.nft, venue.tokenId],
         })) as readonly [Hex, string, string, bigint, bigint];
         if (/^0x0{40}$/i.test(seller) || price !== venue.price || expiresAt <= nowSeconds) return { kind: "ended", cause: "listing-ended" };
-        const owner = (await callAt(chainId, block, { address: venue.nft, abi: ERC721_ABI, functionName: "ownerOf", args: [venue.tokenId] })) as string;
+        const owner = (await at({ address: venue.nft, abi: ERC721_ABI, functionName: "ownerOf", args: [venue.tokenId] })) as string;
         if (owner.toLowerCase() !== seller.toLowerCase()) return { kind: "ended", cause: "listing-ended" };
         if (venue.fingerprint === null) return { kind: "live" };
-        const same = (await callAt(chainId, block, { address: venue.nft, abi: ESTATE_REGISTRY_ABI, functionName: "verifyFingerprint", args: [venue.tokenId, venue.fingerprint] })) as boolean;
+        const same = (await at({ address: venue.nft, abi: ESTATE_REGISTRY_ABI, functionName: "verifyFingerprint", args: [venue.tokenId, venue.fingerprint] })) as boolean;
         return same ? { kind: "live" } : { kind: "ended", cause: "listing-ended" };
       }
       case "trade": {
         const trade = venue.trade;
         const keys = tradeSignatureKeys(trade, venue.marketplace, chainId);
-        const read = (functionName: "paused" | "contractSignatureIndex") => callAt(chainId, block, { address: venue.marketplace, abi: TRADES_STATE_ABI, functionName });
+        const read = (functionName: "paused" | "contractSignatureIndex") => at({ address: venue.marketplace, abi: TRADES_STATE_ABI, functionName });
         const slot = (functionName: "cancelledSignatures" | "signatureUses") =>
-          Promise.all(keys.map((key) => callAt(chainId, block, { address: venue.marketplace, abi: TRADES_STATE_ABI, functionName, args: [key] })));
+          Promise.all(keys.map((key) => at({ address: venue.marketplace, abi: TRADES_STATE_ABI, functionName, args: [key] })));
         // An Estate still holds what its seller signed for: the marketplace refuses it otherwise.
         const whole =
           venue.nft.contract.toLowerCase() === landNetwork(chainId).estate.toLowerCase()
-            ? callAt(chainId, block, { address: venue.nft.contract, abi: ESTATE_REGISTRY_ABI, functionName: "verifyFingerprint", args: [venue.nft.tokenId, trade.sent[0]!.extra] })
+            ? at({ address: venue.nft.contract, abi: ESTATE_REGISTRY_ABI, functionName: "verifyFingerprint", args: [venue.nft.tokenId, trade.sent[0]!.extra] })
             : true;
         const [paused, cancelled, uses, contractIndex, signerIndex, owner, same] = (await Promise.all([
           read("paused"),
           slot("cancelledSignatures"),
           slot("signatureUses"),
           read("contractSignatureIndex"),
-          callAt(chainId, block, { address: venue.marketplace, abi: TRADES_STATE_ABI, functionName: "signerSignatureIndex", args: [trade.signer] }),
-          callAt(chainId, block, { address: venue.nft.contract, abi: ERC721_ABI, functionName: "ownerOf", args: [venue.nft.tokenId] }),
+          at({ address: venue.marketplace, abi: TRADES_STATE_ABI, functionName: "signerSignatureIndex", args: [trade.signer] }),
+          at({ address: venue.nft.contract, abi: ERC721_ABI, functionName: "ownerOf", args: [venue.nft.tokenId] }),
           whole,
         ])) as readonly [boolean, readonly boolean[], readonly bigint[], bigint, bigint, string, boolean];
         if (uses.some((used) => used >= trade.checks.uses)) return { kind: "ended", cause: "sold" };
@@ -255,7 +257,7 @@ export async function venueState(venue: EthereumVenue, chainId: EthereumChainId,
       }
       case "name": {
         const registrar = landNetwork(chainId).nameRegistrar;
-        const available = (await callAt(chainId, block, { address: registrar, abi: registrarAbi, functionName: "available", args: [venue.name] })) as boolean;
+        const available = (await at({ address: registrar, abi: registrarAbi, functionName: "available", args: [venue.name] })) as boolean;
         return available ? { kind: "live" } : { kind: "ended", cause: "name-taken" };
       }
     }

@@ -72,6 +72,17 @@
 //! | The manager allows the executor | `allowCustomExternalCall(<executor>, 0xfd165a73, true)` by the manager's admin |
 //! | The executor serves the manager | its `creditsManager()` is the manager, its `executor()` the pinned periphery, unpaused, funded with MANA for the fee buffers |
 //!
+//! The registry entry also tells the CreditUsed index to read the executor's
+//! logs, and the settlement that a NAME's credit used without one was spent
+//! elsewhere (`settlement::SPENT_ELSEWHERE`). So the entry changes only while no
+//! route is live:
+//!
+//! - **to add it,** deploy it to every process that runs the index with
+//!   `CREDITS_NAME_ROUTE_RECOVERY` unset, and set that only then. A window read
+//!   by a process without the entry has no `Executed` to show for a route;
+//! - **to change or remove it,** unset `CREDITS_NAME_ROUTE_RECOVERY` first and
+//!   wait until the index has folded past the last route's expiry.
+//!
 //! The gate reads the on-chain facts before anything is quoted, stored or
 //! signed, and keeps the answer for a minute. `CREDITS_NAME_ROUTE_MAX_OVERHEAD_MANA`
 //! (40) caps the MANA a route may take over the NAME price and

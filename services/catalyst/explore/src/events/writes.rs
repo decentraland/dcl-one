@@ -430,7 +430,12 @@ pub async fn create_event(
             .map(str::to_owned);
         data.insert(
             "url".to_string(),
-            json!(super::metadata::jump_in_url(server.as_deref(), x, y)),
+            json!(super::metadata::jump_in_url(
+                &state.settings.jump_in_site_url,
+                server.as_deref(),
+                x,
+                y
+            )),
         );
     }
     let mut schema_body = data.clone();
@@ -468,13 +473,14 @@ pub async fn create_event(
             "Poster uploads are unavailable because this node has no blob store configured",
         ));
     }
-    let id = moderation::create_as(
+    let id = moderation::create_with_url_source(
         &state.pool,
         &event,
         &signer,
         &signer,
         &state.settings,
         Some(&state.places),
+        !has_custom_url,
     )
     .await?;
     // createEvent.ts:235-270: the answer is the object the route built
@@ -948,14 +954,12 @@ async fn update_event(
             );
         }
     }
-    // updateEvent.ts:238-243: an empty or generated url follows the location.
-    // The stored custom url is kept as the merged attribute (upstream's pick
-    // left it out of the owner's merge and regenerated it; the documented
-    // rule is "regenerated when empty or under JUMP_IN_SITE_URL").
+    // Retain the stored URL when the editor did not replace it.
     if !updated.contains_key("url") {
         pick(&before, &["url"], &mut updated);
     }
-    super::metadata::refresh_target(&mut updated, &before);
+    normalize_integers(&mut updated);
+    super::metadata::refresh_target(&state.settings.jump_in_site_url, &mut updated, &before);
     let body_has = |key: &str| body.contains_key(key);
     // dcl-one's own provenance: an explicit poster stops the generated refresh.
     if body_has("image") && body.get("image") != before.get("image") {
@@ -966,7 +970,6 @@ async fn update_event(
     // posters are router-local paths here (`/poster/<file>`, the default
     // asset); the schema sees them on the events mount, as the reads answer
     // them. A stored interval of 0 (an older local document) is upstream's 1.
-    normalize_integers(&mut updated);
     if updated
         .get("recurrent_interval")
         .is_none_or(|v| v.is_null() || v.as_i64() == Some(0))
@@ -975,6 +978,7 @@ async fn update_event(
     }
     let mut echo = updated.clone();
     echo.remove("_image_source");
+    echo.remove(super::metadata::JUMP_URL_SOURCE);
     absolute_schema_posters(&mut echo, &state.settings);
     validate::validate(
         &validate::NEW_EVENT_BODY,
@@ -1122,7 +1126,6 @@ async fn update_event(
         &mut tx,
         &mut raw,
         Some(&before),
-        false,
         &state.settings.events_base_url,
         Some(&state.places),
     )
@@ -3302,16 +3305,13 @@ mod tests {
         let second_place = format!("event-place-{}", uuid::Uuid::new_v4());
         sqlx::query("INSERT INTO explore.place (id,base_position,title,raw) VALUES ($1,'41,42','Known scene','{\"positions\":[\"41,42\"],\"title\":\"Known scene\",\"estate_id\":\"known-estate\",\"estate_name\":\"Known estate\",\"image\":\"https://cdn.example.org/scene.png\"}'),($2,'43,44','Other scene','{\"positions\":[\"43,44\"],\"title\":\"Other scene\"}')")
             .bind(&first_place).bind(&second_place).execute(&pool).await.unwrap();
+        let settings = Settings {
+            user_writes_enabled: true,
+            jump_in_site_url: "https://node.example.org/gateway/jump".into(),
+            ..Settings::for_tests()
+        };
         let app = router(Arc::new(
-            ExploreState::new(
-                pool.clone(),
-                Settings {
-                    user_writes_enabled: true,
-                    ..Settings::for_tests()
-                },
-                None,
-            )
-            .with_storage(storage),
+            ExploreState::new(pool.clone(), settings, None).with_storage(storage),
         ));
         let (poster, _, _) = upload_native_poster(&pool, &app, false, None).await;
         let mut event = new_event();
@@ -3323,6 +3323,10 @@ mod tests {
         assert_eq!(created["data"]["user_name"], "Known Creator");
         assert_eq!(created["data"]["scene_name"], "Known scene");
         assert_eq!(created["data"]["estate_id"], "known-estate");
+        assert_eq!(
+            created["data"]["url"],
+            "https://node.example.org/gateway/jump/events?position=41%2C42"
+        );
         assert_eq!(
             created["data"]["image"],
             "https://api.decentraland.org/v1/estates/known-estate/map.png",
@@ -3364,9 +3368,122 @@ mod tests {
         );
         assert_eq!(
             moved["data"]["url"],
-            "https://decentraland.org/jump/events?position=43%2C44"
+            "https://node.example.org/gateway/jump/events?position=43%2C44"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn generated_event_url_follows_a_move_after_gateway_change() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        ensure_profile(&pool).await;
+        let old = router(Arc::new(ExploreState::new(
+            pool.clone(),
+            Settings {
+                user_writes_enabled: true,
+                jump_in_site_url: "https://old.example.org/jump".into(),
+                ..Settings::for_tests()
+            },
+            None,
+        )));
+        let (status, created) = call(
+            &old,
+            "POST",
+            "/api/events",
+            Some("signed"),
+            Some(new_event()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let old_url = "https://old.example.org/jump/events?position=10%2C-20";
+        assert_eq!(created["data"]["url"], old_url);
+        assert!(
+            created["data"]
+                .get(super::super::metadata::JUMP_URL_SOURCE)
+                .is_none()
+        );
+        let path = format!("/api/events/{}", created["data"]["id"].as_str().unwrap());
+        let current = router(Arc::new(ExploreState::new(
+            pool,
+            Settings {
+                user_writes_enabled: true,
+                operator_writes_enabled: true,
+                events_admin_token: Some("admin-test".into()),
+                jump_in_site_url: "https://current.example.org/jump".into(),
+                ..Settings::for_tests()
+            },
+            None,
+        )));
+        let (status, edited) = call(
+            &current,
+            "PATCH",
+            &path,
+            Some("signed"),
+            Some(json!({"name":"Renamed event"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{edited}");
+        assert_eq!(edited["data"]["url"], old_url);
+        let (status, moved) = call(
+            &current,
+            "PATCH",
+            &path,
+            Some("signed"),
+            Some(json!({"x":20})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{moved}");
+        assert_eq!(
+            moved["data"]["url"],
+            "https://current.example.org/jump/events?position=20%2C-20"
+        );
+
+        let custom_url = "https://current.example.org/jump/events?position=21%2C-20";
+        let (status, replaced) = call(
+            &current,
+            "PATCH",
+            &path,
+            Some("admin-test"),
+            Some(json!({"x":21,"url":custom_url})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{replaced}");
+        let (status, moved_again) = call(
+            &current,
+            "PATCH",
+            &path,
+            Some("signed"),
+            Some(json!({"x":22})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{moved_again}");
+        assert_eq!(moved_again["data"]["url"], custom_url);
+
+        let custom_url = "https://current.example.org/jump/events?position=10%2C-20";
+        let mut explicit = new_event();
+        explicit["url"] = json!(custom_url);
+        let (status, created) = call(
+            &current,
+            "POST",
+            "/api/events",
+            Some("signed"),
+            Some(explicit),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let path = format!("/api/events/{}", created["data"]["id"].as_str().unwrap());
+        let (status, moved) = call(
+            &current,
+            "PATCH",
+            &path,
+            Some("signed"),
+            Some(json!({"x":23})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{moved}");
+        assert_eq!(moved["data"]["url"], custom_url);
     }
 
     #[tokio::test]
