@@ -79,6 +79,8 @@ export type ShopEthereumSendProps = {
   busy?: boolean
   /** `fee-moved` only, when the ETH doesn't cover the new fee: get more (Buy ETH). Without it the warning offers nothing. */
   onBuyEth?: () => void
+  /** ETH bought by card is on its way: that button says View status. */
+  ethOnItsWay?: boolean
   /** `fee-moved` only: the listing isn't the one that was confirmed, so the new fee can't be. The screen says so. */
   changed?: boolean
   /**
@@ -196,6 +198,7 @@ function Body({
   onConfirmFee,
   busy,
   onBuyEth,
+  ethOnItsWay,
   changed,
   onTryAgain,
   onCheckAgain,
@@ -270,7 +273,7 @@ function Body({
             control={
               onBuyEth ? (
                 <Button size="sm" variant="secondary" onClick={onBuyEth}>
-                  Buy ETH
+                  {ethOnItsWay ? 'View status' : 'Buy ETH'}
                 </Button>
               ) : undefined
             }

@@ -48,8 +48,13 @@ it sends nothing.
 
 ## Consequences
 
-- The buyer needs ETH for the network fee, and the site doesn't sell ETH. The
-  dialog shows the address to send it to.
+- The buyer needs ETH for the network fee, and most email accounts have none.
+  The dialog sells it by card through Transak, as it sells MANA, where the node
+  has Transak's settings. It also shows the address to send it to.
+- An ETH order is kept apart from a MANA one, under a key of its own, so neither
+  is read as the other. The dialog says that ETH arrived only when the node's
+  read of the order says so: a node that doesn't sell ETH ignores the request
+  and sells MANA.
 - Switching the flag off stops new transactions, also in an open dialog, which
   keeps the last state it showed. A page opened after that shows nothing of a
   purchase already sent, which can still go through on Ethereum.

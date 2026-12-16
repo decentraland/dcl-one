@@ -10,12 +10,14 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { landCategoryOf } from "@shop/land/contracts";
 import { readEstateFingerprint } from "@shop/land/estate";
+import type { TransakCurrency } from "@shop/checkout/lib/transak";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import type { ManaWei } from "@shop/model/money";
 import { landChainId } from "@/data/lib/shop/land-chain";
 import { useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import BuyManaModal from "../../mana/BuyManaModal";
 import { useBuyManaByCard } from "../../mana/useBuyManaByCard";
+import { useBuyManaPending } from "../../mana/useBuyManaPending";
 import { useEthereumByEmail } from "../../market/ethereum/capability";
 import { useEthereumPurchase, type EthereumPurchaseEnv, type EthereumPurchaseView } from "../../market/ethereum/useEthereumPurchase";
 import { venueOf, type EthereumPurchase } from "../../market/ethereum/venue";
@@ -77,6 +79,57 @@ export default function EthereumPay({ open, ...props }: EthereumPayProps) {
       onMyItems={props.onMyItems}
     />
   );
+}
+
+/**
+ * Buying by card what the purchase is short of, MANA or ETH: the dialog to show, if any, and what opens it. An order
+ * already on its way opens on its status, so nobody pays twice, and the purchase's funds are read again once an order
+ * ends or its dialog closes. `free`: the purchase's own screen can give way to the dialog.
+ */
+function useFunding({ account, free, refresh }: { account: string | null; free: boolean; refresh: () => void }) {
+  const byCard = useBuyManaByCard();
+  const mana = useBuyManaPending(account);
+  const eth = useBuyManaPending(account, { currency: "ETH" });
+  const orders = { MANA: mana, ETH: eth };
+  // The account the dialog was opened for: another one closes it.
+  const [buying, setBuying] = useState<{ account: string; currency: TransakCurrency } | null>(null);
+  if (buying && buying.account !== account) setBuying(null);
+
+  const onItsWay = [mana.pending?.orderId, eth.pending?.orderId].filter(Boolean).join();
+  const before = useRef(onItsWay);
+  useEffect(() => {
+    const ended = before.current !== "" && before.current !== onItsWay;
+    before.current = onItsWay;
+    if (ended && free) refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per order that ends
+  }, [onItsWay]);
+
+  const buy = (currency: TransakCurrency) => {
+    if (byCard !== "on" || !account) return undefined;
+    return () => (orders[currency].pending ? orders[currency].viewStatus() : setBuying({ account, currency }));
+  };
+  // An end that was followed here comes first: it says what happened to money already paid.
+  const currency = eth.dialog ? "ETH" : mana.dialog ? "MANA" : buying?.currency;
+  let dialog = null;
+  if (free && account && currency) {
+    const resume = orders[currency].dialog ?? undefined;
+    dialog = (
+      <BuyManaModal
+        key={resume ? `${currency}:${resume.orderId}:${resume.end?.outcome ?? "follow"}` : currency}
+        account={account}
+        currency={currency}
+        network={resume?.network ?? "ethereum"}
+        resume={resume}
+        unpaidToIntro
+        onClose={() => {
+          orders[currency].closeDialog();
+          setBuying(null);
+          refresh();
+        }}
+      />
+    );
+  }
+  return { dialog, onBuyMana: buy("MANA"), onBuyEth: buy("ETH"), onItsWay: { mana: mana.pending !== null, eth: eth.pending !== null } };
 }
 
 /**
@@ -155,8 +208,12 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
   if (capable && view.send) last.current = view;
 
   const [reviewing, setReviewing] = useState(false);
-  const [buyingMana, setBuyingMana] = useState(false);
-  const byCard = useBuyManaByCard();
+  // Only from the checks, or where the network fee moved past the ETH there is: never over a purchase being sent.
+  const funding = useFunding({
+    account: open && capable ? account : null,
+    free: view.send ? view.send.kind === "fee-moved" : !(reviewing && view.review),
+    refresh: view.refresh,
+  });
   const wait = () => {
     if (!view.mustStayOpen) onClose();
   };
@@ -172,6 +229,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
     return <ShopEthereumNotice reason="unsupported" onClose={onClose} />;
   // Nothing was sent: with a step gone through, the failed screen says what it cost.
   if (view.historyBlocked && view.send?.kind === "failed" && view.send.steps.every((step) => step.state === "waiting")) return <ShopEthereumNotice reason="history" onRetry={view.refresh} onClose={onClose} />;
+  if (funding.dialog) return funding.dialog;
   if (view.send)
     return (
       <ShopEthereumSend
@@ -181,6 +239,8 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
         busy={view.busy}
         changed={changed}
         onConfirmFee={view.confirmFee}
+        onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
+        ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={reading ? undefined : (view.tryAgain ?? undefined)}
         onCheckAgain={view.send.kind !== "unconfirmed" ? undefined : reading ? listed.retry : view.tryAgain ? undefined : view.refresh}
         onMyItems={onMyItems}
@@ -200,23 +260,14 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
         onClose={wait}
       />
     );
-  if (buyingMana && account)
-    return (
-      <BuyManaModal
-        account={account}
-        network="ethereum"
-        onClose={() => {
-          setBuyingMana(false);
-          view.refresh();
-        }}
-      />
-    );
   return (
     <ShopEthereumChecks
       subject={subject}
       funds={purchase === null ? "checking" : view.funds}
       address={account ?? undefined}
-      onBuyMana={byCard === "on" ? () => setBuyingMana(true) : undefined}
+      onBuyMana={funding.onBuyMana}
+      onBuyEth={funding.onBuyEth}
+      onItsWay={funding.onItsWay}
       onContinue={() => setReviewing(true)}
       onRetry={view.refresh}
       onClose={onClose}
