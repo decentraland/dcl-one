@@ -382,11 +382,12 @@ async fn baseline_pulse_startup_fallback_preserves_room_flow() {
     wait_for(|| fixture.state.statistics.core_status().0).await;
     assert_eq!(
         fixture.state.statistics.core_status().1,
-        0,
-        "discovery advertises native board load; bridge-only topology has no native transport peer"
+        1,
+        "the total counts the bridged wallet's native session, in any realm (D3)"
     );
     assert_eq!(fixture.get("/core-status").await["healthy"], true);
-    fixture.advertised(true, 0, 0).await;
+    // The native session has no Genesis parcel, so it counts without a parcel entry.
+    fixture.advertised(true, 1, 0).await;
     // Close drains the configured owner/session rather than manufacturing a board removal.
     // Online status follows the native session, which ends on its own, not the socket.
     socket.close(None).await.unwrap();
