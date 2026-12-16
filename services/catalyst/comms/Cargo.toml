@@ -84,7 +84,7 @@ catalyst-testing = { path = "../testing" }
 tokio = { workspace = true, features = ["test-util"] }
 alloy = { version = "2", default-features = false, features = ["std", "signer-local"] }
 tokio-tungstenite.workspace = true
-proptest = "1.11.0"
+proptest = { version = "1.11.0", default-features = false, features = ["std"] }
 rcgen = "0.14.10"
 
 [lints]

@@ -126,7 +126,7 @@ dcl-scene-cli = { path = "../../apps/dcl-scene-cli" }
 tokio = { version = "1", features = ["full"] }
 axum = { version = "0.8", features = ["multipart", "ws"] }
 tower-http = { version = "0.7", features = ["cors", "trace", "timeout", "fs", "normalize-path"] }
-sqlx = { version = "0.9.1", features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "json", "chrono", "macros", "uuid"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "json", "chrono", "derive", "uuid"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 chrono = { version = "0.4", features = ["serde"] }
@@ -322,11 +322,8 @@ debug = "line-tables-only"
 debug = false
 opt-level = 1
 
-# These crates run in build scripts and procedural macros during a node build.
-[profile.dev.package.cc]
-opt-level = 0
-
-[profile.dev.package.syn]
+# Build scripts and proc-macros run once during compilation; skip O1 on all of them.
+[profile.dev.build-override]
 opt-level = 0
 
 # The scene CLI is one binary people download: its symbol table is 13 MB of a
