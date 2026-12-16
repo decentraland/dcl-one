@@ -4,11 +4,13 @@
 
 import { ShopManaMark as ManaMark, useCurrencyName, useCurrencyTipsOn } from "@dcl/one-ui";
 import accessibility from "../ShopAccessibility.module.css";
-import { formatMana, manaWei, type ManaWei } from "@shop/model/money";
+import { formatMana, type ManaWei } from "@shop/model/money";
 import "./land.css";
 
+/** Any amount, even one over what a contract takes: this only prints it, and a listing may carry one. A negative one is none. */
 export function manaText(wei: bigint | string): string {
-  return formatMana(manaWei(typeof wei === "string" ? BigInt(wei) : wei) as ManaWei, { group: true });
+  const amount = typeof wei === "string" ? BigInt(wei) : wei;
+  return amount < 0n ? "\u2014" : formatMana(amount as ManaWei, { group: true });
 }
 
 /**

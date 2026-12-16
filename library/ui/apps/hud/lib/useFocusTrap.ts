@@ -15,9 +15,29 @@ function tabbable(root: HTMLElement): HTMLElement[] {
 
 /** The active traps, the last activated on top. */
 const traps: HTMLElement[] = []
+/** What each trap gives the focus back to when it closes: what had it when the trap first took it, and the trap
+ *  that control sits in. A trap that steps down under a newer one (a popup opened from inside it) keeps its entry, so
+ *  the newer trap records the control that opened it, and the lower one still returns to its own opener at the end.
+ *  When that control has gone by the time the newer trap closes (the lower popup closed with it or before it), the
+ *  focus goes to the lower trap's own opener, and so on down. */
+const openers = new WeakMap<HTMLElement, { el: Element | null; within: HTMLElement | null }>()
+
+/** The trap `el` sits in: its nearest ancestor that has taken the focus as a trap. */
+function trapOf(el: Element | null): HTMLElement | null {
+  for (let at = el?.parentElement ?? null; at != null; at = at.parentElement) if (openers.has(at)) return at
+  return null
+}
+
+/** The first opener in the chain from `root` that is still in the page. */
+function liveOpener(root: HTMLElement): HTMLElement | null {
+  for (let entry = openers.get(root); entry != null; entry = entry.within == null ? undefined : openers.get(entry.within)) {
+    if (entry.el instanceof HTMLElement && entry.el.isConnected) return entry.el
+  }
+  return null
+}
 
 /** While `active`, trap focus inside `ref`: focus it on activate, cycle Tab/Shift+Tab within it, and
- *  restore focus to the previously-focused element on deactivate. No-op while `ref` is unmounted.
+ *  restore focus to the previously-focused element when it closes. No-op while `ref` is unmounted.
  *  Only focus on the element or inside it is cycled: an upper dialog (a popup over it) keeps its own.
  *  A focus that fell to the page (a pointer press that released it, a control that went away) belongs to
  *  no trap, so the top one watches that Tab: the browser moves on from where the focus was, which is
@@ -27,9 +47,13 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active: boolean
   useEffect(() => {
     const root = ref.current
     if (!active || !root) return
-    const prev = document.activeElement
+    if (!openers.has(root)) {
+      const el = document.activeElement
+      openers.set(root, { el, within: trapOf(el) })
+    }
     traps.push(root)
-    root.focus()
+    // back on top after a newer trap closed, the focus that one gave back (inside this one) stays
+    if (!(document.activeElement instanceof Node && root.contains(document.activeElement))) root.focus()
     // The deferred correction of a Tab from the page, cleared when the trap lets go so it cannot pull the focus
     // back into a trap that is no longer active.
     let pending: ReturnType<typeof setTimeout> | undefined
@@ -72,10 +96,15 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active: boolean
       document.removeEventListener('keydown', onKey, true)
       clearTimeout(pending)
       traps.splice(traps.lastIndexOf(root), 1)
+      // Still in the page, the trap only stepped down (under a newer trap, or under the fatal overlay's lock):
+      // the focus stays where it is, for the newer trap to record and give back, and the opener is kept.
+      if (root.isConnected) return
+      const back = liveOpener(root)
+      openers.delete(root)
       // Don't hand focus back while a fatal overlay owns input: the popup trap deactivates exactly
       // because the crash modal took the lock, and it has already focused itself — restoring here
       // would yank focus out of it and back onto the opener behind the scrim.
-      if (prev instanceof HTMLElement && !isInputLocked()) prev.focus()
+      if (back != null && !isInputLocked()) back.focus()
     }
   }, [ref, active])
 }

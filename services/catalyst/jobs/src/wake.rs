@@ -134,7 +134,7 @@ impl Jobs {
                     Ok(Err(error)) => tracing::warn!(topic, %error, "cache refresh failed"),
                     Err(error) => tracing::error!(topic, %error, "cache refresh panicked"),
                 }
-                if !wait(&cancel, recovery, Some(&signal)).await {
+                if !wait(&cancel, recovery, Some(&signal), Duration::from_secs(1)).await {
                     return;
                 }
             }
@@ -236,6 +236,7 @@ pub(super) async fn wait(
     cancel: &CancellationToken,
     delay: Duration,
     wake: Option<&Notify>,
+    min_gap: Duration,
 ) -> bool {
     let Some(wake) = wake else {
         return crate::sleep_or_cancel(cancel, delay).await;
@@ -246,7 +247,7 @@ pub(super) async fn wait(
         _ = tokio::time::sleep(delay) => true,
         _ = async {
             // Bound the rate of extra passes under a continuous event stream.
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::time::sleep(min_gap).await;
             wake.notified().await;
         } => true,
     }
