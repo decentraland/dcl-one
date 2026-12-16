@@ -6,6 +6,7 @@ import { initGpuCache } from '../engine/gpu_cache.js';
 // Capture snapshots at the IndexedDB boundary, including the structured clone of the index.
 const writes = [];
 const changes = [];
+let clears = 0;
 globalThis.__setShaderCompiling = busy => changes.push(busy);
 let onPut;
 function request(result) {
@@ -20,7 +21,7 @@ const db = {
       objectStore(name) {
         return {
           get: key => request(key === 'gpuCacheKey' ? 'test' : undefined),
-          clear: () => request(),
+          clear() { clears++; return request(); },
           put(value, key) {
             writes.push({ name, key, value: structuredClone(value) });
             onPut?.(name, tx);
@@ -185,20 +186,24 @@ test('each pipeline can render when its own compilation finishes', async t => {
   assert.equal(device.createRenderPipeline({ label: 'failed' }), pipeline);
 });
 
-test('device loss clears the loading indicator', async () => {
-  await new GPUAdapter().requestDevice({});
+test('same-descriptor replacement keeps the cache and restores deferred starts', async () => {
+  const first = await new GPUAdapter().requestDevice({});
+  const before = clears;
   changes.length = 0;
   globalThis.setDeferredPipelines(1);
   loseDevice({ reason: 'destroyed' });
   await Promise.resolve();
   await delay(0);
   assert.deepEqual(changes, [true, false]);
+  const replacement = await new GPUAdapter().requestDevice({});
+  assert.notEqual(replacement, first);
+  assert.equal(clears, before);
+  assert.deepEqual(changes, [true, false, true]);
+  globalThis.setDeferredPipelines(0);
 });
 
 test('pipeline requests spanning or following device loss leave no backlog', async t => {
   const device = await new GPUAdapter().requestDevice({});
-  assert.equal(changes.at(-1), true); // replacement restores the deferred count
-  globalThis.setDeferredPipelines(0);
   let finish;
   t.mock.method(device, 'createRenderPipelineAsync', () => new Promise(resolve => { finish = resolve; }));
   function start(label) {
