@@ -4058,6 +4058,10 @@
           "kind": "regular"
         },
         {
+          "name": "IconButton.module.css",
+          "kind": "regular"
+        },
+        {
           "name": "IconButton.tsx",
           "kind": "regular"
         },
@@ -17188,8 +17192,12 @@
       "sha256": "43319d315358e92faddc2f9cde31f40c0215758e8f95463fa4b554b2a80db4a3"
     },
     {
+      "path": "library/ui/apps/hud/design/IconButton.module.css",
+      "sha256": "c939aa693e63e7c5e0cc5bd5540e79b6eb57b58d358ef60eaba9a47159e8754c"
+    },
+    {
       "path": "library/ui/apps/hud/design/IconButton.tsx",
-      "sha256": "91a86bb31bc6bd69536b4ee50295cc93fc0c8481ff48b9b1d42ce00ea976dd39"
+      "sha256": "f5424f52eac71375d6d0e270f7f00ce391fe2f8101ea3e0f2fdc5bcdbb5850c4"
     },
     {
       "path": "library/ui/apps/hud/design/KebabMenu.tsx",
@@ -18525,7 +18533,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/Sidebar.tsx",
-      "sha256": "57e12ba92c119a21078e6ac81a3f1c16ef6ad1c9eddea2ebb69580aa31fe794d"
+      "sha256": "b51432a0e2d4514fcca3774a81f46d247497fcc0b88530cf9488562eac0874e3"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/inviteLink.ts",
@@ -19553,7 +19561,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/iconButton.test.tsx",
-      "sha256": "1d0e2b6851b2e5ca13e6068cc35a06c5e5e87f28ab5565f242c46cd3fd59b256"
+      "sha256": "27afefe329becb01993ccd2ac8e7d3cc9ed9e3ade89f9ed14ec44040ad52ba3f"
     },
     {
       "path": "library/ui/apps/hud/test/integratedGpuGuide.test.tsx",
@@ -28462,6 +28470,21 @@
     {
       "from": "library/ui/apps/hud/design/IconButton.tsx",
       "to": "library/ui/apps/hud/design/Avatar.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/IconButton.tsx",
+      "to": "library/ui/apps/hud/design/IconButton.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/IconButton.tsx",
+      "to": "library/ui/apps/hud/design/IconButton.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/IconButton.tsx",
+      "to": "library/ui/apps/hud/design/IconButton.module.css",
       "kind": "test:runtime"
     },
     {
