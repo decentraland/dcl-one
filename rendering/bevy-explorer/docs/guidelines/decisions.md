@@ -1622,7 +1622,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   Profession, Birth Date, Real Name, Favorite Hobby.
 - **The passport's Creations are a paged row for each kind.** unity-explorer lists every wearable
   and every emote in two grids. Here each kind has a card of its own with one row of
-  six: a longer list pages through the row with the design system's dots, and VIEW ALL replaces
+  six: a longer list pages through the row with the design system's dots, whose arrows wrap round
+  from the last page to the first and back, and VIEW ALL replaces
   the tab's content with that kind in full, under a Back button; opening another tab returns to
   the rows. A list is not sorted here: it keeps the catalogue's order.
 - **An empty Photos or Creations tab offers where to go next.** unity-explorer's say "No photos
