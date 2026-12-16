@@ -1276,6 +1276,8 @@ fn as_number(v: &Value) -> Option<i128> {
 
 /// `where_` bounded at the cursor: rows at or past it in `direction`, the
 /// tighter of the cursor and a bound the filter already sets on the field.
+/// A filter with an `and` gets the cursor inside it, next to any bound there:
+/// both apply.
 pub fn keyset_where(where_: &Value, field: &str, direction: &str, cursor: &Value) -> Value {
     let mut w = where_.clone();
     let (key, keep_existing): (String, fn(i128, i128) -> bool) = if direction == "asc" {
