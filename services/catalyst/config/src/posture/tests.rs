@@ -36,6 +36,70 @@ fn parsed_with_flags(pairs: &[(&str, &str)], flags: &[&str]) -> Config {
 }
 
 #[test]
+fn event_links_use_the_public_gateway_on_island_and_journey() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    let public = ("PUBLIC_URL", "https://sites.example.org/gateway/");
+    for posture in ["island", "journey"] {
+        let config = parsed(&[db, (ENV, posture), public]);
+        assert_eq!(
+            config.events_site_url(),
+            "https://sites.example.org/gateway"
+        );
+        assert_eq!(
+            config.jump_in_site_url(),
+            "https://sites.example.org/gateway/jump"
+        );
+        let config = parsed_with_flags(
+            &[db, (ENV, posture), public],
+            &["--public-url=https://flag.example.org/"],
+        );
+        assert_eq!(config.jump_in_site_url(), "https://flag.example.org/jump");
+        for invalid in ["", "missing-origin", "https://sites.example.org/?q=1"] {
+            let config = parsed(&[db, (ENV, posture), ("PUBLIC_URL", invalid)]);
+            assert_eq!(config.events_site_url(), "https://decentraland.org");
+            assert_eq!(config.jump_in_site_url(), "https://decentraland.org/jump");
+        }
+        let config = parsed(&[db, (ENV, posture)]);
+        assert_eq!(config.jump_in_site_url(), "https://decentraland.org/jump");
+    }
+    for pairs in [vec![db, public], vec![db, (ENV, "mirror"), public]] {
+        let config = parsed(&pairs);
+        assert_eq!(config.events_site_url(), "https://decentraland.org");
+        assert_eq!(config.jump_in_site_url(), "https://decentraland.org/jump");
+    }
+    assert!(
+        show(Posture::Island).contains("JUMP_IN_SITE_URL unset: this node's own <PUBLIC_URL>/jump")
+    );
+}
+
+#[test]
+fn explicit_event_link_bases_win_under_every_posture() {
+    for posture in Posture::ALL {
+        let config = parsed(&[
+            ("DATABASE_URL", "postgres:///catalyst"),
+            (ENV, posture.name()),
+            ("PUBLIC_URL", "https://node.example.org"),
+            ("EVENTS_SITE_URL", "https://site.example.org"),
+            ("JUMP_IN_SITE_URL", "/custom-jump"),
+        ]);
+        assert_eq!(config.events_site_url(), "https://site.example.org");
+        assert_eq!(config.jump_in_site_url(), "/custom-jump");
+        let config = parsed_with_flags(
+            &[
+                ("DATABASE_URL", "postgres:///catalyst"),
+                (ENV, posture.name()),
+            ],
+            &[
+                "--events-site-url=",
+                "--jump-in-site-url=https://jump.example.org",
+            ],
+        );
+        assert_eq!(config.events_site_url(), "");
+        assert_eq!(config.jump_in_site_url(), "https://jump.example.org");
+    }
+}
+
+#[test]
 fn translation_requires_explicit_settings_under_every_posture() {
     let db = ("DATABASE_URL", "postgres:///catalyst");
     for pairs in [
