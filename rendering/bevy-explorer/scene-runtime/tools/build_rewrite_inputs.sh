@@ -36,6 +36,7 @@ inputs=$guests/rewrite-inputs
 out=$guests/built/rewrite
 work=$out/work
 rewriter=$guests/scene_rewrite/target/release/scene_rewrite
+tables=$guests/scene_rewrite/tables
 library=$guests/rewrite-library/out/library.js
 # the install a release of a list is built with
 base=7.30.2c
@@ -138,6 +139,19 @@ modules() {
     echo "$1" >"$modules/.over"
 }
 
+# `modules` set to a node_modules that is this repository's SDK, installed and built there
+in_tree() {
+    packages=$(cd "$guests/../../../library/js-sdk-toolchain/packages/@dcl" && pwd)
+    [ -e "$packages/sdk-commands/dist/index.js" ] ||
+        fail "the SDK in library/js-sdk-toolchain is not built (make install, then make build)"
+    modules=$work/sdk/in-tree/node_modules
+    rm -rf "$modules"
+    mkdir -p "$modules/@dcl"
+    for package in sdk sdk-commands ecs react-ecs js-runtime; do
+        ln -s "$packages/$package" "$modules/@dcl/$package"
+    done
+}
+
 # <flavour> <src>: main.ts of that folder without the cases the flavour leaves out, which are
 # named by their modules: the line that imports from each, and the lines of `cases` that name
 # what it imported. Then the flavour's patch.
@@ -208,13 +222,8 @@ rewritten() {
 
 # <build> <sdk> <install> <flavour> <with> <variants>: a line of builds.tsv, built
 build() {
-    tables=$guests/scene_rewrite/tables
     if [ "$3" = in-tree ]; then
-        # this repository's SDK, and the tables with its codecs, as a client has them
-        tables=$work/in-tree/tables
-        sh "$guests/tools/learn_in_tree.sh" "$tables" >"$work/logs/in-tree.log" 2>&1 ||
-            fail "the codecs of this repository's SDK were not learnt: $work/logs/in-tree.log"
-        modules=$work/in-tree/scene/node_modules
+        in_tree
     else
         modules "$3" "$2"
     fi

@@ -37,19 +37,15 @@ BRIDGE_INPUTS = ('library/hashing/', 'apps/creator-hub/packages/zip-extract/')
 HUD = SOURCE + 'react-web/src/'
 # What the scene runtime in the package is built from (apps/bevy-explorer/build-scene-runtime.py,
 # which keys its build by these): the interpreter guest and the rewrite, the two sets of protocol
-# definitions the guest describes its calls from, the SDK sources the rewrite's library is, and
-# the SDK whose codecs the rewrite's tables are packed with (tools/learn_in_tree.sh), bundled as
-# a scene of it is.
+# definitions the guest describes its calls from, and the SDK sources the rewrite's library is.
 RUNTIME = 'rendering/bevy-explorer/scene-runtime/'
 SDK = 'library/js-sdk-toolchain/'
 SCENE_RUNTIME = (RUNTIME + 'js-guest/', RUNTIME + 'ui-nodes/', RUNTIME + 'scene_rewrite/',
                  RUNTIME + 'rewrite-library/', RUNTIME + 'build_js_guest.sh',
-                 RUNTIME + 'tools/learn_in_tree.sh', RUNTIME + 'tools/build_sdk_reference.js',
                  SOURCE + 'crates/dcl_js/proto/', PROTO,
                  'library/protocol/package.json', 'library/protocol/pnpm-lock.yaml',
                  'library/protocol/pnpm-workspace.yaml', 'library/protocol/scripts/',
-                 SDK + 'packages/@dcl/ecs/', SDK + 'packages/@dcl/react-ecs/', SDK + 'packages/@dcl/sdk/',
-                 SDK + 'packages/@dcl/sdk-commands/', SDK + 'packages/@dcl/js-runtime/', SDK + 'scripts/',
+                 SDK + 'packages/@dcl/ecs/', SDK + 'packages/@dcl/react-ecs/', SDK + 'scripts/',
                  SDK + 'Makefile', SDK + 'package.json', SDK + 'pnpm-lock.yaml', SDK + 'pnpm-workspace.yaml',
                  'apps/bevy-explorer/build-scene-runtime.py',
                  # the toolchain it is built with in CI

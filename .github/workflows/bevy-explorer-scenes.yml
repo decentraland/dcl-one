@@ -7,12 +7,9 @@ on:
       - rust-toolchain*
       - rendering/bevy-explorer/**
       - library/protocol/proto/**
-      # what the scene runtime's library is built from, and the SDK its tables learn the codecs of
+      # what the scene runtime's library is built from
       - library/js-sdk-toolchain/packages/@dcl/ecs/**
       - library/js-sdk-toolchain/packages/@dcl/react-ecs/**
-      - library/js-sdk-toolchain/packages/@dcl/sdk/**
-      - library/js-sdk-toolchain/packages/@dcl/sdk-commands/**
-      - library/js-sdk-toolchain/packages/@dcl/js-runtime/**
       - .github/actions/bevy-explorer-scene-runtime/**
       - library/explorer-core/features/shop/commerceWire.json
       - apps/bevy-explorer/**

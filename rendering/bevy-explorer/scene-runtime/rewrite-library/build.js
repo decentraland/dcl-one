@@ -3,6 +3,8 @@
 //   out/library.js       minified as a production bundle is
 //   out/library.dev.js   the same, names and layout kept, for reading a stack
 //   out/library.inputs.json   the source files that went into it
+//   out/components.js    not the library: every component of the SDK as a scene has them, for
+//                        `scene_rewrite supported` to hold to what the engine reads
 // esbuild is the SDK's own (sdk-commands' dependency, there once the SDK's packages are
 // installed, in its folder or hoisted above it); nothing is fetched.
 //   node build.js
@@ -53,6 +55,20 @@ const ecsFromItsSource = {
   }
 }
 
+async function components(outfile) {
+  await esbuild.build({
+    entryPoints: [ECS_SOURCE + '/components/generated/index.gen.ts'],
+    outfile,
+    bundle: true,
+    format: 'iife',
+    globalName: 'components',
+    platform: 'browser',
+    minify: true,
+    tsconfig: TOOLCHAIN + '/packages/@dcl/ecs/tsconfig.json'
+  })
+  console.log(path.relative(__dirname, outfile))
+}
+
 async function build(outfile, minify) {
   const result = await esbuild.build({
     plugins: [ecsFromItsSource, generatedHaveNoSideEffects],
@@ -85,6 +101,7 @@ async function build(outfile, minify) {
   fs.mkdirSync(OUT, { recursive: true })
   const meta = await build(path.join(OUT, 'library.js'), true)
   await build(path.join(OUT, 'library.dev.js'), false)
+  await components(path.join(OUT, 'components.js'))
   const used = Object.values(meta.outputs)[0].inputs
   const inputs = Object.keys(used)
     .filter((file) => used[file].bytesInOutput > 0)

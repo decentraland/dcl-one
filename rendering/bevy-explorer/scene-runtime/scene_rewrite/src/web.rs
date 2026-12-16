@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 
-use crate::Rewriter;
+use crate::{core, Rewriter};
 
 thread_local! {
     static REWRITER: RefCell<Option<Rewriter>> = const { RefCell::new(None) };
@@ -18,6 +18,8 @@ const DONE: i32 = 0;
 /// The bundle is to be run as it is: `said` is why.
 const LEFT: i32 = 1;
 const FAILED: i32 = 2;
+/// The bundle is not to be run: `said` is why.
+const UNSUPPORTED: i32 = 3;
 
 unsafe fn text<'a>(ptr: *const u8, len: usize) -> &'a str {
     std::str::from_utf8(std::slice::from_raw_parts(ptr, len)).unwrap_or_default()
@@ -75,12 +77,15 @@ pub unsafe extern "C" fn rewrite(bundle: *const u8, len: usize) -> i32 {
             DONE
         }
         Err(error) => {
-            let status = if error.starts_with("not rewritten") {
+            let unsupported = error.strip_prefix(core::UNSUPPORTED).map(str::to_owned);
+            let status = if unsupported.is_some() {
+                UNSUPPORTED
+            } else if error.starts_with(core::LEFT) {
                 LEFT
             } else {
                 FAILED
             };
-            say(error);
+            say(unsupported.unwrap_or(error));
             status
         }
     }

@@ -4,11 +4,11 @@ use scene_rewrite::{carried, census, core, fit, seams};
 
 const USAGE: &str = "usage:
   scene_rewrite learn <the sdk, names kept> <sdk version> <tables>
-  scene_rewrite learn-codecs <the sdk, names kept> <sdk version> <tables>
   scene_rewrite learn-carried <a library, names kept> <its file> <name@version> <tables>
   scene_rewrite rewrite <bundle> <tables> <library> <out> [--core-writes-ui] [--no-composite-number] [--takes-the-fix] [--no-authoritative-puts]
   scene_rewrite pack <tables> <out>
 checks:
+  scene_rewrite supported <bundle>
   scene_rewrite seams <bundle> <the bundle, names kept> <the sdk, names kept>
   scene_rewrite counted <bundle> <the sdk, names kept> <out>
   scene_rewrite census <bundle> [<prints>]
@@ -31,9 +31,6 @@ fn main() -> ExitCode {
         .collect::<Vec<_>>();
     let done = match plain.as_slice() {
         ["learn", reference, version, tables] => core::learn(reference, version, tables),
-        ["learn-codecs", reference, version, tables] => {
-            core::learn_codecs(reference, version, tables)
-        }
         ["learn-carried", reference, file, release, tables] => {
             carried::learn(reference, file, release, tables)
         }
@@ -43,6 +40,7 @@ fn main() -> ExitCode {
         ["pack", tables, out] => core::Tables::packed(tables).and_then(|packed| {
             std::fs::write(out, packed).map_err(|error| format!("{out}: {error}"))
         }),
+        ["supported", bundle] => core::check(bundle),
         ["seams", bundle, labels, reference] => seams::report(bundle, labels, reference),
         ["counted", bundle, reference, out] => fit::counted(bundle, reference, out),
         ["census", bundle] => census::census(bundle, None),
@@ -56,7 +54,7 @@ fn main() -> ExitCode {
         Err(error) => {
             eprintln!("{error}");
             // a bundle left as it is, and not a failure of the tool
-            if error.starts_with("not rewritten") {
+            if error.starts_with(core::LEFT) {
                 ExitCode::from(2)
             } else {
                 ExitCode::FAILURE

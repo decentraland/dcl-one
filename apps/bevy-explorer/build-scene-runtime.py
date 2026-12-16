@@ -134,14 +134,11 @@ def sdk(env):
 
 
 def sdk_lacks():
-    """What the SDK is not, of what the builds of the library and the tables need: installed
-    (sdk-commands' bundler, in that package's folder or hoisted to the SDK's) and built (the
-    generated components, as source and compiled, and sdk-commands itself)."""
+    """What the SDK is not, of what the library's build needs: installed (sdk-commands' bundler, in
+    that package's folder or hoisted to the SDK's) and built (the generated components)."""
     bundler = [SDK / 'packages/@dcl/sdk-commands/node_modules/esbuild', SDK / 'node_modules/esbuild']
     needed = {'installed': any(path.exists() for path in bundler),
-              'built': all((SDK / 'packages/@dcl' / path).exists() for path in (
-                  'ecs/src/components/generated', 'ecs/dist/components/generated',
-                  'sdk-commands/dist/logic/bundle.js'))}
+              'built': (SDK / 'packages/@dcl/ecs/src/components/generated').exists()}
     return [why for why, there in needed.items() if not there]
 
 
@@ -156,12 +153,12 @@ def build(output, with_sdk):
     output.mkdir(parents=True, exist_ok=True)
     shutil.copy2(RUNTIME / 'built/js_guest.wasm', output / 'js_guest.wasm')
     rewrite = RUNTIME / 'scene_rewrite'
-    # the tables with the codecs of this repository's SDK learnt into them (learn_in_tree.sh)
-    tables = RUNTIME / 'built/rewrite/work/in-tree/tables'
-    run('sh', RUNTIME / 'tools/learn_in_tree.sh', tables, cwd=RUNTIME, env=env)
-    run('cargo', 'run', '--release', '--locked', '--', 'pack', tables, output / 'tables.txt',
+    run('cargo', 'run', '--release', '--locked', '--', 'pack', rewrite / 'tables', output / 'tables.txt',
         cwd=rewrite, env=env)
     run('node', RUNTIME / 'rewrite-library/build.js', cwd=RUNTIME, env=env)
+    # A scene built with this repository's SDK has to be one the engine built with it runs.
+    run('cargo', 'run', '--release', '--locked', '--', 'supported',
+        RUNTIME / 'rewrite-library/out/components.js', cwd=rewrite, env=env)
     shutil.copy2(RUNTIME / 'rewrite-library/out/library.js', output / 'library.js')
     # Built from its own folder: built from the engine's it would take the engine's wasm flags
     # (threads, a memory handed in).

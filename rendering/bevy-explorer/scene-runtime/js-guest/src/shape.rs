@@ -1,5 +1,5 @@
-//! A component's message as a bundle's own SDK has it, from the shape the rewrite learnt of
-//! that SDK's codec (`scene_rewrite/src/codecs.rs`), in place of the engine's own descriptor.
+//! A component's message as a bundle's own SDK has it, from the shape the rewrite read off
+//! that SDK's codec in the bundle (`scene_rewrite/src/codecs.rs`), in place of the engine's own descriptor.
 //!
 //! The core writes a value with a descriptor, reading each field off the object by its name,
 //! and makes an object from bytes with one. With the engine's descriptor, a field the protocol

@@ -23,6 +23,7 @@ use bevy::{
     winit::WinitWindows,
 };
 
+use bevy_console::PrintConsoleLine;
 use common::{
     rpc::{RpcCall, RpcCallEvent, RpcOrigin},
     sets::{SceneLoopSets, SceneSets},
@@ -1342,6 +1343,122 @@ mod player_scenes_tests {
 }
 
 #[cfg(test)]
+mod unsupported_scene_tests {
+    use super::*;
+    use crate::update_world::{AddCrdtInterfaceExt, CrdtStateComponent};
+    use bevy::ecs::system::RunSystemOnce;
+    use dcl_component::{
+        proto_components::sdk::components::PbInputModifier, ComponentPosition, DclReader,
+    };
+    use dcl_types::{
+        crdt::lww::CrdtLWWState,
+        interface::{CrdtStore, CrdtType},
+    };
+
+    /// A scene that is not run is broken, has nothing left of what its `main.crdt` placed, and
+    /// the player is told, once.
+    #[test]
+    fn a_scene_that_is_not_run_leaves_nothing_and_says_so() {
+        let mut app = App::new();
+        app.init_resource::<CrdtExtractors>();
+        app.add_crdt_lww_interface::<PbInputModifier>(
+            SceneComponentId::INPUT_MODIFIER,
+            ComponentPosition::Any,
+        );
+        let world = app.world_mut();
+        world.insert_resource(scene_spawn_slice::tests::scene_updates(None));
+        world.init_resource::<FrameCount>();
+        world.init_resource::<Toasts>();
+        world.init_resource::<Time>();
+        world.init_resource::<Events<RpcCallEvent>>();
+        world.init_resource::<Events<CrdtSnapshotEvent>>();
+        world.init_resource::<Events<EntityAllocatedEvent>>();
+        world.init_resource::<Events<SceneProfileEvent>>();
+        world.init_resource::<Events<PrintConsoleLine>>();
+        world.spawn(PrimaryUser::default());
+        world.spawn(PrimaryCamera::default());
+
+        let root = world.spawn(DeletedSceneEntities::default()).id();
+        let mut context = RendererSceneContext::new(
+            SceneId(root),
+            String::new(),
+            String::new(),
+            false,
+            0,
+            "Somewhere".to_owned(),
+            IVec2::ZERO,
+            Default::default(),
+            Vec::new(),
+            Default::default(),
+            Vec::new(),
+            root,
+            0.0,
+            false,
+            "",
+            false,
+            false,
+        );
+        context.state = SceneState::Live {
+            handle: SceneThreadHandle {
+                sender: tokio::sync::mpsc::unbounded_channel().0,
+                kill_guard: None,
+                wake: SceneWake::default(),
+            },
+            in_flight: true,
+        };
+        // the player held still, on an entity every scene has
+        let mut main_crdt = CrdtStore::default();
+        main_crdt.force_update(
+            SceneComponentId::INPUT_MODIFIER,
+            CrdtType::LWW_ANY,
+            SceneEntityId::PLAYER,
+            Some(&mut DclReader::new(&[])),
+        );
+        context.initial_crdt = Some(main_crdt);
+        // one entity there already, and one to be
+        let [there, to_be] = [512, 513].map(|id| SceneEntityId::new(id, 0));
+        context.nascent.insert(there);
+        world.entity_mut(root).insert(context);
+        world
+            .run_system_once(process_scene_entity_lifecycle)
+            .unwrap();
+        let mut context = world.get_mut::<RendererSceneContext>(root).unwrap();
+        let placed = context.bevy_entity(there).unwrap();
+        context.nascent.insert(to_be);
+
+        let sender = world.resource::<SceneUpdates>().sender.clone();
+        sender
+            .try_send((SceneId(root), SceneResponse::Unsupported("why".to_owned())))
+            .unwrap();
+        world.run_system_once(receive_scene_updates).unwrap();
+        world
+            .run_system_once(process_scene_entity_lifecycle)
+            .unwrap();
+
+        let context = world.get::<RendererSceneContext>(root).unwrap();
+        assert!(context.broken());
+        assert_eq!(context.bevy_entity(SceneEntityId::ROOT), Some(root));
+        assert_eq!(context.live_scene_entities().count(), 1);
+        assert!(world.get_entity(placed).is_err());
+        let put = world
+            .get::<CrdtStateComponent<CrdtLWWState, PbInputModifier>>(root)
+            .unwrap();
+        let player = &put.state.last_write[&SceneEntityId::PLAYER];
+        assert!(!player.is_some);
+        let mut lines = world.resource_mut::<Events<PrintConsoleLine>>();
+        let lines = lines
+            .drain()
+            .map(|line| line.line.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].starts_with("Somewhere can't run here"),
+            "{lines:?}"
+        );
+    }
+}
+
+#[cfg(test)]
 mod get_ray_tests {
     use super::*;
     use crate::initialize_scene::PointerResult;
@@ -2122,6 +2239,7 @@ fn receive_scene_updates(
     mut snapshot_events: EventWriter<CrdtSnapshotEvent>,
     mut entity_allocated_events: EventWriter<EntityAllocatedEvent>,
     mut profile_events: EventWriter<SceneProfileEvent>,
+    mut console_lines: EventWriter<PrintConsoleLine>,
     mut traffic: Query<&mut scene_traffic::SceneTraffic>,
 ) {
     loop {
@@ -2197,6 +2315,31 @@ fn receive_scene_updates(
                             level: SceneLogLevel::SystemError,
                             message,
                         });
+                    }
+                    Some(root)
+                }
+                SceneResponse::Unsupported(why) => {
+                    let root = scene_id.0;
+                    if let Ok(mut context) = scenes.get_mut(root) {
+                        error!(
+                            "[{scene_id:?}] {} ({}) is not run: {why}",
+                            context.title, context.hash
+                        );
+                        let timestamp = context.total_runtime + 1.0;
+                        context.log(SceneLogMessage {
+                            timestamp,
+                            level: SceneLogLevel::SystemError,
+                            message: format!("not run: {why}"),
+                        });
+                        console_lines.write(PrintConsoleLine::new(format!(
+                            "{} can't run here: this version of Decentraland doesn't support the SDK it was built with.",
+                            context.title
+                        )));
+                        let mut removed = context.not_run();
+                        let mut commands = commands.entity(root);
+                        for (component_id, interface) in crdt_interfaces.0.iter() {
+                            interface.updates_to_entity(*component_id, &mut removed, &mut commands);
+                        }
                     }
                     Some(root)
                 }

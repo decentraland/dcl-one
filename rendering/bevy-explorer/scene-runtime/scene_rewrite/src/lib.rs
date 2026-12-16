@@ -11,6 +11,7 @@ pub mod fit;
 mod print;
 mod read;
 pub mod seams;
+mod support;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
@@ -41,8 +42,9 @@ impl Rewriter {
         })
     }
 
-    /// The bundle rewritten. An error that begins `not rewritten` is a bundle to be run as it
-    /// is: one of no SDK there is a table for, or not in a form the rewrite takes.
+    /// The bundle rewritten. An error that begins `core::LEFT` is a bundle to be run as it is:
+    /// one of no SDK there is a table for, or not in a form the rewrite takes. One that begins
+    /// `core::UNSUPPORTED` is a bundle not to be run.
     pub fn rewrite(&self, bundle: &str) -> Result<Rewritten, String> {
         let bundle = seams::Script::of(bundle.to_owned(), "the bundle")?;
         core::rewritten(&bundle, &self.tables, &self.library, core::Odd::default())

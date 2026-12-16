@@ -552,15 +552,21 @@ pub fn relay_pump() -> u32 {
                     relay.forward(SceneResponse::EntityAllocated(results));
                 }
                 // the scene's last word: forwarded once, then the scene is over
-                Ok(ToEngine::Response(SceneResponse::Error(mut message))) => {
-                    if message.len() > MAX_ERROR_BYTES {
-                        let mut end = MAX_ERROR_BYTES;
-                        while !message.is_char_boundary(end) {
-                            end -= 1;
+                Ok(ToEngine::Response(
+                    mut response @ (SceneResponse::Error(_) | SceneResponse::Unsupported(_)),
+                )) => {
+                    if let SceneResponse::Error(message) | SceneResponse::Unsupported(message) =
+                        &mut response
+                    {
+                        if message.len() > MAX_ERROR_BYTES {
+                            let mut end = MAX_ERROR_BYTES;
+                            while !message.is_char_boundary(end) {
+                                end -= 1;
+                            }
+                            message.truncate(end);
                         }
-                        message.truncate(end);
                     }
-                    relay.forward(SceneResponse::Error(message));
+                    relay.forward(response);
                     relay.ended = true;
                     break;
                 }

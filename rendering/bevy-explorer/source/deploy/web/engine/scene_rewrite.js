@@ -5,11 +5,14 @@
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+// what `rewrite` answers of a scene that is not to be run (scene_rewrite/src/web.rs)
+const UNSUPPORTED = 3;
 
 // `rewriter` is what the page hands each worker: the rewrite's compiled module, the tables as
 // one text and the library. Answers with the source to run, whether its lines are no longer
-// those it was built as, and what to say of it. The module is instantiated for the one scene
-// and let go, so what it needed is the page's again.
+// those it was built as, and what to say of it; or, of a scene that is not to be run, with
+// `unsupported`, what of it the engine cannot read. The module is instantiated for the one
+// scene and let go, so what it needed is the page's again.
 export function rewriteScene(rewriter, source) {
   const started = performance.now();
   const took = () => `${Math.round(performance.now() - started)} ms`;
@@ -27,7 +30,9 @@ export function rewriteScene(rewriter, source) {
   if (exports.open(...put(rewriter.tables), ...put(rewriter.library)) !== 0) {
     return { source, relined: false, said: `cannot be rewritten: ${said()}` };
   }
-  if (exports.rewrite(...put(source)) !== 0) {
+  const status = exports.rewrite(...put(source));
+  if (status === UNSUPPORTED) return { unsupported: said() };
+  if (status !== 0) {
     return { source, relined: false, said: `${said()} (${took()})` };
   }
   const rewritten = said();
@@ -37,7 +42,7 @@ export function rewriteScene(rewriter, source) {
     return {
       source: rewritten,
       relined: false,
-      said: `keeps its engine, with its components' shapes for the native core (${took()})`,
+      said: `keeps its engine (${took()})`,
     };
   }
   return {

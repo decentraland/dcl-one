@@ -13,13 +13,10 @@
 #
 # The SDK is bundled whole with its names kept (build_sdk_reference.js, into
 # built/rewrite/work/reference/<build>), and `scene_rewrite learn` reads the functions the
-# rewrite replaces out of that, and the SDK's protobuf codecs, into
-# scene_rewrite/tables/codecs/<table> and <table>.dev. A table that comes out the same as
-# another, file for file, says nothing new: the rewrite knows each function by any table that
-# has it. The script says where that is so, and such a table can be deleted. So can one all of
-# whose files are in other tables between them, which `diff -rq` against the likeliest tables
-# shows. The codecs are apart from the rest: a file of them the same as another's can be
-# deleted on its own, and one that is not stays though its table goes.
+# rewrite replaces out of that. A table that comes out the same as another, file for file, says
+# nothing new: the rewrite knows each function by any table that has it. The script says where
+# that is so, and such a table can be deleted. So can one all of whose files are in other
+# tables between them, which `diff -rq` against the likeliest tables shows.
 #
 # After it: build the test bundles again (build_rewrite_inputs.sh <build>), add the build to
 # the tests that play them (source/crates/dcl_wasmtime/src/wasm_guest/tests/retrofit.rs), and
@@ -65,12 +62,6 @@ for learnt in "$table" "$table.dev"; do
         other=$(basename "$other")
         if [ "$other" != "$learnt" ] && diff -rq "$tables/$learnt" "$tables/$other" >/dev/null 2>&1; then
             echo "$learnt is the same as $other, file for file"
-        fi
-    done
-    for other in "$tables"/codecs/*; do
-        other=$(basename "$other")
-        if [ "$other" != "$learnt" ] && cmp -s "$tables/codecs/$learnt" "$tables/codecs/$other"; then
-            echo "the codecs of $learnt are the same as $other's"
         fi
     done
 done

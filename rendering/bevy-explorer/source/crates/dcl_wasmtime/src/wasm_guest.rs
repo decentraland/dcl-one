@@ -347,7 +347,7 @@ fn rewriter() -> Option<&'static SceneRewrite> {
         let opened = opened.and_then(|rewriter| {
             match rewritten_by(&rewriter, "", MAX_REWRITE_MEMORY_BYTES, MAX_REWRITE_TIME) {
                 Err(Unrewritten::Broken(why) | Unrewritten::Failed(why)) => Err(why),
-                Ok(_) | Err(Unrewritten::Left(_)) => Ok(rewriter),
+                Ok(_) | Err(Unrewritten::Left(_) | Unrewritten::Unsupported(_)) => Ok(rewriter),
             }
         });
         match opened {
@@ -364,6 +364,9 @@ fn rewriter() -> Option<&'static SceneRewrite> {
     REWRITER.as_ref()
 }
 
+/// What the rewrite answers of a bundle that is not to be run (`scene_rewrite/src/web.rs`).
+const UNSUPPORTED: i32 = 3;
+
 /// A bundle rewritten: its text, and the SDK builds it was found to be of. None for a bundle
 /// that keeps its engine: only its first line is added to.
 struct Rewritten {
@@ -371,9 +374,11 @@ struct Rewritten {
     versions: String,
 }
 
-/// Why a bundle runs as it is.
+/// Why a bundle is not rewritten. It runs as it is, unless it is `Unsupported`.
 #[derive(Debug)]
 enum Unrewritten {
+    /// It is not to be run: the engine would read what its SDK writes as something else.
+    Unsupported(String),
     /// The rewrite left it: not an SDK it knows.
     Left(String),
     /// The rewrite trapped, ran out of memory or time on it: the scene's doing.
@@ -384,14 +389,15 @@ enum Unrewritten {
 
 impl std::fmt::Display for Unrewritten {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (Self::Left(why) | Self::Failed(why) | Self::Broken(why)) = self;
+        let (Self::Unsupported(why) | Self::Left(why) | Self::Failed(why) | Self::Broken(why)) =
+            self;
         f.write_str(why)
     }
 }
 
 /// Rewrite one bundle in a fresh instance of the rewrite, held to `memory` bytes and `time`.
-/// `Err` says why the bundle is to run as it is: the rewrite left it, failed on it, or could
-/// not start. Wasm runs on
+/// `Err` says why the bundle is to run as it is, or not at all: the rewrite left it, failed on
+/// it, could not start, or found it unsupported. Wasm runs on
 /// the caller's stack, so call this on a scene thread: one with more stack than the engine's
 /// wasm stack.
 fn rewritten_by(
@@ -467,8 +473,10 @@ fn rewritten_by(
         .and_then(|rewrite| rewrite.call(&mut store, bundle))
         .map_err(failed)?;
     let said = text(&mut store, "said_ptr", "said_len").map_err(failed)?;
-    if status != 0 {
-        return Err(Unrewritten::Left(said));
+    match status {
+        0 => {}
+        UNSUPPORTED => return Err(Unrewritten::Unsupported(said)),
+        _ => return Err(Unrewritten::Left(said)),
     }
     let versions = text(&mut store, "versions_ptr", "versions_len").map_err(failed)?;
     Ok(Rewritten {
@@ -479,58 +487,59 @@ fn rewritten_by(
 
 /// A scene's javascript as the interpreter guest is to run it: rewritten onto the native core
 /// where that is configured and the bundle is of an SDK the rewrite knows, and as it is
-/// otherwise. And whether its lines are no longer those it was built as.
+/// otherwise. And whether its lines are no longer those it was built as. `Err` is why the scene
+/// is not to be run: the engine cannot read what its SDK writes.
 pub(crate) fn for_the_interpreter(
     scene_js: SceneJsFile,
     scene: &CrdtContext,
-) -> (SceneJsFile, bool) {
+) -> Result<(SceneJsFile, bool), String> {
     let Some(rewriter) = rewriter() else {
-        return (scene_js, false);
+        return Ok((scene_js, false));
     };
     let (hash, title) = (&scene.hash, &scene.title);
     let start = Instant::now();
-    match rewritten_by(
-        rewriter,
-        &scene_js.0,
-        MAX_REWRITE_MEMORY_BYTES,
-        MAX_REWRITE_TIME,
-    ) {
-        Ok(rewritten) if rewritten.versions.is_empty() => {
-            info!(
-                "[{hash}] {title}: keeps its engine, with its components' shapes for the native core ({:?})",
-                start.elapsed()
-            );
-            (SceneJsFile(std::sync::Arc::new(rewritten.text)), false)
-        }
-        Ok(rewritten) => {
-            info!(
+    Ok(
+        match rewritten_by(
+            rewriter,
+            &scene_js.0,
+            MAX_REWRITE_MEMORY_BYTES,
+            MAX_REWRITE_TIME,
+        ) {
+            Err(Unrewritten::Unsupported(why)) => return Err(why),
+            Ok(rewritten) if rewritten.versions.is_empty() => {
+                info!("[{hash}] {title}: keeps its engine ({:?})", start.elapsed());
+                (SceneJsFile(std::sync::Arc::new(rewritten.text)), false)
+            }
+            Ok(rewritten) => {
+                info!(
                 "[{hash}] {title}: rewritten onto the native core in {:?}, as sdk {} ({} -> {} bytes)",
                 start.elapsed(),
                 rewritten.versions,
                 scene_js.0.len(),
                 rewritten.text.len()
             );
-            (SceneJsFile(std::sync::Arc::new(rewritten.text)), true)
-        }
-        Err(Unrewritten::Left(why)) => {
-            info!("[{hash}] {title}: {why} ({:?})", start.elapsed());
-            (scene_js, false)
-        }
-        Err(Unrewritten::Failed(why)) => {
-            warn!(
-                "[{hash}] {title}: runs as built: {why} ({:?})",
-                start.elapsed()
-            );
-            (scene_js, false)
-        }
-        Err(Unrewritten::Broken(why)) => {
-            error!(
-                "[{hash}] {title}: runs as built: {why} ({:?})",
-                start.elapsed()
-            );
-            (scene_js, false)
-        }
-    }
+                (SceneJsFile(std::sync::Arc::new(rewritten.text)), true)
+            }
+            Err(Unrewritten::Left(why)) => {
+                info!("[{hash}] {title}: {why} ({:?})", start.elapsed());
+                (scene_js, false)
+            }
+            Err(Unrewritten::Failed(why)) => {
+                warn!(
+                    "[{hash}] {title}: runs as built: {why} ({:?})",
+                    start.elapsed()
+                );
+                (scene_js, false)
+            }
+            Err(Unrewritten::Broken(why)) => {
+                error!(
+                    "[{hash}] {title}: runs as built: {why} ({:?})",
+                    start.elapsed()
+                );
+                (scene_js, false)
+            }
+        },
+    )
 }
 
 /// The scene's state, as the shared ops expect it. The javascript host keeps the same things
@@ -2071,37 +2080,35 @@ mod tests {
         assert!(rewriter().is_some());
     }
 
-    // Every shape of the tables is one the guest's core writes a component in: one it did not
-    // take would leave the component to the scene's javascript, and say nothing.
+    // Whatever the rewrite says a codec writes, it says in a shape the guest's core writes a
+    // component in: one it did not take would leave the component to the scene's javascript,
+    // and say nothing.
     #[test]
     #[cfg_attr(
         not(feature = "embed-scene-runtime"),
         ignore = "needs the scene runtime built: see scene-runtime/README.md"
     )]
-    fn the_guest_takes_every_shape_of_the_tables() {
+    fn the_guest_takes_every_shape_there_can_be() {
         prepare_runtime_files();
-        let (_, tables) = runtime(RuntimeAsset::Tables).unwrap();
-        let tables = String::from_utf8(tables.unwrap().into_owned()).unwrap();
-        // a line that ends in the length of a text, and then the text and a line's end
-        fn record(tables: &str) -> (&str, &str, &str) {
-            let (line, rest) = tables.split_once('\n').unwrap();
-            let (of, length) = line.rsplit_once('\t').unwrap();
-            let (text, rest) = rest.split_at(length.parse().unwrap());
-            (of, text, rest.strip_prefix('\n').unwrap())
-        }
-        let (mut of, mut codecs, mut rest) = record(&tables);
-        while !of.starts_with("codecs\t") {
-            (of, codecs, rest) = record(rest);
-        }
+        // the writer's methods (`wire` of scene_rewrite/src/codecs.rs), and a message
+        let numbers = [
+            "int32", "uint32", "sint32", "int64", "uint64", "sint64", "bool", "double", "fixed64",
+            "sfixed64", "float", "fixed32", "sfixed32",
+        ];
+        let others = ["string", "bytes", "#1"];
         let mut shapes = Vec::new();
-        while codecs.starts_with("print\t") || codecs.starts_with("shape\t") {
-            let (of, text, rest) = record(codecs);
-            if of == "shape" {
-                shapes.push(text);
+        for (kinds, list) in [(&numbers[..], "packed"), (&others[..], "repeated")] {
+            for kind in kinds {
+                for how in ["default", "present", list] {
+                    shapes.push(format!("1:aThing:{how}:{kind}|1:x:default:float"));
+                }
+                shapes.push(format!("1:is.aThing:oneof:{kind}|1:x:default:float"));
             }
-            codecs = rest;
         }
-        assert!(!shapes.is_empty());
+        // no field at all, and two messages with the same one inside, the later of them the
+        // one before it
+        shapes.push(String::new());
+        shapes.push("1:a:present:#1,2:b:present:#2|1:x:default:float|1:c:present:#1".to_owned());
         let script = format!(
             r##"
             const store = require('~system/EngineApi').ecs.store;
@@ -2114,8 +2121,6 @@ mod tests {
             async function run() {{
                 const shapes = {shapes};
                 console.log(`refused ${{shapes.filter((shape) => !takes(shape)).join(' ')}}.`);
-                // two messages with the same one inside, the later of them the one before it
-                console.log(`shared ${{takes('1:a:present:#1,2:b:present:#2|1:x:default:float|1:c:present:#1')}}`);
                 const not = [
                     '1:a:present:#0', '1:a:present:#1|1:b:present:#0', '1:a:present:#1', '1:a:default',
                     '1:a:default:number', '1:a:repeated:float', '1:a:packed:string', '1:a:oneof:float',
@@ -2126,7 +2131,7 @@ mod tests {
             shapes = serde_json::to_string(&shapes).unwrap()
         );
         let logs = http::run_script_in(interpreter().unwrap(), &script, Engine::default(), None, 3);
-        http::assert_logged(&logs, &["refused .", "shared true", "taken ."]);
+        http::assert_logged(&logs, &["refused .", "taken ."]);
     }
 
     // What the core writes in a shape is what a codec of that shape writes: the bytes here are
@@ -2821,6 +2826,103 @@ mod tests {
             logs.iter().any(|line| line.contains("update 2")),
             "{logs:#?}"
         );
+    }
+
+    // A scene with a component the engine cannot read is over before a line of it runs: what
+    // its thread says is why. The same scene with that component as the engine has it runs.
+    #[test]
+    #[cfg_attr(
+        not(feature = "embed-scene-runtime"),
+        ignore = "needs the scene runtime built: see scene-runtime/README.md"
+    )]
+    fn a_scene_the_engine_cannot_read_is_not_run() {
+        prepare_runtime_files();
+        let said = |name: &str, field: &str| {
+            let source = format!(
+                r#"
+                const {{ crdtSendToRenderer }} = require('~system/EngineApi');
+                const w = {{}};
+                var PBThing;
+                (function (PBThing) {{
+                    function encode(message, writer = w.Writer.create()) {{
+                        {field}
+                        return writer;
+                    }}
+                    PBThing.encode = encode;
+                }})(PBThing || (PBThing = {{}}));
+                const schema = {{
+                    COMPONENT_ID: 1041,
+                    serialize(value) {{ PBThing.encode(value); }},
+                    jsonSchema: {{ type: 'object', properties: {{}}, protocolBuffer: {name} }}
+                }};
+                module.exports.onUpdate = async function () {{
+                    await crdtSendToRenderer({{ data: new Uint8Array(0) }});
+                }};
+                "#
+            );
+            let scene_id = SceneId(bevy::prelude::Entity::from_raw(8));
+            let (response_sx, mut response_rx) = scene_response_channel();
+            let (_global_sx, global_rx) = tokio::sync::broadcast::channel(8);
+            let context = CrdtContext::new(
+                scene_id,
+                "hash".to_owned(),
+                "title".to_owned(),
+                false,
+                false,
+                false,
+            );
+            let (renderer_sx, thread) = crate::spawn_scene(
+                CrdtStore::default(),
+                context,
+                SceneJsFile(std::sync::Arc::new(source)),
+                every_component(),
+                SceneResponseSender::new(scene_id, response_sx),
+                global_rx,
+                "test-unsupported-scene".to_owned(),
+                None,
+                bevy::prelude::Vec3::ZERO,
+            )
+            .expect("a scene thread");
+            let (_, first) = response_rx.blocking_recv().expect("the scene said nothing");
+            drop(renderer_sx);
+            let mut more = 0;
+            while response_rx.blocking_recv().is_some() {
+                more += 1;
+            }
+            thread.join().expect("the scene thread panicked");
+            match first {
+                SceneResponse::Unsupported(why) => {
+                    assert_eq!(more, 0, "{why}");
+                    Some(why)
+                }
+                _ => None,
+            }
+        };
+        let src = "message.src !== '' && writer.uint32(10).string(message.src);";
+        // one the engine reads, one whose encoder is not as the SDK's, and one with no name
+        let other = "writer.uint32(10).string(message.src);";
+        for (name, field) in [
+            ("'PBGltfContainer'", src),
+            ("'PBGltfContainer'", other),
+            ("w.name", src),
+        ] {
+            assert_eq!(said(name, field), None, "{name} {field}");
+        }
+        for (name, field, why) in [
+            (
+                "'PBGltfContainer'",
+                "message.src !== 0 && writer.uint32(13).float(message.src);",
+                "PBGltfContainer: its field 1, `src`, is float",
+            ),
+            (
+                "'PBGltfContainer'",
+                "message.src !== '' && writer.uint32(18).string(message.src);",
+                "PBGltfContainer: its `src` is field 2",
+            ),
+        ] {
+            let said = said(name, field).unwrap_or_else(|| panic!("run: {why}"));
+            assert!(said.starts_with(why), "{said}");
+        }
     }
 
     // What the interpreter gives a script beyond the language: timers that fire on a tick (the
