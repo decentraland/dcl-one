@@ -356,12 +356,13 @@ describe("the holiday campaign's decorations", () => {
   });
 
   describe("when the visitor turns them off from the bar", () => {
+    const switchOn = { "dapps-shop-holiday-decorations-switch": true };
     afterEach(() => {
       document.cookie = `${HOLIDAY_DECORATIONS_COOKIE}=; path=/; max-age=0`;
     });
 
     it("takes the lights and the snow away, remembers it in a cookie, and brings them back", async () => {
-      await chrome("/shop/items", "signedOut", withTheme("holidays"));
+      await chrome("/shop/items", "signedOut", withTheme("holidays"), false, switchOn);
       await screen.findByTestId("holiday-lights");
       fireEvent.click(screen.getByRole("button", { name: "Turn off holiday decorations" }));
       expect(screen.queryByTestId("holiday-lights")).toBeNull();
@@ -374,14 +375,22 @@ describe("the holiday campaign's decorations", () => {
 
     it("keeps them off on the next visit", async () => {
       document.cookie = `${HOLIDAY_DECORATIONS_COOKIE}=off; path=/`;
-      await chrome("/shop/items", "signedOut", withTheme("holidays"));
+      await chrome("/shop/items", "signedOut", withTheme("holidays"), false, switchOn);
       await screen.findByRole("button", { name: "Turn on holiday decorations" });
       expect(screen.queryByTestId("holiday-lights")).toBeNull();
     });
 
     it("offers no switch without the holiday campaign", async () => {
-      await chrome("/shop/items", "signedOut", withTheme("halloween"));
+      await chrome("/shop/items", "signedOut", withTheme("halloween"), false, switchOn);
       await screen.findByRole("link", { name: "JollyDays" });
+      expect(screen.queryByTestId("subnav-holiday-decorations")).toBeNull();
+    });
+
+    it("offers no switch while its flag is off, and draws the decorations even for a visitor who turned them off", async () => {
+      document.cookie = `${HOLIDAY_DECORATIONS_COOKIE}=off; path=/`;
+      await chrome("/shop/items", "signedOut", withTheme("holidays"));
+      await screen.findByTestId("holiday-lights");
+      expect(screen.getByTestId("snowfall-front")).toBeInTheDocument();
       expect(screen.queryByTestId("subnav-holiday-decorations")).toBeNull();
     });
   });

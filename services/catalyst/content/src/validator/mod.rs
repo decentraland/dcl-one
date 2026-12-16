@@ -401,7 +401,7 @@ pub async fn validate(
         synced: false,
         access_passed: false,
     }
-    .validate(&deployment)
+    .validate_with_storage(&deployment, Some(&ctx.sources.storage))
     .await
     .into_result()
 }

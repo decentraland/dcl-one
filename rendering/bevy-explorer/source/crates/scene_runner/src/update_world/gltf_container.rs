@@ -13,7 +13,7 @@ use bevy::{
         schedule::ScheduleConfigs,
         system::{ScheduleSystem, SystemParam},
     },
-    gltf::{Gltf, GltfExtras, GltfLoaderSettings},
+    gltf::{Gltf, GltfExtras, GltfLoaderSettings, GltfSourceMode},
     pbr::NotShadowCaster,
     platform::{
         collections::{HashMap, HashSet},
@@ -103,11 +103,8 @@ impl GltfDefinition {
 
 /// The mesh/skin/material/animation names a scene sees in `GltfContainerLoadingState`.
 ///
-/// Extracted once per glTF, after which `Gltf::source` is dropped: bevy retains the whole
-/// parsed document *and* the GLB binary blob there for the asset's lifetime, and these four
-/// lists were the only thing we ever read from it (24MB on cleantheclub, 57MB on flagtag,
-/// measured headless). Cached rather than re-read because a second container sharing the
-/// same glTF arrives after the source is gone.
+/// The source document is released once the names are cached for later containers
+/// sharing this asset.
 #[derive(Clone, Default)]
 pub struct GltfNames {
     pub meshes: Vec<String>,
@@ -224,8 +221,8 @@ fn maintain_gltf_name_cache(
 }
 
 /// Without a renderer the names a scene is told are the only thing read from a glTF's source, so
-/// they are cached as soon as it loads and the document and GLB blob released. Otherwise a model
-/// the scene only preloads (`AssetLoad`) keeps both for as long as it stays loaded.
+/// they are cached as soon as it loads and the document released. Otherwise a model
+/// the scene only preloads (`AssetLoad`) keeps the document for as long as it stays loaded.
 fn release_gltf_sources(
     mut events: EventReader<AssetEvent<Gltf>>,
     mut cache: ResMut<GltfNameCache>,
@@ -444,7 +441,7 @@ pub fn scene_gltf_loader_settings(
         } else {
             RenderAssetUsages::RENDER_WORLD
         };
-        s.include_source = true;
+        s.source = GltfSourceMode::Document;
         s.transfer_priority = transfer_priority;
     }
 }
@@ -458,7 +455,7 @@ fn collider_gltf_loader_settings(s: &mut GltfLoaderSettings) {
     s.load_lights = false;
     s.load_meshes = RenderAssetUsages::MAIN_WORLD;
     s.load_materials = RenderAssetUsages::empty();
-    s.include_source = false;
+    s.source = GltfSourceMode::None;
 }
 
 fn update_gltf(
@@ -1275,7 +1272,7 @@ impl NodeProcessing<'_, '_> {
         // position
         // - children of root nodes -> rotate (why ?! - probably bevy rhs coordinate system specific)
         // skinned mesh
-        // - fix zero bone weights (bevy specific, unity and three.js do this automatically)
+        // - fix zero bone weights before Bevy skins the mesh
         // - ignore any mask bits, never create collider
         // colliders
         // - name == *_collider -> not visible
@@ -1810,7 +1807,7 @@ pub(crate) fn update_ready_gltfs(
         scene_spawner.despawn_instance(instance);
     }
 
-    // now that nothing borrows `gltfs`, release the parsed documents + GLB blobs whose
+    // now that nothing borrows `gltfs`, release the parsed documents whose
     // names we just cached. `get_mut` marks the asset Modified; nothing listens for that
     // on Gltf, and maintain_gltf_name_cache distinguishes it from a real reload.
     for id in drop_sources {

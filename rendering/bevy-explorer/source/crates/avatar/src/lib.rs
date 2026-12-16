@@ -1542,10 +1542,8 @@ fn material_and_mirrored(
     std::iter::once(material.clone_weak()).chain(mirrored.map(|handle| handle.clone_weak()))
 }
 
-/// Divides the KHR_materials_emissive_strength out of a loaded wearable glTF's materials: the glTF
-/// loader multiplies the emissive by it, and avatars do not take that extension. The strengths
-/// come from the glTF's source, the document and binary chunk the loader kept for this, which is
-/// then dropped: a glTF already divided has no source left.
+/// Avatars ignore KHR_materials_emissive_strength, so undo the loader's multiplier.
+/// Drop the source document afterward so a shared asset is adjusted only once.
 fn drop_emissive_strengths(
     gltfs: &mut Assets<Gltf>,
     id: AssetId<Gltf>,

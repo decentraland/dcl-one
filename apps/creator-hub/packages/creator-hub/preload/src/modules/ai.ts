@@ -92,6 +92,11 @@ export async function getMcpServerInfo(): Promise<{ url: string; token: string }
   return invoke('ai.getMcpServerInfo');
 }
 
+// Open a file of the open scene that a reply linked (see 'ai.openProjectFile' in /shared/types/ipc).
+export async function openProjectFile(link: string): Promise<void> {
+  return invoke('ai.openProjectFile', link);
+}
+
 // Tell main which scene the editor has open (see 'ai.sceneOpened' in /shared/types/ipc).
 export async function sceneOpened(path: string): Promise<void> {
   return invoke('ai.sceneOpened', path);

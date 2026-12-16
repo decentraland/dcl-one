@@ -58,7 +58,9 @@ vi.mock('../../../redux/ui', async importOriginal => {
 });
 vi.mock('../../../redux/hooks', () => ({
   useAppDispatch: () => vi.fn(),
-  useAppSelector: (selector: () => unknown) => selector(),
+  // The thumbnail field reads the project's files, to say whether a publish leaves its image out.
+  useAppSelector: (selector: (state: unknown) => unknown) =>
+    selector({ app: { projectFiles: null } }),
 }));
 vi.mock('../../Container', () => ({
   Container: ({ children }: { children: React.ReactNode }) => <>{children}</>,

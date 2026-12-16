@@ -259,10 +259,28 @@ impl Storage {
     /// owner file's lock the sweep takes itself, holding it through the last unlink, and whose
     /// owner file is older than an hour. A paused live writer keeps its file however old it is;
     /// a staging file without an owner file is kept ([`StagingGuard`](crate::StagingGuard)).
-    /// `serve` runs it as the leased job [`STAGING_SWEEP_JOB`](crate::STAGING_SWEEP_JOB), so one
-    /// process per store walks the shards.
+    /// This manual pass ignores the leased job's schedule.
     pub async fn sweep_stale_staging(&self) -> usize {
         super::sweep_stale_staging(&self.root, self.kind).await
+    }
+
+    /// Sweep due CID trees and wake at the earliest tree deadline, accounting
+    /// for time spent walking subsequent trees.
+    pub async fn sweep_due_staging(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> std::time::Duration {
+        let mut next = None;
+        for tree in self.cid_trees() {
+            if cancel.is_cancelled() {
+                break;
+            }
+            let (_, due) = super::sweep_tree(&tree.root, tree.kind, Some(cancel.clone())).await;
+            next = Some(due.min(next.unwrap_or(due)));
+        }
+        next.map_or(crate::STAGING_SWEEP_INTERVAL, |deadline| {
+            deadline.saturating_duration_since(std::time::Instant::now())
+        })
     }
 
     /// A staging path beside `final_path` that no other writer of this store uses, including
@@ -738,6 +756,46 @@ impl Storage {
             return Ok(None);
         }
         opened.read_range(start, end).await.map(Some)
+    }
+
+    /// Return sizes in request order up to and including the first miss (`None`).
+    /// Check each batch against moderation before starting filesystem work.
+    /// A mixed verdict needs individual checks to identify the first miss.
+    pub async fn deployment_sizes(
+        &self,
+        hashes: &[&str],
+    ) -> Result<Vec<Option<u64>>, StorageError> {
+        let mut sizes = Vec::with_capacity(hashes.len());
+        for batch in hashes.chunks(32) {
+            let valid = batch
+                .iter()
+                .all(|hash| resolve_file_path(&self.root, hash).is_ok());
+            if !valid || self.denylist.contains_any_authoritative(batch, &[]).await? {
+                for hash in batch {
+                    let size = match self.file_info(hash).await {
+                        Ok(info) => info.map(|info| info.size),
+                        Err(StorageError::InvalidId(_) | StorageError::PathTraversal(_)) => None,
+                        Err(error) => return Err(error),
+                    };
+                    sizes.push(size);
+                    if size.is_none() {
+                        return Ok(sizes);
+                    }
+                }
+                continue;
+            }
+            for group in batch.chunks(8) {
+                let reads = group.iter().map(|hash| self.file_info_checked(hash));
+                for info in futures::future::join_all(reads).await {
+                    let size = info?.map(|info| info.size);
+                    sizes.push(size);
+                    if size.is_none() {
+                        return Ok(sizes);
+                    }
+                }
+            }
+        }
+        Ok(sizes)
     }
 
     pub async fn file_info(&self, hash: &str) -> Result<Option<FileInfo>, StorageError> {
