@@ -1,0 +1,58 @@
+# Email accounts pay on Ethereum from their own address
+
+**Accepted on 2026-12-16**
+
+An email account has an in-app wallet with an address of its own. On Polygon the
+relay pays its network fee. Nothing relays a purchase on Ethereum, so LAND,
+Estates, NAME resales and Ethereum wearables asked every buyer for a browser
+wallet. An email account that holds MANA and ETH on Ethereum can now buy them
+from its address, behind `dapps-shop-ethereum-by-email`.
+
+## Where it is offered
+
+The page of one token on sale on Ethereum offers it, and only there. The cart,
+the catalogue, offers, rentals, selling and the in-world Shop keep asking for a
+web3 wallet. The page counts such an account as one that holds MANA
+(`sendsOnEthereum` in [`access-rule.ts`](../../library/shop/market/access-rule.ts)),
+by the token's own row. It then shows what a holder of Polygon MANA sees there.
+
+The account qualifies while the switch is on and this browser holds its in-app
+session. Accounts whose wallet cannot send here never qualify.
+
+## Why no server rule changes
+
+`AGENTS.md` asks for eligibility in the backend and in settlement. No server of
+this repository relays or settles these purchases: the buyer's own transactions
+do, against the marketplace contracts. The node still answers that an Ethereum
+line needs a web3 wallet. The page changes what its Buy button opens, and the
+sender checks the capability again before each transaction. A purchase offered
+by mistake cannot be sent. A cart that sends on Ethereum will need the node's
+answer to change, and with it a capability declared by the client.
+
+## What is bought is what the page shows
+
+There is no wallet window to read before signing. The dialog therefore checks
+the listing against the page: a trade must name the page's token, chain and
+listing, and an Estate is bound to the parcels read when the dialog opened. A
+price that differs from the page's has to be accepted. A listing that changes
+while the dialog is open can't be confirmed.
+
+## Where its state lives
+
+A purchase holds its balances, fee, nonce and progress in one store per account
+and token, not in TanStack Query. They are read at one block and decided on
+together. A query would read them again on focus or for another screen, while a
+transaction is being sent. What was sent is kept in the browser until it ends,
+so a reload, another tab or a closed dialog finds it. A browser that can't keep
+it sends nothing.
+
+## Consequences
+
+- The buyer needs ETH for the network fee, and the site doesn't sell ETH. The
+  dialog shows the address to send it to.
+- Switching the flag off stops new transactions, also in an open dialog, which
+  keeps the last state it showed. A page opened after that shows nothing of a
+  purchase already sent, which can still go through on Ethereum.
+- The in-app wallet comes from `thirdweb`, pinned to one exact version. No bot
+  updates it. A person bumps it by hand and checks it against its
+  [pin test](../../apps/sites/src/features/shop/market/ethereum/thirdweb.pin.test.ts).

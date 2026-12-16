@@ -183,10 +183,17 @@ npx sdk-commands scene-insights metrics mem.heap_used --from 2h --step 60 --json
 | `fetch.status_4xx`, `fetch.status_5xx` | HTTP error responses; these are not counted as `fetch.failed` |
 | `logs.dropped` | Lines discarded by the engine's per-tick log budget |
 | `comms.msgs_out`, `comms.bytes_out` | Messages and bytes sent to players |
+| `comms.msgs_dropped` | Messages not sent: binary messages over the size limit, and binary messages or topic publishes past the per-tick send budget or with the tick's RPC queue full |
 
 CPU metrics do not measure the entire server, and memory metrics are not the process's total memory or container limit. Compare the same execution, time window, and workload before diagnosing a leak or performance problem.
 
 Gauges return `avg` and `max` per bucket. Sums return `sum` and a per-second `rate`. A `null` point means no stored sample, not zero usage; idle scenes, delays, and collection failures can all cause gaps.
+
+Metric queries include samples at the start of the time range and exclude samples exactly at the end. If executions overlap during a deployment, each execution with samples contributes equally to the gauge average. The maximum is the highest sample across those executions.
+
+Each delta reports a whole sampling window at its end. Rates divide the bucket sum by the full step, including at the edges. With `--step 60`, 30 log lines give 0.5 lines per second even if the range covers only 15 seconds of the bucket.
+
+Log and execution searches include records at the end time. An execution seen only at that instant can therefore have an empty metric series. The metric catalog and series omit cumulative sums. A cumulative-only metric returns `type: null` and no points.
 
 ## Retention and Limits
 

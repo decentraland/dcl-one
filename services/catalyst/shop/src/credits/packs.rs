@@ -10,7 +10,7 @@ use serde_json::Value as JsonValue;
 use sqlx::Row;
 
 use super::errors::ApiError;
-use super::store::Credits;
+use super::store::{Credits, SYSTEM_ACTOR};
 
 pub(crate) fn validate_sku(raw: &str) -> Result<String, ApiError> {
     let s = raw.trim();
@@ -82,6 +82,8 @@ pub enum ReversalOutcome {
         /// Credits charged back against the purchase. Bounded by the purchase:
         /// cumulative charge-backs can never exceed the credits it granted.
         charged_back: String,
+        refund_delta: i64,
+        cumulative: i64,
         /// `charged_back` minus whatever the buyer had already spent.
         removed: String,
         /// Credits that could not be clawed back -- an unrecovered loss.
@@ -942,6 +944,7 @@ impl Credits {
                         &format!("stripe:{}", event_id),
                         "stripe payment reversed (refund/dispute)",
                         &detail,
+                        SYSTEM_ACTOR,
                     )
                     .await?;
                 Some((charged_back, outcome))
@@ -989,6 +992,8 @@ impl Credits {
         Ok(ReversalOutcome::Reversed {
             address,
             charged_back,
+            refund_delta: new_refunded - refunded_before.unwrap_or(0),
+            cumulative: new_refunded,
             removed: outcome.removed,
             shortfall: outcome.shortfall,
             has_shortfall: outcome.has_shortfall,

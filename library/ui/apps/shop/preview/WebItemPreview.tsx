@@ -151,6 +151,7 @@ export function WebItemPreview({
       {mounted && drawing ? (
         <PreviewFrame
           key={frame}
+          detailAccount={account}
           options={options}
           replay={replay}
           loadTimeoutMs={UNITY_LOAD_TIMEOUT_MS}

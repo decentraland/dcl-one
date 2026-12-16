@@ -100,4 +100,43 @@ describe('ProgressBar', () => {
       expect(screen.queryByText('Completed')).toBeNull()
     })
   })
+
+  describe('when the duration is unknown', () => {
+    it('exposes a named progressbar that reports no value', () => {
+      render(<ProgressBar aria-label="Completing transaction..." indeterminate />)
+      const bar = screen.getByRole('progressbar', { name: 'Completing transaction...' })
+      for (const attribute of ['aria-valuemin', 'aria-valuemax', 'aria-valuenow', 'aria-valuetext']) {
+        expect(bar).not.toHaveAttribute(attribute)
+      }
+    })
+
+    it('draws a band on the track in place of a share', () => {
+      render(<ProgressBar aria-label="Working" indeterminate />)
+      const bar = screen.getByRole('progressbar', { name: 'Working' })
+      expect(bar).toHaveAttribute('data-indeterminate')
+      expect(bar.style.getPropertyValue('--progress-bar-share')).toBe('')
+      expect(bar.querySelector('.band')).not.toBeNull()
+      expect(bar.querySelector('.fill')).toBeNull()
+    })
+
+    it('keeps the size and the attributes it is given', () => {
+      render(<ProgressBar aria-label="Working" indeterminate size="sm" data-testid="busy" />)
+      expect(screen.getByTestId('busy')).toHaveAttribute('data-size', 'sm')
+    })
+
+    it('turns into a determinate bar with its value, and back', () => {
+      const { rerender } = render(<ProgressBar aria-label="Upload" indeterminate />)
+      rerender(<ProgressBar aria-label="Upload" value={2} max={4} />)
+      const bar = screen.getByRole('progressbar', { name: 'Upload' })
+      expect(bar).toHaveAttribute('aria-valuenow', '2')
+      expect(bar).not.toHaveAttribute('data-indeterminate')
+      expect(bar.style.getPropertyValue('--progress-bar-share')).toBe('50%')
+      rerender(<ProgressBar aria-label="Upload" indeterminate />)
+      expect(screen.getByRole('progressbar', { name: 'Upload' })).not.toHaveAttribute('aria-valuenow')
+    })
+
+    it('renders on the server without a browser', () => {
+      expect(renderToString(<ProgressBar aria-label="Working" indeterminate />)).toContain('role="progressbar"')
+    })
+  })
 })

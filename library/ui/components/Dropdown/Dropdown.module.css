@@ -371,6 +371,17 @@
     height: 16px;
     margin-inline-start: calc(var(--dcl-space-4) - var(--dcl-space-8));
     fill: currentColor;
+    transition: transform 140ms ease;
+  }
+
+  .control[aria-expanded='true'] .secondaryChevron {
+    transform: rotate(180deg);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .secondaryChevron {
+      transition: none;
+    }
   }
 
   .root[data-variant='secondary'] .list {
@@ -796,13 +807,18 @@
 }
 
 /* `white`: Figma's dropdown-field (Top) over a White dropdown-trigger, and the White dropdown-panel. The panel's
-   50% black shadow has no token. */
+   50% black shadow has no token. The panel stays still and its options scroll inside it, under Figma's small dark
+   Scrollbar 4px from the panel's right edge (Scrollbar=True), which the options leave 16px for. */
 @layer dcl.components {
   /* The field fills its container's width, as the design's form fields do. */
   .root[data-variant='white'] {
     display: flex;
     width: 100%;
     gap: var(--dcl-space-8);
+  }
+  /* The info mark follows the title, 8px after it, as the field's Title row draws it. */
+  .root[data-variant='white'] .header {
+    justify-content: flex-start;
   }
   .root[data-variant='white'] .label {
     line-height: 1.5;
@@ -849,7 +865,7 @@
   }
   .root[data-variant='white'] .list {
     top: calc(100% + var(--dcl-space-8));
-    gap: 2px;
+    overflow: hidden;
     width: 100%;
     max-width: none;
     padding: var(--dcl-space-8);
@@ -858,6 +874,17 @@
     box-shadow: 0 4px 16px color-mix(in srgb, var(--dcl-neutrals-black) 50%, transparent);
     backdrop-filter: blur(12.5px);
     color: var(--dcl-neutrals-shadow);
+  }
+  .options {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    overflow-y: auto;
+    min-height: 0;
+    scrollbar-width: none;
+  }
+  .list[data-scrolls] .options {
+    padding-right: var(--dcl-space-8);
   }
   .root[data-variant='white'] .list[data-side='top'] {
     top: auto;
@@ -887,4 +914,36 @@
   .option[aria-selected='true'] .whiteCheck {
     visibility: visible;
   }
+
+  /* Not in the design system: the trigger of a dense form, as the Explorer's profile editor draws its fields. Its
+     36px box and 10px corners have no token. */
+  .root[data-size='compact'] .control {
+    height: 36px;
+    margin-top: 0;
+    padding: var(--dcl-space-8) 10px;
+    border-radius: 10px;
+    font-weight: 400;
+    line-height: 1.25;
+  }
+  .root[data-size='compact'] .control:focus-visible {
+    outline-color: var(--dcl-transparencies-white-60);
+  }
+  .root[data-size='compact'] .value[data-placeholder] {
+    color: var(--dcl-neutrals-silver);
+  }
+  .root[data-size='compact'] .chevron {
+    width: 20px;
+    height: 20px;
+  }
+  .root[data-size='compact'] .list[data-side='top'] {
+    bottom: calc(36px + var(--dcl-space-8));
+  }
+}
+
+/* Outside the cascade layer, where ScrollThumb's own unlayered rules place a track by default: the panel's
+   scrollbar keeps the panel's padding above and below and sits 4px from its right edge. */
+.listThumb {
+  top: var(--dcl-space-8);
+  right: var(--dcl-space-4);
+  bottom: var(--dcl-space-8);
 }
