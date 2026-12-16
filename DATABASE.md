@@ -621,6 +621,8 @@ neither restart nor repeated migration resets intent. Missing authority fails
 closed for controlled work; cache refresh errors preserve the last observation.
 Authority reads and operator edits use local two-second statement, one-second lock
 and three-second idle-transaction timeouts under a three-second client deadline.
+Each singleton read sends the limits and its SELECT together in one PostgreSQL
+simple-query message. Its implicit transaction scopes the limits to that read.
 A lost COMMIT result is reported as unknown, with a status endpoint for reconciliation.
 The TS importer does not read or write these control tables.
 
@@ -2128,6 +2130,13 @@ commits. For a concurrent build ahead of migration, use the definition from
 name. Drop and rebuild any invalid or mismatched index before migration.
 See the [quota plan measurements](METRICS.md#wallet-presence-and-world-quota-lookups).
 
+The leased `worlds-quota` pass runs at startup and every twelve hours. With
+unlimited storage allowances it first checks whether `worlds.quota_blocks`
+contains any rows. An empty table ends the pass before the catalogue scan.
+Existing blocks require the usual owner checks and restoration notices.
+With a configured allowance source the pass scans the catalogue even when
+the source is unavailable. Owners the pass cannot evaluate keep their blocks.
+
 The world discovery listing remains one aggregate per world. Scene listings and
 place detail read the shared identities joined to active deployments; neither
 adds scene rows to the aggregate catalogue. Upstream mirrored catalogue IDs
@@ -2653,9 +2662,12 @@ What could break it:
   at every start before the queue followed a chain of active rows only.
 
 The queue and its drain are the guard for these cases, now that no pass runs
-at every start. A drain that supersedes a queued row
-(`content_deleter_superseded_total{source="queue"}` above 0) means a writer
-skipped the pointer locks. The one-time repair of older rows
+at every start. When `content_deleter_superseded_total{source="queue"}`
+increases, check for skipped pointer locks and older writers. The superseded
+`content.unpublish_scene_be255dae6005(text)` takes the locks but can restore
+an older deployment while its successor still exists. The update trigger
+queues that row. The current `content.unpublish_scene_47d21316abf2(text,text)`
+leaves the parcels empty. The one-time repair of older rows
 (`source="older_rows"`) checks what the old pass left.
 
 `content.deleter_pending` (`deployment` primary key, `queued_at`) names
@@ -2689,7 +2701,7 @@ The workload on dev:
 - about 2,000 rows a day;
 - the 12-02 burst was 17,778 rows.
 
-The drain runs one loop per database, paced at no more than half the
+By default the drain runs one loop per database, paced at no more than half the
 wall time (it sleeps as long as a chunk took) and every 60 s once the queue
 is empty:
 - In the sync leader, the scoped job `deleter-drain` starts when the
@@ -2757,6 +2769,116 @@ finishes its bootstrap (the sync status then stays `Bootstrapping`).
 `content_deleter_pending_rows` and `content_deleter_pending_oldest_age_seconds`
 report the queue, and `content_deleter_superseded_total` reports the rows it
 superseded.
+
+#### Auditing retained deployments and recovering offline
+
+Run the audit from the repository root in a fresh psql session with the
+target selected through libpq. It uses a read-only repeatable-read snapshot.
+Budget for a scan and sort of all retained deployment pointers and temporary
+disk space for spills. A timeout leaves the result unknown.
+
+```sh
+psql -X -f tooling/migration/content-deleters.sql
+```
+
+- `active_with_successor` counts active rows that the drain would supersede.
+  `different_stored_successor` counts existing non-null links that differ
+  from the nearest retained successor. Investigate history pruning and
+  out-of-order writes separately. Recovery preserves those links.
+- `ambiguous_links` counts adjacent ties on one pointer and ties between
+  distinct nearest successors across pointers after case folding. Resolve
+  ties before recovery.
+- `repair_version` records the previous one-time walk. `legacy_unpublish`
+  reports whether the older function is installed. Check callers and
+  rollback binaries before the schema owner retires a function. A clean
+  scan only describes rows still present at the time of the scan.
+- `pending_rows` is NULL if the queue is absent. An empty queue can still
+  grow. `enabled_queue_triggers` counts the two named producers unless
+  disabled, including replica-only triggers. Check both values before and
+  after draining.
+- `stale_pointers` counts active pointers to missing deployments or rows
+  already marked superseded. Investigate these separately. Recovery only
+  clears pointers to deployments it supersedes in this run.
+
+For recovery when the drain is unavailable, stop writers including sync,
+pruning, snapshot generation and any drain. Repeat the audit and review
+the count. For example, if it reports exactly three active rows with
+successors and zero ties, run the following once.
+
+```sh
+psql -X -v repair_count=3 -f tooling/migration/content-deleters.sql
+```
+
+Recovery takes the snapshot publication lock and table locks that exclude
+concurrent writes. It aborts on contention acquiring those locks and rolls
+back on a count mismatch or a tie. It fills missing deleters, removes the
+corresponding active pointers, marks overlapping snapshot windows outdated
+and increments `deleter_repair_runs` once if it repaired any row. It leaves
+the queue and the version marker untouched. Verify zero active rows with
+successors on a fresh audit before resuming. Check snapshot regeneration
+after restart.
+
+Keep the drain running while queue producers are enabled. Before retiring
+the consumer, verify every writer and rollback version, stop producers,
+drain outstanding entries and check the retained rows again.
+
+#### Retiring and resuming the queue
+
+Queue retirement is optional and applies to one database. A deploy alone
+keeps the queue running. Use this procedure only when every writer, including
+imports and rollback versions, resolves successors under ordered pointer
+locks. A direct insert that skips that contract can leave an older scene
+visible indefinitely once the queue is off. Keep the queue enabled where
+those writers are unknown.
+
+1. Verify that every process supports this procedure. Review
+   `catalyst schema status` and retire the superseded single-argument
+   unpublish function once its callers are gone. Check the queue's
+   superseded counter over a representative period. Investigate any repairs.
+2. Schedule a maintenance window. Quiesce all writes, including peer sync,
+   pruning and external imports. Let the drain empty the queue, then stop
+   every process using this database. If work remains, restart the drain
+   before retrying. Run the read-only deployment audit above. Require
+   completed repair version 3, zero active rows with successors, zero ties
+   and no active pointers to missing or superseded rows. Review existing
+   non-null discrepancies separately.
+3. As the table owner, with the intended target selected through libpq,
+   run the following from the repository root in a fresh session.
+
+   ```sh
+   psql -X -v queue_action=retire -f tooling/migration/content-deleter-queue.sql
+   ```
+
+   The transaction takes immediate write-excluding locks, checks the empty
+   queue, repair version, legacy function and both trigger modes, then
+   disables only the two queue triggers and sets the `deleter_queue_retired`
+   key of `content.system_properties` to `3`. A failed check rolls back the
+   transaction. The queue, its functions and deployment history stay in place.
+4. Restart the fleet. Check the job registry, publish overlapping versions
+   on a test pointer and repeat the audit. Verify that the newest deployment
+   owns the pointer and `content.deleter_pending` stays empty. The drain
+   gauges are unavailable on a retired database.
+
+A process without sync checks the database at startup. The sync leader
+checks at the start of every leadership term. Each skips registration only
+with a matching marker and repair version, both queue triggers disabled,
+no outstanding entries and no legacy unpublish function. A failed check
+or two-second timeout keeps the job. Registering a job cannot reactivate
+disabled triggers. Inspect both trigger modes after a restore.
+
+Before a rollback, changing writers or upgrading the repair version, stop
+all processes again. Run the following as the owner to re-enable the
+triggers and clear the marker in one transaction.
+
+```sh
+psql -X -v queue_action=resume -f tooling/migration/content-deleter-queue.sql
+```
+
+Audit the retained history again. If a writer missed successors while the
+queue was off, use offline recovery before restarting. Re-enabling the
+triggers only covers future writes. Restart the fleet and verify that the
+drain checks new entries before reopening traffic. A partial or customized
+trigger configuration requires investigation before either operation.
 
 ## Place visits workload
 
@@ -3612,12 +3734,11 @@ items:
 | One collection's derived state (every write guard, `GET /v1/collections/{id}`) | `builder.collections` primary key, the copy joined by its primary key, `items_collection_created_idx` | 0.03 to 0.04 ms |
 | An owner's drafts | `collections_owner_idx`, then per row as above | 0.1 ms |
 | The public search, `LIMIT 1000` | a scan of `builder.collections` filtered by name, the copy hash-joined once | 25 ms (1,111 matches), 53 ms (every row), 13 ms (none) |
-| The committee's drafts, `LIMIT 1000` | the same join; the node's own records probed per row, which costs the plan past the JIT threshold | 272 ms, 191 ms of it JIT |
-| The committee's item drafts, `LIMIT 1000` | an anti join of `builder.items` to `collections_pkey`, a copy probe per item | 547 ms when every item's collection is published |
+| The committee's item listing (`GET /v1/items`), published collections only, `LIMIT 1000` | a sequential scan of `builder.collections` with the copy hash-joined and the node's own records hashed once, then a hash join with `builder.items` | 45 ms for the ids, JIT off (6,319 published collections of 51,745, 22,034 of 316,181 items; synthetic rows) |
 
 No index on the copy is added: every probe is a primary-key lookup. The two
-committee listings read every row's derived state; they are signed and
-committee-only.
+committee listings read the derived state of published collections only; they
+are signed and committee-only.
 
 Freshness: a collection deployed outside the node's own flow reads as a
 draft until the next collections pass, up to three times
@@ -3706,15 +3827,19 @@ The builder answers a collection's body and its two listings from
 (`services/catalyst/builder/src/collections/`).
 
 - `GET /v1/collections`, the committee's listing: signed, current committee
-  members only; the curation page asks 12 rows at a time, sorted by
-  relevance, published only. At most 1,000 rows per response.
+  members only, published collections only; the curation page asks 12 rows at
+  a time, sorted by relevance. At most 1,000 rows per response. Published is
+  `chain_state`'s rule, the copy's row included, not the public search's
+  narrower set: 22 ms to count over 51,745 synthetic collections.
 - `GET /v1/collections?q=..&is_published=true`, the public search: anyone,
   within its source address's read budget (`builder::limits`); the
   marketplace sends `status=approved&limit=5` per keystroke. At most 1,000
   rows.
 - `GET /v1/{address}/collections`: signed by that address; pages of 20, or
   the address's unpublished collections unpaginated. At most 5,000 rows (the
-  largest owner holds 1,542 collections).
+  largest owner holds 1,542 collections). While the registry can't tell within
+  2 seconds, it holds the standard rows alone and says
+  `third_parties_unavailable`.
 - `GET` and `PUT /v1/collections/{id}`: one collection; a save locks its
   row, takes an advisory lock on the name (standard) or URN (third party) it
   claims, and checks that no other collection has it. A third-party save
@@ -3838,8 +3963,8 @@ and committee-only.
 
 The builder answers items as builder-server does
 (`services/catalyst/builder/src/items/`): one item by id, a collection's
-items, an address's items, every item for the committee, the save, the
-delete and the file upload.
+items, an address's items, every published collection's items for the
+committee, the save, the delete and the file upload.
 
 Tables and what they hold:
 
@@ -3874,7 +3999,7 @@ Workload, at about 116,000 items, 51,700 collections and 420,000 content rows
 | --- | --- | --- |
 | a collection's items, ids then bodies (largest collection 12,665 items) | `items_collection_created_idx` | ids 3 ms; a page of 50 under 1 ms; all 12,665 bodies about 110 to 160 ms |
 | an address's items: its items with no collection, the items of the standard collections it owns (stored owner while the copy lacks the collection, the copy's `creator` once it holds it) and of its providers' collections | `items_owner_updated_idx`, `collections_owner_idx`, the copy's primary key and `collections_creator_idx`, `items_collection_created_idx` | 28 ms for a page of 60 with its total, for the owner of 1,542 collections at the reference scale (a hash join over the copy's 52,000 rows) |
-| `GET /v1/items`, the 1,000 oldest | `items_created_idx`, then primary keys | ids under 1 ms; their 1,000 bodies about 10 ms |
+| `GET /v1/items`, the 1,000 oldest of published collections | sequential scans: the published collections by the chain copy and the node's own records, then their items | ids 45 ms over 316,181 synthetic items; their 1,000 bodies about 10 ms |
 | a listing's document bytes, before its bodies (data, metrics, mappings and each file name and hash of the page's items) | primary key, `item_contents_pkey` | read with the bodies' transaction; a listing over 64 MiB is refused before its bodies |
 | an item save by URN, before its access decision: the item at the path's full URN in one of the provider's collections | `items_urn_idx` (partial, `urn_suffix IS NOT NULL`), then `collections_pkey` | 0.28 ms on 115,000 synthetic items in 500 collections, against a 12 ms scan without the index |
 | one item by id with its chain merge | primary keys | under 0.3 ms |
@@ -4025,13 +4150,17 @@ The builder serves item files from the blob store's item-files tree
 `FILE_READ` in `services/catalyst/builder/src/access.rs`, decides each
 request before any byte is read.
 
-Each `builder.item_contents` row keeps `named_by`, the wallet whose save wrote
-that name (`items/save.rs`: a re-sent file and hash, or a hash the item
+Each `builder.item_contents` row keeps `named_by`, the wallet the name belongs
+to: the one whose save wrote it (`items/save.rs`: a re-sent file and hash, or a hash the item
 already named under another file name, keeps its writer; a hash the item
-didn't name takes the saving signer; the import writes the item's owner). An
+didn't name takes the saving signer; the import writes the item's owner), until
+an upload to the item by another role holder brings bytes that wallet holds no
+record of, which moves the name to the uploader in the upload's transaction (by
+`item_contents_pkey` and `uploaded_contents_pkey`). An
 item's `video` is a name too, with its writer in `builder.items.video_named_by`
 (kept while the video is, else the writer of the item's own entry for that
-hash, else the saving signer; the import writes the owner). A name counts only
+hash, else the saving signer; the import writes the owner), and moves the same
+way on a video upload, only for a record of the videos route. A name counts only
 while `builder.uploaded_contents` holds `(hash, named_by)`, or
 `(video, video_named_by)` for a video.
 
@@ -4043,8 +4172,8 @@ It reads, never writes:
   `(video, video_named_by)` (`items_video_idx`) for each of those wallets,
   then `builder.items` and `builder.collections` by primary key: whether a
   name that counts sits in a published item (a third-party item with an item
-  curation, `item_curations_item_created_key`), or, for an entry, in an item the signer owns or whose
-  third-party collection it manages.
+  curation, `item_curations_item_created_key`), or in an item the signer owns
+  or whose third-party collection it manages.
 - The chain copy row of each standard collection (`shop.collections` by
   network and contract, any age) and the node's own publication records, for
   whether the collection is published.
@@ -4065,6 +4194,21 @@ and generic plans):
 | an absent hash | under 0.2 ms |
 | worst case: a hash no published item names, its bytes held by a wallet that names it in 100,000 of its own drafts | about 100 ms |
 
+Measured again on PostgreSQL 18 with JIT off, over synthetic rows of the same
+collection, item and chain-copy counts plus 200,000 items for the worst cases
+(medians of 15 runs; custom and generic plans; `before` is the statement
+without the video branch; `now` also asked whether each third-party collection
+had been submitted, which the statement no longer does):
+
+| Request | Before | Now |
+| --- | --- | --- |
+| an unsigned read of a published item's file | 0.55 / 0.06 ms | 0.62 / 0.05 ms |
+| a stranger's signed read of one a wallet with the bytes also names in 100,000 drafts | 0.98 / 0.07 ms | 1.06 / 0.05 ms |
+| an absent hash, signed | 0.86 / 0.07 ms | 1.18 / 0.05 ms |
+| a private video, by a stranger | 1.02 / 0.05 ms | 1.22 / 0.07 ms |
+| a private file its holder names in 100,000 loose drafts, by a stranger | 277 / 277 ms | 280 / 277 ms |
+| a private file its holder names in 100,000 items of one linked collection, by a stranger | 439 / 450 ms | 433 / 424 ms |
+
 Every probe is index-served (`uploaded_contents_pkey`,
 `item_contents_hash_named_by_idx`, primary keys,
 `items_minted_collection_idx`). A request's cost grows only with the names
@@ -4079,10 +4223,11 @@ cost grows linearly with its own names (about 100 ms at 100,000). Per-signer
 limits on saves bound it.
 
 Preview grants (`GET` and `HEAD /v1/storage/preview/{grant}/contents/{hash}`,
-[ADR](docs/adr/2026-12-08-builder-preview-read-grants.md)) add one read-only
-statement before `FILE_READ`, which then runs for the grant's signer:
-`GRANTED_FILE` in `access.rs`, whether an item of the granted collection names
-the hash, `EXISTS` on `builder.item_contents` by `hash` (an index led by
+[ADR](docs/adr/2026-12-08-builder-preview-read-grants.md)) never run
+`FILE_READ`: the grant's signer is decided on the granted collection as its item
+listing is, then one read-only statement, `GRANTED_FILE` in `access.rs`, asks
+whether an item of that collection names the hash in a name that counts and,
+for a signer without a role, whether that item is published: `EXISTS` on `builder.item_contents` by `hash` (an index led by
 `hash`) joined to `builder.items` by primary key and filtered on
 `collection_id`, or `EXISTS` on `builder.items` by `video`
 (`items_video_idx`) and `collection_id`. It is planned per call
@@ -4094,25 +4239,30 @@ hash named by 100,000 items outside the granted collection: 0.2 ms for a
 50-item collection, 63 to 108 ms for a 20,000-item one, and under 0.1 ms for
 a hash few items name. A cached generic plan always took the hash side, 80 to
 120 ms for the 50-item collection, and `auto` mode chose it after five
-executions. A grant that doesn't verify reaches no SQL. The node stores
+executions. With the record and published checks, on the synthetic rows above
+(medians of 9 runs, custom plans): 0.2 ms with a role and 0.5 ms without for a
+16-item collection, whether or not 100,000 other items name the hash, and 64 ms
+for a 100,000-item one; 71 ms where none of 100,000 items naming the hash is
+published and the signer has no role. The role decision before it was not
+measured. A grant that doesn't verify reaches no SQL. The node stores
 no grant, so no table, index or release is added.
 
 Invariants:
 
-- The answer depends on the hash and the verified signer only, or on the
+- The answer depends on the hash and the verified signer's roles only, or on the
   hash, the grant's signer and its collection. A hash that isn't a canonical
   CID never reaches SQL or the store.
-- `GRANTED_FILE` writes nothing and takes no lock. It and `FILE_READ` run in
-  separate snapshots and each can only narrow the answer, so a save between
-  them yields an answer that was right at one of the two instants, or a
-  refusal.
+- `GRANTED_FILE` writes nothing and takes no lock. It and the role decision run
+  in separate snapshots, so a change between them yields an answer that was
+  right at one of the two instants, or a refusal.
 - A stale copy never grants. The copy never deletes a collection row, so a
-  row of any age proves a collection on chain; the decision takes no
-  `DecisionView` and no committee read, and a stale copy only leaves a
-  collection the node holds no record of unpublished a while longer.
+  row of any age proves a collection on chain; `FILE_READ` takes no
+  `DecisionView`, and a stale copy only leaves a collection the node holds no
+  record of unpublished a while longer. A grant's role needs a fresh copy;
+  without one it opens published items' files alone.
 - An upload record is the only proof a wallet holds a file, and a name in an
-  item opens a file only when its writer holds one. On-chain roles never
-  stand in for the writer.
+  item opens a file only when its wallet holds one. A role on the item never
+  stands in for the bytes.
 - A save or a delete that leaves no item naming a hash removes its upload
   records in the same transaction, so the file is refused at once. A record
   that no item names (an imported record whose item is gone, a blob of a
@@ -4426,7 +4576,7 @@ Statements:
 | a decision about a collection or item | whether it is third-party; the collection row with its provider's row (`LEFT JOIN`) | `collections_pkey`, `items_pkey`, `virtual_third_parties_pkey` |
 | an address's own listings and drafts | the provider ids the wallet manages: the rows naming them or listing the wallet; then `third_party_id = ANY($ids)` | `collections_linked_contract_key` (leading `third_party_id`), `items_collection_created_idx` |
 | item URN in use | the provider's items holding the item part | `collections_linked_contract_key`, `items_collection_created_idx` |
-| a signed read of a private file | the providers of the third-party items naming the hash, at most 20 | `item_contents_hash_idx`, `uploaded_contents` primary key |
+| a signed read of a private file | the providers of the third-party items naming the hash, at most 20 | `item_contents_hash_named_by_idx`, `items_video_idx`, `uploaded_contents` primary key |
 | `GET /v1/thirdParties/{id}/slots` | the provider's items with an item curation | `collections_linked_contract_key`, `items_collection_created_idx`, `item_curations_item_created_key` |
 | a registry read on Polygon | the cursor row, then the latest version per provider at or below its published block | `chain_cursor` primary key, `third_party_registry_provider_version_idx` |
 | `approvalData`'s receipt check on Polygon | the cursor row, then the provider's versions at or below its published block whose receipt holds the digest | `chain_cursor` primary key, `third_party_registry_provider_version_idx` (leading `provider_id`) |
@@ -4444,7 +4594,9 @@ Invariants:
   for its statement, and one read runs at a time on the node. A write
   decides on a read that started after it began and decides again inside
   its transaction from that same read. A read-only decision also takes a
-  read that started up to `kept::READ_WINDOW` (5 seconds) before it.
+  read that started up to `kept::READ_WINDOW` (5 seconds) before it. A
+  wallet's own listings wait at most `third_parties::LISTING_WAIT` (2 seconds)
+  and then leave the third-party rows out.
 - On Polygon a read sees the index's publication, never a version above the
   published block, so a decision rests on the chain as of that block: at
   most 30 minutes old by the publication rule, and unavailable past it.
@@ -4533,7 +4685,7 @@ Statements:
 | a collection's newest curation, a decision, a listing row's `curation_status` and last activity | `collection_id = $1 ORDER BY created_at DESC LIMIT 1` | `collection_curations_collection_created_key` |
 | the committee's listing by assignee and status | the newest curation per collection (`DISTINCT ON (collection_id) ... ORDER BY collection_id, created_at DESC`), filtered | sequential read of the table (4,755 rows) |
 | `GET /v1/curations` for the committee | the newest curation per collection, at most 20,000 rows | sequential read of the table and a sort |
-| `GET /v1/curations` for another wallet | the newest curation of the collections whose chain copy row names it as creator, manager or minter, and of its providers' collections | `collections_contract_address_key`, `collections_third_party_urn_idx`, then the sequential read above |
+| `GET /v1/curations` for another wallet | the newest curation of the collections whose chain copy row names it as creator, manager or minter, and of its providers' collections (left out while the registry can't tell) | `collections_contract_address_key`, `collections_third_party_urn_idx`, then the sequential read above |
 | `GET /v1/collections/:id/itemCurations` | each item of the collection joined to its curations, the newest per item, at most 20,000 rows | `items_collection_created_idx`, a hash join with the item curations |
 | `GET /v1/collections/:id/items` with `synced`, a third-party `status` or `mappingStatus=unpublished_mapping` | each item of the collection with its newest curation (`LATERAL ... LIMIT 1`) | `items_collection_created_idx`, `item_curations_item_created_key`, backward |
 | a curator's decision: the collection's newest `review.approved` or `review.rejected` | `collection_id = $1 AND type IN (...) ORDER BY created_at DESC, id DESC LIMIT 1` | `collection_events_collection_created_idx` |
@@ -9188,8 +9340,14 @@ the table (`catalyst schema migrate`), and no step is needed.
 
 `shop.chain_cursor` holds one row per projection: an index (`nft`,
 `trade_events`, `rentals`, `rentals_sepolia`, `mana_transfers`, `sales`, `committee`,
-`third_party_registry`, `collections`) on one network (`ethereum`, `matic`). A window commit writes it once, and so do a
-fold record, a publish and a rewind; the table stays at a dozen rows.
+`third_party_registry`, `collections`) on one network (`ethereum`, `matic`). A window commit,
+publication and rewind each write the cursor once. A fold writes its
+progress only when the covered height changes. At the same height the
+worker checks ownership without a row lock. This check does not wait
+for an uncommitted takeover and can still see the previous owner.
+Publication checks the generation again under the cursor lock, so an
+owner replaced in the meantime cannot renew the publication.
+The table stays at a dozen rows.
 `shop.chain_checkpoint` holds each projection's recovery points (see
 "Reorgs").
 Publication also clears acknowledged projection writes. See
@@ -9470,8 +9628,13 @@ fold; transactions it had already committed stay, and the generation fences
 any later one.
 
 A transaction that writes the projection locks the cursor row
-(`SELECT … FOR UPDATE`) and checks the generation, chain binding and
-quarantine. On a mismatch the transaction rolls back. This covers:
+and checks the generation, chain binding and quarantine. The fold record
+uses a conditional update to take the lock and check the fence together.
+When the update misses, the fold record writes nothing. A lost generation,
+quarantine or chain mismatch fails the fence. If the fence passes, a moved
+cursor needs no action. A cursor still at the requested block reports a
+missed record so the supervisor retries the fold with the same claim.
+Other transactions roll back on a fence failure. This covers:
 - the window's rows with the cursor advance (which also requires the
   checkpoint it read, height and hash);
 - a reorg rewind, and the withdrawal of a diverged checkpoint's publication;
@@ -9589,10 +9752,10 @@ same `to` for the next window, which reads a fresh opening header. Each
 window reads the closing header at `to` after the logs.
 
 Each advance records the block it reached, with its hash and time, in
-`shop.chain_checkpoint`, keeping the newest 64 per projection: per
-committed window, one delete of the points past the checkpoint it extends,
-one upsert and one delete below the newest 64; a few hundred rows in all,
-read only once a reorg is seen.
+`shop.chain_checkpoint`. One statement per window upserts the incoming
+point and deletes obsolete points, keeping the incoming height and up to
+63 predecessors through the checkpoint it extends. The delete excludes
+the incoming height so only the upsert can replace a stale hash there.
 
 A pass checks the cursor block's hash first, reading it again when the first
 read answers another hash: one read on another hash may be an endpoint
@@ -10162,8 +10325,8 @@ Invariants:
 ## Curation committee
 
 Every builder decision only the committee could grant (`builder::access`:
-the committee's listings, another wallet's collections and items, draft
-reads, curation writes, forum replies), `GET /v1/committee` and the curation
+the committee's listings, another wallet's submitted collections and their
+items, curation writes, forum replies), `GET /v1/committee` and the curation
 console's committee list read the current members of the curation committee
 from the shop's published committee index, below.
 `BUILDER_ADMIN_ADDRESSES` grants no committee role (its wallets' signed
