@@ -761,10 +761,11 @@ fn record_poi_candidate(tagged: &mut Option<Vec<String>>, id: &str) {
     }
 }
 
-type FullPass = Result<(PassSummary, Result<super::poi::SyncSummary>)>;
+// A busy writer defers POI sync while the catalogue pass still completes.
+type FullPass = Result<(PassSummary, Result<Option<super::poi::SyncSummary>>)>;
 
 fn needs_poi_repair(previous: Option<&FullPass>) -> bool {
-    !matches!(previous, Some(Ok((_, Ok(_)))))
+    !matches!(previous, Some(Ok((_, Ok(Some(_))))))
 }
 
 /// A successful unrestricted check covers the next day. A first failed
@@ -776,7 +777,10 @@ fn update_repair_deadline(
     result: &FullPass,
 ) -> bool {
     let needs_repair = needs_poi_repair(Some(result));
-    if unrestricted && !needs_repair {
+    if matches!(result, Ok((_, Ok(None)))) {
+        // The active repair may have read the list before this pass committed.
+        next.send_replace(tokio::time::Instant::now() + super::poi::BUSY_RETRY);
+    } else if unrestricted && !needs_repair {
         next.send_replace(tokio::time::Instant::now() + super::poi::INTERVAL);
     } else if unrestricted && failures == 0 && result.is_err() {
         next.send_replace(tokio::time::Instant::now());
@@ -807,10 +811,14 @@ async fn run_full_pass(
         &mut tagged,
     )
     .await?;
-    let _writer = poi_writer.lock().await;
+    let Ok(_writer) = poi_writer.try_lock() else {
+        return Ok((pass, Ok(None)));
+    };
     Ok((
         pass,
-        super::poi::sync_after_derive(pool, tagged.as_deref()).await,
+        super::poi::sync_after_derive(pool, tagged.as_deref())
+            .await
+            .map(Some),
     ))
 }
 
@@ -1221,7 +1229,7 @@ async fn repair_schedule<F, Fut>(
             }
             _ = tokio::time::sleep_until(deadline) => {
                 tracing::debug!(late_ms = %deadline.elapsed().as_millis(), "daily POI repair due");
-                let wait = repair().await;
+                let Some(wait) = cancel.run_until_cancelled(repair()).await else { return; };
                 deadline = tokio::time::Instant::now() + wait;
             }
         }
@@ -1293,7 +1301,8 @@ pub fn spawn_job(
                                     failures = 0;
                                     requests.finish(&pool, &ctx, requested).await;
                                     let poi = match poi {
-                                        Ok(poi) => format!(", poi category {} added, {} removed", poi.added, poi.removed),
+                                        Ok(Some(poi)) => format!(", poi category {} added, {} removed", poi.added, poi.removed),
+                                        Ok(None) => ", poi sync deferred until the writer is available".to_owned(),
                                         Err(error) => {
                                             tracing::warn!(%error, "poi category sync after the place derive failed");
                                             ctx.error(format!("poi category sync: {error}"));
@@ -1376,16 +1385,13 @@ mod tests {
         let start = tokio::time::Instant::now();
         let (_sender, updates) = tokio::sync::watch::channel(start + Duration::from_secs(2));
         let started = tokio::sync::Notify::new();
-        let release = tokio::sync::Notify::new();
         let repair = repair_schedule(updates, &cancel, || async {
             started.notify_one();
-            release.notified().await;
-            Duration::from_secs(60)
+            std::future::pending().await
         });
         let catalogue = async {
             started.notified().await;
             assert_eq!(start.elapsed(), Duration::from_secs(2));
-            release.notify_one();
             cancel.cancel();
         };
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -1401,7 +1407,10 @@ mod tests {
         use tokio::time::{Instant, advance};
         let (next, _) = tokio::sync::watch::channel(Instant::now() + poi::INTERVAL);
         let failed = Err(anyhow::anyhow!("derive"));
-        let success = Ok((PassSummary::default(), Ok(poi::SyncSummary::default())));
+        let success = Ok((
+            PassSummary::default(),
+            Ok(Some(poi::SyncSummary::default())),
+        ));
         advance(Duration::from_secs(30)).await;
         assert!(update_repair_deadline(&next, true, 0, &failed));
         assert_eq!(*next.borrow(), Instant::now());
@@ -1428,10 +1437,7 @@ mod tests {
         )))));
         assert!(!needs_poi_repair(Some(&Ok((
             PassSummary::default(),
-            Ok(super::super::poi::SyncSummary {
-                added: 0,
-                removed: 0
-            })
+            Ok(Some(super::super::poi::SyncSummary::default()))
         )))));
         let mut ids = Some(Vec::new());
         for _ in 0..4096 {
@@ -2622,6 +2628,56 @@ mod tests {
         db.drop().await;
     }
 
+    #[tokio::test]
+    async fn busy_poi_writer_defers_repair_and_allows_queued_world_refresh() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let writer = tokio::sync::Mutex::new(());
+        let guard = writer.lock().await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(10),
+            run_full_pass(
+                &pool,
+                DeriveScope::All,
+                "/content",
+                None,
+                None,
+                false,
+                &writer,
+            ),
+        )
+        .await
+        .expect("catalogue waited for the daily POI writer");
+        assert!(matches!(result, Ok((_, Ok(None)))));
+        let start = tokio::time::Instant::now();
+        let (next, _) = tokio::sync::watch::channel(start + super::super::poi::INTERVAL);
+        assert!(update_repair_deadline(&next, false, 0, &result));
+        assert!(*next.borrow() <= tokio::time::Instant::now() + super::super::poi::BUSY_RETRY);
+        let mut conn = pool.acquire().await.unwrap();
+        mark_world_dirty(&mut conn, "queued.dcl.eth").await.unwrap();
+        drop(conn);
+        assert_eq!(
+            refresh_queued_worlds(&pool, "/content", None)
+                .await
+                .unwrap(),
+            1
+        );
+        drop(guard);
+        let result = run_full_pass(
+            &pool,
+            DeriveScope::All,
+            "/content",
+            None,
+            None,
+            true,
+            &writer,
+        )
+        .await;
+        assert!(!update_repair_deadline(&next, true, 0, &result));
+        assert!(*next.borrow() >= start + super::super::poi::INTERVAL);
+    }
+
     /// A full pass gives a newly derived scene on a listed parcel `poi`, and
     /// a failing sync still reports the pass and keeps its rows.
     #[tokio::test]
@@ -2670,7 +2726,7 @@ mod tests {
         .unwrap();
         assert_eq!(pass.derived, 2);
         assert_eq!(
-            poi.unwrap(),
+            poi.unwrap().unwrap(),
             super::super::poi::SyncSummary {
                 added: 1,
                 removed: 0
@@ -2698,7 +2754,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            poi.unwrap(),
+            poi.unwrap().unwrap(),
             super::super::poi::SyncSummary {
                 added: 1,
                 removed: 1
@@ -2723,7 +2779,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            poi.unwrap(),
+            poi.unwrap().unwrap(),
             super::super::poi::SyncSummary {
                 added: 1,
                 removed: 1

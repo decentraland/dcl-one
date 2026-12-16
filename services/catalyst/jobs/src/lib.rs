@@ -329,6 +329,7 @@ pub struct Jobs {
     leases: Option<Arc<Leases>>,
     /// The lease names this process spawned jobs under.
     leased: Mutex<Vec<String>>,
+    nested_parents: Mutex<HashMap<String, String>>,
     fleet_jobs: bool,
     standby_jobs: &'static [&'static str],
     first_pass_now: bool,
@@ -349,6 +350,7 @@ impl Jobs {
             root: CancellationToken::new(),
             jobs: Mutex::new(Vec::new()),
             leased: Mutex::new(Vec::new()),
+            nested_parents: Mutex::default(),
             leases: None,
             fleet_jobs: true,
             standby_jobs: &[],
@@ -367,6 +369,7 @@ impl Jobs {
             root: CancellationToken::new(),
             jobs: Mutex::new(Vec::new()),
             leased: Mutex::new(Vec::new()),
+            nested_parents: Mutex::default(),
             leases: Some(leases.clone()),
             fleet_jobs: true,
             standby_jobs: &[],
@@ -444,7 +447,15 @@ impl Jobs {
     pub fn register_nested_lease(&self, parent: &str, name: &str) {
         if self.leases.is_some() && self.eligible_for_lease(parent) {
             self.leased.lock().push(name.to_owned());
+            self.nested_parents
+                .lock()
+                .insert(name.to_owned(), parent.to_owned());
         }
+    }
+
+    /// The owning job of a lease acquired for one operation inside that job.
+    pub fn nested_lease_parent(&self, name: &str) -> Option<String> {
+        self.nested_parents.lock().get(name).cloned()
     }
 
     /// Fails when two leased jobs spawned so far have one lock key: they
