@@ -34,7 +34,7 @@ vi.mock("../components/EthereumPay", () => ({
 const { useEthereumPay } = await import("./useEthereumPay");
 
 const ITEM = { name: "Parcel 1,2", kind: "LAND" };
-const legacy: EthereumPayListing = { tradeId: null, chainId: CHAIN, contractAddress: landNetwork(CHAIN).land, tokenId: "42", price: 5n as ManaWei, quoted: 5n as ManaWei, marketplaceAddress: LEGACY_MARKETPLACE[CHAIN]!.address };
+const legacy: EthereumPayListing = { tradeId: null, chainId: CHAIN, contractAddress: landNetwork(CHAIN).land, tokenId: "42", price: 5n as ManaWei, quoted: 5n as ManaWei, orderId: "order-1", marketplaceAddress: LEGACY_MARKETPLACE[CHAIN]!.address };
 
 function Page({ listing, onRead }: { listing: EthereumPayListing | null; onRead(): void }) {
   const pay = useEthereumPay({ listing, item: ITEM, subject: "This LAND", onRead });

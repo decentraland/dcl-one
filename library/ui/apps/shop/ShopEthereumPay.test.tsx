@@ -403,7 +403,7 @@ describe('ShopEthereumSend', () => {
         onClose={noop}
       />
     )
-    expect(screen.getByRole('button', { name: 'Confirm the new fee' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Confirm the new fee' })).toHaveAttribute('aria-disabled', 'true')
     expect(screen.getByTestId('ethereum-send')).toHaveTextContent('You need more ETH for the new fee.')
   })
 
@@ -556,7 +556,7 @@ describe('ShopEthereumSend', () => {
     expect(screen.getByText('You need more ETH for the new fee.')).not.toContainElement(screen.getByRole('button', { name: 'Buy ETH' }))
     fireEvent.click(within(warning).getByRole('button', { name: 'Buy ETH' }))
     expect(onBuyEth).toHaveBeenCalledOnce()
-    expect(screen.getByRole('button', { name: 'Confirm the new fee' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Confirm the new fee' })).toHaveAttribute('aria-disabled', 'true')
     rerender(<ShopEthereumSend state={short} onConfirmFee={noop} onClose={noop} />)
     expect(screen.queryByRole('button', { name: 'Buy ETH' })).toBeNull()
     rerender(<ShopEthereumSend state={{ ...short, ethBalance: micro(21000) }} onConfirmFee={noop} onBuyEth={onBuyEth} onClose={noop} />)
@@ -849,13 +849,19 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
     const { rerender } = render(<ShopEthereumReview {...review} quoted={100n * MANA} onConfirm={onConfirm} />)
     const buy = () => screen.getByRole('button', { name: 'Authorize and buy' })
     expect(screen.getByRole('alert')).toHaveTextContent('It was 100 MANA and it is now 120 MANA.')
-    expect(buy()).toBeDisabled()
+    expect(buy()).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(buy())
+    expect(onConfirm).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('checkbox', { name: 'Buy at the new price' }))
     fireEvent.click(buy())
     expect(onConfirm).toHaveBeenCalledOnce()
+    buy().focus()
     rerender(<ShopEthereumReview {...review} price={130n * MANA} quoted={100n * MANA} onConfirm={onConfirm} />)
     expect(screen.getByRole('checkbox', { name: 'Buy at the new price' })).not.toBeChecked()
-    expect(buy()).toBeDisabled()
+    // It moved while the button had the focus: it stays there, and does nothing.
+    expect(buy()).toHaveFocus()
+    fireEvent.click(buy())
+    expect(onConfirm).toHaveBeenCalledOnce()
   })
 
   it('should ask nothing when the price is the one the page showed', () => {
@@ -891,7 +897,7 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
       />
     )
     expect(screen.getByRole('alert')).toHaveTextContent('This listing changed')
-    expect(screen.getByRole('button', { name: 'Confirm the new fee' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Confirm the new fee' })).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(screen.getByRole('button', { name: 'Confirm the new fee' }))
     expect(onConfirmFee).not.toHaveBeenCalled()
   })

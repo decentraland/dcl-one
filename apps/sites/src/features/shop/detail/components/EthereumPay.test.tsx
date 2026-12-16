@@ -13,7 +13,7 @@ import { TRADE_ASSET, type Trade } from "../../market/lib/trades";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const MANA = 10n ** 18n;
-const hook = vi.hoisted(() => ({ capable: true, view: {} as Record<string, unknown>, seen: [] as unknown[] }));
+const hook = vi.hoisted(() => ({ account: "", capable: true, view: {} as Record<string, unknown>, seen: [] as unknown[] }));
 vi.mock("../../market/ethereum/capability", () => ({ useEthereumByEmail: () => hook.capable }));
 vi.mock("../../market/ethereum/useEthereumPurchase", () => ({
   useEthereumPurchase: (purchase: unknown) => {
@@ -21,7 +21,7 @@ vi.mock("../../market/ethereum/useEthereumPurchase", () => ({
     return hook.view;
   },
 }));
-vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({ ...(await original<object>()), useShopWallet: () => ({ account: ACCOUNT, session: { kind: "web2", account: ACCOUNT } }) }));
+vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({ ...(await original<object>()), useShopWallet: () => ({ account: hook.account || null, session: hook.account ? { kind: "web2", account: hook.account } : { kind: "signed-out" } }) }));
 vi.mock("../../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => "on" }));
 vi.mock("../../mana/BuyManaModal", () => ({ default: ({ network, onClose }: { network: string; onClose(): void }) => <button onClick={onClose}>close buy mana on {network}</button> }));
 const invalidateAfterPurchase = vi.hoisted(() => vi.fn());
@@ -43,7 +43,7 @@ const base: Props = {
   open: true,
   subject: "This LAND",
   item: { name: "Parcel 1,2", kind: "LAND" },
-  listing: { tradeId: null, chainId: 1, contractAddress: net.land, tokenId: "42", price: (120n * MANA) as ManaWei, quoted: (120n * MANA) as ManaWei, marketplaceAddress: LEGACY_MARKETPLACE[1]!.address },
+  listing: { tradeId: null, chainId: 1, contractAddress: net.land, tokenId: "42", price: (120n * MANA) as ManaWei, quoted: (120n * MANA) as ManaWei, orderId: "order-1", marketplaceAddress: LEGACY_MARKETPLACE[1]!.address },
   onClose: vi.fn(),
   onBought: vi.fn(),
   env: { chainId: 1 } as Props["env"],
@@ -65,6 +65,7 @@ const lastPurchase = () => hook.seen.at(-1) as EthereumPurchase | null;
 
 describe("EthereumPay", () => {
   beforeEach(() => {
+    hook.account = ACCOUNT;
     hook.capable = true;
     hook.seen = [];
     did = acts();
@@ -196,7 +197,7 @@ describe("EthereumPay", () => {
   it("should ask to accept a price in the review that isn't the one the page showed, the order's own included", () => {
     mount({ listing: { ...base.listing, quoted: (2n * MANA) as ManaWei } });
     toReview();
-    expect(screen.getByRole("button", { name: "Authorize and buy" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Authorize and buy" })).toHaveAttribute("aria-disabled", "true");
   });
 
   it("should say what to do when the browser can't keep the history, with and without a refused send", () => {
@@ -253,6 +254,30 @@ describe("EthereumPay", () => {
     show({ funds: "checking", review: null });
     update();
     expect(screen.getByTestId("ethereum-send")).toHaveAttribute("data-state", "sending");
+  });
+
+  it.each([
+    ["another account", `0x${"b2".repeat(20)}`],
+    ["nobody", ""],
+  ])("should never show what one account sent to %s", (_who, next) => {
+    show({ review: null, txUrl: "https://etherscan.io/tx/0xa", send: { kind: "sending", steps: [{ step: "buy", state: "sent" }] } });
+    const { update } = mount();
+    expect(screen.getByRole("link", { name: /etherscan/i })).toBeInTheDocument();
+    hook.account = next;
+    hook.capable = false;
+    show({ funds: "checking", review: null });
+    update();
+    expect(screen.queryByTestId("ethereum-send")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /etherscan/i })).not.toBeInTheDocument();
+    expect(screen.getByTestId("ethereum-notice")).toHaveAttribute("data-reason", "off");
+  });
+
+  it("should count an order made again at the same price as another listing", () => {
+    const { update } = mount();
+    toReview();
+    update({ listing: { ...base.listing, orderId: "order-2" } });
+    expect(screen.getByRole("alert")).toHaveTextContent("This listing changed");
+    expect(screen.queryByRole("button", { name: "Authorize and buy" })).not.toBeInTheDocument();
   });
 
   it("should say it isn't available when the switch is off and nothing was sent", () => {

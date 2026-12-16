@@ -873,7 +873,7 @@ describe("the token route (one existing copy)", () => {
     });
 
     /** The token page of one sale on `chain`, and everything the page asks for. */
-    const visit = async ({ holds = false, sends = true, chain = ETHEREUM, nft = {}, tradeId = null }: { holds?: boolean; sends?: boolean; chain?: { chainId: number; network: string }; nft?: object; tradeId?: string | null } = {}) => {
+    const visit = async ({ holds = false, sends = true, chain = ETHEREUM, nft = {}, tradeId = null, price = ORDER_PRICE.toString() }: { holds?: boolean; sends?: boolean; chain?: { chainId: number; network: string }; nft?: object; tradeId?: string | null; price?: string } = {}) => {
       capability.on = sends;
       invalidateShopQueries();
       const asked = new Set<string>();
@@ -883,7 +883,7 @@ describe("the token route (one existing copy)", () => {
         return Object.fromEntries(queries.map((q) => [q.key, offer]));
       };
       const row = catalogFixtures.tokenNft();
-      const order = { id: "order-42", marketplaceAddress: BOOK.ethMarketplace.contract, price: ORDER_PRICE.toString(), chainId: chain.chainId, tradeId, owner: row.nft.owner };
+      const order = { id: "order-42", marketplaceAddress: BOOK.ethMarketplace.contract, price, chainId: chain.chainId, tradeId, owner: row.nft.owner };
       const client = catalogClient("ok", {
         "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") && !url.searchParams.get("owner") ? { data: [{ ...row, nft: { ...row.nft, ...chain, ...nft }, order }], total: 1 } : { data: [], total: 0 }),
         "/v1/orders": { data: [], total: 0 },
@@ -921,12 +921,18 @@ describe("the token route (one existing copy)", () => {
     it("hands the purchase the order's price, and the one the page shows to compare it with", async () => {
       await visit();
       fireEvent.click(await screen.findByTestId("cta-buy-ethereum"));
-      await waitFor(() => expect(ethereumPay.props).toMatchObject({ open: true, manaQuote: null, listing: { tradeId: null, price: ORDER_PRICE } }));
+      await waitFor(() => expect(ethereumPay.props).toMatchObject({ open: true, manaQuote: null, listing: { tradeId: null, orderId: "order-42", price: ORDER_PRICE } }));
       // The copy it buys, named as the page's heading names it.
       expect(ethereumPay.props).toMatchObject({ item: { name: screen.getByRole("heading", { level: 1 }).textContent } });
       const { quoted } = (ethereumPay.props as unknown as { listing: { quoted: bigint } }).listing;
       expect(quoted).not.toBe(ORDER_PRICE);
       expect(screen.getByTestId("item-price")).toHaveTextContent(formatMana(quoted as ManaWei, { group: true }));
+    });
+
+    it("stands, and sells nothing on Ethereum, when the order's price can't be read", async () => {
+      await visit({ price: "twelve" });
+      await screen.findByTestId("payment-panel");
+      expect(screen.queryByTestId("cta-buy-ethereum")).toBeNull();
     });
 
     it("says what an offer on Ethereum needs, as to a holder of Polygon MANA, and takes none", async () => {

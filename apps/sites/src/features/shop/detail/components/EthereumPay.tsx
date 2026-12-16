@@ -29,6 +29,8 @@ export type EthereumPayListing = EthereumListing & {
   price: ManaWei;
   /** The price the page shows for it: a review at another one has to be accepted. */
   quoted: ManaWei;
+  /** A classic order's id; null for a trade. */
+  orderId: string | null;
   marketplaceAddress?: string | null;
 };
 
@@ -57,9 +59,12 @@ export type EthereumPayProps = {
 
 const estateFingerprint = (listing: EthereumListing, signal: AbortSignal) => readEstateFingerprint(rpcReader(listing.chainId), listing.contractAddress, listing.tokenId, signal);
 
-/** Which listing it is. A trade can't change: its price in MANA moves with the rate when it is set in USD. */
-const listingKey = ({ chainId, contractAddress, tokenId, tradeId, marketplaceAddress, price }: EthereumPayListing): string =>
-  [chainId, contractAddress.toLowerCase(), tokenId, ...(tradeId ? [tradeId] : [marketplaceAddress?.toLowerCase() ?? "", price])].join("|");
+/**
+ * Which listing it is. A trade can't change: its price in MANA moves with the rate when it is set in USD. An order
+ * cancelled and made again is another one, at the same price too.
+ */
+const listingKey = ({ chainId, contractAddress, tokenId, tradeId, orderId, marketplaceAddress, price }: EthereumPayListing): string =>
+  [chainId, contractAddress.toLowerCase(), tokenId, ...(tradeId ? [tradeId] : [orderId, marketplaceAddress?.toLowerCase() ?? "", price])].join("|");
 
 /** The failed purchases the buyer has seen, by the state the store holds: one that failed unseen is told first. */
 const seenFailures = new WeakSet<object>();
@@ -203,9 +208,10 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
     onBought();
   }, [complete, qc, listing.contractAddress, listing.tokenId, onBought]);
 
-  // The switch going off, or the session ending, empties the hook: what was sent stays on screen as last known.
-  const last = useRef<EthereumPurchaseView | null>(null);
-  if (capable && view.send) last.current = view;
+  // The switch going off empties the hook: what this account sent stays on screen as last known. Another account, or
+  // none, never sees it.
+  const last = useRef<{ account: string; view: EthereumPurchaseView } | null>(null);
+  if (capable && account && view.send) last.current = { account, view };
 
   const [reviewing, setReviewing] = useState(false);
   // Only from the checks, or where the network fee moved past the ETH there is: never over a purchase being sent.
@@ -220,7 +226,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
 
   if (!open) return null;
   if (!capable) {
-    const sent = last.current;
+    const sent = last.current?.account === account ? last.current?.view : null;
     return sent?.send ? <ShopEthereumSend state={sent.send} txUrl={sent.txUrl} usd={sent.usd} onClose={onClose} /> : <ShopEthereumNotice reason="off" onClose={onClose} />;
   }
   if (listed.fault && purchase === null) return <ShopEthereumNotice reason={listed.fault} onRetry={listed.retry} onClose={onClose} />;

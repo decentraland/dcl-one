@@ -662,16 +662,18 @@ export default function ItemDetail() {
   const orderQuote = offer ? offerQuote(offer, "mana") : null;
   // The token an email account buys here, as the page prices it: its classic order, or the trade the node quoted.
   const ethereumPrice = orderQuote?.method === "mana" ? orderQuote.amount : null;
+  // The order's own price is what is paid; the page shows the node's quote for it. One that can't be read sells nothing.
+  const ethereumPays = legacyOrder ? parseManaWei(legacyOrder.price) : ethereumPrice;
   const onEthereum = useEthereumPay({
     listing:
-      sendsOnEthereum && forSale && routeTokenId && ethereumPrice !== null && (legacyOrder || listingRef.tradeId)
+      sendsOnEthereum && forSale && routeTokenId && ethereumPrice !== null && ethereumPays !== null && (legacyOrder || listingRef.tradeId)
         ? {
             tradeId: legacyOrder ? null : (listingRef.tradeId ?? null),
             chainId: current.chainId,
             contractAddress,
             tokenId: routeTokenId,
-            // The order's own price is what is paid; the page shows the node's quote for it.
-            price: (legacyOrder ? BigInt(legacyOrder.price) : ethereumPrice) as ManaWei,
+            orderId: legacyOrder?.id ?? null,
+            price: ethereumPays,
             quoted: ethereumPrice,
             marketplaceAddress: legacyOrder?.marketplaceAddress,
           }
