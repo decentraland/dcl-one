@@ -1111,7 +1111,7 @@ function TransactionHistory({ contractAddress, tokenId }: { contractAddress: str
           )
         }
         page={shownPage - 1}
-        total={total}
+        total={Math.max(total, (shownPage - 1) * SALES_PER_PAGE + rows.length)}
         onPage={(p) => setPage(p + 1)}
         failed={null}
         Link={ActivityLink}
@@ -1173,7 +1173,7 @@ function RentalHistory({
         };
       })}
       page={shownPage - 1}
-      total={total}
+      total={Math.max(total, (shownPage - 1) * RENTALS_PER_PAGE + rows.length)}
       onPage={(p) => setPage(p + 1)}
       Link={ActivityLink}
       accountHref={accountHref}

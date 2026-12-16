@@ -608,6 +608,12 @@ describe("the LAND page", () => {
       expect(client.calls.filter((c) => c.url.includes("/v1/sales") && c.url.includes("skip=0"))).toHaveLength(2);
     });
 
+    it("count the rows they show when the read names no total", async () => {
+      const sale = { id: "sale-1", seller: RESELLER, buyer: BOOK.buyer, type: "order", timestamp: Date.now(), price: "1000000000000000000", network: "ETHEREUM", chainId: 1, contractAddress: BOOK.land, tokenId: "77", itemId: null, txHash: "0x" };
+      renderLand({ answers: { ...NO_ACTIVITY, "/v1/sales": { data: [sale] } } });
+      expect(await within(await screen.findByTestId("land-sales")).findByText("Showing 1-1 of 1")).toBeInTheDocument();
+    });
+
     it("say a failed read failed, with another try", async () => {
       renderLand();
       const sales = await screen.findByTestId("land-sales");

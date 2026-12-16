@@ -200,7 +200,7 @@ export function RentalHistory({ contractAddress, tokenId, client }: { contractAd
           };
         })}
         page={page - 1}
-        total={total}
+        total={Math.max(total, (page - 1) * HISTORY_PAGE + rows.length)}
         pageSize={HISTORY_PAGE}
         onPage={(p) => setPage(p + 1)}
         Link={ActivityLink}
