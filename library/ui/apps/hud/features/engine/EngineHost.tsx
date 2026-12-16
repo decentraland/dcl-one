@@ -122,8 +122,8 @@ export function EngineHost({ rpc }: { rpc: EngineRpc }): React.JSX.Element {
     >
       {/* The wasm attaches to this canvas (bevy's canvas selector). */}
       <canvas id="mygame-canvas" style={{ width: '100%', height: '100%', display: 'block' }} />
-      {/* gpu_cache.js flips this to flex while shaders compile; engineRpc.renderBusy() reads it
-          to hold the loading overlay until the first real frame. No visual — React owns the UI. */}
+      {/* Entry pacing sets this to flex while pipeline starts are deferred. The HUD reads
+          engineRpc.renderBusy() to decide when to reveal the world. */}
       <div id="shader-compiling" style={{ display: 'none' }} />
     </div>
   )

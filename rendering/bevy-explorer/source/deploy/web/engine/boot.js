@@ -101,6 +101,17 @@ publish()
 // (window.__onEngineCrash) — React shows the error modal; there is no overlay here.
 ;(function () {
   let shown = false
+  let renderCrashed = false
+  let deferredStarts = false
+  function refreshIndicator() {
+    const el = document.getElementById('shader-compiling')
+    if (el) el.style.display = deferredStarts && !renderCrashed ? 'flex' : 'none'
+  }
+  window.__setShaderCompiling = (on) => {
+    deferredStarts = on
+    refreshIndicator()
+  }
+
   // Set when the crash came from the FLOOD detector: there the heartbeat never stopped, so
   // "frames resumed" is not evidence of recovery — only a host dismiss (__rearmCrashWatchdog)
   // clears this latch. Without it the stall watchdog's auto-rearm would clear `shown` ~4s in,
@@ -155,7 +166,13 @@ publish()
   // `endsRun` (a reason for endRun) also ends the benchmark run; a crash without one leaves it going.
   function crash(err, source, latch, endsRun) {
     // the engine ended its own run (an `AppExit`: the benchmark autopilot), so its frames stopping is no crash
-    if (shown || window.__engineExited) return
+    if (window.__engineExited) return
+    // The render worker already clears deferred starts on device loss.
+    if (source === 'panic' || source === 'render worker' || source === 'runtime') {
+      renderCrashed = true
+      refreshIndicator()
+    }
+    if (shown) return
     shown = true
     if (latch) floodLatched = true
     const msg = errMessage(err)
@@ -178,6 +195,8 @@ publish()
   // Re-arm from a clean slate (host dismissed the modal, or frames resumed).
   function rearm() {
     shown = false
+    renderCrashed = false
+    refreshIndicator()
     floodLatched = false
     lastError = null
     lastBeat = nowMs()
@@ -331,13 +350,6 @@ const config = window.__bevyBootConfig ?? {}
 window.__engineTextFocus = false
 window.__setEngineTextFocus = (focused) => {
   window.__engineTextFocus = !!focused
-}
-
-// gpu_cache.js (on the render worker) shows the page's #shader-compiling indicator while it
-// compiles pipelines asynchronously; the HUD's renderBusy probe reads it.
-window.__setShaderCompiling = (on) => {
-  const el = document.getElementById('shader-compiling')
-  if (el) el.style.display = on ? 'flex' : 'none'
 }
 
 // ---- keyboard forwarding to the engine -----------------------------------------------------------

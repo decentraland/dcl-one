@@ -148,7 +148,7 @@ pub fn engine_perf_take() -> JsValue {
 // carries the startup handoffs; the entries below are the exports its workers call.
 
 // Page functions (boot.js / engine.js define them on the window): looked up on `self`, which
-// on the engine worker is the relay bevy::web_worker installs for them.
+// on the engine and render workers is the relay bevy::web_worker installs for them.
 #[bevy::web_worker::page_functions]
 #[wasm_bindgen(js_namespace = self)]
 extern "C" {
@@ -175,6 +175,10 @@ extern "C" {
     /// leave keys alone while the user types into scene UI.
     #[wasm_bindgen(js_name = "__setEngineTextFocus")]
     fn set_engine_text_focus(focused: bool);
+
+    /// Installs the render worker relay for gpu_cache.js. There is no Rust caller.
+    #[wasm_bindgen(js_name = "__setShaderCompiling")]
+    fn set_shader_compiling(on: bool);
 
     /// The render worker's gpu cache is warm (`engine_render_setup` done): boot.js completes
     /// the loading bar's gpu step.
@@ -303,6 +307,12 @@ extern "C" {
 
     #[wasm_bindgen(js_name = "waitForPipelines")]
     fn wait_for_async_pipelines() -> js_sys::Promise;
+
+    #[wasm_bindgen(js_name = "pipelineBacklog")]
+    fn pipeline_backlog() -> usize;
+
+    #[wasm_bindgen(js_name = "setDeferredPipelines")]
+    fn set_deferred_pipelines(count: usize);
 }
 
 /// Page side: forwards the browser's pointer-lock state to the engine (see platform/wasm.rs).
@@ -641,6 +651,10 @@ pub fn engine_run(options: JsValue) -> Result<(), JsValue> {
     );
 
     let mut app = decentraland_app.build(decentraland_app_config);
+
+    if app.world().contains_resource::<WorldHold>() {
+        app.add_plugins(pipelines::PipelinePacingPlugin);
+    }
 
     // on wasm we need to explicitly specify key binds for the platform
     let user_agent = js_sys::global()
@@ -997,6 +1011,10 @@ fn decentraland_app_arguments(options: &EngineRunOptions) -> DecentralandArgumen
 pub struct PipelineHandler;
 
 impl PipelineCompilationHandler for PipelineHandler {
+    fn pending_count(&self) -> usize {
+        pipeline_backlog()
+    }
+
     fn precreate_render_pipeline<'a>(
         &self,
         device: &'a RenderDevice,
@@ -1022,3 +1040,5 @@ impl PipelineCompilationHandler for PipelineHandler {
         })
     }
 }
+
+mod pipelines;

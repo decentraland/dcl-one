@@ -99,9 +99,8 @@ export class EngineRpc {
     return this.win!.engine_console_command!(line)
   }
 
-  /** True while the engine is still compiling shaders for the current scene — i.e. revealing the
-   *  world now would show black/untextured models. Read from the engine doc's `#shader-compiling`
-   *  indicator (same document). Best-effort: false when the window/element isn't reachable. */
+  /** True while world-entry pacing defers pipeline starts. Reads the engine document's
+   *  `#shader-compiling` indicator and returns false when it is unavailable. */
   renderBusy(): boolean {
     try {
       const w = this.win as (Window & typeof globalThis) | null

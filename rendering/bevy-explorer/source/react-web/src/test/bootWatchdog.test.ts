@@ -31,6 +31,7 @@ vi.mock('../../../deploy/web/engine/engine.js', () => ({
 
 type PageStream = { crash(source: string): unknown; panicked?(block: string): unknown }
 type PageWindow = Window & {
+  __setShaderCompiling?(on: boolean): void
   __bevyPerfStream?: { path: string; csv: boolean }
   __perfStream?: PageStream
   __perfAppend?: (name: string, text: string) => void
@@ -134,6 +135,29 @@ beforeEach(() => {
 })
 
 describe('a crash the watchdog confirms', () => {
+  it.each([true, false])('restores the latest deferred-start state (%s) after recovery', (stillDeferred) => {
+    page.__perfStream = { crash: vi.fn() }
+    const host = vi.fn()
+    page.__onEngineCrash = host
+    const indicator = document.createElement('div')
+    indicator.id = 'shader-compiling'
+    document.body.append(indicator)
+    try {
+      page.__setShaderCompiling?.(true)
+      expect(indicator.style.display).toBe('flex')
+      page.__engineHeartbeat?.()
+      page.reportEngineError?.('rendering interrupted', 'render worker')
+      ticksUntil(() => host.mock.calls.length > 0)
+      expect(indicator.style.display).toBe('none')
+      if (!stillDeferred) page.__setShaderCompiling?.(false)
+      page.__rearmCrashWatchdog?.()
+      expect(indicator.style.display).toBe(stillDeferred ? 'flex' : 'none')
+    } finally {
+      page.__setShaderCompiling?.(false)
+      indicator.remove()
+    }
+  })
+
   it('ends the benchmark stream as a failure, naming what stopped the engine, as a lost GPU device does', () => {
     const crash = vi.fn()
     const host = vi.fn()

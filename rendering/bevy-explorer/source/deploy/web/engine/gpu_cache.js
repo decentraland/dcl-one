@@ -1,5 +1,20 @@
 var count = 0;
 let lastPipeline;
+let deferredPipelines = 0;
+let compiling = false;
+
+// Only paced starts hold the HUD. Other device requests can span normal gameplay.
+function updateCompiling() {
+  const busy = deferredPipelines > 0 && !gpuSessionState.device?.__gpu_lost;
+  if (busy === compiling) return;
+  compiling = busy;
+  globalThis.__setShaderCompiling?.(busy);
+}
+
+globalThis.setDeferredPipelines = deferred => {
+  deferredPipelines = deferred;
+  updateCompiling();
+};
 
 function simpleHash(s) {
   var h = 0x811c9dc5;
@@ -233,7 +248,7 @@ function armDeviceLost(device) {
     device.__gpu_lost = true;
     if (gpuSessionState.device === device) {
       globalThis.pendingAsyncPipelineCount = 0;
-      globalThis.__setShaderCompiling?.(false);
+      updateCompiling();
     }
     if (gpuSessionState.device !== device || !device.__gpu_active || info.reason === "destroyed") return; // deliberate teardown, not a fault
     console.error(`${GPU_FATAL_PREFIX} WebGPU device lost (${info.reason}): ${info.message}`);
@@ -273,6 +288,7 @@ function patchWebgpuAdapter(fakeAsync) {
     gpuSessionState.device = device;
     device.__gpu_active = !precaching;
     armDeviceLost(device);
+    updateCompiling();
     await setConfig("deviceDescriptor", jsonDescriptor);
     patchCreateBuffer(device);
 
@@ -342,7 +358,6 @@ function patchWebgpuAdapter(fakeAsync) {
         globalThis.nextPipelineCanFail = false;
         globalThis.lastPipelineWasValidFlag = false;
         if (!device.__gpu_lost && gpuSessionState.device === device) {
-          globalThis.__setShaderCompiling?.(true);
           globalThis.pendingAsyncPipelineCount++;
         }
 
@@ -356,9 +371,6 @@ function patchWebgpuAdapter(fakeAsync) {
         }).finally(() => {
           if (device.__gpu_lost || gpuSessionState.device !== device) return;
           globalThis.pendingAsyncPipelineCount--;
-          if (globalThis.pendingAsyncPipelineCount === 0) {
-            globalThis.__setShaderCompiling?.(false);
-          }
         });
 
         return placeholderPipeline;
@@ -495,6 +507,8 @@ globalThis.allowADummyPipeline = function() {
 globalThis.lastPipelineWasValid = function() {
     return globalThis.lastPipelineWasValidFlag;
 }
+
+globalThis.pipelineBacklog = () => globalThis.pendingAsyncPipelineCount;
 
 globalThis.waitForPipelines = function() {
     const pending = lastPipeline;

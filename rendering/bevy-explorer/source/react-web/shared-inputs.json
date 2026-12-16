@@ -13651,7 +13651,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
-      "sha256": "b612a92b84214d77c5adaaeb3a1cdb21a7bf3863a98454a5fde87c634661c2e1"
+      "sha256": "dbb8016baed8661f791fd6153e7ad951c1fc87a1ce035206424043ec143ef2cf"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/content_cache.js",
@@ -14055,7 +14055,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootWatchdog.test.ts",
-      "sha256": "b16d26264b805f36607a4641c2759256cb55325e527e7278cf196e8146934a2a"
+      "sha256": "6c4126f3d24a8df575ccb50ccc5ef258e74792ad61f77d662461d255f41d34ed"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeAutoGraphics.test.ts",
@@ -14569,7 +14569,7 @@
     },
     {
       "path": "library/explorer-core/engine/engineRpc.ts",
-      "sha256": "57584c0c98a8ee4cee0c64c4ae0d62fd11086b962efb2119632c2ca0f3bca9a2"
+      "sha256": "3127033e5795b0dd7b94d153507d62cb89b33cce16f225a3d9eb6e5959bff145"
     },
     {
       "path": "library/explorer-core/engine/featureFlags.ts",
@@ -17597,7 +17597,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/engine/EngineHost.tsx",
-      "sha256": "7b90a407462d425f603c2a6b28ba90729d624cb594dcb622d6a285618411aae7"
+      "sha256": "a3085efa31bff27da351c40a408e4a45f3652f552fed31bb93ab23620d89a0fd"
     },
     {
       "path": "library/ui/apps/hud/features/engine/EngineViewport.module.css",
