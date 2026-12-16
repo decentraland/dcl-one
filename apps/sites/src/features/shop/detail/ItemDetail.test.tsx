@@ -887,6 +887,7 @@ describe("the token route (one existing copy)", () => {
       const client = catalogClient("ok", {
         "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") && !url.searchParams.get("owner") ? { data: [{ ...row, nft: { ...row.nft, ...chain, ...nft }, order }], total: 1 } : { data: [], total: 0 }),
         "/v1/orders": { data: [], total: 0 },
+        "/v1/bids": { results: [], total: 0 },
       });
       const view = render(
         <ShopManaHeldContext.Provider value={holds}>
@@ -926,6 +927,16 @@ describe("the token route (one existing copy)", () => {
       const { quoted } = (ethereumPay.props as unknown as { listing: { quoted: bigint } }).listing;
       expect(quoted).not.toBe(ORDER_PRICE);
       expect(screen.getByTestId("item-price")).toHaveTextContent(formatMana(quoted as ManaWei, { group: true }));
+    });
+
+    it("says what an offer on Ethereum needs, as to a holder of Polygon MANA, and takes none", async () => {
+      await visit();
+      fireEvent.click(await screen.findByRole("tab", { name: /Offers/ }));
+      fireEvent.click(await screen.findByTestId("activity-make-offer"));
+      await screen.findByText("The MANA you offer, held on Ethereum.");
+      const dialog = screen.getByRole("dialog", { name: "Make an offer" });
+      expect(within(dialog).queryByLabelText("Price")).toBeNull();
+      expect(within(dialog).queryByRole("button", { name: /^(Send offer|Offer )/ })).toBeNull();
     });
 
     it("offers a NAME sold by a signed trade, which no resale list names", async () => {

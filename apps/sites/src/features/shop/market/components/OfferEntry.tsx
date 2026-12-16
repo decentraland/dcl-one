@@ -28,6 +28,8 @@ export type OfferEntryProps = {
   owned?: boolean;
   /** The token's creator, for the card: a token's own read doesn't name it. */
   creator?: string | null;
+  /** The page counts this account as a holder of MANA because it can pay for the token on Ethereum (access-rule.ts). */
+  sendsOnEthereum?: boolean;
   onClose: () => void;
 };
 
@@ -120,8 +122,8 @@ function ItemOffer({ contractAddress, itemId, onClose }: { contractAddress: stri
   return <OfferFor subject={subject} isOwner={false} onClose={onClose} />;
 }
 
-export function OfferEntry({ contractAddress, on, owned = false, creator = null, onClose }: OfferEntryProps) {
-  const access = useMarketplaceAccess("mana");
+export function OfferEntry({ contractAddress, on, owned = false, creator = null, sendsOnEthereum = false, onClose }: OfferEntryProps) {
+  const access = useMarketplaceAccess("mana", { sendsOnEthereum });
   const refused = access === "off";
   // Offers that stop being open to this account close the dialog for good: it doesn't come back with them.
   useEffect(() => {
