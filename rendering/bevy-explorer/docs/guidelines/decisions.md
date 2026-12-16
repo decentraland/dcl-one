@@ -1270,6 +1270,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     menu.
   - The list Invite to Community opens keeps the default menu surface.
   - The head shows no DCL Foundation mark: the card's data does not say whose wallet is official.
+  - The passport's options leave out Jump to Location, which is its header's button alone (below).
   - Which rows each list's menu offers is unchanged (a request's: View Profile, Block, Report;
     a blocked user's: View Profile), and so is where the menu opens.
 - **Where Gift is offered.** The profile card of chat names, nametags and the friend row (after
@@ -1586,12 +1587,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   faces and its smoothness) is projected along the three world axes, at the texel density of
   Unity's cliff mesh (17.08 m per repeat). The rock's per-facet grey tint is gone; the sand
   below keeps bevy's colour and shore effects rather than Unity's beach material.
-- **Jump to Location closes the passport once it has somewhere to go.** unity-explorer's passport
-  closes when its header button is clicked, whatever the jump finds, and stays open after the same
-  entry of its options menu; here both close it once the friend's parcel or World is
-  known, as a photo's teleport does. A friend found nowhere leaves it open, and
-  nothing is shown, as there. The profile card offers the jump after Gift, where
-  unity-explorer's user menu has it.
+- **Jump to Location is the passport header's button alone, and closes the passport once it has
+  somewhere to go.** unity-explorer's passport closes when its header button is clicked, whatever
+  the jump finds, and repeats the jump in its options menu, where the passport stays open; here
+  the options menu has no such entry (it lists Gift, Invite to Community, then Report and Block),
+  and the header button closes the passport once the friend's parcel or World is known, as a
+  photo's teleport does. A friend found nowhere leaves it open, and nothing is shown, as there.
+  The profile card offers the jump after Gift, where unity-explorer's user menu has it.
 - **The passport offers no Call to a blocked user.** unity-explorer's passport shows Call
   whatever the block state; here Call follows Chat, hidden for a user you blocked and for one who
   blocked you.
@@ -1609,9 +1611,37 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   the Shop's or the lobby's keeps its last frame under an open passport.
 - **ACCEPT FRIEND on the passport shows its result.** As in unity-explorer, the click accepts;
   here "Accepting Friend Request" and then the result show over the passport.
-- **The passport menu's profile entry is a row with no copy buttons.** unity-explorer's entry
-  centres a large picture over the name and the wallet, each with a copy button; here it is the
-  shared menu header, the picture beside the name and wallet, and the passport header copies both.
+- **The passport menu's profile entry shows the player's presence.** As in unity-explorer the
+  options menu starts with the player's picture over the name and the wallet, each with a copy
+  button; here the picture also carries the presence dot the header draws before the name.
+- **The passport's Overview has no Badges card, and always draws About and Links.**
+  unity-explorer's Overview ends with the latest badges, and writes "No intro." and "No links."
+  where the owner wrote none. Here badges are on their tab alone, and About and Links read "No
+  description yet" and "No links yet", on another player's passport as on your own; only the
+  owner's has the pencils. The profile fields follow one order in the read view and the editor:
+  Country, Language, Pronouns, Gender, Relationship Status, Sexual Orientation, Employment Status,
+  Profession, Birth Date, Real Name, Favorite Hobby.
+- **The passport's Creations are a paged row for each kind.** unity-explorer lists every wearable
+  and every emote in two grids. Here each kind has a card of its own with one row of
+  six: a longer list pages through the row with the design system's dots, whose arrows wrap round
+  from the last page to the first and back, and VIEW ALL replaces
+  the tab's content with that kind in full, under a Back button; opening another tab returns to
+  the rows. A list is not sorted here: it keeps the catalogue's order.
+- **An empty Photos or Creations tab offers where to go next.** unity-explorer's say "No photos
+  here yet!" and "There are no creations to show yet". Here the Photos tab reads "No photos yet",
+  and on your own passport it adds that public photos show on the profile and a GO TO GALLERY
+  button, which closes the passport for the Gallery page (asking first about unsaved edits). An
+  empty Creations tab has EXPLORE THE SHOP, which goes where the HUD's other Shop buttons go: the
+  in-world Shop in the passport's place where the HUD runs it, else the web Shop in a new tab.
+- **The copy notices and a photo's menu read as the design writes them.** The notices beside the
+  passport's copy buttons read "Name Copied!" and "Address Copied!", and a photo's menu on the
+  passport and the Gallery page starts with "Make public" and has "Copy link"; the opened photo
+  keeps "Set as Public" and "Copy Link".
+- **GET A NAME replaces the passport's CLAIM NAME, and the name dialog's banner says what a
+  NAME adds.** Beside an unclaimed name and at the foot of the name dialog the button reads GET A
+  NAME. The dialog is titled "Edit username", its second tab reads NON-UNIQUE NAME, and it has no
+  close button: CANCEL and Escape dismiss it. The tabs show only to a wallet that holds a NAME,
+  and a wallet without one keeps a pitch of its own in the banner.
 - **The passport's header tips open below their buttons.** unity-explorer's open above, over the
   panel's top edge; here the panel clips at that edge, so the tips open below.
 - **The passport's badge categories come with the badges.** As in unity-explorer the Badges tab
@@ -1619,10 +1649,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   category), heads each category's cards under All, lists a category's cards in the badges
   service's order with the earned ones first, and names a tiered card with the tier reached. Two
   things differ. unity-explorer asks the service for its category list and drops a badge whose
-  category is not on it; here the five categories and their order are held in the HUD, so the tab
-  needs one request, and a badge of any other category is listed under its own heading after
-  them, and a badge that comes with no category among ones that do under Other, last. A source
-  that sends no category at all gets one grid with no pills.
+  category is not on it; here the five categories and their order (Explorer, Socializer,
+  Collector, Creator, Builder) are held in the HUD, so the tab needs one request, and a badge of
+  any other category is listed under its own heading after them, and a badge that comes with no
+  category among ones that do under Other, last. A source that sends no category at all gets one
+  grid with no pills. Beside a badge's bar the detail says how far along it is as a percentage,
+  and a tier's thumbnail shows the tier's name under the pointer or keyboard focus.
 - **The passport's badge hero is drawn in the HUD, lit by a fixed ambient, and a locked badge
   keeps the grid's locked style.** As in unity-explorer the selected badge or tier is drawn from
   its 3D textures on a plane under one point light, floats and turns in the idle loop while
@@ -1689,9 +1721,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **The profile editor's fields are 40px tall, not unity-explorer's 36px.** They are the shared
   Dropdown control and the shared field in its size, so a field and a list in one row match and
   neither is restyled for this form.
-- **Add Link is the HUD's dialog.** unity-explorer draws it as a panel of its own colour inside the
+- **Add link is the HUD's dialog.** unity-explorer draws it as a panel of its own colour inside the
   passport. Here it is the modal every other HUD dialog is, so it takes Escape, the backdrop and
-  the focus trap from the popup layer rather than from code of its own.
+  the focus trap from the popup layer rather than from code of its own. It has no close button:
+  CANCEL and Escape dismiss it. In the links editor ADD stays at five links, disabled, and a line
+  names any link the passport leaves out (an address that is not http or https), kept until removed.
 - **The profile editor's controls show where the keyboard is.** unity-explorer's fields show no
   mark of their own. Here each control keeps the one it has everywhere in the HUD, for a keyboard
   user: a typed field's border turns ruby, and a list and a button draw a ring.

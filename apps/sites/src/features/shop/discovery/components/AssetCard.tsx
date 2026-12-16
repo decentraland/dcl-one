@@ -5,7 +5,7 @@
 import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 import { rarityDescription, rarityLabel } from "@shop/discovery/lib/rarity";
-import { ShopCard, ShopCardFavorite, ShopCart, ShopCreatorBadge, ShopView, shopCreditsCoinUrl, useShopQuery, useThumbnailPublicBase } from "@dcl/one-ui";
+import { Button, ShopCard, ShopCardFavorite, ShopCart, ShopCreatorBadge, ShopView, shopCreditsCoinUrl, useShopQuery, useThumbnailPublicBase } from "@dcl/one-ui";
 
 import { CardLink, DetailItem } from "./CardLink";
 import { shopCartDrawer } from "@shop/cart/drawer";
@@ -316,21 +316,21 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
         price={priceNode}
         compactAction={
           buyable ? (
-            <button
-              type="button"
+            <Button
               className={styles.addround}
+              variant="translucent"
+              iconOnly
+              square="sm"
               data-testid="card-add-round"
-              data-in={cartFull || undefined}
               onClick={add}
               disabled={cartFull}
               aria-label={cartFull ? `${t("itemDetail.inCart")}: ${item.name}` : `${t("itemDetail.addToCart")}: ${item.name}`}
             >
               <Icon name="plus" size={18} />
-            </button>
+            </Button>
           ) : viewPath ? (
             <Link
-              className={styles.addround}
-              data-variant="view"
+              className={styles.viewround}
               data-testid="card-view-round"
               to={viewPath}
               state={{ item }}
@@ -344,18 +344,19 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
         }
         actions={
           buyable ? (
-            <button
-              type="button"
-              className={styles.cart}
+            <Button
+              className={styles.add}
+              variant="secondary"
+              size="md"
+              contentLayout="center"
+              startIcon={<ShopCart size={20} />}
               data-testid="card-cart"
-              data-in={cartFull || undefined}
               onClick={add}
               disabled={cartFull}
               aria-label={cartFull ? `${t("itemDetail.inCart")}: ${item.name}` : `${t("itemDetail.addToCart")}: ${item.name}`}
             >
-              <ShopCart size={20} aria-hidden="true" />
-              <span>{cartFull ? t("itemDetail.inCart") : t("itemDetail.addToCart")}</span>
-            </button>
+              {cartFull ? t("itemDetail.inCart") : t("itemDetail.addToCart")}
+            </Button>
           ) : viewPath ? (
             <CardViewLink to={viewPath} state={{ item }} />
           ) : null
