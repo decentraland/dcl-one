@@ -3,7 +3,7 @@
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
-import { CheckboxLabel, GeneralVerified } from "@dcl/one-ui";
+import { CheckboxLabel, GeneralVerified, ShopEthereumNotice } from "@dcl/one-ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -36,6 +36,7 @@ import { fetchTrade, TRADE_ASSET, type Trade } from "../../market/lib/trades";
 import { buyTradeWithMana, type OrderPhase } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
+import { useEstateAsShown } from "../lib/useEstateAsShown";
 
 type LandTradeBuyProps = {
   name: string;
@@ -50,6 +51,8 @@ type LandTradeBuyProps = {
    loadTrade?: (tradeId: string) => Promise<Trade>;
   /** The LAND on sale, as its page's queries key it: a purchase reads that token again, not every token. */
   land?: { contractAddress: string; tokenId: string };
+  /** An Estate's parcels as the page shows them: it is sold only with these. */
+  parcels?: readonly { x: number; y: number }[];
   /**
    * The page has moved from the order the buyer opened this on (another trade, price, network or token): Buy stays off
    * and the press's token (`@shop/model/review`) is revoked for good. Buying it takes closing and confirming again.
@@ -70,7 +73,7 @@ export function tradeManaPrice(trade: Trade): ManaWei | null {
   return leg && "amount" in leg ? (BigInt(leg.amount) as ManaWei) : null;
 }
 
-export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, onDone, onPending, loadTrade = fetchTrade, land, changed = false }: LandTradeBuyProps) {
+export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, onDone, onPending, loadTrade = fetchTrade, land, parcels, changed = false }: LandTradeBuyProps) {
   const wallet = useShopWallet();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -91,6 +94,9 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
     };
   }, [tradeId, loadTrade]);
 
+  // The trade carries the fingerprint its seller signed, and the contract holds it to that: here only the page is compared.
+  const estate = useEstateAsShown({ ...land, parcels });
+
   // Only the trade this dialog shows: one loaded for an earlier order (the page replaced it meanwhile) is never bought.
   const current = trade.value && trade.value.id === tradeId ? trade.value : null;
   const price = current ? tradeManaPrice(current) : null;
@@ -109,8 +115,8 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
           ? "Connect a web3 wallet with MANA to buy this."
           : wallet.accountMismatch
             ? "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it."
-            : null;
-  const ready = !changed && !blocked && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
+            : estate.blocked;
+  const ready = !changed && !blocked && !estate.changed && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
   const busy = phase.kind === "working";
   const shown = price ?? quoted;
   // The MANA that pays, on the trade's network: the head's balance.
@@ -168,6 +174,8 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   const txUrl = confirming ? explorerTxUrl(chainId, confirming.txHash) : null;
   const switching = wallet.pendingChainId !== null;
   if (typeof document === "undefined") return null;
+  // Nothing to buy here any more: the same screen an email account gets (EthereumPay.tsx).
+  if (estate.changed) return <ShopEthereumNotice reason="estate-changed" onClose={onClose} />;
   return createPortal(
     <DialogShell
       title={phase.kind === "success" ? "Purchase complete!" : phase.kind === "error" ? "Oops! Something went wrong" : "Buy Item"}

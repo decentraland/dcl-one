@@ -1,4 +1,4 @@
-// Buy MANA by card with Transak: the introduction, Transak's widget in a frame (it asks for the amount), then the order
+// Buy MANA, or the ETH a network fee takes, by card with Transak: the introduction, Transak's widget in a frame (it asks for the amount), then the order
 // followed to its end. The node holds the partner key and makes the widget URL; the order is read signed, since only its
 // wallet may read it, and only that read says how the order goes: the widget's messages are hints.
 // from: decentraland-dapps@965326d:src/containers/BuyManaWithFiatModal (the flow) and src/modules/gateway/transak
@@ -17,6 +17,7 @@ import {
   TRANSAK_MAX_BACKOFF_POLLS,
   isTransakAwaitingPayment,
   readTransakMessage,
+  type TransakCurrency,
   type TransakNetwork,
   type TransakOrderEvent,
 } from "@shop/checkout/lib/transak";
@@ -93,13 +94,18 @@ function initialPhase(resume: BuyManaResume | undefined): Phase {
  * a wallet card's own). It starts on the introduction; Continue opens Transak, which asks for the amount. Closing
  * Transak without a purchase closes the dialog. An order it follows is kept in this browser (`pendingManaOrder`), so
  * closing the dialog hands the order to the page's notice; whoever sees the order end forgets it.
+ *
+ * With `currency` ETH it sells ETH on Ethereum. What an order bought is then shown only when the node's read says it is
+ * ETH: a node that doesn't sell it ignores the request and sells MANA.
  */
 export default function BuyManaModal({
   account,
+  currency = "MANA",
   network,
   onClose,
   onViewBalance,
   resume,
+  unpaidToIntro = false,
   returnFocusRef,
   returnFocusFallbackRef,
   returnFocusLanded,
@@ -107,12 +113,18 @@ export default function BuyManaModal({
   followMs = TRANSAK_FOLLOW_MS,
 }: {
   account: string;
+  currency?: TransakCurrency;
   network: TransakNetwork;
   onClose: () => void;
   /** Where "You're all set!" sends the buyer to see the MANA; without it the dialog offers only Continue shopping. */
   onViewBalance?: () => void;
   /** An order to open on (the notice's View status, or the end it saw), instead of the introduction. */
   resume?: BuyManaResume;
+  /**
+   * A resumed order that was never paid leads to the introduction, not to a closed dialog: for a button that says View
+   * status to whoever left Transak without paying, and has to do something when pressed.
+   */
+  unpaidToIntro?: boolean;
   /** Where focus goes when the dialog closes, instead of the control that opened it. */
   returnFocusRef?: RefObject<HTMLElement | null>;
   /** Where focus goes when that control left the page while the dialog was open. */
@@ -155,7 +167,7 @@ export default function BuyManaModal({
     setPhase({ kind: "intro", busy: true, error: null });
     try {
       const url = await fetchTransakWidgetUrl(
-        { walletAddress: account, defaultNetwork: network, productsAvailed: "BUY" },
+        { walletAddress: account, defaultNetwork: network, productsAvailed: "BUY", ...(currency === "ETH" ? { cryptoCurrencyCode: "ETH" } : null) },
         sitesShopClient(),
       );
       setPhase({ kind: "widget", url, network });
@@ -170,6 +182,16 @@ export default function BuyManaModal({
       });
     }
   };
+
+  // Another try after an order that ended without a delivery: back to the introduction.
+  const retry = () => {
+    orderRef.current = null;
+    setPhase({ kind: "intro", busy: false, error: null });
+  };
+  const unpaidRef = useRef(unpaidToIntro);
+  useEffect(() => {
+    unpaidRef.current = unpaidToIntro;
+  });
 
   // No purchase was made: the dialog closes, as the old marketplace's did when its widget closed.
   const noPurchase = () => {
@@ -253,8 +275,9 @@ export default function BuyManaModal({
       const now = phaseRef.current;
       if (!order || now.kind !== "widget") return;
       const owner = accountRef.current;
-      writePendingManaOrder(owner, { orderId: order.id, network: now.network, startedAt: Date.now(), hint: "closed" });
+      writePendingManaOrder(owner, { orderId: order.id, network: now.network, startedAt: Date.now(), hint: "closed" }, currency);
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only as it goes away; a dialog sells one currency
     [],
   );
 
@@ -289,9 +312,9 @@ export default function BuyManaModal({
   const followHint = phase.kind === "status" ? phase.hint : null;
   useEffect(() => {
     if (!following) return;
-    writePendingManaOrder(account, { orderId: following, network: followNetwork, startedAt: startedAt(following), hint: followHint });
+    writePendingManaOrder(account, { orderId: following, network: followNetwork, startedAt: startedAt(following), hint: followHint }, currency);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `startedAt` reads a ref
-  }, [account, following, followNetwork, followHint]);
+  }, [account, currency, following, followNetwork, followHint]);
   useEffect(() => {
     if (!following) return;
     const update = (change: (now: Extract<Phase, { kind: "status" }>) => Phase) =>
@@ -305,17 +328,18 @@ export default function BuyManaModal({
       // wait), so its claim holds for the longest backoff plus a poll, 13 polls (65 s). That bound is best effort, and
       // accepted: a read that outlasts it lets another tab's notice take the lapsed lease, and both may then act on the
       // same end. `keep` renews the lease over each wait; a tab closed on the dialog leaves it until then.
-      mayRead: () => claimManaFollow(account, following, "dialog", pollMs * (TRANSAK_MAX_BACKOFF_POLLS + 1)),
-      keep: (holdMs) => claimManaFollow(account, following, "dialog", holdMs),
+      mayRead: () => claimManaFollow(account, following, "dialog", pollMs * (TRANSAK_MAX_BACKOFF_POLLS + 1), { currency }),
+      keep: (holdMs) => claimManaFollow(account, following, "dialog", holdMs, { currency }),
       // The buyer watches this dialog, so it acts on the end it read: it takes the lease back first, so a notice that
       // took a lapsed lease meanwhile finds it gone after its own read and leaves the end to this dialog.
-      holds: () => claimManaFollow(account, following, "dialog", pollMs * (TRANSAK_MAX_BACKOFF_POLLS + 1)),
+      holds: () => claimManaFollow(account, following, "dialog", pollMs * (TRANSAK_MAX_BACKOFF_POLLS + 1), { currency }),
       hint: () => (phaseRef.current.kind === "status" ? phaseRef.current.hint : null),
       onRead: (order, outcome) => {
         // A closed-on order (resumed from the notice) still awaiting payment: no purchase, as when the widget closes.
         if (outcome === "none") {
-          clearPendingManaOrder(account, following);
-          onCloseRef.current();
+          clearPendingManaOrder(account, following, currency);
+          if (unpaidRef.current) retry();
+          else onCloseRef.current();
           return;
         }
         update((now) => ({
@@ -323,8 +347,8 @@ export default function BuyManaModal({
           read: mergeRead(now.read, order),
           ...(outcome === "pending" ? null : { outcome, reason: order.errorMessage ?? null }),
         }));
-        if (outcome !== "pending") clearPendingManaOrder(account, following);
-        if (outcome === "completed" && queryClient) {
+        if (outcome !== "pending") clearPendingManaOrder(account, following, currency);
+        if (outcome === "completed" && queryClient && currency === "MANA") {
           const now = phaseRef.current;
           const opened = now.kind === "status" ? now.network : network;
           const known = now.kind === "status" ? mergeRead(now.read, order) : mergeRead({}, order);
@@ -332,21 +356,16 @@ export default function BuyManaModal({
         }
       },
       onStop: () => {
-        clearPendingManaOrder(account, following);
+        clearPendingManaOrder(account, following, currency);
         update((now) => ({ ...now, outcome: "untracked" }));
       },
     });
     return () => {
       stop();
-      releaseManaFollow(account, following, "dialog");
+      releaseManaFollow(account, following, "dialog", { currency });
     };
-  }, [following, account, network, queryClient, pollMs, followMs]);
-
-  // Another try after an order that ended without MANA: back to the introduction.
-  const retry = () => {
-    orderRef.current = null;
-    setPhase({ kind: "intro", busy: false, error: null });
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `retry` only sets state
+  }, [following, account, currency, network, queryClient, pollMs, followMs]);
 
   let step: ShopBuyManaStep;
   if (phase.kind === "intro") {
@@ -355,11 +374,12 @@ export default function BuyManaModal({
     step = { kind: "widget", url: phase.url, waiting: phase.waiting, frameRef };
   } else {
     const delivered = manaLandedOn(phase.read, phase.network, phase.order?.network);
+    const asAsked = currency === "MANA" || phase.read.cryptoCurrency === currency;
     step = {
       kind: "status",
-      outcome: phase.outcome,
+      outcome: phase.outcome === "completed" && !asAsked ? "unconfirmed" : phase.outcome,
       network: delivered,
-      manaAmount: phase.read.cryptoAmount,
+      amount: asAsked ? phase.read.cryptoAmount : undefined,
       txHref: explorerFor(delivered, phase.read.transactionHash),
       reason: phase.reason,
       onViewBalance,
@@ -369,6 +389,7 @@ export default function BuyManaModal({
   }
   return (
     <ShopBuyManaDialog
+      currency={currency}
       step={step}
       onClose={onClose}
       returnFocusRef={returnFocusRef}

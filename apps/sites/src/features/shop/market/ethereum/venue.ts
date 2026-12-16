@@ -13,6 +13,7 @@ import { registrarAbi } from "@shop/names/name";
 import type { EthereumChainId, EthereumPurchaseIntent, EthereumVenue, OnChainTrade } from "@shop/market/lib/sendIntent";
 import { OFFCHAIN_MARKETPLACE_TYPES, onChainTrade, TRADE_ASSET, tradeDomain, type Trade } from "../lib/trades";
 import { callAt, onceBlockIsThere, type Sleep } from "./chain";
+import { onChain, type SendRecord } from "./records";
 
 /** A legacy order as the item page holds it. */
 export type LegacyOrderInput = { contractAddress: string; tokenId: string; price: string; chainId: number; marketplaceAddress?: string | null };
@@ -22,7 +23,12 @@ export type EthereumPurchase =
   | { kind: "legacy"; order: LegacyOrderInput; fingerprint?: Hex | null; item: ShopEthereumItem }
   /** `manaQuote`: the node's MANA quote for a USD-pegged trade, as the page holds it. */
   | { kind: "trade"; trade: Trade; manaQuote?: ManaWei | null; item: ShopEthereumItem }
-  | { kind: "name"; name: string; item: ShopEthereumItem };
+  | { kind: "name"; name: string; item: ShopEthereumItem }
+  /**
+   * A token's purchase known only from the records this browser keeps of it, by their `key` (`keptPurchase`): its listing
+   * is gone, or can't be read. It is followed to its end, never reviewed or sent.
+   */
+  | { kind: "kept"; key: string; item: ShopEthereumItem };
 
 /** The chain a purchase settles on. */
 export function purchaseChain(purchase: EthereumPurchase, buildChainId: EthereumChainId): number {
@@ -33,6 +39,8 @@ export function purchaseChain(purchase: EthereumPurchase, buildChainId: Ethereum
       return purchase.trade.chainId;
     case "name":
       return buildChainId;
+    case "kept":
+      return Number(purchase.key.split(":")[0]);
   }
 }
 
@@ -53,7 +61,20 @@ export function purchaseKey(purchase: EthereumPurchase, buildChainId: EthereumCh
       return keyOf.trade(chain, purchase.trade.contract, purchase.trade.signature as Hex);
     case "name":
       return keyOf.name(chain, purchase.name);
+    case "kept":
+      return purchase.key;
   }
+}
+
+/** A token as a trade's record names it (`SendRecord.token`), in one spelling: the trade's key has only its signature. */
+const tokenOf = (contract: string, tokenId: string) => `${contract.toLowerCase()}:${decimalTokenId(tokenId)}`;
+
+/** What a record of `venue`'s purchase says of its token beyond its key. */
+export const recordToken = (venue: EthereumVenue): { token?: string } => (venue.kind === "trade" ? { token: tokenOf(venue.nft.contract, venue.nft.tokenId.toString()) } : {});
+
+/** Whether a record is of a purchase of this token on `chainId`, by an order or a trade. */
+export function isOfToken(record: SendRecord, chainId: EthereumChainId, contract: string, tokenId: string): boolean {
+  return record.purchase === keyOf.legacy(chainId, contract, tokenId) || (record.token === tokenOf(contract, tokenId) && onChain(record, chainId));
 }
 
 /** The same key from a confirmed intent, as the sender finds the purchase's records. */
@@ -99,8 +120,8 @@ export const USD_PEGGED_HEADROOM_PCT = 105;
 
 /**
  * The venue the guard checks, or null when the purchase can't be bought from here (another chain, a contract outside
- * the book, a USD-pegged trade without a quote, an Estate without its fingerprint). Built from the purchase and the
- * account alone: nothing is read.
+ * the book, a USD-pegged trade without a quote, an Estate without its fingerprint, one known only from its records).
+ * Built from the purchase and the account alone: nothing is read.
  */
 export function venueOf(purchase: EthereumPurchase, account: string, chainId: EthereumChainId): EthereumVenue | null {
   if (purchaseChain(purchase, chainId) !== chainId) return null;
@@ -125,6 +146,8 @@ export function venueOf(purchase: EthereumPurchase, account: string, chainId: Et
       return tradeVenue(purchase, account, chainId);
     case "name":
       return { kind: "name", controller: landNetwork(chainId).nameController.toLowerCase(), name: purchase.name };
+    case "kept":
+      return null;
   }
 }
 
