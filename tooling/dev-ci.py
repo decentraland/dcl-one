@@ -173,6 +173,8 @@ BACKEND_REFERENCE = re.compile(r'services/catalyst(?:/[A-Za-z0-9_.@+-]+)*')
 # These two local driver commands name the Cargo workspace as a working directory.
 # Neither reads Rust sources in web tests. Match only the exact use in each script
 # so other references in the same file still select the suites.
+# Keep the build stubbed in scene-world.test.mts. If web tests start calling
+# the real cargoBuildSceneCli, remove the scene-world exemption.
 DRIVER_WORKSPACES = {
     'apps/sites/scripts/drive/cast.mts': '"cd services/catalyst && cargo build --bin catalyst"',
     'apps/sites/scripts/drive/scene-world.mts': 'spawnSync("cargo", args, { cwd: path.join(ROOT, "services/catalyst"),',
@@ -332,7 +334,8 @@ def platform_main():
 
 def web_main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--base', default=os.environ.get('BASE_SHA', ''))
+    parser.add_argument('--base', default=os.environ.get('BASE_SHA', ''),
+                        help='Comparison base (defaults to BASE_SHA). Applies only when PR_HEAD_SHA is unset.')
     parser.add_argument('--head', default=os.environ.get('GITHUB_SHA', ''))
     args = parser.parse_args()
     write_outputs(web_plan(os.environ.get('GITHUB_EVENT_NAME', ''), args.base, args.head,

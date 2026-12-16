@@ -29,6 +29,12 @@ class DevCiTest(unittest.TestCase):
     def macos(self, *changed):
         return dev.needs_macos(changed, self.dev)[0]
 
+    def test_driver_workspace_exemptions_match_the_committed_commands(self):
+        for path, command in dev.DRIVER_WORKSPACES.items():
+            with self.subTest(path=path):
+                source = subprocess.check_output(['git', 'show', f'HEAD:{path}'], cwd=dev.ROOT, text=True)
+                self.assertEqual(source.count(command), 1, f'Review the workspace exemption for {path}')
+
     def test_linux_covered_inputs_skip_macos(self):
         for changed in (['apps/sites/src/shop/Hud.tsx'], ['apps/sites/src/app.ts', 'apps/bevy-explorer/src/play/package.json'],
                         ['tooling/tests/test_dev.py'], ['tooling/bevy-ci.py'],
