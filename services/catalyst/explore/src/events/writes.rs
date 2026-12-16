@@ -229,11 +229,16 @@ fn absolute_schema_posters(
                 .strip_prefix(crate::node_assets::EVENTS_MOUNT)
                 .filter(|path| *path == crate::node_assets::DEFAULT_EVENT_IMAGE)
                 .unwrap_or(path);
-            let absolute = format!(
-                "{}{path}",
-                settings.events_asset_base_url.trim_end_matches('/')
-            );
-            *value = json!(absolute);
+            let asset_base = settings.events_asset_base_url.trim_end_matches('/');
+            let schema_base = if path == crate::node_assets::DEFAULT_EVENT_IMAGE
+                && crate::Settings::parse_public_base(asset_base).is_none()
+            {
+                // This URL lives only in the validation copy, even if PUBLIC_URL is malformed.
+                "https://node.invalid/events"
+            } else {
+                asset_base
+            };
+            *value = json!(format!("{schema_base}{path}"));
         } else if path != source {
             *value = json!(path);
         }
@@ -2643,7 +2648,7 @@ mod tests {
         };
         ensure_profile(&pool).await;
         let settings = Settings {
-            events_asset_base_url: Settings::events_asset_base_for("http://localhost:8080"),
+            events_asset_base_url: Settings::events_asset_base_for("node.example.org"),
             user_writes_enabled: true,
             operator_writes_enabled: true,
             events_admin_token: Some("admin-test".into()),
