@@ -3,7 +3,8 @@
 // empty search with its Explore the Shop button, and the cases the HUD or one client cannot show. Names are
 // the HUD's (BackpackPage.tsx): a category tile is a button named by its category, pressed while it
 // filters the grid, which then shows a `Clear <category>` chip in the breadcrumb; an empty grid keeps
-// the breadcrumb and shows an empty state with an `Explore the Shop` button (EmptyState) below it. Filter & Sort opens a menu of
+// the breadcrumb and shows an empty state with an `Explore the Shop` button (EmptyState) below it (it opens the
+// in-world Shop where the HUD runs it, which the HUD host this suite drives does not). Filter & Sort opens a menu of
 // `menuitemradio` options, checked when chosen: Sort by (Newest, Rarest, Less Rare,
 // Name A-Z, Name Z-A, Oldest) and View (All Items, Collectibles Only, Smart Wearables Only).
 //

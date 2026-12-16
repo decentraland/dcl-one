@@ -45,11 +45,10 @@ import { orderEmotes } from './emoteOrder'
 import type { AvatarColorTarget, EngineViewportRegion, Emote, Outfit, Wearable } from '@explorer-core/engine/protocol'
 import type { BackpackState, EmotesState, OutfitHistory, ProfileState } from '../session/useEngineSession'
 import styles from './BackpackPage.module.css'
-import { withUtm } from '@explorer-core/lib/utm'
 import { releasePointerFocus } from '../../lib/pressedWith'
 import { siteUrl } from '@hud-host'
+import { WEB_NAMES_URL, useShopLinks } from '../shop/whereShopOpens'
 
-const NAMES_URL = siteUrl('/marketplace/names/claim')
 const WORLDS_URL = siteUrl('/blog/about-decentraland/decentraland-worlds-your-own-virtual-space')
 
 type BackpackTab = 'wearables' | 'emotes'
@@ -89,7 +88,6 @@ const HINTS = [HINT_ROTATE, ...HINTS_CAMERA, { icon: <MaskIcon src={leftClickIco
 const HINTS_MODAL = [HINT_ROTATE, ...HINTS_CAMERA, { icon: <MaskIcon src={leftClickIcon} size={20} />, text: 'Double-click items to equip.' }, HINT_EMOTE]
 
 const RARITIES: Rarity[] = ['base', 'common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic', 'unique', 'exotic']
-const SHOP_URL = siteUrl('/shop')
 
 type Section = 'categories' | 'outfits'
 const SECTION_TABS: TabItem<Section>[] = [
@@ -180,10 +178,12 @@ function CategoryTile({
   )
 }
 
-// The grid's empty state, the design system's empty state with the Shop to find one: the search's when `search` is
+// The grid's empty state, the design system's empty state with the Shop to find one (the in-world Shop where this HUD
+// runs it, the web Shop otherwise): the search's when `search` is
 // set (a wearable search term that finds nothing, or no emote shown while the player owns some), the category's
 // otherwise, so a wearable filter that finds nothing without a search term shows the category's.
 function EmptyResults({ kind, search }: { kind: 'wearable' | 'emote'; search: boolean }): React.JSX.Element {
+  const links = useShopLinks()
   const shop = kind === 'wearable' ? 'Explore the Shop to find the perfect fit for you.' : 'Explore the Shop to find new ways to express yourself.'
   const miss = kind === 'wearable' ? 'You do not have any wearable that meets this search criteria.' : 'None of your emotes match your search criteria.'
   return (
@@ -195,7 +195,7 @@ function EmptyResults({ kind, search }: { kind: 'wearable' | 'emote'; search: bo
       title={search ? 'No results' : 'No items in this category'}
       subtitle={search ? `${miss} ${shop}` : shop}
       actions={(
-        <Button variant="primary" size="lg" onClick={() => window.open(withUtm(SHOP_URL), '_blank', 'noopener,noreferrer')}>
+        <Button variant="primary" size="lg" onClick={links.home}>
           Explore the Shop
         </Button>
       )}
@@ -292,6 +292,7 @@ function DetailPanel({ item }: { item: Wearable | Emote | null }): React.JSX.Ele
 
 // The outlined seal with a tick on the NAME buttons.
 function NameBanner(): React.JSX.Element {
+  const shop = useShopLinks()
   return (
     <div className={styles.nameBanner}>
       <div className={styles.nameBannerText}>
@@ -302,18 +303,34 @@ function NameBanner(): React.JSX.Element {
           and 100 Voting Power in the DAO.
         </p>
         <p className={styles.nameBannerBody}>Get your own for the full Decentraland experience!</p>
-        <Button
-          variant="primary"
-          size="xl"
-          className={styles.nameBannerCta}
-          href={NAMES_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          leadingIcon={<GeneralVerifiedOutline />}
-          onClick={() => track('outfit_click_name')}
-        >
-          GET A NAME
-        </Button>
+        {/* The in-world Shop's Names where this HUD runs it; otherwise the claim page on the web. */}
+        {shop.inWorld ? (
+          <Button
+            variant="primary"
+            size="xl"
+            className={styles.nameBannerCta}
+            leadingIcon={<GeneralVerifiedOutline />}
+            onClick={() => {
+              track('outfit_click_name')
+              shop.names()
+            }}
+          >
+            GET A NAME
+          </Button>
+        ) : (
+          <Button
+            variant="primary"
+            size="xl"
+            className={styles.nameBannerCta}
+            href={WEB_NAMES_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            leadingIcon={<GeneralVerifiedOutline />}
+            onClick={() => track('outfit_click_name')}
+          >
+            GET A NAME
+          </Button>
+        )}
       </div>
       <img className={styles.nameBannerArt} src={nameBannerArt} alt="" />
     </div>
@@ -398,6 +415,7 @@ export function BackpackPage({
   // The EQUIP and UNEQUIP buttons say their sounds (`data-ui-sound`, ../sound/uiSounds). An item
   // put on by a double click or a key has no button to sound it.
   const playSound = useOptionalSession()?.playSound
+  const shop = useShopLinks()
   // Filter & sort (client-side, on the loaded catalog).
   const [showFilter, setShowFilter] = useState(false)
   const [sortKey, setSortKey] = useState<SortKey>('newest')
@@ -711,7 +729,7 @@ export function BackpackPage({
             {tab === 'wearables' && (
               <div className={styles.contentHead}>
                 <Tabs variant="subtab" className={styles.sectionTabs} items={SECTION_TABS} value={section} onChange={setSection} aria-label="Wearables sections" />
-                <Button variant="tertiary" size="md" className={styles.shop} leadingIcon={<GeneralMarketplace />} onClick={() => window.open(withUtm(SHOP_URL), '_blank', 'noopener,noreferrer')}>
+                <Button variant="tertiary" size="md" className={styles.shop} leadingIcon={<GeneralMarketplace />} onClick={shop.home}>
                   SHOP
                 </Button>
               </div>

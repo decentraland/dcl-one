@@ -578,6 +578,10 @@ pub(super) async fn comms_states(
         .statistics
         .population()
         .set_genesis_realm(&worlds::node_realm_name(config));
+    // The public World routes and the Worlds status read the same view.
+    gatekeeper
+        .presence
+        .attach_population(archipelago.statistics.population());
     // Social reads the union of Pulse islands and World presence from events and recovery.
     gatekeeper
         .presence
@@ -712,9 +716,6 @@ pub(super) fn social_states(
             ),
             features: communities::features::Settings {
                 base_url: config.social.social_feature_flags_url.clone(),
-                audience: config.social.social_service_base_url.clone(),
-                interval: Duration::from_millis(config.social.social_feature_flags_refresh_ms),
-                timeout: Duration::from_millis(config.social.social_feature_flags_timeout_ms),
                 overrides: [
                     (
                         communities::features::AI_COMPLIANCE,
@@ -761,7 +762,7 @@ pub(super) fn social_states(
         pool.clone(),
         notifications::Settings {
             admin_token: non_empty(&config.social.catalyrst_notifications_admin_token),
-            events_base_url: config.explore.events_site_url.clone(),
+            events_base_url: config.events_site_url(),
             events_asset_base_url: explore.settings.events_asset_base_url.clone(),
             events_public_base: explore.settings.configured_public_base.clone(),
             signing_key: non_empty(&config.social.signing_key),
@@ -1046,7 +1047,7 @@ mod social_configuration_tests {
         settings.events_base_url = config.explore.events_base_url.clone();
         settings.configured_public_base = config.node.public_url.clone();
         settings.events_asset_base_url = "https://node.example.org/events".into();
-        settings.jump_in_site_url = config.explore.jump_in_site_url.clone();
+        settings.jump_in_site_url = config.jump_in_site_url();
         let explore = Arc::new(explore::ExploreState::new(pool.clone(), settings, None));
         social_states(
             config,

@@ -1252,6 +1252,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
             sceneName: 'Genesis Plaza',
             scene: 'bafkreigenesisplazahash',
             realm: 'https://realm-provider.decentraland.org/main',
+            isPortable: false,
             additional: 'Jump to DCL Kickoff Challenge?'
           }),
         3000

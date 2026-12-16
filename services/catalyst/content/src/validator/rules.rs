@@ -466,8 +466,18 @@ impl<E: ExternalCalls, B: BlockchainChecker> ContentValidator<'_, E, B> {
                 .deployment_sizes(&stored)
                 .await
                 .map_err(|error| content_store_unavailable(&error.to_string()))?;
-            for (hash, size) in stored.into_iter().zip(sizes) {
+            // A short batch is valid only when it ends with a reported miss.
+            let mut sizes = sizes.into_iter();
+            for hash in stored {
+                let size = sizes
+                    .next()
+                    .ok_or_else(|| content_store_unavailable("incomplete deployment size batch"))?;
                 total += size.ok_or_else(|| missing(hash))?;
+            }
+            if sizes.next().is_some() {
+                return Err(content_store_unavailable(
+                    "unexpected deployment size entry",
+                ));
             }
         } else {
             for hash in stored {

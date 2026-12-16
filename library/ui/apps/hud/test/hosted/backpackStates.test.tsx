@@ -17,7 +17,7 @@ describe('backpack empty and loading states', () => {
     expect(screen.getByText('No items in this category')).toBeInTheDocument()
     expect(screen.getByText('Explore the Shop to find the perfect fit for you.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Explore the Shop' }))
-    expect(open).toHaveBeenCalledWith(expect.stringContaining('/shop'), '_blank', 'noopener,noreferrer')
+    expect(open).toHaveBeenCalledWith(expect.stringContaining('/shop'), '_blank', 'noopener')
     expect(screen.queryByText('No item selected')).toBeNull()
     open.mockRestore()
   })

@@ -255,14 +255,16 @@ describe("the public Places card", () => {
     expect(tagContent(tags, "og:title")).toEqual(["Genesis Plaza | Decentraland"]);
     expect(tagContent(tags, "og:description")).toEqual([row.description]);
     expect(tagContent(tags, "twitter:image")).toEqual([row.image]);
-    expect(canonicalHrefs(tags)).toEqual([base + "/places?position=0%2C0"]);
+    expect(canonicalHrefs(tags)).toEqual([base + "/places"]);
     expect(tagContent(head(world.payload), "og:title")).toEqual(["Sky Chaser | Decentraland"]);
+    expect(tagContent(tags, "og:url")).toEqual([base + "/places?position=0,0"]);
+    expect(canonicalHrefs(head(world.payload))).toEqual([base + "/places"]);
     expect(tagContent(head(world.payload), "og:url")).toEqual([base + "/places?world=skychaser.dcl.eth"]);
     expect(loadJumpPlace).toHaveBeenCalledTimes(2);
     expect(canonicalHrefs(head({ liveMinUsers: 1 }))).toEqual([base + "/places"]);
   });
 
-  it.each(["", "position=", "position=0,0&world=a.eth", "position=2,3&position=1,2", "position=1000,0", "world=main",
+  it.each(["", "position=", "position=0,0&world=a.eth", "position=2,3&position=1,2", "position=1000,0", "world=.",
     "world=https://a.eth", "world=a..eth", "world=" + "a".repeat(252) + ".eth"])("skips ambiguous or invalid selectors (%s)", async (query) => {
     const { payload } = await run(base + "/places?" + query);
     expect(loadJumpPlace).not.toHaveBeenCalled();
@@ -288,6 +290,28 @@ describe("the public Places card", () => {
     expect(canonicalHrefs(head(result.payload))).toEqual([base + "/places"]);
   });
 
+  it("shares normalized World reads until expiry", async () => {
+    vi.useFakeTimers();
+    vi.mocked(loadJumpPlace).mockResolvedValue(row);
+    await Promise.all([run(base + "/places?world=Brai"), run(base + "/places?world=brai.dcl.eth")]);
+    await run(base + "/places?world=brai");
+    expect(loadJumpPlace).toHaveBeenCalledOnce();
+    expect(loadJumpPlace).toHaveBeenCalledWith({ realm: "brai.dcl.eth", lookup: undefined }, expect.anything());
+    await vi.advanceTimersByTimeAsync(60001);
+    await run(base + "/places?world=brai");
+    expect(loadJumpPlace).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries a parcel after a failed lookup and reuses the recovered preview", async () => {
+    vi.mocked(loadJumpPlace).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(row);
+    const url = base + "/places?position=5,6";
+    await run(url);
+    await run(url);
+    const { payload } = await run(url);
+    expect(tagContent(head(payload), "og:title")).toEqual(["Genesis Plaza | Decentraland"]);
+    expect(loadJumpPlace).toHaveBeenCalledTimes(2);
+  });
+
   it("propagates caller cancellation", async () => {
     const controller = new AbortController();
     vi.mocked(loadJumpPlace).mockImplementation(async (_target, opts) => {
@@ -295,6 +319,6 @@ describe("the public Places card", () => {
       opts?.signal?.throwIfAborted();
       return null;
     });
-    await expect(run(base + "/places?position=0,0", undefined, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    await expect(run(base + "/places?position=2,2", undefined, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
   });
 });

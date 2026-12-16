@@ -290,7 +290,7 @@ pub struct WorldSettingsUpdate {
     pub preview_wearable_urns_provided: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct WorldManifest {
     pub parcels: Vec<String>,
     pub spawn_coordinates: Option<String>,
