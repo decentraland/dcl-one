@@ -4,6 +4,7 @@ import type { RefObject } from 'react'
 import { Button } from '../../components/Button/Button'
 import { Modal } from '../../components/Modal/Modal'
 import { GeneralWarning } from '../../foundations/icons/general'
+import { ShopEthereumExplorer } from './ShopEthereumExplorer'
 import dialog from './ShopBuyManaDialog.module.css'
 
 export type ShopEthereumNoticeReason =
@@ -28,6 +29,8 @@ export type ShopEthereumNoticeProps = {
   reason: ShopEthereumNoticeReason
   /** Read it again. Without it the notice only closes. */
   onRetry?: () => void
+  /** `waits` only: the other purchase's transaction, on the block explorer. */
+  txUrl?: string | null
   onClose(): void
   returnFocusRef?: RefObject<HTMLElement | null>
 }
@@ -48,7 +51,7 @@ const TEXT: Record<ShopEthereumNoticeReason, string> = {
 const titleOf = (reason: ShopEthereumNoticeReason) => (reason === 'waits' ? 'Another purchase is on its way' : "Can't buy this here")
 
 /** A purchase on Ethereum that can't start, or can't go on. */
-export function ShopEthereumNotice({ reason, onRetry, onClose, returnFocusRef }: ShopEthereumNoticeProps) {
+export function ShopEthereumNotice({ reason, onRetry, txUrl, onClose, returnFocusRef }: ShopEthereumNoticeProps) {
   return (
     <Modal layout="titled" title={titleOf(reason)} onClose={onClose} returnFocusRef={returnFocusRef}>
       <div className={dialog.column} data-testid="ethereum-notice" data-reason={reason}>
@@ -59,6 +62,7 @@ export function ShopEthereumNotice({ reason, onRetry, onClose, returnFocusRef }:
           </p>
         </div>
         <div className={dialog.action}>
+          <ShopEthereumExplorer txUrl={txUrl} />
           {onRetry ? (
             <Button size="lg" className={dialog.wide} onClick={onRetry}>
               {reason === 'waits' ? 'Check again' : 'Try again'}

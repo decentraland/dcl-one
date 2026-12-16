@@ -31,7 +31,7 @@ type Props = Parameters<typeof EthereumPay>[0];
 const SHORT = { mana: { needed: 120n * MANA, balance: 0n }, eth: { likelyFee: 10n ** 15n, maxFee: 2n * 10n ** 15n, balance: 0n } };
 const refresh = vi.fn();
 const show = (over: Partial<EthereumPurchaseView> = {}) => {
-  state.view = { funds: SHORT, review: null, usd: undefined, send: null, tryAgain: null, lost: false, waitsForAnother: false, historyBlocked: false, txUrl: null, mustStayOpen: false, busy: false, refresh, confirm: vi.fn(), confirmFee: vi.fn(), ...over };
+  state.view = { funds: SHORT, review: null, usd: undefined, send: null, tryAgain: null, lost: false, dismiss: null, waitsForAnother: null, historyBlocked: false, txUrl: null, mustStayOpen: false, busy: false, refresh, confirm: vi.fn(), confirmFee: vi.fn(), ...over };
 };
 const props: Props = {
   open: true,

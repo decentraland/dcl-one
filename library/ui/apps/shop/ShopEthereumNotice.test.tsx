@@ -22,9 +22,10 @@ describe('ShopEthereumNotice', () => {
 
   it('should name the other purchase it waits for, and look for it again', () => {
     const onRetry = vi.fn()
-    render(<ShopEthereumNotice reason="waits" onRetry={onRetry} onClose={() => undefined} />)
+    render(<ShopEthereumNotice reason="waits" onRetry={onRetry} txUrl="https://etherscan.io/tx/0xa" onClose={() => undefined} />)
     expect(screen.getByRole('dialog', { name: 'Another purchase is on its way' })).toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent('You can buy this one once it ends.')
+    expect(screen.getByRole('link', { name: 'View on Etherscan' })).toHaveAttribute('href', 'https://etherscan.io/tx/0xa')
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
     expect(onRetry).toHaveBeenCalledOnce()
   })

@@ -36,7 +36,7 @@ const REVIEW = { spender: "the Marketplace", price: 120n * MANA, approve: 120n *
 const acts = () => ({ refresh: vi.fn(), confirm: vi.fn(), confirmFee: vi.fn() });
 let did: ReturnType<typeof acts>;
 const show = (over: Partial<EthereumPurchaseView> = {}) => {
-  hook.view = { funds: FUNDS, review: REVIEW, usd: undefined, send: null, tryAgain: null, lost: false, waitsForAnother: false, historyBlocked: false, txUrl: null, mustStayOpen: false, busy: false, ...did, ...over };
+  hook.view = { funds: FUNDS, review: REVIEW, usd: undefined, send: null, tryAgain: null, lost: false, dismiss: null, waitsForAnother: null, historyBlocked: false, txUrl: null, mustStayOpen: false, busy: false, ...did, ...over };
 };
 
 const LISTING: NonNullable<Props["listing"]> = { tradeId: null, chainId: 1, contractAddress: net.land, tokenId: "42", price: (120n * MANA) as ManaWei, quoted: (120n * MANA) as ManaWei, orderId: "order-1", marketplaceAddress: LEGACY_MARKETPLACE[1]!.address };
@@ -337,8 +337,9 @@ describe("EthereumPay", () => {
       ["before its review", null],
       ["as it is sent", { kind: "failed", reason: "rejected", steps: [{ step: "buy", state: "waiting" }] }],
     ])("should say so %s, with nothing to confirm, and look again when asked", (_when, send) => {
-      show({ funds: "checking", review: null, send: send as EthereumPurchaseView["send"], waitsForAnother: true });
+      show({ funds: "checking", review: null, send: send as EthereumPurchaseView["send"], waitsForAnother: { txUrl: "https://etherscan.io/tx/0xb" } });
       mount();
+      expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xb");
       expect(screen.getByTestId("ethereum-notice")).toHaveAttribute("data-reason", "waits");
       expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
       did.refresh.mockClear();
@@ -347,7 +348,7 @@ describe("EthereumPay", () => {
     });
 
     it("should still say what a step of this one cost", () => {
-      show({ review: null, waitsForAnother: true, send: { kind: "failed", reason: "rejected", steps: [{ step: "approve", state: "confirmed", fee: 1n }, { step: "buy", state: "waiting" }] } });
+      show({ review: null, waitsForAnother: { txUrl: null }, send: { kind: "failed", reason: "rejected", steps: [{ step: "approve", state: "confirmed", fee: 1n }, { step: "buy", state: "waiting" }] } });
       mount();
       expect(screen.getByTestId("ethereum-send")).toHaveTextContent("MANA authorized");
     });
@@ -487,6 +488,30 @@ describe("EthereumPay", () => {
       const { onBought } = mount({ listing: null, gone: true, kept });
       expect(onBought).toHaveBeenCalledOnce();
       expect(invalidateAfterPurchase).toHaveBeenCalledWith(expect.anything(), { contractAddress: net.land.toLowerCase(), tokenId: "42" });
+    });
+
+    it("should let the buyer put away one the network lost, and close once it is", async () => {
+      const dismiss = vi.fn(async () => {});
+      show({ review: null, send: { kind: "unconfirmed" }, lost: true, dismiss });
+      const { onClose } = mount({ listing: null, gone: true, kept });
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+      expect(dismiss).toHaveBeenCalledOnce();
+      await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    });
+
+    it("should stay open when it can't be put away", async () => {
+      show({ review: null, send: { kind: "unconfirmed" }, lost: true, dismiss: vi.fn(async () => Promise.reject(new Error("storage"))) });
+      const { onClose } = mount({ listing: null, gone: true, kept });
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+      await act(async () => {});
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("should not offer to put it away while the page still has a listing to read", () => {
+      show({ review: null, send: { kind: "unconfirmed" }, lost: true, dismiss: vi.fn(async () => {}) });
+      mount({ listing: { ...LISTING, tradeId: "trade-1", orderId: null }, loadTrade: () => new Promise<Trade>(() => {}), kept });
+      expect(screen.queryByRole("button", { name: "Dismiss" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Check again" })).toBeInTheDocument();
     });
 
     it("should move to the token's new listing once the network lost the one sent", () => {

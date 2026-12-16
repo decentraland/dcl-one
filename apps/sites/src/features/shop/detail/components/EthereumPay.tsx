@@ -97,6 +97,7 @@ export default function EthereumPay({ open, ...props }: EthereumPayProps) {
       {...session.props}
       open={open && !left}
       left={left}
+      nothingOnSale={props.listing === null || !!props.gone}
       changed={!!props.gone || listingKey(props.listing) !== listingKey(session.props.listing)}
       onClose={props.onClose}
       onBought={props.onBought}
@@ -190,8 +191,8 @@ function useListedPurchase({ open, item, token, listing, manaQuote, loadTrade = 
   return { purchase: { kind: "legacy", order, fingerprint: now.data?.fingerprint ?? null, item }, fault: null };
 }
 
-function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean }) {
-  const { open, changed, left, subject, item, token, listing, kept = null, onClose, onBought, onMyItems, env } = props;
+function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean; nothingOnSale: boolean }) {
+  const { open, changed, left, nothingOnSale, subject, item, token, listing, kept = null, onClose, onBought, onMyItems, env } = props;
   const qc = useQueryClient();
   const capable = useEthereumByEmail();
   const { account } = useShopWallet();
@@ -263,7 +264,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean 
   // Nothing was sent: with a step gone through, the failed screen says what it cost.
   const nothingSent = view.send?.kind === "failed" && view.send.steps.every((step) => step.state === "waiting");
   if (view.historyBlocked && nothingSent) return <ShopEthereumNotice reason="history" onRetry={view.refresh} onClose={onClose} />;
-  if (view.waitsForAnother && (view.send === null || nothingSent)) return <ShopEthereumNotice reason="waits" onRetry={view.refresh} onClose={onClose} />;
+  if (view.waitsForAnother && (view.send === null || nothingSent)) return <ShopEthereumNotice reason="waits" txUrl={view.waitsForAnother.txUrl} onRetry={view.refresh} onClose={onClose} />;
   if (funding.dialog) return funding.dialog;
   if (view.send)
     return (
@@ -286,6 +287,8 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean 
                 view.refresh();
               }
         }
+        // A lost purchase with nothing to take its place: put away, the page stops showing it.
+        onDismiss={view.dismiss && !view.tryAgain && nothingOnSale ? () => void view.dismiss?.().then(onClose, () => {}) : undefined}
         onMyItems={onMyItems}
         onClose={wait}
       />

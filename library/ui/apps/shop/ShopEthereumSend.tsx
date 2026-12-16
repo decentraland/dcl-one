@@ -9,9 +9,10 @@ import { CartItem } from '../../components/CartItem/CartItem'
 import { ItemThumb } from '../../components/ItemThumb/ItemThumb'
 import { Modal } from '../../components/Modal/Modal'
 import { Spinner } from '../../components/Spinner/Spinner'
-import { GeneralCheck, GeneralExternalLink, GeneralTime, GeneralWarning } from '../../foundations/icons/general'
+import { GeneralCheck, GeneralTime, GeneralWarning } from '../../foundations/icons/general'
 import type { ManaWei } from '../../../shop/model/money'
 import { formatEth, formatEthFee, formatUsdAbout, type ShopEthereumUsd } from './shopEthereumFunds'
+import { ShopEthereumExplorer } from './ShopEthereumExplorer'
 import type { ShopEthereumItem, ShopEthereumStep } from './ShopEthereumReview'
 import { ShopCatalogueManaAmount } from './ShopCataloguePrice'
 import illustrationError from './assets/modal/illustration-error-cross.png'
@@ -152,15 +153,6 @@ function Steps({ steps }: { steps: readonly ShopEthereumSentStep[] }) {
   )
 }
 
-function Explorer({ txUrl }: { txUrl?: string | null }) {
-  if (!txUrl) return null
-  return (
-    <a className={styles.link} href={txUrl} target="_blank" rel="noopener noreferrer">
-      View on Etherscan <GeneralExternalLink size={16} aria-hidden="true" focusable="false" />
-    </a>
-  )
-}
-
 const REFUSED: Record<ShopEthereumRefusal, string> = {
   sold: 'Someone else bought it first',
   'listing-ended': 'The listing is no longer available',
@@ -232,7 +224,7 @@ function Body({
         </Status>
         <Steps steps={state.steps} />
         <div className={dialog.action}>
-          <Explorer txUrl={txUrl} />
+          <ShopEthereumExplorer txUrl={txUrl} />
         </div>
       </>
     )
@@ -316,7 +308,7 @@ function Body({
         {state.steps.length > 0 ? <Steps steps={state.steps} /> : null}
         <div className={dialog.action}>
           {note ? <p className={dialog.footnote}>{note}</p> : null}
-          <Explorer txUrl={txUrl} />
+          <ShopEthereumExplorer txUrl={txUrl} />
           {done}
         </div>
       </>
@@ -342,7 +334,7 @@ function Body({
         <Steps steps={state.steps} />
         {txUrl ? (
           <div className={dialog.action}>
-            <Explorer txUrl={txUrl} />
+            <ShopEthereumExplorer txUrl={txUrl} />
           </div>
         ) : null}
       </>
@@ -358,7 +350,7 @@ function Body({
             : "Ethereum hasn't confirmed your purchase yet. It can still go through: check Etherscan before trying again."}
       </Status>
       <div className={dialog.action}>
-        <Explorer txUrl={txUrl} />
+        <ShopEthereumExplorer txUrl={txUrl} />
         {onTryAgain ? (
           <Button size="lg" className={dialog.wide} onClick={onTryAgain}>
             Try again

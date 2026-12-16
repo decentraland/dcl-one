@@ -562,7 +562,7 @@ const SHOP_ETHEREUM: CaptureView[] = [
     id: 'shop/ethereum/notice-waits',
     title: 'Another purchase of the account is on its way',
     shows: ['Another purchase is on its way', 'Check again'],
-    render: () => <ShopEthereumNotice reason="waits" onRetry={noop} onClose={noop} />
+    render: () => <ShopEthereumNotice reason="waits" txUrl={TX} onRetry={noop} onClose={noop} />
   }
 ]
 
