@@ -51,6 +51,8 @@ describe('with claimed NAMEs', () => {
     expect(picker).toHaveAttribute('aria-expanded', 'true')
     // the White panel: the options scroll in the listbox inside the box that opens
     expect(screen.getByRole('listbox').parentElement).not.toHaveAttribute('hidden')
+    // native: the page sees the key before the engine's Cancel arrives, and must leave the list to it
+    await userEvent.keyboard('{Escape}')
     act(() => {
       expect(dispatchCancelLayer()).toBe(true)
     })

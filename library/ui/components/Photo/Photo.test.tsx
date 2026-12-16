@@ -101,6 +101,13 @@ describe('Photo', () => {
     expect(trigger).not.toMatch(/\b(width|height|top|right):/)
   })
 
+  it('marks a photo picked in a selection, loaded or not', () => {
+    const { container, rerender } = render(<Photo appearance="hud" src="/thumbnail.jpg" label="Photo" selected />)
+    expect(container.firstElementChild).toHaveClass('selected')
+    rerender(<Photo appearance="hud" src="/thumbnail.jpg" label="Photo" selected={false} />)
+    expect(container.firstElementChild).not.toHaveClass('selected')
+  })
+
   it('waits for the new thumbnail if the previous source was already ready', () => {
     const onOpen = vi.fn()
     const { rerender } = render(

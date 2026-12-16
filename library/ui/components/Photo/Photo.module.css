@@ -120,6 +120,7 @@
   }
 
   .menuOpen::after,
+  .selected::after,
   .ready:has(:focus-visible)::after {
     opacity: 1;
   }

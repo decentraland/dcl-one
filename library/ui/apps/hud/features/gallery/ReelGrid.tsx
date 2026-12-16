@@ -262,8 +262,8 @@ function Thumbnail({
     // photo whose thumbnail failed can still be picked: it is the full image that is downloaded, and
     // the photo that is deleted.
     return (
-      <label className={`${styles.pickTile} ${selected ? styles.picked : ''}`.trim()} style={{ width, height }}>
-        <Photo appearance="hud" src={src} label="Photo" style={{ width, height }} />
+      <label className={styles.pickTile} style={{ width, height }}>
+        <Photo appearance="hud" src={src} label="Photo" style={{ width, height }} selected={selected} />
         <Checkbox appearance="hud" className={styles.pick} aria-label={reelPickLabel(photo.dateTime)} checked={selected === true} onCheckedChange={onToggle} />
       </label>
     )

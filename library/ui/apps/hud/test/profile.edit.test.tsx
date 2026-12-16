@@ -179,6 +179,8 @@ describe('editing About and the info fields', () => {
     expect(pronouns.closest('[data-size]')).toHaveAttribute('data-size', 'compact')
     await userEvent.click(pronouns)
     expect(pronouns).toHaveAttribute('aria-expanded', 'true')
+    // native: the page sees the key before the engine's Cancel arrives, and must leave the list to it
+    await userEvent.keyboard('{Escape}')
     act(() => {
       expect(dispatchCancelLayer()).toBe(true)
     })

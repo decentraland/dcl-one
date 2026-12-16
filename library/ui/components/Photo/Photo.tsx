@@ -16,6 +16,8 @@ export type PhotoProps = {
    * focus or an open menu draw a 3px Cerise outline over its edge and show the options trigger on a darker square.
    */
   appearance?: 'default' | 'hud'
+  /** Keep the outline that hover gives, for a photo picked in a selection. */
+  selected?: boolean
   /** Viewer activation stays with the host. */
   onOpen?: () => void
   /** Disable viewer activation until the image has loaded. */
@@ -40,6 +42,7 @@ function PhotoContent({
   className,
   style,
   appearance = 'default',
+  selected,
   onOpen,
   waitForImage,
   menu
@@ -80,7 +83,7 @@ function PhotoContent({
 
   return (
     <div
-      className={[styles.root, ready && styles.ready, menu?.expanded && styles.menuOpen, className]
+      className={[styles.root, ready && styles.ready, menu?.expanded && styles.menuOpen, selected && styles.selected, className]
         .filter(Boolean)
         .join(' ')}
       style={style}

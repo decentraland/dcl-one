@@ -179,7 +179,6 @@
 .copied[data-leaving] {
   opacity: 0;
 }
-/* The pencil on each section: the shared square control, at the passport's size and fills. */
 /* The pencil beside the name: the shared 40px square button, 16px after the copy button with the row's gap. */
 .nameBtn {
   flex: none;

@@ -771,6 +771,21 @@ describe('when the Dropdown is the white dropdown-field', () => {
     expect(closed).toHaveBeenCalledTimes(1)
   })
 
+  it('should leave Escape to the host when whileOpen is given', async () => {
+    const page = vi.fn()
+    document.addEventListener('keydown', page)
+    try {
+      render(<Dropdown variant="white" label="Sort by" options={SORTS} value="newest" onChange={() => {}} whileOpen={() => () => {}} />)
+      await userEvent.click(combobox('Sort by'))
+      await userEvent.keyboard('{Escape}')
+      expect(combobox('Sort by')).toHaveAttribute('aria-expanded', 'true')
+      expect(page).toHaveBeenCalledTimes(1)
+      expect(page.mock.calls[0]?.[0].defaultPrevented).toBe(false)
+    } finally {
+      document.removeEventListener('keydown', page)
+    }
+  })
+
   it('should mark the compact trigger on the white variant alone', () => {
     const { container, rerender } = render(
       <Dropdown variant="white" size="compact" label="Country" labelHidden options={SORTS} value={null} onChange={() => {}} />

@@ -894,7 +894,7 @@ Expectations:
   once it has measured it. Gallery: 6 x 306x230 with month headers; passport: 4 columns at 272:155
   (16:9), no headers. A thumbnail is disabled until its image has loaded. Each is the shared `Photo` with
   `appearance="hud"`: the photo fills its cell, so photos are 4px apart, and hover, keyboard focus or
-  an open menu draw a 4px orange outline over the cell's edge and show the 16x41 options button; keyboard
+  an open menu draw a 3px Cerise outline over the cell's edge and show the 32px options button; keyboard
   focus adds a white ring inside the outline. In
   selection mode a picked tile keeps that outline. The Gallery, full page and compact, fades the
   scroller's top and bottom 50px and draws the shared `ScrollThumb` 8px from the right edge in place

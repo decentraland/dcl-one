@@ -71,7 +71,8 @@ type DropdownCommon<T extends string> = Omit<
   controlId?: string
   /**
    * Called when the list opens, with a function that closes it; what it returns runs when the list closes. The
-   * Explorer HUD registers the list there as a layer its Cancel action closes.
+   * Explorer HUD registers the list there as a layer its Cancel action closes. Escape is then the host's: the list
+   * leaves the key alone, since closing on it too would let the host's Cancel fall through to what is behind.
    */
   whileOpen?: (close: () => void) => () => void
 }
@@ -103,7 +104,8 @@ function useDismiss(
   open: boolean,
   root: RefObject<HTMLElement | null>,
   focus: RefObject<HTMLElement | null>,
-  close: () => void
+  close: () => void,
+  hosted = false
 ) {
   useEffect(() => {
     if (!open) return
@@ -119,12 +121,12 @@ function useDismiss(
       focus.current?.focus()
     }
     document.addEventListener('pointerdown', press)
-    document.addEventListener('keydown', escape, true)
+    if (!hosted) document.addEventListener('keydown', escape, true)
     return () => {
       document.removeEventListener('pointerdown', press)
       document.removeEventListener('keydown', escape, true)
     }
-  }, [open, root, focus])
+  }, [open, root, focus, hosted])
 }
 
 function useInViewport(
@@ -299,7 +301,7 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
     }
   }
 
-  useDismiss(open, root, trigger, close)
+  useDismiss(open, root, trigger, close, whileOpen != null)
   useInViewport(open, list, trigger)
   const opened = useRef(whileOpen)
   useEffect(() => {
