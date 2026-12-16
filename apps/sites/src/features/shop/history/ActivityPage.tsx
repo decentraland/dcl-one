@@ -449,6 +449,7 @@ function ActivityScreen() {
           <>
             {failed.length > 0 ? (
               <Alert
+                className="shop-activity__partial"
                 tone="warning"
                 data-testid="activity-partial"
                 control={
