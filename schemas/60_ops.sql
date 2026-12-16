@@ -850,7 +850,7 @@ CREATE TABLE credits.usage_settlements (
     route_name text,
     CONSTRAINT usage_settlements_pkey PRIMARY KEY (chain_id, block_number, log_index),
     CONSTRAINT usage_settlements_address_check CHECK (address ~ '^0x[0-9a-f]{40}$'),
-    CONSTRAINT usage_settlements_kind_check CHECK (kind IN ('purchase', 'remainder', 'name_route_other_credit')),
+    CONSTRAINT usage_settlements_kind_check CHECK (kind IN ('purchase', 'remainder', 'name_route_other_credit', 'spent_elsewhere')),
     CONSTRAINT usage_settlements_debited_check CHECK (debited_credits >= 0),
     CONSTRAINT usage_settlements_route_name_check CHECK (route_name IS NULL OR kind = 'name_route_other_credit')
 );

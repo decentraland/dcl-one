@@ -2,7 +2,9 @@
 // network fee, each ready, short (with the button that gets more) or not checked (with Try again). Continue only when
 // both are ready. On the web modal with its title bar, in the Buy MANA dialog's look (ShopBuyManaDialog).
 import { useLayoutEffect, useRef, type FocusEvent, type MutableRefObject, type ReactNode, type RefObject } from 'react'
+import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
+import { CopyFeedback } from '../../components/CopyFeedback/CopyFeedback'
 import { Modal } from '../../components/Modal/Modal'
 import { Spinner } from '../../components/Spinner/Spinner'
 import { GeneralCheck, GeneralEthereum, GeneralWarning } from '../../foundations/icons/general'
@@ -17,10 +19,12 @@ export type ShopEthereumChecksProps = {
   /** The balances and the fee, or `checking` while they are read. */
   funds: ShopEthereumFunds | 'checking'
   onContinue(): void
-  /** Get MANA on Ethereum (Buy MANA). Without it a short MANA row offers nothing. */
+  /** Get MANA on Ethereum (Buy MANA). Without it a short MANA row offers nothing, and `address` says where to send some. */
   onBuyMana?: () => void
-  /** Get ETH on Ethereum (Buy ETH). Without it a short ETH row offers nothing. */
+  /** Get ETH on Ethereum (Buy ETH). Without it a short ETH row offers nothing, and `address` says where to send some. */
   onBuyEth?: () => void
+  /** The account's address on Ethereum: where to send what is short and nothing here sells. */
+  address?: string
   /** Read the balances and the fee again. */
   onRetry(): void
   onClose(): void
@@ -106,9 +110,13 @@ function CheckRow({ icon, label, check, buy, onRetry, focusOwner }: RowProps) {
 }
 
 /** The checks before a purchase on Ethereum, and the way on once both are ready. */
-export function ShopEthereumChecks({ subject, funds, onContinue, onBuyMana, onBuyEth, onRetry, onClose, returnFocusRef }: ShopEthereumChecksProps) {
+export function ShopEthereumChecks({ subject, funds, onContinue, onBuyMana, onBuyEth, address, onRetry, onClose, returnFocusRef }: ShopEthereumChecksProps) {
   const checks = funds === 'checking' ? null : shopEthereumChecks(funds)
   const focusOwner = useRef<string | null>(null)
+  // What is short and no button here gets more of.
+  const missing = [checks?.mana.state === 'short' && !onBuyMana ? 'MANA' : null, checks?.eth.state === 'short' && !onBuyEth ? 'ETH' : null]
+    .filter(Boolean)
+    .join(' and ')
   return (
     <Modal layout="titled" title="Buy on Ethereum" onClose={onClose} returnFocusRef={returnFocusRef}>
       <div className={dialog.column} data-testid="ethereum-checks">
@@ -134,6 +142,24 @@ export function ShopEthereumChecks({ subject, funds, onContinue, onBuyMana, onBu
             focusOwner={focusOwner}
           />
         </ul>
+        {address && missing ? (
+          <Alert tone="info" title={`Add ${missing} to your account`}>
+            Send {missing} on Ethereum to this address, then check again.
+            <span className={styles.address}>{address}</span>
+            <span className={styles.alertActions}>
+              <CopyFeedback value={address} successAnnouncement="Address copied" errorAnnouncement="Could not copy the address">
+                {(copy) => (
+                  <Button size="sm" variant="secondary" onClick={copy}>
+                    Copy address
+                  </Button>
+                )}
+              </CopyFeedback>
+              <Button size="sm" variant="secondary" onClick={onRetry}>
+                Check again
+              </Button>
+            </span>
+          </Alert>
+        ) : null}
         <div className={dialog.action}>
           <Button size="lg" className={dialog.wide} disabled={!checks?.ready} onClick={onContinue}>
             Continue
