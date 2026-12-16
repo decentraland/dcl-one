@@ -3,11 +3,13 @@ import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { ShopApiError } from "@shop/api/client";
+import { primeShopQuery, resetShopQueries } from "@shop/discovery/queryCache";
 import { landNetwork } from "@shop/land/contracts";
 import type { EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
+import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
 import type { BidSubject } from "./OfferDialog";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
@@ -199,6 +201,50 @@ describe("EthereumOffer", () => {
     expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
   });
 
+  it("should not say that it wasn't sent when it couldn't check", async () => {
+    const down = new ShopApiError("Failed to fetch", 0, "/v1/trades");
+    api.post.mockRejectedValue(down);
+    await mount();
+    await type();
+    await send();
+    api.mine.mockRejectedValue(new ShopApiError("Too many requests.", 429, "/v1/bids"));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Check again" })));
+    expect(await screen.findByText(/We couldn't check, so it may still be out/)).toBeInTheDocument();
+    expect(screen.queryByText(/wasn't sent/)).not.toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledOnce();
+  });
+
+  it("should go back to the form when the node refuses the same offer the second time", async () => {
+    api.post.mockRejectedValueOnce(new Error("network")).mockRejectedValueOnce(new ShopApiError("The offer is too low.", 400, "/v1/trades"));
+    await mount();
+    await type();
+    await send();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Check again" })));
+    expect(await screen.findByText("The offer is too low. The offer wasn't sent.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Price")).toBeInTheDocument();
+  });
+
+  it("should say that the balance doesn't pay for every open offer, and send it anyway", async () => {
+    api.open.mockResolvedValue(450n * MANA);
+    await mount();
+    await type();
+    expect(await screen.findByText(/Your open offers add up to 530 MANA and you have 500/)).toBeInTheDocument();
+    await send();
+    expect(api.post).toHaveBeenCalledOnce();
+  });
+
+  it("should say that a cancelled one is gone while the node still lists it, and take no other yet", async () => {
+    onTestFinished(resetCancelledOffersForTests);
+    markOfferCancelled("trade-1");
+    api.mine.mockResolvedValue({ results: [bid()], total: 1 });
+    await mount();
+    expect(await screen.findByText("Your offer was cancelled")).toBeInTheDocument();
+    for (const name of ["Cancel it", /^(Offer|Send offer)/]) expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    api.mine.mockResolvedValue({ results: [], total: 0 });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Check again" })));
+    expect(await screen.findByLabelText("Price")).toBeInTheDocument();
+  });
+
   it("should say what the node refused", async () => {
     api.post.mockRejectedValue(new ShopApiError("The offer is too low.", 400, "/v1/trades"));
     await mount();
@@ -229,6 +275,30 @@ describe("EthereumOffer", () => {
       expect(api.estate).toHaveBeenCalledWith(expect.anything(), net.estate, "7", parcels, expect.anything());
       expect(s.intents.at(-1)).toMatchObject({ asset: { contract: net.estate, extra: FINGERPRINT } });
       expect(api.sign).toHaveBeenCalledWith(expect.objectContaining({ fingerprint: FINGERPRINT }));
+    });
+
+    it("should be for the parcels its page shows, whatever the index says by then, and say how many", async () => {
+      const shown = [...parcels, { x: 14, y: -4 }];
+      primeShopQuery(["land-token", net.estate.toLowerCase(), "7"], { nft: { category: "estate", data: { estate: { size: 3, parcels: shown, description: null } } } });
+      onTestFinished(resetShopQueries);
+      await mount({ target } as Partial<BidSubject>);
+      expect(screen.getByText("Estate · 3 parcels")).toBeInTheDocument();
+      await type();
+      await send();
+      expect(api.nfts).not.toHaveBeenCalled();
+      expect(api.estate.mock.calls.every((call) => call[3] === shown)).toBe(true);
+    });
+
+    it("should keep the parcels it opened on when the buyer comes back to the window", async () => {
+      await mount({ target } as Partial<BidSubject>);
+      api.nfts.mockResolvedValue({ data: [{ nft: { category: "estate", data: { estate: { size: 1, parcels: [parcels[0]], description: null } } } }] });
+      const { focusManager } = await import("@tanstack/react-query");
+      onTestFinished(() => focusManager.setFocused(undefined));
+      await act(async () => (focusManager.setFocused(false), focusManager.setFocused(true)));
+      await type();
+      await send();
+      expect(api.nfts).toHaveBeenCalledOnce();
+      expect(api.estate.mock.calls.at(-1)![3]).toEqual(parcels);
     });
 
     it("should send nothing when its parcels changed", async () => {

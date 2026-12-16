@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Bid } from "@shop/market/lib/api";
 import type { EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
+import { resetCancelledOffersForTests, useCancelledOffers } from "../store/cancelledOffers";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const MANA = 10n ** 18n;
@@ -29,9 +30,13 @@ beforeEach(() => {
   did = { refresh: vi.fn(async () => false), confirm: vi.fn(async () => false) };
   s.seen = [];
   s.funding = { dialog: null, onBuyEth: undefined };
+  resetCancelledOffersForTests();
   fetchTrade.mockReset().mockResolvedValue(TRADE);
   show();
 });
+
+/** What the pages are told of the offers cancelled here. */
+const Known = () => <output data-testid="known">{[...useCancelledOffers()].join()}</output>;
 
 async function mount() {
   const onClose = vi.fn();
@@ -39,6 +44,7 @@ async function mount() {
   const invalidated = vi.spyOn(client, "invalidateQueries");
   const tree = () => (
     <QueryClientProvider client={client}>
+      <Known />
       <CancelEthereumOffer bid={BID} item={{ name: "Parcel 1,2", kind: "LAND" }} onClose={onClose} />
     </QueryClientProvider>
   );
@@ -98,6 +104,7 @@ describe("CancelEthereumOffer", () => {
     show({ done: { kind: "cancelled", steps: [] } });
     update();
     expect(await screen.findByRole("dialog", { name: "Offer cancelled" })).toBeInTheDocument();
+    expect(screen.getByTestId("known")).toHaveTextContent("trade-1");
     expect(invalidated).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Done" }));

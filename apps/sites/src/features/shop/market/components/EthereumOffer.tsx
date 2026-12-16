@@ -117,7 +117,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
   const parcels = useQuery({
     queryKey: ["offer-estate", target.contractAddress, target.tokenId, opening],
     queryFn: () => readParcels(target.contractAddress, target.tokenId),
-    enabled: estate && !isOwner && onPage === null,
+    enabled: estate && !isOwner,
     initialData: onPage ?? undefined,
     staleTime: Infinity,
     gcTime: 0,

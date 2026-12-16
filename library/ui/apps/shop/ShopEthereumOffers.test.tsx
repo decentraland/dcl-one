@@ -83,6 +83,31 @@ describe('ShopEthereumReview over open offers', () => {
   })
 })
 
+describe('ShopEthereumSend, once what was authorized before was cleared and paid for', () => {
+  const HALF = [{ step: 'approve', state: 'waiting', fee: 4n * 10n ** 14n }] as const
+  const LEFT = "Until the authorization goes through, sellers can't accept the offers you have open."
+
+  it.each(['offer', 'approval', 'purchase'] as const)('should say that it was paid, and what that leaves, when an %s stops there', (purpose) => {
+    const { rerender } = render(<ShopEthereumSend purpose={purpose} state={{ kind: 'fee-moved', steps: HALF, confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 10n }} onConfirmFee={noop} onClose={noop} />)
+    const dialog = screen.getByRole('dialog')
+    const says = () => {
+      expect(dialog).not.toHaveTextContent(/nothing was (sent|charged)/i)
+      expect(dialog).toHaveTextContent('0.0004 ETH')
+      if (purpose === 'purchase') expect(dialog).not.toHaveTextContent(LEFT)
+      else expect(dialog).toHaveTextContent(LEFT)
+    }
+    says()
+    rerender(<ShopEthereumSend purpose={purpose} state={{ kind: 'failed', reason: 'rejected', steps: HALF }} onClose={noop} />)
+    says()
+  })
+
+  it('should still say that nothing was charged when nothing was sent', () => {
+    render(<ShopEthereumSend purpose="offer" state={{ kind: 'failed', reason: 'rejected', steps: [{ step: 'approve', state: 'waiting' }] }} onClose={noop} />)
+    expect(screen.getByRole('dialog')).toHaveTextContent('Nothing was charged.')
+    expect(screen.getByRole('dialog')).not.toHaveTextContent(LEFT)
+  })
+})
+
 describe('ShopEthereumNotice for offers', () => {
   it.each(['waits', 'history'] as const)('should not speak of buying when an offer is stopped by %s', (reason) => {
     const { rerender } = render(<ShopEthereumNotice reason={reason} onClose={noop} />)

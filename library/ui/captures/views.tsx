@@ -6,6 +6,7 @@ import {
   ShopApproveOffers,
   ShopOffersUnauthorized,
   ShopCancelOffer,
+  ShopOfferCancelled,
   ShopEthereumChecks,
   ShopEthereumNotice,
   ShopEthereumReview,
@@ -578,6 +579,7 @@ const OFFERED = {
   kind: 'Estate',
   image: '/assets/place-thumbnail.webp'
 } as const
+const OFFERED_ESTATE = { ...OFFERED, detail: 'Estate · 3 parcels' } as const
 const OFFER_NOTE =
   'Offers last 7 days unless you pick another date. Your MANA stays in your account until the seller accepts. Cancelling sooner costs a network fee.'
 const APPROVAL = {
@@ -617,7 +619,7 @@ const SHOP_OFFERS: readonly CaptureView[] = [
     shows: ['Offers last 7 days', 'ETH for the network fee', 'take up to'],
     render: () => (
       <ShopSendOffer
-        item={OFFERED}
+        item={OFFERED_ESTATE}
         step={offerForm({
           ethereum: held(50_000n * 10n ** 18n, 20_000_000_000_000_000n),
           approval: { ...APPROVAL, total: '12,000' }
@@ -632,7 +634,7 @@ const SHOP_OFFERS: readonly CaptureView[] = [
     shows: ['costs no network fee'],
     render: () => (
       <ShopSendOffer
-        item={OFFERED}
+        item={OFFERED_ESTATE}
         step={offerForm({ ethereum: { kind: 'covered' } })}
         onClose={noop}
       />
@@ -644,7 +646,7 @@ const SHOP_OFFERS: readonly CaptureView[] = [
     shows: ['Add MANA and ETH to your account', 'Copy address'],
     render: () => (
       <ShopSendOffer
-        item={OFFERED}
+        item={OFFERED_ESTATE}
         step={offerForm({ ethereum: held(4_000n * 10n ** 18n, 0n), canSend: false })}
         onClose={noop}
       />
@@ -678,6 +680,31 @@ const SHOP_OFFERS: readonly CaptureView[] = [
         onClose={noop}
       />
     )
+  },
+  {
+    id: 'shop/offers/ethereum-half-authorized',
+    title: 'An offer on Ethereum: the fee moved with the old authorization already cleared',
+    shows: ['Nothing else was sent', "sellers can't accept the offers you have open"],
+    render: () => (
+      <ShopEthereumSend
+        purpose="offer"
+        state={{
+          kind: 'fee-moved',
+          steps: [{ step: 'approve', state: 'waiting', fee: 400_000_000_000_000n }],
+          confirmedMax: 2_000_000_000_000_000n,
+          fee: { likely: 2_400_000_000_000_000n, max: 4_100_000_000_000_000n },
+          ethBalance: 20_000_000_000_000_000n
+        }}
+        onConfirmFee={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/offers/ethereum-cancelled',
+    title: 'An offer on Ethereum, cancelled',
+    shows: ['Offer cancelled', 'Nobody can accept it any more'],
+    render: () => <ShopOfferCancelled onClose={noop} />
   },
   {
     id: 'shop/offers/ethereum-unauthorized',

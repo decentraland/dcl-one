@@ -15,6 +15,7 @@ import { APPROVAL_STILL_PENDING, TxPendingError } from "../../market/lib/tx";
 import type { Trade } from "../../market/lib/trades";
 import { buyTradeWithMana, executeLegacyOrder } from "../../market/purchase/executeOrder";
 import { purchaseKey } from "../../market/ethereum/venue";
+import { markOfferCancelled, resetCancelledOffersForTests } from "../../market/store/cancelledOffers";
 import { fakeWallet } from "../../market/testing";
 import LandBranch from "./LandBranch";
 
@@ -322,6 +323,11 @@ describe("an email account on a LAND for sale", () => {
     if (!cancel[0]) return;
     fireEvent.click(cancel[0]);
     expect(await screen.findByTestId("cancel-offer")).toHaveTextContent("120");
+    fireEvent.click(screen.getByRole("button", { name: "Keep it" }));
+    onTestFinished(resetCancelledOffersForTests);
+    act(() => markOfferCancelled("trade-1"));
+    expect(screen.getByText("Cancelled")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
   });
 
   it("calls an Estate an Estate, and hands the purchase its order and the parcels on the page", async () => {

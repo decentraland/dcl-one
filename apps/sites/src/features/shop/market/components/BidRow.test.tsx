@@ -3,11 +3,12 @@ import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
 import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { MADE_BIDS } from "../fixtures";
+import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const s = vi.hoisted(() => ({ capable: true, kind: "web2" }));
@@ -43,6 +44,14 @@ describe("BidRow, for an email account's offer on Ethereum", () => {
     mount(over);
     fireEvent.click(cancel());
     expect(screen.getByText(`cancelling ${ON_ETHEREUM.tradeId}`)).toBeInTheDocument();
+  });
+
+  it("should say that it was cancelled, and offer no second cancel, while the list still has it", () => {
+    onTestFinished(resetCancelledOffersForTests);
+    markOfferCancelled(ON_ETHEREUM.tradeId!);
+    mount();
+    expect(screen.getByText("Cancelled")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel bid" })).not.toBeInTheDocument();
   });
 
   it.each([
