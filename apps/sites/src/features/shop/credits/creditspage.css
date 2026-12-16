@@ -58,6 +58,7 @@
 }
 
 .shop-credits__learn {
+  margin-inline-start: var(--dcl-space-8);
   color: var(--dcl-text-link);
   font-size: 16px;
   font-weight: 600;
@@ -87,7 +88,7 @@
 }
 
 .shop-credits__skeleton {
-  height: 454px;
+  height: 436px;
   border-radius: var(--dcl-radius-lg);
 }
 
@@ -313,7 +314,7 @@
     gap: 20px;
   }
   .shop-credits__skeleton {
-    height: 101px;
+    height: 88px;
   }
   .shop-credits__orders,
   .shop-credits__faq {
