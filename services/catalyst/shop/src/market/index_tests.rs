@@ -8379,7 +8379,20 @@ async fn a_coupon_is_stored_once_for_its_collections_creator_and_its_state_refre
     .execute(&db.pool)
     .await
     .unwrap();
+    let deferred_attempts = || async {
+        sqlx::query_as::<_, (uuid::Uuid, chrono::NaiveDateTime)>(
+            "SELECT f.coupon_id, f.attempted_at FROM shop.coupon_refresh_failure f
+             WHERE NOT EXISTS (SELECT 1 FROM shop.coupon_state s WHERE s.coupon_id = f.coupon_id)
+             ORDER BY f.coupon_id",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap()
+    };
+    let before = deferred_attempts().await;
+    assert_eq!(before.len(), 200);
     assert_eq!(component.refresh_state().await.unwrap(), 1);
+    assert_eq!(deferred_attempts().await, before);
     db.drop().await;
 }
 
