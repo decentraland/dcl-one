@@ -9,7 +9,7 @@ import { LINK_TYPES, type LinkType } from "@shop/market/creatorStore";
 import { fetchStore } from "../../../seller/lib/store";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
-import { useShopQuery } from "@dcl/one-ui";
+import { CopyAddress, useShopQuery } from "@dcl/one-ui";
 import { getAvatarBackgroundColor, getDisplayName } from "@web-core/profile/avatarColor";
 import defaultCover from "./default-cover.jpeg?url";
 import discordIcon from "./icon-discord.svg?url";
@@ -24,7 +24,8 @@ const LINK_LABEL: Record<LinkType, string> = { website: "Website", twitter: "X (
 
 const mask = (src: string): CSSProperties => ({ WebkitMaskImage: `url("${src}")`, maskImage: `url("${src}")` });
 
-export default function CreatorHero({ address }: { address: string }) {
+/** `showAddress` adds the account's address under its name, to copy whole. */
+export default function CreatorHero({ address, showAddress = false }: { address: string; showAddress?: boolean }) {
   const profile = useProfile(address);
   const { data: store } = useShopQuery(["store", address.toLowerCase()], () => fetchStore(address), { staleMs: 5 * 60_000 });
   const { session } = useShopWallet();
@@ -70,6 +71,11 @@ export default function CreatorHero({ address }: { address: string }) {
           <h1 className="shop-creatorhero__name" data-testid="creator-hero-name">
             {name}
           </h1>
+          {showAddress ? (
+            <p className="shop-creatorhero__address">
+              <span title={address}>{shortAddress(address)}</span> <CopyAddress address={address} />
+            </p>
+          ) : null}
           {description ? <p className="shop-creatorhero__desc">{description}</p> : null}
         </div>
         <div className="shop-creatorhero__actions">
