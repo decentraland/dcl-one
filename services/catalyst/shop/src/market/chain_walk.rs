@@ -797,7 +797,9 @@ impl Owner {
         self.verify(conn, true).await.map(|_| ())
     }
 
-    // Only transactions that will write need a row lock.
+    // Writers hold the row lock through commit. After a missed update,
+    // FOR UPDATE waits for an in-flight takeover, then releases the lock
+    // at the end of the standalone verification statement.
     async fn verify(&self, conn: &mut PgConnection, lock: bool) -> anyhow::Result<i64> {
         macro_rules! select_owner {
             ($suffix:literal) => {
