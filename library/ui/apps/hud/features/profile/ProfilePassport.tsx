@@ -107,20 +107,22 @@ const FRIEND_LABELS: Partial<FriendCTALabels> = {
 const ACCEPT_LABELS: Partial<FriendCTALabels> = { ...FRIEND_LABELS, add: 'ACCEPT FRIEND' }
 
 // The notice beside a copy button: the shared toast, fading in as it is shown and out before it leaves. It stays
-// drawn after its time until the stylesheet's fade ends, which alone says how long that is. It is hidden from
+// drawn after its time until the stylesheet's fade ends or is cut short, which alone says how long that is. It is hidden from
 // assistive technology, which the copy control tells itself.
 function CopiedNotice({ shown, children }: { shown: boolean; children: string }): React.JSX.Element | null {
   const [drawn, setDrawn] = useState(shown)
   if (shown && !drawn) setDrawn(true)
   if (!shown && !drawn) return null
+  const faded = (e: React.TransitionEvent): void => {
+    if (!shown && e.target === e.currentTarget) setDrawn(false)
+  }
   return (
     <span
       className={styles.copied}
       data-leaving={shown ? undefined : ''}
       aria-hidden="true"
-      onTransitionEnd={(e) => {
-        if (!shown && e.target === e.currentTarget) setDrawn(false)
-      }}
+      onTransitionEnd={faded}
+      onTransitionCancel={faded}
     >
       <Toast placement="inline" variant="confirmation" duration={0}>
         {children}

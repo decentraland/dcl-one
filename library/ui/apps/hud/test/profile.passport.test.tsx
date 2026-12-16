@@ -125,7 +125,7 @@ describe('profile passport', () => {
     vi.unstubAllGlobals()
   })
 
-  it('keeps the copied notice drawn while it fades out, and takes it away when the fade ends', async () => {
+  it.each(['transitionEnd', 'transitionCancel'] as const)('keeps the copied notice drawn while it fades out, and takes it away on %s', async (over) => {
     vi.useFakeTimers()
     try {
       vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } })
@@ -147,9 +147,9 @@ describe('profile passport', () => {
       expect(notice()).toBe(shown)
       expect(notice()).toHaveAttribute('data-leaving')
       // a transition that ends inside it is not its own
-      fireEvent.transitionEnd(shown?.firstElementChild as Element)
+      fireEvent[over](shown?.firstElementChild as Element)
       expect(notice()).toBe(shown)
-      fireEvent.transitionEnd(shown as Element)
+      fireEvent[over](shown as Element)
       expect(notice()).toBeNull()
     } finally {
       vi.useRealTimers()
@@ -531,6 +531,22 @@ describe('profile passport', () => {
       // The card carries the bar alone; the detail adds how far along it is.
       expect(screen.getAllByText('10%')).toHaveLength(1)
       expect(screen.getAllByRole('progressbar')).toHaveLength(2)
+    })
+
+    it("names a tier in a tooltip on its thumbnail", async () => {
+      await open(true)
+      await userEvent.click(screen.getByRole('button', { name: /^Traveler/ }))
+      await userEvent.hover(screen.getByRole('button', { name: 'Traveler Bronze' }))
+      expect(await screen.findByRole('tooltip', { name: 'Bronze' })).toBeInTheDocument()
+    })
+
+    it('says 100% once the progress is past its target', async () => {
+      const badges = profile.badges!.map((b) => (b.id === 'traveler' ? { ...b, progress: { done: 60, target: 50 } } : b))
+      render(<ProfilePassport profile={{ ...profile, badges }} isSelf onClose={vi.fn()} />)
+      await userEvent.click(screen.getByRole('tab', { name: 'BADGES' }))
+      await userEvent.click(screen.getByRole('button', { name: /^Traveler/ }))
+      expect(screen.getByText('100%')).toBeInTheDocument()
+      expect(screen.queryByText('120%')).toBeNull()
     })
   })
 

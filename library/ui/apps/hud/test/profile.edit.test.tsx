@@ -528,6 +528,20 @@ describe('editing the links', () => {
     expect(screen.getByRole('button', { name: 'Remove link x' })).toHaveFocus()
   })
 
+  it('names the links the passport does not show, and keeps them until they are removed', async () => {
+    const edit = editing()
+    const shown = { title: 'x', url: 'https://x.com/mojito' }
+    const mail = { title: 'Mail', url: 'mailto:gm@example.com' }
+    await openLinks(edit, { ...profile, links: [shown, mail, { title: '', url: 'twitter.com/me' }] })
+    expect(within(linksEditor()).getByText(/^Not shown on your passport.*: Mail, twitter\.com\/me$/)).toBeInTheDocument()
+    await userEvent.click(within(linksEditor()).getByRole('button', { name: 'Remove link 3' }))
+    expect(within(linksEditor()).getByText(/^Not shown on your passport.*: Mail$/)).toBeInTheDocument()
+    await userEvent.click(within(linksEditor()).getByRole('button', { name: 'Remove link Mail' }))
+    expect(within(linksEditor()).queryByText(/Not shown on your passport/)).toBeNull()
+    await userEvent.click(save(linksEditor()))
+    expect(edit.save).toHaveBeenCalledWith({ links: [shown] })
+  })
+
   it('keeps two links with the same title and address apart', async () => {
     const edit = editing()
     const twin = { title: 'x', url: 'https://x.com/mojito' }

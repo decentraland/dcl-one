@@ -1270,6 +1270,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     menu.
   - The list Invite to Community opens keeps the default menu surface.
   - The head shows no DCL Foundation mark: the card's data does not say whose wallet is official.
+  - The passport's options leave out Jump to Location, which is its header's button alone (below).
   - Which rows each list's menu offers is unchanged (a request's: View Profile, Block, Report;
     a blocked user's: View Profile), and so is where the menu opens.
 - **Where Gift is offered.** The profile card of chat names, nametags and the friend row (after
@@ -1723,7 +1724,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **Add link is the HUD's dialog.** unity-explorer draws it as a panel of its own colour inside the
   passport. Here it is the modal every other HUD dialog is, so it takes Escape, the backdrop and
   the focus trap from the popup layer rather than from code of its own. It has no close button:
-  CANCEL and Escape dismiss it. In the links editor ADD stays at five links, disabled.
+  CANCEL and Escape dismiss it. In the links editor ADD stays at five links, disabled, and a line
+  names any link the passport leaves out (an address that is not http or https), kept until removed.
 - **The profile editor's controls show where the keyboard is.** unity-explorer's fields show no
   mark of their own. Here each control keeps the one it has everywhere in the HUD, for a keyboard
   user: a typed field's border turns ruby, and a list and a button draw a ring.

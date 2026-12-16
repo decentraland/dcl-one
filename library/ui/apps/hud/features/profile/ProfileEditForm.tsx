@@ -3,7 +3,7 @@
 // A section drafts locally and saves once — the engine deploys a new profile version per save, so a
 // field-by-field save would deploy eleven times for one visit.
 
-import { Button, CharCounter, DateField, Dropdown, FieldLabel, GeneralAdd, GeneralLink } from '@dcl/one-ui'
+import { Button, CharCounter, DateField, Dropdown, FieldError, FieldLabel, GeneralAdd, GeneralLink } from '@dcl/one-ui'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Close, ControlButton, TextArea, TextInput } from '../../design'
 import type { Profile, ProfileEdit, ProfileInfo } from '@explorer-core/engine/protocol'
@@ -13,6 +13,7 @@ import {
   DESCRIPTION_MAX,
   INFO_TEXT_MAX,
   MAX_LINKS,
+  isValidLinkUrl,
   PROFILE_FIELDS,
   type ProfileField
 } from '@explorer-core/features/profile/profileFields'
@@ -308,6 +309,9 @@ export function ProfileLinksEditor({
   const [drafts, setDrafts] = useState<LinkDraft[]>(() => base.map((link) => ({ ...link, id: nextId.current++ })))
   const links = drafts.map(({ title, url }) => ({ title, url }))
   const dirty = JSON.stringify(links) !== JSON.stringify(base)
+  // A profile saved by another client may hold links the passport does not draw. They are kept, and counted toward
+  // the limit, until the owner removes them, so the editor says which they are.
+  const hidden = links.filter((l) => !isValidLinkUrl(l.url)).map((l) => l.title || l.url)
   useEffect(() => {
     onDirtyChange(dirty)
   }, [dirty, onDirtyChange])
@@ -366,6 +370,13 @@ export function ProfileLinksEditor({
           ADD
         </Button>
       </div>
+      {hidden.length > 0 && (
+        <div className={styles.hiddenLinks}>
+          <FieldError surface="explorer">
+            {`Not shown on your passport, because the address doesn't start with http:// or https://: ${hidden.join(', ')}`}
+          </FieldError>
+        </div>
+      )}
       <EditActions saving={saving} canSave onCancel={onCancel} onSave={() => (dirty ? onSave({ links }) : onDone())} />
     </section>
   )

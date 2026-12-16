@@ -112,6 +112,12 @@
   white-space: nowrap;
 }
 
+/* Which links the passport leaves out, under the links. */
+.hiddenLinks {
+  margin-top: var(--dcl-space-8);
+  overflow-wrap: anywhere;
+}
+
 .error {
   display: flex;
   align-items: center;
