@@ -3,8 +3,9 @@
 // the filters as secondary dropdowns and the rows in the shared Table. The caller owns the data, the columns and what is
 // chosen; this only draws them.
 
-import { Fragment, useId, type ComponentType, type AnchorHTMLAttributes, type ReactNode, type Ref } from 'react'
+import { Fragment, useId, type ReactNode, type Ref } from 'react'
 
+import type { ShopCardLinkComponent } from '../../components/ShopCard/ShopCard'
 import { Dropdown } from '../../components/Dropdown/Dropdown'
 import { ItemThumb } from '../../components/ItemThumb/ItemThumb'
 import { ProfilePic } from '../../components/ProfilePic/ProfilePic'
@@ -22,13 +23,6 @@ export type ShopRankingsFilter = {
   value: string
   options: readonly ShopRankingsChoice<string>[]
   onChange: (value: string) => void
-}
-
-/** The app's router link, so a name is a client navigation instead of a page load. */
-export type ShopRankingsLink = ComponentType<AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }>
-
-function PlainLink(props: AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) {
-  return <a {...props} />
 }
 
 export function ShopRankingsView<R extends string, P extends string>({
@@ -118,7 +112,7 @@ export function ShopRankingsColumnName({ children, tip }: { children: string; ti
     <span className={styles.column}>
       {children}
       <Tooltip content={tip} maxWidth={240} keepInViewport portal>
-        <button type="button" className={styles.info} aria-label={`About ${children}`} aria-describedby={tipId}>
+        <button type="button" className={styles.info} aria-label="More info" aria-describedby={tipId}>
           <GeneralInfoButton size={14} aria-hidden />
         </button>
       </Tooltip>
@@ -135,7 +129,7 @@ function Detail({ parts }: { parts: readonly string[] }) {
   return (
     <span className={styles.detail}>
       {parts.map((part, i) => (
-        <Fragment key={part}>
+        <Fragment key={i}>
           {i > 0 ? ' ' : null}
           <span>{i < parts.length - 1 ? `${part} ·` : part}</span>
         </Fragment>
@@ -152,7 +146,7 @@ export function ShopRankingsItem({
   image,
   rarity,
   detail,
-  LinkComponent = PlainLink
+  LinkComponent
 }: {
   name: string
   href: string
@@ -160,20 +154,22 @@ export function ShopRankingsItem({
   image?: string | null
   rarity?: RarityTagRarity
   detail?: readonly string[]
-  LinkComponent?: ShopRankingsLink
+  /** The app's router link, so a name is a client navigation instead of a page load. */
+  LinkComponent?: ShopCardLinkComponent
 }) {
+  const Link = LinkComponent ?? 'a'
   return (
     <span className={styles.who}>
       <ItemThumb image={image} rarity={rarity} size={56} />
       <span className={styles.words}>
-        <LinkComponent href={href} className={styles.name}>
+        <Link href={href} className={styles.name}>
           {name}
-        </LinkComponent>
+        </Link>
         <span className={styles.by}>
           by{' '}
-          <LinkComponent href={creator.href} className={styles.link}>
+          <Link href={creator.href} className={styles.link}>
             {creator.name}
-          </LinkComponent>
+          </Link>
         </span>
         {detail ? <Detail parts={detail} /> : null}
       </span>
@@ -188,22 +184,24 @@ export function ShopRankingsMember({
   address,
   picture,
   detail,
-  LinkComponent = PlainLink
+  LinkComponent
 }: {
   name: string
   href: string
   address: string
   picture?: string
   detail?: readonly string[]
-  LinkComponent?: ShopRankingsLink
+  /** The app's router link, so a name is a client navigation instead of a page load. */
+  LinkComponent?: ShopCardLinkComponent
 }) {
+  const Link = LinkComponent ?? 'a'
   return (
     <span className={styles.who}>
       <ProfilePic name={name} src={picture} alt="" size={48} fallback="blockie" seed={address} />
       <span className={styles.words}>
-        <LinkComponent href={href} className={styles.name}>
+        <Link href={href} className={styles.name}>
           {name}
-        </LinkComponent>
+        </Link>
         {detail ? <Detail parts={detail} /> : null}
       </span>
     </span>

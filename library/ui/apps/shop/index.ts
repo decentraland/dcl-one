@@ -16,9 +16,7 @@ export {
   ShopRankingsItem,
   ShopRankingsMember,
   ShopRankingsView,
-  type ShopRankingsChoice,
-  type ShopRankingsFilter,
-  type ShopRankingsLink
+  type ShopRankingsFilter
 } from './ShopRankings'
 export { ShopLoadMore } from './ShopLoadMore'
 export { ShopIndexNotice } from './ShopIndexNotice'

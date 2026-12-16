@@ -3,6 +3,7 @@ import "@/features/shop/test-setup";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { manaRateQueryOptions } from "@dcl/one-ui/apps/shop/checkout/lib/mana-rate";
 import { BOOK } from "@shop/payment/fixtures";
 import { COLLECTOR_RANKS, CREATOR_RANKS, ITEM_RANKS, MANA, VOLUME } from "@/features/shop/market/fixtures";
 import type { FakeRoute } from "@/features/shop/market/testing";
@@ -146,6 +147,37 @@ describe("Rankings (upstream marketplace home RankingsTable)", () => {
     expect(screen.getByRole("tab", { name: "Emotes" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("combobox", { name: /^Category/ })).toHaveTextContent("All");
     expect(screen.getByRole("combobox", { name: /^Rarity/ })).toHaveTextContent("All");
+  });
+
+  it("says what a volume is worth once the rate is known, and nothing for one it can't price", async () => {
+    const ranks = [ITEM_RANKS[0]!, { ...ITEM_RANKS[1]!, volume: "not an amount" }];
+    const { client } = mountShop({ path: "/shop/rankings", who: "signedOut", routes: [{ method: "GET", path: /^\/v1\/rankings\//, reply: () => ({ body: { data: ranks } }) }, catalog] });
+    const row = (await screen.findByText("Item 7")).closest("tr")!;
+    expect(row).toHaveTextContent("420");
+    expect(row).not.toHaveTextContent("$");
+    act(() => client.setQueryData(manaRateQueryOptions().queryKey, { rate: 50_000_000n, decimals: 8 } as never));
+    await waitFor(() => expect(row).toHaveTextContent("$210.00"));
+    const other = screen.getByText("Item 8").closest("tr")!;
+    expect(other).toHaveTextContent("—");
+    expect(other).not.toHaveTextContent("$");
+  });
+
+  it("names the base rarity, which no filter offers", async () => {
+    const base: FakeRoute = { ...catalog, reply: (req) => { const { body } = catalog.reply(req) as { body: { data: object[] } }; return { body: { ...body, data: body.data.map((row) => ({ ...row, rarity: "base" })) } }; } };
+    mountShop({ path: "/shop/rankings", who: "signedOut", routes: [{ method: "GET", path: /^\/v1\/rankings\//, reply: () => ({ body: { data: ITEM_RANKS } }) }, base] });
+    expect(within((await screen.findByText("Item 7")).closest("tr")!).getByText("Base")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("combobox", { name: /^Rarity/ }));
+    expect(await screen.findByRole("option", { name: "Common" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "Base" })).toBeNull();
+  });
+
+  it("leaves the address alone when the open period is chosen again", async () => {
+    const { router } = mountShop({ path: "/shop/rankings", who: "signedOut", routes: [{ method: "GET", path: /^\/v1\/rankings\//, reply: () => ({ body: { data: ITEM_RANKS } }) }, catalog] });
+    await screen.findByText("Item 7");
+    const week = screen.getByRole("tab", { name: "7 days" });
+    act(() => week.focus());
+    fireEvent.keyDown(week, { key: "Home" });
+    expect(router.state.location.hash).toBe("");
   });
 
   it("keeps the name and the volume on a phone, with the rest in a line under the name", async () => {

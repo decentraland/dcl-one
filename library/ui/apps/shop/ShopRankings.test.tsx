@@ -89,7 +89,7 @@ describe('when a row is shown', () => {
 describe('when a column needs explaining', () => {
   it('should explain it on keyboard focus', async () => {
     render(<ShopRankingsColumnName tip="Includes only primary sales.">Total Volume</ShopRankingsColumnName>)
-    const info = screen.getByRole('button', { name: 'About Total Volume' })
+    const info = screen.getByRole('button', { name: 'More info' })
     fireEvent.keyDown(document.body, { key: 'Tab' })
     act(() => info.focus())
     expect(await screen.findByRole('tooltip')).toHaveTextContent('Includes only primary sales.')

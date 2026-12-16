@@ -24,8 +24,7 @@ import { useLocation, useNavigate } from "react-router";
 
 import { fetchProfile, profileFaceUrl } from "@web-core/catalyst/profile";
 import { useManaRate } from "../../../credits/hooks";
-import { manaWeiToUsdCents } from "@shop/checkout/lib/currency";
-import { formatMana, parseManaWei } from "@shop/model/money";
+import { formatMana, formatUsd, manaUsdCentsCeil, parseManaWei } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
 import { fetchRankings, type AnalyticsTimeframe, type CollectorRank, type CreatorRank, type ItemRank, type RankingEntity, type RankingsSortBy } from "@shop/market/lib/api";
 import type { CatalogItem } from "@catalyst-api/market/CatalogItem";
@@ -63,6 +62,8 @@ const EMOTE_CATEGORIES: Record<string, string> = {
 const RARITIES: Record<string, string> = {
   unique: "Unique", mythic: "Mythic", exotic: "Exotic", legendary: "Legendary", epic: "Epic", rare: "Rare", uncommon: "Uncommon", common: "Common",
 };
+/** Base is the avatar's own wearables: never sold, so no filter offers it. */
+const RARITY_LABEL: Record<string, string> = { ...RARITIES, base: "Base" };
 const ALL = "all";
 const TABS_PREFIX = "#rankings-";
 
@@ -82,11 +83,11 @@ export function parseRankingsHash(hash: string): { entity: RankingEntity; timefr
 function Volume({ wei, network = "polygon" }: { wei: string; network?: "polygon" | "ethereum" }) {
   const rate = useManaRate().data;
   const mana = parseManaWei(wei);
-  const cents = mana !== null && rate ? manaWeiToUsdCents(wei, rate) : NaN;
+  const cents = mana !== null && rate ? manaUsdCentsCeil(mana, rate) : null;
   return (
     <span className={styles.volume}>
       <ManaAmount amount={mana === null ? "—" : formatMana(mana, { group: true, decimals: 2 })} network={network} iconSize={16} />
-      {Number.isFinite(cents) ? <span className={styles.worth}>{(cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" })}</span> : null}
+      {cents === null ? null : <span className={styles.worth}>{formatUsd(cents)}</span>}
     </span>
   );
 }
@@ -118,7 +119,7 @@ function Item({ item, detail }: { item: RankedItem; detail?: string[] }) {
 
 function Rarity({ rarity }: { rarity: string }) {
   const known = cardRarity(rarity);
-  return known ? <RarityTag rarity={known} label={RARITIES[known] ?? rarity} /> : <>{rarity}</>;
+  return known ? <RarityTag rarity={known} label={RARITY_LABEL[known] ?? rarity} /> : <>{rarity}</>;
 }
 
 function categoryText(item: RankedItem): string {
@@ -157,7 +158,7 @@ function itemColumns(emotes: boolean, mobile: boolean): TableColumn<ItemRow>[] {
   };
   if (mobile)
     return [
-      { id: "item", header: kind, cell: ({ item, rank }) => <Item item={item} detail={[RARITIES[item.rarity.toLowerCase()], categoryText(item), `${rank.sales} sold`].filter((part): part is string => !!part)} />, rowHeader: true },
+      { id: "item", header: kind, cell: ({ item, rank }) => <Item item={item} detail={[RARITY_LABEL[item.rarity.toLowerCase()], categoryText(item), `${rank.sales} sold`].filter((part): part is string => !!part)} />, rowHeader: true },
       volume,
     ];
   return [
@@ -250,6 +251,7 @@ export default function RankingsTable() {
     setHash(e, timeframe, filters.sortBy);
   };
   const onTimeframe = (tf: AnalyticsTimeframe) => {
+    if (tf === timeframe) return;
     setTimeframe(tf);
     setHash(entity, tf, filters.sortBy);
   };
