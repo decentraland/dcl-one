@@ -21,6 +21,15 @@ describe('Alert', () => {
     })
   })
 
+  describe('when it is a success', () => {
+    it('should show a decorative check', () => {
+      render(<Alert tone="success">Your purchase was successful!</Alert>)
+      const icon = screen.getByRole('status').firstElementChild
+      expect(icon?.tagName.toLowerCase()).toBe('svg')
+      expect(icon).toHaveAttribute('aria-hidden', 'true')
+    })
+  })
+
   describe('when it has a title and an action', () => {
     it('should put the title above the message and end the message with the action', () => {
       render(
