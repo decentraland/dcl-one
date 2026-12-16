@@ -6,14 +6,19 @@ import type { Asset as AssetType } from '../../../lib/logic/catalog';
 import AssetContainer from './AssetContainer';
 
 vi.mock('../../ui', () => ({
+  INFO_TOOLTIP_GAP: 8,
   InfoTooltip: ({
     trigger,
     position,
+    open,
+    className,
     onOpen,
     onClose,
   }: {
     trigger: ReactNode;
     position: string;
+    open: boolean;
+    className: string;
     onOpen: () => void;
     onClose: () => void;
   }) => (
@@ -24,6 +29,12 @@ vi.mock('../../ui', () => ({
       onMouseLeave={onClose}
     >
       {trigger}
+      {open && (
+        <span
+          data-testid="name-tip"
+          className={className}
+        />
+      )}
     </div>
   ),
 }));
@@ -55,22 +66,26 @@ const smartItem = (author: string): AssetType =>
     },
   }) as unknown as AssetType;
 
-const boxAt = (top: number, height = 80) => ({ top, bottom: top + height }) as DOMRect;
+const boxAt = (top: number, height: number) => ({ top, bottom: top + height, height }) as DOMRect;
 
-// The catalog header ends 100px down the window; a one-line name tip takes 60px with its gap.
-const hoverTileInList = (tileTop: number, asset: Partial<AssetType> = {}) => {
+// The catalog header ends 100px down the window and the tile is 80px tall. A one-line name tip is
+// 52px tall and a two-line one 72px; either sits 8px from the tile.
+const hoverTileInList = (tileTop: number, tipHeight = 52) => {
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    if (this.classList.contains('assets-catalog-header')) return boxAt(40, 60);
+    if (this.dataset.testid === 'name-tip') return boxAt(0, tipHeight);
+    return boxAt(tileTop, 80);
+  });
   render(
     <div className="assets-catalog">
       <div className="assets-catalog-header" />
       <AssetContainer
-        value={{ ...smartItem('someone'), composite: undefined, ...asset } as unknown as AssetType}
+        value={{ ...smartItem('someone'), composite: undefined } as unknown as AssetType}
       />
     </div>,
   );
-  const tile = screen.getByText('Door');
-  const header = tile.closest('.assets-catalog')!.querySelector('.assets-catalog-header')!;
-  vi.spyOn(header, 'getBoundingClientRect').mockReturnValue(boxAt(40, 60));
-  vi.spyOn(tile, 'getBoundingClientRect').mockReturnValue(boxAt(tileTop));
   fireEvent.mouseEnter(screen.getByTestId('asset-tile'));
   return screen.getByTestId('asset-tile').dataset.position;
 };
@@ -104,9 +119,15 @@ describe('AssetContainer', () => {
     });
   });
 
-  describe('when a built-in emote has room above it for one line only', () => {
-    it('should show its two lines below the tile', () => {
-      expect(hoverTileInList(160, { builtInEmote: 'wave' })).toBe('bottom center');
+  describe('when a name wraps to two lines with room above the tile for one', () => {
+    it('should show the name below the tile', () => {
+      expect(hoverTileInList(160, 72)).toBe('bottom center');
+    });
+  });
+
+  describe('when a name wraps to two lines with room above the tile for both', () => {
+    it('should show the name above the tile', () => {
+      expect(hoverTileInList(180, 72)).toBe('top center');
     });
   });
 
