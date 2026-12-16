@@ -128,7 +128,8 @@ class TerrainPageObject {
   }
 
   private async waitUntilSaved() {
-    await page.getByText('Saving…').waitFor({ state: 'detached', timeout: 30_000 });
+    // The tool's card is busy while a save runs; its "Saving…" shows only for a slow one.
+    await page.locator('section[aria-busy="true"]').waitFor({ state: 'detached', timeout: 30_000 });
   }
 }
 

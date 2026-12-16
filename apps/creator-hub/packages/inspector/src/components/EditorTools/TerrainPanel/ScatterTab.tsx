@@ -2,7 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { TbTrash } from 'react-icons/tb';
 
 import { Button } from '../../Button';
-import { Accordion, CheckboxField, ColorPicker, Dropdown } from '../../ui';
+import { CheckboxField, ColorPicker, Dropdown } from '../../ui';
+import { Section } from './Section';
 import { MAX_GRASS_BUDGET, MAX_SCATTER_TILT } from '../../../lib/tools/terrain/codec';
 import type { ScatterWater } from '../../../lib/tools/terrain/codec';
 import { MasksBlock, hexOfLinear, linearOfHex } from './advanced';
@@ -134,7 +135,10 @@ const ModelSettings: React.FC<Props & { busy: boolean; index: number }> = ({
   type Patch = Extract<TerrainAction, { type: 'setScatterModel' }>['patch'];
   const set = (values: Patch) => void perform({ type: 'setScatterModel', index, patch: values });
   return (
-    <Accordion label={`${model.name} settings`}>
+    <Section
+      label={model.name}
+      initialOpen
+    >
       <div className={styles.layerEditor}>
         <CommitRange
           label="Copies per 10 m²"
@@ -214,7 +218,7 @@ const ModelSettings: React.FC<Props & { busy: boolean; index: number }> = ({
           </Button>
         </Hint>
       </div>
-    </Accordion>
+    </Section>
   );
 };
 
@@ -228,7 +232,10 @@ const GrassMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }
         perform={perform}
         basics={false}
       />
-      <Accordion label="Grass settings">
+      <Section
+        label="Grass"
+        initialOpen
+      >
         <div className={styles.layerEditor}>
           <CommitRange
             label="Blade height (m)"
@@ -308,7 +315,7 @@ const GrassMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }
             />
           </WithInfo>
         </div>
-      </Accordion>
+      </Section>
     </>
   );
 };

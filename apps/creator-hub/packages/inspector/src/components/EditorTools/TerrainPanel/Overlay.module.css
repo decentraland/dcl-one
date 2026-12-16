@@ -142,9 +142,32 @@
   gap: 12px;
   min-height: 0;
   margin: 0 -14px -14px;
-  padding: 0 14px 14px;
+  /* The scrollbar's room is kept whether it shows or not, so opening More settings never
+   * narrows what is under it: the right padding is the rest of the card's 14px. */
+  padding: 0 6px 14px 14px;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.card::-webkit-scrollbar,
+.cardBody::-webkit-scrollbar,
+.popoverBody::-webkit-scrollbar {
+  width: 8px;
+}
+
+.card::-webkit-scrollbar-track,
+.cardBody::-webkit-scrollbar-track,
+.popoverBody::-webkit-scrollbar-track {
+  background: none;
+}
+
+.card::-webkit-scrollbar-thumb,
+.cardBody::-webkit-scrollbar-thumb,
+.popoverBody::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.2) padding-box;
 }
 
 .cardBody:empty {
@@ -166,13 +189,15 @@
   padding: 10px 0 0;
   border: 0;
   background: none;
-  color: var(--ui-designer-text);
+  /* As the bottom panel's tabs (Local assets, Custom items): Silver, Snow on hover. */
+  color: var(--neutral-grey-3);
   font-weight: 600;
   text-align: left;
 }
 
-.moreRow:hover {
-  color: var(--accent);
+.moreRow:hover,
+.moreRow[aria-expanded="true"] {
+  color: var(--white);
 }
 
 .moreRow .changedDot {
@@ -202,23 +227,12 @@
   flex-shrink: 0;
 }
 
-/* Closed sub-sections stack as a short list, not one card each. */
-.moreBody :global(.Accordion) {
-  margin: 0;
-  padding-top: 6px;
-  padding-bottom: 6px;
-}
-
-.moreBody :global(.Accordion) + :global(.Accordion) {
-  margin-top: -12px;
-}
-
 /* An ⓘ beside a control: its longer explanation, on hover or focus. */
 .info {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  align-self: flex-start;
+  align-self: center;
   width: 20px;
   height: 20px;
   padding: 0;
@@ -241,6 +255,20 @@
   display: flex;
   align-items: flex-end;
   gap: 6px;
+}
+
+/* Beside a field labelled above it, the ⓘ sits level with that label; beside a checkbox, with
+ * the box. */
+.labelled .info {
+  align-self: flex-start;
+}
+
+.labelled:has(input[type="checkbox"]) {
+  align-items: center;
+}
+
+.labelled:has(input[type="checkbox"]) .info {
+  align-self: center;
 }
 
 .labelled > :first-child {
@@ -266,6 +294,7 @@
 .saving {
   color: var(--ui-muted);
   font-size: 12px;
+  line-height: 16px;
 }
 
 .iconButton {
@@ -601,9 +630,12 @@
   gap: 12px;
   min-height: 0;
   margin: 0 -14px -14px;
-  padding: 0 14px 14px;
+  /* The scrollbar's room is kept whether it shows or not, so opening More settings never
+   * narrows what is under it: the right padding is the rest of the card's 14px. */
+  padding: 0 6px 14px 14px;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 .toasts {
@@ -1018,12 +1050,15 @@
   /* Too short for the pictures to stay put: the whole card scrolls, so the
    * settings under them never shrink out of reach. */
   .card {
+    padding-right: 6px;
     overflow-y: auto;
     overscroll-behavior: contain;
+    scrollbar-gutter: stable;
   }
 
   .cardBody {
     flex-shrink: 0;
+    margin-right: -6px;
     overflow-y: visible;
   }
 }

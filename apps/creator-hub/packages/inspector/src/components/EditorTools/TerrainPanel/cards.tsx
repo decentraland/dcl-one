@@ -608,7 +608,7 @@ export const WaterCard: React.FC<CardProps> = ({ state, perform, more }) => {
           {state.waterHover === null
             ? 'Click inside a hollow to fill it'
             : state.waterHover === 'runs-off'
-              ? 'Runs off the scene from here'
+              ? 'No hollow here: the water would flow off the scene'
               : `Fills to ${state.waterHover.toFixed(2)} m · click`}
         </p>
       </CardBody>

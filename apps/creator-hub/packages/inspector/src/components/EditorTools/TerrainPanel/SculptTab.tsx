@@ -3,7 +3,8 @@ import React, { useState } from 'react';
 import { TbTrash } from 'react-icons/tb';
 
 import { Button } from '../../Button';
-import { Accordion, CheckboxField, RangeField, TextField } from '../../ui';
+import { CheckboxField, RangeField, TextField } from '../../ui';
+import { Section } from './Section';
 import { MAX_STAMP_HEIGHT } from '../../../lib/tools/terrain/session';
 import { MAX_HOLE_WALL } from '../../../lib/tools/terrain/codec';
 import type { StampMode } from '../../../lib/tools/terrain/stamps';
@@ -28,10 +29,7 @@ const HolesBlock: React.FC<Props & { busy: boolean }> = ({ state, perform, busy 
         onChange={e => void perform({ type: 'setBrush', brush: { holeFloor: e.target.checked } })}
       />
     </WithInfo>
-    <Accordion
-      label="Hole walls"
-      initialOpen={false}
-    >
+    <Section label="Hole walls">
       <div className={styles.layerEditor}>
         <CommitRange
           label="Wall depth (m)"
@@ -44,7 +42,7 @@ const HolesBlock: React.FC<Props & { busy: boolean }> = ({ state, perform, busy 
         />
         <p className={styles.hint}>Walls hang below a hole's rim, so its edge isn't paper thin.</p>
       </div>
-    </Accordion>
+    </Section>
   </>
 );
 
@@ -107,10 +105,7 @@ const StampBlock: React.FC<Props & { busy: boolean }> = ({ state, perform, busy 
         value={b.stampRotation}
         onChange={e => void perform({ type: 'setBrush', brush: { stampRotation: numberOf(e) } })}
       />
-      <Accordion
-        label="Jitter"
-        initialOpen={false}
-      >
+      <Section label="Jitter">
         <div className={styles.layerEditor}>
           <RangeField
             label="Random turn (°)"
@@ -131,7 +126,7 @@ const StampBlock: React.FC<Props & { busy: boolean }> = ({ state, perform, busy 
             onChange={e => void perform({ type: 'setBrush', brush: { sizeJitter: numberOf(e) } })}
           />
         </div>
-      </Accordion>
+      </Section>
       <p className={styles.hint}>
         Click to stamp; drag to press it again every brush width. Your own stamps are greyscale PNG
         or JPEG, white highest, top edge north, at most 1024 pixels a side.

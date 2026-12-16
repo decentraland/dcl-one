@@ -5,7 +5,8 @@ import { MAX_DEPTH_RANGE, WATER_STYLES } from '../../../lib/tools/terrain/codec'
 import type { WaterStyle } from '../../../lib/tools/terrain/codec';
 import { DEFAULT_DEPTH_RANGE, WATER_DEPTH_COLOURS } from '../../../lib/tools/terrain/water';
 import type { TerrainWaterView } from '../../../lib/tools/terrain/session';
-import { Accordion, CheckboxField, ColorPicker } from '../../ui';
+import { CheckboxField, ColorPicker } from '../../ui';
+import { Section } from './Section';
 import { hexOfLinear, linearOfHex } from './advanced';
 import { CommitRange, Segmented } from './controls';
 import type { Props } from './controls';
@@ -37,10 +38,7 @@ const DepthColour: React.FC<Props & { busy: boolean; body: TerrainWaterView }> =
     });
   const colour = (rgba: Rgba, hex: string): Rgba => [...linearOfHex(hex), rgba[3]];
   return (
-    <Accordion
-      label="Depth colour"
-      initialOpen={false}
-    >
+    <Section label="Depth colour">
       <div className={styles.layerEditor}>
         <CheckboxField
           label="Colour by depth"
@@ -93,7 +91,7 @@ const DepthColour: React.FC<Props & { busy: boolean; body: TerrainWaterView }> =
           </>
         )}
       </div>
-    </Accordion>
+    </Section>
   );
 };
 

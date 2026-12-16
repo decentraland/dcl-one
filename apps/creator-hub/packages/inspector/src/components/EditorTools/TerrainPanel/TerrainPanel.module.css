@@ -364,3 +364,61 @@
 .meterText[data-over] {
   color: var(--warning-main, var(--error-main));
 }
+
+/* A group of a tool's settings (Hole walls, Jitter, a scatter model's): a quiet row with a
+ * chevron, and the settings under it on the panel itself, never in a box of their own. */
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.section + .section {
+  margin-top: -4px;
+}
+
+.sectionRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--neutral-grey-3);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sectionRow:hover,
+.sectionRow[aria-expanded="true"] {
+  color: var(--white);
+}
+
+.sectionRow:focus-visible {
+  border-radius: 4px;
+  outline: var(--focus-ring-width) solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.sectionChevron {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  transition: transform 0.15s ease;
+}
+
+.sectionRow[aria-expanded="true"] .sectionChevron {
+  transform: rotate(90deg);
+}
+
+.sectionBody {
+  padding-bottom: 6px;
+}
+
+.sectionBody > .layerEditor {
+  padding: 0;
+  background: none;
+}

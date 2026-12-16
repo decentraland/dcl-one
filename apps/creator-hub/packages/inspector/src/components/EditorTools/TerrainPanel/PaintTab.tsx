@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../Button';
-import { Accordion, Dropdown, RangeField, TextField } from '../../ui';
+import { Dropdown, RangeField, TextField } from '../../ui';
+import { Section } from './Section';
 import type { GreyImage } from '../../../lib/tools/terrain/generate';
 import { readHeightmap } from '../../../lib/tools/terrain/heightmap';
 import type { LayerTexture } from '../../../lib/tools/terrain/session';
@@ -153,10 +154,7 @@ const PaintFromImage: React.FC<Props & { busy: boolean; index: number }> = ({
   };
   if (!layer) return null;
   return (
-    <Accordion
-      label="Paint from image…"
-      initialOpen={false}
-    >
+    <Section label="Paint from image…">
       <div className={styles.layerEditor}>
         <div className={styles.row}>
           <Button
@@ -220,7 +218,7 @@ const PaintFromImage: React.FC<Props & { busy: boolean; index: number }> = ({
           </Button>
         </WithInfo>
       </div>
-    </Accordion>
+    </Section>
   );
 };
 
@@ -232,10 +230,7 @@ const TintMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy })
       perform={perform}
       basics={false}
     />
-    <Accordion
-      label="Colour variation"
-      initialOpen={false}
-    >
+    <Section label="Colour variation">
       <div className={styles.layerEditor}>
         <WithInfo text="Large, soft patches of lighter and darker ground over the whole terrain, so a texture doesn't look repeated.">
           <CommitRange
@@ -265,7 +260,7 @@ const TintMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy })
           }
         />
       </div>
-    </Accordion>
+    </Section>
   </>
 );
 

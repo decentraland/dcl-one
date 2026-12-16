@@ -1,7 +1,8 @@
 import React, { useRef } from 'react';
 
 import { Button } from '../../Button';
-import { Accordion, CheckboxField, ColorPicker } from '../../ui';
+import { CheckboxField, ColorPicker } from '../../ui';
+import { Section } from './Section';
 import type { LayerPatch, MaskTab } from '../../../lib/tools/terrain/session';
 import { CONTOUR_STEPS, SLOPE_BANDS } from '../../../lib/tools/terrain/analysis';
 import { MAX_COVER_DEPTH, MAX_RULE_HEIGHT } from '../../../lib/tools/terrain/codec';
@@ -41,10 +42,7 @@ export const MasksBlock: React.FC<Props & { tab: MaskTab }> = ({ state, perform,
   const mask = state.masks[tab];
   const set = (patch: Partial<typeof mask>) => void perform({ type: 'setMask', tab, mask: patch });
   return (
-    <Accordion
-      label="Limit the brush"
-      initialOpen={false}
-    >
+    <Section label="Limit the brush">
       <div className={styles.layerEditor}>
         <p className={styles.hint}>
           Keep the brush off some ground: only on slopes in a range
@@ -107,7 +105,7 @@ export const MasksBlock: React.FC<Props & { tab: MaskTab }> = ({ state, perform,
           />
         </WithInfo>
       </div>
-    </Accordion>
+    </Section>
   );
 };
 
@@ -196,10 +194,7 @@ export const LayerSettings: React.FC<Busy & { index: number }> = ({
     : (COVER_PRESETS.find(preset => preset.texture === layer.texture)?.id ?? 'custom');
   return (
     <>
-      <Accordion
-        label="Automatic"
-        initialOpen={false}
-      >
+      <Section label="Automatic">
         <div className={styles.layerEditor}>
           <WithInfo text="Ground nobody painted takes this layer where it matches; later layers win. Hand paint always wins: the Auto swatch (0) hands ground back to the rules.">
             <CheckboxField
@@ -260,11 +255,8 @@ export const LayerSettings: React.FC<Busy & { index: number }> = ({
             </>
           )}
         </div>
-      </Accordion>
-      <Accordion
-        label="Material"
-        initialOpen={false}
-      >
+      </Section>
+      <Section label="Material">
         <div className={styles.layerEditor}>
           <ColorPicker
             label="Colour"
@@ -292,11 +284,8 @@ export const LayerSettings: React.FC<Busy & { index: number }> = ({
             </Button>
           </Hint>
         </div>
-      </Accordion>
-      <Accordion
-        label="Cover"
-        initialOpen={false}
-      >
+      </Section>
+      <Section label="Cover">
         <div className={styles.layerEditor}>
           <WithInfo text="A cover lies on the ground and raises it a little, like snow or sand. None takes it away; the layer keeps its paint.">
             <Segmented
@@ -354,7 +343,7 @@ export const LayerSettings: React.FC<Busy & { index: number }> = ({
             </>
           )}
         </div>
-      </Accordion>
+      </Section>
     </>
   );
 };

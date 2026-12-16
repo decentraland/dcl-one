@@ -234,6 +234,23 @@ const Toast: React.FC<{ text: string; error?: boolean }> = ({ text, error }) => 
 
 type Popover = 'view' | 'settings' | 'budget' | null;
 
+/** How long a save runs before the panel shows it: most finish sooner and would only flash. */
+const SLOW_SAVE_MS = 400;
+
+/** `on`, once it has stayed true for `ms`; false again as soon as it is false. */
+const useLasting = (on: boolean, ms: number) => {
+  const [lasting, setLasting] = useState(false);
+  useEffect(() => {
+    if (!on) {
+      setLasting(false);
+      return;
+    }
+    const timer = setTimeout(() => setLasting(true), ms);
+    return () => clearTimeout(timer);
+  }, [on, ms]);
+  return on && lasting;
+};
+
 const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
   const [popover, setPopover] = useState<Popover>(null);
   const [host, setHost] = useState<HTMLElement | null>(null);
@@ -242,7 +259,9 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
   }, []);
   const shortcuts = useHeldQuestionMark(host);
   const previews = usePreviewSlot();
-  const busy = state.saving || state.status === 'loading';
+  // A quick save blocks the pointer without greying the controls; only a slow one shows.
+  const slowSave = useLasting(state.saving, SLOW_SAVE_MS);
+  const busy = slowSave || state.status === 'loading';
   const toggle = (which: Popover) => setPopover(popover === which ? null : which);
   const [, setOpened] = useState(0);
   const moreRef = useRef<HTMLDivElement>(null);
@@ -395,17 +414,16 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
           <section
             className={styles.card}
             aria-label={tool.label}
+            aria-busy={state.saving}
           >
             <header className={styles.cardHeader}>
               <h2 className={styles.cardTitle}>{tool.label}</h2>
-              {state.saving && (
-                <span
-                  className={styles.saving}
-                  role="status"
-                >
-                  Saving…
-                </span>
-              )}
+              <span
+                className={styles.saving}
+                role="status"
+              >
+                {slowSave && 'Saving…'}
+              </span>
             </header>
             <previews.Provider value={previews.show}>
               <tool.Card
