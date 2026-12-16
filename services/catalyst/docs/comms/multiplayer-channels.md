@@ -241,8 +241,10 @@ reads its first command.
 **`scene-host-sandbox` event.** After `starting`, engines using `on` or `require` report the
 requested `mode`, Landlock status (`landlock`) and booleans `seccomp` and `noNewPrivs`.
 The supervisor logs the first valid report per engine incarnation and increments
-`scene_supervisor_sandbox_reports_total` on its local `/metrics` endpoint. The engine enforces
-the policy before startup. Its report is diagnostic only and cannot change readiness or minting.
+`scene_supervisor_sandbox_reports_total` on its local `/metrics` endpoint. It maps unknown Landlock
+strings to `other` in both outputs and rejects missing or non-string statuses. The engine
+enforces the policy before startup. Its report is diagnostic only and cannot change readiness
+or minting.
 Older engines and engines running with the sandbox off can omit this event.
 
 **`add-scene`, new optional fields.**

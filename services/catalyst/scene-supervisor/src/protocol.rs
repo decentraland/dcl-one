@@ -108,7 +108,8 @@ impl Event {
                     "belowRequiredAbi",
                 ]
                 .into_iter()
-                .find(|status| reported == *status)?;
+                .find(|status| reported == *status)
+                .unwrap_or("other");
                 Event::Sandbox {
                     mode,
                     landlock,
@@ -272,10 +273,24 @@ mod tests {
                 no_new_privs: true,
             })
         );
+        report["landlock"] = Value::String("futureStatus".into());
+        assert_eq!(
+            Event::parse(&report.to_string()),
+            Some(Event::Sandbox {
+                mode: "on",
+                landlock: "other",
+                seccomp: false,
+                no_new_privs: true,
+            })
+        );
         for key in ["mode", "landlock", "seccomp", "noNewPrivs"] {
             let old = report[key].take();
             assert_eq!(Event::parse(&report.to_string()), None);
-            report[key] = Value::String("unexpected".into());
+            report[key] = if key == "landlock" {
+                Value::Bool(true)
+            } else {
+                Value::String("unexpected".into())
+            };
             assert_eq!(Event::parse(&report.to_string()), None);
             report[key] = old;
         }

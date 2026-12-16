@@ -226,8 +226,9 @@ Check the supervisor's `scene host sandbox report` log for the current engine st
 `mode=require`, `seccomp=true`, `no_new_privs=true` and `landlock` equal to `fullyEnforced` or
 `partiallyEnforced`. The supervisor's `/metrics` endpoint also counts reports in
 `scene_supervisor_sandbox_reports_total`. This counter includes previous engine starts.
-A missing report leaves the status unknown. Existing pods keep their original arguments
-even across container restarts.
+`landlock=other` means the supervisor received an unrecognized Landlock status. Check the
+engine version before proceeding. A missing report leaves the status unknown. Existing pods
+keep their original arguments even across container restarts.
 
 Repeat the preflight before changing the image digest, kernel, node image or runtime profile.
 Before rolling back to an engine without `--scene-host-sandbox`, set
