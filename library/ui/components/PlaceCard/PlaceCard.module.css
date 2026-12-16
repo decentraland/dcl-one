@@ -305,6 +305,11 @@
     flex: 1;
   }
 
+  img.avatar,
+  img.liveAvatar {
+    background-color: var(--avatar-bg, transparent);
+  }
+
   .avatar {
     width: 32px;
     height: 32px;
@@ -312,7 +317,6 @@
     object-fit: cover;
     flex-shrink: 0;
     border: 0.525cqw solid rgba(255, 255, 255, 0.5);
-    background-color: var(--avatar-bg, transparent);
   }
 
   .by {
@@ -684,7 +688,6 @@
     object-fit: cover;
     flex-shrink: 0;
     border: min(0.405cqw, 1.643px) solid rgba(255, 255, 255, 0.5);
-    background-color: var(--avatar-bg, transparent);
   }
 
   .liveByText {

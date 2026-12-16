@@ -12447,7 +12447,7 @@
           "kind": "regular"
         },
         {
-          "name": "nameColor.test.ts",
+          "name": "nameColor.test.tsx",
           "kind": "regular"
         },
         {
@@ -21709,11 +21709,11 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileOwnerActions.module.css",
-      "sha256": "3b22ad2dce3df3030bf52f3e070a732840222b53534e941d82e6761b93dd0251"
+      "sha256": "8dafb0a9c4c34ee2bd2e3c4f5db0f88115aa0a63ce0e43140d583b96f6155d3e"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileOwnerActions.tsx",
-      "sha256": "43fb5726513d2a45dea7fe26b449854f766a1912608d949dfb4b3ecbae98acdd"
+      "sha256": "982734ea2c7e8706d5afed7ace8156aeafbc667891af9bf81f85ba6d473bbc2b"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfilePlaces.module.css",
@@ -22597,7 +22597,7 @@
     },
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.module.css",
-      "sha256": "b734511d66675e3e76af46ad7a3a97194f3916811a373bc0f37cba13af88153d"
+      "sha256": "d077af973c27e6ac155a5121ba320b87b0cb3244b98ce38e2c3f67ed87c8d802"
     },
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.tsx",
@@ -22629,11 +22629,11 @@
     },
     {
       "path": "library/ui/components/ProfilePic/ProfilePic.module.css",
-      "sha256": "bf7d8111ed3c9abebfd5f97744dac4b5f0e1204f6cf62b50a2b6c563e3a1168a"
+      "sha256": "134ca17cd8c1999ea6c1e7df0f781409806693b8ff47308cf28b4ae7ec6e966b"
     },
     {
       "path": "library/ui/components/ProfilePic/ProfilePic.tsx",
-      "sha256": "4792c4d80906979afc8181ba3dd22184a2c9b1b7b8b804f9429b1c02c1292c62"
+      "sha256": "d2df0994eb536e6ba436977996656efb3f26ad6a08d65edfecdadf304a0e996f"
     },
     {
       "path": "library/ui/components/ProfilePic/blockie.ts",
@@ -22641,7 +22641,7 @@
     },
     {
       "path": "library/ui/components/ProfilePic/nameColor.ts",
-      "sha256": "bfe33fd0bfb58ff4d29e5da2ad237e932464d73a265fde1cbc4f73cde178e8f7"
+      "sha256": "a5a30bf5b984de48e71a2e3a8244bf1d2baa688203e061b02bf84c01b5870b68"
     },
     {
       "path": "library/ui/components/ProgressBar/ProgressBar.module.css",
@@ -89522,21 +89522,6 @@
     {
       "from": "library/ui/components/ProfilePic/ProfilePic.tsx",
       "to": "library/ui/components/ProfilePic/nameColor.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/components/ProfilePic/ProfilePic.tsx",
-      "to": "library/ui/foundations/colors/colors.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/ProfilePic/ProfilePic.tsx",
-      "to": "library/ui/foundations/colors/colors.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/ProfilePic/ProfilePic.tsx",
-      "to": "library/ui/foundations/colors/colors.ts",
       "kind": "test:runtime"
     },
     {

@@ -449,6 +449,17 @@ describe('when PlaceCard renders the desktop below layout', () => {
     }
   )
 
+  it.each(['web-avatar', 'live'])(
+    'keeps the creator colour behind a dark fallback initial on %s',
+    async (id) => {
+      const colours = await browser.evaluate<string[]>(`(() => {
+      const avatar = document.querySelector('#${id} [style*="--profile-pic-name-color"]')
+      return [getComputedStyle(avatar).backgroundColor, getComputedStyle(avatar.querySelector('span span')).color]
+    })()`)
+      expect(colours).toEqual(['rgb(161, 255, 64)', 'rgb(0, 0, 0)'])
+    }
+  )
+
   it('should leave the creator name readable beside the avatar in a narrow Web card', async () => {
     await setCardWidth(285.5)
     const visible = await browser.evaluate<{ width: number; linkWidth: number }>(`(() => {
