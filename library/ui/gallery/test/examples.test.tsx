@@ -230,7 +230,11 @@ describe('when the FriendEntry page shows both of its hosts', () => {
     expect(links).toHaveLength(1)
     expect(links[0]!.getAttribute('href')).toBe('#profile')
     expect(links[0]!.textContent).toMatch(/PlayerName 0x0{39}1$/)
-    expect(container.querySelector('button')).toBeNull()
+    // The VIEW PROFILE cta is a look inside an inert, hidden wrapper: the link stays the row's only control.
+    const controls = [...container.querySelectorAll('button')].filter(
+      (button) => !button.closest('[inert]')
+    )
+    expect(controls).toHaveLength(0)
   })
 
   it('should render a HUD request with its message, its date and its actions', () => {
