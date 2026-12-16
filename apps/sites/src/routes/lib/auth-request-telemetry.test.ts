@@ -172,6 +172,24 @@ describe("describeRequest: typed data", () => {
     expect(await signTyped({ ...valid, message: { ...valid.message, nonce: { n: 1 } } })).toBeNull();
   });
 
+  it("describes nothing for a known contract's MetaTransaction declaring its domain fields in another order", async () => {
+    const mana = metaTransaction(POLYGON_MANA, manaTransfer);
+    expect(await signTyped({ ...mana, types: { ...mana.types, EIP712Domain: [...mana.types.EIP712Domain].reverse() } })).toBeNull();
+    const collection = "0x00000000000000000000000000000000000c011e";
+    const ctx = context({ isCollection: async (address) => address.toLowerCase() === collection });
+    const giftTransfer = encodeFunctionData({ abi: COLLECTION_ABI, functionName: "transferFrom", args: [BUYER, OTHER, 7n] });
+    const gift = metaTransaction(collection, giftTransfer, { name: "Decentraland Collection", version: "2" });
+    expect(await signTyped({ ...gift, types: { ...gift.types, EIP712Domain: [...gift.types.EIP712Domain].reverse() } }, ctx)).toBeNull();
+  });
+
+  it("keeps an unknown contract's own domain field order", async () => {
+    const valid = metaTransaction(TO, manaTransfer);
+    expect(await signTyped({ ...valid, types: { ...valid.types, EIP712Domain: [...valid.types.EIP712Domain].reverse() } })).toEqual({
+      kind: "unknown_meta_transaction",
+      reason: "unknown_contract",
+    });
+  });
+
   it("names malformed typed data for a contract Decentraland doesn't know as typed data, not a MetaTransaction", async () => {
     const valid = metaTransaction(TO, manaTransfer);
     expect(await signTyped({ ...valid, types: { ...valid.types, EIP712Domain: [] } })).toEqual({ kind: "unknown_typed_data" });

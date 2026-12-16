@@ -139,6 +139,14 @@ const META_TRANSACTION_SCHEMAS = ["functionSignature", "functionData"].map((call
   ],
 }));
 
+/** The domain struct every Decentraland contract hashes (decentraland-transactions' DOMAIN_TYPE). */
+const DECENTRALAND_DOMAIN_TYPE = [
+  { name: "name", type: "string" },
+  { name: "version", type: "string" },
+  { name: "verifyingContract", type: "address" },
+  { name: "salt", type: "bytes32" },
+] as const;
+
 /** The fields EIP-712 defines for a domain, with their standard types. */
 const EIP712_DOMAIN_FIELD_TYPES: ReadonlyMap<string, string> = new Map([
   ["name", "string"],
@@ -223,6 +231,17 @@ function signsAsTheContractHashes(
     isRecord(value) && Object.keys(value).length === keys.length && keys.every((key) => key in value);
   if (!exactly(typedData, ["types", "domain", "primaryType", "message"])) return false;
   if (!exactly(typedData.types, ["EIP712Domain", "MetaTransaction"])) return false;
+  // The domain struct decentraland-transactions declares, field for field and in its order: the contract hashes no other.
+  const declared = (typedData.types as Record<string, unknown>).EIP712Domain;
+  if (
+    !Array.isArray(declared) ||
+    declared.length !== DECENTRALAND_DOMAIN_TYPE.length ||
+    !DECENTRALAND_DOMAIN_TYPE.every(
+      (expected, i) => isRecord(declared[i]) && declared[i].name === expected.name && declared[i].type === expected.type,
+    )
+  ) {
+    return false;
+  }
   const { domain } = typedData;
   if (!exactly(domain, ["name", "version", "verifyingContract", "salt"]) || !isRecord(domain)) return false;
   const salt = `0x${meta.chainId.toString(16).padStart(64, "0")}`;
