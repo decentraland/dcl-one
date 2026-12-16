@@ -41,6 +41,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 
 use super::casts::{self, RowCount};
+use super::chain_jobs::gate::completed;
 use super::chain_walk::{self, ChainIndex, ChainNet, INDEXER_COLLECTIONS, LogGroup, Owner};
 use crate::chain_index::curations;
 use crate::chain_index::rpc::{BlockHeader, Rpc, RpcLog};
@@ -101,8 +102,12 @@ impl Factories {
 /// attempts.
 pub const HINT_READS_PER_REFRESH: usize = 1_000;
 
-/// List indexes read and kept together.
+/// Maximum list indexes read and kept together.
 pub const HINT_CHUNK: usize = 200;
+
+/// Check after each batch or individual response. A slow provider can otherwise exhaust
+/// even the five-minute solo gate before the first 200 hints are durable.
+const HINT_FLUSH_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The largest list size taken as an answer: no factory lists near this
 /// many collections, so a larger one is a faulty endpoint's.
@@ -906,7 +911,16 @@ pub async fn eth_calls(
     calls: &[(String, Vec<u8>)],
     block: &Value,
 ) -> anyhow::Result<Vec<Answer>> {
-    let requests: Vec<(&str, Value)> = calls
+    let requests = eth_requests(calls, block);
+    Ok(rpc_envelopes(rpc, &requests)
+        .await?
+        .iter()
+        .map(answer_of)
+        .collect())
+}
+
+fn eth_requests(calls: &[(String, Vec<u8>)], block: &Value) -> Vec<(&'static str, Value)> {
+    calls
         .iter()
         .map(|(to, data)| {
             (
@@ -914,12 +928,7 @@ pub async fn eth_calls(
                 json!([{ "to": to, "data": format!("0x{}", hex::encode(data)) }, block]),
             )
         })
-        .collect();
-    Ok(rpc_envelopes(rpc, &requests)
-        .await?
-        .iter()
-        .map(answer_of)
-        .collect())
+        .collect()
 }
 
 /// The envelopes of `requests` (method, params), in their order, in
@@ -933,68 +942,115 @@ pub async fn rpc_envelopes(
     rpc: &Rpc<'_>,
     requests: &[(&str, Value)],
 ) -> anyhow::Result<Vec<Value>> {
-    let mut out: Vec<Value> = vec![Value::Null; requests.len()];
-    let mut todo: Vec<(usize, usize)> = (0..requests.len())
-        .step_by(CALLS_PER_BATCH)
-        .map(|start| (start, CALLS_PER_BATCH.min(requests.len() - start)))
-        .rev()
-        .collect();
-    let single = |i: usize| {
-        let (method, params) = &requests[i];
-        async move {
-            rpc.call(method, params.clone())
-                .await
-                .map_err(|e| anyhow::anyhow!("{method}: {e}"))
-        }
-    };
-    while let Some((start, len)) = todo.pop() {
-        let body: Vec<Value> = (start..start + len)
-            .map(|i| {
-                let (method, params) = &requests[i];
-                json!({ "jsonrpc": "2.0", "id": i, "method": method, "params": params })
-            })
-            .collect();
-        let refused = match rpc.batch(&body).await {
-            Ok(answers) if answers.is_empty() => {
-                for (i, slot) in out.iter_mut().enumerate().skip(start).take(len) {
-                    *slot = single(i).await?;
-                }
-                false
-            }
-            Ok(answers) => {
-                let mut got: Vec<Option<Value>> = vec![None; len];
-                for answer in answers {
-                    let Some(id) = answer.get("id").and_then(Value::as_u64) else {
-                        continue;
-                    };
-                    let id = casts::to_usize(id);
-                    if (start..start + len).contains(&id) {
-                        got[id - start] = Some(answer);
-                    }
-                }
-                // A batch an endpoint answers in part was refused whole: a
-                // batch past geth's limit is answered by one -32600 error
-                // with the first request's id.
-                if got.iter().all(Option::is_some) {
-                    for (i, answer) in (start..).zip(got) {
-                        out[i] = answer.expect("checked above");
-                    }
-                    false
-                } else {
-                    true
-                }
-            }
-            Err(_) => true,
-        };
-        if refused && len > 1 {
-            let half = len / 2;
-            todo.push((start + half, len - half));
-            todo.push((start, half));
-        } else if refused {
-            out[start] = single(start).await?;
-        }
-    }
+    let mut out = Vec::with_capacity(requests.len());
+    PendingCalls::new(requests)
+        .read_into(rpc, None, &mut out)
+        .await?;
     Ok(out)
+}
+
+enum RequestGroup {
+    Batch(usize, usize),
+    Single(usize),
+}
+
+/// Keep the unprocessed suffix in reverse order. Splits and plain requests
+/// stay queued across commits, preserving both request IDs and fallback mode.
+struct PendingCalls<'a> {
+    requests: &'a [(&'a str, Value)],
+    todo: Vec<RequestGroup>,
+}
+
+impl<'a> PendingCalls<'a> {
+    fn new(requests: &'a [(&'a str, Value)]) -> Self {
+        let todo = (0..requests.len())
+            .step_by(CALLS_PER_BATCH)
+            .map(|start| RequestGroup::Batch(start, CALLS_PER_BATCH.min(requests.len() - start)))
+            .rev()
+            .collect();
+        Self { requests, todo }
+    }
+
+    /// Without a flush deadline the caller receives the entire result.
+    /// A failed single call leaves the preceding envelopes in order for
+    /// the factory writer to validate and commit before returning the error.
+    async fn read_into(
+        &mut self,
+        rpc: &Rpc<'_>,
+        flush: Option<tokio::time::Instant>,
+        out: &mut Vec<Value>,
+    ) -> anyhow::Result<()> {
+        let requests = self.requests;
+        let due = || flush.is_some_and(|at| tokio::time::Instant::now() >= at);
+        let single = |i: usize| {
+            let (method, params) = &requests[i];
+            async move {
+                let answer = rpc
+                    .call(method, params.clone())
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{method}: {e}"))?;
+                Ok::<_, anyhow::Error>(answer)
+            }
+        };
+        while let Some(group) = self.todo.pop() {
+            let (start, len) = match group {
+                RequestGroup::Single(i) => {
+                    out.push(single(i).await?);
+                    if due() {
+                        break;
+                    }
+                    continue;
+                }
+                RequestGroup::Batch(start, len) => (start, len),
+            };
+            let body: Vec<Value> = (start..start + len)
+                .map(|i| {
+                    let (method, params) = &requests[i];
+                    json!({ "jsonrpc": "2.0", "id": i, "method": method, "params": params })
+                })
+                .collect();
+            let refused = match rpc.batch(&body).await {
+                Ok(answers) if answers.is_empty() => {
+                    self.todo
+                        .extend((start..start + len).rev().map(RequestGroup::Single));
+                    continue;
+                }
+                Ok(answers) => {
+                    let mut got: Vec<Option<Value>> = vec![None; len];
+                    for answer in answers {
+                        let Some(id) = answer.get("id").and_then(Value::as_u64) else {
+                            continue;
+                        };
+                        let id = casts::to_usize(id);
+                        if (start..start + len).contains(&id) {
+                            got[id - start] = Some(answer);
+                        }
+                    }
+                    // A batch an endpoint answers in part was refused whole: a
+                    // batch past geth's limit is answered by one -32600 error
+                    // with the first request's id.
+                    if got.iter().all(Option::is_some) {
+                        out.extend(got.into_iter().flatten());
+                        false
+                    } else {
+                        true
+                    }
+                }
+                Err(_) => true,
+            };
+            if refused && len > 1 {
+                let half = len / 2;
+                self.todo
+                    .push(RequestGroup::Batch(start + half, len - half));
+                self.todo.push(RequestGroup::Batch(start, half));
+            } else if refused {
+                self.todo.push(RequestGroup::Single(start));
+            } else if due() {
+                break;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The JSON-RPC error codes among `answers`, for a log line: how many, and
@@ -1031,6 +1087,16 @@ pub async fn refresh_hints(
     pool: &PgPool,
     rpc: &Rpc<'_>,
     finalized: &BlockHeader,
+) -> anyhow::Result<Refreshed> {
+    refresh_hints_every(factories, pool, rpc, finalized, HINT_FLUSH_AFTER).await
+}
+
+async fn refresh_hints_every(
+    factories: Factories,
+    pool: &PgPool,
+    rpc: &Rpc<'_>,
+    finalized: &BlockHeader,
+    flush_after: std::time::Duration,
 ) -> anyhow::Result<Refreshed> {
     let net = ChainNet::Matic;
     let token = reads_token(pool, net).await?;
@@ -1071,6 +1137,7 @@ pub async fn refresh_hints(
             size(latest_size, factory)?,
         ));
     }
+    completed("factory sizes");
     let mut out = Refreshed::default();
     let mut unread = Vec::new();
     let mut budget = HINT_READS_PER_REFRESH;
@@ -1134,65 +1201,83 @@ pub async fn refresh_hints(
                         )
                     })
                     .collect();
-                let answers = eth_calls(rpc, &calls, block).await?;
-                if let Some((count, first)) = refusals(&answers) {
-                    tracing::warn!(
-                        count,
-                        first_code = first,
-                        factory,
-                        "collections matic: factory list reads refused"
-                    );
-                }
-                let mut idxs = Vec::new();
-                let mut addrs = Vec::new();
-                for (i, answer) in chunk.iter().zip(answers) {
-                    match answer
-                        .ok()
-                        .flatten()
-                        .and_then(|b| Address::abi_decode(&b).ok())
-                        .filter(|a| !a.is_zero())
-                    {
-                        Some(a) => {
-                            idxs.push(*i);
-                            addrs.push(address(a));
-                        }
-                        None => unread.push(format!("{factory}[{i}]")),
+                let requests = eth_requests(&calls, block);
+                let mut pending = PendingCalls::new(&requests);
+                let mut offset = 0;
+                while offset < chunk.len() {
+                    let flush = tokio::time::Instant::now() + flush_after;
+                    let mut envelopes = Vec::with_capacity(chunk.len() - offset);
+                    let result = pending.read_into(rpc, Some(flush), &mut envelopes).await;
+                    if envelopes.is_empty() {
+                        result?;
+                        anyhow::bail!("factory list read returned no envelopes");
                     }
-                }
-                // Under the reads lock, and only while the walk has not
-                // rewound since the reads began: a rewind makes the rows it
-                // finds read past it provisional, and a chunk read before
-                // it must not finalize them again.
-                let mut tx = pool.begin().await?;
-                sqlx::query("SELECT pg_advisory_xact_lock_shared($1, $2)")
-                    .bind(READS_LOCK)
-                    .bind(net.chain_id_i32())
+                    let answers: Vec<_> = envelopes.iter().map(answer_of).collect();
+                    let indexes = &chunk[offset..offset + answers.len()];
+                    offset += answers.len();
+                    if let Some((count, first)) = refusals(&answers) {
+                        tracing::warn!(
+                            count,
+                            first_code = first,
+                            factory,
+                            "collections matic: factory list reads refused"
+                        );
+                    }
+                    let mut idxs = Vec::new();
+                    let mut addrs = Vec::new();
+                    for (i, answer) in indexes.iter().zip(answers) {
+                        match answer
+                            .ok()
+                            .flatten()
+                            .and_then(|b| Address::abi_decode(&b).ok())
+                            .filter(|a| !a.is_zero())
+                        {
+                            Some(a) => {
+                                idxs.push(*i);
+                                addrs.push(address(a));
+                            }
+                            None => unread.push(format!("{factory}[{i}]")),
+                        }
+                    }
+                    // Under the reads lock, and only while the walk has not
+                    // rewound since the reads began: a rewind makes the rows it
+                    // finds read past it provisional, and a chunk read before
+                    // it must not finalize them again.
+                    let mut tx = pool.begin().await?;
+                    sqlx::query("SELECT pg_advisory_xact_lock_shared($1, $2)")
+                        .bind(READS_LOCK)
+                        .bind(net.chain_id_i32())
+                        .execute(&mut *tx)
+                        .await?;
+                    anyhow::ensure!(
+                        reads_token(&mut *tx, net).await? == token,
+                        "the walk rewound while the factory lists were read; the next attempt reads them again"
+                    );
+                    out.added += sqlx::query(
+                        "INSERT INTO shop.collection_hint \
+                             (network, factory, idx, address, finalized, read_block, read_hash) \
+                         SELECT $1, $2, i, a, $5, $6, $7 FROM UNNEST($3::int[], $4::text[]) AS u(i, a) \
+                         ON CONFLICT (network, address) DO UPDATE \
+                         SET finalized = true, factory = EXCLUDED.factory, idx = EXCLUDED.idx, \
+                             read_block = EXCLUDED.read_block, read_hash = EXCLUDED.read_hash, verified = false \
+                         WHERE EXCLUDED.finalized AND NOT shop.collection_hint.finalized",
+                    )
+                    .bind(net.db_name())
+                    .bind(factory)
+                    .bind(&idxs)
+                    .bind(&addrs)
+                    .bind(finalized)
+                    .bind(finalized.then_some(final_block))
+                    .bind(finalized.then_some(final_hash.as_str()))
                     .execute(&mut *tx)
-                    .await?;
-                anyhow::ensure!(
-                    reads_token(&mut *tx, net).await? == token,
-                    "the walk rewound while the factory lists were read; the next attempt reads them again"
-                );
-                out.added += sqlx::query(
-                    "INSERT INTO shop.collection_hint \
-                         (network, factory, idx, address, finalized, read_block, read_hash) \
-                     SELECT $1, $2, i, a, $5, $6, $7 FROM UNNEST($3::int[], $4::text[]) AS u(i, a) \
-                     ON CONFLICT (network, address) DO UPDATE \
-                     SET finalized = true, factory = EXCLUDED.factory, idx = EXCLUDED.idx, \
-                         read_block = EXCLUDED.read_block, read_hash = EXCLUDED.read_hash, verified = false \
-                     WHERE EXCLUDED.finalized AND NOT shop.collection_hint.finalized",
-                )
-                .bind(net.db_name())
-                .bind(factory)
-                .bind(&idxs)
-                .bind(&addrs)
-                .bind(finalized)
-                .bind(finalized.then_some(final_block))
-                .bind(finalized.then_some(final_hash.as_str()))
-                .execute(&mut *tx)
-                .await?
-                .rows_usize();
-                tx.commit().await?;
+                    .await?
+                    .rows_usize();
+                    tx.commit().await?;
+                    if !idxs.is_empty() {
+                        completed("factory chunk commit");
+                    }
+                    result?;
+                }
             }
         }
     }
@@ -1454,6 +1539,9 @@ async fn block_hashes(rpc: &Rpc<'_>, heights: &[u64]) -> anyhow::Result<HashMap<
             }
         }
     }
+    if !out.is_empty() {
+        completed("header batch");
+    }
     for number in heights {
         if !out.contains_key(number) {
             let header = rpc
@@ -1461,6 +1549,7 @@ async fn block_hashes(rpc: &Rpc<'_>, heights: &[u64]) -> anyhow::Result<HashMap<
                 .await
                 .map_err(|e| anyhow::anyhow!("block header {number}: {e}"))?;
             out.insert(*number, header.hash);
+            completed("single header");
         }
     }
     Ok(out)
@@ -1675,13 +1764,16 @@ pub async fn gate(
     super::ensure_chain(&chain_walk::RpcSource::new(*rpc), factories.chain)
         .await
         .context("collections matic: the endpoint's chain")?;
+    completed("chain identity");
     let finalized = rpc
         .finalized_header()
         .await
         .context("collections matic: the finalized block")?;
+    completed("finalized header");
     let undone = revalidate_reads(pool, rpc, HEIGHTS_PER_GATE)
         .await
         .context("collections matic: checking the reads ahead of the walk")?;
+    completed("read revalidation");
     if undone > 0 {
         tracing::warn!(
             undone,
@@ -1691,6 +1783,7 @@ pub async fn gate(
     let hinted = refresh_hints(factories, pool, rpc, &finalized)
         .await
         .context("collections matic: reading the factory lists")?;
+    completed("factory refresh");
     if hinted.added > 0 {
         tracing::info!(
             hinted = hinted.added,
@@ -1709,14 +1802,22 @@ pub async fn gate(
             hinted.remaining
         )));
     }
-    match read_seeds(pool, rpc, Unread::All).await {
-        Ok(0) => {}
-        Ok(seeded) => tracing::info!(seeded, "collections matic: creation state read"),
-        Err(e) => {
+    match tokio::time::timeout(CREATION_READ_TIMEOUT, read_seeds(pool, rpc, Unread::All)).await {
+        Ok(Ok(seeded)) => {
+            completed("creation reads");
+            if seeded > 0 {
+                tracing::info!(seeded, "collections matic: creation state read");
+            }
+        }
+        Err(_) => tracing::warn!("collections matic: creation reads timed out; retrying next pass"),
+        Ok(Err(e)) => {
             tracing::warn!(error = %format!("{e:#}"), "collections matic: reading creation state failed; the next attempt retries")
         }
     }
-    match super::curation_attestation::attest(pool, rpc, graph, finalized.number).await {
+    match super::curation_attestation::attest(pool, rpc, graph, finalized.number)
+        .await
+        .inspect(|_| completed("curation attestation"))
+    {
         Ok(done) if done == super::curation_attestation::Attested::default() => {}
         Ok(done) => tracing::info!(
             pages = done.pages,
@@ -6003,6 +6104,7 @@ mod tests {
         /// Up to this many calls; past it, geth's answer: one -32600 error
         /// with the first request's id.
         Geth(usize),
+        FailSingleAfter(usize),
     }
 
     /// The fake endpoint's `eth_call` answers by (to, data hex, block): a
@@ -6017,6 +6119,15 @@ mod tests {
         calls: Answers,
         batches: Batches,
         seen: Arc<std::sync::atomic::AtomicUsize>,
+    ) -> String {
+        delayed_rpc(calls, batches, seen, 0).await
+    }
+
+    async fn delayed_rpc(
+        calls: Answers,
+        batches: Batches,
+        seen: Arc<std::sync::atomic::AtomicUsize>,
+        delay_ms: u64,
     ) -> String {
         use axum::http::StatusCode;
         use axum::response::IntoResponse;
@@ -6082,14 +6193,17 @@ mod tests {
             };
             json!({ "jsonrpc": "2.0", "id": id, "result": result })
         }
-        type Shared = (Answers, Batches, Arc<std::sync::atomic::AtomicUsize>);
+        type Shared = (Answers, Batches, Arc<std::sync::atomic::AtomicUsize>, u64);
         async fn handle(
-            State((calls, batches, seen)): State<Shared>,
+            State((calls, batches, seen, delay_ms)): State<Shared>,
             Json(body): Json<Value>,
         ) -> axum::response::Response {
+            if delay_ms != 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            }
             let calls = calls.lock().unwrap().clone();
             match (body, batches) {
-                (Value::Array(_), Batches::Refused) => Json(json!({
+                (Value::Array(_), Batches::Refused | Batches::FailSingleAfter(_)) => Json(json!({
                     "jsonrpc": "2.0", "id": null, "error": { "code": -32600, "message": "batches are not supported" }
                 }))
                 .into_response(),
@@ -6104,18 +6218,117 @@ mod tests {
                 (Value::Array(reqs), _) => {
                     Json(Value::Array(reqs.iter().map(|r| answer(&calls, r, &seen)).collect())).into_response()
                 }
+                (_, Batches::FailSingleAfter(n)) if seen.load(std::sync::atomic::Ordering::SeqCst) >= n => StatusCode::BAD_GATEWAY.into_response(),
                 (one, _) => Json(answer(&calls, &one, &seen)).into_response(),
             }
         }
         let app = axum::Router::new()
             .route("/", post(handle))
-            .with_state((calls, batches, seen));
+            .with_state((calls, batches, seen, delay_ms));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
         format!("http://{addr}")
+    }
+
+    // A production-duration replay of the old fixed timeout and the solo
+    // progress policy, against the same list on independent databases.
+    #[tokio::test]
+    #[ignore = "runs delayed RPC fixtures for several minutes on scratch PostgreSQL"]
+    async fn slow_factory_gate_deadline_comparison() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        async fn exercise(batches: Batches, delay_ms: u64, progress: bool, expect_retry: bool) {
+            let pool = crate::db::scratch::isolated_pool(2)
+                .await
+                .expect("scratch PostgreSQL");
+            let (v2, v3) = (FACTORIES[0].0, FACTORIES[1].0);
+            let size = Factory::collectionsSizeCall {}.abi_encode();
+            let mut calls = HashMap::new();
+            let total = if expect_retry { 200_u64 } else { 1_000_u64 };
+            for block in ["0x64", "latest"] {
+                calls.insert(call_key(v2, size.clone(), block), word(U256::from(total)));
+                calls.insert(call_key(v3, size.clone(), block), word(U256::ZERO));
+            }
+            for i in 0..total {
+                calls.insert(
+                    call_key(v2, nth(i), "0x64"),
+                    addr(&format!("0x{:040x}", 0x1000 + i)),
+                );
+            }
+            let url = delayed_rpc(
+                Arc::new(std::sync::Mutex::new(calls)),
+                batches,
+                Arc::default(),
+                delay_ms,
+            )
+            .await;
+            let http = crate::http::Outbound::for_tests();
+            let sent = AtomicUsize::new(0);
+            let rpc = Rpc::at(&http, &url).counting(&sent);
+            let idle = Duration::from_secs(60);
+            for attempt in 1..=2 {
+                let start = Instant::now();
+                let check = gate(POLYGON, &pool, &rpc, None);
+                let verdict = if progress {
+                    super::super::chain_jobs::gate::solo(idle, check).await
+                } else {
+                    tokio::time::timeout(idle, check)
+                        .await
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("fixed deadline")))
+                };
+                let elapsed = start.elapsed();
+                let rows: Vec<(i32, String)> = sqlx::query_as(
+                    "SELECT idx, address FROM shop.collection_hint WHERE finalized ORDER BY idx",
+                )
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+                eprintln!(
+                    "factory replay: {batches:?} delay_ms={delay_ms} progress={progress} attempt={attempt} elapsed={elapsed:?} http={} rows={} verdict={verdict:?}",
+                    sent.swap(0, Ordering::Relaxed),
+                    rows.len()
+                );
+                for (i, (idx, address)) in rows.iter().enumerate() {
+                    assert_eq!(usize::try_from(*idx).unwrap(), i);
+                    assert_eq!(address, &format!("0x{:040x}", 0x1000 + i));
+                }
+                if expect_retry && attempt == 1 {
+                    assert!(verdict.unwrap_err().to_string().contains("total limit"));
+                    assert!(!rows.is_empty() && rows.len() < total as usize);
+                    continue;
+                }
+                if progress {
+                    assert_eq!(verdict.unwrap(), None);
+                    assert_eq!(rows.len(), total as usize);
+                    break;
+                }
+                if matches!(verdict, Ok(None)) {
+                    assert_eq!(rows.len(), total as usize);
+                    break;
+                }
+                assert!(verdict.unwrap_err().to_string().contains("fixed deadline"));
+            }
+        }
+        let profiles = [
+            (Batches::Upto(100), 0),
+            (Batches::Upto(100), 3000),
+            (Batches::Upto(100), 4500),
+            (Batches::Upto(100), 13000),
+            (Batches::Refused, 75),
+        ];
+        futures::future::join_all(
+            profiles
+                .into_iter()
+                .flat_map(|(batches, delay)| {
+                    [false, true].map(|progress| exercise(batches, delay, progress, false))
+                })
+                .chain([exercise(Batches::Refused, 1600, true, true)]),
+        )
+        .await;
     }
 
     /// The fake chain's header at `number`, as the gate reads the finalized one.
@@ -6574,6 +6787,189 @@ mod tests {
             );
             assert_eq!(refusals(&got), Some((1, -32005)));
         }
+    }
+
+    #[tokio::test]
+    async fn unvalidated_envelopes_do_not_extend_the_solo_gate() {
+        let to = FACTORIES[0].0;
+        let calls = HashMap::from([(call_key(to, nth(0), "latest"), addr(to))]);
+        let url = fake_rpc(
+            Arc::new(std::sync::Mutex::new(calls)),
+            Batches::Refused,
+            Arc::default(),
+        )
+        .await;
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, &url);
+        super::super::chain_jobs::gate::solo(std::time::Duration::from_secs(60), async {
+            let results = eth_calls(&rpc, &[(to.to_owned(), nth(0))], &json!("latest")).await?;
+            assert!(matches!(results.as_slice(), [Ok(Some(_))]));
+            assert_eq!(super::super::chain_jobs::gate::last_step(), "start");
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn full_factory_batches_also_observe_the_flush_deadline() {
+        let http = crate::http::Outbound::for_tests();
+        let url = fake_rpc(
+            Arc::default(),
+            Batches::Upto(CALLS_PER_BATCH),
+            Arc::default(),
+        )
+        .await;
+        let rpc = Rpc::at(&http, &url);
+        let input = vec![(FACTORIES[0].0.to_owned(), nth(0)); CALLS_PER_BATCH + 1];
+        let requests = eth_requests(&input, &json!("latest"));
+        let mut pending = PendingCalls::new(&requests);
+        let mut page = Vec::new();
+        pending
+            .read_into(&rpc, Some(tokio::time::Instant::now()), &mut page)
+            .await
+            .unwrap();
+        assert_eq!(page.len(), CALLS_PER_BATCH);
+        page.clear();
+        pending.read_into(&rpc, None, &mut page).await.unwrap();
+        assert_eq!(page.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_factory_fallback_saves_the_valid_prefix_before_retry() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let (v2, v3) = (FACTORIES[0].0, FACTORIES[1].0);
+        let size = Factory::collectionsSizeCall {}.abi_encode();
+        let mut calls = HashMap::new();
+        for block in ["0x64", "latest"] {
+            calls.insert(call_key(v2, size.clone(), block), word(U256::from(3)));
+            calls.insert(call_key(v3, size.clone(), block), word(U256::ZERO));
+        }
+        for i in 0..3 {
+            calls.insert(
+                call_key(v2, nth(i), "0x64"),
+                addr(&format!("0x{:040x}", 0x1000 + i)),
+            );
+        }
+        let calls = Arc::new(std::sync::Mutex::new(calls));
+        let http = crate::http::Outbound::for_tests();
+        // Four size reads and two addresses succeed. The last request gets a 502.
+        let url = fake_rpc(calls.clone(), Batches::FailSingleAfter(6), Arc::default()).await;
+        let rpc = Rpc::at(&http, &url);
+        refresh_hints(POLYGON, &pool, &rpc, &final_at(100))
+            .await
+            .unwrap_err();
+        let saved: Vec<i32> =
+            sqlx::query_scalar("SELECT idx FROM shop.collection_hint WHERE finalized ORDER BY idx")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(saved, [0, 1]);
+        let seen = Arc::new(AtomicUsize::new(0));
+        let url = fake_rpc(calls, Batches::Refused, seen.clone()).await;
+        let retry = refresh_hints(POLYGON, &pool, &Rpc::at(&http, &url), &final_at(100))
+            .await
+            .unwrap();
+        assert_eq!(retry.added, 1);
+        assert_eq!(seen.load(Ordering::SeqCst), 5);
+    }
+
+    #[tokio::test]
+    async fn fallback_flushes_resume_in_order_without_reprobing_the_batch() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let to = FACTORIES[0].0;
+        let mut calls = HashMap::new();
+        let mut input = Vec::new();
+        for i in 0..5 {
+            calls.insert(call_key(to, nth(i), "latest"), word(U256::from(i)));
+            input.push((to.to_string(), nth(i)));
+        }
+        let requests = eth_requests(&input, &json!("latest"));
+        let answers = Arc::new(std::sync::Mutex::new(calls));
+        let http = crate::http::Outbound::for_tests();
+        for batches in [
+            Batches::Refused,
+            Batches::BadRequest,
+            Batches::Geth(2),
+            Batches::Upto(2),
+        ] {
+            let url = fake_rpc(answers.clone(), batches, Arc::default()).await;
+            let sends = AtomicUsize::new(0);
+            let rpc = Rpc::at(&http, &url).counting(&sends);
+            let expected = rpc_envelopes(&rpc, &requests).await.unwrap();
+            let count = sends.swap(0, Ordering::Relaxed);
+            let mut pending = PendingCalls::new(&requests);
+            let mut actual = Vec::new();
+            while actual.len() < requests.len() {
+                let mut page = Vec::new();
+                pending
+                    .read_into(&rpc, Some(tokio::time::Instant::now()), &mut page)
+                    .await
+                    .unwrap();
+                assert!(!page.is_empty() && page.len() <= 2);
+                actual.extend(page);
+            }
+            assert_eq!(
+                actual.iter().map(answer_of).collect::<Vec<_>>(),
+                expected.iter().map(answer_of).collect::<Vec<_>>()
+            );
+            assert_eq!(sends.load(Ordering::Relaxed), count);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bad_hint_between_flushes_leaves_only_its_own_position_to_retry() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let (v2, v3) = (FACTORIES[0].0, FACTORIES[1].0);
+        let size = Factory::collectionsSizeCall {}.abi_encode();
+        let mut calls = HashMap::new();
+        for block in ["0x64", "latest"] {
+            calls.insert(call_key(v2, size.clone(), block), word(U256::from(3)));
+            calls.insert(call_key(v3, size.clone(), block), word(U256::ZERO));
+        }
+        for i in [0, 2] {
+            calls.insert(
+                call_key(v2, nth(i), "0x64"),
+                addr(&format!("0x{:040x}", 0x1000 + i)),
+            );
+        }
+        let calls = Arc::new(std::sync::Mutex::new(calls));
+        let seen = Arc::new(AtomicUsize::new(0));
+        let url = fake_rpc(calls.clone(), Batches::Refused, seen.clone()).await;
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, &url);
+        let err = refresh_hints_every(
+            POLYGON,
+            &pool,
+            &rpc,
+            &final_at(100),
+            std::time::Duration::ZERO,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains(&format!("{v2}[1]")));
+        let saved: Vec<i32> =
+            sqlx::query_scalar("SELECT idx FROM shop.collection_hint WHERE finalized ORDER BY idx")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(saved, [0, 2]);
+        calls.lock().unwrap().insert(
+            call_key(v2, nth(1), "0x64"),
+            addr(&format!("0x{:040x}", 0x1001)),
+        );
+        seen.store(0, Ordering::SeqCst);
+        let retry = refresh_hints(POLYGON, &pool, &rpc, &final_at(100))
+            .await
+            .unwrap();
+        assert_eq!(retry.added, 1);
+        assert_eq!(seen.load(Ordering::SeqCst), 5, "four sizes and one hole");
     }
 
     /// An endpoint of another chain is refused before anything is read.

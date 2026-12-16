@@ -25,8 +25,8 @@ events and the evidence a reader needs before it can serve an answer.
 | --- | --- |
 | [`catalyst index`](../../services/catalyst/src/index.rs) | Starts the market and LAND jobs, connects to PostgreSQL, checks configuration and exposes private metrics. |
 | [`catalyst-chain-index`](../../services/catalyst/chain-index/src/logs.rs) | Provides `LogSource`, log groups and request accounting. [RPC transport](../../services/catalyst/chain-index/src/rpc.rs) handles headers, log ranges and provider errors. |
-| [Shared runtime](../../services/catalyst/chain-index/src/runtime/mod.rs) | Provides inclusive range validation and request budgets to both domains. Shop also uses its scheduling slots, window reader and log router. LAND retains its leased periodic job and strict request limit. |
-| [Network supervisor](../../services/catalyst/shop/src/market/chain_jobs.rs) | Shop runs one per network with runnable projections. It schedules passes and handles retries. Each projection has its own lease and budget. [Grouped walks](../../services/catalyst/shop/src/market/chain_group.rs) let compatible projections share reads while committing independently. |
+| [Shared runtime](../../services/catalyst/chain-index/src/runtime/mod.rs) | Provides inclusive range validation and request budgets to both domains. Shop also uses its scheduler, window reader and log router. LAND retains its leased periodic job and strict request limit. |
+| [Network supervisor](../../services/catalyst/chain-index/src/runtime/supervisor.rs) | The loop schedules work and drains tasks on shutdown. [ShopDriver](../../services/catalyst/shop/src/market/chain_jobs.rs) handles lease requests, grouping and retries. Each projection has its own lease and budget. [Grouped walks](../../services/catalyst/shop/src/market/chain_group.rs) let compatible projections share reads while committing independently. |
 | [Chain walker and `ChainIndex`](../../services/catalyst/shop/src/market/chain_walk.rs) | Shop verifies chain identity and durable progress. Solo and grouped passes use the [shared window reader](../../services/catalyst/chain-index/src/runtime/walker.rs) to verify each range. The implementation selects logs, writes events, folds domain state and undoes orphaned work. |
 | [LAND authorization](../../services/catalyst/land-authz/src/indexer.rs) | Shares RPC transport and owns its registry filters, cursor, timestamp repair, rights fold and readiness rule. |
 
@@ -39,8 +39,9 @@ where transport ends and domain policy begins.
 
 ## How a Shop projection advances
 
-The walker chooses a target using Ethereum confirmation depth or Polygon
-finality and checks that each window extends the stored block hash.
+Shop chooses a target using Ethereum confirmation depth or Polygon
+finality. The shared reader checks each window against the stored block
+hash. Shop handles a mismatch before committing any events.
 A projection is one index on one network. Its `shop.chain_cursor` row binds
 that history to a specific `chain_id`. For example, `matic` can mean Polygon
 or Amoy. The [cursor ownership decision](2026-11-20-chain-index-cursor-ownership.md)
@@ -49,7 +50,7 @@ defines lease acquisition, lock order, chain proofs and recovery.
 | Stage | Durable evidence | What a reader can conclude |
 | --- | --- | --- |
 | Walk | The event writes and cursor advance commit together through the verified end of the window, recorded in `last_block` and `last_block_hash`. | The worker has covered the range, including blocks without matching events. |
-| Fold | The projection processes events through a target. The walker records progress in `fold_through`. | Derived rows may already have changed. A fold can still owe repairs or a publication check. |
+| Fold | The projection processes events through a target. Shop records progress in `fold_through`. | Derived rows may already have changed. A fold can still owe repairs or a publication check. |
 | Publish | After checking the head and eligibility, the worker commits `folded_block`, `folded_at` and any state written by the publication hook together. | A reader can serve that version if its chain, history, freshness and projection checks pass in the same snapshot. |
 
 Suppose the index publishes block 100 and walks to 110. An event reader
@@ -121,6 +122,55 @@ a decision when the publication is unavailable.
 | Dynamic filters or incomplete older ranges | Use `ChainIndex` with pass initialization and the required coverage and backfill hooks | Collections and NFTs |
 
 ### Scheduling and publication
+
+If a Shop projection needs a gate, keep it asynchronous and safe to
+cancel. A shared walk waits for all its gates, so each gets a fixed
+60 seconds. A timed-out member forgets its checkpoint and retries alone
+after backoff. A solo gate gets 60 seconds without progress and at most
+five minutes total, including a solo retry after a shared read fails.
+A gate that never reports progress still times out after 60 seconds.
+
+Only Collections reports progress. It marks completed prerequisites,
+validated headers, checked factory sizes and committed hint chunks through
+`chain_jobs::gate::completed` inside the solo gate future. A send,
+a refused batch or a retry cannot extend the deadline. The timestamp
+belongs to one invocation. Background tasks cannot refresh it. A gate
+timeout prevents the walk from starting. Neither timer limits the walk
+after admission. Preserve committed progress and revalidate mutable
+prerequisites at the write boundary when required for correctness.
+
+Collections normally commits up to 200 factory hints together. The first
+batch or individual response after 30 seconds of reading ends the group
+early. If a fallback call fails, the gate saves validated addresses from
+the preceding responses before reporting the error. This leaves
+time to save validated addresses before a gate timeout. A pending call
+keeps its position across these writes. Each write checks for a rewind
+under the reads lock. A retry skips saved finalized positions and reads
+provisional ones again. Missing or invalid answers still fail admission.
+The 30 seconds are a checkpoint target. A pending RPC or database wait
+can still consume the remaining gate time.
+
+Before rollout, measure gaps between completed steps and total gate time
+on `collections-index-matic`. Check the last completed step in timeout
+logs, publication age and the number of finalized factory hints saved
+across retries. Repeated timeouts without new hints or cursor progress
+warrant pausing rollout and checking RPC latency, batch support and
+database timing.
+
+For example, a cold Polygon gate with one populated factory can need
+four setup requests and two batches of 100 addresses before its first
+commit. At 13 seconds per response that takes at least 78 seconds.
+A shared timeout can therefore leave no rows even when every request
+succeeds. Check the subsequent solo attempt for new finalized rows in
+`shop.collection_hint`. In a solo gate, checked sizes and committed hints
+extend the idle timer within the five-minute cap. Only committed rows
+survive cancellation.
+
+On a provider that refuses batches, 200 individual reads at 1.6 seconds
+each need at least 320 seconds. The early commits let the next attempt
+resume from the saved finalized positions. Check for new rows even if
+the gate reaches its five-minute limit. Repeatedly seeing the same
+positions can indicate invalid replies or a rewind.
 
 A Shop pass may start one paid window before enforcing its remaining budget.
 A fallback carries that budget with it. LAND includes earlier work in its
