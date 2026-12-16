@@ -87,11 +87,6 @@ describe("loadJumpPlace", () => {
       server = stub([["/places/api/places", withState("stale")]]);
       await expect(loadJumpPlace({ lookup: [1, 2], realm: undefined }, server.opts)).resolves.toMatchObject({ user_count: 0 });
     });
-
-    it("should not ask for the wallet roster", async () => {
-      server = stub([["/places/api/places", withState("fresh")]]);
-      await loadJumpPlace({ lookup: [1, 2], realm: undefined }, server.opts);
-    });
   });
 
   describe("when a World link has no position", () => {

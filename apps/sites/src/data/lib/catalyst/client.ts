@@ -1,5 +1,6 @@
 import type { AuthIdentity, SignedFetchMetadata } from "../auth/types";
 import { catalystUrl, worldsUrl } from "./bases";
+import { countFrom, populationState, type PopulationState } from "@explorer-core/features/places/population";
 
 async function signedFetch(
   ...args: Parameters<typeof import("../auth/signer").signedFetch>
@@ -78,7 +79,6 @@ export type GetOptions = {
 };
 
 // The `X-Population-State` reading is the explorer core's: one helper for every client of the places service.
-import { countFrom, populationState, type PopulationState } from "@explorer-core/features/places/population";
 export { countFrom, populationState, type PopulationState };
 
 type Fetched = { status: number; text: string; population: PopulationState | null };

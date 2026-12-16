@@ -42,7 +42,7 @@ describe("when browsing the unified destinations feed", () => {
   it("should read personal favourites with the current signed identity", async () => {
     await fetchDestinations({ only_favorites: true, offset: 60 }, { identity });
     expect(signedGetJSONWithState).toHaveBeenCalledWith("/places/api/destinations", expect.objectContaining({ identity, query: expect.objectContaining({ only_favorites: true, offset: 60 }) }));
-    expect(getJSON).not.toHaveBeenCalled();
+    expect(getJSONWithState).not.toHaveBeenCalled();
   });
 
   describe("and a destination row has schema drift", () => {
@@ -60,7 +60,7 @@ describe("when browsing the unified destinations feed", () => {
 
   it("should reject a signed-out favourites request", async () => {
     await expect(fetchDestinations({ only_favorites: true })).rejects.toThrow("Sign in");
-    expect(getJSON).not.toHaveBeenCalled();
+    expect(getJSONWithState).not.toHaveBeenCalled();
   });
 
   it("should resolve a legacy parcel using the position lookup", async () => {
@@ -76,7 +76,7 @@ describe("when browsing the unified destinations feed", () => {
   describe.each([",", "missing,other.dcl.eth", ""])("and the world name is %j", (name) => {
     it("should answer no world without querying the catalogue", async () => {
       await expect(loadWorldPlace(name)).resolves.toBeNull();
-      expect(getJSON).not.toHaveBeenCalled();
+      expect(getJSONWithState).not.toHaveBeenCalled();
     });
   });
 

@@ -74,7 +74,7 @@ describe("when a place list says the population is unavailable", () => {
 });
 
 describe("when the destinations feed says the population is unavailable", () => {
-  it("should read each row's count as unknown and send the real lookup query without a roster request", async () => {
+  it("should read each row's count as unknown and send the real lookup query", async () => {
     const row = { ...placeRow(), kind: "place", live: false, live_event_name: null, realms_detail: [] };
     const { opts, urls } = server("unavailable", [row]);
     const page = await fetchDestinations({ ids: "scene", limit: 1 }, opts);
