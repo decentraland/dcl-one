@@ -21,7 +21,8 @@ import styles from './ShopEthereumPay.module.css'
 
 /**
  * A step as it stands. `waiting`: not sent yet. `sent`: on its way. `confirmed` and `failed` (it reached Ethereum and was
- * turned down) cost their fee, given in `fee` (ETH wei) when it is known.
+ * turned down) cost their fee, given in `fee` (ETH wei) when it is known. An `approve` that is `waiting` with a `fee` is half
+ * done: what was authorized before was cleared and paid for, and the new authorization wasn't sent.
  */
 export type ShopEthereumSentStep = { step: ShopEthereumStep; state: 'waiting' | 'sent' | 'confirmed' | 'failed'; fee?: bigint }
 
@@ -156,12 +157,20 @@ const DONE = { approve: 'MANA authorized', buy: 'Bought', register: 'Registered'
 const DOING = { approve: 'Authorizing MANA', buy: 'Buying', register: 'Registering', cancel: 'Cancelling the offer' } as const
 const TURNED_DOWN = { approve: 'Authorization turned down', buy: 'Buy turned down', register: 'Registration turned down', cancel: 'Cancel turned down' } as const
 
-function stepLabel({ step, state }: ShopEthereumSentStep): string {
+function stepLabel(sent: ShopEthereumSentStep): string {
+  const { step, state } = sent
+  const half = isHalfDone(sent)
   if (state === 'confirmed') return DONE[step]
   if (state === 'failed') return TURNED_DOWN[step]
   if (state === 'sent') return `${DOING[step]}: waiting for the network`
-  return `${DOING[step]}: not sent yet`
+  return `${DOING[step]}: ${half ? "the rest wasn't sent" : 'not sent yet'}`
 }
+
+/** An authorization whose first transaction, clearing the one before it, went through and was paid, with the rest not sent. */
+const isHalfDone = ({ step, state, fee }: ShopEthereumSentStep) => step === 'approve' && state === 'waiting' && fee !== undefined
+
+/** What a half done authorization leaves the account's other offers without. */
+const OFFERS_LEFT = "Until the authorization goes through, sellers can't accept the offers you have open."
 
 function StepIcon({ state }: { state: ShopEthereumSentStep['state'] }) {
   if (state === 'confirmed') return <GeneralCheck className={styles.stepIcon} data-state={state} size={20} aria-hidden="true" focusable="false" />
@@ -178,10 +187,10 @@ function Steps({ steps }: { steps: readonly ShopEthereumSentStep[] }) {
             <StepIcon state={sent.state} />
             {stepLabel(sent)}
           </span>
-          {sent.fee !== undefined && (sent.state === 'confirmed' || sent.state === 'failed') ? (
+          {sent.fee !== undefined && sent.state !== 'sent' ? (
             <span className={styles.stepCost}>
               {/* What it cost, exactly: a figure rounded up would read above what was paid. */}
-              {sent.state === 'confirmed' ? 'fee paid' : 'fee spent'} · {formatEth(sent.fee, 'down', 18)} ETH
+              {sent.state === 'failed' ? 'fee spent' : 'fee paid'} · {formatEth(sent.fee, 'down', 18)} ETH
             </span>
           ) : null}
         </li>
@@ -211,9 +220,15 @@ function failedLead(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, c
       ? "The network turned the purchase down (someone may have bought it first). Your MANA wasn't spent."
       : // "for it": the transaction that was dropped. A step before it may have cost its fee.
         'Another transaction from your account took its place. Nothing was charged for it.'
-  if (state.cause)
-    return charged ? `${REFUSED[state.cause]}, so the rest of your purchase wasn't sent.` : `${REFUSED[state.cause]}, so nothing was sent. Nothing was charged.`
-  return charged ? 'The rest of your purchase was stopped before it was sent.' : 'It was stopped before anything was sent. Nothing was charged.'
+  const offers = purpose === 'offer' || purpose === 'approval'
+  if (state.cause) {
+    if (!charged) return `${REFUSED[state.cause]}, so nothing was sent. Nothing was charged.`
+    return offers ? `${REFUSED[state.cause]}, so the rest wasn't sent. ${OFFERS_LEFT}` : `${REFUSED[state.cause]}, so the rest of your purchase wasn't sent.`
+  }
+  if (!charged) return 'It was stopped before anything was sent. Nothing was charged.'
+  if (purpose === 'offer') return `The rest of the authorization was stopped before it was sent, and so was your offer. ${OFFERS_LEFT}`
+  if (purpose === 'approval') return `The rest of the authorization was stopped before it was sent. ${OFFERS_LEFT}`
+  return 'The rest of your purchase was stopped before it was sent.'
 }
 
 /**
@@ -278,7 +293,8 @@ function Body({
     )
   }
   if (state.kind === 'fee-moved') {
-    const sentSome = state.steps.some((step) => step.state === 'confirmed')
+    const half = state.steps.some(isHalfDone)
+    const sentSome = half || state.steps.some((step) => step.state === 'confirmed')
     const approved = state.steps.some((step) => step.step === 'approve' && step.state === 'confirmed')
     const feeUsd = formatUsdAbout(state.fee.likely, usd?.eth)
     const shown = formatEthFee(state.fee, state.ethBalance, state.confirmedMax)
@@ -287,7 +303,7 @@ function Body({
       <>
         <Status>
           {sentSome
-            ? `Ethereum got busier before we sent the rest${purpose === 'purchase' ? ' of your purchase' : ''}, and its fee rose past what you confirmed. Nothing else was sent.`
+            ? `Ethereum got busier before we sent the rest${purpose === 'purchase' ? ' of your purchase' : ''}, and its fee rose past what you confirmed. Nothing else was sent.${half && purpose !== 'purchase' ? ` ${OFFERS_LEFT}` : ''}`
             : `Ethereum got busier before we sent ${thing}, and the fee rose past what you confirmed. Nothing was sent and nothing was charged.`}
         </Status>
         {sentSome ? <Steps steps={state.steps} /> : null}
@@ -344,7 +360,7 @@ function Body({
     )
   }
   if (state.kind === 'failed') {
-    const charged = state.steps.some((step) => step.state === 'confirmed' || step.state === 'failed')
+    const charged = state.steps.some((step) => step.state === 'confirmed' || step.state === 'failed' || isHalfDone(step))
     const turnedDown = state.steps.some((step) => step.state === 'failed')
     const approved = state.steps.some((step) => step.step === 'approve' && step.state === 'confirmed')
     const note = [turnedDown ? 'On Ethereum the fee is paid even when a step fails.' : null, approved ? 'The approval stays: a new try skips it.' : null]

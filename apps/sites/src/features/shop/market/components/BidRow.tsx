@@ -18,6 +18,7 @@ import { landChainId } from "@/data/lib/shop/land-chain";
 import { useEthereumByEmail } from "../ethereum/capability";
 import { bidPrice, cancelBid, isBidExpired, isBidTrade } from "../purchase/bids";
 import { archiveBid, unarchiveBid } from "../store/archivedBids";
+import { useCancelledOffers } from "../store/cancelledOffers";
 import { CancelEthereumOffer } from "./CancelEthereumOffer";
 import { formatDate, ManaAmount, manaNetworkOf, shortAddr, useShopProvider, useWrite, WriteStatus } from "./kit";
 
@@ -33,6 +34,7 @@ export default function BidRow({ bid, viewer, archived = false }: { bid: Bid; vi
   // On Ethereum a cancel is a transaction: an email account pays it from its own address, in a dialog that says its fee.
   const pays = useEthereumByEmail() && !web3 && isBidTrade(bid) && !!bid.tokenId && bid.chainId === landChainId();
   const [cancelling, setCancelling] = useState(false);
+  const gone = useCancelledOffers().has(bid.tradeId ?? "");
   const mine = sameAddress(bid.bidder, viewer);
   const price = bidPrice(bid);
   const target = bid.tokenId
@@ -52,7 +54,9 @@ export default function BidRow({ bid, viewer, archived = false }: { bid: Bid; vi
       </div>
       <div className="mk-row__price">{price === null ? "—" : <ManaAmount wei={price} network={manaNetworkOf(bid.chainId)} />}</div>
       <div className="mk-row__actions">
-        {mine ? (
+        {mine && gone ? (
+          <span className="mk-row__sub">Cancelled</span>
+        ) : mine ? (
           <Button
             size="sm"
             variant="secondary"
@@ -82,7 +86,7 @@ export default function BidRow({ bid, viewer, archived = false }: { bid: Bid; vi
         )}
       </div>
       <WriteStatus state={write.state} />
-      {cancelling ? <CancelEthereumOffer bid={bid} item={{ name: `Token #${bid.tokenId}`, kind: "Offer" }} onClose={() => setCancelling(false)} onCancelled={() => setCancelling(false)} /> : null}
+      {cancelling ? <CancelEthereumOffer bid={bid} item={{ name: `Token #${bid.tokenId}`, kind: "Offer" }} onClose={() => setCancelling(false)} /> : null}
     </li>
   );
 }

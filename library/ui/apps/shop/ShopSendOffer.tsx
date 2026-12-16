@@ -31,6 +31,8 @@ export type ShopSendOfferItem = {
   rarity?: RarityTagRarity
   /** The item's creator, beside a 20px picture. */
   creator?: { name: string; picture?: string }
+  /** In the creator's place, for what has none: what it is, such as "Estate · 3 parcels". */
+  detail?: string
   /** The item's price when it has one, such as a Credits or MANA amount; none for a token that isn't for sale. */
   price?: ReactNode
   /** A MANA price in dollars, after it, such as "≈ $3.79". */
@@ -174,7 +176,9 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
                 name: item.creator.name,
                 avatar: <ProfilePic name={item.creator.name} src={item.creator.picture} alt="" size={20} />
               }
-            : undefined
+            : item.detail
+              ? { name: item.detail }
+              : undefined
         }
         price={
           item.price && item.priceInUsd ? (

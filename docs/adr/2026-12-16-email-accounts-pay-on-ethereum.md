@@ -21,9 +21,10 @@ The lists lead to those pages. Such an account browses LAND, as everyone does.
 An item on Ethereum, which the catalogue's search finds for everyone, shows it
 the copies on sale. Resales on Polygon stay for who holds MANA there.
 
-Used NAMEs stay with web3 wallets for now, offers on them included. Their new owner has to reclaim the
-NAME's ENS record in another transaction. The Shop doesn't send it yet, and an
-email account sends only what the Shop's screens confirm.
+Used NAMEs stay with web3 wallets for now, offers on them included. Their new
+owner has to reclaim the NAME's ENS record in another transaction. The Shop
+doesn't send it yet, and an email account sends only what the Shop's screens
+confirm.
 
 The account qualifies while the switch is on and this browser holds its in-app
 session. Accounts whose wallet cannot send here never qualify.
@@ -62,6 +63,10 @@ of an account goes out at a time.
   sooner is a transaction with a network fee. The form says both.
 - A purchase through the same marketplace uses that authorization. Its review
   says so, and My items offers to authorize the open offers again.
+- An Estate's offer is for the parcels its page showed when the dialog opened.
+  They are compared with the chain before anything is sent or signed.
+- A cancelled offer is known from the chain at once, and the node's list learns
+  it a little later. The page treats it as cancelled meanwhile.
 - When the node's answer to a signed offer is lost, the offer may be out. The
   dialog says so and sends only the same signed offer again.
 

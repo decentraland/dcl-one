@@ -4,7 +4,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 
-import { ShopCancelOffer, ShopEthereumNotice, ShopEthereumSend, ShopManaAmount, type ShopEthereumItem } from "@dcl/one-ui";
+import { ShopCancelOffer, ShopEthereumNotice, ShopEthereumSend, ShopManaAmount, ShopOfferCancelled, type ShopEthereumItem } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import type { Bid } from "@shop/market/lib/api";
@@ -14,9 +14,10 @@ import { useEthereumFunding } from "../../mana/useEthereumFunding";
 import { useEthereumPurchase, type EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
 import type { EthereumPurchase } from "../ethereum/venue";
 import { fetchTrade } from "../lib/trades";
+import { markOfferCancelled } from "../store/cancelledOffers";
 import { formatDate } from "./kit";
 
-export function CancelEthereumOffer({ bid, item, onClose, onCancelled, env }: { bid: Bid; item: ShopEthereumItem; onClose(): void; onCancelled?(): void; env?: EthereumPurchaseEnv }) {
+export function CancelEthereumOffer({ bid, item, onClose, env }: { bid: Bid; item: ShopEthereumItem; onClose(): void; env?: EthereumPurchaseEnv }) {
   const qc = useQueryClient();
   const { account } = useShopWallet();
   const trade = useQuery({ queryKey: ["offer-trade", bid.tradeId], queryFn: () => fetchTrade(bid.tradeId!), enabled: !!bid.tradeId, staleTime: Infinity, retry: false });
@@ -25,19 +26,21 @@ export function CancelEthereumOffer({ bid, item, onClose, onCancelled, env }: { 
   const view = useEthereumPurchase(purchase.current, env);
   useLeaveHold(view.mustStayOpen);
   const cancelled = view.done?.kind === "cancelled";
-  const told = useRef(false);
   useEffect(() => {
-    if (!cancelled || told.current) return;
-    told.current = true;
+    if (cancelled && bid.tradeId) markOfferCancelled(bid.tradeId);
+  }, [cancelled, bid.tradeId]);
+  /** Closed once it is cancelled: the pages read their offers again. Not before, or this would go with the row that opened it. */
+  const end = () => {
     for (const key of ["bids-by-asset", "bids-by-address", "open-offers"]) void qc.invalidateQueries({ queryKey: [key] });
     invalidateShopQueries('["activity-offers"');
     invalidateShopQueries('["land-bids"');
-    onCancelled?.();
-  }, [cancelled, qc, onCancelled]);
+    onClose();
+  };
   const funding = useEthereumFunding({ account, free: view.send === null || view.send.kind === "fee-moved", refresh: () => void view.refresh() });
   const close = () => {
     if (!view.mustStayOpen) onClose();
   };
+  if (cancelled) return <ShopOfferCancelled onClose={end} />;
   if (trade.isError) return <ShopEthereumNotice reason="offer-unread" onRetry={() => void trade.refetch()} onClose={onClose} />;
   // A cancel waits for nobody, but this browser has to keep what it sends.
   if (view.historyBlocked && (view.send === null || (view.send.kind === "failed" && view.send.steps.every((step) => step.state === "waiting"))))
@@ -59,7 +62,6 @@ export function CancelEthereumOffer({ bid, item, onClose, onCancelled, env }: { 
         onClose={close}
       />
     );
-  if (cancelled) return null;
   return (
     <ShopCancelOffer
       item={item}

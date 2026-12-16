@@ -65,6 +65,7 @@ import plazaPinIcon from "./landbranch-assets/plaza-pin.svg";
 import roadLanesIcon from "./landbranch-assets/road-lanes.svg";
 import userIcon from "./landbranch-assets/user.svg";
 import { CancelEthereumOffer } from "../../market/components/CancelEthereumOffer";
+import { useCancelledOffers } from "../../market/store/cancelledOffers";
 import { EnsureQueryClient } from "../../market/components/kit";
 import { useEthereumPay, useSendsOnEthereum } from "../lib/useEthereumPay";
 import { useReadOnClose } from "../lib/useReadOnClose";
@@ -1257,6 +1258,7 @@ function BidList({
   // An email account cancels its own from its address, in a dialog that says what it costs.
   const pays = useSendsOnEthereum({ chainId, contractAddress });
   const [cancelling, setCancelling] = useState<Bid | null>(null);
+  const cancelled = useCancelledOffers();
   const rows: Bid[] = bids.data?.results ?? [];
   if (!rows.length) {
     if (bids.error) return failed ? <>{failed(bids.refetch)}</> : null;
@@ -1273,6 +1275,7 @@ function BidList({
           // While offers are locked a bidder can still withdraw, but nobody updates or accepts.
           const canUpdate = actions && isBidder && !bid.tradeId && !locked;
           const cancels = !actions && pays && isBidder && !!bid.tradeId;
+          const gone = cancels && cancelled.has(bid.tradeId!);
           const answer = !actions ? null : isSeller && !locked ? "Accept" : isBidder ? "Cancel" : null;
           return (
             <div key={bid.id} className="shop-landtoken__bid-row">
@@ -1306,7 +1309,8 @@ function BidList({
                       {answer}
                     </Link>
                   ) : null}
-                  {cancels ? (
+                  {gone ? <span className="shop-landtoken__stat-sub">Cancelled</span> : null}
+                  {cancels && !gone ? (
                     <Button size="sm" variant="secondary" onClick={() => setCancelling(bid)}>
                       Cancel
                     </Button>
@@ -1319,7 +1323,7 @@ function BidList({
       </div>
       {cancelling ? (
         <EnsureQueryClient>
-          <CancelEthereumOffer bid={cancelling} item={{ name, kind: landCategoryOf(contractAddress)?.category === "estate" ? "Estate" : "LAND" }} onClose={() => setCancelling(null)} onCancelled={() => setCancelling(null)} />
+          <CancelEthereumOffer bid={cancelling} item={{ name, kind: landCategoryOf(contractAddress)?.category === "estate" ? "Estate" : "LAND" }} onClose={() => setCancelling(null)} />
         </EnsureQueryClient>
       ) : null}
     </div>

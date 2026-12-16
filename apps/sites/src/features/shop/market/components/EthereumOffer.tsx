@@ -12,7 +12,7 @@ import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttem
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isShopApiError } from "@shop/api/client";
 import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
-import { invalidateShopQueries } from "@shop/discovery/queryCache";
+import { invalidateShopQueries, peekShopQuery } from "@shop/discovery/queryCache";
 import { landData } from "@shop/land/api";
 import { landCategoryOf } from "@shop/land/contracts";
 import { readEstateAsShown } from "@shop/land/estate";
@@ -26,17 +26,18 @@ import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { useManaRate } from "../../credits/hooks";
 import { useEthereumFunding } from "../../mana/useEthereumFunding";
-import { oneAtATime } from "../ethereum/lock";
+import { oneAtATime, TurnTakenError } from "../ethereum/lock";
 import { useEthereumPurchase, type EthereumPurchaseEnv, type EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import type { EthereumPurchase } from "../ethereum/venue";
 import { createBidTrade, postTrade, type TradeCreation } from "../lib/trades";
 import { dateInputMs, dateInputValue } from "../pages/tokenActionUi";
 import { DEFAULT_ETHEREUM_BID_DAYS } from "../purchase/bids";
-import { OfferStoppedError, sendAgain, sendEthereumOffer, type EthereumOfferEnd } from "../purchase/ethereumOffer";
+import { OfferRefusedError, OfferStoppedError, sendAgain, sendEthereumOffer, type EthereumOfferEnd } from "../purchase/ethereumOffer";
 import { readOpenOffers } from "../purchase/offerAllowance";
+import { useCancelledOffers } from "../store/cancelledOffers";
 import { CancelEthereumOffer } from "./CancelEthereumOffer";
 import { formatDate, LoadFailure, shortAddr, useShopProvider } from "./kit";
-import { manaInUsd, priceProblem, tomorrow, typedMana, type BidSubject } from "./OfferDialog";
+import { manaInUsd, priceProblem, roughly, tomorrow, typedMana, WALLETS_HREF, type BidSubject } from "./OfferDialog";
 
 const DAY = 86_400_000;
 /** How long the typing has to rest before the fee is worked out for what was typed. */
@@ -49,6 +50,9 @@ const CHANGED = "Your open offers changed, so nothing was sent. Check the amount
 type TokenSubject = BidSubject & { target: { tokenId: string } };
 type Stage = { kind: "form"; error?: string } | { kind: "busy"; text: string } | { kind: "unsure"; trade: TradeCreation; error?: string } | { kind: "sent" };
 
+/** Each opening of the dialog keeps the parcels it read to itself. */
+let openings = 0;
+
 /** `value`, once it has stayed the same for `ms`. */
 function useRested<T>(value: T, ms: number): T {
   const [rested, setRested] = useState(value);
@@ -60,14 +64,23 @@ function useRested<T>(value: T, ms: number): T {
 }
 
 function failureText(error: unknown): string {
-  if (error instanceof OfferStoppedError) return error.message;
+  if (error instanceof OfferStoppedError || error instanceof TurnTakenError) return error.message;
   // The node's own refusal says what is wrong with the offer.
-  if (isShopApiError(error) && error.status < 500) return error.status === 409 ? "You already have an offer on this. Nothing else was sent." : `${error.message} The offer wasn't sent.`;
-  return error instanceof Error && error.message ? error.message : "The offer couldn't be sent. Try again in a moment.";
+  if (error instanceof OfferRefusedError) return error.status === 409 ? "You already have an offer on this. Nothing else was sent." : `${error.message} The offer wasn't sent.`;
+  return error instanceof Error && error.message && !isShopApiError(error) ? error.message : "The offer couldn't be sent. Try again in a moment.";
 }
 
-/** The parcels an Estate is shown with, by the index: its offer is bound to them. */
-async function shownParcels(contractAddress: string, tokenId: string) {
+type Parcels = readonly { x: number; y: number }[];
+
+/** The parcels of the Estate's page under the dialog, as it shows them; null when it hasn't read them, as by a direct link. */
+function parcelsOnPage(contractAddress: string, tokenId: string): Parcels | null {
+  const page = peekShopQuery<Parameters<typeof landData>[0] | null>(["land-token", contractAddress.toLowerCase(), tokenId], Infinity);
+  const land = page ? landData(page) : null;
+  return land?.kind === "estate" ? land.parcels : null;
+}
+
+/** The parcels of an Estate, by the index, for a dialog opened before its page read them. */
+async function readParcels(contractAddress: string, tokenId: string): Promise<Parcels> {
   const row = (await shopClient().market.nfts({ contractAddress: contractAddress.toLowerCase(), tokenId, first: 1 })).data[0];
   const land = row ? landData(row) : null;
   if (land?.kind !== "estate") throw new Error("This Estate couldn't be read.");
@@ -77,6 +90,7 @@ async function shownParcels(contractAddress: string, tokenId: string) {
 export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, restMs = TYPING_REST_MS }: { subject: TokenSubject; isOwner: boolean; onClose(): void; now?: () => number; env?: EthereumPurchaseEnv; restMs?: number }) {
   const qc = useQueryClient();
   const { account } = useShopWallet();
+  const cancelled = useCancelledOffers();
   const { target } = subject;
   const chainId = target.chainId;
   const spender = latestOffChainMarketplace(chainId).address;
@@ -97,7 +111,20 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
   const openRead = { queryKey: ["open-offers", chainId, account], queryFn: () => readOpenOffers({ account: account!.toLowerCase(), chainId, spender }) };
   const open = useQuery({ ...openRead, enabled: !isOwner && !!account, staleTime: 30_000 });
   const estate = landCategoryOf(target.contractAddress)?.category === "estate";
-  const parcels = useQuery({ queryKey: ["offer-estate", target.contractAddress, target.tokenId], queryFn: () => shownParcels(target.contractAddress, target.tokenId), enabled: estate && !isOwner });
+  // The offer is for the parcels the buyer saw as the dialog opened, and no others: they are never read again while it is open.
+  const [onPage] = useState(() => (estate ? parcelsOnPage(target.contractAddress, target.tokenId) : null));
+  const [opening] = useState(() => ++openings);
+  const parcels = useQuery({
+    queryKey: ["offer-estate", target.contractAddress, target.tokenId, opening],
+    queryFn: () => readParcels(target.contractAddress, target.tokenId),
+    enabled: estate && !isOwner && onPage === null,
+    initialData: onPage ?? undefined,
+    staleTime: Infinity,
+    gcTime: 0,
+    refetchOnMount: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
   const creator = useProfile(subject.creator ?? null);
   const rate = useManaRate().data;
 
@@ -110,6 +137,8 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
   const expiresAtMs = dateInputMs(expiresAt);
   const invalidDate = !(expiresAtMs > now());
   const existing = mine.data?.results[0] ?? null;
+  // Cancelled on the chain, while the node still lists it: it takes no other offer on this until it knows.
+  const gone = !!existing?.tradeId && cancelled.has(existing.tradeId);
 
   const openWei = open.isSuccess ? open.data : null;
   const kind = landCategoryOf(target.contractAddress)?.category === "estate" ? "Estate" : landCategoryOf(target.contractAddress) ? "LAND" : "Token";
@@ -220,7 +249,10 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
       isOut: async () => (await qc.fetchQuery({ ...mineRead, staleTime: 0 })).total > 0,
       post: (signed) => postTrade(signed),
     }).then(finish, (error: unknown) => {
-      if (!closed.current!.signal.aborted) setStage({ kind: "unsure", trade, error: failureText(error) });
+      if (closed.current!.signal.aborted) return;
+      // Only the node's refusal of this very offer says that it isn't out.
+      if (error instanceof OfferRefusedError) return setStage({ kind: "form", error: failureText(error) });
+      setStage({ kind: "unsure", trade, error: error instanceof TurnTakenError ? error.message : "We couldn't check, so it may still be out. Try again in a moment." });
     });
   };
 
@@ -230,7 +262,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
     if (!view.mustStayOpen) onClose();
   };
 
-  if (cancelling) return <CancelEthereumOffer bid={cancelling} item={{ name: subject.name, kind, image: subject.image }} onClose={() => setCancelling(null)} onCancelled={() => setCancelling(null)} env={env} />;
+  if (cancelling) return <CancelEthereumOffer bid={cancelling} item={{ name: subject.name, kind, image: subject.image }} onClose={() => setCancelling(null)} env={env} />;
   if (funding.dialog) return funding.dialog;
   // The approval's own states: on its way, a fee that rose, turned down, not confirmed.
   if (view.send && (stage.kind !== "unsure" && stage.kind !== "sent"))
@@ -256,6 +288,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
     image: subject.image,
     rarity: cardRarity(subject.rarity),
     creator: creatorName ? { name: creatorName, picture: creator?.picture ?? undefined } : undefined,
+    detail: parcels.data ? `Estate · ${parcels.data.length} ${parcels.data.length === 1 ? "parcel" : "parcels"}` : undefined,
     ...(subject.price?.kind === "mana" ? { price: <ShopManaAmount wei={subject.price.wei} chainId={chainId} size={20} />, priceInUsd: manaInUsd(subject.price.wei, rate) } : {}),
   };
   const again = (onClick: () => void, label = "Try again") => (
@@ -278,7 +311,16 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
           }
         : isOwner
           ? { kind: "message", message: <p role="alert">You own {subject.name}, so you can&apos;t make an offer on it.</p> }
-          : existing
+          : existing && gone
+            ? {
+                kind: "message",
+                message: (
+                  <Alert tone="info" title="Your offer was cancelled" control={again(() => void mine.refetch(), "Check again")}>
+                    The Shop can take a few minutes to see it. After that you can make another one.
+                  </Alert>
+                ),
+              }
+            : existing
             ? {
                 kind: "message",
                 message: (
@@ -323,6 +365,11 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
                   </>
                 ),
                 busy,
+                // Every open offer can't be paid out of this balance: it can still go out, and says so.
+                beyondBalance:
+                  settled && total !== null && funds !== "checking" && funds.mana.balance !== null && funds.mana.balance >= amount && total > funds.mana.balance
+                    ? { total: roughly(total, "up"), balance: roughly(funds.mana.balance as ManaWei, "down"), getManaHref: WALLETS_HREF }
+                    : undefined,
                 amount: amount === null ? undefined : formatMana(amount, { group: true }),
                 approval:
                   pays && total !== null && amount !== null && openWei !== null

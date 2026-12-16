@@ -35,17 +35,16 @@ beforeEach(() => {
 
 async function mount() {
   const onClose = vi.fn();
-  const onCancelled = vi.fn();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const invalidated = vi.spyOn(client, "invalidateQueries");
   const tree = () => (
     <QueryClientProvider client={client}>
-      <CancelEthereumOffer bid={BID} item={{ name: "Parcel 1,2", kind: "LAND" }} onClose={onClose} onCancelled={() => onCancelled()} />
+      <CancelEthereumOffer bid={BID} item={{ name: "Parcel 1,2", kind: "LAND" }} onClose={onClose} />
     </QueryClientProvider>
   );
   const view = render(tree());
   await act(async () => {});
-  return { onClose, onCancelled, invalidated, update: () => view.rerender(tree()) };
+  return { onClose, invalidated, update: () => view.rerender(tree()) };
 }
 
 describe("CancelEthereumOffer", () => {
@@ -94,20 +93,22 @@ describe("CancelEthereumOffer", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it("should tell the page once, and read the offers again, when the chain says it is cancelled", async () => {
-    const { onCancelled, invalidated, update } = await mount();
-    expect(onCancelled).not.toHaveBeenCalled();
+  it("should say so when the chain says it is cancelled, and have the pages read again once it is closed", async () => {
+    const { onClose, invalidated, update } = await mount();
     show({ done: { kind: "cancelled", steps: [] } });
     update();
-    update();
-    expect(onCancelled).toHaveBeenCalledOnce();
+    expect(await screen.findByRole("dialog", { name: "Offer cancelled" })).toBeInTheDocument();
+    expect(invalidated).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(onClose).toHaveBeenCalledOnce();
     for (const key of ["bids-by-asset", "bids-by-address", "open-offers"]) expect(invalidated).toHaveBeenCalledWith({ queryKey: [key] });
   });
 
   it("should say that the seller took it first, and not that it was cancelled", async () => {
     show({ send: { kind: "failed", reason: "rejected", cause: "accepted", steps: [{ step: "cancel", state: "waiting" }] } });
-    const { onCancelled } = await mount();
+    await mount();
     expect(await screen.findByText(/The seller already accepted this offer/)).toBeInTheDocument();
-    expect(onCancelled).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog", { name: "Offer cancelled" })).not.toBeInTheDocument();
   });
 });

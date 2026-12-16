@@ -11,6 +11,17 @@ export class OfferStoppedError extends Error {
   override name = "OfferStoppedError";
 }
 
+/** The node answered and refused the offer: it isn't out. `status` is its answer's. */
+export class OfferRefusedError extends Error {
+  override name = "OfferRefusedError";
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 export type EthereumOfferSteps = {
   account: string;
   chainId: number;
@@ -53,13 +64,13 @@ export function sendEthereumOffer({ account, chainId, turn, closed, check, appro
   );
 }
 
-/** Posts a signed offer. An answer that refuses it is thrown; no answer leaves it unsure. */
+/** Posts a signed offer. An answer that refuses it throws `OfferRefusedError`; no answer leaves it unsure. */
 async function postOnce(trade: TradeCreation, post: EthereumOfferSteps["post"]): Promise<EthereumOfferEnd> {
   try {
     await post(trade);
     return { kind: "sent" };
   } catch (error) {
-    if (isShopApiError(error) && error.status >= 400 && error.status < 500) throw error;
+    if (isShopApiError(error) && error.status >= 400 && error.status < 500) throw new OfferRefusedError(error.message, error.status);
     return { kind: "unsure", trade };
   }
 }

@@ -9,6 +9,7 @@ import { Modal } from '../../components/Modal/Modal'
 import { ShopEthereumFundsCheck, type ShopEthereumFundsCheckProps } from './ShopEthereumFundsCheck'
 import { shopEthereumChecks } from './shopEthereumFunds'
 import type { ShopEthereumItem } from './ShopEthereumReview'
+import illustrationSuccess from './assets/modal/illustration-success.png'
 import dialog from './ShopBuyManaDialog.module.css'
 
 export type ShopCancelOfferProps = Omit<ShopEthereumFundsCheckProps, 'feeOnly' | 'onBuyMana'> & {
@@ -22,6 +23,27 @@ export type ShopCancelOfferProps = Omit<ShopEthereumFundsCheckProps, 'feeOnly' |
   /** While the confirmation is being sent: the button shows it, and nothing is confirmed twice. */
   busy?: boolean
   returnFocusRef?: RefObject<HTMLElement | null>
+}
+
+/** The end of it: the chain says that nobody can accept the offer any more. */
+export function ShopOfferCancelled({ onClose, returnFocusRef }: Pick<ShopCancelOfferProps, 'onClose' | 'returnFocusRef'>) {
+  return (
+    <Modal layout="titled" title="Offer cancelled" onClose={onClose} returnFocusRef={returnFocusRef}>
+      <div className={dialog.column} data-testid="offer-cancelled">
+        <div className={dialog.group}>
+          <img className={dialog.illustration} src={illustrationSuccess} alt="" width={60} height={60} />
+          <p className={dialog.lead} role="status">
+            Nobody can accept it any more. It can still show in the Shop for a few minutes.
+          </p>
+        </div>
+        <div className={dialog.action}>
+          <Button size="lg" className={dialog.wide} onClick={onClose}>
+            Done
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  )
 }
 
 /** The last look at an offer before it is cancelled. */

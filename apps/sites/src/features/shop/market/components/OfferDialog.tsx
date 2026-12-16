@@ -36,7 +36,7 @@ import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 
 const DAY = 86_400_000;
 /** The account's wallets, where it buys or moves MANA. */
-const WALLETS_HREF = "/account/wallets";
+export const WALLETS_HREF = "/account/wallets";
 
 const PHASE_TEXT: Record<BidPhase, string> = {
   approving: "Allowing the marketplace to take the MANA if your bid is accepted…",
@@ -92,7 +92,7 @@ export function priceProblem(text: string): string | undefined {
  * MANA to two decimals, "about" it when it has more. The total rounds up and the balance down, so a total over the balance
  * never reads as the smaller of the two.
  */
-function roughly(wei: ManaWei, to: "up" | "down"): string {
+export function roughly(wei: ManaWei, to: "up" | "down"): string {
   const exact = formatMana(wei, { group: true });
   const short = to === "up" ? formatManaPrice(wei) : formatMana(wei, { group: true, decimals: 2 });
   return exact === short ? exact : `about ${short}`;
