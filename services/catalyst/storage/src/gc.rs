@@ -678,6 +678,18 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
         "credits.name_routes.call_hash",
         "a CreditsManager custom external call digest",
     ),
+    (
+        "credits.name_routes.data_hash",
+        "the keccak256 of a custom external call's data",
+    ),
+    (
+        "credits.name_route_executions.tx_hash",
+        "a transaction hash",
+    ),
+    (
+        "credits.name_route_executions.data_hash",
+        "the keccak256 of a custom external call's data",
+    ),
     ("land_authz.authz_event.tx_hash", "a transaction hash"),
     (
         "credits.studio_budget_entries.request_hash",

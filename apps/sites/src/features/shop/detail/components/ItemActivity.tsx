@@ -179,7 +179,7 @@ function OwnersPanel({ contractAddress, itemId }: { contractAddress: string; ite
   );
 }
 
-function OffersPanel({ contractAddress, itemId, tokenId, network, bidHref }: { contractAddress: string; itemId: string; tokenId: string | null; network: "polygon" | "ethereum"; bidHref: string }) {
+function OffersPanel({ contractAddress, itemId, tokenId, network, bidHref, onMakeOffer }: { contractAddress: string; itemId: string; tokenId: string | null; network: "polygon" | "ethereum"; bidHref: string; onMakeOffer?: () => void }) {
   const [sort, setSort] = useState<ShopOfferSort>("highest");
   const [page, setPage] = useState(0);
   const navigate = useNavigate();
@@ -213,7 +213,8 @@ function OffersPanel({ contractAddress, itemId, tokenId, network, bidHref }: { c
       Link={ActivityLink}
       accountHref={accountHref}
       profiles={profiles}
-      onNavigate={navigate}
+      // Make an offer opens the page's offer dialog in place when it has one; the link still names the offer's route.
+      onNavigate={(href) => (href === bidHref && onMakeOffer ? onMakeOffer() : navigate(href))}
     />
   );
 }
@@ -230,6 +231,8 @@ export type ItemActivityProps = {
   network: "polygon" | "ethereum";
   viewer: string | null;
   bidHref: string;
+  /** Opens the page's offer dialog in place of following `bidHref`. */
+  onMakeOffer?: () => void;
   tab: ActivityTab;
   onTab(tab: ActivityTab): void;
   /** Whether the visitor can trade here (the Marketplace's `mana` audience): Listings and Offers then show beside Owners. */
@@ -250,7 +253,7 @@ export default function ItemActivity(props: ItemActivityProps) {
       ) : tab === "owners" ? (
         <OwnersPanel contractAddress={props.contractAddress} itemId={props.itemId} />
       ) : (
-        <OffersPanel contractAddress={props.contractAddress} itemId={props.itemId} tokenId={props.tokenId ?? null} network={props.network} bidHref={props.bidHref} />
+        <OffersPanel contractAddress={props.contractAddress} itemId={props.itemId} tokenId={props.tokenId ?? null} network={props.network} bidHref={props.bidHref} onMakeOffer={props.onMakeOffer} />
       )}
     </ShopItemActivity>
   );

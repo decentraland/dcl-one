@@ -40,6 +40,10 @@ and SQL has no presenter scope, projection abstains before provider inventory;
 unknown moderation or SQL remains an error. Existing presenter-only scopes still
 receive complete presenter repair.
 
+Before an initial projection exists, a signed `room_finished` recorded for the
+exact room and SID ends the corresponding start hint's initialization work.
+This leaves any established projection and its repair obligations intact.
+
 An authenticated `room_started` hint with an explicit SID different from a known
 SQL projection completes its metadata effect as not applicable. This hint has no
 participant proof to establish a successor, and different opaque SIDs do not

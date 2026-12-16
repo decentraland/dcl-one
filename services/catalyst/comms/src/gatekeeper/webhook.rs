@@ -417,22 +417,31 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
                         .as_ref()
                         .map(|proof| (proof, p.identity.as_str()))
                 });
-            // A start hint has no participant proof with which to replace an
-            // established incarnation. Its metadata effect is not applicable.
-            let unrelated_start = if matches!(event.kind, EventKind::RoomStarted)
+            // A start hint cannot replace a stored incarnation. Before the
+            // first projection, an exact signed finish ends initialization
+            // for that SID. It says nothing about provider room deletion.
+            let skip_start = if matches!(event.kind, EventKind::RoomStarted)
                 && receipt.session.is_none()
                 && let Some(sid) = sid.filter(|sid| !sid.is_empty())
             {
                 let mut tx = durable::begin(&state.pool).await?;
                 durable::lock_room(&mut tx, room).await?;
-                let different: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM social.room_metadata_projection WHERE room_name=$1 AND room_sid<>$2)")
-                    .bind(room).bind(sid).fetch_one(&mut *tx).await?;
+                let skip: bool = sqlx::query_scalar(
+                    "SELECT COALESCE(
+                        (SELECT room_sid <> $2 FROM social.room_metadata_projection WHERE room_name=$1),
+                        EXISTS(SELECT 1 FROM social.livekit_webhook_rooms WHERE room=$1 AND sid=$2 AND finished)
+                    )",
+                )
+                .bind(room)
+                .bind(sid)
+                .fetch_one(&mut *tx)
+                .await?;
                 tx.commit().await?;
-                different
+                skip
             } else {
                 false
             };
-            let updated = if unrelated_start {
+            let updated = if skip_start {
                 None
             } else {
                 super::moderation::maintenance::initialize_room(state, room, sid, joined).await?

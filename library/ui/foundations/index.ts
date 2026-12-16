@@ -10,5 +10,6 @@ export {
   GeneralCloseThick,
   GeneralFavoritesBlocked,
   GeneralGameplay,
-  GeneralPaste
+  GeneralPaste,
+  GeneralUser
 } from './icon-additions'
