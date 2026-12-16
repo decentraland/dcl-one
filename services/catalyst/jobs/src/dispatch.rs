@@ -110,6 +110,7 @@ impl Jobs {
                 None
             },
             fleet_wide,
+            awaiting_first_pass: leased,
             ..Default::default()
         }));
         routes.handlers.push(Handler {
@@ -308,7 +309,11 @@ impl Route {
     }
 
     fn enter_standby(&self, ctx: &JobContext) {
-        self.trace.lock().state = Some(super::JobState::Standby);
+        {
+            let mut trace = self.trace.lock();
+            trace.state = Some(super::JobState::Standby);
+            trace.awaiting_first_pass = true;
+        }
         self.refresh_parent_error(ctx);
     }
 
@@ -318,9 +323,9 @@ impl Route {
         };
         let outstanding = operations.iter().find_map(|handler| {
             let trace = handler.trace.lock();
-            // Keep pass history on the operation. Only lease errors are
-            // actionable here while another replica owns the work.
-            let error = if trace.state == Some(super::JobState::Standby) {
+            // The old error remains historical during startup jitter and
+            // while the first pass of a new lease is in flight.
+            let error = if trace.awaiting_first_pass {
                 trace.lease_error.as_ref()
             } else {
                 trace.last_error.as_ref()
@@ -441,6 +446,7 @@ impl Route {
         {
             let mut trace = self.trace.lock();
             trace.passes += 1;
+            trace.awaiting_first_pass = false;
             if trace.progress_version == version {
                 trace.progress = Some(outcome.to_owned());
             }
@@ -463,17 +469,20 @@ mod tests {
     use crate::LeaseSettings;
     use tokio::sync::mpsc::unbounded_channel;
 
-    #[test]
-    fn standby_keeps_pass_history_without_reporting_it_as_a_parent_failure() {
+    #[tokio::test]
+    async fn standby_keeps_pass_history_without_reporting_it_as_a_parent_failure() {
         let jobs = Jobs::new();
         let cfg = PeriodicCfg::every(Duration::from_secs(60));
-        for name in ["shared", "local"] {
-            jobs.register_delivery(name, cfg.clone(), |_| async { Ok(()) });
-        }
-        let mut routes = jobs.deliveries.lock();
-        routes.report_operations();
-        let shared = &routes.pending[0];
-        let local = &routes.pending[1];
+        jobs.register_delivery("shared", cfg.clone(), |_| async {
+            anyhow::bail!("new failure")
+        });
+        jobs.register_delivery("local", cfg, |_| async { Ok(()) });
+        let (shared, local) = {
+            let mut routes = jobs.deliveries.lock();
+            routes.report_operations();
+            let local = routes.pending.pop().unwrap();
+            (routes.pending.pop().unwrap(), local)
+        };
         let ctx = JobContext {
             cancel: jobs.root_token().child_token(),
             trace: Arc::default(),
@@ -502,6 +511,20 @@ mod tests {
         shared.trace.lock().lease_error = None;
         shared.enter_standby(&ctx);
         assert!(ctx.trace.lock().last_error.is_none());
+
+        // A sibling may finish between acquisition and the next shared pass.
+        shared.trace.lock().state = None;
+        shared.refresh_parent_error(&ctx);
+        assert!(ctx.trace.lock().last_error.is_none());
+        local.refresh_parent_error(&ctx);
+        assert!(ctx.trace.lock().last_error.is_none());
+        assert_eq!(shared.trace.lock().last_error.as_deref(), Some("failed"));
+
+        shared.run(ctx.clone(), None).await;
+        assert_eq!(
+            ctx.trace.lock().last_error.as_deref(),
+            Some("shared: new failure")
+        );
     }
 
     #[tokio::test(start_paused = true)]
