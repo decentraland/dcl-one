@@ -1262,7 +1262,11 @@ fn items_list(items: &[(&str, &str)], shop: &str) -> String {
 fn via(payload: &Value) -> String {
     payload["source"]
         .as_str()
-        .map(slack_label)
+        .map(|source| match source {
+            "in_world" => "In-world Shop".into(),
+            "mobile" => "Mobile".into(),
+            other => slack_label(other),
+        })
         .filter(|source| !source.is_empty())
         .map(|source| format!(" · via {source}"))
         .unwrap_or_default()
@@ -1540,6 +1544,11 @@ mod unit_tests {
 
     #[test]
     fn settled_purchases_share_a_message_and_name_only_what_settled() {
+        for (source, label) in [("in_world", "In-world Shop"), ("mobile", "Mobile")] {
+            let name = json!({"registeredName":"cool_name","lines":1,"source":source});
+            let text = settled_message(&[&name], SHOP);
+            assert!(text.contains("NAME @cool_name") && text.contains(&format!("via {label}")));
+        }
         let hash = format!("0x{}", "ab".repeat(32));
         let cart = json!({ "address": "0x02", "usdCents": 1230, "manaWei": "12345678900000000000", "txHash": hash, "chainId": 137,
             "recovered": false, "source": null, "lines": 2, "registeredName": null,

@@ -98,6 +98,46 @@ fn config_is_off_by_default_and_rejects_bad_origins_and_shared_destinations() {
 }
 
 #[test]
+fn checkout_labels_are_local_to_each_purchase_and_allowlisted() {
+    let s = config();
+    let mut web = event("web", 300);
+    let mut other = event("second", 301);
+    web.data["source"] = json!("website");
+    other.data["source"] = json!("in_world");
+    let group = cards::render(&s, &[web.clone(), other.clone()]);
+    let contexts: Vec<_> = group["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b["type"] == "context")
+        .map(|b| b["elements"][0]["text"].as_str().unwrap())
+        .collect();
+    assert!(contexts[0].contains(" ·  Web") && !contexts[0].contains("In-world"));
+    assert!(contexts[1].contains("In-world Shop") && !contexts[1].contains(" ·  Web"));
+    for (source, label) in [
+        ("client", "Client"),
+        ("mobile", "Mobile"),
+        ("website", "Web"),
+    ] {
+        other.data["source"] = json!(source);
+        let card = cards::render(&s, std::slice::from_ref(&other));
+        assert!(card["text"].as_str().unwrap().contains(label));
+    }
+    other.kind = "pack_credited".into();
+    other.data["source"] = json!("builder");
+    assert!(
+        cards::render(&s, std::slice::from_ref(&other))["text"]
+            .as_str()
+            .unwrap()
+            .contains("Builder")
+    );
+    other.data["source"] = json!("<!channel>");
+    let untrusted = cards::render(&s, std::slice::from_ref(&other));
+    other.data["source"] = Value::Null;
+    assert_eq!(untrusted, cards::render(&s, &[other]));
+}
+
+#[test]
 fn profile_links_use_the_account_not_the_display_name_and_cover_private_alerts() {
     let s = config();
     let mut e = event("one", 300);
@@ -253,6 +293,67 @@ async fn reserve(pool: &PgPool, s: &Settings, at: i64) -> Result<Vec<Event>> {
 }
 
 #[tokio::test]
+async fn a_trade_near_window_close_can_gain_payment_without_reopening_a_batch() {
+    let Some(db) = OwnDatabase::create("shop_sale_grace").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let s = config();
+    let at = Utc::now().timestamp();
+    ledger::start(pool, false, at - FRESH, 0).await.unwrap();
+    let mut raw = event("trade", at);
+    raw.data = json!({"sourceKind":"raw","method":"unknown","window":at,"width":300,"block":42,"index":1,"network":"matic"});
+    admit(pool, &s, &raw).await.unwrap();
+    assert!(reserve(pool, &s, at + 10).await.unwrap().is_empty());
+    // Replacing a lost proof with the same trade neither releases the
+    // pending card nor starts a second wait.
+    let original_due: i64 = sqlx::query_scalar("UPDATE credits.shop_activity SET canonical=NULL WHERE identity='trade' AND canonical IS NOT NULL RETURNING due")
+        .fetch_one(pool).await.unwrap();
+    admit(pool, &s, &raw).await.unwrap();
+    let restored_due: i64 = sqlx::query_scalar(
+        "SELECT due FROM credits.shop_activity WHERE identity='trade' AND canonical IS NOT NULL",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(restored_due, original_due);
+    assert!(reserve(pool, &s, at + 10).await.unwrap().is_empty());
+    let mut sale = event("trade", at);
+    sale.due = at + 300;
+    sale.data["sourceKind"] = json!("sale");
+    sale.data["window"] = json!(sale.due);
+    admit(pool, &s, &sale).await.unwrap();
+    let ready = reserve(pool, &s, at + 20).await.unwrap();
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].data["window"], at);
+    assert_eq!(ready[0].data["payment"], sale.data["payment"]);
+    admit(pool, &s, &raw).await.unwrap();
+    assert!(reserve(pool, &s, at + 30).await.unwrap().is_empty());
+
+    raw.identity = "raw-only".into();
+    raw.data.as_object_mut().unwrap().remove("block");
+    admit(pool, &s, &raw).await.unwrap();
+    let (observed, due): (i64, i64) =
+        sqlx::query_as("SELECT observed,due FROM credits.shop_activity WHERE identity='raw-only'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(due, observed + SALE_GRACE);
+    let fallback = reserve(pool, &s, due).await.unwrap();
+    assert_eq!(fallback.len(), 1);
+    assert_eq!(fallback[0].identity, "raw-only");
+    raw.identity = "old".into();
+    raw.occurred = at - FRESH + 40;
+    admit(pool, &s, &raw).await.unwrap();
+    let due: i64 = sqlx::query_scalar("SELECT due FROM credits.shop_activity WHERE identity='old'")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(due, at + 10);
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn activity_requires_settled_credit_evidence_and_resolves_local_names() {
     let Some(db) = OwnDatabase::create("shop_funding").await else {
         return;
@@ -291,7 +392,7 @@ async fn activity_requires_settled_credit_evidence_and_resolves_local_names() {
     sqlx::query("INSERT INTO content.active_pointers(pointer,entity_id,entity_type) VALUES($1,'profile-id','profile')").bind(ADDRESS).execute(pool).await.unwrap();
     chain::resolve(pool, &s).await.unwrap();
     assert_eq!(method().await.unwrap(), "unknown");
-    sqlx::query("INSERT INTO credits.authorizations(id,address,usd_cents,amount_wei,status,expires_at) VALUES($1,$2,500,40,'consumed',now())")
+    sqlx::query("INSERT INTO credits.authorizations(id,address,usd_cents,amount_wei,status,expires_at,source) VALUES($1,$2,500,40,'consumed',now(),'mobile')")
         .bind(&salt).bind(ADDRESS).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO credits.authorization_lines(authorization_id,position,quoted_cents,charged_cents,sale_kind,asset_kind,asset_chain_id,asset_contract,asset_item_id)
        VALUES($1,0,500,500,'primary_mint','wearable',137,$2,42)")
@@ -357,6 +458,7 @@ async fn activity_requires_settled_credit_evidence_and_resolves_local_names() {
             .unwrap();
             if value["profile"] == "Sky" {
                 assert_eq!(value["payment"], "50 Credits + 10 MANA");
+                assert_eq!(value["source"], "mobile");
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -364,6 +466,36 @@ async fn activity_requires_settled_credit_evidence_and_resolves_local_names() {
     })
     .await
     .unwrap();
+    // A cart can have two valid debits without a common checkout origin.
+    let other = format!("0x{:064x}", 9);
+    sqlx::query("INSERT INTO credits.usages(chain_id,block_number,log_index,contract,tx_hash,sender,credit_id,salt,credit_value,credit_expires_at,value_wei)
+        VALUES(137,123,2,$1,$2,$1,$3,$3,50,12345678,40)")
+        .bind(ADDRESS).bind(&hash).bind(&other).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO credits.usage_settlements(chain_id,block_number,log_index,authorization_id,address,kind,value_wei,debited_credits,tx_ref)
+        VALUES (137,123,2,$1,$2,'purchase',40,50,$3)")
+        .bind(&other).bind(ADDRESS).bind(&hash).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO credits.authorizations(id,address,usd_cents,amount_wei,status,expires_at,source) VALUES($1,$2,500,40,'consumed',now(),'website')")
+        .bind(&other).bind(ADDRESS).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO credits.authorization_lines(authorization_id,position,quoted_cents,charged_cents,sale_kind,asset_kind,asset_chain_id,asset_contract,asset_item_id,trade_id)
+        VALUES($1,0,500,500,'primary_mint','wearable',137,$2,42,$3)")
+        .bind(&other).bind(ADDRESS).bind(id.to_string()).execute(pool).await.unwrap();
+    let mut cart = e.clone();
+    cart.identity = "two-debits".into();
+    cart.data["signer"] = json!(ADDRESS);
+    cart.data["marketplace"] = json!(venue);
+    cart.data["signature"] = json!(digest);
+    cart.data["funding"]["salts"] = json!([salt, other]);
+    cart.data["funding"]["coverage"] = json!("80");
+    cart.data["lines"] = json!([e.data["lines"][0], e.data["lines"][0]]);
+    admit(pool, &s, &cart).await.unwrap();
+    chain::resolve(pool, &s).await.unwrap();
+    let mixed: Value =
+        sqlx::query_scalar("SELECT data FROM credits.shop_activity WHERE identity='two-debits'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(mixed["payment"], "100 Credits + 10 MANA");
+    assert!(mixed["source"].is_null());
     // The previously valid debit cannot be reused at another block,
     // even if the purchase itself and manager split remain unchanged.
     e.data["block"] = json!(124);
@@ -377,6 +509,7 @@ async fn activity_requires_settled_credit_evidence_and_resolves_local_names() {
     assert_eq!(pending["method"], "unknown");
     assert_eq!(pending["payment"], "Payment details unavailable");
     assert!(pending["address"].is_null() && pending["profile"].is_null());
+    assert!(pending["source"].is_null());
     assert!(pending["funding"].is_object());
     db.drop().await;
 }
@@ -2360,22 +2493,34 @@ async fn historical_overlap_survives_a_single_current_source_and_does_not_reopen
         .await
         .unwrap();
         assert_eq!(flags, (true, true, "unknown".into()));
-        let rows = reserve(pool, &s, at + 10 * i64::try_from(i).unwrap())
-            .await
-            .unwrap();
+        // Historical overlap cannot provide payment for the current trade.
+        let send_at = if lane == "raw" {
+            let observed: i64 =
+                sqlx::query_scalar("SELECT observed FROM credits.shop_activity WHERE identity=$1")
+                    .bind(&e.identity)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+            let due = observed + SALE_GRACE;
+            assert!(reserve(pool, &s, due - 1).await.unwrap().is_empty());
+            due
+        } else {
+            at
+        };
+        let rows = reserve(pool, &s, send_at).await.unwrap();
         assert_eq!(rows.len(), 1);
         delivery::finish(
             pool,
             &s,
             rows[0].batch.unwrap(),
-            at,
+            send_at,
             delivery::Outcome::Shadow,
         )
         .await
         .unwrap();
         e.data["block"] = json!(43);
         admit(pool, &s, &e).await.unwrap();
-        assert!(reserve(pool, &s, at + 20).await.unwrap().is_empty());
+        assert!(reserve(pool, &s, send_at + 20).await.unwrap().is_empty());
     }
     db.drop().await;
 }
