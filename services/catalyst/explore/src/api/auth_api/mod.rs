@@ -2345,7 +2345,11 @@ mod tests {
             .into_iter()
             .find(|job| job.name == "auth-api-socket-push")
             .unwrap();
-        assert_eq!(idle.passes, 0);
+        assert_eq!(idle.passes, 1);
+        assert!(
+            idle.progress
+                .is_some_and(|line| line.ends_with("no socket bindings"))
+        );
         let socket_router = crate::api::router(socket_state.clone());
         let http_router = crate::api::router(other_replica(&db).await);
         let endpoint = "/auth-api/socket.io/?EIO=4&transport=polling";

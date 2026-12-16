@@ -18,7 +18,7 @@ use super::{
     HttpOutcomeMessage, RelayJson, claim_outcome, create_request, get_request_v2, naive,
     now_micros, post_request_validation, submit_outcome,
 };
-use crate::jobs::{Jobs, PeriodicCfg};
+use crate::jobs::Jobs;
 use crate::shared::cors::{decentraland_cors, is_decentraland_origin};
 
 const SESSIONS: dcl_metrics::CounterFamily<0> = dcl_metrics::CounterFamily::new(
@@ -40,6 +40,7 @@ pub const SOCKET_FAMILIES: &[dcl_metrics::Descriptor] = &[SESSIONS.descriptor, E
 
 const PATH: &str = "/auth-api/socket.io/";
 const PUSH_INTERVAL: Duration = Duration::from_millis(500);
+const IDLE_CHECK: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub(crate) struct SocketBindings {
@@ -55,31 +56,22 @@ struct Binding {
 
 impl SocketBindings {
     pub(crate) fn spawn(&self, state: &AppState, jobs: &Jobs) {
-        let bound = self.bound.clone();
         let state = std::sync::Arc::downgrade(state);
-        jobs.spawn_periodic(
+        jobs.spawn_periodic_with_local_wake(
             "auth-api-socket-push",
-            PeriodicCfg::every(PUSH_INTERVAL),
+            PUSH_INTERVAL,
+            self.bound.clone(),
             move |ctx| {
                 let state = state.clone();
-                let bound = bound.clone();
                 async move {
-                    loop {
-                        let Some(app) = state.upgrade() else {
-                            return Ok(());
-                        };
-                        if !app.auth_sockets.bindings.is_empty() {
-                            app.auth_sockets.push(&app).await?;
-                            return Ok(());
-                        }
-                        drop(app);
-                        // notify_one retains a permit across the empty check.
-                        // Recheck after waking since the socket may already be gone.
-                        tokio::select! {
-                            _ = ctx.cancel.cancelled() => return Ok(()),
-                            _ = bound.notified() => {}
-                        }
+                    if let Some(app) = state.upgrade()
+                        && !app.auth_sockets.bindings.is_empty()
+                    {
+                        app.auth_sockets.push(&app).await?;
+                        return Ok(PUSH_INTERVAL);
                     }
+                    ctx.progress("no socket bindings");
+                    Ok(IDLE_CHECK)
                 }
             },
         );

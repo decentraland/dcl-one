@@ -123,7 +123,12 @@ async fn fold_if_needed(pool: &PgPool) -> Result<i64, sqlx::Error> {
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM shop.trades_count_deltas OFFSET 1)")
             .fetch_one(pool)
             .await?;
-    if dirty { fold(pool).await } else { Ok(0) }
+    if dirty {
+        fold(pool).await
+    } else {
+        dcl_metrics::counter!("catalyst_shop_trades_count_folded_deltas_total").increment(0);
+        Ok(0)
+    }
 }
 
 /// Folds the deltas into one row; returns the rows folded.
@@ -639,11 +644,19 @@ mod tests {
         let mut owner = pool.begin().await.unwrap();
         sqlx::query(LOCK_SQL).execute(&mut *owner).await.unwrap();
         run(&mut *owner, insert_trades("pending_", 3, true)).await;
+        let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
         assert_eq!(
             promptly("idle preflight", fold_if_needed(pool))
                 .await
                 .unwrap(),
             0
+        );
+        assert!(
+            handle
+                .render()
+                .contains("catalyst_shop_trades_count_folded_deltas_total 0")
         );
         owner.commit().await.unwrap();
         let before = exact(pool, "late commit").await;
