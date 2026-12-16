@@ -273,9 +273,7 @@ async fn raw_alias_lifecycles_match_source_rpc_json_audiences_and_restart_reads(
             if scenario == "explicit-end-restart-keeps-other-alias" {
                 use crate::comms::interfaces::SocialDirectory;
                 let directory = crate::comms_directory::Directory::new(pool.clone());
-                directory
-                    .community_voice_room_closed(crate::CommunityId::from_uuid(cid))
-                    .await;
+                directory.community_voice_rooms_closed().await;
                 check_read(&ctx, case, "media-closed-before-poll").await;
                 let before = trace.len();
                 collect(&ctx, &mut watchers, "media-closed-before-poll", &mut trace).await;

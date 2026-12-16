@@ -1,0 +1,66 @@
+// Why an account can't pay for something on Ethereum from its own address, before anything is sent, and what to do about
+// it. On the web modal with its title bar, in the Buy MANA dialog's look, as the other screens of that purchase.
+import type { RefObject } from 'react'
+import { Button } from '../../components/Button/Button'
+import { Modal } from '../../components/Modal/Modal'
+import { GeneralWarning } from '../../foundations/icons/general'
+import dialog from './ShopBuyManaDialog.module.css'
+
+export type ShopEthereumNoticeReason =
+  /** This browser can't read or keep what the account sent, so nothing can be sent from it. */
+  | 'history'
+  /** The listing couldn't be read. */
+  | 'listing-unread'
+  /** An Estate's parcels couldn't be read: what would be bought isn't known. */
+  | 'estate-unread'
+  /** The listing asks for something other than MANA, or its MANA price isn't known here. */
+  | 'not-in-mana'
+  /** Nothing an email account can buy here. */
+  | 'unsupported'
+  /** Paying on Ethereum was switched off, or the account's session ended. */
+  | 'off'
+
+export type ShopEthereumNoticeProps = {
+  reason: ShopEthereumNoticeReason
+  /** Read it again. Without it the notice only closes. */
+  onRetry?: () => void
+  onClose(): void
+  returnFocusRef?: RefObject<HTMLElement | null>
+}
+
+const TEXT: Record<ShopEthereumNoticeReason, string> = {
+  history:
+    "This browser can't keep track of your purchases, so nothing can be sent from it. Allow site data for this page, free up storage, or use another browser.",
+  'listing-unread': "This listing couldn't be read. It may have been sold or cancelled. Nothing was sent.",
+  'estate-unread': "We couldn't read this Estate's parcels to confirm what you are buying. Nothing was sent.",
+  'not-in-mana': "This listing isn't priced in MANA, so it can't be bought here.",
+  unsupported: "This listing can't be bought with an email account.",
+  off: "Paying on Ethereum with an email account isn't available right now. Nothing was sent."
+}
+
+/** A purchase on Ethereum that can't start, or can't go on. */
+export function ShopEthereumNotice({ reason, onRetry, onClose, returnFocusRef }: ShopEthereumNoticeProps) {
+  return (
+    <Modal layout="titled" title="Can't buy this here" onClose={onClose} returnFocusRef={returnFocusRef}>
+      <div className={dialog.column} data-testid="ethereum-notice" data-reason={reason}>
+        <div className={dialog.group}>
+          <GeneralWarning size={40} aria-hidden="true" focusable="false" />
+          <p className={dialog.lead} role="status">
+            {TEXT[reason]}
+          </p>
+        </div>
+        <div className={dialog.action}>
+          {onRetry ? (
+            <Button size="lg" className={dialog.wide} onClick={onRetry}>
+              Try again
+            </Button>
+          ) : null}
+          {/* "Done", not "Close": the title bar's close already has that name. */}
+          <Button size="lg" variant="secondary" className={dialog.wide} onClick={onClose}>
+            Done
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  )
+}

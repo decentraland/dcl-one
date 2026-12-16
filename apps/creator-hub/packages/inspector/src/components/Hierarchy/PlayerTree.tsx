@@ -2,13 +2,9 @@ import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
 
 import { useContextMenu, Item } from 'react-contexify';
 import { IoIosArrowDown, IoIosArrowForward } from 'react-icons/io';
-import { AiFillDelete as DeleteIcon } from 'react-icons/ai';
-import {
-  MdOutlineDriveFileRenameOutline as RenameIcon,
-  MdContentCopy as DuplicateIcon,
-} from 'react-icons/md';
 import { EditorHide, EditorShow } from '@dcl/one-ui';
 import { cx } from '../../lib/utils/cx';
+import { DeleteIcon, DuplicateIcon, RenameIcon } from '../Icons/ContextMenu';
 import type { Entity } from '@dcl/ecs';
 
 import { PLAYER } from '../../lib/sdk/tree';
