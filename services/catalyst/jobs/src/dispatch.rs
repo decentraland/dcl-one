@@ -618,6 +618,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lease_loss_interrupts_an_expiry_pass_and_reacquisition_restarts_it() {
+        let Some(pool) = catalyst_db::scratch::pool(4).await else {
+            return;
+        };
+        let settings = LeaseSettings {
+            namespace: format!("expiry-{}", uuid::Uuid::new_v4()),
+            poll: Duration::from_millis(100),
+            keepalive: Duration::from_secs(60),
+        };
+        let jobs = Jobs::with_leases(pool.clone(), settings.clone());
+        let peer = Arc::new(Leases::new(pool.clone(), settings));
+        let name = "opensea-cache-expiry";
+        let (tx, mut rx) = unbounded_channel();
+        jobs.register_expiry(
+            name,
+            PeriodicCfg::every(Duration::from_secs(3600)),
+            move |ctx| {
+                tx.send(ctx.cancel).unwrap();
+                std::future::pending()
+            },
+        );
+        jobs.start_expiry_dispatcher();
+        let leases = jobs.leases().unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let first = rx.recv().await.unwrap();
+            assert!(!first.is_cancelled());
+            sqlx::query("SELECT pg_terminate_backend($1,3000)")
+                .bind(leases.backend_pid().await.unwrap())
+                .execute(&pool)
+                .await
+                .unwrap();
+            // Hold the lease elsewhere before waking the old owner so standby
+            // remains observable even if it retries immediately.
+            let guard = peer.try_acquire(name).await.unwrap().unwrap();
+            leases.keepalive_once().await;
+            first.cancelled().await;
+            while jobs.expiry_reports()[0].state != crate::JobState::Standby {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let report = &jobs.expiry_reports()[0];
+            assert_eq!(report.passes, 0);
+            assert!(report.last_error.is_none());
+            guard.release().await;
+
+            // No completed pass or backoff should delay the next acquisition.
+            let second = rx.recv().await.unwrap();
+            assert!(!second.is_cancelled());
+            assert_eq!(jobs.expiry_reports()[0].passes, 0);
+        })
+        .await
+        .unwrap();
+        assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+    }
+
+    #[tokio::test]
     async fn expiry_respects_the_previous_workers_lease_during_rollout() {
         let Some(pool) = catalyst_db::scratch::pool(5).await else {
             return;
