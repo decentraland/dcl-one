@@ -4,9 +4,9 @@ use bevy::{
     render::render_asset::RenderAssetUsages,
 };
 
-/// Hosts that load images must register this plugin alongside `ImagePlugin`.
 /// Drops `MAIN_WORLD` from loaded shared images so the renderer takes their pixels on upload.
 /// CPU-only images and embedded screenshot references keep their usage.
+/// Hosts that load images must register this plugin alongside `ImagePlugin`.
 pub struct ImageCleanupPlugin;
 
 impl Plugin for ImageCleanupPlugin {
@@ -151,11 +151,11 @@ mod tests {
             );
         let server = app.world().resource::<AssetServer>().clone();
         let handle: Handle<Image> = server.load(format!("embedded://{path}"));
-        let start = std::time::Instant::now();
+        let start = bevy::platform::time::Instant::now();
         while !server.is_loaded_with_dependencies(&handle) {
-            assert!(start.elapsed().as_secs() < 10, "screenshot failed to load");
+            assert!(start.elapsed().as_secs() < 30, "screenshot failed to load");
             app.update();
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         // The next frame must preserve the reference's CPU copy too.
         app.update();

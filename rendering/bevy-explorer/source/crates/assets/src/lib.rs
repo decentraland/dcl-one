@@ -5,7 +5,8 @@ use bevy::{asset::io::embedded::EmbeddedAssetRegistry, prelude::*};
 mod cleanup;
 pub use cleanup::ImageCleanupPlugin;
 
-/// Embedded screenshot references and output directory relative to the working directory.
+/// Embedded screenshot references. Tests save captures under `assets/<this directory>`
+/// relative to the working directory.
 /// Keep this path in sync with the scene CI workflow.
 pub const SCREENSHOT_REFERENCE_DIR: &str = "images/screenshots";
 
