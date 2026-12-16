@@ -217,9 +217,12 @@ Start the same candidate with `--orchestrated --scene-host-sandbox require`. Wai
 `scene-host-sandbox` report, a scene tick and successful certificate verification on scene HTTPS
 and secure WebSocket requests. Record the digest, node image and kernel, runtime security
 profile, self-test report and scene results in the [scene node rollout issue](https://github.com/decentraland/dcl-one/issues/2781).
-Once the preflight passes, add `--scene-host-sandbox require` to the managed scene pod's
-`engine_args` in [pods.rs](../../services/catalyst/multiplayer/src/pods.rs). Repeat the preflight
-when the image digest, kernel, node image or runtime profile changes.
+Once the preflight passes, set `MULTIPLAYER_REQUIRE_SCENE_HOST_SANDBOX=true` on both replicas of
+the [multiplayer controller](../../services/catalyst/multiplayer/src/pods.rs). The setting defaults
+to false. It adds `--scene-host-sandbox require` to new engine pods. Wait for the controller
+rollout to finish, then verify the arguments and readiness of a newly hosted scene. Existing
+pods keep their original arguments even across container restarts. Repeat the preflight before
+changing the image digest, kernel, node image or runtime profile.
 
 For timing queries, image jobs now appear under `Bevy Explorer / CI` as `APIs + Sites / build (...)`;
 non-Linux package jobs use `Headless packages / build (...)`. Linux package compilation is the

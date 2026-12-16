@@ -70,6 +70,10 @@ pub struct Cli {
     #[arg(long, env = "MULTIPLAYER_SCENE_THREADS", default_value_t = 2, value_parser = clap::value_parser!(u16).range(1..=16))]
     pub scene_threads: u16,
 
+    /// Require Linux scene host confinement on new pods. Run the scene-node preflight first.
+    #[arg(long, env = "MULTIPLAYER_REQUIRE_SCENE_HOST_SANDBOX")]
+    pub require_scene_host_sandbox: bool,
+
     #[arg(
         long,
         env = "MULTIPLAYER_MEMORY_REQUEST", value_parser = quantity,

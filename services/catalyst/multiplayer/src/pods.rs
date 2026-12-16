@@ -103,6 +103,9 @@ impl PodTemplate {
             "--scene-threads".to_owned(),
             cli.scene_threads.to_string(),
         ];
+        if cli.require_scene_host_sandbox {
+            engine_args.extend(["--scene-host-sandbox".to_owned(), "require".to_owned()]);
+        }
         // Genesis City's realm, the node the controller reads `/about` from: content and signed
         // fetches name it, never the engine's `localhost:8000` default. It lists no scenes, and
         // an orchestrated engine loads none by distance.
@@ -698,6 +701,28 @@ mod tests {
             content_url: "https://node.example.org/content".into(),
             execution_id: "e".into(),
         }
+    }
+
+    #[test]
+    fn required_confinement_changes_only_the_engine_command() {
+        let cli = crate::config::tests::parse(&["--require-scene-host-sandbox"]).unwrap();
+        let spec = PodTemplate::from_cli(&cli)
+            .unwrap()
+            .pod(&assignment())
+            .spec
+            .unwrap();
+        let mut expected = PodTemplate::from_cli(&crate::config::tests::parse(&[]).unwrap())
+            .unwrap()
+            .pod(&assignment())
+            .spec
+            .unwrap();
+        let command = expected.containers[0].command.as_mut().unwrap();
+        let realm = command.iter().position(|arg| arg == "--realm").unwrap();
+        command.splice(
+            realm..realm,
+            ["--scene-host-sandbox".into(), "require".into()],
+        );
+        assert_eq!(spec, expected);
     }
 
     #[test]
