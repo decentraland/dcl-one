@@ -1771,10 +1771,7 @@ fn show_prop(
                 mesh.try_insert(DynamicSkinnedMeshBounds);
             }
             if let (Some(material), Some(base)) = (material, base) {
-                let blended = !matches!(
-                    base.alpha_mode,
-                    AlphaMode::Opaque | AlphaMode::Mask(_) | AlphaMode::AlphaToCoverage
-                );
+                let blended = !crate::drawn_opaque(base.alpha_mode);
                 let scene_material = params.prop_materials.get_or_add(
                     PropMatKey::new(material.id(), bounds.clone(), oob),
                     &mut params.scene_materials,
@@ -1784,8 +1781,8 @@ fn show_prop(
                 // before the material, so the scene material's own tag bits add to it
                 mesh.try_insert(MeshTag(tag));
                 insert_gltf_scene_material(&mut mesh, scene_material, &params.scene_materials);
-                // a blended mesh (flames, smoke) casts no shadow: the shadow pass would draw it
-                // again, whole, into every cascade
+                // Shadow maps have no partial coverage, so translucent flames and smoke
+                // would cast solid shadows.
                 if blended {
                     mesh.try_insert(NotShadowCaster);
                 }
