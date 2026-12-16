@@ -1,10 +1,10 @@
 From 0000000000000000000000000000000000000000
 Subject: Pace queued pipeline starts during world entry
-Date: 2026-12-15T13:53:30+00:00
+Date: 2026-12-16T15:05:00+00:00
 
 ---
 diff --git a/crates/bevy_render/src/render_resource/pipeline_cache.rs b/crates/bevy_render/src/render_resource/pipeline_cache.rs
-index e1149216eedb465f12a44f2865750cd2b18ea59f..c1705cff5d639722c84fc862b211e748f4fe011c 100644
+index 385458bbad4a6b4d88fb8296dce8b9298d1e45ea..31a5f32483acb4ab4e77c1c63e43f64cb871bf7f 100644
 --- a/crates/bevy_render/src/render_resource/pipeline_cache.rs
 +++ b/crates/bevy_render/src/render_resource/pipeline_cache.rs
 @@ -12,8 +12,10 @@ use bevy_ecs::{
@@ -67,7 +67,7 @@ index e1149216eedb465f12a44f2865750cd2b18ea59f..c1705cff5d639722c84fc862b211e748
                  entry.insert(Arc::new(WgpuWrapper::new(shader_module)))
              }
          };
-@@ -572,11 +575,16 @@ impl LayoutCache {
+@@ -572,6 +575,11 @@ impl LayoutCache {
  }
  
  pub trait PipelineCompilationHandler: Send + Sync + 'static {
@@ -79,12 +79,6 @@ index e1149216eedb465f12a44f2865750cd2b18ea59f..c1705cff5d639722c84fc862b211e748
      fn precreate_render_pipeline<'a>(
          &self,
          device: &'a RenderDevice,
-         desc: &'a RawRenderPipelineDescriptor,
--    ) -> BoxedFuture<'a, ()>;
-+    ) -> BoxedFuture<'a, Result<(), PipelineCacheError>>;
- }
- 
- #[derive(Default, Clone)]
 @@ -611,6 +619,7 @@ pub struct PipelineCache {
      shader_cache: Arc<Mutex<ShaderCache>>,
      device: RenderDevice,
@@ -122,12 +116,12 @@ index e1149216eedb465f12a44f2865750cd2b18ea59f..c1705cff5d639722c84fc862b211e748
                  {
                      pipeline_compilation_handler
                          .precreate_render_pipeline(&device, &descriptor)
--                        .await
+-                        .await?
 +                        .await?;
                  }
  
                  Ok(Pipeline::RenderPipeline(
-@@ -1073,25 +1091,85 @@ impl PipelineCache {
+@@ -1073,25 +1091,81 @@ impl PipelineCache {
      ///
      /// [`RenderSet::Render`]: crate::RenderSet::Render
      pub fn process_queue(&mut self) {
@@ -154,21 +148,17 @@ index e1149216eedb465f12a44f2865750cd2b18ea59f..c1705cff5d639722c84fc862b211e748
 +            .get_or_insert_with(|| Box::new(PipelinePacing::new(frame_target)))
 +            .frame_target = frame_target;
 +    }
- 
--        for id in waiting_pipelines {
--            self.process_pipeline(&mut pipelines[id], id);
++
 +    /// Deferred starts and the oldest wait, or None outside the pacing window.
 +    pub fn pipeline_wait(&self) -> Option<PipelineWait> {
 +        self.pacing.as_ref().map(|p| PipelineWait {
 +            deferred: p.deferred.len(),
-+            oldest: p
-+                .deferred
-+                .values()
-+                .min()
-+                .map_or(Duration::ZERO, Instant::elapsed),
++            oldest: p.oldest.map_or(Duration::ZERO, |at| at.elapsed()),
 +        })
 +    }
-+
+ 
+-        for id in waiting_pipelines {
+-            self.process_pipeline(&mut pipelines[id], id);
 +    fn register_new_pipelines(&mut self) {
 +        let mut new = self
 +            .new_pipelines
@@ -228,18 +218,7 @@ index e1149216eedb465f12a44f2865750cd2b18ea59f..c1705cff5d639722c84fc862b211e748
          self.pipelines = pipelines;
      }
  
-@@ -1132,6 +1210,10 @@ impl PipelineCache {
-                     error!("failed to process shader:\n{}", error_detail);
-                     return;
-                 }
-+                PipelineCacheError::RenderPipelineRejected(reason) => {
-+                    error!("device rejected render pipeline {id}: {reason}");
-+                    return;
-+                }
-                 PipelineCacheError::CreateShaderModule(description) => {
-                     error!("failed to create shader module: {}", description);
-                     return;
-@@ -1146,7 +1228,13 @@ impl PipelineCache {
+@@ -1150,7 +1224,13 @@ impl PipelineCache {
      }
  
      pub(crate) fn process_pipeline_queue_system(mut cache: ResMut<Self>) {
@@ -254,18 +233,9 @@ index e1149216eedb465f12a44f2865750cd2b18ea59f..c1705cff5d639722c84fc862b211e748
      }
  
      pub(crate) fn extract_shaders(
-@@ -1216,6 +1304,8 @@ pub enum PipelineCacheError {
-     ShaderImportNotYetAvailable,
-     #[error("Could not create shader module: {0}")]
-     CreateShaderModule(String),
-+    #[error("The device rejected the render pipeline: {0}")]
-+    RenderPipelineRejected(String),
- }
- 
- // TODO: This needs to be kept up to date with the capabilities in the `create_validator` function in wgpu-core
-@@ -1314,3 +1404,303 @@ fn get_capabilities(features: Features, downlevel: DownlevelFlags) -> Capabiliti
- 
-     capabilities
+@@ -1403,3 +1483,302 @@ mod pipeline_rejection {
+         assert!(cache.get_render_pipeline(id).is_none());
+     }
  }
 +
 +/// Snapshot of pipeline starts held back by the frame budget.
@@ -279,6 +249,8 @@ index e1149216eedb465f12a44f2865750cd2b18ea59f..c1705cff5d639722c84fc862b211e748
 +    frame_target: Duration,
 +    saw_burst: bool,
 +    deferred: HashMap<usize, Instant>,
++    scratch: HashMap<usize, Instant>,
++    oldest: Option<Instant>,
 +}
 +
 +impl PipelinePacing {
@@ -292,6 +264,8 @@ index e1149216eedb465f12a44f2865750cd2b18ea59f..c1705cff5d639722c84fc862b211e748
 +            frame_target,
 +            saw_burst: false,
 +            deferred: default(),
++            scratch: default(),
++            oldest: None,
 +        }
 +    }
 +
@@ -321,10 +295,15 @@ index e1149216eedb465f12a44f2865750cd2b18ea59f..c1705cff5d639722c84fc862b211e748
 +            age,
 +            pending,
 +        );
-+        self.deferred = ids[count..]
-+            .iter()
-+            .map(|&id| (id, self.deferred.get(&id).copied().unwrap_or(now)))
-+            .collect();
++        // Sorted by first deferral, so diagnostics need no additional scan.
++        let waiting = &ids[count..];
++        self.scratch.clear();
++        for &id in waiting {
++            let since = self.deferred.get(&id).copied().unwrap_or(now);
++            self.scratch.insert(id, since);
++        }
++        mem::swap(&mut self.deferred, &mut self.scratch);
++        self.oldest = waiting.first().map(|id| self.deferred[id]);
 +        count
 +    }
 +}
@@ -443,28 +422,18 @@ index e1149216eedb465f12a44f2865750cd2b18ea59f..c1705cff5d639722c84fc862b211e748
 +        let mut next = [1, 4, 3];
 +        pacing.select(&mut next, now + Duration::from_millis(10), 20, |_| 100.0);
 +        assert_eq!(next.last(), Some(&1));
++        assert_eq!(pacing.oldest, Some(now));
++        assert!(!pacing.deferred.contains_key(&2));
 +        pacing.started -= Duration::from_secs(60);
 +        assert!(!pacing.finished());
 +        let mut backlog = [0; 32];
 +        assert_eq!(pacing.select(&mut backlog, Instant::now(), 0, |_| 0.0), 8);
 +        pacing.select(&mut [], Instant::now(), 0, |_| 0.0);
 +        assert!(pacing.finished());
++        assert!(pacing.oldest.is_none());
 +    }
 +
-+    struct Reject;
-+    impl PipelineCompilationHandler for Reject {
-+        fn precreate_render_pipeline<'a>(
-+            &self,
-+            _: &'a RenderDevice,
-+            _: &'a RawRenderPipelineDescriptor,
-+        ) -> BoxedFuture<'a, Result<(), PipelineCacheError>> {
-+            Box::pin(async {
-+                Err(PipelineCacheError::RenderPipelineRejected(
-+                    "test rejection".into(),
-+                ))
-+            })
-+        }
-+    }
++    use super::pipeline_rejection::Reject;
 +
 +    #[test]
 +    fn deferred_blits_retries_and_rejections_survive_paced_frames() {

@@ -102,10 +102,14 @@ publish()
 ;(function () {
   let shown = false
   let renderCrashed = false
-  window.__setShaderCompiling = (on) => {
-    if (on && renderCrashed) return
+  let deferredStarts = false
+  function refreshIndicator() {
     const el = document.getElementById('shader-compiling')
-    if (el) el.style.display = on ? 'flex' : 'none'
+    if (el) el.style.display = deferredStarts && !renderCrashed ? 'flex' : 'none'
+  }
+  window.__setShaderCompiling = (on) => {
+    deferredStarts = on
+    refreshIndicator()
   }
 
   // Set when the crash came from the FLOOD detector: there the heartbeat never stopped, so
@@ -163,10 +167,10 @@ publish()
   function crash(err, source, latch, endsRun) {
     // the engine ended its own run (an `AppExit`: the benchmark autopilot), so its frames stopping is no crash
     if (window.__engineExited) return
-    // A worker error alone can be recoverable. Ignore late relay messages after a fatal crash.
-    if (source === 'gpu' || source === 'panic' || source === 'render worker' || source === 'runtime') {
+    // The render worker already clears deferred starts on device loss.
+    if (source === 'panic' || source === 'render worker' || source === 'runtime') {
       renderCrashed = true
-      window.__setShaderCompiling?.(false)
+      refreshIndicator()
     }
     if (shown) return
     shown = true
@@ -192,6 +196,7 @@ publish()
   function rearm() {
     shown = false
     renderCrashed = false
+    refreshIndicator()
     floodLatched = false
     lastError = null
     lastBeat = nowMs()

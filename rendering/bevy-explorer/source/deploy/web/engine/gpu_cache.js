@@ -11,8 +11,8 @@ function updateCompiling() {
   globalThis.__setShaderCompiling?.(busy);
 }
 
-globalThis.setDeferredPipelines = count => {
-  deferredPipelines = count;
+globalThis.setDeferredPipelines = deferred => {
+  deferredPipelines = deferred;
   updateCompiling();
 };
 
@@ -250,7 +250,7 @@ function armDeviceLost(device) {
       globalThis.pendingAsyncPipelineCount = 0;
       updateCompiling();
     }
-    if (!device.__gpu_active || info.reason === "destroyed") return; // deliberate teardown, not a fault
+    if (gpuSessionState.device !== device || !device.__gpu_active || info.reason === "destroyed") return; // deliberate teardown, not a fault
     console.error(`${GPU_FATAL_PREFIX} WebGPU device lost (${info.reason}): ${info.message}`);
   });
 }
@@ -259,7 +259,7 @@ function patchWebgpuAdapter(fakeAsync) {
   const originalRequestDevice = GPUAdapter.prototype.requestDevice;
   GPUAdapter.prototype.requestDevice = async function (descriptor) {
     const jsonDescriptor = JSON.stringify(descriptor || {});
-    if (!gpuSessionState.device?.__gpu_lost && gpuSessionState.deviceDescriptor === jsonDescriptor) {
+    if (gpuSessionState.device && !gpuSessionState.device.__gpu_lost && gpuSessionState.deviceDescriptor === jsonDescriptor) {
       console.log("[GPU Cache] using precached device");
       gpuSessionState.device.__gpu_active = true;
       return gpuSessionState.device;

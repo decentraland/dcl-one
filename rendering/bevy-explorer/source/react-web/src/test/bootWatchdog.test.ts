@@ -135,21 +135,25 @@ beforeEach(() => {
 })
 
 describe('a crash the watchdog confirms', () => {
-  it('ignores queued compiler updates after a fatal GPU error', () => {
+  it.each([true, false])('restores the latest deferred-start state (%s) after recovery', (stillDeferred) => {
     page.__perfStream = { crash: vi.fn() }
+    const host = vi.fn()
+    page.__onEngineCrash = host
     const indicator = document.createElement('div')
     indicator.id = 'shader-compiling'
     document.body.append(indicator)
     try {
       page.__setShaderCompiling?.(true)
       expect(indicator.style.display).toBe('flex')
-      console.error('[gpu fatal] the WebGPU device was lost')
-      page.__setShaderCompiling?.(true)
+      page.__engineHeartbeat?.()
+      page.reportEngineError?.('rendering interrupted', 'render worker')
+      ticksUntil(() => host.mock.calls.length > 0)
       expect(indicator.style.display).toBe('none')
+      if (!stillDeferred) page.__setShaderCompiling?.(false)
       page.__rearmCrashWatchdog?.()
-      page.__setShaderCompiling?.(true)
-      expect(indicator.style.display).toBe('flex')
+      expect(indicator.style.display).toBe(stillDeferred ? 'flex' : 'none')
     } finally {
+      page.__setShaderCompiling?.(false)
       indicator.remove()
     }
   })

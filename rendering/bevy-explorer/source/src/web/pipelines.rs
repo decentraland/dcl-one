@@ -21,6 +21,7 @@ impl Plugin for PipelinePacingPlugin {
     fn build(&self, app: &mut App) {
         let stats = PacingStats::default();
         app.insert_resource(stats.clone())
+            .register_diagnostic(Diagnostic::new(ACTIVE))
             .register_diagnostic(Diagnostic::new(DEFERRED))
             .register_diagnostic(Diagnostic::new(OLDEST).with_suffix("ms"))
             .add_systems(Update, record)
@@ -96,20 +97,22 @@ fn report(cache: Res<PipelineCache>, stats: Res<PacingStats>) {
         wait.map_or(0, |w| w.oldest.as_millis() as usize),
         Ordering::Relaxed,
     );
-    stats.0.active.store(active, Ordering::Release);
+    stats.0.active.store(active, Ordering::Relaxed);
 }
 
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/pipeline_state")]
 struct PipelineState;
 
+const ACTIVE: DiagnosticPath = DiagnosticPath::const_new("render/pipeline_pacing_active");
 const DEFERRED: DiagnosticPath = DiagnosticPath::const_new("render/pipeline_deferred");
 const OLDEST: DiagnosticPath = DiagnosticPath::const_new("render/pipeline_oldest_ms");
 
 // Copy the render snapshot into diagnostics, including a final zero on exit.
 fn record(stats: Res<PacingStats>, mut diagnostics: Diagnostics, mut was_active: Local<bool>) {
-    let active = stats.0.active.load(Ordering::Acquire);
+    let active = stats.0.active.load(Ordering::Relaxed);
     if active || *was_active {
+        diagnostics.add_measurement(&ACTIVE, || u8::from(active) as f64);
         diagnostics.add_measurement(&DEFERRED, || {
             stats.0.deferred.load(Ordering::Relaxed) as f64
         });
@@ -120,7 +123,6 @@ fn record(stats: Res<PacingStats>, mut diagnostics: Diagnostics, mut was_active:
 
 fn pipeline_state(
     mut input: ConsoleCommand<PipelineState>,
-    stats: Res<PacingStats>,
     diagnostics: Res<DiagnosticsStore>,
     updates: Res<SceneUpdates>,
 ) {
@@ -133,7 +135,7 @@ fn pipeline_state(
         };
         input.reply_ok(
             serde_json::json!({
-                "active": stats.0.active.load(Ordering::Acquire),
+                "active": value(&ACTIVE) != 0,
                 "targetMs": updates.frame_target.unwrap_or(UNCAPPED_FRAME).as_secs_f64() * 1000.0,
                 "deferred": value(&DEFERRED),
                 "oldestMs": value(&OLDEST)

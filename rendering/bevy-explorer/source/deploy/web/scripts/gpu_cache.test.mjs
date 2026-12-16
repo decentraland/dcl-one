@@ -202,28 +202,33 @@ test('same-descriptor replacement keeps the cache and restores deferred starts',
   globalThis.setDeferredPipelines(0);
 });
 
-test('pipeline requests spanning or following device loss leave no backlog', async t => {
-  const device = await new GPUAdapter().requestDevice({});
+test('a lost device cannot populate the replacement cache or change its pending count', async t => {
+  const old = await new GPUAdapter().requestDevice({});
   let finish;
-  t.mock.method(device, 'createRenderPipelineAsync', () => new Promise(resolve => { finish = resolve; }));
+  t.mock.method(old, 'createRenderPipelineAsync', () => new Promise(resolve => { finish = resolve; }));
   function start(label) {
     globalThis.allowADummyPipeline();
-    device.createRenderPipeline({ label });
+    old.createRenderPipeline({ label });
     return globalThis.waitForPipelines();
   }
   changes.length = 0;
+  t.after(() => globalThis.setDeferredPipelines(0));
   const pending = start('before loss');
-  assert.equal(globalThis.pipelineBacklog(), 1);
+  assert.equal(globalThis.pendingAsyncPipelineCount, 1);
   loseDevice({ reason: 'destroyed' });
-  await delay(0);
-  finish({});
-  await pending;
+  await Promise.resolve();
+  assert.equal(globalThis.pendingAsyncPipelineCount, 0);
   globalThis.setDeferredPipelines(1);
+  assert.deepEqual(changes, []);
+  const replacement = await new GPUAdapter().requestDevice({});
+  assert.deepEqual(changes, [true]);
+  const stale = {};
+  finish(stale);
+  await pending;
+  assert.notEqual(replacement.createRenderPipeline({ label: 'before loss' }), stale);
   const late = start('after loss');
-  assert.equal(globalThis.pipelineBacklog(), 0);
+  assert.equal(globalThis.pendingAsyncPipelineCount, 0);
   finish({});
   await late;
-  await delay(0);
-  assert.equal(globalThis.pipelineBacklog(), 0);
-  assert.deepEqual(changes, []);
+  assert.equal(globalThis.pendingAsyncPipelineCount, 0);
 });
