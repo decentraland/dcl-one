@@ -233,7 +233,7 @@ fn validate_event_schema(
                 .unwrap_or(path);
             let asset_base = settings.events_asset_base_url.trim_end_matches('/');
             if path == crate::node_assets::DEFAULT_EVENT_IMAGE
-                && crate::Settings::parse_public_base(asset_base).is_none()
+                && settings.configured_public_base.is_none()
             {
                 // The schema accepts a null poster. Authoring still checks the original asset.
                 relative_defaults.push(field);
@@ -2822,10 +2822,23 @@ mod tests {
         assert_eq!(created["data"]["image"], bundle);
         assert_eq!(created["data"]["image_vertical"], bundle);
         let id = created["data"]["id"].as_str().unwrap();
+        let path = format!("/events/api/events/{id}");
+        let (status, rejected) = call(
+            &app,
+            "PATCH",
+            &path,
+            Some("signed"),
+            Some(json!({"name":42})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+        assert_eq!(rejected["error"], validate::GATSBY_INVALID_DATA);
+        assert_eq!(rejected["data"]["body"]["image"], bundle);
+        assert_eq!(rejected["data"]["body"]["image_vertical"], bundle);
         let (status, moved) = call(
             &app,
             "PATCH",
-            &format!("/events/api/events/{id}"),
+            &path,
             Some("signed"),
             Some(json!({"world":false,"server":null})),
         )
