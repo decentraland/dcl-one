@@ -73,7 +73,9 @@ struct Check {
 
 impl LazyRevision {
     /// Register once during startup. The owning domain supplies a static
-    /// scalar SQL expression, just as for an eager cache.
+    /// scalar SQL expression, just as for an eager cache. Repeating the same
+    /// registration is safe. A different source or job registry is a startup
+    /// error because the signal remains bound to its original listener.
     pub fn watch(&self, jobs: &Jobs, pool: &PgPool, topic: &'static str, expression: &'static str) {
         let source = self.source.get_or_init(|| LazySource {
             pool: pool.clone(),
@@ -83,10 +85,11 @@ impl LazyRevision {
             checked: Default::default(),
             metrics: PeriodicJob::new(&format!("lazy-cache-probe-{topic}")),
         });
-        debug_assert!(
+        assert!(
             source.topic == topic
                 && source.expression == expression
-                && std::ptr::eq(source.pool.options(), pool.options()),
+                && std::ptr::eq(source.pool.options(), pool.options())
+                && jobs.owns_cache_signal(topic, &source.signal),
             "a display cache must have one revision source"
         );
     }

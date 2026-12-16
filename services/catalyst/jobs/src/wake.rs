@@ -155,6 +155,19 @@ impl Jobs {
         self.wakes.subscribers.subscribe(&[topic])
     }
 
+    pub(super) fn owns_cache_signal(&self, topic: &str, signal: &Arc<Notify>) -> bool {
+        self.wakes
+            .subscribers
+            .0
+            .lock()
+            .get(topic)
+            .is_some_and(|subscribers| {
+                subscribers
+                    .iter()
+                    .any(|subscriber| std::ptr::eq(subscriber.as_ptr(), Arc::as_ptr(signal)))
+            })
+    }
+
     /// A request consumes the pending permit. No observer or timer is needed.
     pub(super) fn lazy_signal(&self, topic: &'static str) -> Arc<Notify> {
         let signal = self.cache_signal(topic);
@@ -286,6 +299,26 @@ pub(super) async fn wait(
 mod tests {
     use super::*;
     use tokio::sync::mpsc::unbounded_channel;
+
+    #[tokio::test]
+    async fn repeated_lazy_watch_reuses_the_same_subscription() {
+        let pool = PgPoolOptions::new().connect_lazy_with(Default::default());
+        let jobs = Jobs::new();
+        let revision = crate::shared_cache::LazyRevision::default();
+        revision.watch(&jobs, &pool, "lazy", "42::bigint");
+        revision.watch(&jobs, &pool.clone(), "lazy", "42::bigint");
+        assert_eq!(jobs.wakes.subscribers.0.lock()["lazy"].len(), 1);
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "a display cache must have one revision source")]
+    async fn lazy_watch_rejects_a_different_jobs_registry() {
+        let pool = PgPoolOptions::new().connect_lazy_with(Default::default());
+        let revision = crate::shared_cache::LazyRevision::default();
+        let first = Jobs::new();
+        revision.watch(&first, &pool, "lazy", "42::bigint");
+        revision.watch(&Jobs::new(), &pool, "lazy", "42::bigint");
+    }
 
     #[tokio::test]
     async fn lazy_notifications_and_recovery_only_read_on_demand() {
