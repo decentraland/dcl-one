@@ -17,7 +17,6 @@ export function showConnectionError(body: string = CONNECTION_ERROR.body, signal
       { id: 'exit', label: 'Exit', variant: 'secondary' as const },
       { id: 'retry', label: 'Retry' }
     ],
-    actionsEqual: true,
     signal
   }).then((choice) => {
     if (choice === 'exit') exitApplication()

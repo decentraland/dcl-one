@@ -1408,8 +1408,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     shop::coupons::favorites::spawn_job(&market, config.shop.shop_base_url.clone(), &jobs);
     explore
         .live
-        .set_participants(Arc::new(adapters::CommsParticipants(
-            comms_stage.gatekeeper.clone(),
+        .set_population(Arc::new(adapters::CommsPopulation::new(
+            comms_stage.archipelago.statistics.population(),
         )));
     social
         .communities
@@ -1633,14 +1633,14 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                  development only, never a readiness signal"
             );
             worker::serve_unsynced(&config, &sync_status);
-            worker::spawn_deleter_drain(&jobs, pool.clone());
+            worker::spawn_deleter_drain(&jobs, pool.clone()).await;
             None
         }
         None => {
             tracing::info!(
                 "SYNC_ENABLED=false: no sync worker; the node reports the sync leader's state from the database, Bootstrapping until one has written it"
             );
-            worker::spawn_deleter_drain(&jobs, pool.clone());
+            worker::spawn_deleter_drain(&jobs, pool.clone()).await;
             None
         }
     };

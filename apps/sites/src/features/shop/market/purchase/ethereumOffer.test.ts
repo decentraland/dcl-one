@@ -63,7 +63,9 @@ describe("sendEthereumOffer", () => {
   });
 
   it.each([
+    ["while its first check is read", "check", ["approve", "sign", "post"]],
     ["while the approval is on its way", "approve", ["sign", "post"]],
+    ["while the allowance is read", "covered", ["sign", "post"]],
     ["while it is signed", "sign", ["post"]],
   ] as const)("should go no further once the dialog closed %s", async (_when, during, never) => {
     const { all, did, close } = steps();
@@ -89,6 +91,17 @@ describe("sendEthereumOffer", () => {
 });
 
 describe("sendAgain", () => {
+  it("should post nothing when the dialog closed while it was looked for, as another tab may have the turn by then", async () => {
+    const { all, did, close } = steps();
+    let found!: (out: boolean) => void;
+    const again = sendAgain({ ...all, trade: TRADE, isOut: () => new Promise<boolean>((resolve) => (found = resolve)) });
+    await vi.waitFor(() => expect(found).toBeDefined());
+    close();
+    found(false);
+    await expect(again).rejects.toThrow("closed");
+    expect(did).toEqual(["turn", "turn ends"]);
+  });
+
   const again = (isOut: boolean, post = vi.fn(async () => ({}))) => {
     const { all, did } = steps();
     return { post, did, end: sendAgain({ ...all, trade: TRADE, isOut: async () => isOut, post }) };

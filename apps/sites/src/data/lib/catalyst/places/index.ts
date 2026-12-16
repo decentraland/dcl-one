@@ -2,7 +2,7 @@ export type { Place, Category } from "../schema";
 
 import { z } from "zod";
 
-import { getJSON } from "../client";
+import { getJSONWithState } from "../client";
 import type { GetOptions } from "../client";
 import { placesApiPath } from "../typed";
 import { ApiDataTotalSchema } from "../generated-schemas/places";
@@ -42,7 +42,7 @@ export async function fetchMostActivePlaces(
   params: { limit?: number } = {},
   opts: GetOptions = {},
 ): Promise<Place[]> {
-  const raw = await getJSON<unknown>(placesApiPath("get", "/api/places"), {
+  const { body: raw, population } = await getJSONWithState<unknown>(placesApiPath("get", "/api/places"), {
     ...opts,
     query: {
       limit: params.limit ?? 4,
@@ -54,7 +54,7 @@ export async function fetchMostActivePlaces(
   if (!env.success) {
     reportSchemaDrift("MostActivePlacesEnvelope", env.error.issues);
     const loose = z.object({ data: z.array(z.unknown()) }).safeParse(raw);
-    return parsePlaces(loose.success ? loose.data.data : []);
+    return parsePlaces(loose.success ? loose.data.data : [], population);
   }
-  return parsePlaces(env.data.data);
+  return parsePlaces(env.data.data, population);
 }

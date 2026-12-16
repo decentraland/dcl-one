@@ -13,7 +13,7 @@ import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
 import { COUPON_MANAGER_ABI, COUPON_MANAGERS, MARKETPLACE_ABI, latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import type { MyAsset } from "@shop/market/lib/api";
-import { createPrimaryUsdPeggedListing, TRADE_ASSET, type Trade } from "../../market/lib/trades";
+import { cancelTrade, createPrimaryUsdPeggedListing, TRADE_ASSET, type Trade } from "../../market/lib/trades";
 import { fakeChain, fakeShop, fakeWallet, noWait } from "../../market/testing";
 import { fetchCreatorCollections, fetchPublishableItems, isPublishable, RARITY_MAX_SUPPLY } from "@shop/market/publishableInventory";
 import { builderInventoryReads } from "./builder";
@@ -201,6 +201,109 @@ describe("listing import is restricted to eligible primary inventory", () => {
     expect(owned).toHaveLength(1);
     expect(owned[0]!.suggestedCredits).toBeNull();
     expect(shop.requests[1]!.body).toEqual({ amounts: ["3000000000000000000"] });
+  });
+
+  describe("what it tells of the old listing's cancellation", () => {
+    const HASH = `0x${"a".repeat(64)}`;
+    const answered = (body: unknown, status = 200) => async () => new Response(JSON.stringify(body), { status });
+    const noAnswer = async () => {
+      throw new TypeError("Failed to fetch");
+    };
+    const no = Object.assign(new Error("User rejected"), { code: 4001 });
+
+    it.each<[string, { relay?: () => Promise<Response>; declines?: string; reverts?: boolean }, string[]]>([
+      ["signs, the relay answers nothing sure and they decline to read the network", { relay: answered(null, 502), declines: "eth_chainId" }, ["may-be-sent"]],
+      ["signs, and the relay fails saying what a wallet would", { relay: answered({ message: "User rejected" }, 502) }, ["may-be-sent"]],
+      ["signs, and the relay's answer is lost with a revert's name", { relay: () => Promise.reject(Object.assign(new Error("lost"), { name: "TxRevertedError" })) }, ["may-be-sent"]],
+      ["declines to sign", { declines: "eth_signTypedData_v4" }, []],
+      ["signs, and the relay never answers", { relay: noAnswer }, ["may-be-sent"]],
+      ["signs, the relay fails and they decline to send it themselves", { relay: answered(null, 502), declines: "eth_sendTransaction" }, ["may-be-sent", "may-be-sent"]],
+      ["signs, and it reverts", { relay: answered({ ok: true, txHash: HASH }), reverts: true }, ["may-be-sent", "not-sent"]],
+      ["signs, and it is confirmed", { relay: answered({ ok: true, txHash: HASH }) }, ["may-be-sent", "confirmed"]],
+    ])("when the creator %s", async (_, { relay = noAnswer, declines, reverts }, expected) => {
+      const wallet = fakeWallet();
+      const market = latestOffChainMarketplace(CHAIN.POLYGON);
+      restore = fakeChain({
+        contracts: {
+          [market.address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+          [BOOK.collection]: { abi: (await import("@shop/market/lib/contracts")).COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? true : 0n) },
+        },
+        reverted: new Set(reverts ? [HASH] : []),
+      });
+      const old = await createPrimaryUsdPeggedListing({ review: reviewAttempt(), provider: wallet, item: { contractAddress: BOOK.collection, itemId: "7", chainId: CHAIN.POLYGON }, usdCents: 50, expiresAtMs: Date.now() + DAY });
+      const shop = fakeShop([
+        { method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: { ...old, id: "old-1", contract: market.address } } }) },
+        { method: "POST", path: /^\/v1\/trades$/, reply: () => ({ status: 500, body: { ok: false, message: "down" } }) },
+      ]);
+      const { setShopClient } = await import("@shop/api/document-client");
+      setShopClient(shop.client);
+      globalThis.fetch = relay as typeof fetch;
+      if (declines) wallet.failNext(declines, no);
+      const steps: string[] = [];
+      try {
+        await expect(importListing(importItem("primary"), 15, { review: reviewAttempt(), provider: wallet, wait: noWait, sleep: async () => {}, onCancellation: (s) => steps.push(s) })).rejects.toBeInstanceOf(Error);
+      } finally {
+        setShopClient(null);
+      }
+      expect(steps).toEqual(expected);
+    });
+
+    it("without changing what the wallet is asked or answers", async () => {
+      const wallet = fakeWallet();
+      const market = latestOffChainMarketplace(CHAIN.POLYGON);
+      restore = fakeChain({ contracts: { [market.address]: { abi: MARKETPLACE_ABI, answer: () => 0n } } });
+      const old = await createPrimaryUsdPeggedListing({ review: reviewAttempt(), provider: wallet, item: { contractAddress: BOOK.collection, itemId: "7", chainId: CHAIN.POLYGON }, usdCents: 50, expiresAtMs: Date.now() + DAY });
+      const { setShopClient } = await import("@shop/api/document-client");
+      const trade = { ...old, id: "old-1", contract: market.address };
+      setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: trade } }) }]).client);
+      const posted: string[] = [];
+      globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+        posted.push((JSON.parse(String(init?.body)) as { transactionData: { params: [string, string] } }).transactionData.params[1]);
+        throw new TypeError("Failed to fetch");
+      }) as typeof fetch;
+      const asked: { args: unknown; answer: unknown; self: unknown }[] = [];
+      const provider = {
+        async request(this: unknown, args: { method: string; params?: unknown[] }) {
+          const answer = await wallet.request(args);
+          asked.push({ args, answer, self: this });
+          return answer;
+        },
+      };
+      const cancel = async (run: () => Promise<unknown>) => {
+        asked.length = 0;
+        await expect(run()).rejects.toThrow("Failed to fetch");
+        return asked.map(({ args, answer, self }) => ({ args, answer, own: self === provider }));
+      };
+      try {
+        const through = await cancel(() => importListing(importItem("primary"), 15, { review: reviewAttempt(), provider, wait: noWait, onCancellation: () => {} }));
+        const straight = await cancel(() => cancelTrade({ review: reviewAttempt(), provider, trade, wait: noWait }));
+        expect(through).toEqual(straight);
+        expect(through.every((r) => r.own)).toBe(true);
+        expect(posted[0]).toBe(posted[1]);
+      } finally {
+        setShopClient(null);
+      }
+    });
+
+    it("when a wallet that pays its own gas declines", async () => {
+      const wallet = fakeWallet({ chainId: 1 });
+      const market = latestOffChainMarketplace(CHAIN.ETHEREUM);
+      const old = await createPrimaryUsdPeggedListing(
+        { review: reviewAttempt(), provider: wallet, item: { contractAddress: BOOK.collection, itemId: "7", chainId: CHAIN.POLYGON }, usdCents: 50, expiresAtMs: Date.now() + DAY },
+      ).catch(() => null);
+      restore = fakeChain({ contracts: {} });
+      const shop = fakeShop([{ method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: { ...(old ?? {}), id: "old-1", chainId: CHAIN.ETHEREUM, contract: market.address } } }) }]);
+      const { setShopClient } = await import("@shop/api/document-client");
+      setShopClient(shop.client);
+      wallet.failNext("eth_sendTransaction", no);
+      const steps: string[] = [];
+      try {
+        await expect(importListing(importItem("primary"), 15, { review: reviewAttempt(), provider: wallet, wait: noWait, onCancellation: (s) => steps.push(s) })).rejects.toBe(no);
+      } finally {
+        setShopClient(null);
+      }
+      expect(steps).toEqual(["may-be-sent", "not-sent"]);
+    });
   });
 
   it("refuses a secondary token BEFORE touching its live listing: no read, no cancel, no signature", async () => {
