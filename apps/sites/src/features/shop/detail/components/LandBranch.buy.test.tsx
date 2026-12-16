@@ -15,6 +15,7 @@ import { APPROVAL_STILL_PENDING, TxPendingError } from "../../market/lib/tx";
 import type { Trade } from "../../market/lib/trades";
 import { buyTradeWithMana, executeLegacyOrder } from "../../market/purchase/executeOrder";
 import { purchaseKey } from "../../market/ethereum/venue";
+import { markOfferCancelled, resetCancelledOffersForTests } from "../../market/store/cancelledOffers";
 import { fakeWallet } from "../../market/testing";
 import LandBranch from "./LandBranch";
 
@@ -276,8 +277,8 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
 });
 
 describe("an email account on a LAND for sale", () => {
-  const page = (row: object = parcel(BOUGHT), contractAddress: string = BOOK.land) => {
-    const client = catalogClient("ok", { "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") ? { data: [row], total: 1 } : { data: [], total: 0 }), "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 } });
+  const page = (row: object = parcel(BOUGHT), contractAddress: string = BOOK.land, bids: object[] = []) => {
+    const client = catalogClient("ok", { "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") ? { data: [row], total: 1 } : { data: [], total: 0 }), "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 }, "/v1/bids": { results: bids, total: bids.length } });
     render(
       <ShopHarness session="web2" client={client}>
         <QueryClientProvider client={new QueryClient()}>
@@ -294,17 +295,39 @@ describe("an email account on a LAND for sale", () => {
   it("sees the price and no way to buy it while it can't send on Ethereum", async () => {
     page();
     expect(await screen.findByTestId("land-price")).toBeTruthy();
-    expect(screen.queryByTestId("land-buy")).toBeNull();
+    for (const id of ["land-buy", "make-offer"]) expect(screen.queryByTestId(id)).toBeNull();
   });
 
-  it("buys it from its own address where it can, and still sees no offer, rent nor manage", async () => {
+  it("buys it from its own address where it can, and makes an offer, but still sees no rent nor manage", async () => {
     capability.on = true;
     listing = "trade";
     page();
     fireEvent.click(await screen.findByTestId("land-buy"));
     expect(await screen.findByTestId("ethereum-pay")).toHaveTextContent(`${BOUGHT} for ${PRICE} | This LAND | LAND | null | undefined`);
     expect(screen.queryByTestId("order-buy")).toBeNull();
-    for (const id of ["make-offer", "land-rent", "land-manage"]) expect(screen.queryByTestId(id)).toBeNull();
+    expect(screen.getByTestId("make-offer")).toHaveAttribute("href", `/shop/token/${BOOK.land}/${BOUGHT}/bid`);
+    for (const id of ["land-rent", "land-manage"]) expect(screen.queryByTestId(id)).toBeNull();
+  });
+
+  it.each([
+    ["its own offer", BOOK.buyer, true, 1],
+    ["its own offer while it can't send on Ethereum", BOOK.buyer, false, 0],
+    ["somebody else's offer", BOOK.reseller, true, 0],
+  ])("cancels %s from its page: %s, %s", async (_whose, bidder, sends, buttons) => {
+    capability.on = sends;
+    const now = vi.getRealSystemTime();
+    page(undefined, undefined, [{ id: "bid-1", tradeId: "trade-1", tradeContractAddress: `0x${"0f".repeat(20)}`, bidder, seller: BOOK.creator, price: "120000000000000000000", status: "open", createdAt: now - 1_000, expiresAt: now + 86_400_000, chainId: 1, network: "ETHEREUM", contractAddress: BOOK.land, tokenId: BOUGHT }]);
+    expect(await screen.findByText("Time Left")).toBeInTheDocument();
+    const cancel = screen.queryAllByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveLength(buttons);
+    if (!cancel[0]) return;
+    fireEvent.click(cancel[0]);
+    expect(await screen.findByTestId("cancel-offer")).toHaveTextContent("120");
+    fireEvent.click(screen.getByRole("button", { name: "Keep it" }));
+    onTestFinished(resetCancelledOffersForTests);
+    act(() => markOfferCancelled("trade-1"));
+    expect(screen.getByText("Cancelled")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
   });
 
   it("calls an Estate an Estate, and hands the purchase its order and the parcels on the page", async () => {

@@ -72,10 +72,6 @@
   display: none;
 }
 
-.shop-settings__link {
-  text-decoration: underline;
-}
-
 .shop-settings__checks > .shop-settings__group {
   display: block;
   margin-bottom: 17px;
@@ -91,7 +87,15 @@
 }
 
 .shop-settings-auth {
+  /* The switch's width, so its loader and the lines under its name keep their place; a finger gets a wider one. */
+  --auth-switch: 40px;
   margin: 32px;
+}
+
+@media (pointer: coarse) {
+  .shop-settings-auth {
+    --auth-switch: 44px;
+  }
 }
 
 .shop-settings-auth__field {
@@ -105,12 +109,11 @@
   margin-bottom: 28px;
 }
 
-/* As wide as the switch it stands for, so the name beside it stays put. */
 .shop-settings-auth__loader {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 40px;
+  width: var(--auth-switch);
 }
 
 .shop-settings-auth__label {
@@ -120,7 +123,7 @@
 }
 
 .shop-settings-auth__description {
-  margin: 0 0 0 52px;
+  margin: 0 0 0 calc(var(--auth-switch) + var(--dcl-space-12));
   color: var(--shop-settings-muted);
   font-size: 15px;
   line-height: 1.4;
@@ -136,7 +139,7 @@
 }
 
 .shop-settings-auth__error {
-  margin: 8px 0 0 52px;
+  margin: var(--dcl-space-8) 0 0 calc(var(--auth-switch) + var(--dcl-space-12));
   color: #ffa900;
   font-size: 14px;
 }

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../test-setup";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { createDemo, DemoShell, type DemoScenario } from "../checkout/demo";
@@ -34,6 +34,88 @@ describe("the activity page", () => {
   it("error: says so and offers a retry", async () => {
     renderAt(<ActivityPage />, { path: "/shop/activity", handlers: { userPurchases: () => ({ status: 500, body: { error: "down" } }), sales: () => ({ status: 500, body: { error: "down" } }) } });
     expect(await screen.findByTestId("activity-error")).toBeTruthy();
+  });
+
+  const DOWN = { status: 500, body: { error: "down" } };
+  const SOLD = { id: "s1", buyer: BOOK.buyer, seller: BOOK.reseller, contractAddress: BOOK.collection, tokenId: "42", itemId: null, price: "2300000000000000000", timestamp: 9, txHash: "0xs1", chainId: 137 };
+  const ORDER = { id: "o", credits: 100, usdCents: 1199, status: "credited", createdAt: 4 };
+
+  it("sales that can't be read are an error with a retry, never an empty list", async () => {
+    let down = true;
+    renderAt(<ActivityPage />, { path: "/shop/activity", handlers: { sales: ({ query }) => (!query.get("seller") ? { data: [], total: 0 } : down ? DOWN : { data: [SOLD], total: 1 }) } });
+    fireEvent.click(screen.getByTestId("activity-filter-sales"));
+    const error = await screen.findByTestId("activity-error");
+    expect(screen.queryByTestId("activity-empty-sales")).toBeNull();
+    down = false;
+    fireEvent.click(within(error).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId("activity-sale")).toBeInTheDocument();
+    expect(screen.queryByTestId("activity-error")).toBeNull();
+  });
+
+  it("a purchases read that fails leaves the others in place, says some are missing and reads only that one again", async () => {
+    let down = true;
+    const reads: string[] = [];
+    renderAt(<ActivityPage />, {
+      path: "/shop/activity",
+      handlers: {
+        userPurchases: () => (reads.push("purchases"), { purchases: [], total: 0 }),
+        userCreditOrders: () => (reads.push("orders"), { orders: [ORDER] }),
+        sales: ({ query }) => (reads.push(query.get("seller") ? "sales" : "bought"), !query.get("seller") && down ? DOWN : { data: [], total: 0 }),
+      },
+    });
+    fireEvent.click(screen.getByTestId("activity-filter-purchases"));
+    const partial = await screen.findByTestId("activity-partial");
+    expect(partial).toHaveTextContent("some of it may be missing here");
+    expect(screen.getByTestId("credit-order")).toBeInTheDocument();
+    down = false;
+    reads.length = 0;
+    fireEvent.click(within(partial).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByTestId("activity-partial")).toBeNull());
+    expect(reads).toEqual(["bought"]);
+  });
+
+  describe("with more purchases than one page, and the next one failing", () => {
+    const bought = (n: number) => ({ id: `p${n}`, status: "SETTLED", usdCents: 100, credits: 10, createdAt: n * 86_400_000, settledTxHash: `0x${n}`, contractAddress: BOOK.collection, itemId: "7" });
+    /** The activity after its "Load more" failed; `up` lets the next page through. */
+    async function failedNextPage() {
+      const offsets: number[] = [];
+      let down = true;
+      renderAt(<ActivityPage />, {
+        path: "/shop/activity",
+        handlers: {
+          userPurchases: ({ query }) => {
+            const offset = Number(query.get("offset") ?? 0);
+            offsets.push(offset);
+            return offset > 0 && down ? DOWN : { purchases: [bought(offset + 1)], total: 2 };
+          },
+          userCreditOrders: () => ({ orders: [] }),
+          sales: ({ query }) => (query.get("seller") ? { data: [SOLD], total: 1 } : { data: [], total: 0 }),
+          items: () => ({ data: [{ name: "Rainbow Hat", thumbnail: "" }] }),
+        },
+      });
+      fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
+      const partial = await screen.findByTestId("activity-partial");
+      return { offsets, partial, up: () => void (down = false) };
+    }
+
+    it("Try again asks for that page, not for all of them", async () => {
+      const { offsets, partial, up } = await failedNextPage();
+      expect(screen.getAllByTestId("purchase-order")).toHaveLength(1);
+      up();
+      fireEvent.click(within(partial).getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(screen.getAllByTestId("purchase-order")).toHaveLength(2));
+      expect(offsets).toEqual([0, 1, 1]);
+      expect(screen.queryByTestId("activity-partial")).toBeNull();
+    });
+
+    it("Sales shows neither the purchases' notice nor their Load more", async () => {
+      await failedNextPage();
+      fireEvent.click(screen.getByTestId("activity-filter-sales"));
+      expect(await screen.findByTestId("activity-sale")).toBeInTheDocument();
+      expect(screen.queryByTestId("purchase-order")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+      expect(screen.queryByTestId("activity-partial")).toBeNull();
+    });
   });
 
   it("orders show Credits, a failed one says the Credits came back; sales show the exact MANA received and no credit figure", async () => {
