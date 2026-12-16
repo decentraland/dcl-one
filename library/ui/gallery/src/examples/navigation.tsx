@@ -433,6 +433,13 @@ export const navigationEntries: GalleryEntry[] = [
         render: () => <NavBar {...navBarBase} signIn={{ href: '#sign-in' }} />
       },
       {
+        id: 'signed-out-light',
+        title: 'Signed out, light theme',
+        render: () => (
+          <NavBar sections={[]} mobileSections={[]} theme="light" signIn={{ href: '#sign-in' }} />
+        )
+      },
+      {
         id: 'signed-in',
         title: 'Signed in, with balances and unread notifications',
         render: () => (
@@ -452,7 +459,11 @@ export const navigationEntries: GalleryEntry[] = [
         id: 'overlay',
         title: 'Overlay surface over a cover',
         render: () => (
-          <div style={{ backgroundImage: `url("${covers.plaza}")`, backgroundSize: 'cover' }}>
+          <div
+            data-nav-cover
+            className={layout.navCover}
+            style={{ backgroundImage: `url("${covers.plaza}")` }}
+          >
             <NavBar {...navBarBase} surface="overlay" signIn={{ href: '#sign-in' }} />
           </div>
         )

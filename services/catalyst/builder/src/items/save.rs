@@ -13,9 +13,11 @@
 //! ([`super::upload`] records who uploaded what). The `video` is a name too:
 //! `video_named_by` keeps the wallet whose save wrote it (the writer kept
 //! while the value is, else the writer of the item's own entry for that hash,
-//! else the saving signer). Content an item stops naming, in its contents or
-//! as its video, by a save or a delete, loses its upload records once no item
-//! names it, so the blob collector can take the bytes.
+//! else the saving signer). An upload moves a name whose wallet holds no
+//! record of the bytes to the uploader ([`super::upload`], [`super::video`]).
+//! Content an item stops naming, in its contents or as its video, by a save or
+//! a delete, loses its upload records once no item names it, so the blob
+//! collector can take the bytes.
 
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;

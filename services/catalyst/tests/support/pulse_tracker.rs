@@ -1,7 +1,7 @@
 #![allow(dead_code, reason = "the recovery tests use a subset of these helpers")]
 use catalyst::comms::protocol::bus::statistics::Member;
 use catalyst::comms::pulse::{
-    cluster::feed::ClusterFeedPublisher,
+    cluster::feed::ClusterFeedPublisher as _,
     cluster::nats::{NatsClusterFeed, NatsFeedOptions},
     cluster::{ClusterOptions, ClusterTracker},
     decentraland::common::Vector3,
@@ -9,6 +9,7 @@ use catalyst::comms::pulse::{
     realm_grids::RealmSpatialGrids,
     snapshot::{IdentityBoard, PeerSnapshot, SnapshotBoard},
 };
+use std::collections::BTreeMap;
 use std::sync::Arc;
 const CAP: usize = 8;
 
@@ -22,9 +23,7 @@ pub struct World {
     identity: IdentityBoard,
     tracker: ClusterTracker,
     feed: Arc<NatsClusterFeed>,
-    /// Whether a pass also runs the member pass a real Pulse server runs, so that the
-    /// statistics stream carries the placed peers as members.
-    population: bool,
+    members: BTreeMap<u32, Member>,
     /// Wallets listed as members without a peer in the tracker: a native session whose
     /// placement a test does not simulate.
     listed: std::collections::BTreeSet<String>,
@@ -48,7 +47,7 @@ impl World {
             identity: IdentityBoard::new(CAP),
             tracker: ClusterTracker::new(ClusterOptions::default(), CAP, feed.clone()),
             feed,
-            population: false,
+            members: BTreeMap::new(),
             listed: Default::default(),
         };
         world.tracker.bind_identity(&mut world.identity);
@@ -59,14 +58,7 @@ impl World {
         self.feed.enable_control_positions(audience).unwrap();
     }
 
-    /// Makes every pass publish the placed peers as the statistics stream's members, as the
-    /// member pass of a running Pulse server does. Off by default: only the tests that read
-    /// the population need it.
-    pub fn publish_population(&mut self) {
-        self.population = true;
-    }
-
-    /// Lists `wallet` as a member of the next passes without placing a peer for it.
+    /// Lists `wallet` as a member of the next member passes without placing a peer for it.
     pub fn list_member(&mut self, wallet: &str) {
         self.listed.insert(wallet.to_ascii_lowercase());
     }
@@ -75,12 +67,23 @@ impl World {
         self.listed.remove(&wallet.to_ascii_lowercase());
     }
 
+    /// Places a peer in `test-realm` at the centre of parcel (0, 0).
     pub fn place(&mut self, peer: u32, wallet: &str, session: &str) {
-        let position = Vector3 {
-            x: 1.0,
-            y: 0.0,
-            z: 1.0,
-        };
+        self.place_at(
+            peer,
+            wallet,
+            session,
+            Vector3 {
+                x: 1.0,
+                y: 0.0,
+                z: 1.0,
+            },
+        );
+    }
+
+    /// Places a peer in `test-realm` at `position`; the member's parcel follows the position
+    /// (16 m parcels, z is the parcel's y).
+    pub fn place_at(&mut self, peer: u32, wallet: &str, session: &str, position: Vector3) {
         self.board.set_active(peer);
         self.board.publish(
             peer,
@@ -93,26 +96,44 @@ impl World {
         self.identity
             .set_with_session(peer, wallet.into(), session.into());
         self.grids.set(peer, "test-realm", position);
+        #[allow(clippy::cast_possible_truncation, reason = "test positions are small")]
+        let parcel = (
+            (position.x / 16.0).floor() as i32,
+            (position.z / 16.0).floor() as i32,
+        );
+        self.members.insert(
+            peer,
+            Member {
+                wallet: wallet.to_ascii_lowercase().into(),
+                realm: Some("test-realm".into()),
+                position: [position.x.into(), position.y.into(), position.z.into()],
+                parcel: Some(parcel),
+                updated_ms: 0,
+            },
+        );
     }
 
     pub fn remove(&mut self, peer: u32) {
         self.grids.remove(peer);
         self.identity.remove(peer);
         self.board.clear_active(peer);
+        self.members.remove(&peer);
     }
 
-    pub fn pass(&mut self) {
-        self.tracker
-            .run_pass(&self.grids, &self.board, &self.identity);
-        if self.population {
-            let now_ms = chrono::Utc::now().timestamp_millis();
-            self.feed.publish_members(now_ms, self.members(now_ms));
-        }
+    /// A clustering pass and a member pass: what the server runs, on two timers, once each.
+    pub fn pass_with_members(&mut self) {
+        self.pass();
+        self.member_pass();
     }
 
-    /// The native members: every placed peer with a wallet, as the member pass of a Pulse
-    /// server would list it.
-    fn members(&self, now_ms: i64) -> Vec<Member> {
+    /// One member pass, as the server's own timer drives it: the placed peers and the listed
+    /// wallets are published as the native members. `pass` is the clustering pass and publishes none.
+    pub fn member_pass(&self) {
+        let now_ms = catalyst::comms::casts::millis_i64(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap(),
+        );
         let listed = self.listed.iter().map(|wallet| Member {
             wallet: wallet.as_str().into(),
             realm: Some("test-realm".into()),
@@ -120,25 +141,17 @@ impl World {
             parcel: None,
             updated_ms: now_ms,
         });
-        listed.chain(self.placed(now_ms)).collect()
+        let members = listed
+            .chain(self.members.values().cloned().map(|member| Member {
+                updated_ms: now_ms,
+                ..member
+            }))
+            .collect();
+        self.feed.publish_members(now_ms, members);
     }
 
-    fn placed(&self, now_ms: i64) -> impl Iterator<Item = Member> + '_ {
-        self.board
-            .active_peers()
-            .iter()
-            .copied()
-            .filter_map(move |peer| {
-                let wallet = self.identity.wallet_by_peer(peer)?.to_ascii_lowercase();
-                let snapshot = self.board.try_read(peer)?;
-                let at = &snapshot.global_position;
-                Some(Member {
-                    wallet: wallet.into(),
-                    realm: snapshot.realm.as_deref().map(Into::into),
-                    position: [f64::from(at.x), f64::from(at.y), f64::from(at.z)],
-                    parcel: Some((0, 0)),
-                    updated_ms: now_ms,
-                })
-            })
+    pub fn pass(&mut self) {
+        self.tracker
+            .run_pass(&self.grids, &self.board, &self.identity);
     }
 }
