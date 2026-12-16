@@ -143,8 +143,7 @@ const isEthereumChain = (chainId: number): chainId is EthereumChainId => chainId
 const sameAddress = (value: unknown, expected: string) => typeof value === "string" && ADDRESS.test(value) && value.toLowerCase() === expected.toLowerCase();
 
 /** The contract the purchase step calls: the venue's book address. */
-export function venueContract(intent: EthereumPurchaseIntent): string {
-  const venue = intent.venue;
+export function venueContract({ venue }: Pick<EthereumPurchaseIntent, "venue">): string {
   return (venue.kind === "name" ? venue.controller : venue.marketplace).toLowerCase();
 }
 

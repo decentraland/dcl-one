@@ -4,7 +4,7 @@
 // Its state lives in a store per account and purchase (`purchase.ts`): closing and reopening the dialog on the same item
 // comes back to the same purchase, and a reload comes back to what the records say was sent. Another account signing in,
 // or a sign-out, ends the previous account's stores: nothing more is sent from them, and their balances aren't kept.
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 
 import type { ShopEthereumFunds, ShopEthereumSendState, ShopEthereumStep, ShopEthereumUsd } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -15,7 +15,8 @@ import { landChainId } from "@/data/lib/shop/land-chain";
 import { useEthereumByEmail } from "./capability";
 import { webSendLock } from "./lock";
 import { EthereumPurchaseStore, IDLE, type PurchaseDeps } from "./purchase";
-import { localRecordStore, recordsOf, type RecordStore, type SendRecord } from "./records";
+import { pageRecords } from "./records";
+import { forgetWalletsExcept } from "./thirdweb";
 import { useEthereumUsd } from "./usd";
 import { purchaseKey, type EthereumPurchase } from "./venue";
 
@@ -32,6 +33,11 @@ export type EthereumPurchaseView = {
    * purchase takes the place of that one (at most one of the two can go through). Null otherwise.
    */
   tryAgain: (() => void) | null;
+  /**
+   * This browser can't read or keep the account's purchase history, so nothing can be sent from it. Set with the review,
+   * or once a send was refused for it: the account has to allow site data, free up storage or use another browser.
+   */
+  historyBlocked: boolean;
   txUrl: string | null;
   mustStayOpen: boolean;
   busy: boolean;
@@ -49,10 +55,11 @@ export type EthereumPurchaseEnv = Omit<PurchaseDeps, "account" | "provider" | "c
   signedInAs: () => string | null;
 };
 
-const siteEnv = (): EthereumPurchaseEnv => ({ signedInAs: () => getIdentity()?.signer ?? null, records: localRecordStore(), lock: webSendLock, now: Date.now, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) });
+const siteEnv = (): EthereumPurchaseEnv => ({ signedInAs: () => getIdentity()?.signer ?? null, records: pageRecords, lock: webSendLock, now: Date.now, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) });
 
-/** Ends and drops the stores of every account but `account`. */
+/** Ends and drops the stores of every account but `account`, and forgets their in-app wallets. */
 function keepStoresOf(account: string | null): void {
+  forgetWalletsExcept(account);
   for (const [key, store] of stores) {
     if (store.account === account?.toLowerCase()) continue;
     store.end();
@@ -90,15 +97,23 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
   const store = useMemo(() => {
     if (!active || chainId === null) return null;
     const { signedInAs, ...base } = env ?? siteEnv();
-    // From the first purchase on, whichever page is open: the account can change with no purchase on screen.
-    watching ??= subscribeIdentity(() => keepStoresOf(signedInAs()));
-    keepStoresOf(account);
     const signedIn = () => signedInAs()?.toLowerCase() === account!.toLowerCase();
     return purchaseStore(purchase!, account!, { ...base, chainId, signedIn, provider: () => host?.provider?.() ?? null });
-    // A purchase is the same purchase while its key is: a new object for the same item reuses its store.
+    // A purchase is the same purchase while its key is: a new object for the same item reuses its store, which adopts it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, account, chainId, purchase && chainId !== null ? purchaseKey(purchase, chainId) : null, host, env]);
-  useEffect(() => store?.start(), [store]);
+  // In the layout phase, and before the caller's own: a dialog that reads again as it opens reviews what it was given now.
+  useLayoutEffect(() => {
+    if (store && purchase) store.adopt(purchase);
+  }, [store, purchase]);
+  useEffect(() => {
+    if (!store) return;
+    const { signedInAs } = env ?? siteEnv();
+    // From the first purchase on and never undone: the account can change with no purchase on screen.
+    watching ??= subscribeIdentity(() => keepStoresOf(signedInAs()));
+    keepStoresOf(store.account);
+    store.start();
+  }, [store, env]);
   const view = useSyncExternalStore(store?.subscribe ?? idleSubscribe, store?.snapshot ?? idleSnapshot, idleSnapshot);
   const usd = useEthereumUsd(active);
   return {
@@ -110,17 +125,9 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
     send: view.send,
     confirmFee: store ? () => void store.confirmFee() : noop,
     tryAgain: store && view.replaceable ? () => void store.refresh() : null,
+    historyBlocked: view.historyBlocked,
     txUrl: view.txUrlHash && chainId !== null ? explorerTxUrl(chainId, view.txUrlHash) : null,
     mustStayOpen: view.mustStayOpen,
     busy: view.busy,
   };
-}
-
-/**
- * This purchase's records as this browser keeps them, from storage alone (no RPC, no SDK): what the item page shows
- * after a reload, before the hook has read any receipt. Null when there are none.
- */
-export function persistedEthereumSend(account: string, purchase: EthereumPurchase, chainId: EthereumChainId = landChainId() as EthereumChainId, records: RecordStore = localRecordStore()): SendRecord[] | null {
-  const mine = recordsOf(records.show(account), purchaseKey(purchase, chainId)).filter((r) => r.outcome !== "refused");
-  return mine.length > 0 ? mine : null;
 }
