@@ -6232,8 +6232,19 @@ connection-pool acquisition timeouts and known rolled-back transactions in arriv
 order while it holds the lease. Producers that require acknowledgement across
 listener restarts can submit flags through the admin HTTP endpoint.
 
+For an HTTP-only deployment, first move every producer to an already
+authorized admin service. Keep the operator bearer private. Serialize changes
+per wallet and reconcile an ambiguous response against the flag list and
+audit history before submitting another command. Repeating a POST can write
+another audit entry. Stop channel producers, drain outstanding writes and
+compare the intended wallet set with `GET /credits/admin/flags`. Then set
+`CREDITS_WALLET_FLAGS_API_ONLY=true` on every serving replica. Writers require
+a configured admin bearer in that mode. To roll back, restore a listening
+owner and verify its subscription before resuming notifications. Notifications
+sent without a listener cannot be replayed.
+
 Writers are the leased `credits-wallet-flags` listener (where
-`OPS_WRITES_ENABLED` is on) and the admin's `POST /credits/admin/flags`, the
+`OPS_WRITES_ENABLED` is on and `CREDITS_WALLET_FLAGS_API_ONLY` is off) and the admin's `POST /credits/admin/flags`, the
 same upsert per address with one `ops.admin_audit` row per wallet in the same
 transaction (the listener's actor is `pg:credits.wallet_flags`), the notified
 or admin unflag (`DELETE /credits/admin/flags/{address}`) and the credits
