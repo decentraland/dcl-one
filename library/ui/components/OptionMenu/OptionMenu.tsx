@@ -43,8 +43,9 @@ export interface OptionMenuProps {
 
 /**
  * A light list of sections: single-choice ones (sort by), each chosen option marked with a check, and toggle ones
- * (view), each option a box of its own. It takes the focus as it opens (the chosen option, else the first), moves
- * it with the arrows, Home and End, closes on Escape, and gives the focus back to where it was as it leaves.
+ * (view), each option a box of its own. Opened from its holder, it takes the focus (the chosen option, else the first), moves
+ * it with the arrows, Home and End, and gives the focus back to where it was as it leaves. It handles no Escape: the
+ * host's `whileOpen` layer closes it, so one key never closes it and what lies under it.
  */
 export function OptionMenu({ sections, onClose, check, whileOpen, className }: OptionMenuProps) {
   const root = useRef<HTMLDivElement>(null)
@@ -69,21 +70,19 @@ export function OptionMenu({ sections, onClose, check, whileOpen, className }: O
   useEffect(() => {
     const node = root.current
     const before = document.activeElement
-    const items = node == null ? [] : menuItems(node)
+    // Opened from its holder (the button that toggles it): the focus follows into the list. A list mounted with the
+    // focus elsewhere leaves it there.
+    if (node == null || before == null || !(node.parentElement?.contains(before) ?? false)) return
+    const items = menuItems(node)
     ;(items.find((item) => item.getAttribute('aria-checked') === 'true' && item.getAttribute('role') === 'menuitemradio') ?? items[0])?.focus()
     return () => {
       // The list leaves with the focus in it (or the focus already fell to the page): back to where it was.
       const now = document.activeElement
-      const lost = now == null || now === document.body || (node?.contains(now) ?? false)
+      const lost = now == null || now === document.body || node.contains(now)
       if (lost && before instanceof HTMLElement && before.isConnected) before.focus()
     }
   }, [])
   const keyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      onClose()
-      return
-    }
     const node = root.current
     if (node == null) return
     const items = menuItems(node)

@@ -270,31 +270,31 @@ export function PlacesBrowser({
 
       {/* the search the hook runs is the trimmed box: the results answer the box once they match */}
       <div className={styles.resultsArea}>
-      <div ref={results} className={styles.results} role="region" aria-label="Places results" aria-busy={loading || loadingMore || draft.trim() !== search}>
-        {loading ? (
-          <BrowseLoading />
-        ) : error && list.length === 0 ? (
-          <EmptyState variant="inline" tone="error" title="Couldn't load places" subtitle={error} actions={[{ label: 'Retry', onClick: retry }]} />
-        ) : mainList.length === 0 ? (
-          empty
-        ) : (
-          <div className={styles.grid} style={columns != null ? { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` } : undefined}>
-            {mainList.map((place, index) => (
-              <PlaceCard key={place.id} place={place} onClick={() => openPlace(place, index)} onTravel={onTravel && ((picked) => onTravel(picked, origin))} />
-            ))}
-          </div>
-        )}
-        {error && list.length > 0 && (
-          <EmptyState variant="inline" tone="error" title="Couldn't load more places" subtitle={error} actions={[{ label: 'Retry', onClick: retry }]} />
-        )}
-        {loadingMore && (
-          <div className={styles.more}>
-            <Spinner variant="light" size={40} label="Loading more places" />
-          </div>
-        )}
-        {canLoadMore && <div ref={end} className={styles.end} aria-hidden="true" />}
-      </div>
-      <ScrollThumb target={results} className={styles.resultsThumb} />
+        <div ref={results} className={styles.results} role="region" aria-label="Places results" aria-busy={loading || loadingMore || draft.trim() !== search}>
+          {loading ? (
+            <BrowseLoading />
+          ) : error && list.length === 0 ? (
+            <EmptyState variant="inline" tone="error" title="Couldn't load places" subtitle={error} actions={[{ label: 'Retry', onClick: retry }]} />
+          ) : mainList.length === 0 ? (
+            empty
+          ) : (
+            <div className={styles.grid} style={columns != null ? { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` } : undefined}>
+              {mainList.map((place, index) => (
+                <PlaceCard key={place.id} place={place} onClick={() => openPlace(place, index)} onTravel={onTravel && ((picked) => onTravel(picked, origin))} />
+              ))}
+            </div>
+          )}
+          {error && list.length > 0 && (
+            <EmptyState variant="inline" tone="error" title="Couldn't load more places" subtitle={error} actions={[{ label: 'Retry', onClick: retry }]} />
+          )}
+          {loadingMore && (
+            <div className={styles.more}>
+              <Spinner variant="light" size={40} label="Loading more places" />
+            </div>
+          )}
+          {canLoadMore && <div ref={end} className={styles.end} aria-hidden="true" />}
+        </div>
+        <ScrollThumb target={results} className={styles.resultsThumb} />
       </div>
     </div>
   )

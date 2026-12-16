@@ -17,6 +17,18 @@ const sections = (onSort = vi.fn(), onView = vi.fn()): OptionSection[] => [
   { label: 'View', options: [{ id: 'all', label: 'All Items' }], value: 'none', onChange: onView }
 ]
 
+/** The list beside its focused button in one holder, as a host opens it. */
+const opened = (menu: React.ReactElement) =>
+  render(
+    <div>
+      {/* the button that opened the list holds the focus */}
+      <button type="button" autoFocus>
+        Open
+      </button>
+      {menu}
+    </div>
+  )
+
 describe('OptionMenu', () => {
   it('is a menu of radio options, with one check for each section that has a chosen option', () => {
     const view = render(<OptionMenu sections={sections()} onClose={() => {}} className="mine" />)
@@ -117,7 +129,7 @@ describe('OptionMenu', () => {
   })
 
   it('takes the focus as it opens, on the chosen option, and moves it with the arrows, Home and End', () => {
-    render(<OptionMenu sections={sections()} onClose={() => {}} />)
+    opened(<OptionMenu sections={sections()} onClose={() => {}} />)
     const newest = screen.getByRole('menuitemradio', { name: 'Newest' })
     const oldest = screen.getByRole('menuitemradio', { name: 'Oldest' })
     const all = screen.getByRole('menuitemradio', { name: 'All Items' })
@@ -134,7 +146,7 @@ describe('OptionMenu', () => {
     expect(newest).toHaveFocus()
   })
 
-  it('opens from the keyboard, toggles with Enter, closes on Escape and gives the focus back to its button', () => {
+  it('opens from the keyboard, toggles with Enter, leaves Escape to the host and gives the focus back to its button', () => {
     function Holder() {
       const [open, setOpen] = useState(false)
       const [on, setOn] = useState(true)
@@ -162,25 +174,36 @@ describe('OptionMenu', () => {
     expect(toggle).toHaveAttribute('aria-checked', 'false')
     expect(toggle).toHaveFocus()
     fireEvent.keyDown(toggle, { key: 'Escape' })
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    fireEvent.click(button)
     expect(screen.queryByRole('menu')).toBeNull()
     expect(button).toHaveFocus()
   })
 
   it('gives the focus back when the host closes it, as a Cancel does', () => {
-    const button = document.createElement('button')
-    document.body.append(button)
-    button.focus()
     let closer: (() => void) | undefined
-    const view = render(<OptionMenu sections={sections()} onClose={() => view.unmount()} whileOpen={(close) => ((closer = close), () => {})} />)
+    function Holder() {
+      const [open, setOpen] = useState(true)
+      return (
+        <div>
+          {/* the button that opened the list holds the focus */}
+          <button type="button" autoFocus>
+            Open
+          </button>
+          {open && <OptionMenu sections={sections()} onClose={() => setOpen(false)} whileOpen={(close) => ((closer = close), () => {})} />}
+        </div>
+      )
+    }
+    render(<Holder />)
     expect(screen.getByRole('menuitemradio', { name: 'Newest' })).toHaveFocus()
     act(() => closer?.())
-    expect(button).toHaveFocus()
-    button.remove()
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Open' })).toHaveFocus()
   })
 
   it('keeps a disabled toggle reachable, with its note read, and does not change it', () => {
     const onChange = vi.fn()
-    render(
+    opened(
       <OptionMenu
         sections={[
           {
@@ -198,5 +221,17 @@ describe('OptionMenu', () => {
     expect(toggle).toHaveAccessibleDescription('Search 3 or more characters')
     fireEvent.click(toggle)
     expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('leaves the focus where it is when it mounts away from its holder', () => {
+    const elsewhere = document.createElement('a')
+    elsewhere.href = '#elsewhere'
+    document.body.append(elsewhere)
+    elsewhere.focus()
+    const view = render(<OptionMenu sections={sections()} onClose={() => {}} />)
+    expect(elsewhere).toHaveFocus()
+    view.unmount()
+    expect(elsewhere).toHaveFocus()
+    elsewhere.remove()
   })
 })
