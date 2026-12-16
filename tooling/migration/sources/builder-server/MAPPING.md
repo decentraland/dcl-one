@@ -265,8 +265,8 @@ provider already used.
 ## Blobs
 
 `builder.item_contents` keeps each file of an item's `contents` at its
-position in the stored object, with `named_by`, the wallet that wrote the
-name. `uploaded_contents` records, per hash and uploader, a blob the node
+position in the stored object, with `named_by`, the wallet the
+name belongs to: the one that wrote it, or the one that uploaded its bytes when the writer never did. `uploaded_contents` records, per hash and uploader, a blob the node
 holds and its size. Upstream keeps neither, so the import attributes every
 name an item holds to the item's owner and records that owner as an
 uploader of every hash the item names, whoever first sent the bytes;

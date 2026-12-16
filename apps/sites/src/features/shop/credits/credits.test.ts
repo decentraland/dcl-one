@@ -82,9 +82,9 @@ describe("the credits account", () => {
     expect(page.total).toBe(6 + 3 + 1);
   });
 
-  it("credit orders never throw and speak credits-server's vocabulary", async () => {
+  it("credit orders that can't be read are an error, not an empty list, and speak credits-server's vocabulary", async () => {
     const down = createFakeShop({ userCreditOrders: () => ({ status: 503, body: { error: "unavailable" } }) });
-    expect(await fetchUserCreditOrders("0xabc", {}, down.client)).toEqual({ items: [], total: 0, payouts: [] });
+    await expect(fetchUserCreditOrders("0xabc", {}, down.client)).rejects.toThrow();
     expect(creditOrderPill("credited")).toBe("SETTLED");
     expect(creditOrderPill("initiated")).toBe("UNFINISHED");
     expect(creditOrderPill("crediting")).toBe("PENDING");
