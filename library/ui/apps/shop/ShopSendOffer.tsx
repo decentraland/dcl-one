@@ -10,6 +10,7 @@
 
 import { useId, type MouseEventHandler, type ReactNode } from 'react'
 
+import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
 import { CartItem } from '../../components/CartItem/CartItem'
 import { InputWebCreatorTools } from '../../components/InputWebCreatorTools/InputWebCreatorTools'
@@ -33,6 +34,21 @@ export type ShopSendOfferItem = {
   price?: ReactNode
   /** A MANA price in dollars, after it, such as "≈ $3.79". */
   priceInUsd?: string
+}
+
+/**
+ * The approval that goes out with the offer, when the wallet's allowance is short: one for all the account's open offers.
+ * Amounts are whole MANA to show, such as "180".
+ */
+export type ShopSendOfferApproval = {
+  /** The most the contract may take once it is approved. */
+  total: string
+  /** Of that, this offer's and the other open offers'; left out when this is the only one. */
+  parts?: { offer: string; others: string }
+  /** The contract that takes it, by name, with a link to its address. */
+  contract: { name: string; href?: string }
+  /** The network it is on, such as "Polygon". */
+  chain: string
 }
 
 export type ShopSendOfferStep =
@@ -61,6 +77,10 @@ export type ShopSendOfferStep =
        * over the buttons when it is too long to fit there.
        */
       amount?: string
+      /** What sending the offer also lets a contract take, over the buttons; left out when nothing new is approved. */
+      approval?: ShopSendOfferApproval
+      /** The account's open offers, with this one, add up to more MANA than it has. It can still send it. */
+      beyondBalance?: { total: string; balance: string; getManaHref: string }
       canSend: boolean
       onSend: () => void
     }
@@ -93,6 +113,7 @@ const BUTTON_AMOUNT = 8
 export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSendOfferProps) {
   const formId = useId()
   const amountId = useId()
+  const termsId = useId()
   if (step.kind === 'sent')
     return (
       <Modal
@@ -127,6 +148,8 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
   } as const
   // An amount too long for the button is never left out: an email account signs it without being asked again.
   const spelledOut = step.kind === 'form' && step.amount && step.amount.length > BUTTON_AMOUNT ? { amount: step.amount, network: step.network } : null
+  const terms = step.kind === 'form' && (step.approval || step.beyondBalance) ? { approval: step.approval, beyond: step.beyondBalance } : null
+  const mark = step.kind === 'form' ? <ShopManaMark network={step.network} size={16} tip={false} /> : null
   const body = (
     <div className={styles.body}>
       <p className={styles.lead}>Set a price and expiration date for your bid on {item.name}.</p>
@@ -189,6 +212,54 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
               You&apos;re offering <ShopManaMark network={spelledOut.network} size={16} tip={false} /> <strong>{spelledOut.amount} MANA</strong>
             </p>
           ) : null}
+          {terms ? (
+            <div id={termsId} className={styles.terms}>
+              {terms.approval ? (
+                <p className={styles.approval}>
+                  Sending it also lets{' '}
+                  {terms.approval.contract.href ? (
+                    <a
+                      href={terms.approval.contract.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label={`${terms.approval.contract.name} (opens in a new tab)`}
+                    >
+                      {terms.approval.contract.name}
+                    </a>
+                  ) : (
+                    terms.approval.contract.name
+                  )}{' '}
+                  take up to{' '}
+                  <strong>
+                    {mark} {terms.approval.total} MANA
+                  </strong>{' '}
+                  on {terms.approval.chain}
+                  {terms.approval.parts ? (
+                    <>
+                      : {terms.approval.parts.offer} for this offer and {terms.approval.parts.others} for your other open offers. It&apos;s one
+                      approval for all of them, and it
+                    </>
+                  ) : (
+                    '. The approval'
+                  )}{' '}
+                  stays even if this offer isn&apos;t sent.
+                </p>
+              ) : null}
+              {terms.beyond ? (
+                <Alert
+                  tone="warning"
+                  action={
+                    <a href={terms.beyond.getManaHref} target="_blank" rel="noopener noreferrer" aria-label="Get MANA (opens in a new tab)">
+                      Get MANA
+                    </a>
+                  }
+                >
+                  Your open offers add up to {terms.beyond.total} MANA and you have {terms.beyond.balance}. If one is accepted, you may need to add
+                  MANA for the others.
+                </Alert>
+              ) : null}
+            </div>
+          ) : null}
           {step.status}
         </form>
       ) : (
@@ -212,7 +283,7 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
           type="submit"
           form={formId}
           disabled={!step.canSend || busy}
-          aria-describedby={spelledOut ? amountId : undefined}
+          aria-describedby={[spelledOut && amountId, terms && termsId].filter(Boolean).join(' ') || undefined}
         >
           {busy ? (
             'Sending…'

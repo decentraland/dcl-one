@@ -236,13 +236,14 @@ Several processes can share one blob store. Each store writes staging files
 under a name with a random token of its own (`<cid>.<token>.<seq>.tmp`), so
 two processes never pick the same staging file, and a hash that is already
 stored with the expected length is kept in place, with its modified time set
-to now, rather than replaced. Opening the store sweeps nothing: the leased
-`storage-staging-sweep` job, run by `serve` every six hours (by one process
-per lease namespace; with leases off, by every `serve` that runs fleet
-jobs), removes staging
-files older than an hour. A process that keeps a staging file open longer,
-as the sync leader does with a peer snapshot while it reads it, refreshes
-its modified time every ten minutes so the sweep leaves it.
+to now, rather than replaced. Opening the store sweeps nothing. The leased
+`storage-staging-sweep` job checks each bound CID tree on lease acquisition
+and schedules its next check at the earliest six-hour deadline. With leases
+disabled each fleet process checks the same markers. The modification time
+of the empty `.staging-sweep-v1` file at each tree root records its last
+complete scheduled walk. A missing, invalid or future marker triggers a walk.
+Manual sweeps always run. Reclaim requires an owner file at least an hour
+old and an exclusive lock held through removal. Live writers keep that lock.
 
 The CID collector walks each registered content or item-files tree in bounded
 chunks and probes that tree's reference catalog by CID. Public content references,
@@ -620,6 +621,8 @@ neither restart nor repeated migration resets intent. Missing authority fails
 closed for controlled work; cache refresh errors preserve the last observation.
 Authority reads and operator edits use local two-second statement, one-second lock
 and three-second idle-transaction timeouts under a three-second client deadline.
+Each singleton read sends the limits and its SELECT together in one PostgreSQL
+simple-query message. Its implicit transaction scopes the limits to that read.
 A lost COMMIT result is reported as unknown, with a status endpoint for reconciliation.
 The TS importer does not read or write these control tables.
 
@@ -2126,6 +2129,13 @@ commits. For a concurrent build ahead of migration, use the definition from
 `pg_get_indexdef(indexrelid)`. Migration, bootstrap and status check only the
 name. Drop and rebuild any invalid or mismatched index before migration.
 See the [quota plan measurements](METRICS.md#wallet-presence-and-world-quota-lookups).
+
+The leased `worlds-quota` pass runs at startup and every twelve hours. With
+unlimited storage allowances it first checks whether `worlds.quota_blocks`
+contains any rows. An empty table ends the pass before the catalogue scan.
+Existing blocks require the usual owner checks and restoration notices.
+With a configured allowance source the pass scans the catalogue even when
+the source is unavailable. Owners the pass cannot evaluate keep their blocks.
 
 The world discovery listing remains one aggregate per world. Scene listings and
 place detail read the shared identities joined to active deployments; neither
@@ -8590,7 +8600,7 @@ publication under `missing_publication`. The reasons are `epoch_change`,
 `boundary_hash_mismatch`, `boundary_hash_unavailable` and `no_surviving_prefix`. Subsequent catch-up windows advance
 the new publication.
 
-`shop.sale_publication` records the common block and hash and the three source identities and revisions. All three source tips must match the RPC branch. The accounting job locks and rechecks the input cursors before committing the facts and their marker together. Readers can obtain a read-only repeatable-read transaction for one network or both. Each requested network needs a recent whole-history publication, no newly owed history, matching source revisions and a recent accounting marker. The earliest of those freshness deadlines bounds use of the snapshot. A capped ordinary advance retains the previous freshness deadline until a near-head prefix earns a new one. Excluding an unlisted store issuer requires a complete Polygon factory cursor through the purchase. The fold saves the verified exclusion height on the factory cursor under the publication locks. A factory rewind clips that height to the surviving prefix. A rebuild clears it. A newly discovered issuer reopens repair even below a saved exclusion. The saved set in `shop.sale_covered_collection` bounds the next historical refold to additions, removals or changed backfill heights since that marker.
+`shop.sale_publication` records the common block and hash and the three source identities and revisions. All three source tips must match the RPC branch. The accounting job locks and rechecks the input cursors before committing the facts and their marker together. Readers can obtain a read-only repeatable-read transaction for one network or both. Each requested network needs a recent whole-history publication, no newly owed history, matching source revisions and a recent accounting marker. The earliest of those freshness deadlines bounds use of the snapshot. A capped ordinary advance retains the previous freshness deadline until a near-head prefix earns a new one. Excluding an unlisted store issuer requires a complete Polygon factory cursor through the purchase. The fold saves the verified exclusion height on the factory cursor under the publication locks. A factory rewind clips that height to the surviving prefix. A rebuild clears it. A newly discovered issuer reopens repair even below a saved exclusion. The saved set in `shop.sale_covered_collection` bounds the next historical refold to additions, removals or changed backfill heights since that marker. Within the read limits, a late collection provably created above the marker's block withholds no read. Above means a `backfill_from_block` above it for a watch (for a changed key, both its current and covered backfill), or, for a collection without a watch, a `proxy_created` factory event above it while the collections cursor is neither quarantined nor diverged; a creation time alone withholds. The read takes the marker's block and those collections in one statement, and compares the marker's late count with the covered set. The pass still waits for every intake; the pass that covers the collection appends its sales and keeps the generation and published state. A watch's backfill is a lower bound on creation, so a collection the factory log places above the marker withholds again if its watch's backfill is at or below it. Reads count refusals in `catalyst_shop_sales_admission_refusals_total`.
 
 The sales publication identifies each asset by network, transaction hash, zero-based venue execution ordinal in that transaction, and zero-based asset ordinal in the execution. The execution ordinal counts raw successful orders, accepted bids, marketplace trades, distinct store Bought logs and NAME purchases by log order, before catalogue checks. Store Issue and transfer logs do not increment it. Re-inclusion preserves the relative order even when the transaction moves to a different block or its first log index changes. Adding a venue to this set requires a new publication version.
 
@@ -11780,6 +11790,9 @@ missing. The fold compares the network's earliest `created_at` in the set,
 the first entry of `nft_watch_missing_created_idx` (network, `created_at`),
 with that time: one probe whatever the set holds, instead of an anti-join
 over every collection.
+A read admitting a publication probes the first 16 for a factory creation
+above the marker's block (`collection_event_created_idx`); one without it,
+or a seventeenth, withholds.
 
 Statement triggers on both tables keep the set equal to that anti-join at
 every commit, whichever binary writes:
@@ -11842,6 +11855,10 @@ at every commit, whichever binary writes, so the read probes a few rows:
     probe. Its predicate is `nft_index::BACKFILL_PENDING_SQL` over the late
     collections, and the read writes the same text.
   - A network without its state row withholds.
+  - In the same statement as the marker, the read checks work owed at or
+    below its block and compares up to 16 changed keys. A seventeenth key
+    withholds the publication until the sales pass reconciles the backlog.
+    The reader never uses a partial count to establish coverage.
   - The sales pass reads the count, the owed flag, the earliest changed block
     and the changed keys (`address/current/covered`, in address order) in one
     statement, so its bare pooled connection reads them in one snapshot.

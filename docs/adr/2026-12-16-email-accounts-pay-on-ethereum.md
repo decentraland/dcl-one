@@ -33,9 +33,12 @@ answer to change, and with it a capability declared by the client.
 
 There is no wallet window to read before signing. The dialog therefore checks
 the listing against the page: a trade must name the page's token, chain and
-listing, and an Estate is bound to the parcels read when the dialog opened. A
-price that differs from the page's has to be accepted. A listing that changes
-while the dialog is open can't be confirmed.
+listing. An Estate, sold by an order or by a trade, has to hold the parcels the
+page shows, read together with its fingerprint and compared one by one. An
+order is bound to that fingerprint, and a trade to the one its seller signed. A
+wallet's purchase of an Estate checks the same. A price that differs from the page's has to be accepted. A listing
+that changes while the dialog is open can't be confirmed, nor can an order made
+again at the same price.
 
 ## Where its state lives
 
@@ -48,8 +51,13 @@ it sends nothing.
 
 ## Consequences
 
-- The buyer needs ETH for the network fee, and the site doesn't sell ETH. The
-  dialog shows the address to send it to.
+- The buyer needs ETH for the network fee, and most email accounts have none.
+  The dialog sells it by card through Transak, as it sells MANA, where the node
+  has Transak's settings. It also shows the address to send it to.
+- An ETH order is kept apart from a MANA one, under a key of its own, so neither
+  is read as the other. The dialog says that ETH arrived only when the node's
+  read of the order says so: a node that doesn't sell ETH ignores the request
+  and sells MANA.
 - Switching the flag off stops new transactions, also in an open dialog, which
   keeps the last state it showed. A page opened after that shows nothing of a
   purchase already sent, which can still go through on Ethereum.

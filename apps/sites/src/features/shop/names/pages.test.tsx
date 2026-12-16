@@ -455,7 +455,7 @@ describe("the NAME buy dialog", () => {
     const radios = await rows(dialog);
     expect(radios.map((r) => r.getAttribute("aria-labelledby") && document.getElementById(r.getAttribute("aria-labelledby")!)!.textContent)).toEqual(["Credits", "Ethereum MANA"]);
     expect(radios.map((r) => (r as HTMLInputElement).checked)).toEqual([true, false]);
-    expect(radios[1]).toHaveAccessibleDescription(/1 Credit = 0\.2 MANA$/);
+    expect(radios[1]).toHaveAccessibleDescription(expect.stringMatching(/^MANA Balance:[^=]*MANA$/));
   });
 
   it("Escape returns focus to Claim without sending a NAME purchase", async () => {
