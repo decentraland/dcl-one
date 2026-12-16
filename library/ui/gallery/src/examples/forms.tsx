@@ -188,7 +188,10 @@ function SingleDropdownDemo({
   )
 }
 
-const plots = Array.from({ length: 24 }, (_, index) => ({ value: `plot-${index + 1}`, label: `Plot ${index + 1}` }))
+const plots = Array.from({ length: 24 }, (_, index) => ({
+  value: `plot-${index + 1}`,
+  label: `Plot ${index + 1}`
+}))
 
 function CompactDropdownDemo() {
   const [value, setValue] = useState<string | null>('plot-3')
@@ -1387,7 +1390,8 @@ export const formEntries: GalleryEntry[] = [
       },
       {
         id: 'white-compact',
-        title: 'White, compact, with more options than its panel holds (the Explorer profile editor)',
+        title:
+          'White, compact, with more options than its panel holds (the Explorer profile editor)',
         note: "Not in the design system: a 36px trigger in regular type for a dense form. Its panel is the White dropdown-panel, whose options scroll beside the dark Scrollbar at size sm, 4px from the panel's edge.",
         render: () => <CompactDropdownDemo />
       },
