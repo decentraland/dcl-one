@@ -119,7 +119,7 @@ impl Jobs {
             async move {
                 tokio::select! {
                     biased;
-                    _ = cancel.cancelled() => Ok(()),
+                    _ = cancel.cancelled() => Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into()),
                     result = tokio::time::timeout(EXPIRY_DEADLINE, run) =>
                         result.map_err(|_| anyhow::anyhow!("expiry pass timed out"))?,
                 }
@@ -536,6 +536,26 @@ mod tests {
         );
         assert_eq!(reports[1].passes, 3);
         assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_does_not_record_an_incomplete_expiry_pass() {
+        let jobs = Jobs::new();
+        let (tx, mut rx) = unbounded_channel();
+        jobs.register_expiry(
+            "pending",
+            PeriodicCfg::every(Duration::from_secs(60)),
+            move |_| {
+                tx.send(()).unwrap();
+                std::future::pending()
+            },
+        );
+        jobs.start_expiry_dispatcher();
+        rx.recv().await.unwrap();
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+        let report = &jobs.expiry_reports()[0];
+        assert_eq!(report.passes, 0);
+        assert!(report.last_error.is_none());
     }
 
     #[tokio::test]
