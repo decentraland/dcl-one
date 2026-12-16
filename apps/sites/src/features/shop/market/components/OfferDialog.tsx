@@ -260,6 +260,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
           ? { kind: "message", message: <BidGuidance subject={subject} amount={null} /> }
           : block
             ? { kind: "message", message: block }
+            : estate.empty
+            ? { kind: "message", message: <p role="alert">{estate.empty}</p> }
             : {
                 kind: "form",
                 network: manaNetwork(chainId),

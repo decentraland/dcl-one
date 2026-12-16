@@ -32,8 +32,10 @@ async function readParcels(contractAddress: string, tokenId: string): Promise<Pa
 let openings = 0;
 
 export type OfferedEstate = {
-  /** The offer can go out as far as this goes: it isn't on an Estate, or its parcels are known. */
+  /** The offer can go out as far as this goes: it isn't on an Estate, or its parcels are known and there are some. */
   ready: boolean;
+  /** An Estate with no parcels, and what to say: its owner would take the MANA and hand over no land. Null otherwise. */
+  empty: string | null;
   /** Reads the parcels again when they couldn't be read; null otherwise. */
   retry: (() => void) | null;
   /** What the dialog says it is for, such as "Estate · 3 parcels". */
@@ -67,12 +69,15 @@ export function useOfferedEstate(target: { contractAddress: string; chainId: num
     return () => stop.abort();
   }, []);
   const shown = parcels.data;
+  const empty = estate && shown?.length === 0 ? "This Estate has no parcels, so there is no land to make an offer for." : null;
   return {
-    ready: !estate || shown !== undefined,
+    ready: !estate || (shown !== undefined && empty === null),
+    empty,
     retry: estate && parcels.isError ? () => void parcels.refetch() : null,
     detail: estate && shown ? `Estate · ${shown.length} ${shown.length === 1 ? "parcel" : "parcels"}` : undefined,
     fingerprint: async () => {
       if (!estate) return undefined;
+      if (empty) throw new Error(`${empty} Nothing was sent.`);
       const held = await readEstateAsShown(rpcReader(chainId), contractAddress, tokenId, shown ?? [], closed.current!.signal).catch(() => {
         throw new Error("We couldn't read this Estate's parcels. Nothing was sent; try again in a moment.");
       });

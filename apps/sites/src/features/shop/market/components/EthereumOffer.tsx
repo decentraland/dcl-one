@@ -291,6 +291,8 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
                   </Alert>
                 ),
               }
+            : estate.empty
+            ? { kind: "message", message: <p role="alert">{estate.empty}</p> }
             : {
                 kind: "form",
                 network: "ethereum",

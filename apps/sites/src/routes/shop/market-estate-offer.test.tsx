@@ -46,14 +46,20 @@ const trades: FakeRoute = {
 };
 
 /** The offer dialog of `contractAddress`'s token 7, over its page, for a wallet on Ethereum. */
-async function open(contractAddress: string) {
+function show(contractAddress: string, parcels = PARCELS) {
   const row = nftRow({ tokenId: "7", itemId: "7", name: "Dragon City", owner: BOOK.reseller });
   const isEstate = contractAddress === estate;
-  const data = isEstate ? { estate: { size: PARCELS.length, parcels: PARCELS, description: null } } : { parcel: { x: "12", y: "-4", description: null, estate: null } };
+  const data = isEstate ? { estate: { size: parcels.length, parcels, description: null } } : { parcel: { x: "12", y: "-4", description: null, estate: null } };
   const nft = { ...row.nft, contractAddress, itemId: null, chainId: 1, network: "ETHEREUM", category: isEstate ? "estate" : "parcel", data };
   const nfts: FakeRoute = { method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [{ ...row, nft }], total: 1 } }) };
   const wallet = fakeWallet({ chainId: 1 });
   mountShop({ path: `/shop/token/${contractAddress}/7/bid`, who: "web3", wallet, routes: [nfts, bids, trades] });
+  return wallet;
+}
+
+/** The same, with a price typed. */
+async function open(contractAddress: string) {
+  const wallet = show(contractAddress);
   fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "2.5" } });
   const dialog = screen.getByRole("dialog", { name: "Make an offer" });
   return { wallet, dialog, send: () => within(dialog).getByRole("button", { name: SEND }) };
@@ -84,6 +90,14 @@ describe("a wallet's offer on an Estate", () => {
     expect(wallet.signed).toEqual([]);
     expect(wallet.sent).toEqual([]);
     expect(posted).toEqual([]);
+  });
+
+  it("should take no offer on one with no parcels", async () => {
+    show(estate, []);
+    expect(await screen.findByText("This Estate has no parcels, so there is no land to make an offer for.")).toBeInTheDocument();
+    expect(within(screen.getByRole("dialog", { name: "Make an offer" })).queryByRole("button", { name: SEND })).toBeNull();
+    expect(screen.queryByLabelText("Price")).toBeNull();
+    expect(readEstateAsShown).not.toHaveBeenCalled();
   });
 
   it("should read no fingerprint for a parcel", async () => {

@@ -346,6 +346,18 @@ describe("EthereumOffer", () => {
       expect(screen.getByText("Estate · 2 parcels")).toBeInTheDocument();
     });
 
+    it("should take no offer on one with no parcels, and still show the one the account has on it", async () => {
+      api.nfts.mockResolvedValue({ data: [{ nft: { category: "estate", data: { estate: { size: 0, parcels: [], description: null } } } }] });
+      const { unmount } = await mount({ target } as Partial<BidSubject>);
+      expect(await screen.findByRole("alert")).toHaveTextContent("This Estate has no parcels");
+      expect(screen.queryByLabelText("Price")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /^(Offer|Send offer)/ })).not.toBeInTheDocument();
+      unmount();
+      api.mine.mockResolvedValue({ results: [bid()], total: 1 });
+      await mount({ target } as Partial<BidSubject>);
+      expect(await screen.findByRole("button", { name: "Cancel it" })).toBeInTheDocument();
+    });
+
     it("should send nothing when its parcels changed", async () => {
       api.estate.mockResolvedValue({ fingerprint: FINGERPRINT, asShown: false });
       await mount({ target } as Partial<BidSubject>);
