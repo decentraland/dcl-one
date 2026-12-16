@@ -80,6 +80,11 @@ describe('isSceneSettled', () => {
       expect(isSceneSettled(stats(0, 'running'))).toBe(false);
       expect(isSceneSettled(stats(2, 'blocked({"gltfs loading"})'))).toBe(false);
     });
+
+    it('should not be settled a tick before the limit, and be settled at it', () => {
+      expect(isSceneSettled(stats(9, 'running'))).toBe(false);
+      expect(isSceneSettled(stats(10, 'running'))).toBe(true);
+    });
   });
 
   describe('when the scene will not freeze', () => {

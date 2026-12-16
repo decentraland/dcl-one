@@ -1,3 +1,4 @@
+import { isFrozenSceneStatus } from '@dcl/inspector-bevy-protocol';
 import type { Entity } from '@dcl/ecs';
 
 /**
@@ -102,9 +103,8 @@ const PAST_STARTUP_TICK = 10;
  * overwrite a value written from outside. A reply with no status counts as settled.
  */
 export function isSceneSettled(stats: string): boolean {
-  const status = /^status:\s*(.*)$/im.exec(stats)?.[1];
-  if (status === undefined) return true;
-  if (/"frozen"/i.test(status) || /^broken:\s*true/im.test(stats)) return true;
+  if (!/^status:/im.test(stats)) return true;
+  if (isFrozenSceneStatus(stats) || /^broken:\s*true/im.test(stats)) return true;
   return Number(/^tick:\s*(\d+)/im.exec(stats)?.[1]) >= PAST_STARTUP_TICK;
 }
 
