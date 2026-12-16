@@ -15,6 +15,24 @@ use crate::notifications::store::test_support::{fresh_address, private_pool};
 
 const BASE: &str = "https://cdn.example";
 
+#[tokio::test]
+async fn cancellation_keeps_the_current_batch_and_stops_before_the_next_source() {
+    let cancel = super::CancellationToken::new();
+    let mut calls = 0;
+    let written = super::drain(&cancel, || {
+        calls += 1;
+        cancel.cancel();
+        std::future::ready(Ok((3, true)))
+    })
+    .await
+    .unwrap();
+    assert_eq!((written, calls), (3, 1));
+    let skipped = super::drain(&cancel, || async { panic!("unexpected batch") })
+        .await
+        .unwrap();
+    assert_eq!(skipped, 0);
+}
+
 fn pass(pool: &PgPool) -> Pass {
     Pass {
         pool: pool.clone(),

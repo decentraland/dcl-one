@@ -47,6 +47,7 @@ use std::time::Duration;
 
 use chrono::NaiveDateTime;
 use sqlx::{PgConnection, PgPool};
+use tokio_util::sync::CancellationToken;
 
 use super::SharedState;
 use super::progress::{Applied, ApplyOptions, Progress, apply_progress_granting};
@@ -139,13 +140,17 @@ const MAX_BATCHES_PER_TICK: usize = 50;
 /// Runs `batch` (one transaction: rows passed, a full batch was passed) until
 /// it reports no more rows or the tick's budget is spent; returns the rows
 /// passed. An error stops the drain; the batches before it stay committed.
-async fn drain<F, Fut>(mut batch: F) -> Result<u64, sqlx::Error>
+async fn drain<F, Fut>(cancel: &CancellationToken, mut batch: F) -> Result<u64, sqlx::Error>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<(u64, bool), sqlx::Error>>,
 {
     let mut passed = 0;
     for _ in 0..MAX_BATCHES_PER_TICK {
+        // Finish the current transaction, then yield the dispatcher on shutdown or lease loss.
+        if cancel.is_cancelled() {
+            break;
+        }
         let (n, more) = batch().await?;
         passed += n;
         if !more {
@@ -640,7 +645,7 @@ pub fn spawn(state: &SharedState, jobs: &crate::jobs::Jobs) {
         &[crate::segment_webhooks::store::CLIENT_EVENTS_CHANNEL],
         Duration::from_secs(15),
         pass.clone(),
-        |p| Box::pin(async move { client_events::run(&p).await }),
+        |p, cancel| Box::pin(async move { client_events::run(&p, &cancel).await }),
     );
     spawn_one(
         jobs,
@@ -648,7 +653,7 @@ pub fn spawn(state: &SharedState, jobs: &crate::jobs::Jobs) {
         &[wake::DEPLOYMENT],
         Duration::from_secs(30),
         pass.clone(),
-        |p| Box::pin(async move { deployments::run(&p).await }),
+        |p, cancel| Box::pin(async move { deployments::run(&p, &cancel).await }),
     );
     if pass.settings.items_mirror_enabled || pass.settings.polygon_owned {
         spawn_one(
@@ -657,7 +662,7 @@ pub fn spawn(state: &SharedState, jobs: &crate::jobs::Jobs) {
             &[wake::NFT, wake::SALES, wake::TRADES, wake::CATALOGUE],
             Duration::from_secs(60),
             pass.clone(),
-            |p| Box::pin(async move { sales::run(&p).await }),
+            |p, cancel| Box::pin(async move { sales::run(&p, &cancel).await }),
         );
     } else {
         tracing::warn!(
@@ -670,7 +675,7 @@ pub fn spawn(state: &SharedState, jobs: &crate::jobs::Jobs) {
         &[],
         Duration::from_secs(300),
         pass,
-        |p| Box::pin(async move { recount::run(&p).await }),
+        |p, cancel| Box::pin(async move { recount::run(&p, &cancel).await }),
     );
     tracing::info!("badge processor up");
 }
@@ -683,7 +688,7 @@ fn spawn_one(
     topics: &[&'static str],
     every: Duration,
     pass: Arc<Pass>,
-    run: fn(Arc<Pass>) -> PassFuture,
+    run: fn(Arc<Pass>, CancellationToken) -> PassFuture,
 ) {
     let mut cfg = crate::jobs::PeriodicCfg::every(every)
         .with_jitter(every / 4)
@@ -694,7 +699,7 @@ fn spawn_one(
     let handler = move |ctx: crate::jobs::JobContext| {
         let pass = pass.clone();
         async move {
-            let written = run(pass).await?;
+            let written = run(pass, ctx.cancel.clone()).await?;
             if written > 0 {
                 ctx.progress(format!("{written} rows passed"));
             }

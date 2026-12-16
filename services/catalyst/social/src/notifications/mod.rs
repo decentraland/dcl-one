@@ -393,7 +393,10 @@ mod delivery_registration_tests {
                 jobs.delivery_names().iter().any(|n| n == name),
                 broadcast_horizon.is_some()
             );
-            assert!(jobs.report().iter().all(|job| job.name != name));
+            jobs.start_notification_dispatcher();
+            let tasks = jobs.report();
+            assert_eq!(tasks.len(), 1);
+            assert_eq!(tasks[0].name, "notification-dispatch");
             jobs.shutdown(Duration::from_secs(1)).await;
         }
     }

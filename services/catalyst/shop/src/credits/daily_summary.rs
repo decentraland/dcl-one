@@ -809,7 +809,7 @@ fn float_lines(payload: &Value, lines: &mut Vec<String>, warnings: &mut Vec<Stri
 /// `OPS_WRITES_ENABLED` is off.
 pub fn spawn(jobs: &Jobs, credits: Credits, summary: DailySummary, writes_enabled: bool) {
     if !writes_enabled {
-        tracing::info!("OPS_WRITES_ENABLED=false: the credits daily summary job is not running");
+        tracing::info!("OPS_WRITES_ENABLED=false: the credits daily summary handler is disabled");
         return;
     }
     let gate = Arc::new(PassGate::new(JOB_NAME));
