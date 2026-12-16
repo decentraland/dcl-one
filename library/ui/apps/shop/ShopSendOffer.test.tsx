@@ -67,13 +67,50 @@ describe('when the offer dialog shows its form', () => {
   })
 
   it('should say an amount too long for the button whole, right over it', () => {
-    const { rerender } = render(<ShopSendOffer item={ITEM} step={form({ price: '999999.5', amount: '99,999.5', canSend: true })} onClose={() => {}} />)
+    const { rerender } = render(<ShopSendOffer item={ITEM} step={form({ price: '99999.5', amount: '99,999.5', canSend: true })} onClose={() => {}} />)
     expect(screen.getByRole('button', { name: 'Offer 99,999.5 MANA' })).not.toHaveAttribute('aria-describedby')
     expect(screen.queryByText(/You're offering/)).toBeNull()
     rerender(<ShopSendOffer item={ITEM} step={form({ price: '1000000', amount: '1,000,000', canSend: true })} onClose={() => {}} />)
     const send = screen.getByRole('button', { name: 'Send offer' })
     expect(send).toHaveAccessibleDescription("You're offering 1,000,000 MANA")
     expect(screen.getByText(/You're offering/).querySelector('[data-network="polygon"]')).toHaveAttribute('aria-hidden', 'true')
+  })
+
+  it('should say what sending it also approves, with the contract that takes it, and describe Send offer with it', () => {
+    const contract = { name: 'TheMarketplace', href: 'https://example.com/address/0x1' }
+    const { rerender } = render(
+      <ShopSendOffer item={ITEM} step={form({ amount: '80', canSend: true, approval: { total: '80', contract, chain: 'Polygon' } })} onClose={() => {}} />
+    )
+    const send = () => screen.getByRole('button', { name: 'Offer 80 MANA' })
+    expect(send()).toHaveAccessibleDescription(
+      "Sending it also lets TheMarketplace take up to 80 MANA on Polygon. The approval stays even if this offer isn't sent."
+    )
+    expect(screen.getByRole('link', { name: 'TheMarketplace (opens in a new tab)' })).toHaveAttribute('href', contract.href)
+    const parts = { offer: '80', others: '100' }
+    rerender(
+      <ShopSendOffer
+        item={ITEM}
+        step={form({ amount: '80', canSend: true, approval: { total: '180', parts, contract: { name: 'TheMarketplace' }, chain: 'Polygon' } })}
+        onClose={() => {}}
+      />
+    )
+    expect(send()).toHaveAccessibleDescription(
+      "Sending it also lets TheMarketplace take up to 180 MANA on Polygon: 80 for this offer and 100 for your other open offers. It's one approval for all of them, and it stays even if this offer isn't sent."
+    )
+    expect(screen.queryByRole('link')).toBeNull()
+  })
+
+  it('should warn that the open offers add up to more than the balance, and still let it send', () => {
+    const step = form({ amount: '1,000,000', canSend: true, beyondBalance: { total: '1,100,000', balance: '1,050,000', getManaHref: '/wallets' } })
+    render(<ShopSendOffer item={ITEM} step={step} onClose={() => {}} />)
+    const warning = screen.getByText(/Your open offers add up to/).closest('[data-tone]')!
+    expect(warning).toHaveAttribute('data-tone', 'warning')
+    expect(warning).toHaveTextContent('Your open offers add up to 1,100,000 MANA and you have 1,050,000. If one is accepted, you may need to add MANA for the others. Get MANA')
+    expect(screen.getByRole('link', { name: 'Get MANA (opens in a new tab)' })).toHaveAttribute('href', '/wallets')
+    const send = screen.getByRole('button', { name: 'Send offer' })
+    expect(send).toHaveAccessibleDescription(/^You're offering 1,000,000 MANA Your open offers add up to 1,100,000 MANA/)
+    fireEvent.click(send)
+    expect(step.onSend).toHaveBeenCalledOnce()
   })
 
   it('should offer Cancel beside Send offer, which closes without sending', () => {
