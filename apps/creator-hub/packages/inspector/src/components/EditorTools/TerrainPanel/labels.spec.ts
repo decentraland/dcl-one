@@ -76,7 +76,9 @@ describe('when labelling the pointer', () => {
     expect(cursorText(terrain({ flattenHeight: 2.5 }, { kind: 'flatten' }))).toBe(
       'Flatten to 2.50 m',
     );
-    expect(cursorText(terrain({ mode: 'water', waterHover: 'runs-off' }))).toBe('Runs off here');
+    expect(cursorText(terrain({ mode: 'water', waterHover: 'runs-off' }))).toBe(
+      'No hollow: water runs off',
+    );
     expect(cursorText(terrain())).toBeNull();
   });
 });

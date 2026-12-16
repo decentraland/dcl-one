@@ -37,8 +37,8 @@ export const cursorText = (state: TerrainState): string | null => {
   if (state.mode === 'water') {
     if (state.waterHover === null) return null;
     return state.waterHover === 'runs-off'
-      ? 'Runs off here'
-      : `Fills to ${state.waterHover.toFixed(2)} m`;
+      ? 'No hollow: water runs off'
+      : `Fills to ${state.waterHover.toFixed(2)} m · click`;
   }
   if (state.mode === 'sculpt') {
     if (brush.kind === 'ramp')

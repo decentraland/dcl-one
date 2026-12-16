@@ -601,16 +601,8 @@ export const WaterCard: React.FC<CardProps> = ({ state, perform, more }) => {
         ))}
       </div>
       <CardBody more={more}>
-        <p
-          className={styles.status}
-          aria-live="polite"
-        >
-          {state.waterHover === null
-            ? 'Click inside a hollow to fill it'
-            : state.waterHover === 'runs-off'
-              ? 'No hollow here: the water would flow off the scene'
-              : `Fills to ${state.waterHover.toFixed(2)} m · click`}
-        </p>
+        {/* What a spot would do shows at the pointer, so the panel stays still. */}
+        <p className={styles.status}>Click inside a hollow to fill it</p>
       </CardBody>
     </>
   );
