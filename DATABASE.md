@@ -2209,10 +2209,19 @@ displaced by the local projection. The lock also orders work during lease change
 The `poi` category of a derived place (`explore.place.categories`, rows with
 `raw.source = 'content'`) has one source, the served points-of-interest list
 (`explore_api.lists` united with the `explore_api.lists_local` overlay), and one
-writer in `places::poi`. After each full derive pass and in the daily leased
-`places-poi-category` job, one transaction appends `poi` to the enabled, non-world
+writer in `places::poi`. After each full derive pass and on a separate daily
+deadline in `places-derive`, one transaction appends `poi` to the enabled, non-world
 derived rows whose `raw->'positions'` contain a listed parcel (one
 `@> ANY(jsonb[])` probe per value) and removes it from those that contain none.
+The same job polls the daily deadline independently of catalogue I/O.
+A local mutex serializes the two POI syncs. The daily repair takes this mutex
+after acquiring the legacy lease and drops it before releasing the lease.
+If the post-derive sync holds the mutex, the daily repair retries in one
+minute. If the daily sync holds it, derivation skips its own sync, schedules
+a repair in one minute and checks all places on its next full pass.
+Only the daily sync applies a 30-second client deadline covering pool
+acquisition and SQL, plus a transaction-local PostgreSQL `statement_timeout`
+of 30 seconds per statement. The post-derive sync keeps the session defaults.
 Additions use the `place_positions_path_gin` index. Routine removal checks use
 the primary keys of previously tagged places observed during derivation. The
 first pass under a lease, recovery after failure, passes with more than 4,096
