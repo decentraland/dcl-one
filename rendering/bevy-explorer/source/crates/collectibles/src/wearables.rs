@@ -9,7 +9,7 @@ use anyhow::anyhow;
 use bevy::{
     asset::{io::AssetSourceId, AssetEvents, AssetLoader, AssetPath, RenderAssetTransferPriority},
     diagnostic::FrameCount,
-    gltf::{Gltf, GltfLoaderSettings},
+    gltf::{Gltf, GltfLoaderSettings, GltfSourceMode},
     image::ImageLoaderSettings,
     platform::collections::{HashMap, HashSet},
     prelude::*,
@@ -462,7 +462,7 @@ impl AssetLoader for WearableLoader {
                         s.load_lights = false;
                         // the avatar reads its materials' emissive strengths from the source,
                         // then drops it (avatar::drop_emissive_strengths)
-                        s.include_source = true;
+                        s.source = GltfSourceMode::Document;
                         s.load_meshes = RenderAssetUsages::MAIN_WORLD;
                         s.load_materials = RenderAssetUsages::RENDER_WORLD;
                         s.transfer_priority = RenderAssetTransferPriority::Priority(2);
