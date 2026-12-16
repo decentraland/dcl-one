@@ -374,21 +374,17 @@ export async function fetchUserCreditOrders(
   opts: { first?: number; skip?: number } = {},
   client: ShopClient,
 ): Promise<{ items: CreditOrder[]; total: number; payouts: Payout[] }> {
-  try {
-    const json =
-      obj(
-        await client.credits.creditOrders<unknown>(address, {
-          ...(opts.first != null ? { limit: opts.first } : {}),
-          ...(opts.skip != null ? { offset: opts.skip } : {}),
-        }),
-      ) ?? {};
-    const items = (Array.isArray(json.orders) ? json.orders : []).map(decodeCreditOrder).filter((o): o is CreditOrder => o !== null);
-    const earnings = obj(json.earnings);
-    const payouts = (Array.isArray(earnings?.items) ? earnings.items : []) as Payout[];
-    return { items, total: pageTotal(json, opts.skip ?? 0, opts.first, items.length), payouts };
-  } catch {
-    return { items: [], total: 0, payouts: [] };
-  }
+  const json =
+    obj(
+      await client.credits.creditOrders<unknown>(address, {
+        ...(opts.first != null ? { limit: opts.first } : {}),
+        ...(opts.skip != null ? { offset: opts.skip } : {}),
+      }),
+    ) ?? {};
+  const items = (Array.isArray(json.orders) ? json.orders : []).map(decodeCreditOrder).filter((o): o is CreditOrder => o !== null);
+  const earnings = obj(json.earnings);
+  const payouts = (Array.isArray(earnings?.items) ? earnings.items : []) as Payout[];
+  return { items, total: pageTotal(json, opts.skip ?? 0, opts.first, items.length), payouts };
 }
 
 /** The buyer walked away from a pack checkout. Best-effort and silent: the server expires it anyway. */

@@ -124,10 +124,11 @@ export function createFavoritesStore(getClient: () => ShopClient = shopClient) {
       generation.set(key, gen);
       const seq = ++toggleSeq;
       recent.set(key, { item, faved: !was, seq });
-      const at = epoch;
+      const owner = state.account;
       return setFavorite(getClient(), key, !was).then(() => true, error => {
         // A later press, or another account, has the say by now.
-        if (at !== epoch || generation.get(key) !== gen) return true;
+        if (state.account !== owner || generation.get(key) !== gen) return true;
+        // A list read again meanwhile doesn't make a refused change a saved one.
         recent.delete(key);
         const rolled = { ...state.items };
         if (was) rolled[key] = item;

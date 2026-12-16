@@ -9,7 +9,7 @@ import { DEFAULT_LIST_ID, fetchListPicks, getList } from "@shop/market/lib/favor
 import { fetchCatalogByIds } from "@shop/market/lib/catalog";
 import { rarityMedia } from "@shop/discovery/lib/rarity";
 import { createFavoritesStore } from "@/features/shop/market/store/favorites";
-import { fakeWallet, type FakeReply, type FakeRoute } from "@/features/shop/market/testing";
+import { fakeShop, fakeWallet, type FakeReply, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop, testIdentity } from "./market-test-harness";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -178,6 +178,23 @@ describe("My favorites", () => {
     store.toggle(item);
     expect(JSON.parse(localStorage.getItem("shop-favorites")!)).toHaveProperty(`${BOOK.collection}-7`);
     store.toggle(item);
+    expect(store.getState().items).toEqual({});
+  });
+
+  it("a save refused after the list was read again still answers that it was refused", async () => {
+    const item = { id: "x", key: `${BOOK.collection}-7`, name: "Jacket", thumbnail: "", contractAddress: BOOK.collection, itemId: "7", rarity: "rare", category: "wearable", chainId: 137, creator: BOOK.creator, isOnSale: true, available: 1, priceCredits: 5 };
+    const refusals: (() => void)[] = [];
+    const pick: FakeRoute = { method: "POST", path: /^\/v1\/picks\/[^/]+$/, reply: () => new Promise<FakeReply>((resolve) => refusals.push(() => resolve({ status: 503, body: { ok: false } }))) };
+    const { client } = fakeShop([picks([]), catalog, pick]);
+    const store = createFavoritesStore(() => client);
+    store.reloadFor(BOOK.buyer);
+    await waitFor(() => expect(store.getState().status).toBe("ready"));
+    const saved = store.toggle(item);
+    await waitFor(() => expect(refusals).toHaveLength(1));
+    store.retry();
+    await waitFor(() => expect(store.getState().status).toBe("ready"));
+    refusals[0]!();
+    await expect(saved).resolves.toBe(false);
     expect(store.getState().items).toEqual({});
   });
 });

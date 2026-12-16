@@ -101,6 +101,8 @@ describe("the activity page", () => {
     it("Try again asks for that page, not for all of them", async () => {
       const { offsets, partial, up } = await failedNextPage();
       expect(screen.getAllByTestId("purchase-order")).toHaveLength(1);
+      // One control for the same page: the notice's, until it loads.
+      expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
       up();
       fireEvent.click(within(partial).getByRole("button", { name: "Try again" }));
       await waitFor(() => expect(screen.getAllByTestId("purchase-order")).toHaveLength(2));
@@ -116,6 +118,33 @@ describe("the activity page", () => {
       expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
       expect(screen.queryByTestId("activity-partial")).toBeNull();
     });
+  });
+
+  it("Credits purchases that can't be read are an error too, when there is nothing else to show", async () => {
+    renderAt(<ActivityPage />, { path: "/shop/activity", handlers: { userPurchases: () => ({ purchases: [], total: 0 }), userCreditOrders: () => DOWN, sales: () => ({ data: [], total: 0 }) } });
+    expect(await screen.findByTestId("activity-error")).toBeInTheDocument();
+    expect(screen.queryByTestId("activity-empty-all")).toBeNull();
+  });
+
+  it("keeps quiet when rows it already has can't be read again: none is missing", async () => {
+    let down = false;
+    const reads: string[] = [];
+    renderAt(<ActivityPage />, {
+      path: "/shop/activity",
+      handlers: { userPurchases: () => ({ purchases: [], total: 0 }), userCreditOrders: () => (reads.push("orders"), down ? DOWN : { orders: [ORDER] }), sales: () => ({ data: [], total: 0 }) },
+    });
+    const order = await screen.findByTestId("credit-order");
+    expect(order).toHaveTextContent("Credit purchase");
+    expect(order).toHaveTextContent("100 Credits");
+    expect(order).not.toHaveTextContent("$");
+    down = true;
+    // Back on the tab, its reads go out again.
+    fireEvent.click(screen.getByTestId("activity-filter-sales"));
+    fireEvent.click(screen.getByTestId("activity-filter-purchases"));
+    await waitFor(() => expect(reads).toHaveLength(2));
+    await act(async () => {});
+    expect(screen.getByTestId("credit-order")).toBeInTheDocument();
+    expect(screen.queryByTestId("activity-partial")).toBeNull();
   });
 
   it("orders show Credits, a failed one says the Credits came back; sales show the exact MANA received and no credit figure", async () => {
