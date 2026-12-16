@@ -49,7 +49,10 @@ export function createFavoritesStore(getClient: () => ShopClient = shopClient) {
   const listeners = new Set<() => void>();
   let epoch = 0;
   let toggleSeq = 0;
-  const recent = new Map<string, { item: FavoriteItem; faved: boolean; seq: number }>();
+  /** A sign-in's number: the same account signed in again is another one. */
+  let session = 0;
+  /** The changes the list hasn't been read since, each with what it replaced (`before`), to take it back. */
+  const recent = new Map<string, { item: FavoriteItem; faved: boolean; seq: number; before: FavoriteItem | undefined }>();
   const generation = new Map<string, number>();
 
   const set = (next: Partial<FavoritesState>) => {
@@ -72,6 +75,7 @@ export function createFavoritesStore(getClient: () => ShopClient = shopClient) {
           recent.delete(key);
           continue;
         }
+        toggled.before = items[key];
         if (toggled.faved) items[key] = toggled.item;
         else delete items[key];
       }
@@ -92,6 +96,7 @@ export function createFavoritesStore(getClient: () => ShopClient = shopClient) {
     reloadFor(account: string | null) {
       const next = account?.toLowerCase() ?? null;
       if (next === state.account && state.status !== "error") return;
+      if (next !== state.account) session++;
       epoch++;
       recent.clear();
       if (!next) {
@@ -107,11 +112,12 @@ export function createFavoritesStore(getClient: () => ShopClient = shopClient) {
     isFavorite(key: string | null) {
       return !!key && !!state.items[key];
     },
-    /** Saves the item, or removes it when it is saved. Signed in, it answers false when the service refused and this took it back. */
+    /** Saves the item, or removes it when it is saved. Signed in, it answers false when the service refused. */
     toggle(item: FavoriteItem): Promise<boolean> | undefined {
       const key = favoriteKey(item);
       if (!key) return;
-      const was = !!state.items[key];
+      const before = state.items[key];
+      const was = !!before;
       const items = { ...state.items };
       if (was) delete items[key];
       else items[key] = item;
@@ -123,16 +129,20 @@ export function createFavoritesStore(getClient: () => ShopClient = shopClient) {
       const gen = (generation.get(key) ?? 0) + 1;
       generation.set(key, gen);
       const seq = ++toggleSeq;
-      recent.set(key, { item, faved: !was, seq });
-      const at = epoch;
+      recent.set(key, { item, faved: !was, seq, before });
+      const from = session;
       return setFavorite(getClient(), key, !was).then(() => true, error => {
-        // A later press, or another account, has the say by now.
-        if (at !== epoch || generation.get(key) !== gen) return true;
-        recent.delete(key);
-        const rolled = { ...state.items };
-        if (was) rolled[key] = item;
-        else delete rolled[key];
-        set({ items: rolled, error });
+        // A later press, or another sign-in, has the say by now.
+        if (session !== from || generation.get(key) !== gen) return true;
+        // Taken back only while it is still on top of the list: one read since then stands as the service gave it.
+        const change = recent.get(key);
+        if (change?.seq === seq) {
+          recent.delete(key);
+          const rolled = { ...state.items };
+          if (change.before) rolled[key] = change.before;
+          else delete rolled[key];
+          set({ items: rolled, error });
+        }
         return false;
       });
     },

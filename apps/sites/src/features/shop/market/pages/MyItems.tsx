@@ -20,6 +20,7 @@ import { fetchBidsByAddress, fetchMyAssets, type Bid, type MyAssetsCategory } fr
 import { useArchivedBids } from "../store/archivedBids";
 import AssetTile from "../components/AssetTile";
 import BidRow from "../components/BidRow";
+import { OffersApproval } from "../components/OffersApproval";
 import { EnsureQueryClient, LoadFailure, Loading } from "../components/kit";
 // From shop@2d3bf62:app/src/assets/empty/signin-empty.svg (Apache-2.0, Metaverse Holdings Ltd.).
 import signInArt from "./myitems/signin-empty.svg";
@@ -177,6 +178,7 @@ export function BidsSection({ address, bidId = null }: { address: string; bidId?
 
   return (
     <ShopInventoryBids tab={tab} onTab={setTab} archived={showArchived} onArchived={setShowArchived} missingBid={!!bidId && !!query.data && !linked}>
+      <OffersApproval address={address} />
       {query.isPending ? (
         <Loading label="Loading bids…" />
       ) : query.isError ? (

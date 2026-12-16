@@ -138,7 +138,9 @@ the curation queue from that copy and the collections index's curations.
   JSON-RPC for its walk, caught up and publishing. While the index is off,
   catching up, quarantined, diverged, bound to another chain than the
   builder's, or its publication is older than 30 minutes, every request
-  about a third party answers 503.
+  about a third party answers 503, and a wallet's own listings answer their
+  standard rows alone, with `third_parties_unavailable: true` on its
+  collections and curations.
 
 ## Ingress
 
@@ -177,8 +179,9 @@ the curation queue from that copy and the collections index's curations.
   player's identity signs it: a token of at most 576 characters carrying the
   login delegation and a grant of one collection signed by its ephemeral key,
   for at most 10 minutes, which the node verifies with no secret or stored
-  state. `GET`/`HEAD /v1/storage/preview/{grant}/contents/{hash}` serves what
-  the grant's signer could read with a signature, within that collection. A
+  state. `GET`/`HEAD /v1/storage/preview/{grant}/contents/{hash}` serves that
+  collection's files by the signer's role on it, and a published item's to
+  any signer. A
   signed `GET /v1/collections/{id}/preview-access` answers
   `{"ok":true,"data":{"collectionId"}}` when such a grant would open files;
   it grants nothing. A grant issued more than 60 seconds ahead of the node's
@@ -337,6 +340,7 @@ step, or a bound of the review, validator or outside-service areas).
 | Rows the committee's collection listing or the public search answers | 1,000 | `collections::listing::COMMITTEE_CAP` |
 | Rows an address's collection listing answers | 5,000 | `collections::listing::ADDRESS_CAP` |
 | How long before a read-only decision a third-party registry or committee read may have started and still answer it (a write's decision takes only a read that started after it began) | 5 seconds | `kept::READ_WINDOW` |
+| How long a listing waits for the third-party registry before it answers without what the registry decides | 2 seconds | `third_parties::LISTING_WAIT` |
 | Committee members a read of the committee index accepts; past it, committee decisions answer 503 | 1,000 | `committee::MAX_MEMBERS` |
 | Characters of a collection search's `q` | 256 | `collections::listing::Q_MAX` |
 | Assignees a collection listing filters by | 20 | `collections::listing::MAX_ASSIGNEES` |

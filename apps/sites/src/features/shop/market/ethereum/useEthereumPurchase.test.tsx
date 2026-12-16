@@ -12,7 +12,7 @@ import { registerBoundSender } from "@shop/market/lib/intentProvider";
 import { NAME_PRICE_WEI, registrarAbi } from "@shop/names/name";
 import { clearIdentity } from "@/data/lib/auth/session";
 import { createEthereumSender } from "./sender";
-import { ERC20_READS, fakeChain, installChain, memoryRecords, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
+import { ERC20_READS, fakeChain, installChain, memoryRecords, pageTurn, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
 import { keptPurchase, persistedEthereumSend } from "./persisted";
 import { UNCONFIRMED_AFTER_MS } from "./purchase";
 import type { SendRecord } from "./records";
@@ -36,7 +36,7 @@ describe("useEthereumPurchase", () => {
   let chain: FakeChain;
   let restore: () => void;
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>;
-  const env = { chainId: TEST_CHAIN, signedInAs: () => wallet.account, records: memoryRecords(), lock: queueLock(), now: () => 0, sleep: async () => {} };
+  const env = { chainId: TEST_CHAIN, signedInAs: () => wallet.account, records: memoryRecords(), lock: queueLock(), turn: pageTurn(), now: () => 0, sleep: async () => {} };
 
   beforeEach(() => {
     chain = fakeChain();
@@ -78,7 +78,7 @@ describe("useEthereumPurchase", () => {
         return hash;
       };
       return {
-        env: { ...clock, chainId: TEST_CHAIN, signedInAs: () => signedInAs, records, lock },
+        env: { ...clock, chainId: TEST_CHAIN, signedInAs: () => signedInAs, records, lock, turn: pageTurn() },
         /** The site's session changes to `account`, and says so to who listens unless it is `quiet`. */
         switchTo: (account: string | null, quiet = false) => {
           signedInAs = account;
@@ -92,7 +92,7 @@ describe("useEthereumPurchase", () => {
       const { result } = renderHook(() => useEthereumPurchase(NAME, env), { wrapper });
       await waitFor(() => expect(result.current.review?.steps).toEqual(["approve", "register"]));
       expect(result.current.tryAgain).toBeNull();
-      act(() => result.current.confirm());
+      act(() => void result.current.confirm());
       await waitFor(() => expect(result.current.send?.kind).toBe("complete"));
       expect(chain.sent).toHaveLength(2);
       expect(result.current).toMatchObject({ busy: false, mustStayOpen: false });
@@ -149,7 +149,7 @@ describe("useEthereumPurchase", () => {
       rerender({ purchase: parcel("9") });
       // The one on screen is what it was made from, until the page asks again.
       expect(result.current.review?.price).toBe(5n);
-      act(() => result.current.refresh());
+      act(() => void result.current.refresh());
       await waitFor(() => expect(result.current.review?.price).toBe(9n));
     });
 
@@ -172,7 +172,7 @@ describe("useEthereumPurchase", () => {
         await waitFor(() => expect(result.current.tryAgain).not.toBeNull());
         rerender({ purchase: after });
         expect(result.current.send).toEqual({ kind: "unconfirmed" });
-        act(() => result.current.tryAgain!());
+        act(() => void result.current.tryAgain!());
         await waitFor(() => expect(result.current).toMatchObject({ send: null, review: { price: 5n } }));
       });
 
@@ -186,7 +186,7 @@ describe("useEthereumPurchase", () => {
         await waitFor(() => expect(result.current.funds).toEqual({ mana: { needed: 0n, balance: null }, eth: null }));
         rerender({ purchase: after });
         expect(result.current.review).toBeNull();
-        act(() => result.current.refresh());
+        act(() => void result.current.refresh());
         await waitFor(() => expect(result.current.review?.price).toBe(5n));
       });
     });
@@ -229,7 +229,7 @@ describe("useEthereumPurchase", () => {
       await waitFor(() => expect(result.current.waitsForAnother).toEqual({ txUrl: `https://etherscan.io/tx/${hash}` }));
       expect(result.current).toMatchObject({ review: null, send: null });
       chain.receipts.set(hash, { status: 1, gasUsed: 1n, price: 1n, block: chain.block });
-      act(() => result.current.refresh());
+      act(() => void result.current.refresh());
       await waitFor(() => expect(result.current.review).not.toBeNull());
       expect(result.current.waitsForAnother).toBeNull();
     });
@@ -239,7 +239,7 @@ describe("useEthereumPurchase", () => {
       env.records.write(wallet.account, [{ purchase: `${TEST_CHAIN}:name:juanito`, step: "buy", attempt: "a1", hash: `0x${"01".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: env.now() - 16 * 60 * 1000 }]);
       const { result } = renderHook(() => useEthereumPurchase(NAME, env), { wrapper });
       await waitFor(() => expect(result.current.send?.kind).toBe("unconfirmed"));
-      act(() => result.current.tryAgain!());
+      act(() => void result.current.tryAgain!());
       await waitFor(() => expect(result.current.review).not.toBeNull());
       expect(result.current).toMatchObject({ send: null, tryAgain: null });
     });
@@ -303,7 +303,7 @@ describe("useEthereumPurchase", () => {
       expect(result.current).toMatchObject({ tryAgain: expect.any(Function), lost: true });
       rerender({ purchase: kept });
       mined(1);
-      act(() => result.current.refresh());
+      act(() => void result.current.refresh());
       await waitFor(() => expect(result.current.send?.kind).toBe("complete"));
       expect(result.current.lost).toBe(false);
     });
