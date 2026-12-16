@@ -11,6 +11,21 @@ function file(name) {
 }
 let start;
 let preview_command;
+
+// Shop embeds the preview on its own origin. A tab can opt in before opening an item.
+const flags = new URLSearchParams(location.search).get('flags')?.split(',') ?? [];
+try {
+  if (!flags.includes('timings') && window.sessionStorage?.getItem('avatar-preview-timings') === '1') flags.push('timings');
+} catch { /* Storage can be unavailable in an embedded preview. */ }
+const timings = flags.includes('timings');
+function mark(stage) {
+  if (!timings) return;
+  // Keep the latest occurrence of each stage even when a host reuses this frame.
+  const name = `avatar-preview:${stage}`;
+  performance.clearMarks(name);
+  performance.mark(name);
+}
+
 // The browser backend: one module per backend, as the engine cannot hold both. WebGPU where the
 // browser offers an adapter, else WebGL2 (`pkg-gl/`); `backend=webgpu|webgl2` forces one.
 async function backend() {
@@ -55,6 +70,11 @@ const DEFAULT_TARGET_Y = 0.95;
 const DEFAULT_FOV = 26.2;
 const DEFAULT_BETA = 0.12;
 const DEFAULT_BACKGROUND = '#4b4852'; // wearable-preview's
+// the floor shadow's darkness, the light rig's default (`LightRig::default` in `src/stage.rs`; keep
+// the two the same): what `shadow=off` gives back once it is dropped
+const FLOOR_SHADOW = 0.35;
+// the Unity renderer's drag: half a turn for a drag across the panel's height, in every mode
+const DRAG_SPEED = Math.PI;
 // wearable-preview's emote names (PreviewEmote) that the catalyst's base-emotes collection has;
 // the rest (idle, walk, run, jump, fashion poses, love) are its own files and fall back to idle
 const BASE_EMOTES = {
@@ -126,17 +146,24 @@ export function parseOptions(search) {
     disableFace: flag(p.get('disableFace')),
     showSceneBoundaries: flag(p.get('showSceneBoundaries')) || flag(p.get('showAnimationReference')),
     mode: p.get('mode'),
+    // wearable-preview's floor options: `off` takes the floor's shadow or glow away
+    shadow: p.get('shadow'),
+    glow: p.get('glow'),
   };
 }
 
 // --- state ---
 const state = {
   options: parseOptions(location.search),
+  // Keep the random stock id for this marketplace frame. Explicit profiles are
+  // still read on each update so a shopper can change their outfit.
+  guestProfile: null,
   overrides: {},
   engineReady: false,
   // the engine has reported `started` (its render device exists and its frames run), and the
   // content errors that came before it, posted right after `started`
   started: false,
+  parked: false,
   heldErrors: [],
   applying: null,
   // `apply` runs not yet settled: until they have sent their commands the engine still shows the
@@ -197,18 +224,21 @@ function request(op, extra = {}) {
 // --- engine events ---
 function onEngineEvent(json) {
   const event = JSON.parse(json);
+  if (event.type === 'timing') return mark(event.name);
   state.log(`<- ${json.length > 200 ? json.slice(0, 200) + '…' : json}`);
   switch (event.type) {
     case 'started':
       // once per page; never after a start failure was posted
       if (state.started || reportedFatal) break;
       state.started = true;
+      mark('started');
       send('started', null);
       for (const message of state.heldErrors.splice(0)) send('error', { message });
       break;
     case 'load':
+      mark('load');
       ui.loading(false);
-      send('load', { renderer: RENDERER });
+      send('load', { renderer: RENDERER, canPark: true });
       state.loadSent = true;
       for (const held of state.heldEvents.splice(0)) send('emote_event', held);
       break;
@@ -258,6 +288,7 @@ function onEngineEvent(json) {
     case 'metrics':
     case 'springBones':
     case 'springBonePoses':
+    case 'cameraState':
     case 'requestFailed': {
       const pending = state.pending.get(event.id);
       if (!pending) break;
@@ -304,10 +335,13 @@ function stockFor(id) {
 // no avatar), an address or a hash alike, draws the stock profile `stockFor` picks for it: a host
 // showing a person's avatar still has one to show, and always the same one. A lookup that fails any
 // other way is an error. With `fallback: false` a missing profile gives null instead.
-async function fetchProfile(peer, profile, { fallback = true } = {}) {
+async function fetchProfile(peer, profile, { fallback = true, marketplace = false } = {}) {
   // only `default` and the stock ids end the fallback; any other id the catalyst does not know falls back
   const stock = isStock(profile);
-  if (profile === 'default') profile = `default${Math.floor(Math.random() * STOCK_PROFILES) + 1}`;
+  if (profile === 'default') {
+    const pick = () => `default${Math.floor(Math.random() * STOCK_PROFILES) + 1}`;
+    profile = marketplace ? (state.guestProfile ??= pick()) : pick();
+  }
   let avatar;
   try {
     const json = /^(bafy|Qm)/.test(profile)
@@ -554,10 +588,15 @@ async function resolveOutfit(o) {
   // looked up first, added after the profile, which replaces the outfit's wearables
   const item = o.contractAddress && (o.itemId || o.tokenId) ? await fetchItem(o) : null;
   const urns = [...(item ? [item.urn] : []), ...(o.urns || [])];
+  // Only hosts that explicitly request marketplace mode opt into the stable
+  // guest pick and earlier framing. Embeds without a mode keep their defaults.
+  const marketplace = o.mode === 'marketplace';
+  if (marketplace) outfit.marketplace = true;
   const [avatar, described] = await Promise.all([
-    o.profile ? fetchProfile(peer, o.profile) : null,
+    o.profile ? fetchProfile(peer, o.profile, { marketplace }) : null,
     describe(peer, urns),
   ]);
+  mark('metadata');
   if (avatar) {
     outfit.bodyShape = o.bodyShape || avatar.bodyShape || null;
     // `disableDefaultWearables` leaves the profile's wearables off: only the requested items are
@@ -670,7 +709,7 @@ function cameraFrom(o) {
       orthographic: o.projection === 'orthographic',
       autoRotate: false,
       interactive: o.camera !== 'static',
-      dragSpeed: (0.5 * Math.PI) / 180,
+      dragSpeed: DRAG_SPEED,
       lockAlpha: !!o.lockAlpha,
       lockRadius: true,
       panning: false,
@@ -681,7 +720,7 @@ function cameraFrom(o) {
     };
   }
   // the Unity renderer: input in marketplace and builder only; auto-rotation in marketplace, and
-  // there only when no emote item plays; a builder avatar turns four times faster under the drag
+  // there only when no emote item plays; the same drag speed in every mode
   const interactive = o.camera !== 'static' && (mode === 'marketplace' || mode === 'builder');
   const zoom = zoomRange(o);
   return {
@@ -692,7 +731,7 @@ function cameraFrom(o) {
     autoRotate: state.itemShots === 0 && autoRotateFor(o),
     autoRotateSpeed: o.autoRotateSpeed ?? 0.2,
     interactive,
-    dragSpeed: ((mode === 'builder' ? 2 : 0.5) * Math.PI) / 180,
+    dragSpeed: DRAG_SPEED,
     lockAlpha: !!o.lockAlpha,
     lockBeta: !!o.lockBeta,
     lockRadius: !!o.lockRadius,
@@ -795,9 +834,20 @@ async function apply(prepared) {
     // the Unity renderer's jesus mode (the download page): its particles off the avatar
     command({ op: 'effect', shown: modeOf(o) === 'jesus' });
     // the Unity renderer's glow around the feet, at its own strength, where the shop and the
-    // builder show the avatar; the profile modes keep the shadow alone
-    command({ op: 'light', glow: ['marketplace', 'builder'].includes(modeOf(o)) ? 1 : 0 });
+    // builder show the avatar; the profile modes keep the shadow alone. `shadow=off` and
+    // `glow=off` take either away, as wearable-preview's options do (the creators' thumbnail editor)
+    // the shadow is sent only when `shadow=off` takes it away or gives it back, so the rig's own
+    // darkness (and web/compare.html's tuning) stands otherwise
+    const shadowOff = o.shadow === 'off';
+    const shadow = shadowOff ? 0 : state.shadowOff ? FLOOR_SHADOW : undefined;
+    state.shadowOff = shadowOff;
+    command({
+      op: 'light',
+      glow: o.glow !== 'off' && ['marketplace', 'builder'].includes(modeOf(o)) ? 1 : 0,
+      ...(shadow === undefined ? {} : { shadow }),
+    });
     command({ op: 'background', color: o.disableBackground ? null : (o.background ? (o.background.startsWith('#') ? o.background : '#' + o.background) : DEFAULT_BACKGROUND) });
+    mark('dispatch');
     command(outfit);
     command(solo
       ? {
@@ -967,9 +1017,16 @@ const controller = {
 };
 
 // `?debug=1`: where each spring chain of the subject in view ends, against the bone it hangs off
-// (metres, one point a chain), for checking that the bones swing
+// (metres, one point a chain), for checking that the bones swing; and where the drag left the view
 if (new URL(location.href).searchParams.get('debug') === '1') {
-  window.__preview = { springBonePoses: async () => (await request('springBonePoses')).tips };
+  window.__preview = {
+    springBonePoses: async () => (await request('springBonePoses')).tips,
+    // the subject's turn, the camera's pitch, the item's tilt (radians) and the view
+    camera: async () => {
+      const { alpha, pitch, tilt, itemView } = await request('cameraState');
+      return { alpha, pitch, tilt, itemView };
+    },
+  };
 }
 
 // --- the Unity renderer's controls (index.html lays them out) ---
@@ -1073,23 +1130,41 @@ const ui = (() => {
 window.addEventListener('message', async (event) => {
   const data = event.data;
   if (!data || typeof data !== 'object') return;
-  if (data.type === 'update' && data.payload && typeof data.payload.options === 'object') {
+  const fromHost = event.source === parent && event.origin === location.origin;
+  const options = data.payload?.options;
+  const isUpdate = data.type === 'update' && typeof options === 'object';
+  // Active embeds can reset their options with null. Only a host update with options can wake the renderer.
+  if (state.parked && (!fromHost || !isUpdate || !options || Array.isArray(options))) return;
+  if (data.type === 'park' && fromHost && state.started) {
+    state.parked = true;
+    command({ op: 'park' });
+    return;
+  }
+  if (isUpdate) {
+    if (state.parked) {
+      // A capture can hold this update until it receives another rendered frame.
+      state.parked = false;
+      command({ op: 'resume' });
+    }
+    mark('update');
     // each update is the host's whole set: a key it leaves out falls back to the URL's value, and a
     // key sent as undefined clears it
     // during a sized capture it waits for the capture to end (only the latest one is applied)
     if (state.captures > 0) {
       state.heldUpdate = true;
-      state.heldOverrides = data.payload.options;
+      state.heldOverrides = options;
     } else {
-      state.overrides = data.payload.options;
+      state.overrides = options;
       apply();
     }
   } else if (data.type === 'bevy_effect' && data.payload && typeof data.payload === 'object') {
     // not part of the preview protocol: web/compare.html tunes the jesus particles with it
-    command({ op: 'effect', ...data.payload });
+    const { shown, rate, lifeMin, lifeMax, velocityMin, velocityMax, sizeMin, sizeMax, color, intensity } = data.payload;
+    command({ op: 'effect', shown, rate, lifeMin, lifeMax, velocityMin, velocityMax, sizeMin, sizeMax, color, intensity });
   } else if (data.type === 'bevy_light' && data.payload && typeof data.payload === 'object') {
     // not part of the preview protocol: web/compare.html tunes the light rig with it
-    command({ op: 'light', ...data.payload });
+    const { illuminance, ambient, yaw, pitch, shadow, shadowReach, exposure, glow, platformBase, platformEmission } = data.payload;
+    command({ op: 'light', illuminance, ambient, yaw, pitch, shadow, shadowReach, exposure, glow, platformBase, platformEmission });
   } else if (data.type === 'controller_request' && data.payload && typeof data.payload.id === 'string') {
     const { id, namespace, method, params } = data.payload;
     const ns = controller[namespace];
@@ -1150,6 +1225,7 @@ window.addEventListener('unhandledrejection', (e) => {
 });
 
 export async function boot({ canvas, baseDomain = null, log = () => {} } = {}) {
+  mark('boot');
   state.log = log;
   send('ready', null);
   // A Shop URN only needs network reads. Inline definitions register collectibles with the
@@ -1166,9 +1242,10 @@ export async function boot({ canvas, baseDomain = null, log = () => {} } = {}) {
   }
   try {
     await loadModule();
+    mark('module');
     // the engine's module is downloaded and compiled: a host may time the engine's start from here
     send('module_loaded', null);
-    start(canvas, baseDomain || baseDomainFor(options()), onEngineEvent, new URLSearchParams(location.search).get('flags'));
+    start(canvas, baseDomain || baseDomainFor(options()), onEngineEvent, flags.join(',') || null);
   } catch (e) {
     reportFatal(`renderer failed to start: ${e?.message ?? e}`);
     throw e;

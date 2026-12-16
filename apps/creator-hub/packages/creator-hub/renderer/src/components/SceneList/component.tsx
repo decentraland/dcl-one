@@ -1,6 +1,4 @@
-import { useCallback } from 'react';
 import { useNavigate } from 'react-router';
-import { SelectOption } from '/@/atoms/Select';
 import Text from '/@/atoms/Text';
 
 import { SortBy } from '/shared/types/projects';
@@ -9,59 +7,22 @@ import { useWorkspace } from '/@/hooks/useWorkspace';
 
 import Button from '/@/atoms/Button';
 import { Column } from '../Column';
-import { FiltersBar } from '../FiltersBar';
+import { FiltersBar, SelectField, type FilterOption } from '../FiltersBar';
 import { Row } from '../Row';
-import { ToolbarSelect } from '../ToolbarSelect';
 import { Projects } from './Projects';
 import type { Props } from './types';
 
 import './styles.css';
 
+const SORT_OPTIONS: FilterOption<SortBy>[] = [
+  { value: SortBy.NEWEST, label: 'scene_list.sort.newest' },
+  { value: SortBy.NAME, label: 'scene_list.sort.name' },
+  { value: SortBy.SIZE, label: 'scene_list.sort.size' },
+];
+
 export function SceneList({ projects, sortBy, onSort }: Props) {
   const { importProject } = useWorkspace();
   const navigate = useNavigate();
-
-  const sort = useCallback(
-    (_sortBy: SortBy) => {
-      onSort(_sortBy);
-    },
-    [sortBy, onSort],
-  );
-
-  const handleDropdownChange = useCallback(
-    (value: SortBy) => {
-      sort(value);
-    },
-    [sort],
-  );
-
-  const renderSortDropdown = () => {
-    return (
-      <ToolbarSelect
-        value={sortBy}
-        onChange={handleDropdownChange}
-      >
-        <SelectOption
-          className="sort-item"
-          value={SortBy.NEWEST}
-        >
-          {t('scene_list.sort.newest')}
-        </SelectOption>
-        <SelectOption
-          className="sort-item"
-          value={SortBy.NAME}
-        >
-          {t('scene_list.sort.name')}
-        </SelectOption>
-        <SelectOption
-          className="sort-item"
-          value={SortBy.SIZE}
-        >
-          {t('scene_list.sort.size')}
-        </SelectOption>
-      </ToolbarSelect>
-    );
-  };
 
   return (
     <div className="SceneList">
@@ -92,10 +53,12 @@ export function SceneList({ projects, sortBy, onSort }: Props) {
         {projects.length > 0 ? (
           <FiltersBar>
             <Text variant="h6">{t('scene_list.results', { count: projects.length })}</Text>
-            <>
-              <p>{t('scene_list.sort_by')}</p>
-              {renderSortDropdown()}
-            </>
+            <SelectField
+              label="scene_list.sort_by"
+              value={sortBy}
+              options={SORT_OPTIONS}
+              onChange={onSort}
+            />
           </FiltersBar>
         ) : null}
       </Column>

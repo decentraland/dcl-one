@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { isDestination, isGenesisParcel, isWorldName, isWorldParcel, parseGotoTarget, randomParcel, worldName, worldOfRealm } from '../features/lobby/goto'
+import { isDestination, isGenesisTerrainParcel, isWorldName, isWorldParcel, parseGotoTarget, randomParcel, worldName, worldOfRealm } from '../features/lobby/goto'
 
 describe('lobby go to', () => {
-  it.each(['3,-5', '3, -5', 'mana.dcl.eth/3,-5', 'eax', '3', 'random', 'crowd', 'crowd.dcl.eth', 'name.eth', 'my-world.eth', 'a-b-c.eth', 'mana.dcl.eth/140,0', 'mana.dcl.eth/-150,150', 'Name.DCL.ETH', 'My-World.ETH'])('accepts %s', (text) => {
+  it.each(['3,-5', '3, -5', 'mana.dcl.eth/3,-5', 'eax', '3', 'random', 'crowd', 'crowd.dcl.eth', 'name.eth', 'my-world.eth', 'a-b-c.eth', 'mana.dcl.eth/140,0', 'mana.dcl.eth/-150,150', '152,0', '-151,0', 'Name.DCL.ETH', 'My-World.ETH'])('accepts %s', (text) => {
     expect(isDestination(text)).toBe(true)
   })
 
-  it.each(['1000,-500', '3,-5,7', 'your.world.eth', 'my-world.dcl.eth', '-world.eth', 'world-.eth', 'my-world', 'foo bar', 'mana.dcl.eth/', '3,-5/door', 'eax/spawn', 'mana.dcl.eth/3,-5/spawn', 'mana.dcl.eth/200,0', 'mana.dcl.eth/0,-151', '-151,0'])('rejects %s', (text) => {
+  it.each(['1000,-500', '3,-5,7', 'your.world.eth', 'my-world.dcl.eth', '-world.eth', 'world-.eth', 'my-world', 'foo bar', 'mana.dcl.eth/', '3,-5/door', 'eax/spawn', 'mana.dcl.eth/3,-5/spawn', 'mana.dcl.eth/200,0', 'mana.dcl.eth/0,-151', '-153,0', '166,0'])('rejects %s', (text) => {
     expect(isDestination(text)).toBe(false)
   })
 
@@ -20,23 +20,15 @@ describe('lobby go to', () => {
     expect(parseGotoTarget('crowd').crowd).toBe(true)
   })
 
-  it('bounds Genesis City with its extensions', () => {
-    expect(isGenesisParcel(150, 150)).toBe(true)
-    expect(isGenesisParcel(162, 158)).toBe(true)
-    expect(isGenesisParcel(163, 150)).toBe(true)
-    expect(isGenesisParcel(0, 160)).toBe(false)
-    expect(isGenesisParcel(152, 0)).toBe(false)
-    expect(isGenesisParcel(-150, -150)).toBe(true)
-    expect(isGenesisParcel(62, 151)).toBe(true)
-    expect(isGenesisParcel(151, 59)).toBe(true)
-    // a world's own bound, the same on every side
+  it("bounds a world's parcels, the same on every side", () => {
     expect(isWorldParcel(-150, 150)).toBe(true)
     expect(isWorldParcel(151, 0)).toBe(false)
     expect(isWorldParcel(0, -151)).toBe(false)
-    expect(isGenesisParcel(-151, 0)).toBe(false)
-    expect(isGenesisParcel(0, -151)).toBe(false)
-    expect(isGenesisParcel(61, 155)).toBe(false)
-    expect(isGenesisParcel(163, 58)).toBe(false)
+  })
+
+  it("bounds Genesis City's terrain: the rectangle around its map with a border of two parcels", () => {
+    for (const [x, y] of [[-152, -152], [165, 160], [152, 0], [0, 160], [-151, 158]]) expect(isGenesisTerrainParcel(x, y)).toBe(true)
+    for (const [x, y] of [[-153, 0], [166, 0], [0, -153], [0, 161]]) expect(isGenesisTerrainParcel(x, y)).toBe(false)
   })
 
   it('completes short world names', () => {

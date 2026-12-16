@@ -29,7 +29,18 @@ export type MismatchReason =
   /** A purchase or a NAME: the Credits envelope spends otherwise than confirmed (credited, from the wallet, its credits). */
   | "credits"
   /** The confirmed intent itself is not one a purchase can be held to (no units, a malformed coupon or account). */
-  | "intent";
+  | "intent"
+  /** An Ethereum send: the chain, a field outside the transaction's own, a step out of order or sent twice. */
+  | "chain"
+  | "fields"
+  | "step"
+  /** An Ethereum send: a contract other than the step's, value carried, or gas and fees past what was confirmed. */
+  | "to"
+  | "value"
+  | "fee"
+  /** An Ethereum purchase: the MANA allowance differs from the venue's own amount, or the venue is not the book's. */
+  | "approve"
+  | "venue";
 
 /** The typed data is not what the account confirmed. */
 export class IntentMismatchError extends Error {

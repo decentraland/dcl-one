@@ -189,6 +189,7 @@ async fn freeze_payment(conn: &mut sqlx::PgConnection, row: &mut Event, live: bo
         salts.clear();
         row.data["payment"] = serde_json::json!("Payment details unavailable");
         row.data["method"] = serde_json::json!("unknown");
+        row.data["source"] = serde_json::Value::Null;
     }
     row.data["settlementSalts"] = serde_json::json!(salts);
     Ok(())
