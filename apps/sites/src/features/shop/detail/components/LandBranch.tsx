@@ -518,6 +518,7 @@ function LandActivity({
 }
 
 /** Why a LAND the Rentals contract holds takes no offers, in the sale box and the activity alike. */
+const NO_LAND_LINE = "This Estate has no parcels, so it can't be bought or receive offers.";
 const HELD_OFFERS_LINE = "Offers open again once this LAND is back from its rental.";
 
 /** A parcel inside an estate takes no offers or rentals on its own. */
@@ -693,8 +694,10 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
   const isOwner = isOwnedBy(asset, account, rental);
   // Offers are locked while the Rentals contract holds the LAND (rented, or waiting to be claimed back): the activity's
   // empty state says the same.
-  const offersLocked = partOfEstateOf(land) || isHeldByRentals(asset);
-  const lockedReason = partOfEstateOf(land) ? "This parcel is part of an Estate and can't receive offers on its own." : HELD_OFFERS_LINE;
+  // The registry doesn't transfer an Estate with no parcels: a purchase or an offer on one can only fail.
+  const noLand = land.kind === "estate" && land.size === 0;
+  const offersLocked = noLand || partOfEstateOf(land) || isHeldByRentals(asset);
+  const lockedReason = noLand ? NO_LAND_LINE : partOfEstateOf(land) ? "This parcel is part of an Estate and can't receive offers on its own." : HELD_OFFERS_LINE;
   const lockedReasonId = useId();
   const isTenant = !!rental?.tenant && !!account && sameAddress(rental.tenant, account);
   const brokenListing = isEstateListingAffectedByUpgrade(land.kind === "estate" ? land.size : 0, order?.createdAt);
@@ -720,7 +723,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
   const params = { contractAddress: nft.contractAddress, tokenId: nft.tokenId };
   const assetType = land.kind === "estate" ? "estate" : "parcel";
   const priceWei = order ? parseManaWei(order.price) : null;
-  const buyable = !!order && !!priceWei && !brokenListing;
+  const buyable = !!order && !!priceWei && !brokenListing && !noLand;
   const orderReviewKey = order ? [nft.chainId, nft.contractAddress.toLowerCase(), nft.tokenId, order.tradeId ?? "", order.id, order.price].join("|") : null;
   const buyChanged = buying && buyingFor !== orderReviewKey;
   // An email account buys it here too, and makes offers on it, from its own address, where it can send on Ethereum.
