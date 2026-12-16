@@ -96,8 +96,8 @@ python services/catalyst/scripts/public-surface-diff.py --linux-container --head
   `jemalloc_*`, `allocator_*`); histogram sums, counts and buckets; ages, uptimes and timestamps;
   `dcl_http_requests_total` (the driver polls until a server answers) and
   `comms_presence_recovery_passes_total` (a periodic pass); and the series of
-  `dcl_job_runs_total` and `dcl_content_server_snapshot_generation_time*`, whose set depends on
-  which periodic job has run yet (their HELP and TYPE lines stay). The scrape waits until the
+  every `dcl_job_*` family and `dcl_content_server_snapshot_generation_time*`, whose set depends
+  on which periodic job has run yet (their HELP and TYPE lines stay). The scrape waits until the
   connector gauges show the fed stream. As with the other surfaces, the base is scraped twice and
   must match itself; a series that differs between the two runs belongs in those lists.
 - Expected result for a PR that adds metrics: the same series plus the families `--expect-metrics`

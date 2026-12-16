@@ -798,8 +798,9 @@ VOLATILE_METRICS = [
 
 
 # Families whose set of series depends on which periodic job has run yet: the series lines are
-# dropped (their HELP and TYPE lines stay).
-TIMING_FAMILIES = re.compile(r"^(dcl_job_runs_total|dcl_content_server_snapshot_generation_time)")
+# dropped (their HELP and TYPE lines stay). Every `dcl_job_*` family gains a worker's series when
+# that worker first runs or takes a lease, so a job added on `main` shows up in one capture only.
+TIMING_FAMILIES = re.compile(r"^(dcl_job_|dcl_content_server_snapshot_generation_time)")
 
 
 def normalize_metrics(text, used):
