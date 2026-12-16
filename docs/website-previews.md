@@ -20,6 +20,8 @@ The upload job writes the Worker's configuration itself and takes only `worker.j
 
 `SITES_PREVIEW_WORKER` names another Worker, and `SITES_PREVIEW_BACKEND` another node than `https://dcl.dev`. The Worker's own address keeps what was deployed there by hand: previews never change it.
 
+Website previews using `https://dcl.dev` set `PUBLIC_ABGEN_CDN` to `https://abgen-cdn.decentraland.org/dcl-dev` so `/play` loads optimized assets and LODs from the same base as the live site. A different backend keeps the default CDN behavior. The standalone Explorer preview link passes the same base through `abgenCdn`. A custom `BEVY_PREVIEW_QUERY` replaces the whole query, so include `abgenCdn` when targeting dcl.dev.
+
 ## What a change to the website can break
 
 The preview's server runs on Cloudflare with no disk, no `node_modules` and no code built from text at run time. The website's own code is unchanged for it: the build adjusts the copy it bundles. A change to the website that breaks one of these stops the pull request's preview, not the website.

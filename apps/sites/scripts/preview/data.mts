@@ -7,7 +7,7 @@ import type { RouteTable } from "./routes.ts";
 // The node a preview talks to: every path this site does not serve goes there.
 export const DEFAULT_BACKEND = "https://dcl.dev";
 
-export type PreviewData = RouteTable & { docs: Record<string, string> };
+export type PreviewData = RouteTable & { abgenCdn: string; docs: Record<string, string> };
 
 function walk(dir: string, keep: (name: string) => boolean, prefix = ""): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -21,6 +21,7 @@ export function previewData(app: string, backend = DEFAULT_BACKEND): PreviewData
   const docs = path.join(app, "content/docs");
   return {
     backend,
+    abgenCdn: backend === DEFAULT_BACKEND ? "https://abgen-cdn.decentraland.org/dcl-dev" : "",
     files: walk(path.join(app, "build/client"), () => true).map((name) => `/${name}`).sort(),
     copied: walk(path.join(app, "public"), () => true).map((name) => `/${name}`).sort(),
     apiRoutes: sitesApiRoutes(path.join(app, "src/routes/routes")),

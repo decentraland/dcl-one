@@ -45,6 +45,7 @@ PREVIEW_HOST='dcl.dev'
 PREVIEW_PARAMS=(
   "position=0,-2"
   "gateway=https://$PREVIEW_HOST"
+  "abgenCdn=https://abgen-cdn.decentraland.org/dcl-dev"
   "ethereumRpc=wss://$PREVIEW_HOST/rpc"
   "socialRpc=wss://$PREVIEW_HOST/social-rpc"
   "reels=https://$PREVIEW_HOST/reels"
