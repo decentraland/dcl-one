@@ -6,6 +6,7 @@
 import { encodeFunctionData } from "viem";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
+import { pageLocks, webLock } from "@web-core/web-lock";
 import { shopClient } from "@play/shop/api";
 import type { ChainId } from "@shop/model/chain";
 import { parseManaWei, type ManaWei } from "@shop/model/money";
@@ -35,6 +36,31 @@ export class OfferTermsChangedError extends Error {
   override name = "OfferTermsChangedError";
   constructor() {
     super("Your open offers or your MANA approval changed, so nothing was sent. Check the amounts and send the offer again.");
+  }
+}
+
+/** Another offer that draws on the same allowance is still going out. Nothing was asked of the wallet. */
+export class OfferUnderWayError extends Error {
+  override name = "OfferUnderWayError";
+  constructor() {
+    super("Another of your offers is still being sent, maybe in another tab, so nothing was sent here. Finish that one, then send this offer.");
+  }
+}
+
+/**
+ * Runs `send` as the only offer of this browser's tabs that draws on the allowance in `scope`: two at once would each miss
+ * the other, not published yet, and leave the allowance short of both. One that finds another under way is refused rather
+ * than left waiting, since the other may sit at its wallet's prompt. A browser without Web Locks sends without it.
+ */
+export async function oneOfferAtATime<T>({ account, chainId, spender }: Pick<OfferTerms, "account" | "chainId" | "spender">, send: () => Promise<T>): Promise<T> {
+  const locks = pageLocks();
+  if (!locks) return send();
+  const release = await webLock(locks, `dcl:shop:offer:${chainId}:${spender.toLowerCase()}:${account.toLowerCase()}`);
+  if (!release) throw new OfferUnderWayError();
+  try {
+    return await send();
+  } finally {
+    release();
   }
 }
 

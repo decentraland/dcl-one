@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CHAIN } from "@shop/model/chain";
 import { manaFromWhole, type ManaWei } from "@shop/model/money";
 import { BOOK } from "@shop/payment/fixtures";
+import { createFakeLocks } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import type { Bid } from "@shop/market/lib/api";
 import { bid, LEGACY_BID_ROW, RECEIVED_BIDS, MANA } from "../fixtures";
@@ -15,7 +16,7 @@ import { createManaListing, createUsdPeggedListing, type Trade } from "../lib/tr
 import { fakeChain, fakeWallet, noWait, STALL, type FakeWallet } from "../testing";
 import { archiveBid, archivedBidIds, resetArchivedBidsForTests, unarchiveBid } from "../store/archivedBids";
 import { acceptBid, cancelBid, isBidTrade, placeBid } from "./bids";
-import { approvingOnly, offerTotal, OfferTermsChangedError, readOfferTerms, readOpenOffers } from "./offerAllowance";
+import { approvingOnly, offerTotal, OfferTermsChangedError, OfferUnderWayError, readOfferTerms, readOpenOffers } from "./offerAllowance";
 import { buyTradeWithMana, executeLegacyOrder, manaAllowanceFor } from "./executeOrder";
 import { ensureManaAllowance, resetUnconfirmedApprovalsForTests } from "../lib/mana";
 import { metaTransactionTypedData } from "../lib/metaTx";
@@ -324,6 +325,67 @@ describe("bids are MANA only", () => {
       expect(asked).toEqual(["0"]);
     } finally {
       setShopClient(null);
+    }
+  });
+
+  it("lets one offer out at a time across tabs, and counts it before the next goes", async () => {
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { locks: createFakeLocks() }));
+    const wallet = fakeWallet();
+    let allowance = manaFromWhole(100) as bigint;
+    restore = fakeChain({
+      contracts: {
+        [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+        [MANA_POLYGON]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "allowance" ? allowance : 0n) },
+      },
+    });
+    const open: unknown[] = [];
+    const posts: (() => void)[] = [];
+    const { setShopClient } = await import("@play/shop/api");
+    const { fakeShop } = await import("../testing");
+    setShopClient(
+      fakeShop([
+        { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [...open], total: open.length } } }) },
+        {
+          method: "POST",
+          path: /^\/v1\/trades$/,
+          reply: ({ body }) =>
+            new Promise((resolve) => {
+              const id = `t-${posts.length}`;
+              posts.push(() => {
+                open.push(mine(id, Number((body as { sent: { amount: string }[] }).sent[0]!.amount) / 1e18)(wallet.address.toLowerCase()));
+                resolve({ status: 201, body: { ok: true, data: { ...(body as object), id, contract: MARKET } } });
+              });
+            }),
+        },
+      ]).client,
+    );
+    // A tab of its own for each: its terms are read before either offer is sent.
+    const tab = async () => {
+      const terms = await readOfferTerms(wallet.address, CHAIN.POLYGON);
+      return (whole: number) => placeBid({ review: reviewAttempt(), provider: wallet, target: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42" }, priceWei: manaFromWhole(whole), expiresAtMs: Date.now() + 86_400_000, terms, wait: noWait });
+    };
+    try {
+      const [one, two] = [await tab(), await tab()];
+      const first = one(100);
+      await vi.waitFor(() => expect(posts).toHaveLength(1));
+      await expect(two(80)).rejects.toThrow(OfferUnderWayError);
+      expect(wallet.signed).toHaveLength(1);
+      posts[0]!();
+      await first;
+
+      // Out of the way, the first counts: what the second tab showed no longer holds.
+      await expect(two(80)).rejects.toThrow(OfferTermsChangedError);
+      expect([wallet.signed.length, relayed.length, posts.length]).toEqual([1, 0, 1]);
+      const again = (await tab())(80);
+      await vi.waitFor(() => expect(relayed).toHaveLength(1));
+      allowance = manaFromWhole(180);
+      await vi.waitFor(() => expect(posts).toHaveLength(2));
+      posts[1]!();
+      await again;
+      expect(approved()).toEqual([MARKET, manaFromWhole(180)]);
+    } finally {
+      setShopClient(null);
+      vi.unstubAllGlobals();
     }
   });
 

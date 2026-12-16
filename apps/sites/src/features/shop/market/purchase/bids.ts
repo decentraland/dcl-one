@@ -16,7 +16,7 @@ import type { Bid } from "@shop/market/lib/api";
 import { ensureManaAllowance } from "../lib/mana";
 import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, postTrade, type CancelMode, type Trade } from "../lib/trades";
 import { sendCall, waitForReceipt, walletAccount, type WaitOptions } from "../lib/tx";
-import { approvingOnly, offerTotal, OfferTermsChangedError, readOpenOffers, type OfferTerms } from "./offerAllowance";
+import { approvingOnly, offerTotal, OfferTermsChangedError, oneOfferAtATime, readOpenOffers, type OfferTerms } from "./offerAllowance";
 
 export type BidTarget = { contractAddress: string; chainId: ChainId } & ({ tokenId: string } | { itemId: string });
 
@@ -34,7 +34,8 @@ export function isBidTrade(bid: Bid): boolean {
  * PLACE_BID: allow the marketplace to take the MANA when the bid is accepted, sign the bid trade, post it. Returns the
  * stored trade. On Polygon the approval covers the bidder's other open bids too, and is exactly what `terms` showed:
  * when the open bids, or whether an approval is needed, are no longer as shown, it throws with nothing asked of the
- * wallet (`offerAllowance.ts`). Elsewhere it is this bid's MANA alone.
+ * wallet (`offerAllowance.ts`), as it does while another bid on that allowance is going out. Elsewhere it is this bid's
+ * MANA alone.
  */
 export async function placeBid(opts: {
   provider: Eip1193Provider;
@@ -52,10 +53,29 @@ export async function placeBid(opts: {
   const { chainId } = opts.target;
   const spender = latestOffChainMarketplace(chainId).address;
   const approval = { review: opts.review, chainId, spender, wait: opts.wait };
-  if (isPolygon(chainId)) {
-    const { terms } = opts;
-    const amount = terms && offerTotal(terms, opts.priceWei);
-    if (!terms || amount === null || terms.chainId !== chainId || terms.spender !== spender) throw new OfferTermsChangedError();
+  const publish = async () => {
+    opts.onPhase?.("signing");
+    const trade = await createBidTrade({
+      provider: opts.provider,
+      review: opts.review,
+      asset: opts.target,
+      priceWei: opts.priceWei,
+      expiresAtMs: opts.expiresAtMs,
+      fingerprint: opts.fingerprint,
+    });
+    opts.onPhase?.("publishing");
+    return postTrade(trade, { review: opts.review });
+  };
+  if (!isPolygon(chainId)) {
+    opts.onPhase?.("approving");
+    await ensureManaAllowance({ ...approval, provider: opts.provider, amount: opts.priceWei });
+    return publish();
+  }
+  const { terms } = opts;
+  const amount = terms && offerTotal(terms, opts.priceWei);
+  if (!terms || amount === null || terms.chainId !== chainId || terms.spender !== spender) throw new OfferTermsChangedError();
+  // Alone from the read of the open bids until this one is among them.
+  return oneOfferAtATime(terms, async () => {
     await ensureManaAllowance({
       ...approval,
       provider: approvingOnly(opts.provider, terms, amount),
@@ -70,21 +90,8 @@ export async function placeBid(opts: {
         opts.onPhase?.("approving");
       },
     });
-  } else {
-    opts.onPhase?.("approving");
-    await ensureManaAllowance({ ...approval, provider: opts.provider, amount: opts.priceWei });
-  }
-  opts.onPhase?.("signing");
-  const trade = await createBidTrade({
-    provider: opts.provider,
-    review: opts.review,
-    asset: opts.target,
-    priceWei: opts.priceWei,
-    expiresAtMs: opts.expiresAtMs,
-    fingerprint: opts.fingerprint,
+    return publish();
   });
-  opts.onPhase?.("publishing");
-  return postTrade(trade, { review: opts.review });
 }
 
 /**
