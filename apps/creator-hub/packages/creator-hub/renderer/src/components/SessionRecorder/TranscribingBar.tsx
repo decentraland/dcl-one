@@ -39,7 +39,7 @@ export function TranscribingBar({ endedWith, tools, onFocusRelease }: Props) {
     <span className={styles.spinnerSlot}>
       <Spinner
         ring="wide"
-        size={16}
+        size={14}
         color="inherit"
         role="progressbar"
         label={label}

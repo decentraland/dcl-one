@@ -57,6 +57,17 @@ describe('when a ModalCard has the explorer look', () => {
     expect(screen.getByRole('dialog', { name: 'Wide' }).style.width).toBe('720px')
   })
 
+  it('should mark the confirmation look and take no inline width', () => {
+    render(
+      <ModalCard look="confirmation" ariaLabel="Delete this outfit?">
+        body
+      </ModalCard>
+    )
+    const card = screen.getByRole('dialog', { name: 'Delete this outfit?' })
+    expect(card).toHaveAttribute('data-look', 'confirmation')
+    expect(card.style.width).toBe('')
+  })
+
   it('should leave the HUD look as it was', () => {
     render(<ModalCard ariaLabel="Plain">body</ModalCard>)
     expect(screen.getByRole('dialog', { name: 'Plain' })).not.toHaveAttribute('data-look')

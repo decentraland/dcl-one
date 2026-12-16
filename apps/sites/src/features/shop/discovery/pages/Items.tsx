@@ -228,9 +228,9 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
                 )}
               </p>
             </div>
-            <button type="button" className="shop-items__empty-cta" onClick={() => navigate(`${SHOP_BASE}/overview`)}>
+            <Button className="shop-items__empty-cta" variant="secondary" size="lg" contentLayout="center" onClick={() => navigate(`${SHOP_BASE}/overview`)}>
               {t("assets.empty.cta")}
-            </button>
+            </Button>
           </div>
         ) : unavailable ? null : (
           <>
