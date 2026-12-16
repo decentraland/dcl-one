@@ -1219,8 +1219,21 @@ mod order_tests {
         .expect("cached display must not acquire SQL")
         .unwrap();
         drop(held);
-        sqlx::query("UPDATE credits.packs SET title='Second' WHERE sku='fleet'")
-            .execute(&db.pool)
+        // Use another replica's admin path so the commit sends the wake hint.
+        Credits::new(db.pool.clone())
+            .admin_update_pack(
+                crate::credits::admin_store::PackSpec {
+                    sku: "fleet",
+                    title: "Second",
+                    credits: "10",
+                    price_cents: 100,
+                    currency: "usd",
+                    active: true,
+                    sort_order: 0,
+                },
+                "operator",
+                &serde_json::json!({}),
+            )
             .await
             .unwrap();
         // A commit on the other replica is noticed before the five-second
@@ -1236,6 +1249,7 @@ mod order_tests {
         .await
         .unwrap();
         assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+        // A direct SQL edit has no hint. A later read must check the revision.
         sqlx::query("UPDATE credits.packs SET title='Third' WHERE sku='fleet'")
             .execute(&db.pool)
             .await
