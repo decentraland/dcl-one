@@ -9,7 +9,7 @@ import type { LaunchHostOptions } from '@explorer-core/engine/engineRpc'
 import { fetchCrowd, recordVisit } from '@explorer-core/features/lobby/lobbyApi'
 import { type GotoTarget, randomParcel, worldOfRealm } from '@explorer-core/features/lobby/goto'
 import { answerItemPurchase, type PurchaseSceneItem } from '../itemPurchase/answer'
-import type { AutoGraphicsNotice, ItemPurchaseItem, PlatformBanNotice, PortableInfo, PortableState, SatelliteView, SceneBanScope, ShopRefusal, WorldAccessVerdict } from '@explorer-core/engine/generated'
+import type { AutoGraphicsNotice, ItemPurchaseItem, PlatformBanNotice, PortableInfo, PortableState, SatelliteView, SceneBanScope, ShopRefusal, ShopSection, WorldAccessVerdict } from '@explorer-core/engine/generated'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
 import { PLATFORM_BANNED_REFUSAL, type UiSound, type EngineViewportRegion, type GiftingPageMessage, type GiftingQueryRequest, type PassportPreviewMessage, type PhotoModeSnapshot, type PhotoModeSource, type PreviewFocus, type PreviewNametag, type PreviewStageFraming, type PreviewStageTheme, type SituationalReaction } from '@explorer-core/engine/protocol'
 import { clickButton, screenViewed, sessionId, track, trackPreAuth } from '@explorer-core/lib/analytics'
@@ -737,9 +737,13 @@ type ShopOpenSource = 'start_menu' | 'lobby'
 export interface ShopState {
   open: boolean
   toggle: (source?: ShopOpenSource) => void
-  /** The section a scene asked to open the Shop on (`openExplorerUi`), while the Shop it opened
-   *  is up; null once it closes. Absent where no scene request reaches the Shop. */
-  request?: ShopRequestMessage | null
+  /** The section the Shop was asked to open on, by a scene (`openExplorerUi`) or by another HUD surface
+   *  (`openSection`), while the Shop it opened is up; null once it closes. A new object per ask. Absent where no
+   *  such ask reaches the Shop. */
+  request?: ShopSectionAsk | null
+  /** Opens the Shop on a section, its home (`overview`) or Names, for another HUD surface (the Backpack's SHOP, a
+   *  claim-a-NAME button). Never a toggle. Absent where this host has no in-world Shop. */
+  openSection?: (section: ShopSection) => void
   /** The item another HUD surface asked to open the Shop on (a passport card), while the Shop it
    *  opened is up; null once it closes. A new object per ask, so the same item asked again is a new ask. */
   item?: { urn: string; kind: ShopItemKind } | null
@@ -752,6 +756,9 @@ export interface ShopState {
    *  Absent where this host cannot buy there. */
   buyItem?: (urn: string, input?: 'pointer' | 'keyboard', onBackpack?: () => void, signal?: AbortSignal) => Promise<ItemPurchaseOpening>
 }
+
+/** An ask to open the Shop on a section: a scene's request, or another HUD surface's. */
+export type ShopSectionAsk = ShopRequestMessage | { section: ShopSection }
 
 /** Which of the Shop's catalogues an item is in. */
 export type ShopItemKind = 'wearable' | 'emote'
@@ -2143,7 +2150,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [shopOpen, setShopOpen] = useState(false)
   // a scene's request for the Shop: as received and yet to be decided, then the one the Shop opened for
   const [shopAsk, setShopAsk] = useState<ShopRequestMessage | null>(null)
-  const [shopRequest, setShopRequest] = useState<ShopRequestMessage | null>(null)
+  const [shopRequest, setShopRequest] = useState<ShopSectionAsk | null>(null)
   // an item another HUD surface asked the Shop to open on, while the Shop it opened is up
   const [shopItem, setShopItem] = useState<{ urn: string; kind: ShopItemKind } | null>(null)
   const lastShopRequest = useRef<number | null>(null)
@@ -4159,6 +4166,15 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     },
     [showShop]
   )
+  // Opens the Shop on a section another HUD surface picked (the Backpack's SHOP, a claim-a-NAME button). Never a
+  // toggle; nothing is answered to the engine, which asked for nothing.
+  const openShopSection = useCallback(
+    (section: ShopSection) => {
+      setShopRequest({ section })
+      showShop()
+    },
+    [showShop]
+  )
   // Buys an item another HUD surface sells where the player is (the passport's BUY): the host's purchase
   // confirmation over the HUD, no Shop opening. The host is fixed for the page.
   const buyShopItem = useCallback((urn: string, input?: 'pointer' | 'keyboard', onBackpack?: () => void, signal?: AbortSignal): Promise<ItemPurchaseOpening> => {
@@ -4170,7 +4186,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       return 'unavailable'
     })
   }, [])
-  // the section a scene asked for, and the item a surface asked for, last as long as the Shop they opened
+  // the section a scene or a surface asked for, and the item a surface asked for, last as long as the Shop they opened
   useEffect(() => {
     const source = shopOpenSource.current
     shopOpenSource.current = null
@@ -6593,7 +6609,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     minimap: minimapSlice,
     places: { open: placesOpen, toggle: togglePlaces, close: closePlaces, readSigned: readSignedPlace, worldAccess },
     events: { open: eventsOpen, toggle: toggleEvents, close: closeEvents, data: eventsData, memberOf: eventCommunities },
-    shop: { open: shopOpen, toggle: toggleShop, request: shopRequest, item: shopItem, openItem: shopActsHere ? openShopItem : undefined, buyItem: shopActsHere && host.openItemPurchase != null ? buyShopItem : undefined },
+    shop: { open: shopOpen, toggle: toggleShop, request: shopRequest, openSection: shopActsHere ? openShopSection : undefined, item: shopItem, openItem: shopActsHere ? openShopItem : undefined, buyItem: shopActsHere && host.openItemPurchase != null ? buyShopItem : undefined },
     create: { open: createOpen, toggle: toggleCreate, show: showCreate },
     photoMode: {
       snapshot: photoMode,
