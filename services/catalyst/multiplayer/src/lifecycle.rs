@@ -1,16 +1,26 @@
 //! Best-effort creator logs. A slow collector must never hold up room handling.
 //! Only the replica winning a Kubernetes write can publish its observation.
 
-use crate::assignment::Assignment;
+use crate::assignment::{ANNOTATION_LOGGED_RESTARTS, Assignment};
 use crate::pods::{self, ENGINE, Pods, SUPERVISOR};
 use k8s_openapi::api::core::v1::Pod;
+use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::time::Duration;
-use tokio::sync::mpsc;
+use std::{collections::HashMap, sync::Arc};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 
-pub(crate) const RESTARTS: &str = "multiplayer.decentraland.org/logged-restarts";
+const CAPACITY: usize = 128;
+const CLAIM_BACKOFF: Duration = Duration::from_secs(60);
 
-pub(crate) struct Lifecycle(mpsc::Sender<Report>);
+pub(crate) struct Lifecycle {
+    tx: mpsc::Sender<Report>,
+    // A queued claim holds its slot until completed. Failed claims retain it until retry.
+    claims: Arc<Mutex<HashMap<String, Option<Instant>>>>,
+    shutdown: Mutex<Option<oneshot::Sender<()>>>,
+    drained: Arc<tokio::sync::Notify>,
+}
 
 struct Report {
     claim: Option<RestartClaim>,
@@ -45,9 +55,22 @@ impl Lifecycle {
             .no_proxy()
             .timeout(Duration::from_secs(3))
             .build()?;
-        let (tx, mut rx) = mpsc::channel::<Report>(128);
+        let (tx, mut rx) = mpsc::channel::<Report>(CAPACITY);
+        let (shutdown, mut stop) = oneshot::channel();
+        let logs = Self {
+            tx,
+            claims: Arc::default(),
+            shutdown: Mutex::new(Some(shutdown)),
+            drained: Arc::default(),
+        };
+        let claims = logs.claims.clone();
+        let drained = logs.drained.clone();
         tokio::spawn(async move {
-            while let Some(report) = rx.recv().await {
+            loop {
+                let report = tokio::select! {
+                    _ = &mut stop, if !rx.is_closed() => { rx.close(); continue; }
+                    report = rx.recv() => match report { Some(r) => r, None => break },
+                };
                 if let Some(claim) = report.claim {
                     // A concurrent write leaves the new snapshot for the next pass.
                     match tokio::time::timeout(
@@ -56,10 +79,22 @@ impl Lifecycle {
                     )
                     .await
                     {
-                        Ok(Ok(())) => {}
-                        Ok(Err(kube::Error::Api(e))) if matches!(e.code, 404 | 409) => continue,
-                        _ => {
-                            tracing::warn!("could not claim scene restart log");
+                        Ok(Ok(())) => {
+                            claims.lock().remove(&claim.name);
+                        }
+                        Ok(Err(kube::Error::Api(e))) if matches!(e.code, 404 | 409) => {
+                            claims.lock().remove(&claim.name);
+                            continue;
+                        }
+                        result => {
+                            let status = match result {
+                                Ok(Err(kube::Error::Api(e))) => Some(e.code),
+                                _ => None,
+                            };
+                            tracing::warn!(?status, pod = %claim.name, "could not claim scene restart log");
+                            claims
+                                .lock()
+                                .insert(claim.name, Some(Instant::now() + CLAIM_BACKOFF));
                             continue;
                         }
                     }
@@ -80,8 +115,17 @@ impl Lifecycle {
                     tracing::warn!("scene lifecycle export failed");
                 }
             }
+            drained.notify_one();
         });
-        Ok(Self(tx))
+        Ok(logs)
+    }
+
+    pub(crate) async fn drain(&self) {
+        let stop = self.shutdown.lock().take();
+        if let Some(stop) = stop {
+            let _ = stop.send(());
+            self.drained.notified().await;
+        }
     }
 
     pub(crate) fn failed(&self, pod: &Pod, reason: &str) {
@@ -90,10 +134,13 @@ impl Lifecycle {
         } else if pod.status.as_ref().and_then(|s| s.reason.as_deref()) == Some("Evicted") {
             "Scene pod was evicted."
         } else if [ENGINE, SUPERVISOR].iter().any(|name| {
-            pods::container_status(pod, name)
-                .and_then(|status| status.state.as_ref())
-                .and_then(|state| state.terminated.as_ref())
-                .is_some_and(|exit| exit.reason.as_deref() == Some("OOMKilled"))
+            pods::container_status(pod, name).is_some_and(|status| {
+                [status.state.as_ref(), status.last_state.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|state| state.terminated.as_ref())
+                    .any(|exit| exit.reason.as_deref() == Some("OOMKilled"))
+            })
         }) {
             "Scene pod failed after a memory limit was exceeded."
         } else {
@@ -144,7 +191,7 @@ impl Lifecycle {
             .metadata
             .annotations
             .as_ref()
-            .and_then(|a| a.get(RESTARTS))
+            .and_then(|a| a.get(ANNOTATION_LOGGED_RESTARTS))
             .and_then(|v| v.split_once(','))
             .and_then(|(a, b)| Some([a.parse::<i32>().ok()?, b.parse::<i32>().ok()?]))
             .unwrap_or_default();
@@ -160,32 +207,35 @@ impl Lifecycle {
             return;
         };
         let mut lines = Vec::new();
+        let mut error = false;
         for (name, count, old) in [
             (ENGINE, engine, previous[0]),
             (SUPERVISOR, supervisor, previous[1]),
         ] {
             if count > old {
-                let why = pods::container_status(pod, name)
+                let exit = pods::container_status(pod, name)
                     .and_then(|s| s.last_state.as_ref())
-                    .and_then(|s| s.terminated.as_ref())
-                    .map_or("unknown cause", |exit| {
-                        if exit.reason.as_deref() == Some("OOMKilled") {
-                            "memory limit exceeded (OOMKilled)"
-                        } else if exit.exit_code == 0 {
-                            "normal exit"
-                        } else {
-                            "unexpected exit (crash or termination)"
-                        }
-                    });
+                    .and_then(|s| s.terminated.as_ref());
+                error |= exit
+                    .is_none_or(|e| e.exit_code != 0 || e.reason.as_deref() == Some("OOMKilled"));
+                let why = exit.map_or("unknown cause", |exit| {
+                    if exit.reason.as_deref() == Some("OOMKilled") {
+                        "memory limit exceeded (OOMKilled)"
+                    } else if exit.exit_code == 0 {
+                        "normal exit"
+                    } else {
+                        "unexpected exit (crash or termination)"
+                    }
+                });
                 lines.push(format!(
-                    "{name} restarted (total {count}, last cause: {why})."
+                    "{name} restarted (total {count} since pod start, last cause: {why})."
                 ));
             }
         }
         self.emit(
             &a,
             &lines.join(" "),
-            true,
+            error,
             Some(RestartClaim {
                 name: name.clone(),
                 version: version.clone(),
@@ -195,10 +245,23 @@ impl Lifecycle {
     }
 
     fn emit(&self, a: &Assignment, message: &str, error: bool, claim: Option<RestartClaim>) {
+        if let Some(c) = &claim {
+            let mut claims = self.claims.lock();
+            let now = Instant::now();
+            claims.retain(|_, retry| retry.is_none_or(|at| at > now));
+            // Leave half the queue for starts, stops and failures during admission outages.
+            if self.tx.capacity() <= CAPACITY / 2
+                || claims.len() >= CAPACITY
+                || claims.contains_key(&c.name)
+            {
+                return;
+            }
+            claims.insert(c.name.clone(), None);
+        }
         let attr = |key: &str, value: &str| json!({"key":key,"value":{"stringValue":value}});
         let (severity, level) = if error { ("ERROR", 17) } else { ("INFO", 9) };
         let payload = json!({"resourceLogs":[{
-            "resource":{"attributes":[attr("service.name","catalyst-multiplayer"),attr("service.instance.id",&a.execution_id)]},
+            "resource":{"attributes":[attr("service.name","catalyst-multiplayer"),attr("service.instance.id",&a.pod_name())]},
             "scopeLogs":[{"scope":{"name":"catalyst-multiplayer"},"logRecords":[{
                 "timeUnixNano":chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default().to_string(),
                 "severityText":severity,"severityNumber":level,
@@ -212,7 +275,10 @@ impl Lifecycle {
                 ]
             }]}]
         }]});
-        if self.0.try_send(Report { claim, payload }).is_err() {
+        if let Err(e) = self.tx.try_send(Report { claim, payload }) {
+            if let Some(c) = e.into_inner().claim {
+                self.claims.lock().remove(&c.name);
+            }
             tracing::warn!("scene lifecycle export queue unavailable");
         }
     }

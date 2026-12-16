@@ -174,7 +174,14 @@ async fn main() -> anyhow::Result<()> {
     consumer.abort();
     // Mints in flight finish; the pod retries anything refused after this.
     let _ = stopping.send(true);
-    if tokio::time::timeout(MINT_DRAIN, mint_server).await.is_err() {
+    let (mints, logs) = tokio::join!(
+        tokio::time::timeout(MINT_DRAIN, mint_server),
+        tokio::time::timeout(MINT_DRAIN, controller.drain_lifecycle()),
+    );
+    if logs.is_err() {
+        tracing::warn!("scene lifecycle logs still queued at shutdown");
+    }
+    if mints.is_err() {
         tracing::warn!("mints still in flight at shutdown");
     }
     outcome

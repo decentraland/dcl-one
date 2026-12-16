@@ -84,6 +84,10 @@ struct World {
     after_get: Option<Interleaved>,
     /// Run once as the next pod delete arrives, before its preconditions are checked.
     before_delete: Option<Interleaved>,
+    claim_barrier: Option<Arc<tokio::sync::Barrier>>,
+    claim_results: Vec<u16>,
+    refuse_claim: bool,
+    delete_conflicts: usize,
 }
 
 type Interleaved = Box<dyn FnOnce(&mut World) + Send>;
@@ -174,6 +178,7 @@ async fn delete_pod(
         if let Some(want) = preconditions[field].as_str()
             && pod["metadata"][key].as_str() != Some(want)
         {
+            w.delete_conflicts += 1;
             return status(409, "Conflict");
         }
     }
@@ -185,15 +190,34 @@ async fn patch_pod(
     Path((_, name)): Path<(String, String)>,
     Json(patch): Json<Value>,
 ) -> Response {
+    let claim =
+        patch["metadata"]["annotations"][assignment::ANNOTATION_LOGGED_RESTARTS].is_string();
+    if claim {
+        let barrier = w.lock().claim_barrier.clone();
+        if let Some(barrier) = barrier {
+            barrier.wait().await;
+        }
+    }
     let mut w = w.lock();
-    let Some(pod) = w.pods.get_mut(&name) else {
+    if claim && w.refuse_claim {
+        w.claim_results.push(403);
+        return status(403, "Forbidden");
+    }
+    let Some(pod) = w.pods.get(&name) else {
         return status(404, "NotFound");
     };
     if let Some(want) = patch["metadata"]["resourceVersion"].as_str()
         && pod["metadata"]["resourceVersion"].as_str() != Some(want)
     {
+        if claim {
+            w.claim_results.push(409);
+        }
         return status(409, "Conflict");
     }
+    if claim {
+        w.claim_results.push(200);
+    }
+    let pod = w.pods.get_mut(&name).unwrap();
     for (k, v) in patch["metadata"]["annotations"].as_object().unwrap() {
         let annotations = pod["metadata"]["annotations"].as_object_mut().unwrap();
         if v.is_null() {
@@ -2293,8 +2317,10 @@ async fn capture_lifecycle(h: &mut Harness) -> tokio::sync::mpsc::UnboundedRecei
                 assert_eq!(headers["authorization"], format!("Bearer {expected}"));
                 assert!(!request.to_string().contains(&expected));
                 std::fs::write(&token.0, format!("{expected}x")).unwrap();
-                tx.send(request["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0].clone())
-                    .unwrap();
+                let mut record =
+                    request["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0].clone();
+                record["resource"] = request["resourceLogs"][0]["resource"].clone();
+                tx.send(record).unwrap();
                 Json(json!({}))
             }
         }),
@@ -2326,11 +2352,15 @@ async fn replicas_report_a_restart_once_then_report_the_next_failure() {
         next_lifecycle(&mut rx).await["body"]["stringValue"],
         "[scene controller] Scene pod created."
     );
-    h.edit_pod(SCENE_A,|pod|{
-        let engine=&mut pod["status"]["containerStatuses"][0];
-        engine["restartCount"]=json!(1);
-        engine["lastState"]=json!({"terminated":{"exitCode":137,"reason":"OOMKilled","message":"private diagnostic"}});
+    h.edit_pod(SCENE_A, |pod| {
+        let engine = &mut pod["status"]["containerStatuses"][0];
+        engine["restartCount"] = json!(1);
+        engine["lastState"] = json!({"terminated": {
+            "exitCode": 137, "reason": "OOMKilled", "message": "private diagnostic"
+        }});
     });
+    // Hold both writes until both replicas have read the same version.
+    h.world.lock().claim_barrier = Some(Arc::new(tokio::sync::Barrier::new(2)));
     tokio::try_join!(h.controller.reconcile(), h.second.reconcile()).unwrap();
     let record = next_lifecycle(&mut rx).await;
     assert!(
@@ -2340,6 +2370,16 @@ async fn replicas_report_a_restart_once_then_report_the_next_failure() {
             .contains("memory limit exceeded")
     );
     assert!(!record.to_string().contains("private diagnostic"));
+    assert!(
+        record["resource"]["attributes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["key"] == "service.instance.id"
+                && a["value"]["stringValue"] == name_of(SCENE_A))
+    );
+    assert_eq!(record["severityText"], "ERROR");
+    h.world.lock().claim_barrier = None;
     let attrs = &record["attributes"];
     let attr = |key: &str| {
         attrs
@@ -2366,6 +2406,8 @@ async fn replicas_report_a_restart_once_then_report_the_next_failure() {
         failed["body"]["stringValue"],
         "[scene controller] Scene pod was evicted."
     );
+    tokio::join!(h.controller.drain_lifecycle(), h.second.drain_lifecycle());
+    assert_eq!(h.world.lock().claim_results, [200, 409]);
     assert!(rx.try_recv().is_err());
 }
 
@@ -2402,4 +2444,88 @@ async fn a_stuck_start_reports_the_failed_execution_and_its_replacement() {
             .clone()
     };
     assert_ne!(execution(&failure), execution(&replacement));
+}
+
+#[tokio::test]
+async fn a_normal_restart_is_informational_and_failure_can_recall_a_previous_oom() {
+    let mut h = harness().await;
+    h.world.lock().rooms.insert("5,5".into(), vec![]);
+    h.controller.handle_event(&join(SCENE_A)).await;
+    let mut rx = capture_lifecycle(&mut h).await;
+    h.edit_pod(SCENE_A, |pod| {
+        let engine = &mut pod["status"]["containerStatuses"][0];
+        engine["restartCount"] = json!(3);
+        engine["lastState"] = json!({"terminated":{"exitCode":0}});
+    });
+    h.controller.reconcile().await.unwrap();
+    let record = next_lifecycle(&mut rx).await;
+    assert_eq!(record["severityText"], "INFO");
+    assert!(
+        record["body"]["stringValue"]
+            .as_str()
+            .unwrap()
+            .contains("3 since pod start")
+    );
+    h.edit_pod(SCENE_A, |pod| {
+        let engine = &mut pod["status"]["containerStatuses"][0];
+        engine["state"] = json!({"terminated":{"exitCode":1,"reason":"Error"}});
+        engine["lastState"] = json!({"terminated":{"exitCode":137,"reason":"OOMKilled"}});
+    });
+    fail(&h, SCENE_A, "fatal-now");
+    h.controller.reconcile().await.unwrap();
+    let failure = next_lifecycle(&mut rx).await;
+    assert_eq!(
+        failure["body"]["stringValue"],
+        "[scene controller] Scene pod failed after a memory limit was exceeded."
+    );
+}
+
+#[tokio::test]
+async fn repeated_reconciles_back_off_refused_claims_without_losing_failure_logs() {
+    let mut h = harness().await;
+    let mut rx = capture_lifecycle(&mut h).await;
+    h.world.lock().rooms.insert("5,5".into(), vec![]);
+    h.controller.handle_event(&join(SCENE_A)).await;
+    next_lifecycle(&mut rx).await;
+    h.world.lock().refuse_claim = true;
+    h.edit_pod(SCENE_A, |pod| {
+        pod["status"]["containerStatuses"][0]["restartCount"] = json!(1);
+    });
+    for _ in 0..5 {
+        h.controller.reconcile().await.unwrap();
+    }
+    fail(&h, SCENE_A, "evicted");
+    h.controller.reconcile().await.unwrap();
+    h.controller.drain_lifecycle().await;
+    assert_eq!(h.world.lock().claim_results, [403]);
+    assert_eq!(
+        next_lifecycle(&mut rx).await["body"]["stringValue"],
+        "[scene controller] Scene pod was evicted."
+    );
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_graceful_stop_in_another_replica_does_not_report_a_second_stop() {
+    let mut h = harness().await;
+    h.world.lock().rooms.insert("5,5".into(), vec![]);
+    h.controller.handle_event(&join(SCENE_A)).await;
+    let mut rx = capture_lifecycle(&mut h).await;
+    h.second.reconcile().await.unwrap();
+    h.world.lock().rooms.insert("1,2".into(), vec![]);
+    h.edit_pod(SCENE_A, |pod| {
+        pod["metadata"]["annotations"][ANNOTATION_ROOM_EMPTY_SINCE] = json!("2026-01-01T00:00:00Z");
+    });
+    h.world.lock().before_delete = Some(Box::new(|w| {
+        let name = name_of(SCENE_A);
+        w.pods.get_mut(&name).unwrap()["metadata"]["deletionTimestamp"] =
+            json!("2026-11-28T12:00:00Z");
+        w.bump(&name);
+    }));
+    h.second.reconcile().await.unwrap();
+    assert_eq!(h.world.lock().delete_conflicts, 1);
+    assert!(h.pod(SCENE_A).unwrap()["metadata"]["deletionTimestamp"].is_string());
+    h.second.reconcile().await.unwrap();
+    h.second.drain_lifecycle().await;
+    assert!(rx.try_recv().is_err());
 }

@@ -312,10 +312,12 @@ a ClickHouse instance in the cluster with 7-day retention. Creators read it
 through the scene insights server, a service in this repository that checks the
 caller's rights over the scene and holds reader credentials only; its design is
 recorded in
-[Scene insights server](2026-11-29-scene-insights-server.md). The collector enforces the daily log quota by scene key.
+[Scene insights server](2026-11-29-scene-insights-server.md). Deploy the collector with a persistent daily log quota by scene key.
 The controller can report starts, stops, failures and restarts even when the engine
 cannot log its own exit. It authenticates as a controller pod on a separate listener.
-These messages share the scene's quota and are best effort.
+When enabled, these messages share the scene's quota. Delivery is best effort.
+Drains, manual deletes and evictions can remove the pod before the controller
+observes a failure. Only controller-initiated stops produce stop records.
 
 The controller and the supervisor also expose Prometheus metrics for operators:
 starts, stops and their reasons, failed reads, credential requests and export

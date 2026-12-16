@@ -200,7 +200,7 @@ including pings, when deciding that a peer is unreachable.
 | message router → social tables | shared SQL reads of `social.communities` and `social.community_members` on its own pool (`DATABASE.md` "Message router workload") |
 | Explorer ↔ message router | data packets on the private messages room, topic `community:<id>` |
 | gatekeeper → every `serve`, multiplayer controller | `RoomEvent` on `comms.room_events.v1`: each replica applies World joins and leaves to its social online view; the controller starts and stops scene pods |
-| multiplayer controller → gatekeeper | signed `POST /get-server-scene-adapter`, `GET /v1/scene-rooms?occupied=true` and `GET /v1/scene-rooms/{realm}/{sceneId}` (public routes; the last two not merged yet) |
+| multiplayer controller → gatekeeper | signed `POST /get-server-scene-adapter`, `GET /v1/scene-rooms?occupied=true` and `GET /v1/scene-rooms/{realm}/{sceneId}` (public routes) |
 | multiplayer controller → cluster API | get, list, create, patch and delete scene pods in the scenes namespace |
 | scene pod supervisor → multiplayer controller | `POST /internal/multiplayer/v1/credentials`: room adapter, storage and credits delegations and Pulse grant for the pod's own scene, authenticated by pod identity |
 | scene pod supervisor ↔ engine | stdin/stdout JSON lines over two FIFOs (`add-scene`, delegation and Pulse grant renewals, `@bevy-ctl` events, `@scene-log` and `@scene-stats` lines) |
@@ -904,7 +904,7 @@ with two replicas and the right to create pods in the scenes namespace only.
   today. The scenes namespace's admission
   policy, RBAC and network policies are deploy prerequisites: without them the credentials
   endpoint's image and annotation checks prove nothing. Confining the scene host with Landlock and
-  seccomp is not merged yet and is required before hosting arbitrary creators' scenes.
+  seccomp is required before hosting arbitrary creators' scenes.
 
 **Credentials.** The controller holds the authoritative key and issues credentials to scene pods;
 there is no separate minter. It signs `POST /get-server-scene-adapter` for the room adapter (the
@@ -961,8 +961,9 @@ control-channel additions, Pulse grant, telemetry export):
 
 **Telemetry.** A collector in the cluster alone holds the store's writer credentials and overwrites
 scene labels from the sending pod's identity. The store is a ClickHouse instance in the cluster
-with the legacy tables plus an `InsertedAt` column, and 7-day retention. A separate controller-only listener accepts lifecycle logs for the assigned execution.
-The collector applies the same daily scene quota to both log streams. The creator insights service, `catalyst-scene-insights`, reads the store with
+with the legacy tables plus an `InsertedAt` column, and 7-day retention. Before enabling controller logging,
+deploy the separate controller-only listener for the assigned execution and configure the collector
+to apply the same persistent daily scene quota to both log streams. The creator insights service, `catalyst-scene-insights`, reads the store with
 reader credentials only and serves scenes under `/v1/realms/{realm}/scenes/{parcel}/…` to the
 `insights` scoped login; its design is in `docs/adr/2026-11-29-scene-insights-server.md`. The
 legacy TypeScript service is not deployed.

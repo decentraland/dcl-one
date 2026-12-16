@@ -1007,6 +1007,13 @@ impl Controller {
         }
     }
 
+    /// Drain already queued reports during process shutdown.
+    pub async fn drain_lifecycle(&self) {
+        if let Some(logs) = &self.lifecycle {
+            logs.drain().await;
+        }
+    }
+
     async fn stop(
         &self,
         name: &str,
@@ -1015,7 +1022,25 @@ impl Controller {
         reason: &'static str,
         pod: Option<&k8s_openapi::api::core::v1::Pod>,
     ) -> bool {
+        // A snapshot delete must match the resource version. Only the first replica
+        // to begin graceful deletion may report the stop, even while the UID survives.
         match self.pods.delete(name, uid, resource_version).await {
+            Err(kube::Error::Api(e)) if e.code == 409 && resource_version.is_some() => {
+                tracing::debug!(pod = name, "scene pod changed or stopped elsewhere");
+                // A join may instead have cleared the empty stamp. Keep that live pod.
+                match self.pods.get(name).await {
+                    Ok(current)
+                        if current.as_ref().is_none_or(|p| {
+                            p.metadata.deletion_timestamp.is_some()
+                                && p.metadata.uid.as_deref() == uid
+                        }) =>
+                    {
+                        self.deleted.lock().insert(name.to_owned());
+                        true
+                    }
+                    _ => false,
+                }
+            }
             Ok(removed) => {
                 if removed && let (Some(logs), Some(pod)) = (&self.lifecycle, pod) {
                     logs.stopped(pod, reason);

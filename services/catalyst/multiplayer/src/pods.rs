@@ -637,7 +637,7 @@ impl Pods {
     ) -> kube::Result<()> {
         let patch = serde_json::json!({"metadata":{
             "resourceVersion":version,
-            "annotations":{(crate::lifecycle::RESTARTS):counts}
+            "annotations":{(crate::assignment::ANNOTATION_LOGGED_RESTARTS):counts}
         }});
         self.api
             .patch(name, &PatchParams::default(), &Patch::Merge(&patch))
