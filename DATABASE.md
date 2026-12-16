@@ -621,6 +621,8 @@ neither restart nor repeated migration resets intent. Missing authority fails
 closed for controlled work; cache refresh errors preserve the last observation.
 Authority reads and operator edits use local two-second statement, one-second lock
 and three-second idle-transaction timeouts under a three-second client deadline.
+Each singleton read sends the limits and its SELECT together in one PostgreSQL
+simple-query message. Its implicit transaction scopes the limits to that read.
 A lost COMMIT result is reported as unknown, with a status endpoint for reconciliation.
 The TS importer does not read or write these control tables.
 
