@@ -692,24 +692,29 @@ fn spawn_failed_deployment_jobs(
             Some(PRUNE_START),
         )
         .await;
-        let trace = ctx.clone();
-        run_prune_loop(
-            pool,
-            ttl_days,
-            ctx.cancel.clone(),
-            move |outcome| match outcome {
-                Ok(pruned) => trace.progress(format!("pruned {pruned}")),
-                Err(e) => trace.error(e.to_string()),
-            },
-        )
-        .await;
+        prune(&ctx, pool, ttl_days).await;
         Ok(())
     });
 }
 
+async fn prune(ctx: &JobContext, pool: PgPool, ttl_days: i64) {
+    ctx.progress("pruning failed deployments");
+    run_prune_loop(
+        pool,
+        ttl_days,
+        ctx.cancel.clone(),
+        move |outcome| match outcome {
+            Ok(pruned) => ctx.progress(format!("pruned {pruned}")),
+            Err(e) => ctx.error(e.to_string()),
+        },
+    )
+    .await;
+}
+
 /// The retry and prune loops of a node that reads through `peers` with no sync worker: the
 /// read-through records undecided entities there. A fleet-wide job (`failed-deployments`) with
-/// its own deployer and flush ticker; it holds its lease until the process stops.
+/// its own deployer and flush ticker only when retry can submit batches.
+/// Otherwise the lease owner prunes directly until cancellation.
 pub fn start_failed_deployments(
     settings: &FailedDeploymentSettings,
     peers: Vec<String>,
@@ -720,6 +725,16 @@ pub fn start_failed_deployments(
     jobs: &Arc<Jobs>,
 ) {
     let settings = settings.clone();
+    if !settings.retry_failed_enabled {
+        jobs.spawn_leased("failed-deployments", move |ctx| {
+            let pool = pool.clone();
+            async move {
+                prune(&ctx, pool, settings.prune_ttl_days).await;
+                Ok(())
+            }
+        });
+        return;
+    }
     let registry = jobs.clone();
     jobs.spawn_leased("failed-deployments", move |ctx| {
         let settings = settings.clone();
@@ -990,6 +1005,9 @@ mod tests {
         let settled = |jobs: &Jobs| {
             jobs.report().iter().any(|job| {
                 job.name == "failed-deployments-prune"
+                    || (!retry_failed_enabled
+                        && job.name == "failed-deployments"
+                        && job.progress.is_some())
                     || job.state == crate::jobs::JobState::StoodDown
             })
         };
@@ -1028,17 +1046,14 @@ mod tests {
     async fn without_sync_a_disabled_retry_still_prunes() {
         assert_eq!(
             failed_deployment_jobs(false, true).await,
-            [
-                "failed-deployments",
-                "failed-deployments-prune",
-                "sync-batch-flush"
-            ]
+            ["failed-deployments"]
         );
     }
 
     #[tokio::test]
     async fn without_sync_a_process_without_fleet_jobs_runs_neither_loop() {
         assert!(failed_deployment_jobs(true, false).await.is_empty());
+        assert!(failed_deployment_jobs(false, false).await.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
