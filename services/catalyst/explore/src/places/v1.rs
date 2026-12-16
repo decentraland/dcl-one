@@ -103,7 +103,7 @@ pub async fn get_v1_destination(
         return Err(ApiError::not_found(format!("Destination not found: {id}")));
     };
     let mut rows = vec![row];
-    enrich(&state, &mut rows, &flags).await;
+    enrich(&state, &mut rows, &flags, Surface::V1).await;
     let mut out: Vec<Destination> = rows.into_iter().map(Destination::from).collect();
     decorate_next_event(&state, &mut out, &flags).await;
     let destination = out

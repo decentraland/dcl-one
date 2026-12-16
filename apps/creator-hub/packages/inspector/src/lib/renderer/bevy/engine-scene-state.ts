@@ -1,3 +1,4 @@
+import { isFrozenSceneStatus } from '@dcl/inspector-bevy-protocol';
 import type { Entity } from '@dcl/ecs';
 
 /**
@@ -90,6 +91,21 @@ export function parseEngineSceneState(reply: string): EngineSceneState | null {
     }
   }
   return state;
+}
+
+/** A scene that runs instead of freezing is well past its main() by this tick. */
+const PAST_STARTUP_TICK = 10;
+
+/**
+ * Whether a `/scene_stats` reply describes a scene that has finished starting: the
+ * engine froze it after main() (the editor's default), it broke, or it runs on
+ * because Play came first. Before that the scene's own first ticks can still
+ * overwrite a value written from outside. A reply with no status counts as settled.
+ */
+export function isSceneSettled(stats: string): boolean {
+  if (!/^status:/im.test(stats)) return true;
+  if (isFrozenSceneStatus(stats) || /^broken:\s*true/im.test(stats)) return true;
+  return Number(/^tick:\s*(\d+)/im.exec(stats)?.[1]) >= PAST_STARTUP_TICK;
 }
 
 /**

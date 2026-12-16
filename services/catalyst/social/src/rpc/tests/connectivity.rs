@@ -418,12 +418,8 @@ async fn a_large_guarded_profile_retires_a_real_socket_that_stops_reading() {
     gate.pause_after_response.store(true, Ordering::SeqCst);
     let _ = social.get_friendship_status(&friend).await;
     assert!(gate.paused.load(Ordering::SeqCst));
-    server
-        .state
-        .ctx
-        .topology()
-        .receive(&pulse_frame(vec![me.clone(), friend.clone()]))
-        .unwrap();
+    let presence = pulse_frame(vec![me.clone(), friend.clone()]);
+    server.state.ctx.topology().receive(&presence).unwrap();
     server.state.ctx.pubsub().publish(
         &me,
         SocialEvent::FriendConnectivity(FriendConnectivityUpdate {
@@ -432,9 +428,17 @@ async fn a_large_guarded_profile_retires_a_real_socket_that_stops_reading() {
             friend: Some(crate::rpc::profiles::friend_profile(&friend, None)),
         }),
     );
-    tokio::time::timeout(Duration::from_secs(10), async {
+    // The guard checks presence after loading the 8 MiB profile. Keep the
+    // peers online while that runs, or expiry can suppress the only write.
+    let ttl = crate::comms::topology::TOPOLOGY_RECEIPT_TTL;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut refresh = tokio::time::interval(ttl / 3);
+        refresh.tick().await;
         while server.state.ctx.live_connections() != 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::select! {
+                _ = refresh.tick() => server.state.ctx.topology().receive(&presence).unwrap(),
+                _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
         }
     })
     .await

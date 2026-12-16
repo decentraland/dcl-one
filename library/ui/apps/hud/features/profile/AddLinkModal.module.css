@@ -1,5 +1,6 @@
-.body {
+/* The title and the address, 16px apart, each in the shared white field with its line under it. */
+.fields {
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  gap: var(--dcl-space-16);
 }
