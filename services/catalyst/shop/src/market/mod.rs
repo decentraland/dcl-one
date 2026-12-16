@@ -1006,7 +1006,7 @@ impl MarketplaceState {
     }
 
     pub fn spawn_api_jobs(self: &Arc<Self>, jobs: &Jobs) {
-        catalog::spawn_picks_reload(self, jobs);
+        catalog::watch_picks(self, jobs);
         crate::coupons::spawn_job(self, jobs);
         crate::coupons::sync::spawn_job(self, jobs);
         federation::spawn_job(self, jobs);

@@ -437,8 +437,8 @@ type CatalogPageKey = (CatalogFilters, String, Option<BookCopy>);
 pub struct Cache {
     enabled: bool,
     pages: TtlMap<CatalogPageKey, Page>,
-    picks: TtlMap<Vec<String>, (i64, Arc<Vec<PickStats>>)>,
-    picks_revision: std::sync::atomic::AtomicI64,
+    picks: TtlMap<Vec<String>, (u64, Arc<Vec<PickStats>>)>,
+    picks_revision: crate::jobs::shared_cache::LazyRevision,
 }
 
 const CACHE_ENTRIES: usize = 256;
@@ -454,7 +454,7 @@ impl Cache {
             enabled: !ttl.is_zero(),
             pages: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES),
             picks: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES),
-            picks_revision: std::sync::atomic::AtomicI64::new(0),
+            picks_revision: Default::default(),
         }
     }
 
@@ -501,32 +501,25 @@ impl Cache {
         if !self.enabled {
             return fetch().await;
         }
-        if let Some((revision, hit)) = self.picks.get_fresh(&ids)
-            && revision
-                == self
-                    .picks_revision
-                    .load(std::sync::atomic::Ordering::Acquire)
-        {
-            return Ok(hit);
-        }
-        let refreshed = tokio::time::timeout(
-            Duration::from_secs(5),
-            self.picks.get_or_fetch_shared_if(
-                ids.clone(),
-                |(revision, _)| {
-                    *revision
-                        == self
-                            .picks_revision
-                            .load(std::sync::atomic::Ordering::Acquire)
-                },
-                || async {
-                    let revision = self
-                        .picks_revision
-                        .load(std::sync::atomic::Ordering::Acquire);
-                    fetch().await.map(|value| (revision, value))
-                },
-            ),
-        )
+        let refreshed = tokio::time::timeout(Duration::from_secs(5), async {
+            self.picks_revision.check().await;
+            // Avoid cloning the whole page of item IDs on a hot hit.
+            if let Some(hit) = self.picks.get_fresh(&ids)
+                && hit.0 == self.picks_revision.generation()
+            {
+                return Ok(hit);
+            }
+            self.picks
+                .get_or_fetch_shared_if(
+                    ids.clone(),
+                    |(generation, _)| *generation == self.picks_revision.generation(),
+                    || async {
+                        let generation = self.picks_revision.generation();
+                        fetch().await.map(|value| (generation, value))
+                    },
+                )
+                .await
+        })
         .await
         .unwrap_or_else(|_| Err(ApiError::internal("pick display refresh timed out")))
         .map(|(_, value)| value);
@@ -539,44 +532,17 @@ impl Cache {
                 .ok_or(error),
         }
     }
-
-    async fn reload_picks(&self, pool: &sqlx::PgPool) -> anyhow::Result<()> {
-        let revision: i64 = tokio::time::timeout(
-            Duration::from_secs(5),
-            sqlx::query_scalar(
-                "SELECT COALESCE((SELECT revision FROM shop.picks_revision WHERE singleton), 0)",
-            )
-            .fetch_one(pool),
-        )
-        .await??;
-        self.picks_revision
-            .store(revision, std::sync::atomic::Ordering::Release);
-        Ok(())
-    }
 }
 
-pub(crate) fn spawn_picks_reload(state: &Arc<MarketplaceState>, jobs: &crate::jobs::Jobs) {
-    if !state.catalog_cache.enabled() {
-        return;
+pub(crate) fn watch_picks(state: &MarketplaceState, jobs: &crate::jobs::Jobs) {
+    if state.catalog_cache.enabled() {
+        state.catalog_cache.picks_revision.watch(
+            jobs,
+            &state.pool,
+            "catalogue-picks-reload",
+            "COALESCE((SELECT revision FROM shop.picks_revision WHERE singleton), 0)",
+        );
     }
-    let reader = state.clone();
-    jobs.watch_cache(
-        &state.pool,
-        "catalogue-picks-reload",
-        "COALESCE((SELECT revision FROM shop.picks_revision WHERE singleton), 0)",
-        crate::jobs::shared_cache::RECOVERY,
-        move |observed: Option<i64>| {
-            let state = reader.clone();
-            async move {
-                crate::jobs::shared_cache::refresh_if_changed(
-                    observed,
-                    &state.catalog_cache.picks_revision,
-                    state.catalog_cache.reload_picks(&state.pool),
-                )
-                .await
-            }
-        },
-    );
 }
 
 pub struct Builder {
@@ -3898,9 +3864,7 @@ mod tests {
             })
         };
         started_rx.await.unwrap();
-        cache
-            .picks_revision
-            .store(1, std::sync::atomic::Ordering::Release);
+        cache.picks_revision.invalidate();
         release_tx.send(()).unwrap();
         filling.await.unwrap();
         let fallback = cache

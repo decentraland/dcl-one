@@ -1,7 +1,8 @@
-//! Local cache observers on the existing job-wakes listener. A change wakes
-//! only its own reader. Recovery checks share one SELECT per pool and period.
+//! Local caches use the existing job-wakes listener. Eager observers share
+//! one recovery SELECT per pool and period. Lazy caches check on request.
 //! Observations are hints: only a domain reader can install a new snapshot.
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use futures::FutureExt;
@@ -28,6 +29,105 @@ pub async fn refresh_if_changed(
         return Ok(());
     }
     refresh.await
+}
+
+/// A display cache which only checks its source when requested. The listener
+/// stores one pending permit per topic, including after a reconnect.
+#[derive(Default)]
+pub struct LazyRevision {
+    generation: AtomicU64,
+    source: OnceLock<LazySource>,
+}
+
+struct LazySource {
+    pool: PgPool,
+    topic: &'static str,
+    expression: &'static str,
+    signal: Arc<tokio::sync::Notify>,
+    checked: tokio::sync::Mutex<Option<Check>>,
+}
+
+struct Check {
+    revision: Option<i64>,
+    recover_at: Instant,
+    next_signal: Instant,
+}
+
+impl LazyRevision {
+    /// Register once during startup. The owning domain supplies a static
+    /// scalar SQL expression, just as for an eager cache.
+    pub fn watch(&self, jobs: &Jobs, pool: &PgPool, topic: &'static str, expression: &'static str) {
+        self.source.get_or_init(|| LazySource {
+            pool: pool.clone(),
+            topic,
+            expression,
+            signal: jobs.lazy_signal(topic),
+            checked: Default::default(),
+        });
+    }
+
+    /// Tag each fill before reading the data. A later check can invalidate
+    /// that generation while the fill is still in flight.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    pub fn invalidate(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Share a bounded marker read across all keys. Release the gate before
+    /// loading data so unrelated pages can still fill concurrently.
+    pub async fn check(&self) {
+        let Some(source) = self.source.get() else {
+            return;
+        };
+        let mut checked = source.checked.lock().await;
+        let start = Instant::now();
+        let early = checked.as_ref().is_some_and(|last| start < last.recover_at);
+        // Keep the pending permit through bursts. Only consecutive early
+        // checks are spaced out. A cold read starts no cooldown.
+        if early
+            && checked
+                .as_ref()
+                .is_some_and(|last| start < last.next_signal)
+        {
+            return;
+        }
+        let signalled = source.signal.notified().now_or_never().is_some();
+        if early && !signalled {
+            return;
+        }
+        // A cancelled request may have consumed a signal. Leave the next
+        // caller obliged to check, even inside the recovery interval.
+        let previous = checked.take();
+        let mut query = probe_query();
+        query.push(source.expression);
+        let revision = match probe(&source.pool, query)
+            .await
+            .and_then(|row| row.try_get::<i64, _>(0))
+        {
+            Ok(revision) => Some(revision),
+            Err(error) => {
+                tracing::warn!(topic = source.topic, %error, "revision unavailable, refilling on demand");
+                None
+            }
+        };
+        // A failed probe must not authorize a hit. Try the domain read and
+        // let its usual outage policy decide whether stale data may be used.
+        if revision.is_none() || previous.and_then(|old| old.revision) != revision {
+            self.invalidate();
+        }
+        *checked = Some(Check {
+            revision,
+            recover_at: start + RECOVERY,
+            next_signal: if early {
+                Instant::now() + SIGNAL_GAP
+            } else {
+                start
+            },
+        });
+    }
 }
 
 #[derive(Default)]
