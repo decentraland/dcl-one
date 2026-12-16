@@ -476,7 +476,8 @@ from HUD-side key matching. The rules:
   VIEW ALL pressed from the keyboard puts the focus on Back, and Back pressed from the keyboard
   returns it to that VIEW ALL. A focus that falls to the page
   this way inside a popup is still the popup's: Tab from there enters the top popup
-  (`lib/useFocusTrap.ts`).
+  (`lib/useFocusTrap.ts`). A popup opened from a control inside another popup gives the focus back
+  to that control when it closes; when that popup has gone by then, to what opened it.
 - **What counts as a text field is one rule in two places**: `isEditableTarget` (the HUD's
   `text` focus, stated in `library/ui/apps/hud/lib/bindingLabels.ts`) and the engine page's key
   forwarding (`isTextField` in `../deploy/web/engine/boot.js`). A slider (a range input) keeps
@@ -927,7 +928,9 @@ Expectations:
   storage meter stay. SELECT ALL reads DESELECT ALL once every photo is picked and none is left to
   load, and then clears the picks. The picks are photo ids, so they survive scrolling and new pages. Escape still closes the page; leaving the Gallery clears the selection.
   SELECT ALL first reads every remaining page (`useReelList.loadAll`); if a page fails nothing is
-  selected and the grid's RETRY row shows. Leaving the Gallery (or the lobby's unmounting) during it
+  selected and the grid's RETRY row shows. A full page that adds nothing with no deletion in flight
+  also shows RETRY in both Gallery and Passport. Cancelling or starting a new selection discards
+  the old Select All result. Each photo download has a 60 second fetch limit. Leaving the Gallery (or the lobby's unmounting) during it
   ends the read quietly, with no failure message; it is disabled while a batch runs, and a page
   that holds only photos a batch is deleting waits for the batch rather than being asked again. DELETE asks once (`N photos`), then the photos leave the
   grid and the storage meter at once (`removeMany`) while up to 4 deletes run through the bridge

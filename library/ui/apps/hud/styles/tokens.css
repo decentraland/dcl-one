@@ -130,14 +130,11 @@
     rgba(0, 0, 0, 0.01) 90%,
     transparent 100%
   );
-  /* Connection Lost modal colors, shared by both HUD builds. */
-  --connection-modal-bg: var(--dcl-brand-purple-dark);
+  /* The Connection Lost modal's scrim and the glow the community form borrows, shared by both HUD builds. */
   --connection-modal-scrim: rgba(0, 0, 0, 0.8);
   --connection-modal-glow: #ff4bed;
   --connection-modal-glow-top: 0.101960786;
   --connection-modal-glow-bottom: 0.14901961;
-  --connection-modal-floor-opacity: 0.29803923;
-  --connection-modal-radius: 48px;
   /* The chat link prompts: the design system's Explorer modal overlay, and the parts it does not draw, in
      unity-explorer's look. */
   --prompt-scrim: var(--black-80);

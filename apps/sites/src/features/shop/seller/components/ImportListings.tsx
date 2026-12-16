@@ -11,7 +11,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useState } from "react";
 import { Link } from "react-router";
 
-import { Button, Checkbox, EmptyState, InputWebCreatorTools, ManaAmount as SharedManaAmount, Modal } from "@dcl/one-ui";
+import { Alert, Button, Checkbox, EmptyState, InputWebCreatorTools, ManaAmount as SharedManaAmount, Modal } from "@dcl/one-ui";
 import { CENTS_PER_CREDIT, formatMana, formatUsd, parseManaWei, usdCents } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
@@ -22,6 +22,7 @@ import { LoadFailure, Loading, useShopProvider, useWalletBlock, writeFailureText
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { useImportable } from "../hooks";
 import { countConfirmations, importListing, IMPORTED_LISTING_TERM_MS, RELIST_FAILED_MESSAGE, RelistFailedError, type ImportItem, type ImportPhase } from "../lib/import";
+import { cancellationMayBeSent, cancellationNotSent, forgetSettled, oldListingDown, settleMoving, useMovingListings, type MovingListing } from "../lib/movingListings";
 import styles from "./SellerForms.module.css";
 
 const PHASE_TEXT: Record<ImportPhase["step"], string> = {
@@ -81,6 +82,8 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
     setRunning(true);
     for (const item of chosen) {
       const price = priceOf(item)!;
+      const moving = { id: item.oldTradeId, name: item.name, contractAddress: item.contractAddress, itemId: item.itemId ?? "" };
+      const attempt = crypto.randomUUID();
       setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "working", phase: "Starting" } }));
       try {
         // One listing per item, as confirmed here: every unit left, at this price, paid to this account.
@@ -100,8 +103,16 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
           review,
           expiresAtMs,
           cancelOld: !removed[item.oldTradeId],
+          // Kept from the moment it may be sent until the item is listed: the run may not be there to say how it ended.
+          onCancellation: (step) => {
+            if (step === "may-be-sent") cancellationMayBeSent(account, attempt, moving);
+            else if (step === "not-sent") cancellationNotSent(account, attempt, moving.id);
+            else oldListingDown(account, moving);
+          },
           onPhase: (p) => setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "working", phase: p.step === "indexing" ? `${PHASE_TEXT.indexing} (attempt ${p.attempt} of ${p.of})` : PHASE_TEXT[p.step] } })),
         });
+        // For sale again. The old one is down, though the list may hold it a little longer.
+        oldListingDown(account, moving, true);
         setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "done" } }));
       } catch (e) {
         const gone = !!removed[item.oldTradeId] || e instanceof RelistFailedError;
@@ -253,23 +264,77 @@ export default function ImportListings() {
   }
   const open = session && session.account === current ? session : null;
   const dialog = open ? <ImportListingsView creations={open.creations} owned={open.owned} onClose={() => setSession(null)} /> : null;
+  const moving = useMovingListings(account);
+  // An old listing seen to come down is not there to import again, whatever the list still says.
+  const removed = useMemo(() => new Set(moving.filter((m) => m.state === "removed").map((m) => m.id)), [moving]);
+  const list = query.isSuccess ? query.data.creations : null;
+  const readAt = query.dataUpdatedAt;
+  useEffect(() => {
+    if (account && list) forgetSettled(account, list.map((c) => c.oldTradeId), readAt);
+  }, [account, list, readAt, moving]);
   if (!account) return null;
   // The dialog keeps its place whatever the panel shows, so a panel that changes under it never remounts it.
   return (
     <>
-      <ImportPanel query={query} marketplace={marketplace} hidden={!!dialog} onOpen={(creations, owned) => setSession({ account: account.toLowerCase(), creations, owned })} />
+      {dialog ? null : <LeftUnlisted account={account} moving={moving.filter((m) => !m.told)} query={query} />}
+      <ImportPanel query={query} removed={removed} marketplace={marketplace} hidden={!!dialog} onOpen={(creations, owned) => setSession({ account: account.toLowerCase(), creations, owned })} />
       {dialog}
+    </>
+  );
+}
+
+/**
+ * What an import left halfway, for its creator: the items whose old listing is gone with no new one this browser saw, and
+ * those whose old listing may be. The second kind is read again on request: the list lags behind the chain.
+ */
+function LeftUnlisted({ account, moving, query }: { account: string; moving: readonly MovingListing[]; query: ReturnType<typeof useImportable> }) {
+  const gone = moving.filter((m) => m.state === "removed" || (query.isSuccess && !query.data.creations.some((c) => c.oldTradeId === m.id)));
+  // The first read may settle these: nothing is said of them before it.
+  const unsure = query.isPending ? [] : moving.filter((m) => !gone.includes(m));
+  const names = (rows: readonly MovingListing[]) => new Intl.ListFormat("en").format(rows.map((m) => m.name));
+  const dismiss = (rows: readonly MovingListing[]) => (
+    <Button size="sm" variant="secondary" onClick={() => settleMoving(account, (m) => rows.some((r) => r.id === m.id))}>
+      Dismiss
+    </Button>
+  );
+  return (
+    <>
+      {gone.length > 0 ? (
+        <Alert tone="warning" className={styles.unlisted} data-testid="shop-import-unlisted" control={dismiss(gone)}>
+          {names(gone)} may not be for sale: {gone.length === 1 ? "its old listing was removed and we couldn't confirm the new one. If it isn't for sale, list it" : "their old listings were removed and we couldn't confirm the new ones. If they aren't for sale, list them"} again from My Store.
+        </Alert>
+      ) : null}
+      {unsure.length > 0 ? (
+        <Alert
+          tone="warning"
+          className={styles.unlisted}
+          data-testid="shop-import-unsure"
+          control={
+            <div className={styles.unlistedActions}>
+              <Button size="sm" variant="secondary" aria-disabled={query.isFetching || undefined} onClick={() => void query.refetch()}>
+                {query.isFetching ? "Checking…" : "Check again"}
+              </Button>
+              {dismiss(unsure)}
+            </div>
+          }
+        >
+          We couldn&apos;t confirm whether {unsure.length === 1 ? "the old listing of" : "the old listings of"} {names(unsure)} {unsure.length === 1 ? "was" : "were"} removed.
+        </Alert>
+      ) : null}
     </>
   );
 }
 
 function ImportPanel({
   query,
+  removed,
   marketplace,
   hidden,
   onOpen,
 }: {
   query: ReturnType<typeof useImportable>;
+  /** The old listings seen to come down that the list may still hold. */
+  removed: ReadonlySet<string>;
   marketplace: boolean;
   /** A dialog open over the panel: a first read in flight shows no spinner under it. */
   hidden: boolean;
@@ -277,7 +342,8 @@ function ImportPanel({
 }) {
   if (query.isPending) return hidden ? null : <Loading label="Looking for listings to move…" />;
   if (query.isError) return <LoadFailure error={query.error} what="Your listings" onRetry={() => void query.refetch()} />;
-  const { creations, owned } = query.data;
+  const { owned } = query.data;
+  const creations = query.data.creations.filter((c) => !removed.has(c.oldTradeId));
   const resales = marketplace ? owned.length : 0;
   if (creations.length === 0 && resales === 0)
     return (

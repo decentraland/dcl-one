@@ -10,6 +10,7 @@
   list-style: none;
   display: flex;
   flex-wrap: wrap;
+  justify-content: center;
   gap: 8px;
 }
 /* Param names are mono and break anywhere — the link author controls the ignored ones. */
@@ -23,6 +24,7 @@
 }
 .accepted {
   margin: 0;
+  text-align: left;
   max-height: 40vh;
   overflow: auto;
   font-size: var(--fs-md);

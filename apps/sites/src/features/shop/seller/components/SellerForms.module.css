@@ -148,6 +148,21 @@ label.importItem {
 }
 
 /* The panel's way into the import dialog: what there is to move, then the button. */
+.unlisted {
+  margin-bottom: var(--dcl-space-16);
+}
+
+.unlistedActions {
+  display: flex;
+  gap: var(--dcl-space-8);
+}
+
+@media (max-width: 599.95px) {
+  .unlistedActions {
+    flex-direction: column;
+  }
+}
+
 .launcher {
   display: flex;
   flex-wrap: wrap;
