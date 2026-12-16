@@ -323,9 +323,10 @@ impl NodeConfig {
         if self.runs_fleet_jobs() && !ready && self.fleet_jobs_require.contains(&capability) {
             anyhow::bail!(
                 "FLEET_JOBS_REQUIRE requires {} on every fleet job contender",
-                clap::ValueEnum::to_possible_value(&capability)
-                    .unwrap()
-                    .get_name()
+                clap::ValueEnum::to_possible_value(&capability).map_or_else(
+                    || format!("{capability:?}"),
+                    |value| value.get_name().to_owned()
+                )
             );
         }
         Ok(())
