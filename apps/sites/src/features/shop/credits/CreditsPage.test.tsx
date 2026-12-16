@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "../test-setup";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -81,10 +82,20 @@ describe("the credits page", () => {
     const { openExternal, demo } = renderCredits();
     const group = await screen.findByRole("group", { name: "Credits packs" });
     const radios = within(group).getAllByRole("radio");
-    await act(async () => fireEvent.click(radios[2]!));
-    expect(radios[2]).toBeChecked();
+    const user = userEvent.setup();
+    act(() => radios[0]!.focus());
+    for (const [key, at] of [["ArrowRight", 1], ["ArrowRight", 2], ["ArrowRight", 3], ["ArrowLeft", 2]] as const) {
+      await user.keyboard(`{${key}}`);
+      expect(radios[at]).toHaveFocus();
+      expect(radios.map((r) => (r as HTMLInputElement).checked)).toEqual(radios.map((_, i) => i === at));
+    }
+    await user.keyboard(" ");
     expect(demo.shop.log.some((r) => r.name === "createPackOrder")).toBe(false);
-    await act(async () => fireEvent.click(within(group).getByRole("button", { name: /^Buy 260 Credits/ })));
+    expect(openExternal).not.toHaveBeenCalled();
+
+    await user.tab();
+    expect(within(group).getByRole("button", { name: /^Buy 260 Credits/ })).toHaveFocus();
+    await user.keyboard("{Enter}");
     await waitFor(() => expect(openExternal).toHaveBeenCalledOnce());
     expect(demo.shop.log.filter((r) => r.name === "createPackOrder").map((r) => (r.body as { packId: string }).packId)).toEqual(["pack_25"]);
   });
@@ -181,6 +192,10 @@ describe("the credits page", () => {
     const success = (await screen.findByTestId("credits-success")).textContent;
     expect(success).toContain("Your purchase was successful!");
     expect(success).toContain("100 Credits Added to your account");
+    // One announcement, with the amount and without the buttons.
+    const said = within(screen.getByTestId("credits-success")).getAllByRole("status");
+    expect(said.map((n) => n.textContent)).toEqual(["Your purchase was successful! 100 Credits added to your account. You can find your Credits in your balance."]);
+    expect(within(said[0]!).queryByRole("button")).toBeNull();
   });
 
   it("Stripe return, credited, for a cart that ran short: back to the cart to resume it", async () => {

@@ -31,6 +31,7 @@ import { bundledArtFor } from "./packArt";
 import creditCoin from "./assets/credit-coin.webp?url";
 import checkCircle from "./assets/check-circle.svg?url";
 import loaderLogo from "./assets/loader-logo.svg?url";
+import accessibility from "../ShopAccessibility.module.css";
 import "./creditspage.css";
 
 type Phase = "select" | "redirecting" | "processing" | "success" | "pending" | "unconfirmed" | "error";
@@ -444,12 +445,20 @@ function CreditsScreen() {
 
       {phase === "success" ? (
         <section className="shop-credits__outcome">
-          <div className="shop-credits__success" role="status" aria-live="polite" data-testid="credits-success">
+          <div className="shop-credits__success" data-testid="credits-success">
+            {/* The only live region: it says the amount too, which is drawn below for the eye. */}
             <Alert tone="success">
-              <strong>Your purchase was successful!</strong> You can find your {CURRENCY.name} in your balance.
+              <strong>Your purchase was successful!</strong>
+              {granted != null ? (
+                <span className={accessibility.visuallyHidden}>
+                  {" "}
+                  {granted.toLocaleString("en-US")} {CURRENCY.name} added to your account.
+                </span>
+              ) : null}{" "}
+              You can find your {CURRENCY.name} in your balance.
             </Alert>
             {granted != null ? (
-              <div className="shop-credits__granted">
+              <div className="shop-credits__granted" aria-hidden="true">
                 <img src={grantedArt} alt="" width={120} height={120} />
                 <p>
                   <strong>
