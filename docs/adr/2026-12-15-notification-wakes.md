@@ -20,12 +20,19 @@ and move blocking computation to a blocking pool. On shutdown the
 dispatcher releases idle leases immediately and releases each remaining
 lease when its pass finishes, within the server's shutdown budget.
 
-A handler that stops cooperatively during shutdown returns an I/O error
-with `std::io::ErrorKind::Interrupted`. The dispatcher leaves the pass
-count, last error and failure count unchanged. Use `JobContext::interruptible`
-only for operations that are safe to drop and retry. A handler with
-external effects must finish the current effect and record its outcome
-before stopping at a safe boundary.
+A handler that stops cooperatively during shutdown or after losing its
+lease returns an I/O error with `std::io::ErrorKind::Interrupted`. In both
+cases the dispatcher preserves the pass count, last error and failure
+count. On lease loss it also drops the guard and returns the handler to
+standby.
+
+Use `JobContext::interruptible` only for operations that are safe to drop
+and retry. A durable, deduplicated insert qualifies when the consumer
+also polls the queue. For example, if the Credits daily summary commits
+just before cancellation, the wake and progress message may be lost.
+The next alerts pass still finds the row, and retrying the insert cannot
+queue a duplicate. For an external send, finish the current effect and
+record its outcome before stopping.
 
 ## Channels and delivery
 

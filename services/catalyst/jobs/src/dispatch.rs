@@ -599,6 +599,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lease_loss_during_interruptible_work_preserves_retry_history() {
+        let Some(pool) = catalyst_db::scratch::pool(4).await else {
+            return;
+        };
+        let owner = Arc::new(Leases::new(
+            pool.clone(),
+            LeaseSettings {
+                namespace: format!("interrupt-{}", uuid::Uuid::new_v4()),
+                ..Default::default()
+            },
+        ));
+        let jobs = Jobs::new();
+        let started = Arc::new(Notify::new());
+        let signal = started.clone();
+        jobs.register_delivery(
+            "mail",
+            PeriodicCfg::every(Duration::from_secs(60)),
+            move |ctx| {
+                let signal = signal.clone();
+                async move {
+                    signal.notify_one();
+                    ctx.interruptible(std::future::pending::<()>()).await?;
+                    Ok(())
+                }
+            },
+        );
+        // Drive one pass so a fast reacquisition cannot hide the standby state.
+        let mut route = jobs.deliveries.lock().pending.pop().unwrap();
+        route.guard = Some(owner.try_acquire("mail").await.unwrap().unwrap());
+        route.failures = 2;
+        {
+            let mut trace = route.trace.lock();
+            trace.passes = 3;
+            trace.last_error = Some("previous failure".into());
+        }
+        let ctx = JobContext {
+            cancel: jobs.root_token().child_token(),
+            trace: Arc::default(),
+            name: Arc::from(NAME),
+            lease: None,
+        };
+        let lose_lease = async {
+            started.notified().await;
+            sqlx::query("SELECT pg_terminate_backend($1,3000)")
+                .bind(owner.backend_pid().await.unwrap())
+                .execute(&pool)
+                .await
+                .unwrap();
+            owner.keepalive_once().await;
+        };
+        let (route, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(route.run(ctx, Some(owner.clone())), lose_lease)
+        })
+        .await
+        .unwrap();
+        assert!(route.guard.is_none());
+        assert_eq!(route.failures, 2);
+        let report = &jobs.delivery_reports()[0];
+        assert_eq!(report.state, crate::JobState::Standby);
+        assert_eq!(report.passes, 3);
+        assert_eq!(report.last_error.as_deref(), Some("previous failure"));
+    }
+
+    #[tokio::test]
     async fn a_new_fence_interrupts_the_pass_before_keepalive_detects_session_loss() {
         use anyhow::Context;
         let Some(pool) = catalyst_db::scratch::pool(4).await else {
