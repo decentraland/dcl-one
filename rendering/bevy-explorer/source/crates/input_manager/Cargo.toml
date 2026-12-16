@@ -3,12 +3,14 @@ name = "input_manager"
 version = "0.1.0"
 edition = "2021"
 
+[lints]
+workspace = true
+
 [lib]
 
 [dependencies]
 system_bridge = { workspace = true }
 common = { workspace = true }
-platform = { workspace = true }
 console = { workspace = true }
 
 bevy = { workspace = true }

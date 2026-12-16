@@ -2,34 +2,15 @@
 // Plain fetch; the pure helpers below derive card fields from a DiscoverPlace and
 // are kept side-effect free so they're unit-testable.
 
-import { serviceUrl } from '@hud-host'
+import { gatewaySignedPath, serviceUrl } from '@hud-host'
 import { inShell, shellRequest } from '../../lib/shell'
 import type { StoredLogin } from '../auth/sso'
 
 const API_BASE = `${serviceUrl('places')}/api`
 
-export interface DiscoverPlace {
-  id: string
-  title: string
-  description: string
-  image: string
-  positions: string[]
-  base_position?: string
-  owner: string | null
-  contact_name?: string
-  categories?: string[]
-  favorites?: number
-  likes?: number
-  dislikes?: number
-  user_count?: number
-  user_name?: string
-  world?: boolean
-  world_name?: string
-  /** In the places API's curated set — the Featured rail. */
-  highlighted?: boolean
-  live?: boolean
-  live_event_name?: string | null
-}
+import type { DiscoverPlace } from '../../engine/protocol'
+
+export type { DiscoverPlace }
 
 export type PlacesOrderBy = 'most_active' | 'name' | 'created_at' | 'updated_at' | 'like_score_best'
 export type PlacesOrder = 'asc' | 'desc'
@@ -46,8 +27,6 @@ export interface FetchPlacesArgs {
   order_by?: PlacesOrderBy
   order?: PlacesOrder
   search?: string
-  /** Only points of interest (featured). */
-  only_pois?: boolean
   categories?: string[]
   /** Filter to a creator address (My Places). */
   owner?: string
@@ -61,10 +40,7 @@ function buildParams(args: FetchPlacesArgs, withCategories: boolean): URLSearchP
   params.set('order', args.order ?? 'desc')
   if (args.search) params.set('search', args.search)
   if (args.owner) params.set('owner', args.owner) // creator filter — applies to places and worlds alike
-  if (withCategories) {
-    if (args.only_pois) params.set('only_pois', 'true')
-    for (const c of args.categories ?? []) params.append('categories', c)
-  }
+  if (withCategories) for (const c of args.categories ?? []) params.append('categories', c)
   return params
 }
 
@@ -76,7 +52,7 @@ async function getPlaces(path: string, params: URLSearchParams, login?: StoredLo
     const sign = inShell
       ? (address: string, message: string) => shellRequest<string>('sign', { signer: address, message })
       : localSigner(login.identity)
-    headers = await signFetch(login.identity, 'GET', url, sign, {})
+    headers = await signFetch(login.identity, 'GET', url, sign, {}, gatewaySignedPath(url) ?? undefined)
   }
   const res = await fetch(url, { headers })
   if (!res.ok) throw new Error(`places API ${path} failed: ${res.status}`)
@@ -157,15 +133,10 @@ export function fetchDestinations(args: FetchDestinationsArgs = {}, login?: Stor
 }
 
 export const BROWSE_ARGS = { limit: 48, offset: 0, order_by: 'most_active' as const }
-// The feed puts every highlighted row first, so the top four busiest need a page well past them.
-export const LIVE_FEED_ARGS = { limit: 40, offset: 0, order_by: 'most_active' as const }
-export const FEATURED_ARGS = { limit: 100, offset: 0, only_highlighted: true }
 
 /** Warm the default Places view during login so the picker paints from cache (the cache dedupes). */
 export function prefetchPlaces(): void {
   void fetchDestinations(BROWSE_ARGS).catch(() => {})
-  void fetchDestinations(LIVE_FEED_ARGS).catch(() => {})
-  void fetchDestinations(FEATURED_ARGS).catch(() => {})
 }
 
 // ---- pure, side-effect-free helpers (unit-tested) ----
@@ -174,13 +145,12 @@ export function placeCoords(p: DiscoverPlace): string {
   return p.world ? (p.world_name ?? '') : (p.base_position ?? p.positions?.[0] ?? '')
 }
 
-export function placeRating(p: DiscoverPlace): number {
-  const likes = p.likes
-  const dislikes = p.dislikes
-  if (likes == null || dislikes == null) return 0
-  const total = likes + dislikes
-  if (total === 0) return 0
-  return Math.round((likes / total) * 100)
+/** The catalogue's `like_rate`, as a percentage. Only voters with enough activity weigh in it, so it is
+ *  not `likes / (likes + dislikes)`: the Sites cards and Place Detail show this same share. */
+export function placeRating({ like_rate }: DiscoverPlace): number | undefined {
+  if (like_rate == null || (typeof like_rate === 'string' && !like_rate.trim())) return undefined
+  const rate = Number(like_rate)
+  return Number.isFinite(rate) && rate >= 0 && rate <= 1 ? Math.round(rate * 100) : undefined
 }
 
 export function placePlayers(p: DiscoverPlace): number {

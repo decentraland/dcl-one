@@ -1,12 +1,14 @@
-// The minimap's gear menu: rotation mode, visualisation style, and which place categories get
-// markers — the same three sections the SDK7 HUD's minimap settings had.
-//
-// Markers are modelled as the full category list even though the menu only offers three
-// presets, so per-category toggles stay a UI change rather than a data change.
+// The menu behind the minimap panel's three dots, on the shared ContextMenu. First the scene's
+// options: Set as Home, a separator, Copy Link and Reload Scene. Then, below a separator,
+// "Minimap settings", which opens the rotation mode and the visualisation style beside it. Which
+// markers show is the full map's Layers panel's.
 
-import { Check } from '../../design'
-import { ALL_MARKER_CATEGORIES } from '@explorer-core/features/minimap/minimapPrefs'
+import { MaskIcon } from '@dcl/one-ui'
+import { useLayoutEffect, useRef } from 'react'
+import { ContextMenu, type ContextMenuItem } from '../../design'
+import reloadIcon from '../../assets/minimap/reload.png'
 import type { MinimapRotation, MinimapStyle } from '@explorer-core/engine/protocol'
+import { LinkMark } from './icons'
 import styles from './MinimapSettings.module.css'
 
 const ROTATION_LABELS: Array<{ value: MinimapRotation; label: string }> = [
@@ -20,29 +22,16 @@ const STYLE_LABELS: Array<{ value: MinimapStyle; label: string }> = [
   { value: 'imposters', label: 'Camera' }
 ]
 
-type MarkerPreset = 'all' | 'poi' | 'none'
-
-function presetOf(markers: string[]): MarkerPreset | null {
-  if (markers.length === 0) return 'none'
-  if (markers.length === 1 && markers[0] === 'poi') return 'poi'
-  if (markers.length === ALL_MARKER_CATEGORIES.length) return 'all'
-  return null
-}
-
-const MARKER_PRESETS: Array<{ value: MarkerPreset; label: string; categories: string[] }> = [
-  { value: 'all', label: 'All', categories: ALL_MARKER_CATEGORIES },
-  { value: 'poi', label: 'Only POI', categories: ['poi'] },
-  { value: 'none', label: 'None', categories: [] }
-]
-
 export function MinimapSettings({
   rotation,
   onRotation,
   style,
   onStyle,
   hideStyle,
-  markers,
-  onMarkers
+  home,
+  onCopyLink,
+  onReloadScene,
+  focusFirst = false
 }: {
   rotation: MinimapRotation
   onRotation: (r: MinimapRotation) => void
@@ -50,45 +39,52 @@ export function MinimapSettings({
   onStyle: (s: MinimapStyle) => void
   /** True outside Genesis City, where only the Camera style can render anything. */
   hideStyle: boolean
-  markers: string[]
-  onMarkers: (categories: string[]) => void
+  /** Set as Home: on where the player stands in their home; turning it off takes the home back,
+   *  as the place panel's Home button does. Absent where the place has no link (a preview, a
+   *  local realm). */
+  home?: { on: boolean; onSet: () => void; onClear: () => void }
+  /** Copy the link to the place the player stands in; absent where the place has none. */
+  onCopyLink?: () => void
+  onReloadScene: () => void
+  /** Opened from the keyboard: the menu's first row takes the focus. */
+  focusFirst?: boolean
 }): React.JSX.Element {
-  const preset = presetOf(markers)
+  const root = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    // The menu's Tab stop is its first enabled row. The host mounts the menu as it opens, so this runs then.
+    if (focusFirst) root.current?.querySelector<HTMLElement>('[role="menu"] [tabindex="0"]')?.focus({ preventScroll: true })
+  }, [focusFirst])
+  // A choice persists at once and leaves the list open, as the menu has no confirm step.
+  const settings: ContextMenuItem[] = [
+    { kind: 'title', label: 'Rotation mode' },
+    ...ROTATION_LABELS.map(
+      (o): ContextMenuItem => ({ kind: 'option', label: o.label, checked: rotation === o.value, onClick: () => onRotation(o.value) })
+    ),
+    ...(hideStyle
+      ? []
+      : [
+          { kind: 'title', label: 'Visualization style' } as const,
+          ...STYLE_LABELS.map(
+            (o): ContextMenuItem => ({ kind: 'option', label: o.label, checked: style === o.value, onClick: () => onStyle(o.value) })
+          )
+        ])
+  ]
+  const items: ContextMenuItem[] = [
+    ...(home != null
+      ? [
+          { kind: 'toggle', label: 'Set as Home', checked: home.on, onChange: (on: boolean) => (on ? home.onSet() : home.onClear()) } as const,
+          { kind: 'separator' } as const
+        ]
+      : []),
+    ...(onCopyLink != null ? [{ label: 'Copy Link', icon: <LinkMark />, onClick: onCopyLink }] : []),
+    { label: 'Reload Scene', icon: <MaskIcon src={reloadIcon} size={20} />, onClick: onReloadScene },
+    { kind: 'separator' },
+    { kind: 'submenu', label: 'Minimap settings', items: settings }
+  ]
 
   return (
-    <div className={styles.menu} role="menu" aria-label="Minimap settings">
-      <p className={styles.section}>Rotation mode</p>
-      {ROTATION_LABELS.map((o) => (
-        <Option key={o.value} label={o.label} selected={rotation === o.value} onSelect={() => onRotation(o.value)} />
-      ))}
-
-      {!hideStyle && (
-        <>
-          <p className={styles.section}>Visualization style</p>
-          {STYLE_LABELS.map((o) => (
-            <Option key={o.value} label={o.label} selected={style === o.value} onSelect={() => onStyle(o.value)} />
-          ))}
-        </>
-      )}
-
-      <p className={styles.section}>Markers</p>
-      {MARKER_PRESETS.map((o) => (
-        <Option
-          key={o.value}
-          label={o.label}
-          selected={preset === o.value}
-          onSelect={() => onMarkers([...o.categories])}
-        />
-      ))}
+    <div ref={root} className={styles.menu}>
+      <ContextMenu items={items} aria-label="Minimap settings" />
     </div>
-  )
-}
-
-function Option({ label, selected, onSelect }: { label: string; selected: boolean; onSelect: () => void }): React.JSX.Element {
-  return (
-    <button type="button" className={styles.option} role="menuitemradio" aria-checked={selected} onClick={onSelect}>
-      <span className={styles.check}>{selected && <Check size={13} />}</span>
-      {label}
-    </button>
   )
 }

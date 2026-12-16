@@ -1,0 +1,10 @@
+.GltfInspector > .content > .column {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+.GltfInspector .GltfColliderWarning {
+  align-items: flex-start;
+  gap: 4px;
+}

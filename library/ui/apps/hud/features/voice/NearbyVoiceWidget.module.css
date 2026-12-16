@@ -1,4 +1,5 @@
-/* Laid out on the 1920×1080 canvas and scaled with the HUD; anchored on the button's centre line. */
+/* Laid out on the 1920×1080 canvas and scaled with the HUD; it hangs above the point the widget
+   sets: the button's bottom, 12px right of it. */
 .panel {
   position: fixed;
   z-index: calc(var(--z-hud) + 1);
@@ -8,11 +9,11 @@
   width: 272px;
   padding: 16px 0;
   box-sizing: border-box;
-  border-radius: 11px;
+  border-radius: var(--r-md);
   background: var(--panel);
   color: var(--text);
-  transform: translateY(-50%) scale(var(--ui-scale));
-  transform-origin: left center;
+  transform: translateY(-100%) scale(var(--ui-scale));
+  transform-origin: left bottom;
   animation: fade-in 300ms linear both;
 }
 @keyframes fade-in {
@@ -20,16 +21,21 @@
     opacity: 0;
   }
 }
-.title {
-  height: 17px;
-  padding: 0 16px;
-  font-size: var(--type-14);
-  font-weight: var(--fw-semibold);
-  line-height: 17px;
+/* A margin the pointer can rest in: it belongs to the popover, so the chat that lies under it does
+   not answer the pointer and a click that just misses a control does not close the popover. It
+   reaches the navigation buttons on the left and stops there, so they stay free. */
+.panel::before {
+  content: '';
+  position: absolute;
+  inset: -16px -16px -16px -14px;
+  z-index: -1;
 }
-.divider {
-  height: 1px;
-  background: var(--voice-divider);
+.title {
+  height: 22px;
+  padding: 0 16px;
+  font-size: var(--type-18);
+  font-weight: var(--fw-semibold);
+  line-height: 22px;
 }
 .row {
   display: flex;
@@ -38,6 +44,12 @@
   height: 30px;
   padding: 0 16px;
 }
+/* the 1px line under the title, white at 3 % */
+.divider {
+  height: 1px;
+  background: var(--white-3);
+}
+/* the label takes the row's free width, so the switch ends at the right padding */
 .label {
   flex: 1;
   font-size: var(--type-14);
@@ -56,7 +68,7 @@
   margin: 0 16px;
   border: none;
   border-radius: var(--r-md);
-  background: var(--voice-fill);
+  background: var(--fill-4);
   color: var(--text);
   font: inherit;
   font-size: var(--type-14);
@@ -70,9 +82,11 @@
   opacity: 0.45;
   cursor: not-allowed;
 }
-.speakOn,
+.speakOn {
+  background: var(--voice-speaking);
+}
 .speakOn:hover:not(:disabled) {
-  background: var(--voice-fill);
+  background: var(--voice-speaking-hover);
 }
 .speakLive,
 .speakLive:hover:not(:disabled) {

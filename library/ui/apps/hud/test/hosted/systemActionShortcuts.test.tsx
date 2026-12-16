@@ -4,10 +4,13 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { renderSession, enterAsGuest, type Harness } from '../harness'
-import { openPopup, resetPopups, PopupHost } from '../../design'
+import { hasOpenPopup, openPopup, resetPopups, PopupHost, ToastHost } from '../../design'
 import { setBindingsSnapshot } from '../../lib/bindingLabels'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { lockInput } from '@explorer-core/lib/inputLock'
+import { closeDebugPanel, isDebugPanelOpen, toggleDebugPanel } from '../../features/debug/useDebugPanel'
+import { pending } from '@explorer-core/lib/analytics'
+import { MainMenuShell } from '../../features/menu/MainMenuShell'
 
 async function world(): Promise<Harness> {
   const h = renderSession({ userId: null })
@@ -23,6 +26,7 @@ const action = (name: string, pressed = true): { kind: 'systemAction'; action: s
 
 afterEach(() => {
   resetPopups()
+  act(() => closeDebugPanel())
   act(() => setBindingsSnapshot([])) // module store leaks across tests
   document.body.innerHTML = ''
 })
@@ -43,6 +47,23 @@ describe('system-action menu shortcuts', () => {
     h.driver.emit(action('ChatPanel'))
     expect(h.session().gallery.open).toBe(false)
     expect(h.session().chat.open).toBe(true)
+  })
+
+  it('opens Events on its key, reports the shortcut, and shows the key beside the tab', async () => {
+    const h = await world()
+    const before = pending().length
+    h.driver.emit(action('Events'))
+    expect(h.session().events.open).toBe(true)
+    expect(pending().slice(before).filter((e) => e.event === 'events_section_opened').map((e) => e.properties.source)).toEqual(['shortcut'])
+    h.driver.emit(action('Places'))
+    expect(h.session().events.open).toBe(false)
+    h.driver.emit(action('Events'))
+    h.driver.emit(action('Events'))
+    expect(h.session().events.open).toBe(false)
+
+    act(() => setBindingsSnapshot([[{ System: 'Events' }, ['KeyX']]]))
+    render(<MainMenuShell active="places" onNavigate={vi.fn()} onClose={vi.fn()}>{null}</MainMenuShell>)
+    expect(screen.getByRole('button', { name: (name) => name.replace(/\s+/g, '') === 'Events[X]' })).toBeInTheDocument()
   })
 
   it("stands down for the scene editor: no page hotkeys or Enter-to-chat in 'edit', the emote wheel in 'play'", async () => {
@@ -67,6 +88,33 @@ describe('system-action menu shortcuts', () => {
     act(() => h.session().editor.setMode('off'))
     h.driver.emit(action('Places'))
     expect(h.session().places.open).toBe(true)
+  })
+
+  it('HideUi cycles: Explorer HUD hidden, then the scene UI too, then everything back', async () => {
+    const h = await world()
+    render(<ToastHost />)
+    const showUi = (): string[][] => h.driver.sentOf('consoleCommand').filter((m) => m.command === 'show_ui').map((m) => m.args ?? [])
+    h.driver.emit(action('HideUi'))
+    expect(h.session().hudHidden).toBe(true)
+    expect(showUi()).toEqual([])
+    expect(screen.getByText(/to hide the scene UI/)).toBeInTheDocument()
+    h.driver.emit(action('HideUi'))
+    expect(h.session().hudHidden).toBe(true)
+    expect(showUi()).toEqual([['all', 'false']])
+    expect(screen.getByText(/to show the UI again/)).toBeInTheDocument()
+    h.driver.emit(action('HideUi'))
+    expect(h.session().hudHidden).toBe(false)
+    expect(showUi()).toEqual([['all', 'false'], ['all', 'true']])
+  })
+
+  it('a panel shortcut brings the whole UI back with its panel', async () => {
+    const h = await world()
+    h.driver.emit(action('HideUi'))
+    h.driver.emit(action('HideUi'))
+    h.driver.emit(action('Map'))
+    expect(h.session().hudHidden).toBe(false)
+    expect(h.session().map.open).toBe(true)
+    expect(h.driver.sentOf('consoleCommand').filter((m) => m.command === 'show_ui').map((m) => m.args ?? []).at(-1)).toEqual(['all', 'true'])
   })
 
   it('ignores release edges', async () => {
@@ -214,6 +262,15 @@ describe('system-action menu shortcuts', () => {
     expect(focus).toEqual([true, true, true, false])
   })
 
+  it('reports the Events page as the open menu, so a scene can open it with openExplorerUi', async () => {
+    const h = await world()
+    h.driver.clearSent()
+    h.driver.emit(action('Events'))
+    await waitFor(() => expect(h.driver.last('uiFocus')).toMatchObject({ kind: 'uiFocus', covered: true, menu: 'Events' }))
+    h.driver.emit(action('Events'))
+    await waitFor(() => expect(h.driver.last('uiFocus')).toMatchObject({ kind: 'uiFocus', covered: false, menu: null }))
+  })
+
   it("declares uiFocus to the engine: panels/popups set ui, a full-screen page sets covered, a focused text field sets text", async () => {
     const h = await world()
     h.driver.clearSent()
@@ -232,6 +289,58 @@ describe('system-action menu shortcuts', () => {
     await waitFor(() =>
       expect(h.driver.last('uiFocus')).toEqual({ kind: 'uiFocus', ui: false, text: true, scroll: false, covered: false, menu: null })
     )
+  })
+
+  it('an open debug panel declares no ui focus and lets hotkeys through', async () => {
+    const h = await world()
+    act(() => toggleDebugPanel())
+    h.driver.clearSent()
+    h.driver.emit(action('Places'))
+    expect(h.session().places.open).toBe(true)
+    h.driver.emit(action('Places'))
+    await waitFor(() =>
+      expect(h.driver.last('uiFocus')).toEqual({ kind: 'uiFocus', ui: false, text: false, scroll: false, covered: false, menu: null })
+    )
+    expect(isDebugPanelOpen()).toBe(true)
+  })
+
+  it("a 'Cancel' action closes a popup, then a panel opened over the debug panel, then the debug panel", async () => {
+    const h = await world()
+    act(() => toggleDebugPanel())
+    h.driver.emit(action('Places'))
+    act(() => {
+      openPopup(() => <div>a popup</div>)
+    })
+    act(() => h.driver.emit(action('Cancel')))
+    expect(hasOpenPopup()).toBe(false)
+    expect(h.session().places.open).toBe(true)
+    act(() => h.driver.emit(action('Cancel')))
+    expect(h.session().places.open).toBe(false)
+    expect(isDebugPanelOpen()).toBe(true)
+    act(() => h.driver.emit(action('Cancel')))
+    expect(isDebugPanelOpen()).toBe(false)
+  })
+
+  it('tells the page the debug panel takes a Cancel, which holds no input, so fullscreen stays (boot.js)', async () => {
+    const h = await world()
+    const takes = (): boolean | undefined => (window as Window & { __hudTakesCancel?: () => boolean }).__hudTakesCancel?.()
+    expect(takes()).toBe(false)
+    act(() => toggleDebugPanel())
+    expect(takes()).toBe(true)
+    act(() => h.driver.emit(action('Cancel')))
+    expect(takes()).toBe(false)
+  })
+
+  it("a 'Cancel' action closes the in-world lobby before the debug panel under it", async () => {
+    const h = await world()
+    act(() => toggleDebugPanel())
+    act(() => h.session().lobbyPage.toggle())
+    expect(h.session().lobbyPage.open).toBe(true)
+    act(() => h.driver.emit(action('Cancel')))
+    expect(h.session().lobbyPage.open).toBe(false)
+    expect(isDebugPanelOpen()).toBe(true)
+    act(() => h.driver.emit(action('Cancel')))
+    expect(isDebugPanelOpen()).toBe(false)
   })
 
   it('Scroll edges scroll the hovered scrollable panel while held (gamepad/key scrolling)', async () => {
@@ -280,7 +389,7 @@ describe('bindings slice', () => {
     const h = renderSession({ userId: null })
     await enterAsGuest(h, { keepSent: true }) // keep the world-entry auto-fetches visible
     expect(h.driver.sentOf('getBindings').length).toBeGreaterThan(0)
-    h.driver.emit({ kind: 'bindings', bindings: [[{ System: 'Places' }, ['KeyZ']]] })
+    h.driver.emit({ kind: 'bindings', bindings: [[{ System: 'Places' }, ['KeyZ']]], defaults: [] })
     expect(h.session().bindings.list).toEqual([[{ System: 'Places' }, ['KeyZ']]])
   })
 

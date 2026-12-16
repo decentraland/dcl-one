@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::f32::consts::FRAC_PI_4;
 
 use bevy::{
@@ -24,7 +26,9 @@ use common::{
 use comms::global_crdt::ForeignPlayer;
 use dcl_component::{
     proto_components::{
-        sdk::components::{PbCameraLayer, PbCameraLayers, PbTextureCamera},
+        sdk::components::{
+            PbCameraLayer, PbCameraLayers, PbTextureCamera, Tonemapping as ProtoTonemapping,
+        },
         Color3DclToBevy, Color4DclToBevy,
     },
     SceneComponentId,
@@ -33,7 +37,8 @@ use platform::default_camera_components;
 use scene_runner::{
     renderer_context::RendererSceneContext,
     update_world::{
-        lights::update_directional_light, material::VideoTextureOutput, AddCrdtInterfaceExt,
+        lights::update_directional_light, material::VideoTextureOutput,
+        post_processing::PostProcessing, AddCrdtInterfaceExt,
     },
     ContainerEntity, ContainingScene,
 };
@@ -139,7 +144,6 @@ fn update_layer_properties(
     }
 }
 
-#[allow(clippy::type_complexity)]
 fn update_avatar_layers(
     mut qs: ParamSet<(
         Query<&mut Propagate<RenderLayers>, Or<(Added<ForeignPlayer>, Added<PrimaryUser>)>>,
@@ -199,7 +203,17 @@ fn update_directional_light_layers(
 #[derive(Component)]
 pub struct TextureCamEntity(Entity);
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+/// The brightness of the ambient light a camera layer gives its texture camera: the layer's
+/// override, else the global ambient brightness, times the ambient brightness setting
+/// (`config.graphics.ambient_brightness`), times 20.
+pub fn layer_ambient_brightness(
+    layer_override: Option<f32>,
+    global_brightness: f32,
+    setting: i32,
+) -> f32 {
+    layer_override.unwrap_or(global_brightness) * setting as f32 * 20.0
+}
+
 fn update_texture_cameras(
     mut commands: Commands,
     q: Query<(
@@ -220,6 +234,7 @@ fn update_texture_cameras(
     layers: Res<SceneLayerProperties>,
     mut layer_cache: ResMut<TextureLayersCache>,
     scene_distance: Res<SceneLoadDistance>,
+    post_processing: Query<&PostProcessing>,
 ) {
     let active_scenes = player
         .single()
@@ -237,7 +252,23 @@ fn update_texture_cameras(
     // (re)create new/modified cams
     for (ent, texture_cam, container, maybe_existing_camera, maybe_existing_image) in q.iter() {
         let layer_ix = layer_cache.get_layer(container.root, texture_cam.0.layer.unwrap_or(0));
-        if texture_cam.is_changed() || layer_cache.changed_layers.contains(&layer_ix) {
+        // with no tonemapping curve the texture keeps brightness above white, for the camera
+        // that views it to tonemap once
+        let format = if post_processing
+            .get(ent)
+            .is_ok_and(|settings| settings.tonemapping == Some(ProtoTonemapping::TonemapNone))
+        {
+            TextureFormat::Rgba16Float
+        } else {
+            TextureFormat::bevy_default()
+        };
+        let format_changed = maybe_existing_image
+            .and_then(|existing| images.get(existing.0.id()))
+            .is_some_and(|image| image.texture_descriptor.format != format);
+        if texture_cam.is_changed()
+            || layer_cache.changed_layers.contains(&layer_ix)
+            || format_changed
+        {
             // remove previous camera if modified
             if let Some(prev) = maybe_existing_camera {
                 if let Ok(mut commands) = commands.get_entity(prev.0) {
@@ -253,7 +284,7 @@ fn update_texture_cameras(
                 depth_or_array_layers: 1,
             };
 
-            let image = match maybe_existing_image {
+            let image = match maybe_existing_image.filter(|_| !format_changed) {
                 Some(existing) => {
                     let prev = images.get_mut(existing.0.id()).unwrap();
                     if prev.texture_descriptor.size != image_size {
@@ -270,6 +301,8 @@ fn update_texture_cameras(
                         RenderAssetUsages::all(), // RENDER_WORLD alone doesn't work..?
                     );
                     image.data = None;
+                    // no data, so the fill pixel's size doesn't constrain the format
+                    image.texture_descriptor.format = format;
                     image.transfer_priority = RenderAssetTransferPriority::Immediate;
                     image.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT;
                     images.add(image)
@@ -362,11 +395,11 @@ fn update_texture_cameras(
                         .and_then(|l| l.ambient_color_override)
                         .map(Color3DclToBevy::convert_srgb)
                         .unwrap_or(global_light.ambient_color),
-                    brightness: maybe_layer
-                        .and_then(|l| l.ambient_brightness_override)
-                        .unwrap_or(global_light.ambient_brightness)
-                        * config.graphics.ambient_brightness as f32
-                        * 20.0,
+                    brightness: layer_ambient_brightness(
+                        maybe_layer.and_then(|l| l.ambient_brightness_override),
+                        global_light.ambient_brightness,
+                        config.graphics.ambient_brightness,
+                    ),
                     affects_lightmapped_meshes: false,
                 });
             }
@@ -421,7 +454,6 @@ impl From<PbCameraLayers> for CameraLayers {
     }
 }
 
-#[allow(clippy::type_complexity)]
 fn update_camera_layers(
     mut commands: Commands,
     changed: Query<(Entity, &CameraLayers, &ContainerEntity), Changed<CameraLayers>>,
@@ -484,12 +516,21 @@ impl TextureLayersCache {
     }
 
     pub fn get_layer(&mut self, scene: Entity, layer: u32) -> u32 {
-        if layer == 0 {
-            return 0;
-        } else if layer > LAYERS_PER_SCENE {
+        if layer > LAYERS_PER_SCENE {
             warn!("layer too high");
         }
-        self.get_base(scene) + (layer - 1).min(LAYERS_PER_SCENE)
+        self.get_base(scene);
+        self.layer(scene, layer).unwrap_or_default()
+    }
+
+    /// The render layer of a scene's camera layer, without allocating the scene a base: `None`
+    /// while the scene has none.
+    pub fn layer(&self, scene: Entity, layer: u32) -> Option<u32> {
+        if layer == 0 {
+            return Some(0);
+        }
+        let base = self.lookup.get(&scene)?;
+        Some(base * LAYERS_PER_SCENE + (layer - 1).min(LAYERS_PER_SCENE))
     }
 
     pub fn cleanup(mut slf: ResMut<Self>, scenes: Query<Entity, With<RendererSceneContext>>) {
@@ -503,5 +544,24 @@ impl TextureLayersCache {
         });
         slf.changed_layers.clear();
         slf.free = free;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_layer_lookup_matches_the_allocating_one_and_allocates_nothing() {
+        let mut world = World::new();
+        let scene = world.spawn_empty().id();
+        let mut cache = TextureLayersCache::default();
+        assert_eq!(cache.layer(scene, 1), None);
+        assert!(cache.lookup.is_empty());
+        assert_eq!(cache.layer(scene, 0), Some(0));
+
+        let allocated = cache.get_layer(scene, 3);
+        assert_eq!(cache.layer(scene, 3), Some(allocated));
+        assert_eq!(cache.layer(scene, 0), Some(cache.get_layer(scene, 0)));
     }
 }

@@ -1,43 +1,70 @@
-// The lobby stage's backdrop, floor shade and vignette, shared by the bridge (which draws the stage)
-// and the page (which draws a stand-in until the stage is ready), so the two can't drift apart.
-// Measured against a capture of the parity stage at 1920×1200.
+import { flagJsonPayload } from './featureFlags'
+import type { FeatureFlag } from './generated'
 
-/** The backdrop image's aspect, and its height and top as fractions of the screen height (the
- *  stage camera's vertical field of view is fixed). Centred horizontally. */
-export const BACKDROP_ASPECT = 1595 / 986
-export const BACKDROP_HEIGHT = 1.033
-export const BACKDROP_TOP = -0.17
+/** Every look the engine has, in the order a session offers them. `name` is what the
+ *  `alfa-lobby-backgrounds` feature flag calls the look, so renaming one hides it from a payload
+ *  that names it. */
+export const LOBBY_STAGE_PRESETS = [
+  { id: 'game-world', name: 'Game World' },
+  { id: 'halloween-2026', name: 'Halloween 2026' },
+  { id: 'holidays-2026', name: 'Holidays 2026' }
+] as const
 
-export function backdropRect(width: number, height: number): { left: number; top: number; width: number; height: number } {
-  const h = Math.max(height * BACKDROP_HEIGHT, width / BACKDROP_ASPECT)
-  const w = h * BACKDROP_ASPECT
-  return { left: (width - w) / 2, top: height * BACKDROP_TOP, width: w, height: h }
+export type LobbyStagePreset = (typeof LOBBY_STAGE_PRESETS)[number]
+export type LobbyStagePresetId = LobbyStagePreset['id']
+
+/** An unknown or missing id falls back to the first look, as the engine does. */
+export function lobbyStagePreset(id: string | null | undefined): LobbyStagePreset {
+  return LOBBY_STAGE_PRESETS.find((p) => p.id === id) ?? LOBBY_STAGE_PRESETS[0]
 }
 
-/** How far above the backdrop's bottom edge it fades into the floor, so the edge never shows. */
-export const BACKDROP_EDGE_FADE = 48
-
-/** The floor's colour (0–255) and how much it covers the backdrop, by screen height. */
-export const FLOOR = { r: 37, g: 5, b: 3 }
-export const FLOOR_SHADE_STOPS: ReadonlyArray<readonly [number, number]> = [
-  [0.54, 0],
-  [0.62, 0.23],
-  [0.71, 0.61],
-  [0.8, 0.73],
-  [0.9, 0.85],
-  [1, 1]
-]
-
-export function floorShadeAt(y: number): number {
-  const k = FLOOR_SHADE_STOPS.findIndex(([at]) => at >= y)
-  if (k <= 0) return k === 0 ? FLOOR_SHADE_STOPS[0][1] : 1
-  const [y0, a0] = FLOOR_SHADE_STOPS[k - 1]
-  const [y1, a1] = FLOOR_SHADE_STOPS[k]
-  return a0 + ((a1 - a0) * (y - y0)) / (y1 - y0)
+/** The ids of a list that are looks, each once, in the list's order. */
+export function knownStagePresets(ids: unknown): string[] {
+  if (!Array.isArray(ids)) return []
+  const known: string[] = []
+  for (const id of ids) {
+    if (LOBBY_STAGE_PRESETS.some((p) => p.id === id) && !known.includes(id as string)) known.push(id as string)
+  }
+  return known
 }
 
-export function floorShadeGradient(): string {
-  const { r, g, b } = FLOOR
-  const stops = FLOOR_SHADE_STOPS.map(([at, a]) => `rgba(${r}, ${g}, ${b}, ${a}) ${at * 100}%`)
-  return `linear-gradient(to bottom, ${stops.join(', ')})`
+/** As the stored choice: the player has none, so the session's default look shows. */
+export const NO_STAGE_CHOICE = ''
+
+/** The look on show: the stored choice while it is on offer, else the first one offered (the
+ *  default). The stored choice is left as it is, so a look offered again later is shown again. */
+export function chosenStagePreset(stored: string | null | undefined, offered: readonly string[]): string | null {
+  if (stored != null && offered.includes(stored)) return stored
+  return offered[0] ?? null
+}
+
+export const LOBBY_BACKGROUNDS_FLAG = 'alfa-lobby-backgrounds'
+const BACKGROUNDS_VARIANT = 'config'
+
+/** The ids of the looks a session offers, the default one first. The flag's `config` variant
+ *  carries `{ "default": "Game World", "available": ["Game World", "Halloween 2026"] }`, both
+ *  optional, looks by name. Without a payload, or when it names no look, every look is offered. */
+export function offeredStagePresets(flag: FeatureFlag | undefined): string[] {
+  const config = backgroundsConfig(flagJsonPayload(flag, BACKGROUNDS_VARIANT))
+  const named = (config?.available ?? []).length > 0 ? LOBBY_STAGE_PRESETS.filter((p) => config?.available?.includes(p.name)) : []
+  const looks = named.length > 0 ? named : [...LOBBY_STAGE_PRESETS]
+  const first = looks.findIndex((p) => p.name === config?.default)
+  if (first > 0) looks.unshift(...looks.splice(first, 1))
+  return looks.map((p) => p.id)
+}
+
+/** Null for a payload of another shape. A key is found by its exact name, else whatever its case,
+ *  and a number or boolean where a name belongs is read as its text. */
+function backgroundsConfig(payload: unknown): { default: string | null; available: string[] | null } | null {
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return null
+  const entries = Object.entries(payload)
+  const field = (name: string): unknown => (entries.find(([key]) => key === name) ?? entries.find(([key]) => key.toLowerCase() === name))?.[1]
+  const fallback = field('default')
+  const available = field('available')
+  if (!isName(fallback) || !(available == null || (Array.isArray(available) && available.every(isName)))) return null
+  return { default: fallback == null ? null : String(fallback), available: available == null ? null : available.map((name) => (name == null ? '' : String(name))) }
+}
+
+function isName(value: unknown): value is string | number | boolean | null | undefined {
+  return value == null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
 }

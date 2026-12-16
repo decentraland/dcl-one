@@ -1,11 +1,15 @@
 //! Prototype: GPU-ready "Bevy variants" of the textures and models of scenes, wearables and
 //! emotes, published by abgen.
 //!
-//! The variants base is `--bevy-variants-url`, `?bevyVariants=` or the `bevy_variants_url` config
-//! field, else the asset-bundle generator's CDN for the base domain (`https://abgen-cdn.<base>`);
-//! `off` in any of them turns the client off. For each scene, wearable and emote entity it loads, the
+//! The variants base is `--bevy-variants-url` / `?bevyVariants=`, else an `abgen_cdn` service
+//! override; either settles it at launch. Otherwise the feature flag [`ENDPOINT_FLAG`] settles it
+//! once the flags are read ([`flagged_base`]), falling back to the `bevy_variants_url` config
+//! field, else to the asset-bundle generator's CDN for the base domain
+//! (`https://abgen-cdn.<base>`). `off` turns the client off. The base is settled once per session
+//! (`Base`); until then manifests are requested but wait for it, files wait for their manifest,
+//! and far LODs are not known yet. For each scene, wearable and emote entity it loads, the
 //! explorer fetches
-//! `{base}/bevy/manifest/{entityId}.json` once (schema v3); it maps original content CIDs to the
+//! `{base}/bevy/manifest/{entityId}.json` once; it maps original content CIDs to the
 //! paths of their variants, `bevy/{prefix}/{name}`, whose prefix letter is the variant's class
 //! (`t` a BC KTX2 texture, `m` a `glb-br` model, `g` a GLB). A content file read whose
 //! original CID has a variant of a class this client takes is answered with
@@ -14,30 +18,54 @@
 //! manifest names no hash for them, so a variant is trusted by its path and rejected only by
 //! what it decodes to. A texture variant is a BC KTX2 whose header names its BC format, handed
 //! to the image loaders as it is; they unwrap it to the DDS they decode (`ktx2`), inside the
-//! asset load. Anything else, at any step, reads the original. A variant that fails to decode
-//! is marked bad for the session, its cached copy dropped, and its asset reloaded from the
+//! asset load. A `g` model variant is a GLB whose embedded images are BC KTX2, handed to the
+//! glTF loader as it is served: the loader decodes each embedded image through the same host
+//! KTX2 transcoder, which unwraps BC to DDS, so its textures stay BC in memory. Anything else,
+//! at any step, reads the original. A variant that fails to decode is marked bad for the
+//! session, its cached copy dropped, and its asset (a texture or a GLB) reloaded from the
 //! original. Manifests and variants are fetched in a single attempt with short timeouts: the
-//! original is their retry. An entity's files wait for its manifest for at
-//! most [`MANIFEST_DEADLINE`] from the request, then read their originals.
+//! original is their retry. An entity's files wait for its manifest for at most
+//! [`MANIFEST_DEADLINE`] from the request, or from the base settling if that came later, then
+//! read their originals.
 //!
 //! The formats taken are the [`SUPPORTED_FORMATS`] table: a manifest variant is loaded when its
 //! `kind`/`format` pair has a row whose file types, GPU needs and decoder this client has: BC
-//! KTX2 textures everywhere, and on web `glb-br` models, the original `.glb` byte for byte,
-//! fetched as its Brotli copy (`{path}.br`, stored with `Content-Encoding: br`) which the
-//! browser decodes. Native leaves `glb-br` to a later change (it has no Brotli decoder on its
-//! http client) and loads the original model. `glb` embeds its textures as KTX2 under
-//! `KHR_texture_basisu`, which the glTF loader rejects when a file requires it, and is ignored,
-//! so its original loads.
+//! KTX2 textures and `glb` models with BC KTX2 images everywhere, and on web `glb-br` models,
+//! the original `.glb` byte for byte. A `glb` variant is fetched at its own path everywhere:
+//! its Brotli copy exists only when it is smaller, and the server sends it to a browser that
+//! accepts `br`. On web a `glb-br` variant is fetched as its Brotli copy (`{path}.br`, stored
+//! with `Content-Encoding: br`) which the browser decodes. Native leaves `glb-br` to a later
+//! change (it has no Brotli decoder on its http client), loading the original model.
 //!
 //! Preview mode, local scenes (`b64-` ids) and entities served from a loopback or file content
 //! server never ask for a manifest; in preview mode that includes the wearables and emotes, so a
 //! preview always shows the deployed files.
+//!
+//! Each deployed texture or `.glb` an entity reads counts once under the entity's content type
+//! (scene, wearable or emote), with variants off too, with whether a variant answered its latest
+//! read: a reload or a colliders-only load of the file replaces its outcome, and a variant that
+//! fails to load leaves it counted as its original. A `glb-br` read, including a failed `glb`'s
+//! reload that falls back to its `glb-br`, is the original byte for byte and counts as a read of
+//! the original. The kind is the first one the entity's manifest was asked for as, so a scene's
+//! emote `.glb` counts as the scene; a smart wearable's scene, read as `{wearable}-sw-{shape}`,
+//! has no kind and is not counted. The session's counts are the
+//! [`VARIANT_LOAD_COUNT_DIAGNOSTICS`], measured every frame.
+//!
+//! The same base serves a scene's near-LOD descriptor, the asset pipeline's initial scene state
+//! (`{base}/LOD/lods-unity/manifests/{sceneId}_InitialSceneState.json`,
+//! [`IpfsIo::bevy_lod_descriptor`]), and its far LOD, abgen's one simplified mesh for the scene
+//! (`{base}/LOD/lods-bevy/lods/{sceneId}_1.glb`, [`IpfsIo::bevy_far_lod`]), the latter on a GPU
+//! with BC textures only, and not turned off with the variants for the session. A far LOD the
+//! server has none for is not asked for again in the session, and far LODs pause while their
+//! requests fail, probing until one is answered (`far_lod`).
 
 mod debug_panel;
+mod far_lod;
 pub mod ktx2;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
+use common::sync::MutexExt;
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     io::ErrorKind,
@@ -47,20 +75,30 @@ use std::{
 
 use bevy::{
     asset::{io::AssetReaderError, AssetLoadFailedEvent},
+    diagnostic::{Diagnostic, DiagnosticPath, Diagnostics, RegisterDiagnostic},
+    gltf::Gltf,
     image::CompressedImageFormats,
     prelude::*,
     render::renderer::RenderCapabilities,
     tasks::IoTaskPool,
 };
-use common::util::{TaskCompat, UrlLoopbackExt};
+use common::{
+    base_domain,
+    feature_flags::{FeatureFlags, FlagVariant, FlagsSource},
+    util::{TaskCompat, UrlLoopbackExt},
+};
 use serde::Deserialize;
 use tokio::sync::watch;
 use web_time::Duration;
 
+pub use far_lod::FarLodStatus;
+use far_lod::{BreakerChange, FarLodHealth, FAR_LOD_BREAKER_FAILURES, FAR_LOD_COOL_DOWN};
+
 use crate::{
     content_hash,
     download::FetchPolicy,
-    ipfs_path::{CacheKey, IpfsPath},
+    failed_remotes,
+    ipfs_path::{is_http_url, CacheKey, IpfsPath},
     IpfsIo, IpfsResource, SharedBytes,
 };
 
@@ -68,10 +106,9 @@ use crate::{
 /// texture variant loads at the original path. A path without an extension goes to the last
 /// image loader, which does too.
 const TEXTURE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "ktx2"];
-/// Every variant class the manifest schema (v3) names by a path's prefix letter, taken or not.
+/// Every variant class the manifest names by a path's prefix letter, taken or not.
 const SCHEMA_FORMATS: [&str; 3] = ["ktx2-bc", "glb-br", "glb"];
-/// Model paths a `glb-br` variant stands in for: only a binary glTF, which is what it holds.
-#[cfg(target_arch = "wasm32")]
+/// Model paths a model variant stands in for: only a binary glTF, which is what it holds.
 const MODEL_EXTENSIONS: [&str; 1] = ["glb"];
 const RECENT_FALLBACKS: usize = 20;
 
@@ -83,8 +120,12 @@ pub enum Decoded {
     BcTexture,
     /// A `glb-br` model: the original `.glb`, fetched as its Brotli copy that the browser
     /// decodes, handed to the glTF loader of the original path. Web only.
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    #[cfg(target_arch = "wasm32")]
     BrotliGlb,
+    /// A `glb` model: a GLB with its embedded images as BC KTX2, handed to the glTF loader of
+    /// the original path as it is; the loader decodes each image through the host KTX2
+    /// transcoder, which unwraps it to DDS (`ktx2::bc_ktx2_dds`).
+    BcGlb,
 }
 
 /// A variant class this client takes: its `kind`/`format` (from the path's prefix letter), the
@@ -123,6 +164,14 @@ pub const SUPPORTED_FORMATS: &[SupportedFormat] = &[
         needs_bc: true,
         decoded: Decoded::BcTexture,
     },
+    SupportedFormat {
+        kind: "model",
+        format: "glb",
+        extensions: &MODEL_EXTENSIONS,
+        without_extension: false,
+        needs_bc: true,
+        decoded: Decoded::BcGlb,
+    },
     // web only: the browser decodes the Brotli copy; native has no decoder on its http client
     #[cfg(target_arch = "wasm32")]
     SupportedFormat {
@@ -155,7 +204,9 @@ pub fn taken_formats() -> String {
     for row in SUPPORTED_FORMATS {
         let how = match row.decoded {
             Decoded::BcTexture => "BC1/BC5/BC7, unwrapped to DDS by the image loaders",
+            #[cfg(target_arch = "wasm32")]
             Decoded::BrotliGlb => "Brotli, decoded by the browser",
+            Decoded::BcGlb => "embedded BC1/BC5/BC7, unwrapped to DDS by the glTF loader",
         };
         match groups.iter_mut().find(|(_, group_how)| *group_how == how) {
             Some((formats, _)) => formats.push(row.format),
@@ -183,14 +234,23 @@ pub const MANIFEST_DEADLINE: Duration = Duration::from_secs(2);
 /// a host that never answers holds a request slot.
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(3);
 /// A variant download: one attempt, with short timeouts, since the original is the retry.
-const VARIANT_FETCH: FetchPolicy = FetchPolicy {
+pub(crate) const VARIANT_FETCH: FetchPolicy = FetchPolicy {
     headers_timeout: Duration::from_secs(5),
     idle_timeout: Duration::from_secs(5),
     max_attempts: 1,
+    max_body: None,
 };
 /// Consecutive transport failures (manifest or variant) after which the service is treated as
 /// down for the rest of the session, so a dead host costs a few requests, not one per file.
 const BREAKER_FAILURES: u32 = 5;
+/// How long an avatar waits for a model reloading from its original after its `glb` variant
+/// failed, before it assembles without it. Long enough for the original's download on a slow
+/// link; past it the avatar is built as it was before variants.
+const MODEL_RELOAD_WAIT: Duration = Duration::from_secs(120);
+/// Where a scene's far LOD is under the variants base:
+/// `{base}{FAR_LOD_DIR}{sceneId}{FAR_LOD_SUFFIX}`.
+const FAR_LOD_DIR: &str = "/LOD/lods-bevy/lods/";
+const FAR_LOD_SUFFIX: &str = "_1.glb";
 
 /// One variant of an original: where it is served, and the class its path's prefix letter
 /// names. The path also identifies it (failed variants, caches): abgen keeps a path's bytes
@@ -225,6 +285,72 @@ impl Variant {
     }
 }
 
+/// The feature flag that names the variants base (`explorer-bevy-variants-endpoint` in Unleash).
+pub(crate) const ENDPOINT_FLAG: &str = "bevy-variants-endpoint";
+
+/// Whether a flag may name `url` as the variants base: `https` on a Decentraland host (one of
+/// [`base_domain::DECENTRALAND_DOMAINS`] or under it), on the default port, with no userinfo,
+/// query or fragment.
+fn is_decentraland_base(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|parsed| {
+        parsed.scheme() == "https"
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.port().is_none()
+            && parsed.query().is_none()
+            && parsed.fragment().is_none()
+            && base_domain::decentraland_domain(url).is_some()
+    })
+}
+
+/// The variants base [`ENDPOINT_FLAG`] chooses, None for off, and how it chose it. Its enabled
+/// variant decides: `off` turns the variants off, `on` keeps `default`, and any other carries the
+/// base as a `string` payload. Anything else keeps `default` (None: off): the flag disabled or
+/// unread, no enabled variant, or a payload [`is_decentraland_base`] refuses, so a flag cannot
+/// send the variants' requests elsewhere.
+pub(crate) fn flagged_base(
+    variant: Option<&FlagVariant>,
+    default: Option<&str>,
+) -> (Option<String>, String) {
+    let default = || default.map(str::to_owned);
+    let Some(variant) = variant.filter(|variant| variant.enabled) else {
+        return (
+            default(),
+            "endpoint flag: no variant, the default".to_owned(),
+        );
+    };
+    match variant.name.as_str() {
+        "off" => return (None, "endpoint flag: `off`".to_owned()),
+        "on" => return (default(), "endpoint flag: `on`, the default".to_owned()),
+        _ => (),
+    }
+    let url = variant
+        .payload
+        .as_ref()
+        .filter(|payload| payload.kind == "string")
+        .map(|payload| payload.value.trim());
+    match url {
+        Some(url) if is_decentraland_base(url) => (
+            Some(url.to_owned()),
+            format!("endpoint flag: `{}`", variant.name),
+        ),
+        _ => {
+            warn!(
+                "bevy variants: the `{ENDPOINT_FLAG}` variant `{}` names no https Decentraland \
+                 base url; keeping the default",
+                variant.name
+            );
+            (
+                default(),
+                format!(
+                    "endpoint flag: `{}` names no https Decentraland base url, the default",
+                    variant.name
+                ),
+            )
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Manifest {
     /// The generation each variant class was built from (`texture` → `t2`, …), for the debug
@@ -235,30 +361,21 @@ pub struct Manifest {
 }
 
 #[derive(Deserialize)]
-struct ManifestVersion {
-    v: u32,
-}
-
-#[derive(Deserialize)]
 struct ManifestJson {
+    /// abgen's, and only shown: read as any JSON, so its shape never decides whether the
+    /// manifest is accepted.
     #[serde(default)]
-    lanes: BTreeMap<String, String>,
-    #[serde(default)]
+    lanes: serde_json::Value,
     files: HashMap<String, Vec<String>>,
 }
 
-/// The manifest schema version this client reads.
-pub const MANIFEST_VERSION: u32 = 3;
-
-/// A v3 manifest: `v`, `lanes`, and original content CID → variant paths. It is fetched at the
-/// entity's own url, so it names no entity. Paths that are not `bevy/{prefix}/{name}` with plain
-/// segments (a path becomes part of a url) or whose prefix letter names no class are dropped,
-/// and so is an original left with none.
+/// A manifest: `lanes` and `files`, original content CID → variant paths. Its `v` and any other
+/// field are abgen's own (they tell it when to rebuild) and are not read: whatever a manifest
+/// lists is loaded, whichever generation built it. Of `lanes`, the entries that are strings are
+/// kept for the debug panel. It is fetched at the entity's own url, so it names no entity. Paths
+/// that are not `bevy/{prefix}/{name}` with plain segments (a path becomes part of a url) or
+/// whose prefix letter names no class are dropped, and so is an original left with none.
 pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
-    let version: ManifestVersion = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    if version.v != MANIFEST_VERSION {
-        return Err(format!("unsupported manifest version {}", version.v));
-    }
     let json: ManifestJson = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     let files = json
         .files
@@ -272,10 +389,14 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
         })
         .filter(|(_, variants)| !variants.is_empty())
         .collect();
-    Ok(Manifest {
-        lanes: json.lanes,
-        files,
-    })
+    let lanes = json
+        .lanes
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(class, prefix)| Some((class.clone(), prefix.as_str()?.to_owned())))
+        .collect();
+    Ok(Manifest { lanes, files })
 }
 
 /// `bevy/{prefix}/{name}`: the prefix ASCII alphanumeric and not `manifest`, the name ASCII
@@ -306,11 +427,13 @@ fn extension(file_path: &str) -> Option<String> {
 }
 
 /// Whether a file of this type could be replaced by any supported format; others never wait on
-/// a manifest.
+/// a manifest. A url a scene names (a far LOD's among them) never could: a manifest maps the
+/// scene's content files, by hash.
 pub fn could_have_variant(file_path: &str) -> bool {
-    SUPPORTED_FORMATS
-        .iter()
-        .any(|row| row.accepts_path(file_path))
+    !is_http_url(file_path)
+        && SUPPORTED_FORMATS
+            .iter()
+            .any(|row| row.accepts_path(file_path))
 }
 
 /// Whether this client can load `variant` at `file_path`: a supported format, for a file type
@@ -362,6 +485,18 @@ pub fn scene_eligibility(
     Ok(())
 }
 
+/// Where a scene's far LOD comes from ([`IpfsIo::bevy_far_lod`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum FarLodSource {
+    /// abgen's mesh for the scene.
+    Url(String),
+    /// Not known yet: the variants base has not settled, the GPU has not reported its BC
+    /// support, or the content context is being written. Ask again later.
+    NotYet,
+    /// None for this scene in this session, and why.
+    Unavailable(String),
+}
+
 #[derive(Clone, Debug)]
 pub enum ManifestState {
     Pending,
@@ -390,6 +525,51 @@ struct Fallback {
     reason: String,
 }
 
+/// An entity's content type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VariantEntityKind {
+    Scene,
+    Wearable,
+    Emote,
+}
+
+impl VariantEntityKind {
+    pub const ALL: [Self; 3] = [Self::Scene, Self::Wearable, Self::Emote];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Scene => "scene",
+            Self::Wearable => "wearable",
+            Self::Emote => "emote",
+        }
+    }
+}
+
+/// An entity kind's reads of files a variant could stand in for (a texture or a `.glb`), and how
+/// many of them a variant answered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VariantLoadCounts {
+    pub load_count: u64,
+    pub variant_load_count: u64,
+}
+
+/// The session's [`VariantLoadCounts`] in [`VariantEntityKind::ALL`] order: per kind, the
+/// diagnostic of its `load_count`, then of its `variant_load_count`.
+pub const VARIANT_LOAD_COUNT_DIAGNOSTICS: [[DiagnosticPath; 2]; 3] = [
+    [
+        DiagnosticPath::const_new("BEVY_VARIANTS_SCENE_LOAD_COUNT"),
+        DiagnosticPath::const_new("BEVY_VARIANTS_SCENE_VARIANT_LOAD_COUNT"),
+    ],
+    [
+        DiagnosticPath::const_new("BEVY_VARIANTS_WEARABLE_LOAD_COUNT"),
+        DiagnosticPath::const_new("BEVY_VARIANTS_WEARABLE_VARIANT_LOAD_COUNT"),
+    ],
+    [
+        DiagnosticPath::const_new("BEVY_VARIANTS_EMOTE_LOAD_COUNT"),
+        DiagnosticPath::const_new("BEVY_VARIANTS_EMOTE_VARIANT_LOAD_COUNT"),
+    ],
+];
+
 #[derive(Default)]
 struct Session {
     disabled: Option<String>,
@@ -401,13 +581,54 @@ struct Session {
     /// [downloaded, from cache] by variant format.
     served_by_format: BTreeMap<String, [u64; 2]>,
     fallbacks: u64,
+    /// Fallbacks from a variant that was chosen, by its format.
+    fallbacks_by_format: BTreeMap<String, u64>,
     recent: VecDeque<Fallback>,
+    /// Models reloading from their original after their `glb` variant failed, and since when.
+    reloading: HashMap<PathBuf, web_time::Instant>,
+    /// The kind each entity's manifest was first asked for as, kept with variants off too. Not
+    /// on `IpfsContext.entities`: a manifest can be asked for before the entity's collection is
+    /// added.
+    entity_kinds: HashMap<String, VariantEntityKind>,
+    /// The latest read of each deployed (entity, file) a variant could stand in for.
+    counted_loads: HashMap<(String, String), CountedLoad>,
+    /// `counted_loads` totalled, indexed by `VariantEntityKind as usize`.
+    loads: [VariantLoadCounts; 3],
+}
+
+/// An entity's content file as counted: its entity's kind and whether a variant answered its
+/// latest read.
+#[derive(Clone, Copy, Debug)]
+struct CountedLoad {
+    kind: VariantEntityKind,
+    from_variant: bool,
 }
 
 impl Session {
-    fn fallback(&mut self, scene: &str, file: &str, reason: String) {
+    /// Sets the counted outcome of an entity's file, replacing its earlier one in the totals.
+    fn count_load(&mut self, entity: &str, file: &str, load: CountedLoad) {
+        if let Some(earlier) = self
+            .counted_loads
+            .insert((entity.to_owned(), file.to_owned()), load)
+        {
+            let counts = &mut self.loads[earlier.kind as usize];
+            counts.load_count -= 1;
+            counts.variant_load_count -= u64::from(earlier.from_variant);
+        }
+        let counts = &mut self.loads[load.kind as usize];
+        counts.load_count += 1;
+        counts.variant_load_count += u64::from(load.from_variant);
+    }
+
+    fn fallback(&mut self, scene: &str, file: &str, format: Option<&str>, reason: String) {
         debug!("bevy variant fallback for `{file}` in {scene}: {reason}");
         self.fallbacks += 1;
+        if let Some(format) = format {
+            *self
+                .fallbacks_by_format
+                .entry(format.to_owned())
+                .or_default() += 1;
+        }
         if self.recent.len() == RECENT_FALLBACKS {
             self.recent.pop_front();
         }
@@ -419,78 +640,184 @@ impl Session {
     }
 }
 
+/// The session's variants base. It leaves `Pending` once and changes no more.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Base {
+    /// Waiting for [`ENDPOINT_FLAG`]; the base it falls back to, None for off.
+    Pending(Option<String>),
+    Off,
+    /// The base url, and when it settled.
+    On(String, web_time::Instant),
+}
+
+/// The variants base and what set it.
+#[derive(Clone, Debug)]
+pub(crate) struct Route {
+    pub(crate) base: Base,
+    pub(crate) source: String,
+}
+
+impl Default for Route {
+    fn default() -> Self {
+        Route {
+            base: Base::Off,
+            source: "not set".to_owned(),
+        }
+    }
+}
+
+/// `url` as a variants base: an http(s) url in its serialised form without a trailing slash,
+/// so a prefix match agrees with a re-serialised remote url. None for anything else.
+fn normalized_base(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url.trim()).ok()?;
+    matches!(parsed.scheme(), "http" | "https")
+        .then(|| parsed.as_str().trim_end_matches('/').to_owned())
+}
+
 #[derive(Default)]
 pub struct BevyVariants {
-    base: OnceLock<String>,
+    route: watch::Sender<Route>,
     /// The GPU's BC support, once the renderer has reported it.
     bc: OnceLock<bool>,
     manifests: Mutex<HashMap<String, watch::Receiver<ManifestState>>>,
     /// When each entity's manifest was requested, for [`MANIFEST_DEADLINE`].
     requested_at: Mutex<HashMap<String, web_time::Instant>>,
     session: Mutex<Session>,
+    /// What the far LOD requests have answered: missing meshes and the breaker.
+    far_lods: Mutex<FarLodHealth>,
 }
 
 impl BevyVariants {
-    fn base(&self) -> Option<&str> {
-        self.base.get().map(String::as_str)
+    /// The settled base url; None while variants are off or the base is pending.
+    fn base(&self) -> Option<String> {
+        match &self.route.borrow().base {
+            Base::On(url, _) => Some(url.clone()),
+            Base::Pending(_) | Base::Off => None,
+        }
+    }
+
+    fn is_off(&self) -> bool {
+        self.route.borrow().base == Base::Off
+    }
+
+    fn is_pending(&self) -> bool {
+        matches!(self.route.borrow().base, Base::Pending(_))
+    }
+
+    /// The settled base url and when it settled, None for off; waits while the base is pending.
+    async fn settled(&self) -> Option<(String, web_time::Instant)> {
+        let mut route = self.route.subscribe();
+        let route = route
+            .wait_for(|route| !matches!(route.base, Base::Pending(_)))
+            .await
+            .ok()?;
+        match &route.base {
+            Base::On(url, at) => Some((url.clone(), *at)),
+            Base::Pending(_) | Base::Off => None,
+        }
+    }
+
+    /// The fallback and its source while the base waits for [`ENDPOINT_FLAG`].
+    fn pending_fallback(&self) -> Option<(Option<String>, String)> {
+        let route = self.route.borrow();
+        match &route.base {
+            Base::Pending(fallback) => Some((fallback.clone(), route.source.clone())),
+            Base::On(..) | Base::Off => None,
+        }
+    }
+
+    /// The scene whose far LOD `remote` is ([`IpfsIo::bevy_far_lod`]'s url), if it is one.
+    fn far_lod_scene<'a>(&self, remote: &'a str) -> Option<&'a str> {
+        let base = self.base()?;
+        remote
+            .strip_prefix(base.as_str())?
+            .strip_prefix(FAR_LOD_DIR)?
+            .strip_suffix(FAR_LOD_SUFFIX)
     }
 
     fn bc(&self) -> bool {
         self.bc.get().copied().unwrap_or(false)
     }
 
-    fn set_base(&self, url: &str) {
-        let url = url.trim().trim_end_matches('/');
-        match url::Url::parse(url) {
-            Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => {
-                if self.base.set(url.to_owned()).is_ok() {
-                    info!("bevy variants: on, from `{url}`");
-                }
+    /// Settles the base: `url`, or off with None or a url that is not http(s).
+    fn settle(&self, url: Option<&str>, source: &str) {
+        let (base, source) = match url.map(|url| (url, normalized_base(url))) {
+            Some((_, Some(url))) => {
+                info!("bevy variants: on, from `{url}` ({source})");
+                (Base::On(url, web_time::Instant::now()), source.to_owned())
             }
-            _ => warn!("bevy variants: ignoring `{url}`, not an http(s) url"),
-        }
+            Some((url, None)) => {
+                warn!("bevy variants: off, `{url}` is not an http(s) url ({source})");
+                (Base::Off, format!("{source}: not an http(s) url"))
+            }
+            None => {
+                info!("bevy variants: off ({source})");
+                (Base::Off, source.to_owned())
+            }
+        };
+        self.route.send_replace(Route { base, source });
     }
 
-    /// A new pending manifest for `entity`, or None when one was already requested.
+    /// Leaves the base to [`ENDPOINT_FLAG`], falling back to `fallback`: None, or a url that is
+    /// not http(s), is off.
+    fn wait_for_flag(&self, fallback: Option<&str>, source: &str) {
+        let (fallback, source) = match fallback.map(|url| (url, normalized_base(url))) {
+            Some((_, Some(url))) => (Some(url), source.to_owned()),
+            Some((url, None)) => {
+                warn!("bevy variants: the fallback `{url}` is not an http(s) url; off");
+                (None, format!("{source}: not an http(s) url"))
+            }
+            None => (None, source.to_owned()),
+        };
+        self.route.send_replace(Route {
+            base: Base::Pending(fallback),
+            source,
+        });
+    }
+
+    /// A new pending manifest for `entity`, or None when one was already requested or variants
+    /// are off.
     fn begin(&self, entity: &str) -> Option<watch::Sender<ManifestState>> {
-        let mut manifests = self.manifests.lock().unwrap();
+        if self.is_off() {
+            return None;
+        }
+        let mut manifests = self.manifests.lock_ignore_poison();
         if manifests.contains_key(entity) {
             return None;
         }
         let (sender, receiver) = watch::channel(ManifestState::Pending);
         manifests.insert(entity.to_owned(), receiver);
         self.requested_at
-            .lock()
-            .unwrap()
+            .lock_ignore_poison()
             .insert(entity.to_owned(), web_time::Instant::now());
         Some(sender)
     }
 
-    /// How much of [`MANIFEST_DEADLINE`] an entity's files may still wait for its manifest.
-    fn manifest_wait_left(&self, entity: &str) -> Duration {
-        self.requested_at
-            .lock()
-            .unwrap()
+    /// How much of [`MANIFEST_DEADLINE`] an entity's files may still wait for its manifest,
+    /// counted from its request, or from `settled_at` (the base settling) if that came later.
+    fn manifest_wait_left(&self, entity: &str, settled_at: web_time::Instant) -> Duration {
+        let from = self
+            .requested_at
+            .lock_ignore_poison()
             .get(entity)
-            .map_or(MANIFEST_DEADLINE, |at| {
-                MANIFEST_DEADLINE.saturating_sub(at.elapsed())
-            })
+            .map_or(settled_at, |at| (*at).max(settled_at));
+        MANIFEST_DEADLINE.saturating_sub(from.elapsed())
     }
 
     fn manifest(&self, entity: &str) -> Option<watch::Receiver<ManifestState>> {
-        self.manifests.lock().unwrap().get(entity).cloned()
+        self.manifests.lock_ignore_poison().get(entity).cloned()
     }
 
     fn disabled(&self) -> Option<String> {
-        self.session.lock().unwrap().disabled.clone()
+        self.session.lock_ignore_poison().disabled.clone()
     }
 
     fn transport_ok(&self) {
-        self.session.lock().unwrap().transport_failures = 0;
+        self.session.lock_ignore_poison().transport_failures = 0;
     }
 
     fn transport_failed(&self, reason: &str) {
-        let mut session = self.session.lock().unwrap();
+        let mut session = self.session.lock_ignore_poison();
         session.transport_failures += 1;
         if session.transport_failures >= BREAKER_FAILURES && session.disabled.is_none() {
             warn!("bevy variants: off for this session, {BREAKER_FAILURES} failed requests ({reason})");
@@ -500,20 +827,44 @@ impl BevyVariants {
         }
     }
 
-    fn is_bad(&self, variant: &str) -> bool {
-        self.session.lock().unwrap().bad.contains(variant)
+    fn record_kind(&self, entity: &str, kind: VariantEntityKind) {
+        let mut session = self.session.lock_ignore_poison();
+        if !session.entity_kinds.contains_key(entity) {
+            session.entity_kinds.insert(entity.to_owned(), kind);
+        }
     }
 
-    fn fail(&self, scene: &str, file: &str, variant: Option<&str>, reason: String) {
-        let mut session = self.session.lock().unwrap();
+    /// Counts an entity's deployed file a variant could stand in for under the entity's kind,
+    /// with whether an optimized variant (not `glb-br`) answered this read: a file read again
+    /// counts once, with its latest outcome.
+    fn count_load(&self, entity: &str, file: &str, from_variant: bool) {
+        let mut session = self.session.lock_ignore_poison();
+        let Some(kind) = session.entity_kinds.get(entity).copied() else {
+            return;
+        };
+        session.count_load(entity, file, CountedLoad { kind, from_variant });
+    }
+
+    /// The session's load counts of every entity kind, in [`VariantEntityKind::ALL`] order.
+    pub(crate) fn load_counts(&self) -> [(VariantEntityKind, VariantLoadCounts); 3] {
+        let session = self.session.lock_ignore_poison();
+        VariantEntityKind::ALL.map(|kind| (kind, session.loads[kind as usize]))
+    }
+
+    fn is_bad(&self, variant: &str) -> bool {
+        self.session.lock_ignore_poison().bad.contains(variant)
+    }
+
+    fn fail(&self, scene: &str, file: &str, variant: Option<&Variant>, reason: String) {
+        let mut session = self.session.lock_ignore_poison();
         if let Some(variant) = variant {
-            session.bad.insert(variant.to_owned());
+            session.bad.insert(variant.path.clone());
         }
-        session.fallback(scene, file, reason);
+        session.fallback(scene, file, variant.map(|v| v.format.as_str()), reason);
     }
 
     fn served(&self, path: &Path, served: ServedVariant, cached: bool) {
-        let mut session = self.session.lock().unwrap();
+        let mut session = self.session.lock_ignore_poison();
         if cached {
             session.cached += 1;
         } else {
@@ -528,29 +879,82 @@ impl BevyVariants {
 
     /// Whether the asset at `path` was last read from a variant.
     pub fn is_served(&self, path: &Path) -> bool {
-        self.session.lock().unwrap().served.contains_key(path)
+        self.session.lock_ignore_poison().served.contains_key(path)
     }
 
-    /// Marks the variant served for `path` bad, if there was one, and returns the url of its
-    /// cached copy: the asset should be reloaded (from its original), and the copy dropped.
-    fn decode_failed(&self, path: &Path, error: &str) -> Option<String> {
-        let mut session = self.session.lock().unwrap();
+    /// Whether the model at `path`, which failed to load, will still come back from its
+    /// original: it was read from a `glb` variant, whose failure reloads it, or that reload is
+    /// under way. A reload stops counting after [`MODEL_RELOAD_WAIT`].
+    fn model_reload_pending(&self, path: &Path) -> bool {
+        let mut session = self.session.lock_ignore_poison();
+        session
+            .reloading
+            .retain(|_, since| since.elapsed() < MODEL_RELOAD_WAIT);
+        session.reloading.contains_key(path)
+            || session.served.get(path).is_some_and(|served| {
+                <Gltf as VariantAsset>::FORMATS.contains(&served.format.as_str())
+            })
+    }
+
+    fn reload_started(&self, path: &Path) {
+        self.session
+            .lock_ignore_poison()
+            .reloading
+            .insert(path.to_owned(), web_time::Instant::now());
+    }
+
+    fn reload_finished(&self, path: &Path) {
+        self.session.lock_ignore_poison().reloading.remove(path);
+    }
+
+    /// Marks the variant served for `path` bad, if there was one of `formats`, and returns the
+    /// url of its cached copy: the asset should be reloaded (from its original), and the copy
+    /// dropped.
+    fn decode_failed(&self, path: &Path, error: &str, formats: &[&str]) -> Option<String> {
+        let mut session = self.session.lock_ignore_poison();
+        if !session
+            .served
+            .get(path)
+            .is_some_and(|served| formats.contains(&served.format.as_str()))
+        {
+            return None;
+        }
         let served = session.served.remove(path)?;
+        // the variant never rendered: the file counts as its original
+        if let Some(load) = session
+            .counted_loads
+            .get(&(served.scene.clone(), served.file.clone()))
+            .copied()
+            .filter(|load| load.from_variant)
+        {
+            session.count_load(
+                &served.scene,
+                &served.file,
+                CountedLoad {
+                    from_variant: false,
+                    ..load
+                },
+            );
+        }
         session.bad.insert(served.variant.clone());
         session.fallback(
             &served.scene,
             &served.file,
+            Some(&served.format),
             format!("{} variant failed to load: {error}", served.format),
         );
         Some(served.url)
     }
 }
 
-/// What the loader reads for a variant (a BC texture's KTX2, a model's own bytes), and whether
-/// it came from the cache.
+/// What the loader reads for a variant (a BC texture's KTX2, a `glb` model or a `glb-br`
+/// model as served), and whether it came from the cache.
 pub(crate) struct VariantRead {
     pub(crate) bytes: Vec<u8>,
     pub(crate) cached: bool,
+    /// False for a `glb-br` variant, whose bytes are the original `.glb`: its read counts as a
+    /// read of the original.
+    pub(crate) optimized: bool,
 }
 
 fn describe_fetch_error(error: &platform::FetchError<anyhow::Error>) -> String {
@@ -564,15 +968,35 @@ fn describe_fetch_error(error: &platform::FetchError<anyhow::Error>) -> String {
 }
 
 impl IpfsIo {
-    /// Turns the variants client on for the session. Startup only: a second call is ignored.
-    pub fn set_bevy_variants_base(&self, url: &str) {
-        self.bevy_variants.set_base(url);
+    /// Settles the variants base for the session: `url`, or off with None or a url that is not
+    /// http(s). `source` is what set it.
+    pub fn set_bevy_variants_base(&self, url: Option<&str>, source: &str) {
+        self.bevy_variants.settle(url, source);
+    }
+
+    /// Leaves the variants base to [`ENDPOINT_FLAG`] once the flags are read, falling back to
+    /// `fallback` (None: off), which `source` set. Until it settles, manifests wait for it and
+    /// far LODs are not known yet.
+    pub fn route_bevy_variants_by_flag(&self, fallback: Option<&str>, source: &str) {
+        self.bevy_variants.wait_for_flag(fallback, source);
+    }
+
+    /// Whether the variants base is waiting for [`ENDPOINT_FLAG`].
+    pub fn bevy_variants_pending(&self) -> bool {
+        self.bevy_variants.is_pending()
     }
 
     /// Whether the asset at `path` was last read from a variant (and so must not be
     /// reprocessed as if it were the original).
     pub fn served_bevy_variant(&self, path: &Path) -> bool {
         self.bevy_variants.is_served(path)
+    }
+
+    /// Whether the model at `path`, which failed to load, is about to load again from its
+    /// original because its `glb` variant failed. An avatar waits for it instead of assembling
+    /// without that piece.
+    pub fn bevy_variant_model_reload_pending(&self, path: &Path) -> bool {
+        self.bevy_variants.model_reload_pending(path)
     }
 
     /// Drops the cached copy of the variant fetched from `url`: it was rejected, and must not be
@@ -592,12 +1016,144 @@ impl IpfsIo {
         }
     }
 
-    /// Asks abgen for an entity's manifest (a scene, wearable or emote), once per session. A
-    /// no-op when variants are off.
-    pub fn request_bevy_variants(self: &Arc<Self>, entity: &str) {
-        let Some(base) = self.bevy_variants.base().map(str::to_owned) else {
+    /// The asset pipeline's initial-scene-state descriptor for a scene, which places its near
+    /// LOD, under the variants base; `None` when variants are off or the base is pending
+    /// ([`IpfsIo::bevy_variants_pending`]).
+    pub fn bevy_lod_descriptor(&self, scene: &str) -> Option<String> {
+        let base = self.bevy_variants.base()?;
+        Some(format!(
+            "{base}/LOD/lods-unity/manifests/{}_InitialSceneState.json",
+            scene.to_lowercase()
+        ))
+    }
+
+    /// abgen's one simplified mesh for a scene, its far LOD, under the variants base. Offered
+    /// while a variants base is set, for an eligible scene, and only on a GPU with BC textures:
+    /// the mesh's atlases are BC KTX2 only. Like a `glb` variant it is fetched at its own path:
+    /// its Brotli copy exists only when it is smaller, and the server sends it to a browser that
+    /// accepts `br`.
+    ///
+    /// Not offered again for a scene the server answered a definitive status for (404) this
+    /// session. Naming a url does not spend the breaker's probe: whether its download may start
+    /// is [`IpfsIo::far_lod_may_request`].
+    pub fn bevy_far_lod(&self, scene: &str) -> FarLodSource {
+        let base = match &self.bevy_variants.route.borrow().base {
+            Base::On(url, _) => url.clone(),
+            Base::Pending(_) => return FarLodSource::NotYet,
+            Base::Off => return FarLodSource::Unavailable("bevy variants off".to_owned()),
+        };
+        match self.bevy_variants.bc.get() {
+            None => return FarLodSource::NotYet,
+            Some(false) => {
+                return FarLodSource::Unavailable("the GPU has no BC texture support".to_owned())
+            }
+            Some(true) => (),
+        }
+        let contents = match self.context.try_read() {
+            Ok(context) => context.contents_base_url(scene),
+            Err(_) => return FarLodSource::NotYet,
+        };
+        if let Err(reason) = scene_eligibility(scene, contents.as_deref(), self.is_preview) {
+            return FarLodSource::Unavailable(reason.to_owned());
+        }
+        let scene = scene.to_lowercase();
+        {
+            let mut health = self.bevy_variants.far_lods.lock_ignore_poison();
+            if health.is_missing(&scene) {
+                return FarLodSource::Unavailable("the server has none for the scene".to_owned());
+            }
+            health.name(&scene);
+        }
+        FarLodSource::Url(format!("{base}{FAR_LOD_DIR}{scene}{FAR_LOD_SUFFIX}"))
+    }
+
+    /// Records what a download of `remote` came to when it is a far LOD's: the mesh (`Ok`), a
+    /// status (`Err(Some)`), or another failure: an error or a timeout (`Err(None)`). A
+    /// definitive status (`failed_remotes::is_definitive`, such as 404) means the server has no
+    /// mesh for the scene; any status other than that counts as a failure.
+    pub(crate) fn far_lod_fetched(
+        &self,
+        remote: &str,
+        result: Result<(), Option<reqwest::StatusCode>>,
+    ) {
+        let Some(scene) = self.bevy_variants.far_lod_scene(remote) else {
             return;
         };
+        let change = {
+            let mut health = self.bevy_variants.far_lods.lock_ignore_poison();
+            // only a url this client named is a far LOD: a scene can make up any other
+            if !health.is_named(scene) {
+                return;
+            }
+            match result {
+                Ok(()) => health.answered(scene, false),
+                Err(Some(status)) if failed_remotes::is_definitive(status) => {
+                    health.answered(scene, true)
+                }
+                Err(_) => health.failed(scene, web_time::Instant::now()),
+            }
+        };
+        match change {
+            Some(BreakerChange::Tripped) => warn!(
+                "far LODs: paused, {FAR_LOD_BREAKER_FAILURES} requests in a row failed (last \
+                 `{remote}`); one is tried every {}s until it is answered",
+                FAR_LOD_COOL_DOWN.as_secs()
+            ),
+            Some(BreakerChange::Recovered) => info!("far LODs: answered again, resumed"),
+            None => (),
+        }
+    }
+
+    /// Whether a far LOD's download may start now. While far LODs are paused it is false, except
+    /// once per cool-down (the probe), which a true answer spends, so call it only right before
+    /// starting a download.
+    pub fn far_lod_may_request(&self) -> bool {
+        self.bevy_variants
+            .far_lods
+            .lock_ignore_poison()
+            .may_request(web_time::Instant::now())
+    }
+
+    /// Whether the server answered this session that it has no far LOD for `scene`.
+    pub fn far_lod_missing(&self, scene: &str) -> bool {
+        self.bevy_variants
+            .far_lods
+            .lock_ignore_poison()
+            .is_missing(&scene.to_lowercase())
+    }
+
+    /// Whether `remote` is a far LOD url this client named ([`IpfsIo::bevy_far_lod`]).
+    pub(crate) fn is_named_far_lod(&self, remote: &str) -> bool {
+        self.bevy_variants
+            .far_lod_scene(remote)
+            .is_some_and(|scene| {
+                self.bevy_variants
+                    .far_lods
+                    .lock_ignore_poison()
+                    .is_named(scene)
+            })
+    }
+
+    /// Whether no far LOD can be offered this session: variants off, a GPU known to have no BC
+    /// textures, or preview. False while the base is pending.
+    pub fn far_lods_off(&self) -> bool {
+        self.is_preview
+            || self.bevy_variants.is_off()
+            || self.bevy_variants.bc.get() == Some(&false)
+    }
+
+    /// The far LODs' missing meshes and breaker, for `/scene_lod_state`.
+    pub fn far_lod_status(&self) -> FarLodStatus {
+        self.bevy_variants
+            .far_lods
+            .lock_ignore_poison()
+            .status(web_time::Instant::now())
+    }
+
+    /// Asks abgen for an entity's manifest (a scene, wearable or emote), once per session, from
+    /// the base once it has settled. With variants off it only records the entity's kind.
+    pub fn request_bevy_variants(self: &Arc<Self>, entity: &str, kind: VariantEntityKind) {
+        self.bevy_variants.record_kind(entity, kind);
         let Some(sender) = self.bevy_variants.begin(entity) else {
             return;
         };
@@ -605,7 +1161,10 @@ impl IpfsIo {
         let entity = entity.to_owned();
         IoTaskPool::get()
             .spawn_compat(async move {
-                let state = io.fetch_bevy_variants_manifest(&base, &entity).await;
+                let state = match io.bevy_variants.settled().await {
+                    Some((base, _)) => io.fetch_bevy_variants_manifest(&base, &entity).await,
+                    None => ManifestState::Failed("variants off".to_owned()),
+                };
                 sender.send_replace(state);
             })
             .detach();
@@ -655,14 +1214,40 @@ impl IpfsIo {
         }
     }
 
-    /// The variant's bytes for an entity's content file, or None to read the original.
+    /// The variant's bytes for an entity's content file, or None to read the original; a read of
+    /// a deployed file a variant could stand in for counts under the entity's kind either way.
     pub(crate) async fn read_bevy_variant(
         self: &Arc<Self>,
         ipfs_path: &IpfsPath,
         path: &Path,
     ) -> Option<VariantRead> {
+        let read = self.variant_read(ipfs_path, path).await;
+        if let (Some(entity), Some(file)) = (ipfs_path.scene_hash(), ipfs_path.content_path()) {
+            let deployed = could_have_variant(file)
+                && self
+                    .context
+                    .read()
+                    .await
+                    .entities
+                    .get(entity)
+                    .is_some_and(|entity| entity.collection.hash(file).is_some());
+            if deployed {
+                let optimized = read.as_ref().is_some_and(|read| read.optimized);
+                self.bevy_variants.count_load(entity, file, optimized);
+            }
+        }
+        read
+    }
+
+    async fn variant_read(
+        self: &Arc<Self>,
+        ipfs_path: &IpfsPath,
+        path: &Path,
+    ) -> Option<VariantRead> {
         let variants = &self.bevy_variants;
-        let base = variants.base()?;
+        if variants.is_off() {
+            return None;
+        }
         let (scene, file) = (ipfs_path.scene_hash()?, ipfs_path.content_path()?);
         if !could_have_variant(file) {
             return None;
@@ -670,9 +1255,10 @@ impl IpfsIo {
         let mut manifest = variants.manifest(scene)?;
         let state = manifest.borrow().clone();
         let state = if matches!(state, ManifestState::Pending) {
-            // wait for the manifest, but only until its deadline: a slow service must not
-            // hold the entity's files back
-            let left = variants.manifest_wait_left(scene);
+            // the base first, which settles once the flags are read, then the manifest, but
+            // only until its deadline: a slow service must not hold the entity's files back
+            let (_, settled_at) = variants.settled().await?;
+            let left = variants.manifest_wait_left(scene, settled_at);
             let arrived = if left.is_zero() {
                 None
             } else {
@@ -706,6 +1292,7 @@ impl IpfsIo {
         let ManifestState::Loaded(manifest) = state else {
             return None;
         };
+        let base = variants.base()?;
         let original = self
             .context
             .read()
@@ -741,10 +1328,12 @@ impl IpfsIo {
 
         // the manifest names no hash for a variant, so its bytes are cached under a digest of
         // the url they came from, never under a content hash
-        // a `glb-br` variant is fetched as its Brotli copy: a CDN does not choose it by
-        // `Accept-Encoding`, so it is asked for by name and the browser decodes it
+        // a `glb-br` variant is fetched as its Brotli copy, asked for by name, which the
+        // browser decodes; a `glb` variant's Brotli copy exists only when it is smaller, so its
+        // own path is fetched and the server sends the copy to a client that accepts `br`
         let url = match decoded {
-            Decoded::BcTexture => format!("{base}/{}", variant.path),
+            Decoded::BcTexture | Decoded::BcGlb => format!("{base}/{}", variant.path),
+            #[cfg(target_arch = "wasm32")]
             Decoded::BrotliGlb => format!("{base}/{}.br", variant.path),
         };
         let key = CacheKey::Url(content_hash::url_cache_name(&url));
@@ -792,7 +1381,7 @@ impl IpfsIo {
                     Some(Err(e)) => {
                         let reason = e.to_string();
                         variants.transport_failed(&reason);
-                        variants.fail(scene, file, Some(&variant.path), format!("fetch: {reason}"));
+                        variants.fail(scene, file, Some(&variant), format!("fetch: {reason}"));
                         return None;
                     }
                     None => return None,
@@ -813,6 +1402,7 @@ impl IpfsIo {
             // byte: checked against the original's own content hash, a truncated or corrupt
             // copy falls back here, and one that passes is the original, so a glTF loader
             // failure on it is the original's own and needs no reload
+            #[cfg(target_arch = "wasm32")]
             Decoded::BrotliGlb => {
                 (!content_hash::matches_content_hash(&original, &fetched)).then(|| {
                     format!(
@@ -821,33 +1411,111 @@ impl IpfsIo {
                     )
                 })
             }
+            // the glTF loader decodes each embedded KTX2 through the host transcoder, which
+            // unwraps BC to DDS inside the asset load; here only the GLB magic is read. An image
+            // that does not unwrap fails the `Gltf` load, which reloads the original
+            // (`fall_back_from_failed_variants::<Gltf>`)
+            Decoded::BcGlb => (!fetched.starts_with(b"glTF"))
+                .then(|| "invalid glb variant: not a binary glTF".to_owned()),
         };
         if let Some(reason) = rejected {
             self.forget_variant(&served.url).await;
-            variants.fail(scene, file, Some(&variant.path), reason);
+            variants.fail(scene, file, Some(&variant), reason);
             return None;
         }
         let bytes = Arc::try_unwrap(fetched.0).unwrap_or_else(|shared| shared.as_ref().clone());
         variants.served(path, served, from_cache);
+        #[cfg(target_arch = "wasm32")]
+        let optimized = decoded != Decoded::BrotliGlb;
+        #[cfg(not(target_arch = "wasm32"))]
+        let optimized = true;
         Some(VariantRead {
             bytes,
             cached: from_cache,
+            optimized,
         })
     }
 }
 
-pub(crate) fn build(app: &mut App) {
-    app.add_systems(Update, detect_gpu_formats);
-    debug_panel::register(app);
+/// Once the flags are read, settles a base pending on [`ENDPOINT_FLAG`] where the flag says.
+fn route_by_endpoint_flag(flags: Res<FeatureFlags>, ipfs: Res<IpfsResource>) {
+    if flags.source() == FlagsSource::Pending {
+        return;
+    }
+    let Some((fallback, fallback_source)) = ipfs.bevy_variants.pending_fallback() else {
+        return;
+    };
+    let (base, source) = flagged_base(flags.variant(ENDPOINT_FLAG).as_ref(), fallback.as_deref());
+    ipfs.bevy_variants.settle(
+        base.as_deref(),
+        &format!("{source}; default: {fallback_source}"),
+    );
 }
 
-/// After the asset plugins exist: an app without images has nothing to fall back.
-pub(crate) fn finish(app: &mut App) {
-    if app
-        .world()
-        .contains_resource::<Events<AssetLoadFailedEvent<Image>>>()
+/// Settles a variants base pending on [`ENDPOINT_FLAG`] once the flags are read.
+pub(crate) struct EndpointFlagRoutingPlugin;
+
+impl Plugin for EndpointFlagRoutingPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(
+            Update,
+            route_by_endpoint_flag
+                .run_if(resource_exists::<IpfsResource>.and(resource_exists::<FeatureFlags>)),
+        );
+    }
+}
+
+pub(crate) struct BevyVariantsPlugin;
+
+impl Plugin for BevyVariantsPlugin {
+    fn build(&self, app: &mut App) {
+        for path in VARIANT_LOAD_COUNT_DIAGNOSTICS.iter().flatten() {
+            app.register_diagnostic(Diagnostic::new(path.clone()));
+        }
+        app.add_systems(Update, (detect_gpu_formats, measure_variant_load_counts));
+        app.add_plugins(EndpointFlagRoutingPlugin);
+        app.add_plugins(debug_panel::BevyVariantsDebugPanelPlugin);
+    }
+
+    /// After the asset plugins exist: an app without images or glTFs has nothing to fall back.
+    fn finish(&self, app: &mut App) {
+        if app
+            .world()
+            .contains_resource::<Events<AssetLoadFailedEvent<Image>>>()
+        {
+            // after the cache check, which skips a variant's failure only while it is marked served
+            app.add_systems(
+                Update,
+                fall_back_from_failed_variants::<Image>
+                    .after(crate::cache_heal::drop_failed_cached_entries),
+            );
+        }
+        if app
+            .world()
+            .contains_resource::<Events<AssetLoadFailedEvent<Gltf>>>()
+        {
+            app.add_systems(
+                Update,
+                (
+                    fall_back_from_failed_variants::<Gltf>
+                        .after(crate::cache_heal::drop_failed_cached_entries),
+                    finish_model_reloads.after(fall_back_from_failed_variants::<Gltf>),
+                ),
+            );
+        }
+    }
+}
+
+/// Measures the session's load counts into the [`VARIANT_LOAD_COUNT_DIAGNOSTICS`].
+fn measure_variant_load_counts(ipfs: Res<IpfsResource>, mut diagnostics: Diagnostics) {
+    for ((_, counts), [load_count_path, variant_load_count_path]) in ipfs
+        .bevy_variants
+        .load_counts()
+        .iter()
+        .zip(&VARIANT_LOAD_COUNT_DIAGNOSTICS)
     {
-        app.add_systems(Update, fall_back_from_failed_variants);
+        diagnostics.add_measurement(load_count_path, || counts.load_count as f64);
+        diagnostics.add_measurement(variant_load_count_path, || counts.variant_load_count as f64);
     }
 }
 
@@ -868,22 +1536,66 @@ fn detect_gpu_formats(
     let _ = ipfs.bevy_variants.bc.set(bc);
 }
 
-/// Reloads from its original each texture whose variant failed to load.
-fn fall_back_from_failed_variants(
-    mut images: EventReader<AssetLoadFailedEvent<Image>>,
+/// An asset type a variant can fail to load as, and the variant formats whose failure reloads
+/// it from the original.
+trait VariantAsset: Asset {
+    const FORMATS: &'static [&'static str];
+}
+
+impl VariantAsset for Image {
+    const FORMATS: &'static [&'static str] = &["ktx2-bc"];
+}
+
+/// Only `glb`: a `glb-br` variant is the original byte for byte, so a glTF loader failure on
+/// it is the original's own and a reload would fail the same way. A Draco original fails on the
+/// web through its `glb-br` copy too, and isn't repaired: image processing skips paths read
+/// from a variant, and the copy stays served. abgen decodes Draco before it builds a `glb`
+/// variant, so this only happens where the `glb` variant isn't taken (no BC on the GPU) or has
+/// failed.
+impl VariantAsset for Gltf {
+    const FORMATS: &'static [&'static str] = &["glb"];
+}
+
+/// Reloads from its original each texture or `glb` model whose variant failed to load. A GLB
+/// that never loaded reloads whole; a scene's container retries it (`retry_repaired_gltfs`),
+/// an avatar waits for it (`bevy_variant_model_reload_pending`), and a glTF mesh collider that
+/// failed on it is built again once it is added (`ColliderBuildFailed`).
+fn fall_back_from_failed_variants<A: VariantAsset>(
+    mut failed: EventReader<AssetLoadFailedEvent<A>>,
     ipfs: Res<IpfsResource>,
     server: Res<AssetServer>,
 ) {
-    for event in images.read() {
-        if let Some(url) = ipfs
-            .bevy_variants
-            .decode_failed(event.path.path(), &event.error.to_string())
-        {
-            server.reload(event.path.without_label().into_owned());
-            let io = ipfs.clone();
-            IoTaskPool::get()
-                .spawn_compat(async move { io.forget_variant(&url).await })
-                .detach();
+    for event in failed.read() {
+        match ipfs.bevy_variants.decode_failed(
+            event.path.path(),
+            &event.error.to_string(),
+            A::FORMATS,
+        ) {
+            Some(url) => {
+                ipfs.bevy_variants.reload_started(event.path.path());
+                server.reload(event.path.without_label().into_owned());
+                let io = ipfs.clone();
+                IoTaskPool::get()
+                    .spawn_compat(async move { io.forget_variant(&url).await })
+                    .detach();
+            }
+            // the original's own failure: a reload from it is over
+            None => ipfs.bevy_variants.reload_finished(event.path.path()),
+        }
+    }
+}
+
+/// Ends the wait on a model reloading from its original once it has loaded.
+fn finish_model_reloads(
+    mut events: EventReader<AssetEvent<Gltf>>,
+    ipfs: Res<IpfsResource>,
+    server: Res<AssetServer>,
+) {
+    for event in events.read() {
+        if let AssetEvent::LoadedWithDependencies { id } = event {
+            if let Some(path) = server.get_path(*id) {
+                ipfs.bevy_variants.reload_finished(path.path());
+            }
         }
     }
 }

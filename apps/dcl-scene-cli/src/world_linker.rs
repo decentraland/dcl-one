@@ -8,7 +8,7 @@
 //! instead of killing the CLI.
 
 use crate::deploy::{caused, read_server_message, refusal};
-use crate::linker::{LinkerOptions, finish, fmt_wait, linker_bind_host, spawn_browser};
+use crate::linker::{LinkerOptions, finish, fmt_wait, signing_bind, spawn_browser};
 use crate::ux::{self, TrySteps, UserError};
 use crate::world::{WorldAction, browser_headers, signed_fetch_payload_meta};
 use anyhow::{Context, Result};
@@ -69,11 +69,11 @@ async fn page() -> Html<String> {
     document(PAGE)
 }
 
-/// A world page is one document with nothing to fetch: the ui3 elements, the
+/// A world page is one document with nothing to fetch: the companion controls, the
 /// CLI tokens and the sheet both world pages share go ahead of its own rules.
 pub(crate) fn document(page: &str) -> Html<String> {
-    use crate::start::chrome::{TOKENS, ui3};
-    let shared = format!("<style>{}{TOKENS}{}", ui3(), include_str!("world_page.css"));
+    use crate::start::chrome::{TOKENS, UI};
+    let shared = format!("<style>{UI}{TOKENS}{}", include_str!("world_page.css"));
     Html(page.replacen("<style>", &shared, 1))
 }
 
@@ -268,6 +268,7 @@ pub async fn run(req: WorldSignRequest, opts: LinkerOptions) -> Result<String> {
 
 /// Host a one-shot signing page: bind, print the URL, open the browser, and
 /// resolve with the first outcome the page reports (or the timeout).
+#[allow(clippy::print_stdout, reason = "the CLI writes to the terminal")]
 pub(crate) async fn serve(
     app: Router,
     rx: tokio::sync::oneshot::Receiver<Result<String>>,
@@ -275,9 +276,10 @@ pub(crate) async fn serve(
     summary: &str,
     opts: LinkerOptions,
 ) -> Result<String> {
-    let bind_host = linker_bind_host();
-    let loopback = bind_host == "127.0.0.1";
-    let listener = tokio::net::TcpListener::bind((bind_host.as_str(), opts.port.unwrap_or(0)))
+    // The same reading of DCL_SCENE_CLI_LINKER_HOST as `deploy`; these
+    // commands have no `--host`.
+    let signing = signing_bind(None)?;
+    let listener = tokio::net::TcpListener::bind((signing.addr, opts.port.unwrap_or(0)))
         .await
         .map_err(caused(
             match opts.port {
@@ -286,19 +288,16 @@ pub(crate) async fn serve(
             },
             TrySteps::one("pass --port <free-port> or free the port and retry"),
         ))?;
-    let port = listener
+    let bound = listener
         .local_addr()
-        .context("reading the signing page port")?
-        .port();
-    let url = format!("http://localhost:{port}/");
+        .context("reading the signing page port")?;
+    let url = format!("{}/", crate::start::signing_origin(bound));
     println!();
     println!("Sign this change to {world} with your wallet in a browser:");
     println!("  {url}");
     ux::note(format!("the wallet must be allowed to {summary}"));
-    if loopback {
-        ux::note("to sign from another device, re-run with DCL_SCENE_CLI_LINKER_HOST=0.0.0.0");
-    } else {
-        ux::note("from another device, replace localhost with this machine's address");
+    if let Some(note) = signing.other_device_note() {
+        ux::note(note);
     }
     if opts.open_browser {
         spawn_browser(&url);
@@ -426,12 +425,44 @@ load();
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_page_is_built_from_the_ui3_elements() {
-        crate::world_access::assert_built_from_ui3(super::PAGE, &["btn btn--primary btn--lg"]);
+    fn the_page_embeds_its_companion_controls() {
+        crate::world_access::assert_companion_controls(super::PAGE, &["btn btn--primary btn--lg"]);
+    }
+
+    /// The signing page reads `DCL_SCENE_CLI_LINKER_HOST` as `deploy` does:
+    /// a value that is not an IP address stops the command before a port
+    /// opens.
+    #[tokio::test]
+    async fn the_signing_page_reads_the_variable_as_deploy_does() {
+        let _env = crate::deploy::ENV_LOCK.lock().await;
+        crate::set_test_env("DCL_SCENE_CLI_LINKER_HOST", "not-an-address");
+        let (_tx, rx) = tokio::sync::oneshot::channel();
+        let served = super::serve(
+            axum::Router::new(),
+            rx,
+            "example.dcl.eth",
+            "publish",
+            crate::linker::LinkerOptions {
+                port: None,
+                open_browser: false,
+                timeout: std::time::Duration::from_secs(5),
+                programmatic: false,
+                host: None,
+            },
+        )
+        .await;
+        crate::remove_test_env("DCL_SCENE_CLI_LINKER_HOST");
+        let err = format!("{:#}", served.unwrap_err());
+        assert!(
+            err.contains("DCL_SCENE_CLI_LINKER_HOST is not an IP address: not-an-address"),
+            "{err}"
+        );
     }
 
     #[tokio::test]
     async fn standalone_signing_drains_the_response_before_returning() {
+        let _env = crate::deploy::ENV_LOCK.lock().await;
+        crate::remove_test_env("DCL_SCENE_CLI_LINKER_HOST");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);

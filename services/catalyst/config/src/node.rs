@@ -2,8 +2,10 @@
 
 use clap::Args;
 
+use crate::storage::StorageConfig;
+
 /// The process: its database pool, HTTP listener and public URLs, and which jobs it runs.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct NodeConfig {
     /// mirror, island or journey: the defaults of every sync, mirror, index,
     /// upstream, cache and write variable this one name expands into before
@@ -20,7 +22,9 @@ pub struct NodeConfig {
     pub database_url: String,
 
     /// The ONE pool: the old content pool (20) plus the old sync pool (40)
-    /// served the same database from one process, so 60 is their sum.
+    /// served the same database from one process, so 60 is their sum. Every
+    /// `serve` and `index` process opens its own, so the server must admit
+    /// their sum (`infra/containers/README.md`, "PostgreSQL connections").
     #[arg(long, env = "PG_POOL_SIZE", default_value_t = 60)]
     pub pg_pool_size: u32,
 
@@ -38,22 +42,44 @@ pub struct NodeConfig {
     pub http_server_port: u16,
 
     /// Direct backend proxies allowed to supply a single, overwritten X-Real-IP
-    /// for referral quotas and the `/contents` rate limit. Empty trusts only the
-    /// socket peer. These are the backend proxy networks, not the proxy's own
-    /// upstream CDN networks.
+    /// for referral quotas, the `/contents` rate limit and the per-source budget
+    /// of contract-wallet signature checks, and the `x-original-path` signed
+    /// requests are verified against. Empty trusts only a loopback peer; behind
+    /// an unlisted proxy, signed requests on paths it rewrote are refused. These
+    /// are the backend proxy networks, not the proxy's own upstream CDN
+    /// networks.
     #[arg(long, env = "HTTP_TRUSTED_PROXY_CIDRS", value_delimiter = ',')]
     pub http_trusted_proxy_cidrs: Vec<ipnet::IpNet>,
+
+    /// Third-party hosts the scene proxy forwards to (`scene_proxy` in the root crate).
+    #[arg(long, env = "SCENE_PROXY_HOSTS", value_delimiter = ',')]
+    pub scene_proxy_hosts: Vec<String>,
 
     /// Operator-local Prometheus scrape listener, separate from the application API.
     #[arg(long, env = "SERVE_METRICS_BIND", default_value = "127.0.0.1:5006")]
     pub serve_metrics_bind: String,
 
+    /// Operator-local scrape listener used by the standalone index process.
+    #[arg(long, env = "INDEX_METRICS_BIND", default_value = "127.0.0.1:5008")]
+    pub index_metrics_bind: String,
+
+    /// The standalone profile-images process's listener: `/metrics` and its
+    /// health check, `/health` (also `/health/live`, `/health/ready`). Loopback by
+    /// default; it also accepts another address, for a cluster that probes or
+    /// scrapes the worker from outside its pod and restricts access to it.
     #[arg(
         long,
-        env = "STORAGE_ROOT_FOLDER",
-        default_value = "/var/lib/catalyst/content"
+        env = "PROFILE_IMAGES_METRICS_BIND",
+        default_value = "127.0.0.1:5009"
     )]
-    pub storage_root_folder: String,
+    pub profile_images_metrics_bind: String,
+
+    #[command(flatten)]
+    pub storage: StorageConfig,
+
+    /// Require Linux Landlock and separate block work volumes for enabled generators.
+    #[arg(long, env = "GENERATOR_CONFINEMENT", default_value = "off", value_parser = ["off", "strict"])]
+    pub generator_confinement: String,
 
     #[arg(long, env = "RUST_LOG", default_value = "info")]
     pub rust_log: String,
@@ -88,15 +114,33 @@ pub struct NodeConfig {
     #[arg(long, env = "MAP_SATELLITE_BASE_URL", default_value = "")]
     pub map_satellite_base_url: String,
 
-    /// The bearer of `/onboarding/{checkpoint,pending-nudges}` (or
-    /// ONBOARDING_API_KEY_FILE); unset, both answer 401.
-    #[arg(long, env = "ONBOARDING_API_KEY", hide_env_values = true)]
-    pub onboarding_api_key: Option<String>,
+    /// Magic application audience for account deletion.
+    #[arg(long, env = "MAGIC_CLIENT_ID")]
+    pub magic_client_id: Option<String>,
+
+    /// Magic admin credential for account deletion, or MAGIC_SECRET_KEY_FILE.
+    #[arg(long, env = "MAGIC_SECRET_KEY", hide_env_values = true)]
+    pub magic_secret_key: Option<String>,
+
+    /// Exact browser origins authorized to request Magic account deletion. Empty refuses all origins.
+    #[arg(long, env = "ACCOUNT_DELETION_ALLOWED_ORIGINS", value_delimiter = ';')]
+    pub account_deletion_allowed_origins: Vec<String>,
+
+    /// Hourly Magic deletion attempt limit (wallet).
+    #[arg(long, env = "ACCOUNT_DELETION_WALLET_LIMIT", default_value_t = 3)]
+    pub account_deletion_wallet_limit: u32,
+
+    /// Hourly Magic deletion attempt limit (network).
+    #[arg(long, env = "ACCOUNT_DELETION_NETWORK_LIMIT", default_value_t = 20)]
+    pub account_deletion_network_limit: u32,
+
+    /// Hourly Magic deletion attempt limit (global).
+    #[arg(long, env = "ACCOUNT_DELETION_GLOBAL_LIMIT", default_value_t = 120)]
+    pub account_deletion_global_limit: u32,
 
     /// The map service `/lambdas/users/{address}/lands` points its parcel and
     /// estate images at (`<base>/v1/parcels/{x}/{y}/map.png`); empty is this
-    /// node's own `<PUBLIC_URL>/api`. `NODE_POSTURE=mirror` sets
-    /// `https://api.decentraland.org`, the base of the subgraph's images.
+    /// node's own `<PUBLIC_URL>/api`.
     #[arg(long, env = "LAND_IMAGE_BASE_URL", default_value = "")]
     pub land_image_base_url: String,
 
@@ -151,15 +195,42 @@ pub struct NodeConfig {
     /// it false: a process with it true also serves comms' /ws, /ws/v4 and the
     /// socket-reading connector routes and runs the island subscriber, which
     /// mints every cluster change. False, the process runs only the
-    /// per-process jobs (projection reloads, cache sweeps, its own buffers)
-    /// and mounts none of those routes.
+    /// per-process jobs, the fleet-wide jobs if FLEET_JOBS_STANDBY is set, and
+    /// explicitly enabled Comms cleanup leases.
     #[arg(long, env = "FLEET_JOBS_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub fleet_jobs_enabled: bool,
 
+    /// Let this API replica (FLEET_JOBS_ENABLED=false) contend for every
+    /// fleet-wide job lease, so the jobs resume here when the primary's
+    /// process ends. It serves no /ws and runs no island subscriber: those
+    /// stay with the primary. Needs job leases and NATS, and the settings,
+    /// keys and storage mounts of the primary: a job that takes its lease
+    /// here runs with this process's configuration.
+    #[arg(long, env = "FLEET_JOBS_STANDBY", default_value_t = false, action = clap::ArgAction::Set)]
+    pub fleet_jobs_standby: bool,
+    /// Hold the connector role of the primary under a job lease
+    /// (`comms-connector-primary`): the process admits /ws and /ws/v4 sockets
+    /// and runs the island subscriber only while it holds the lease. When it
+    /// loses the lease session it closes its sockets with 1012, answers 503 to
+    /// upgrades and admits again once it has the lease back. Off, the primary
+    /// admits sockets from startup to shutdown whatever happens to its lease
+    /// session. Needs FLEET_JOBS_ENABLED=true, job leases and NATS.
+    #[arg(long, env = "CONNECTOR_ROLE_LEASED", default_value_t = false, action = clap::ArgAction::Set)]
+    pub connector_role_leased: bool,
+
+    /// Allow this serve to take the durable Comms cleanup leases even when
+    /// FLEET_JOBS_ENABLED=false. Enable job leases on the primary and standby.
+    /// Match their database, lease namespace, NATS broker, LiveKit deployment
+    /// and voice expiry settings.
+    #[arg(long, env = "COMMS_CLEANUP_STANDBY", default_value_t = false, action = clap::ArgAction::Set)]
+    pub comms_cleanup_standby: bool,
+
     /// Hold a Postgres session advisory lock per fleet-wide job, so several
     /// processes on one database run each of them in one process at a time
-    /// (`jobs::Leases`). Off, they run unconditionally: a node that never
-    /// runs a second process.
+    /// (`jobs::Leases`). The locks belong to one backend: `DATABASE_URL` must
+    /// be a direct connection or a pooler in session mode, never transaction
+    /// mode. Off, they run unconditionally: a node that never runs a second
+    /// process.
     #[arg(long, env = "JOB_LEASES_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub job_leases_enabled: bool,
 
@@ -168,6 +239,39 @@ pub struct NodeConfig {
     #[arg(long, env = "JOB_LEASE_NAMESPACE", default_value = "catalyst")]
     pub job_lease_namespace: String,
 
+    /// How often the lease session is checked, in milliseconds (at least
+    /// 3000). A check that fails or takes longer loses every lease of this
+    /// process, so this bounds how long a process that lost its session keeps
+    /// believing it holds a lease. `catalyst pulse` reads the same variable
+    /// for its generation lease.
+    #[arg(long, env = "JOB_LEASE_KEEPALIVE_MS", default_value_t = 5000)]
+    pub job_lease_keepalive_ms: u64,
+
+    /// How often a standby job asks for its lease again, in milliseconds (at
+    /// least `JOB_LEASE_KEEPALIVE_MS`), plus up to a quarter of jitter: the
+    /// longest a fleet-wide job waits for a new runner after its holder ends.
+    #[arg(long, env = "JOB_LEASE_POLL_MS", default_value_t = 15000)]
+    pub job_lease_poll_ms: u64,
+
+    /// How many API processes (`catalyst serve`, the primary included) the
+    /// node runs behind its gateway. The limits on one identity that stay in
+    /// process memory are divided by it, rounded up and never below 1, so the
+    /// node's total is about the configured value: charge lookups per wallet,
+    /// and uploads and upload bytes in flight per client address. The byte
+    /// share is never below one maximum-size upload, so the default byte
+    /// budgets are not divided and the node's total for them is this count
+    /// times the budget. The gateway does not pin a client to a process, so a
+    /// divided limit is a ceiling, and a process that is down takes its share
+    /// with it. Every process of the node sets the same value; change it
+    /// together with the process count.
+    #[arg(
+        long,
+        env = "FLEET_API_PROCESSES",
+        default_value_t = 1,
+        value_parser = clap::value_parser!(u32).range(1..=1024)
+    )]
+    pub fleet_api_processes: u32,
+
     /// Run every periodic job's first pass at startup, without jitter or a
     /// first interval. For tests that must see each job's first pass (and
     /// what it sends) within seconds; a fleet keeps the spread.
@@ -175,7 +279,68 @@ pub struct NodeConfig {
     pub jobs_first_pass_now: bool,
 }
 
+/// The connections a `serve` or `index` process opens beside its pools: the
+/// job lease session, the credits balance listener (two while a stalled one
+/// closes) and the lock session of one index build.
+pub const PG_CONNECTIONS_BESIDE_POOLS: u32 = 4;
+
+/// Budget for one shared LISTEN session per serve process. This is an
+/// upper bound. An API-only process opens it only with a cache subscriber.
+const SERVE_CONNECTIONS_BESIDE_POOLS: u32 = PG_CONNECTIONS_BESIDE_POOLS + 1;
+
 impl NodeConfig {
+    /// Whether this process contends for the fleet-wide jobs: the primary, and
+    /// an API replica that stands by for them.
+    pub fn runs_fleet_jobs(&self) -> bool {
+        self.fleet_jobs_enabled || self.fleet_jobs_standby
+    }
+
+    /// Whether this `serve` is the one process that holds the connector
+    /// sockets and runs the island subscriber. A fleet-jobs standby is not.
+    pub fn connector_primary(&self) -> bool {
+        self.fleet_jobs_enabled
+    }
+
+    /// Whether this `serve` opens the sync pool: only a process that can hold
+    /// the `sync` lease runs the worker, so a plain API replica never uses one.
+    pub fn opens_sync_pool(&self) -> bool {
+        self.sync_enabled && self.runs_fleet_jobs()
+    }
+
+    /// The most PostgreSQL connections this `serve` holds at once.
+    pub fn serve_pg_connections(&self) -> u32 {
+        let sync = if self.opens_sync_pool() {
+            self.sync_pool_size()
+        } else {
+            0
+        };
+        self.pg_pool_size + sync + SERVE_CONNECTIONS_BESIDE_POOLS
+    }
+
+    /// The most PostgreSQL connections a `catalyst index` holds at once.
+    pub fn index_pg_connections(&self) -> u32 {
+        self.pg_pool_size + PG_CONNECTIONS_BESIDE_POOLS
+    }
+
+    /// What to log when the API processes of the node can ask PostgreSQL for
+    /// more connections than it admits: `own` for this process and a replica's
+    /// share for each of the other `FLEET_API_PROCESSES`, which are taken to
+    /// set the same `PG_POOL_SIZE`. `admitted` is `db::connection_limit`.
+    pub fn pg_budget_warning(&self, own: u32, admitted: u32) -> Option<String> {
+        let replica = self.pg_pool_size + SERVE_CONNECTIONS_BESIDE_POOLS;
+        let others = self.fleet_api_processes.saturating_sub(1);
+        let needed = u64::from(own) + u64::from(others) * u64::from(replica);
+        (needed > u64::from(admitted)).then(|| {
+            format!(
+                "the node's API processes can open {needed} PostgreSQL connections \
+                 ({own} here, {replica} in each of {others} more) and the server admits \
+                 {admitted}: past that a connection is refused and the request waits out \
+                 the pool's acquire timeout. Lower PG_POOL_SIZE or raise max_connections; \
+                 the index, Pulse and the message router need theirs too"
+            )
+        })
+    }
+
     pub fn sync_pool_size(&self) -> u32 {
         let cap = self.pg_pool_size.saturating_sub(1).max(1);
         match self.sync_pg_pool_size {
@@ -210,24 +375,30 @@ impl NodeConfig {
 /// market half, and the upstream local content deploys are forwarded to (with both forwarding
 /// lanes' retry schedule); the creator, worlds and operator planes keep theirs beside their
 /// settings.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct WritesConfig {
     // social: the first slice where this node is the authority for user
     // writes (communities, friendships, blocks, settings, moderation,
     // notifications, badges). Off by default: every mutating request to a
-    // social route answers 503 until a backup restore of this node's
-    // database, blobs and credentials has been demonstrated (DATABASE.md,
-    // "Bootstrap, schema versions and local writes").
+    // social route answers 503 until it is turned on; back up first
+    // (DATABASE.md, "Bootstrap, schema versions and local writes").
     #[arg(long, env = "SOCIAL_WRITES_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub social_writes_enabled: bool,
 
     // content writes (src/content/writes.rs): the content server's local
     // write path, POST /entities and DELETE /scenes/{coord}. Off by default:
-    // both answer 503 until a backup restore of this node's database, blobs
-    // and credentials has been demonstrated (DATABASE.md, "Bootstrap, schema versions and
-    // local writes"); the social switch's twin.
+    // both answer 503 until it is turned on; back up first (DATABASE.md,
+    // "Bootstrap, schema versions and local writes"); the social switch's twin.
     #[arg(long, env = "CONTENT_WRITES_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub content_writes_enabled: bool,
+
+    /// The old content server's `READ_ONLY`: `true` turns the content write
+    /// path off as `CONTENT_WRITES_ENABLED=false` does, whatever that says
+    /// (the refusal wins), and `POST /entities` and `DELETE /scenes/{coord}`
+    /// answer the router's not-found, as the old server, which did not
+    /// register the route. The console's read-only toggle cannot lift it.
+    #[arg(long, env = "READ_ONLY", default_value_t = false, action = clap::ArgAction::Set)]
+    pub read_only: bool,
 
     /// A catalyst base URL every local deploy is sent on to, unchanged, at
     /// `<url>/content/entities` once it committed here (src/content/forward.rs;
@@ -257,29 +428,32 @@ pub struct WritesConfig {
     #[arg(long, env = "CATALYRST_CONTENT_ADMIN_TOKEN", hide_env_values = true)]
     pub catalyrst_content_admin_token: Option<String>,
 
-    // data plane, market half: the economy relay and broker ledgers, the
-    // signatures (rentals) store, the presence archive and the marketplace's
-    // local lists, cancellations and moderation are local authority too, so
-    // they sit behind the social switch's twin (`marketplace::DataWrites`).
+    /// The data plane's write switch, the one list of what it gates. Off by
+    /// default: each write route below answers 503 with `Retry-After` and
+    /// each job below does not run, while the reads keep answering. Places:
+    /// favorites, likes and reports. Events: creating, editing and deleting
+    /// events, RSVPs, poster uploads, event profile settings and
+    /// subscriptions. Marketplace: signed trades, local lists and picks,
+    /// cancellations, federated bids, orders and trades, moderation and
+    /// disputes, coupons and the coupon-sync job, campaign images. Shop: MANA
+    /// actions and executions, NAME custody, outfits and notify
+    /// subscriptions. Also the economy relay's transactions
+    /// (OPS_WRITES_ENABLED decides them in trial mode), the price override
+    /// console, rentals, and the presence archive unless
+    /// PRESENCE_COLLECTOR_ENABLED is set. Open while off: the MANA quote,
+    /// `POST /v1/payments/verify`, the relayer controls, the Wert and Transak
+    /// on-ramp routes, the historical holdings reads and the profile faces
+    /// read.
     #[arg(long, env = "DATA_WRITES_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub data_writes_enabled: bool,
+}
 
-    /// The directory deploy/backup leaves its stamps in: `backup.json` once
-    /// a snapshot's manifest is complete, `drill.json` once a restore drill
-    /// passed. Set, a write switch that is on lets writes through only while
-    /// both are within their budgets, checked live on each write (no
-    /// restart); the 503 names the missing or stale stamp and its age.
-    /// Unset, the switches alone decide.
-    #[arg(long, env = "WRITES_RESTORE_STAMP_DIR")]
-    pub writes_restore_stamp_dir: Option<String>,
-
-    /// The oldest `backup.json` that still vouches for writes, hours.
-    #[arg(long, env = "WRITES_BACKUP_MAX_AGE_HOURS", default_value_t = 26)]
-    pub writes_backup_max_age_hours: u64,
-
-    /// The oldest `drill.json` that still vouches for writes, days.
-    #[arg(long, env = "WRITES_DRILL_MAX_AGE_DAYS", default_value_t = 8)]
-    pub writes_drill_max_age_days: u64,
+impl WritesConfig {
+    /// Whether the content write path is on: `CONTENT_WRITES_ENABLED` and
+    /// not `READ_ONLY`.
+    pub fn content_writes(&self) -> bool {
+        self.content_writes_enabled && !self.read_only
+    }
 }
 
 #[cfg(test)]
@@ -291,12 +465,35 @@ mod tests {
     }
 
     #[test]
+    fn the_api_process_count_defaults_to_one_and_is_bounded() {
+        let with = |count: &str| {
+            parse(&[
+                "x",
+                "--database-url",
+                "postgres:///catalyst",
+                "--fleet-api-processes",
+                count,
+            ])
+        };
+        let cli = parse(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
+        assert_eq!(cli.node.fleet_api_processes, 1);
+        assert_eq!(with("3").unwrap().node.fleet_api_processes, 3);
+        assert_eq!(with("1024").unwrap().node.fleet_api_processes, 1024);
+        for refused in ["0", "1025", "-1", "two"] {
+            assert!(with(refused).is_err(), "{refused} is refused");
+        }
+    }
+
+    #[test]
     fn defaults_and_flags() {
         let cli = parse(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
         assert_eq!(cli.node.http_server_port, 5210);
         assert_eq!(cli.node.bind_addr(), "127.0.0.1:5210");
         assert_eq!(cli.node.serve_metrics_bind, "127.0.0.1:5006");
-        assert_eq!(cli.node.storage_root_folder, "/var/lib/catalyst/content");
+        assert_eq!(
+            cli.node.storage.storage_root_folder,
+            "/var/lib/catalyst/content"
+        );
         assert_eq!(cli.node.rust_log, "info");
         assert_eq!(cli.node.pg_pool_size, 60);
         assert_eq!(cli.node.sync_pool_size(), 16);
@@ -312,6 +509,44 @@ mod tests {
                 "PG_POOL_SIZE={pg} SYNC_PG_POOL_SIZE={sync}"
             );
         }
+        // The primary adds its sync pool; a replica, which never holds the
+        // sync lease, does not.
+        let primary = super::NodeConfig {
+            sync_enabled: true,
+            ..cli.node.clone()
+        };
+        let replica = super::NodeConfig {
+            fleet_jobs_enabled: false,
+            fleet_api_processes: 4,
+            ..primary.clone()
+        };
+        assert_eq!(cli.node.serve_pg_connections(), 65);
+        assert_eq!(primary.serve_pg_connections(), 81);
+        assert!(!replica.opens_sync_pool());
+        assert_eq!(replica.serve_pg_connections(), 65);
+        // A fleet-jobs standby can hold the sync lease, so it opens the pool,
+        // but it is never the connector primary.
+        let standby = super::NodeConfig {
+            fleet_jobs_standby: true,
+            ..replica.clone()
+        };
+        assert!(standby.runs_fleet_jobs() && !standby.connector_primary());
+        assert!(!replica.runs_fleet_jobs() && !replica.connector_primary());
+        assert!(primary.runs_fleet_jobs() && primary.connector_primary());
+        assert_eq!(standby.serve_pg_connections(), 81);
+        assert_eq!(replica.index_pg_connections(), 64);
+        // One primary and three replicas: 81 + 3 * 65.
+        let primary = super::NodeConfig {
+            fleet_api_processes: 4,
+            ..primary
+        };
+        assert_eq!(primary.pg_budget_warning(81, 276), None);
+        let warning = primary.pg_budget_warning(81, 97).unwrap();
+        assert!(warning.contains("can open 276") && warning.contains("admits 97"));
+        assert_eq!(cli.node.pg_budget_warning(65, 97), None);
+        assert_eq!(cli.node.job_lease_namespace, "catalyst");
+        assert_eq!(cli.node.job_lease_keepalive_ms, 5000);
+        assert_eq!(cli.node.job_lease_poll_ms, 15000);
         assert_eq!(cli.node.eth_network, "mainnet");
         assert_eq!(cli.node.request_timeout_secs, 60);
         assert!(cli.node.public_url.is_none());
@@ -382,73 +617,12 @@ mod tests {
     }
 
     #[test]
-    fn the_restore_stamps_are_unset_by_default_with_a_day_and_a_week_of_budget() {
-        let c = parse(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
-        assert_eq!(c.writes.writes_restore_stamp_dir, None);
-        assert_eq!(c.writes.writes_backup_max_age_hours, 26);
-        assert_eq!(c.writes.writes_drill_max_age_days, 8);
-        assert_eq!(c.restore_stamp_dir(), None);
-        assert!(c.write_switches_on().is_empty());
-        c.require_restore_stamps()
-            .expect("nothing to vouch for while every switch is off");
-
-        let c = parse(&[
-            "x",
-            "--database-url",
-            "postgres:///catalyst",
-            "--social-writes-enabled",
-            "true",
-            "--ops-writes-enabled",
-            "true",
-            "--writes-restore-stamp-dir",
-            "  ",
-        ])
-        .unwrap();
-        assert_eq!(c.write_switches_on(), ["social", "ops"]);
-        assert_eq!(c.restore_stamp_dir(), None, "a blank directory is unset");
-        let err = c.require_restore_stamps().unwrap_err().to_string();
-        assert!(
-            err.contains("social,ops") && err.contains("WRITES_RESTORE_STAMP_DIR"),
-            "{err}"
-        );
-
-        let c = parse(&[
-            "x",
-            "--database-url",
-            "postgres:///catalyst",
-            "--create-writes-enabled",
-            "true",
-            "--writes-restore-stamp-dir",
-            "/var/lib/stamps",
-            "--writes-backup-max-age-hours",
-            "0",
-        ])
-        .unwrap();
-        assert_eq!(c.restore_stamp_dir(), Some("/var/lib/stamps"));
-        let err = c.require_restore_stamps().unwrap_err().to_string();
-        assert!(err.contains("WRITES_BACKUP_MAX_AGE_HOURS=0"), "{err}");
-        let c = Config {
-            writes: super::WritesConfig {
-                writes_backup_max_age_hours: 26,
-                ..c.writes
-            },
-            ..c
-        };
-        c.require_restore_stamps().unwrap();
-    }
-
-    #[test]
     fn social_defaults_are_the_old_binaries_values_and_writes_are_off() {
         let cli = parse(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
         let c = cli;
-        assert!(
-            !c.writes.social_writes_enabled,
-            "social writes are opt-in; a restore must be demonstrated first"
-        );
-        assert!(
-            !c.writes.content_writes_enabled,
-            "local deploys are opt-in; a restore must be demonstrated first"
-        );
+        assert!(!c.writes.social_writes_enabled, "social writes are opt-in");
+        assert!(!c.writes.content_writes_enabled, "local deploys are opt-in");
+        assert!(!c.writes.read_only && !c.writes.content_writes());
         assert!(
             c.writes.content_forward_upstream_url.is_none()
                 && c.writes.catalyrst_content_admin_token.is_none(),
@@ -465,5 +639,63 @@ mod tests {
             !c.writes.data_writes_enabled,
             "data-plane writes are opt-in, the social switch's twin"
         );
+    }
+
+    #[test]
+    fn read_only_turns_content_writes_off_whatever_the_switch_says() {
+        let writes = |extra: &[&str]| {
+            let args = [&["x", "--database-url", "postgres:///catalyst"][..], extra].concat();
+            parse(&args).unwrap().writes.content_writes()
+        };
+        assert!(writes(&["--content-writes-enabled", "true"]));
+        assert!(!writes(&[
+            "--content-writes-enabled",
+            "true",
+            "--read-only",
+            "true"
+        ]));
+        assert!(!writes(&[
+            "--content-writes-enabled",
+            "false",
+            "--read-only",
+            "false"
+        ]));
+        assert!(!writes(&["--read-only", "true"]));
+        assert!(
+            parse(&[
+                "x",
+                "--database-url",
+                "postgres:///catalyst",
+                "--read-only",
+                "yes"
+            ])
+            .is_err(),
+            "only true or false"
+        );
+    }
+
+    /// Refusals name `DATA_WRITES_ENABLED` in `--help` as the list of what
+    /// the switch gates, so the list has to be there.
+    #[test]
+    fn help_lists_what_data_writes_gate() {
+        let help = match parse(&["x", "--help"]) {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("--help must not parse"),
+        };
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        let start = help
+            .find("--data-writes-enabled")
+            .expect("--data-writes-enabled in --help");
+        let rest = &help[start + 2..];
+        let entry = &rest[..rest.find(" --").unwrap_or(rest.len())];
+        for gated in [
+            "Places: favorites",
+            "RSVPs",
+            "signed trades",
+            "rentals",
+            "Open while off",
+        ] {
+            assert!(entry.contains(gated), "--help lacks {gated:?}: {entry}");
+        }
     }
 }

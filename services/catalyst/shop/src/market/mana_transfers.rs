@@ -1,8 +1,9 @@
+use super::casts::{self, RowCount};
 use super::{
     SharedState,
     chain_walk::{self, ChainIndex, ChainNet, INDEXER_MANA, LogGroup},
 };
-use crate::land_authz::indexer::{RpcLog, hex_to_i64};
+use crate::chain_index::rpc::{RpcLog, hex_to_i64};
 use alloy_primitives::{Address, U256};
 use anyhow::{Context, ensure};
 use axum::{
@@ -136,14 +137,14 @@ impl ChainIndex for ManaTransfersIndex {
         for chunk in rows.chunks(1000) {
             written += sqlx::query("INSERT INTO shop.mana_transfer (network, block_number, log_index, transaction_hash, sender, recipient, amount, timestamp) SELECT $1,b,i,x,s,r,a::numeric,t FROM UNNEST($2::bigint[],$3::int[],$4::text[],$5::text[],$6::text[],$7::text[],$8::bigint[]) AS u(b,i,x,s,r,a,t) ON CONFLICT (network,block_number,log_index) DO NOTHING")
                 .bind(self.net.db_name())
-                .bind(chunk.iter().map(|r| r.block).collect::<Vec<_>>())
-                .bind(chunk.iter().map(|r| r.index).collect::<Vec<_>>())
-                .bind(chunk.iter().map(|r| r.transaction.as_str()).collect::<Vec<_>>())
-                .bind(chunk.iter().map(|r| r.sender.as_str()).collect::<Vec<_>>())
-                .bind(chunk.iter().map(|r| r.recipient.as_str()).collect::<Vec<_>>())
-                .bind(chunk.iter().map(|r| r.amount.as_str()).collect::<Vec<_>>())
-                .bind(chunk.iter().map(|r| r.timestamp).collect::<Vec<_>>())
-                .execute(&mut *conn).await?.rows_affected() as usize;
+                .bind(chain_walk::event_column(chunk, |r| r.block))
+                .bind(chain_walk::event_column(chunk, |r| r.index))
+                .bind(chain_walk::event_column(chunk, |r| r.transaction.as_str()))
+                .bind(chain_walk::event_column(chunk, |r| r.sender.as_str()))
+                .bind(chain_walk::event_column(chunk, |r| r.recipient.as_str()))
+                .bind(chain_walk::event_column(chunk, |r| r.amount.as_str()))
+                .bind(chain_walk::event_column(chunk, |r| r.timestamp))
+                .execute(&mut *conn).await?.rows_usize();
         }
         Ok(written)
     }
@@ -155,7 +156,13 @@ impl ChainIndex for ManaTransfersIndex {
             .await?;
         Ok(())
     }
-    async fn fold(&self, _: &PgPool, _: Option<i64>, _: i64) -> anyhow::Result<bool> {
+    async fn fold(
+        &self,
+        _: &PgPool,
+        _: Option<i64>,
+        _: i64,
+        _: &chain_walk::Owner,
+    ) -> anyhow::Result<bool> {
         Ok(true)
     }
 }
@@ -163,12 +170,16 @@ impl ChainIndex for ManaTransfersIndex {
 pub async fn status(pool: &PgPool) -> Value {
     let mut rows = Vec::new();
     for net in ChainNet::ALL {
-        let c = chain_walk::cursor(pool, INDEXER_MANA, net)
-            .await
-            .ok()
-            .flatten();
+        let c = crate::db::read_scope::named(
+            "indexes.status",
+            chain_walk::cursor(pool, INDEXER_MANA, net),
+        )
+        .await
+        .ok()
+        .flatten();
         rows.push(json!({ "network": net.db_name(), "ready": c.as_ref().is_some_and(|c| chain_walk::is_ready(c, chrono::Utc::now())),
-            "lastBlock": c.as_ref().map(|c| c.last_block), "lastBlockTime": c.as_ref().and_then(|c| c.last_block_time) }));
+            "lastBlock": c.as_ref().map(|c| c.last_block), "lastBlockTime": c.as_ref().and_then(|c| c.last_block_time),
+            "divergedAt": c.as_ref().and_then(|c| c.diverged_at) }));
     }
     json!(rows)
 }
@@ -233,8 +244,8 @@ pub async fn history(State(state): State<SharedState>, Query(q): Query<HistoryQu
         .bind(limit + 1).bind(cursor).fetch_all(&mut *tx).await;
     match rows {
         Ok(rows) => {
-            let more = rows.len() > limit as usize;
-            let data: Vec<Value> = rows.iter().take(limit as usize).map(|r| json!({
+            let more = rows.len() > casts::page(limit);
+            let data: Vec<Value> = rows.iter().take(casts::page(limit)).map(|r| json!({
                 "blockNumber":r.get::<i64,_>("block_number"), "logIndex":r.get::<i32,_>("log_index"),
                 "transactionHash":r.get::<String,_>("transaction_hash"), "from":r.get::<String,_>("sender"),
                 "to":r.get::<String,_>("recipient"), "amount":r.get::<String,_>("amount"), "timestamp":r.get::<i64,_>("timestamp")

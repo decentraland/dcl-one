@@ -43,10 +43,41 @@
   max-width: 340px;
   margin: 0;
   color: var(--dcl-text-secondary-on-brand);
+  overflow-wrap: anywhere;
 }
 
-.action {
+.emailActions,
+.copyControl {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-12);
+}
+
+.subtitle + .action,
+.emailActions {
   margin-top: var(--dcl-space-16);
+}
+
+.copyControl {
+  width: 100%;
+}
+
+.copyHint {
+  composes: text626f64792f736d from '../../../foundations/typography/text-styles.module.css';
+  position: relative;
+  display: grid;
+  color: var(--dcl-text-secondary-on-brand);
+}
+
+/* Holds the line at the failure hint's height, including a wrap, whether or not a result shows. */
+.copyHint::before {
+  content: attr(data-reserve);
+  visibility: hidden;
+}
+
+.copyHintText {
+  position: absolute;
+  inset: 0;
 }
 
 .image {
@@ -63,7 +94,8 @@
 
 @media (max-width: 767px) {
   .root {
-    bottom: var(--dcl-space-16);
+    position: relative;
+    bottom: auto;
     min-height: auto;
     margin-top: var(--dcl-space-32);
     padding: var(--dcl-space-24) var(--dcl-space-16);

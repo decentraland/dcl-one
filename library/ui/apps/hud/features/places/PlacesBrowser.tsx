@@ -1,37 +1,43 @@
-// The Places browser, matched to the "What's On" design and decentraland.org/places: three stacked sections —
-//   1. LIVE NOW    — the 4 busiest destinations, places and worlds (a single full-width row)
-//   2. FEATURED    — the places API's curated (highlighted) set
-//   3. ALL          — a toolbar (Explore all / Favourites / My places + search + Any Category +
-//                     Sort by) over a purple grid panel of every place.
-// Live Now + Featured are curated highlights shown only on the default Explore-all view (no search,
-// no category filter); searching/filtering collapses to the All grid. Shared by the in-world
-// PlacesPage and the post-jump-in PlacesPicker; the host supplies an `onPick(place)` action.
+// The Places browser: the 68px header band the menu pages share (title,
+// section pills, Filter & Sort, search), a row of category chips, and a five-column grid of cards.
+// The Featured chip shows the curated places in the feed's order: Filter & Sort is off while it is
+// chosen, and it and the Recent pill, which is a sort, leave each other.
+// Shared by the in-world PlacesPage and the post-jump-in PlacesPicker; the host supplies a
+// pick action.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { BrowseControl, BrowseLoading, BrowsePanel, BrowseToolbar, Button, DiscoverGrid, Dropdown, EmptyState, Heart, Pin, SearchField, Tabs, type TabItem } from '../../design'
+import { CheckBold, ChevronDown, Heart, Pin, SearchField, Tabs } from '../../design'
 import { PlaceCard } from './PlaceCard'
-import { FeaturedCarousel } from './FeaturedCarousel'
 import { usePlaces, type PlacesSection, type PlacesSort } from './usePlaces'
-import { isHiddenPlace, placePlayers, type DiscoverPlace } from '@explorer-core/features/places/placesApi'
+import { isHiddenPlace, type DiscoverPlace } from '@explorer-core/features/places/placesApi'
+import { placeAnalytics } from '@explorer-core/features/places/placesAnalytics'
+import { track } from '@explorer-core/lib/analytics'
+import { CAT_ICONS } from '../map/mapArt'
+import { FEATURED_CATEGORY, PLACE_CATEGORIES } from './placeCategories'
+import featuredIcon from '../../assets/map/icons/layer-poi.png'
+import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import styles from './PlacesPage.module.css'
+import { BrowseLoading, Button, EmptyState } from '@dcl/one-ui'
 
-const SECTIONS: TabItem<PlacesSection>[] = [
-  { id: 'all', label: 'Explore all', icon: <CompassGlyph /> },
-  { id: 'favourites', label: 'Favourites', icon: <Heart size={15} /> },
-  { id: 'my', label: 'My places', icon: <Pin size={15} /> }
+type Pill = 'explore' | 'recent' | 'favourites' | 'my'
+const CARD_SECTION = { explore: 'browse', recent: 'recent', favourites: 'favorites', my: 'myplaces' } as const
+
+export interface PlaceCardOrigin {
+  source: 'explore' | 'lobby'
+  from_section: (typeof CARD_SECTION)[Pill] | 'places_recent'
+  is_startup: boolean
+}
+
+// Recent is the public feed, newest first: the HUD keeps no visit history.
+const PILLS: { id: Pill; label: string; icon: React.JSX.Element; section: PlacesSection }[] = [
+  { id: 'explore', label: 'Explore', icon: <CompassGlyph />, section: 'all' },
+  { id: 'recent', label: 'Recent', icon: <RecentGlyph />, section: 'all' },
+  { id: 'favourites', label: 'Favorites', icon: <HeartGlyph />, section: 'favourites' },
+  { id: 'my', label: 'My Places', icon: <Pin size={20} />, section: 'my' }
 ]
 
-const LIVE_NOW_LIMIT = 4
-
-// "Any Category" dropdown — labels map to the usePlaces category id (featured = only_highlighted).
-const CATEGORY_OPTIONS = ['Any Category', 'Featured', 'Social', 'Music', 'Art', 'Game', 'Fashion', 'Education', 'Shop', 'Sports', 'Business']
-function categoryId(label: string): string {
-  return label === 'Any Category' ? 'all' : label.toLowerCase()
-}
-function categoryLabel(id: string): string {
-  if (id === 'all') return 'Any Category'
-  return id.charAt(0).toUpperCase() + id.slice(1)
-}
+const CATEGORIES = ['all', FEATURED_CATEGORY, ...PLACE_CATEGORIES.map((c) => c.id)]
+const CHIP_ICONS: Record<string, string | undefined> = { ...CAT_ICONS, [FEATURED_CATEGORY]: featuredIcon }
 
 const SORT_OPTIONS: { label: string; value: PlacesSort }[] = [
   { label: 'Most active', value: 'most_active' },
@@ -42,11 +48,42 @@ const SORT_OPTIONS: { label: string; value: PlacesSort }[] = [
 
 const SEARCH_DEBOUNCE_MS = 300
 
+// An empty personal section, signed in or not. A guest is asked to sign in, in the words of decentraland.org/places.
+const EMPTY_SECTION: Record<Exclude<PlacesSection, 'all'>, { title: string; subtitle: string; signedOut: string }> = {
+  favourites: { title: 'No favourites yet', subtitle: "You haven't favourited any places yet.", signedOut: 'Sign in and favourite places to find them here.' },
+  my: { title: 'No places of your own', subtitle: 'Places you own will show up here.', signedOut: 'Sign in to see the places you created.' }
+}
+
 function CompassGlyph(): React.JSX.Element {
   return (
-    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <circle cx="12" cy="12" r="9" />
       <path d="M15.5 8.5l-2 5-5 2 2-5z" />
+    </svg>
+  )
+}
+function RecentGlyph(): React.JSX.Element {
+  return (
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1L3.5 8.4" />
+      <path d="M3.5 4v4.4h4.4M12 7.5V12l3 2" />
+    </svg>
+  )
+}
+function HeartGlyph(): React.JSX.Element {
+  return (
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 20.5S3.5 15.4 3.5 9.2A4.7 4.7 0 0 1 12 6.6a4.7 4.7 0 0 1 8.5 2.6c0 6.2-8.5 11.3-8.5 11.3z" />
+    </svg>
+  )
+}
+function FilterGlyph(): React.JSX.Element {
+  return (
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+      <path d="M9 6h12M3 12h12M9 18h12" />
+      <circle cx="6" cy="6" r="2.4" />
+      <circle cx="18" cy="12" r="2.4" />
+      <circle cx="6" cy="18" r="2.4" />
     </svg>
   )
 }
@@ -54,16 +91,29 @@ function CompassGlyph(): React.JSX.Element {
 export function PlacesBrowser({
   account,
   headExtra,
+  columns,
+  compact = false,
+  analyticsSource,
+  isStartup = false,
+  onTravel,
   onPick
 }: {
   account?: string | null
-  /** Slot rendered at the far right of the toolbar (e.g. the picker's "Skip" button). */
+  /** Slot rendered at the far right of the header (e.g. the picker's "Skip" button). */
   headExtra?: React.ReactNode
-  onPick: (place: DiscoverPlace) => void
+  /** The results grid's column count; unset, the page's five. */
+  columns?: number
+  compact?: boolean
+  analyticsSource?: PlaceCardOrigin['source']
+  isStartup?: boolean
+  onTravel?: (place: DiscoverPlace, origin?: PlaceCardOrigin) => boolean
+  onPick: (place: DiscoverPlace, origin?: PlaceCardOrigin) => void
 }): React.JSX.Element {
-  const { places: list, liveFeed, featured: featuredFeed, loading, loadingMore, hasMore, loadMore, retry, error, search, setSearch, category, setCategory, sort, setSort, section, setSection } = usePlaces(account)
+  const { places: list, total, loading, loadingMore, hasMore, loadMore, retry, error, signedOut, search, setSearch, category, setCategory, sort, setSort, section, setSection } = usePlaces(account, analyticsSource != null)
   // Local input value, debounced into the hook's `search` so we don't refetch on every keystroke.
   const [draft, setDraft] = useState(search)
+  const [sortOpen, setSortOpen] = useState(false)
+  const [pill, setPill] = useState<Pill>('explore')
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
@@ -74,79 +124,110 @@ export function PlacesBrowser({
     }
   }, [draft, setSearch])
 
-  // Each destination shows in ONE section only — Live Now → Featured → the grid — as on decentraland.org/places.
-  const liveNow = useMemo(
-    () =>
-      liveFeed
-        .filter((p) => !isHiddenPlace(p) && placePlayers(p) > 0)
-        .sort((a, b) => placePlayers(b) - placePlayers(a))
-        .slice(0, LIVE_NOW_LIMIT),
-    [liveFeed]
-  )
-  const liveIds = useMemo(() => new Set(liveNow.map((p) => p.id)), [liveNow])
-  const featured = useMemo(
-    () => featuredFeed.filter((p) => !isHiddenPlace(p) && !liveIds.has(p.id)).sort((a, b) => placePlayers(b) - placePlayers(a)),
-    [featuredFeed, liveIds]
-  )
-  const showHighlights = section === 'all' && category === 'all' && search.trim() === '' && !loading && !error
-  // The discover grid shows everything not already surfaced in a highlight section above it.
-  // A search or My places shows everything it returns: hiding is for the unfiltered browse only.
-  const filtered = search.trim() !== '' || section !== 'all'
-  const mainList = useMemo(() => {
-    if (filtered) return list
-    const kept = list.filter((p) => !isHiddenPlace(p))
-    if (!showHighlights) return kept
-    const featuredIds = new Set(featured.map((p) => p.id))
-    return kept.filter((p) => !liveIds.has(p.id) && !featuredIds.has(p.id))
-  }, [list, filtered, showHighlights, liveIds, featured])
+  const applySearch = (value: string): void => {
+    if (timer.current) clearTimeout(timer.current)
+    setSearch(value)
+  }
 
-  // Live Now is a fixed 4-up row: auto-fill would take the column count from the viewport (3 at
-  // 1440px, 7 at 2560px).
-  const renderGrid = (items: DiscoverPlace[], columns?: number): React.JSX.Element => (
-    <DiscoverGrid columns={columns}>
-      {items.map((place) => (
-        <PlaceCard key={place.id} place={place} onClick={() => onPick(place)} />
-      ))}
-    </DiscoverGrid>
-  )
+  // Escape closes the open sort list before the page
+  useEffect(() => {
+    if (sortOpen) return registerCancelLayer(() => setSortOpen(false))
+  }, [sortOpen])
+
+  const pick = (id: Pill): void => {
+    const next = PILLS.find((p) => p.id === id)
+    if (!next) return
+    setPill(next.id)
+    setSection(next.section)
+    setSortOpen(false)
+    if (next.id === 'recent') {
+      setSort('created_at')
+      if (category === FEATURED_CATEGORY) setCategory('all')
+    } else if (next.id === 'explore' && sort === 'created_at') setSort('most_active')
+  }
+
+  const pickCategory = (id: string): void => {
+    setCategory(id)
+    if (id !== FEATURED_CATEGORY) return
+    setSortOpen(false)
+    if (pill === 'recent') {
+      setPill('explore')
+      setSort('most_active')
+    }
+  }
+  // Sorting is for the public browse, and not for the curated set.
+  const sortable = section === 'all' && category !== FEATURED_CATEGORY
+
+  // A search or a personal section shows everything it returns: hiding is for the unfiltered browse only.
+  const filtered = search.trim() !== '' || section !== 'all'
+  const mainList = useMemo(() => (filtered ? list : list.filter((p) => !isHiddenPlace(p))), [list, filtered])
+  // The lobby's visit rail and the full Places page keep their own Recent attribution.
+  const fromSection = analyticsSource === 'lobby' && pill === 'recent' ? 'places_recent' : CARD_SECTION[pill]
+  const origin: PlaceCardOrigin | undefined = analyticsSource && { source: analyticsSource, from_section: fromSection, is_startup: isStartup }
+  const openPlace = (place: DiscoverPlace, index: number): void => {
+    if (origin == null) {
+      onPick(place)
+      return
+    }
+    track('place_card_clicked', { ...placeAnalytics(place), ...origin, results_count: total, result_position: index + 1 })
+    onPick(place, origin)
+  }
 
   return (
-    <>
-      {showHighlights && liveNow.length > 0 && (
-        <section className={styles.section}>
-          <h2 className={styles.sectionTitle}>
-            <span className={styles.liveDot} /> Live Now
-          </h2>
-          {renderGrid(liveNow, 4)}
-        </section>
-      )}
+    <div className={compact ? `${styles.browser} ${styles.compact}` : styles.browser}>
+      <header className={styles.header}>
+        <h1 className={styles.title}>Places</h1>
+        <Tabs variant="section" className={styles.sectionTabs} items={PILLS} value={pill} onChange={pick} aria-label="Places sections" />
+        <div className={styles.tools}>
+          <div className={styles.sortWrap}>
+            <button type="button" className={styles.sort} aria-haspopup="listbox" aria-expanded={sortOpen} disabled={!sortable} onClick={() => setSortOpen((o) => !o)}>
+              <FilterGlyph />
+              <span>Filter &amp; Sort</span>
+              <ChevronDown size={14} />
+            </button>
+            {sortOpen && sortable && (
+              <>
+                <div className={styles.sortScrim} onClick={() => setSortOpen(false)} />
+                <div className={styles.sortMenu} role="listbox" aria-label="Sort by">
+                  <div className={styles.sortHead}>Sort by</div>
+                  {SORT_OPTIONS.map((o) => (
+                    <button
+                      key={o.value}
+                      type="button"
+                      role="option"
+                      aria-selected={o.value === sort}
+                      className={styles.sortItem}
+                      onClick={() => {
+                        setSort(o.value)
+                        setPill(o.value === 'created_at' ? 'recent' : 'explore')
+                        setSortOpen(false)
+                      }}
+                    >
+                      {o.label}
+                      {o.value === sort && <CheckBold size={14} />}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+          {/* Enter applies the box at once; the cancel key empties it, and the next one leaves it to the session, which blurs it. */}
+          <SearchField variant="light" role="searchbox" label="Search places" placeholder="Search" value={draft} onChange={setDraft} onSubmit={applySearch} onClear={() => applySearch('')} clearOnCancel />
+          {headExtra}
+        </div>
+      </header>
 
-      {showHighlights && featured.length > 0 && (
-        <section className={styles.section}>
-          <h2 className={styles.sectionTitle}>Featured Places</h2>
-          <FeaturedCarousel places={featured} onPick={onPick} />
-        </section>
-      )}
-
-      <BrowseToolbar tabs={<Tabs items={SECTIONS} value={section} onChange={setSection} aria-label="Places sections" />}>
-        <BrowseControl size="search">
-          <SearchField value={draft} onChange={setDraft} placeholder="Search places" />
-        </BrowseControl>
-        <BrowseControl size="select">
-          <Dropdown options={CATEGORY_OPTIONS} value={categoryLabel(category)} onChange={(label) => setCategory(categoryId(label))} />
-        </BrowseControl>
-        {section === 'all' && <BrowseControl size="select">
-          <Dropdown
-            options={SORT_OPTIONS.map((o) => o.label)}
-            value={SORT_OPTIONS.find((o) => o.value === sort)?.label ?? 'Most active'}
-            onChange={(label) => setSort(SORT_OPTIONS.find((o) => o.label === label)?.value ?? 'most_active')}
-          />
-        </BrowseControl>}
-        {headExtra}
-      </BrowseToolbar>
+      <div className={styles.categories} role="group" aria-label="Categories">
+        {CATEGORIES.map((c) => (
+          <button key={c} type="button" aria-pressed={c === category} className={`${styles.category} ${c === category ? styles.categoryOn : ''}`.trim()} onClick={() => pickCategory(c)}>
+            <img src={CHIP_ICONS[c] ?? CAT_ICONS.all} alt="" width={26} height={26} draggable={false} />
+            {c}
+          </button>
+        ))}
+      </div>
 
       {/* the search the hook runs is the trimmed box: the results answer the box once they match */}
-      <BrowsePanel label="Places results" busy={loading || draft.trim() !== search}>
+      <div className={styles.results} role="region" aria-label="Places results" aria-busy={loading || draft.trim() !== search}>
         {loading ? (
           <BrowseLoading />
         ) : error && list.length === 0 ? (
@@ -155,27 +236,25 @@ export function PlacesBrowser({
           <EmptyState
             variant="inline"
             icon={section === 'favourites' ? <Heart size={34} /> : <Pin size={34} />}
-            title={section === 'favourites' ? 'No favourites yet' : section === 'my' ? 'No places of your own' : 'No results'}
-            subtitle={
-              section === 'favourites'
-                ? 'Sign in and favourite places to find them here.'
-                : section === 'my'
-                  ? 'Places you own will show up here.'
-                  : 'Nothing matched your search.'
-            }
+            title={section === 'all' ? 'No results' : EMPTY_SECTION[section].title}
+            subtitle={section === 'all' ? 'Nothing matched your search.' : signedOut ? EMPTY_SECTION[section].signedOut : EMPTY_SECTION[section].subtitle}
           />
         ) : (
-          renderGrid(mainList)
+          <div className={styles.grid} style={columns != null ? { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` } : undefined}>
+            {mainList.map((place, index) => (
+              <PlaceCard key={place.id} place={place} onClick={() => openPlace(place, index)} onTravel={onTravel && ((picked) => onTravel(picked, origin))} />
+            ))}
+          </div>
         )}
         {error && list.length > 0 && (
           <EmptyState variant="inline" tone="error" title="Couldn't load more places" subtitle={error} actions={[{ label: 'Retry', onClick: retry }]} />
         )}
         {!loading && !error && hasMore && (
-          <Button variant="secondary" disabled={loadingMore} onClick={loadMore}>
+          <Button appearance="hud" variant="secondary" className={styles.more} disabled={loadingMore} onClick={loadMore}>
             {loadingMore ? 'Loading more…' : 'Load more places'}
           </Button>
         )}
-      </BrowsePanel>
-    </>
+      </div>
+    </div>
   )
 }

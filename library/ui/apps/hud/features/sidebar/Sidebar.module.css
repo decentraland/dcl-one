@@ -1,18 +1,15 @@
-/* Nav rail — Explorer 2.0 spec: 46px wide, rgba(0,0,0,0.7), full height, with a
-   top group (nav/menus) and a bottom group (world tools + social) pinned to the
-   ends. translateZ(0)/contain isolate hover paints from the engine's per-frame
-   work on the shared main thread (same document). */
+/* The navigation column, as unity-explorer's sidebar: 42px circles at x=10 with 8px between them, a
+   top group 13px from the top and a bottom group 16px from the bottom, on no surface of its own. translateZ(0)/contain isolate hover paints
+   from the engine's per-frame work on the shared main thread (same document). */
 .root {
   position: fixed;
   left: 0;
   top: 0;
-  width: 46px;
-  /* DPI scaling like MainMenuShell: a reference-height box scaled by --ui-scale so the rail
-     width + icons track the viewport (Unity CanvasScaler) instead of staying a fixed 46px at
-     1x — keeps the rail consistent with the scaled chat/floating panels beside it. */
+  width: 52px;
+  /* A reference-height box scaled by --ui-scale, so the column and what opens beside it track
+     the viewport together. */
   height: calc(100% / var(--ui-scale));
-  background: var(--rail-bg);
-  /* Above the minimap and chat, so the tooltips aren't covered. */
+  /* Above the minimap and chat, so the hover labels aren't covered. */
   z-index: calc(var(--z-hud) + 1);
   transform: scale(var(--ui-scale)) translateZ(0);
   transform-origin: top left;
@@ -20,9 +17,24 @@
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  align-items: center;
-  padding: 4px 0 16px;
+  align-items: flex-start;
+  padding: 13px 0 18.5px 10px; /* the bottom group's last button 18.5px from the bottom */
   box-sizing: border-box;
+  /* the world between the two groups takes the pointer */
+  pointer-events: none;
+  /* the hover labels: 36px high, 13px from the edge to the text, 12px corners (the shared Tooltip
+     reads these) */
+  --tooltip-pad: 9.5px 13px;
+  --tooltip-radius: var(--r-md);
+  /* Auto-hide: slide the column off-screen; `translate` composes with the scale transform. */
+  transition: translate 0.2s ease;
+}
+.root[data-hidden='true'] {
+  translate: -100% 0;
+}
+/* With auto-hide on, the whole column takes the pointer: entering and leaving it drive the hide. */
+.root[data-autohide='true'] {
+  pointer-events: auto;
 }
 
 .group {
@@ -30,9 +42,16 @@
   flex-direction: column;
   align-items: center;
   gap: 8px;
+  width: 42px;
+  pointer-events: auto;
+}
+/* Chat closes the bottom group; its badge sits lower than the bell's (IconButton reads these). */
+.group:not(.top) > :last-child {
+  --rail-badge-top: 7.4px;
+  --rail-badge-right: 5.5px;
 }
 
-/* Unity's standalone debug-container button for development play. */
+/* The optional debug launcher at the screen's bottom right. */
 button.debugLauncher {
   position: fixed;
   right: calc(8px * var(--ui-scale));
@@ -47,30 +66,36 @@ button.debugLauncher {
   transform-origin: bottom right;
 }
 
-/* 40px hairline divider — DCL/White10%. */
-.divider {
-  width: 40px;
-  height: 0;
-  border-top: 1px solid var(--rail-divider);
+/* The second copy of a raster glyph, over the first (see RasterButton). */
+.root button > .overlay {
+  position: absolute;
+  inset: 0;
+  margin: auto;
 }
 
-/* Auto-hide (Unity MainUIController): slide the rail off-screen; `translate` composes with the
-   scale transform above. */
-.root {
-  transition: translate 0.2s ease;
-}
-.root[data-hidden='true'] {
-  translate: -100% 0;
-}
-/* Unity's ••• is a slim pill above the profile, smaller than a rail button. */
-.root .configButton {
+/* The "..." handle: a 36x16 pill, 8px above the Me button. It looks the same at rest, under the
+   pointer and while its menu is open. */
+.root button.handle,
+.root button.handle:hover:not(:disabled) {
   width: 36px;
   height: 16px;
-  background: var(--rail-bg);
   min-height: 0;
   padding: 0;
+  border-radius: 0;
+  background: transparent;
 }
-/* Invisible strip on the screen edge that brings a hidden rail back. */
+.handlePill {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 16px;
+  border-radius: var(--r-xs);
+  background: var(--rail-bg);
+  color: var(--text);
+}
+
+/* Invisible strip on the screen edge that brings a hidden column back. */
 .reveal {
   position: fixed;
   left: 0;
@@ -79,26 +104,41 @@ button.debugLauncher {
   width: 8px;
   z-index: var(--z-hud);
 }
-.config {
+
+/* What a button opens beside the column. useRailPopover sets top and left: 12px right of the
+   button, the top level with the button's top, or the bottom with its bottom. */
+.panelHost {
   position: fixed;
-  left: 54px;
-  top: 8px;
   z-index: calc(var(--z-hud) + 1);
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 12px 14px;
-  font-size: var(--fs-sm);
-  color: var(--text);
-  box-shadow: var(--shadow-panel);
   transform: scale(var(--ui-scale));
   transform-origin: top left;
 }
-
-/* Speaking bars on the voice button: 2px dots while quiet, a ping-pong wave while heard. */
-.bars {
+/* The "..." menu, the design's menu surface: its top level with the handle's and its left 44px from the
+   handle's. The surface, its rows and the divider are the shared menu's. */
+.config {
+  position: fixed;
+  left: calc(57px * var(--ui-scale));
+  top: calc(13px * var(--ui-scale));
+  z-index: calc(var(--z-hud) + 1);
+  transform: scale(var(--ui-scale));
+  transform-origin: top left;
+}
+/* Under the open menu: a press outside it closes the menu and goes no further, so the menu's rows
+   never share a hit area with what they lie over. */
+.configBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-hud) + 1);
+}
+/* Nearby Voice while the player hears nobody: the glyph steps back. */
+.root .voiceOff > img {
+  opacity: 0.5;
+}
+/* Speaking bars on the voice button, where the glyph's sound waves are: 2px dots while quiet, a
+   ping-pong wave while heard. */
+.root .bars {
   position: absolute;
-  left: 20.4px;
+  left: 27px;
   top: 50%;
   display: flex;
   align-items: center;

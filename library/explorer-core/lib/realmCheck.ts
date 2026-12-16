@@ -3,22 +3,24 @@
 // no probe: the engine validates the destination before leaving the current realm.
 
 import { serviceUrl } from '@hud-host'
+import { isWorldName } from './trustedRealm'
 
 export type RealmCheck = 'ok' | 'not-found' | 'unreachable'
 
 const TIMEOUT_MS = 4000
 
 export function realmAboutUrl(realm: string): string {
-  const base = realm.endsWith('.dcl.eth') && !realm.startsWith('https://') ? `${serviceUrl('worldsServer')}/world/${realm}` : realm
+  const base = isWorldName(realm) ? `${serviceUrl('worldsServer')}/world/${realm}` : realm
   return `${base.replace(/\/+$/, '')}/about`
 }
 
 export async function checkRealm(realm: string): Promise<RealmCheck> {
-  const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), TIMEOUT_MS))
   try {
-    const r = await Promise.race([fetch(realmAboutUrl(realm)), timeout])
-    if (r?.ok) return 'ok'
-    return r?.status === 404 ? 'not-found' : 'unreachable'
+    const r = await fetch(realmAboutUrl(realm), { signal: AbortSignal.timeout(TIMEOUT_MS) })
+    // only the status is read: the body is released, not left to hold its connection
+    void r.body?.cancel()
+    if (r.ok) return 'ok'
+    return r.status === 404 ? 'not-found' : 'unreachable'
   } catch {
     return 'unreachable'
   }

@@ -6,7 +6,7 @@
 // the People view in its place. Actions go to the engine, whose next snapshot
 // moves the panel.
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Avatar, ControlButton, KebabMenu, MaskIcon, SearchField, Tooltip, VerifiedBadge, type ContextMenuItem } from '../../design'
+import { Avatar, ControlButton, KebabMenu, SearchField, VerifiedBadge, showConfirmation, type ContextMenuItem } from '../../design'
 import type { VoiceChatParticipant, VoiceChatState } from '@explorer-core/engine/protocol'
 import { nameColor, splitName } from '@explorer-core/lib/identity'
 import { openProfileCard } from '../profileCard/ProfileCard'
@@ -28,7 +28,10 @@ import callErrorIcon from '../../assets/voice/call-error.png'
 import acceptRequestIcon from '../../assets/voice/accept-request.png'
 import rejectRequestIcon from '../../assets/voice/reject-request.png'
 import speakingFeedbackIcon from '../../assets/voice/speaking-feedback.png'
+import banIcon from '../../assets/confirmation/ban-icon.png'
+import { Mark } from '../../design/Glyphs'
 import styles from './VoiceChatPanel.module.css'
+import { MaskIcon, Tooltip } from '@dcl/one-ui'
 
 /** The speakers shown in the grid. */
 const MAX_VISIBLE_SPEAKERS = 8
@@ -47,8 +50,8 @@ export const VOICE_PANEL_SIZE = {
   scene: 50
 } as const
 
-/** The chat's shared area (738px): the voice panel sits at its top, the chat fills the rest. */
-const SHARED_AREA = 738
+/** The chat's shared area (643px): the voice panel sits at its top, the chat fills the rest. */
+const SHARED_AREA = 643
 const PANEL_GAP = 3
 /** The collapsed chat (its input row only). */
 const CHAT_INPUT_ROW = 46
@@ -115,7 +118,7 @@ function usePeerName(address: string | null, fallback: string): { name: string; 
 function MicButton({ enabled, onToggle, disabled = false }: { enabled: boolean; onToggle: () => void; disabled?: boolean }): React.JSX.Element {
   const label = enabled ? 'Mute microphone' : 'Unmute microphone'
   return (
-    <Tooltip label={label} side="top">
+    <Tooltip appearance="hud" label={label} side="top">
       <ControlButton shape="circle" variant="solid" size="sm" className={enabled ? styles.micOn : styles.micOff} aria-pressed={enabled} aria-label={label} disabled={disabled} onClick={onToggle}>
         <MaskIcon src={enabled ? micOnIcon : micOffIcon} size={16} />
       </ControlButton>
@@ -126,7 +129,7 @@ function MicButton({ enabled, onToggle, disabled = false }: { enabled: boolean; 
 /** The round red 28px button that ends, refuses or leaves. */
 function HangUpButton({ label, onClick, disabled = false }: { label: string; onClick: () => void; disabled?: boolean }): React.JSX.Element {
   return (
-    <Tooltip label={label} side="top">
+    <Tooltip appearance="hud" label={label} side="top">
       <ControlButton shape="circle" variant="solid" size="sm" className={styles.hangUp} aria-label={label} disabled={disabled} onClick={onClick}>
         <MaskIcon src={endCallIcon} size={16} />
       </ControlButton>
@@ -145,7 +148,8 @@ function PrivateCall({ state }: { state: VoiceChatState }): React.JSX.Element {
   const connected = state.status === 'inCall' && state.connection === 'connected'
   const failed = state.status === 'busy' || state.status === 'genericError'
 
-  // The titlebar: the header line above the name (or the talking line in an ongoing call)
+  // The titlebar: the header line above the name. An ongoing call has the name beside the header
+  // and the talking line below, which names the speaker.
   let head = 'Voice call'
   let line: React.ReactNode = null
   if (state.status === 'receivedCall') head = 'Incoming Call from'
@@ -161,7 +165,7 @@ function PrivateCall({ state }: { state: VoiceChatState }): React.JSX.Element {
     line = state.error ?? (state.status === 'busy' ? `${base} is in another call.` : "A connection couldn't be established. Please try again.")
   }
   const nameLine = (
-    <span className={styles.barName} style={{ color: peer.color }}>
+    <span className={styles.barName} data-beside-head={connected} style={{ color: peer.color }}>
       {base}
       {peer.claimed ? <VerifiedBadge size={12} /> : tag ? <span className={styles.barTag}>{tag}</span> : null}
     </span>
@@ -178,21 +182,29 @@ function PrivateCall({ state }: { state: VoiceChatState }): React.JSX.Element {
           </span>
         )}
         {/* the live region is the call's state, not the talking line under it, which would be
-            re-announced on every speaking change; a failure is announced with its message */}
+            re-announced on every speaking change; a failure is announced with its message. */}
         <span className={styles.barText} role={failed ? 'alert' : undefined}>
-          <span className={styles.barHead} role={failed ? undefined : 'status'}>{head}</span>
+          <span className={styles.barTop}>
+            <span className={styles.barHead} role={failed ? undefined : 'status'}>{head}</span>
+            {connected ? (
+              <>
+                <span className={styles.barDot} aria-hidden="true" />
+                {nameLine}
+              </>
+            ) : null}
+          </span>
           {line == null ? nameLine : <span className={styles.barLine}>{line}</span>}
         </span>
       </div>
       <div className={styles.barRight}>
         {state.status === 'receivedCall' ? (
           <>
-            <Tooltip label="Refuse" side="top">
+            <Tooltip appearance="hud" label="Refuse" side="top">
               <ControlButton shape="circle" variant="solid" size="sm" className={styles.hangUp} aria-label="Refuse" onClick={() => act({ op: 'rejectCall' })}>
                 <MaskIcon src={rejectCallIcon} size={14} />
               </ControlButton>
             </Tooltip>
-            <Tooltip label="Accept" side="top">
+            <Tooltip appearance="hud" label="Accept" side="top">
               <ControlButton shape="circle" variant="solid" size="sm" className={styles.accept} aria-label="Accept" onClick={() => act({ op: 'acceptCall' })}>
                 <MaskIcon src={callIcon} size={16} />
               </ControlButton>
@@ -200,7 +212,7 @@ function PrivateCall({ state }: { state: VoiceChatState }): React.JSX.Element {
           </>
         ) : failed ? (
           <ControlButton variant="faint" size="sm" aria-label="Close" onClick={() => act({ op: 'dismissError' })}>
-            ✕
+            <Mark name="close" />
           </ControlButton>
         ) : (
           <>
@@ -242,8 +254,8 @@ function Face({ p, size }: { p: VoiceChatParticipant; size: number }): React.JSX
   )
 }
 
-function ParticipantMenu({ p, me, moderator }: { p: VoiceChatParticipant; me: boolean; moderator: boolean }): React.JSX.Element | null {
-  const { voiceChat } = useSession()
+function ParticipantMenu({ p, me, moderator, community }: { p: VoiceChatParticipant; me: boolean; moderator: boolean; community?: { id: string; name: string } }): React.JSX.Element | null {
+  const { voiceChat, communities } = useSession()
   const act = voiceChat.act
   const ref = useRef<HTMLSpanElement>(null)
   if (me) return null
@@ -254,16 +266,34 @@ function ParticipantMenu({ p, me, moderator }: { p: VoiceChatParticipant; me: bo
     }
     const viewProfile = (): void => {
       const r = ref.current?.getBoundingClientRect()
-      openProfileCard(p.address, r?.right ?? 0, r?.top ?? 0, { above: true, invite: false })
+      openProfileCard(p.address, r?.right ?? 0, r?.top ?? 0, { above: true, invite: false, gift: false })
     }
     const list: ContextMenuItem[] = [{ label: 'View profile', onClick: then(viewProfile) }]
     if (moderator && !isModerator(p.role)) {
       list.push(
         p.isSpeaker
           ? { label: 'Demote to listener', onClick: then(() => act({ op: 'demoteSpeaker', address: p.address })) }
-          : { label: 'Promote to speaker', onClick: then(() => act({ op: 'promoteSpeaker', address: p.address })) },
-        { label: 'Remove from stream', danger: true, onClick: then(() => act({ op: 'kickPlayer', address: p.address })) }
+          : { label: 'Promote to speaker', onClick: then(() => act({ op: 'promoteSpeaker', address: p.address })) }
       )
+      // marks the speaker muted, and its client takes the mic down; only the speaker raises it again
+      if (p.isSpeaker && !p.isMuted) list.push({ label: 'Mute', onClick: then(() => act({ op: 'muteSpeaker', address: p.address, muted: true })) })
+      list.push({ label: 'Remove from stream', danger: true, onClick: then(() => act({ op: 'kickPlayer', address: p.address })) })
+    }
+    // other moderators included
+    if (moderator && community != null) {
+      const name = splitName(p.name || p.address).base
+      const ban = (): void => {
+        void showConfirmation({
+          text: `Are you sure you want to ban [${name}] from the [${community.name}] Community?`,
+          image: banIcon,
+          user: { name, picture: p.profilePictureUrl || undefined, color: knownUserColor(p.address, p.name) },
+          cancelLabel: 'CANCEL',
+          confirmLabel: 'BAN'
+        }).then((yes) => {
+          if (yes) communities.memberAction(community.id, p.address, 'ban')
+        })
+      }
+      list.push({ label: 'Ban from Community', danger: true, onClick: then(ban) })
     }
     return list
   }
@@ -291,6 +321,12 @@ function CommunityStream({ state, collapsed, setCollapsed, people, setPeople }: 
   const thumbnail = community?.thumbnail ?? live?.communityImage
   const moderator = isModerator(state.localRole)
   const connected = state.status === 'inCall' && state.connection === 'connected'
+  const streamCommunity = useMemo(() => (state.communityId != null && state.communityId !== '' ? { id: state.communityId, name } : undefined), [state.communityId, name])
+  const endStream = (): void => {
+    void showConfirmation({ text: `Are you sure you want to end ${name}'s live voice stream?`, cancelLabel: 'NO', confirmLabel: 'YES' }).then((yes) => {
+      if (yes) act({ op: 'endCommunityCall' })
+    })
+  }
 
   const { speakers, hands, listeners, talking } = useMemo(() => {
     const speakers = state.participants.filter((p) => p.isSpeaker)
@@ -302,7 +338,7 @@ function CommunityStream({ state, collapsed, setCollapsed, people, setPeople }: 
   }, [state.participants, query])
 
   const openProfile = (p: VoiceChatParticipant) => (e: React.MouseEvent): void => {
-    openProfileCard(p.address, e.clientX, e.clientY, { invite: false })
+    openProfileCard(p.address, e.clientX, e.clientY, { invite: false, gift: false })
   }
   const shown = (p: VoiceChatParticipant): string => (p.address.toLowerCase() === me ? 'You' : splitName(p.name || p.address).base)
 
@@ -321,14 +357,14 @@ function CommunityStream({ state, collapsed, setCollapsed, people, setPeople }: 
       {state.localSpeaker ? (
         <MicButton enabled={state.micEnabled} disabled={!connected} onToggle={() => act({ op: 'setMic', enabled: !state.micEnabled })} />
       ) : (
-        <Tooltip label={state.localRequestingToSpeak ? 'Lower hand' : 'Raise hand'} side="top">
+        <Tooltip appearance="hud" label={state.localRequestingToSpeak ? 'Lower hand' : 'Raise hand'} side="top">
           <ControlButton shape="circle" variant="solid" size="sm" className={state.localRequestingToSpeak ? styles.handUp : ''} disabled={!connected} aria-pressed={state.localRequestingToSpeak} aria-label={state.localRequestingToSpeak ? 'Lower hand' : 'Raise hand'} onClick={() => act({ op: 'requestToSpeak', raise: !state.localRequestingToSpeak })}>
             <MaskIcon src={raiseHandIcon} size={16} />
           </ControlButton>
         </Tooltip>
       )}
       {state.localSpeaker && !moderator && (
-        <Tooltip label="Leave stage" side="top">
+        <Tooltip appearance="hud" label="Leave stage" side="top">
           <ControlButton shape="circle" variant="solid" size="sm" disabled={!connected} aria-label="Leave stage" onClick={() => act({ op: 'demoteSpeaker', address: me })}>
             <MaskIcon src={leaveStageIcon} size={16} />
           </ControlButton>
@@ -353,14 +389,14 @@ function CommunityStream({ state, collapsed, setCollapsed, people, setPeople }: 
         <div className={styles.headActions}>
           {collapsed && controls}
           {moderator && !collapsed && (
-            <Tooltip label="End stream for everyone" side="bottom">
-              <ControlButton variant="faint" size="sm" aria-label="End stream" onClick={() => act({ op: 'endCommunityCall' })}>
+            <Tooltip appearance="hud" label="End stream for everyone" side="bottom" align="end">
+              <ControlButton variant="faint" size="sm" aria-label="End stream" onClick={endStream}>
                 <MaskIcon src={endStreamIcon} size={16} />
               </ControlButton>
             </Tooltip>
           )}
           <ControlButton variant="faint" size="sm" aria-label={collapsed ? 'Expand stream panel' : 'Collapse stream panel'} aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>
-            {collapsed ? '▾' : '▴'}
+            <Mark name={collapsed ? 'down' : 'up'} />
           </ControlButton>
         </div>
       </div>
@@ -389,12 +425,12 @@ function CommunityStream({ state, collapsed, setCollapsed, people, setPeople }: 
                     <span className={styles.rowName}>{splitName(p.name || p.address).base}</span>
                     <div className={styles.rowActions}>
                       {/* The 20px Approve / Deny icons */}
-                      <Tooltip label="Deny" side="top">
+                      <Tooltip appearance="hud" label="Deny" side="top">
                         <ControlButton variant="ghost" shape="circle" size="sm" aria-label={`Deny ${splitName(p.name || p.address).base}`} onClick={() => act({ op: 'rejectSpeakRequest', address: p.address })}>
                           <img src={rejectRequestIcon} alt="" width={20} height={20} />
                         </ControlButton>
                       </Tooltip>
-                      <Tooltip label="Approve" side="top">
+                      <Tooltip appearance="hud" label="Approve" side="top">
                         <ControlButton variant="ghost" shape="circle" size="sm" aria-label={`Approve ${splitName(p.name || p.address).base}`} onClick={() => act({ op: 'promoteSpeaker', address: p.address })}>
                           <img src={acceptRequestIcon} alt="" width={20} height={20} />
                         </ControlButton>
@@ -415,7 +451,7 @@ function CommunityStream({ state, collapsed, setCollapsed, people, setPeople }: 
                     <Face p={p} size={30} />
                     <span className={styles.rowName}>{shown(p)}</span>
                     {isModerator(p.role) && <span className={styles.rowRole}>{p.role}</span>}
-                    <ParticipantMenu p={p} me={p.address.toLowerCase() === me} moderator={moderator} />
+                    <ParticipantMenu p={p} me={p.address.toLowerCase() === me} moderator={moderator} community={streamCommunity} />
                   </div>
                 ))}
               </>
@@ -431,7 +467,7 @@ function CommunityStream({ state, collapsed, setCollapsed, people, setPeople }: 
                   <Face p={p} size={30} />
                   <span className={styles.rowName}>{shown(p)}</span>
                   {isModerator(p.role) && <span className={styles.rowRole}>{p.role}</span>}
-                  <ParticipantMenu p={p} me={p.address.toLowerCase() === me} moderator={moderator} />
+                  <ParticipantMenu p={p} me={p.address.toLowerCase() === me} moderator={moderator} community={streamCommunity} />
                 </div>
               ))
             )}
@@ -472,7 +508,7 @@ function CommunityStream({ state, collapsed, setCollapsed, people, setPeople }: 
       )}
       {!collapsed && (
         <div className={styles.foot}>
-          <Tooltip label={moderator && hands.length > 0 ? `${hands.length} raised ${hands.length === 1 ? 'hand' : 'hands'}` : 'People'} side="right">
+          <Tooltip appearance="hud" label={moderator && hands.length > 0 ? `${hands.length} raised ${hands.length === 1 ? 'hand' : 'hands'}` : 'People'} side="right">
             <ControlButton shape="circle" variant="solid" size="sm" className={styles.people} active={people} aria-label="People" onClick={() => setPeople(!people)}>
               <MaskIcon src={peopleIcon} size={16} />
               {moderator && hands.length > 0 && (

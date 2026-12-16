@@ -323,7 +323,7 @@ impl ServerMessagesHandler {
 
         let receiver = self
             .streams_handler
-            .send_stream(transport, opening_message)
+            .send_stream(transport, opening_message, None)
             .await
             .map_err(|err| {
                 if matches!(err, CommonError::TransportWasClosed) {
@@ -332,7 +332,9 @@ impl ServerMessagesHandler {
                 ServerResultError::Internal(ServerInternalError::TransportError)
             })?;
 
-        Ok(receiver)
+        receiver.ok_or(ServerResultError::Internal(
+            ServerInternalError::TransportError,
+        ))
     }
 
     pub async fn register_listener(
@@ -546,20 +548,30 @@ impl<T: Transport + ?Sized + 'static> ClientMessagesHandler<T> {
     }
 }
 
+/// Identifies one stream message awaiting its acknowledge: port, message
+/// number and sequence id.
+type AckKey = (u32, u32, u32);
+
+fn ack_key(port: u32, message: u32, sequence: u32) -> AckKey {
+    (port, message, sequence)
+}
+
 /// Holds the per-message acknowledge listeners that pace stream sending.
 #[derive(Default)]
 pub struct StreamsHandler {
-    ack_listeners: std::sync::Mutex<HashMap<String, OneShotSender<Vec<u8>>>>,
+    ack_listeners: parking_lot::Mutex<HashMap<AckKey, OneShotSender<Vec<u8>>>>,
 }
 
 // Synchronous short map lock makes cleanup cancellation-safe on every exit branch.
 struct AckReservation<'a> {
     handler: &'a StreamsHandler,
-    key: String,
+    key: Option<AckKey>,
 }
 impl Drop for AckReservation<'_> {
     fn drop(&mut self) {
-        self.handler.ack_listeners.lock().unwrap().remove(&self.key);
+        if let Some(key) = self.key {
+            self.handler.ack_listeners.lock().remove(&key);
+        }
     }
 }
 
@@ -589,22 +601,21 @@ impl<T: Transport + ?Sized + 'static> Drop for BoundedStreamLifetime<T> {
 impl StreamsHandler {
     #[cfg(test)]
     pub(crate) fn pending_ack_count(&self) -> usize {
-        self.ack_listeners.lock().unwrap().len()
+        self.ack_listeners.lock().len()
     }
     #[cfg(test)]
     pub(crate) fn complete_test_ack(&self, port: u32, message: u32, sequence: u32, bytes: Vec<u8>) {
         if let Some(sender) = self
             .ack_listeners
             .lock()
-            .unwrap()
-            .remove(&format!("{port}-{message}-{sequence}"))
+            .remove(&ack_key(port, message, sequence))
         {
             let _ = sender.send(bytes);
         }
     }
     pub fn new() -> Self {
         Self {
-            ack_listeners: std::sync::Mutex::new(HashMap::new()),
+            ack_listeners: parking_lot::Mutex::new(HashMap::new()),
         }
     }
 
@@ -652,24 +663,44 @@ impl StreamsHandler {
         }
         let mut sequence_number = 0;
         let mut was_closed_by_peer = false;
-        while let Some(message) = stream_generator.next().await {
-            sequence_number += 1;
+        while let Some(item) = stream_generator.next_item().await {
+            if item
+                .delivery
+                .as_ref()
+                .is_some_and(|delivery| tokio::time::Instant::now() >= delivery.expires_at)
+            {
+                continue;
+            }
+            let candidate = sequence_number + 1;
             let current_message = StreamMessage {
                 closed: false,
                 ack: false,
-                sequence_id: sequence_number,
+                sequence_id: candidate,
                 message_identifier: build_message_identifier(
                     RpcMessageTypes::StreamMessage as u32,
                     message_number,
                 ),
                 port_id,
-                payload: message,
+                payload: item.value,
             };
             let transport_cloned = transport.clone();
 
-            match self.send_stream(transport_cloned, current_message).await {
-                Ok(listener) => {
-                    let ack_message = match listener.await {
+            match self
+                .send_stream(transport_cloned, current_message, item.delivery)
+                .await
+            {
+                Ok(None) => continue,
+                Ok(Some(listener)) => {
+                    sequence_number = candidate;
+                    let _reservation = AckReservation {
+                        handler: self,
+                        key: Some(ack_key(port_id, message_number, candidate)),
+                    };
+                    let ack = tokio::select! {
+                        ack = listener => ack,
+                        _ = transport.wait_closed() => return Err(CommonError::TransportWasClosed),
+                    };
+                    let ack_message = match ack {
                         Ok(msg) => match StreamMessage::decode(msg.as_slice()) {
                             Ok(msg) => msg,
                             Err(_) => {
@@ -759,10 +790,13 @@ impl StreamsHandler {
                 port_id,
                 payload: item.value,
             };
-            let key = format!("{port_id}-{message_number}-{candidate}");
+            let key = ack_key(port_id, message_number, candidate);
             let (tx, rx) = oneshot_channel();
-            self.ack_listeners.lock().unwrap().insert(key.clone(), tx);
-            let _reservation = AckReservation { handler: self, key };
+            self.ack_listeners.lock().insert(key, tx);
+            let _reservation = AckReservation {
+                handler: self,
+                key: Some(key),
+            };
             let handed_off = std::sync::atomic::AtomicBool::new(false);
             let exchange = async {
                 match transport
@@ -874,21 +908,18 @@ impl StreamsHandler {
         &self,
         transport: Arc<T>,
         message: StreamMessage,
-    ) -> Result<OneShotReceiver<Vec<u8>>, CommonError> {
+        delivery: Option<super::transport::GuardedDelivery>,
+    ) -> Result<Option<OneShotReceiver<Vec<u8>>>, CommonError> {
         let (_, message_number) = parse_message_identifier(message.message_identifier);
         let (tx, rx) = oneshot_channel();
+        let key = ack_key(message.port_id, message_number, message.sequence_id);
+        let mut reservation = AckReservation {
+            handler: self,
+            key: Some(key),
+        };
         {
-            let mut lock = self.ack_listeners.lock().unwrap();
-            if lock
-                .insert(
-                    format!(
-                        "{}-{}-{}",
-                        message.port_id, message_number, message.sequence_id
-                    ),
-                    tx,
-                )
-                .is_some()
-            {
+            let mut lock = self.ack_listeners.lock();
+            if lock.insert(key, tx).is_some() {
                 error!(
                     "> StreamsHandler > send_stram > Overriding TX for message_number: {message_number} and sequence_id: {}",
                     message.sequence_id
@@ -896,17 +927,25 @@ impl StreamsHandler {
             }
         }
 
-        if let Err(error) = transport.send(message.encode_to_vec()).await {
+        let result = if let Some(delivery) = delivery {
+            match transport
+                .send_guarded(message.encode_to_vec(), delivery)
+                .await
+            {
+                Ok(super::transport::GuardedSend::Sent) => Ok(()),
+                Ok(super::transport::GuardedSend::Suppressed) | Err(TransportError::Resync) => {
+                    return Ok(None);
+                }
+                Ok(super::transport::GuardedSend::Unsupported) => Err(TransportError::Resync),
+                Err(error) => Err(error),
+            }
+        } else {
+            transport.send(message.encode_to_vec()).await
+        };
+        if let Err(error) = result {
             error!(
                 "> StreamsHandler > send_stream > Error while sending through transport - message: {message:?} - Error: {error:?}"
             );
-            {
-                let mut lock = self.ack_listeners.lock().unwrap();
-                lock.remove(&format!(
-                    "{}-{}-{}",
-                    message.port_id, message_number, message.sequence_id
-                ));
-            }
             if !matches!(error, TransportError::Closed) {
                 return Err(CommonError::TransportError);
             } else {
@@ -914,7 +953,8 @@ impl StreamsHandler {
             }
         }
 
-        Ok(rx)
+        reservation.key = None;
+        Ok(Some(rx))
     }
 
     /// Releases the sender in [`send_stream`](#method.send_stream) to send the next message.
@@ -923,10 +963,11 @@ impl StreamsHandler {
             match parse_protocol_message::<StreamMessage>(&payload) {
                 Ok((_, _, stream_message)) => {
                     let listener = {
-                        let mut lock = self.ack_listeners.lock().unwrap();
-                        lock.remove(&format!(
-                            "{}-{}-{}",
-                            stream_message.port_id, message_number, stream_message.sequence_id
+                        let mut lock = self.ack_listeners.lock();
+                        lock.remove(&ack_key(
+                            stream_message.port_id,
+                            message_number,
+                            stream_message.sequence_id,
                         ))
                     };
                     match listener {
@@ -969,5 +1010,26 @@ async fn send_remote_error<T: Transport + ?Sized>(
         error!(
             "> send_remote_error > Error while sending the remote error through a transport > RemoteError: {remote_error:?} - Error: {err:?}"
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ack_listeners_are_keyed_by_port_message_and_sequence() {
+        let handler = StreamsHandler::new();
+        let (first, mut first_rx) = oneshot_channel();
+        let (second, mut second_rx) = oneshot_channel();
+        {
+            let mut listeners = handler.ack_listeners.lock();
+            listeners.insert(ack_key(1, 7, 1), first);
+            listeners.insert(ack_key(2, 7, 1), second);
+        }
+        handler.complete_test_ack(2, 7, 1, vec![2]);
+        assert_eq!(second_rx.try_recv().unwrap(), vec![2]);
+        assert!(first_rx.try_recv().is_err());
+        assert_eq!(handler.pending_ack_count(), 1);
     }
 }

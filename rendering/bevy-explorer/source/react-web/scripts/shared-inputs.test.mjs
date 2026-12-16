@@ -6,8 +6,37 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, beforeEach, describe, it } from 'node:test'
-import { BINDINGS, generateSharedInputs, readSharedPaths, WEB, MANIFEST } from './shared-inputs.mjs'
+import { afterEach, beforeEach, describe, it as nodeIt } from 'node:test'
+
+const shardSpec = process.env.SHARED_INPUTS_SHARD
+let shardPart = 0
+let shardTotal = 1
+if (shardSpec) {
+  const match = /^([1-9][0-9]*)\/([1-9][0-9]*)$/.exec(shardSpec)
+  if (!match) throw Error('Invalid SHARED_INPUTS_SHARD: ' + shardSpec)
+  shardPart = Number(match[1]) - 1
+  shardTotal = Number(match[2])
+  if (shardPart >= shardTotal) throw Error('Invalid SHARED_INPUTS_SHARD: ' + shardSpec)
+}
+let testIndex = 0
+const it =
+  shardTotal === 1
+    ? nodeIt
+    : Object.assign(
+        (name, ...rest) => {
+          const index = testIndex++
+          if (index % shardTotal === shardPart) return nodeIt(name, ...rest)
+        },
+        { only: nodeIt.only, skip: nodeIt.skip, todo: nodeIt.todo }
+      )
+import {
+  BINDINGS,
+  composedSpecifiers,
+  generateSharedInputs,
+  readSharedPaths,
+  WEB,
+  MANIFEST
+} from './shared-inputs.mjs'
 const here = path.dirname(fileURLToPath(import.meta.url)),
   repository = path.resolve(here, '../../../../..')
 let root, web
@@ -41,7 +70,7 @@ beforeEach(() => {
   web = path.join(root, WEB)
   put('.gitignore', 'node_modules/\n')
   put(WEB + '/package.json', '{"type":"module"}')
-  put(WEB + '/package-lock.json', '{"lockfileVersion":3}')
+  put(WEB + '/pnpm-lock.yaml', "lockfileVersion: '9.0'\n")
   put(WEB + '/scripts/shared-inputs.mjs', readFileSync(path.join(here, 'shared-inputs.mjs')))
   put(
     WEB + '/tsconfig.json',
@@ -861,44 +890,59 @@ describe('the actual compiler and Vite shared-source contract', () => {
     assert(first.files.some((entry) => entry.path === 'library/catalyst-api/nested.css'))
     assert.deepEqual(JSON.parse(await generateSharedInputs({ root })), first)
   })
-  for (const property of ['composes', 'compose-with', 'COMPOSES'])
-    it(
-      'refuses unsupported ' +
-        property +
-        ' through the actual processor without replacing the manifest',
-      async () => {
-        await save()
-        const original = readFileSync(path.join(root, MANIFEST))
-        put(
-          'library/catalyst-api/model.ts',
-          "import './model.module.css';export type Datum={id:number};"
-        )
-        put(
-          'library/catalyst-api/model.module.css',
-          '.model{' +
-            property +
-            ":base from './composed.module.css';background:url('./type-pixel.svg')}"
-        )
-        put('library/catalyst-api/composed.module.css', '.base{color:purple}')
-        git('add', '.')
-        await assert.rejects(
-          generateSharedInputs({ root }),
-          /Unsupported HUD CSS Modules composition/
-        )
-        assert.throws(
-          () =>
-            execFileSync(
-              process.execPath,
-              [path.join(web, 'scripts/shared-inputs.mjs'), '--write'],
-              { cwd: root, stdio: 'pipe' }
-            ),
-          (error) =>
-            error.status === 1 &&
-            error.stderr.toString().includes('Upstream dependency reporting is required')
-        )
-        assert.deepEqual(readFileSync(path.join(root, MANIFEST)), original)
-      }
+  it('records the stylesheet a module composes from as its input', async () => {
+    put(
+      'library/catalyst-api/model.ts',
+      "import './model.module.css';export type Datum={id:number};"
     )
+    put(
+      'library/catalyst-api/model.module.css',
+      ".model{composes:base from './composed.module.css';background:url('./type-pixel.svg')}"
+    )
+    put('library/catalyst-api/composed.module.css', '.base{color:purple}')
+    git('add', '.')
+    const first = await save()
+    assert(first.files.some((entry) => entry.path === 'library/catalyst-api/composed.module.css'))
+    for (const mode of ['production', 'native', 'test'])
+      assert(
+        first.edges.some(
+          (edge) =>
+            edge.from === 'library/catalyst-api/model.module.css' &&
+            edge.to === 'library/catalyst-api/composed.module.css' &&
+            edge.kind === mode + ':composes'
+        ),
+        mode
+      )
+    put('library/catalyst-api/composed.module.css', '.base{color:teal}')
+    git('add', '.')
+    assert.notDeepEqual(JSON.parse(await generateSharedInputs({ root })), first)
+  })
+  it('walks a composed stylesheet for the stylesheets it composes in turn', async () => {
+    put('library/catalyst-api/model.ts', "import './model.module.css';export type Datum={id:number};")
+    put('library/catalyst-api/model.module.css', ".model{composes:base from './composed.module.css'}")
+    put('library/catalyst-api/composed.module.css', ".base{composes:root from './deep.module.css'}")
+    put('library/catalyst-api/deep.module.css', '.root{color:purple}')
+    git('add', '.')
+    const manifest = await save()
+    assert(manifest.files.some((entry) => entry.path === 'library/catalyst-api/deep.module.css'))
+    assert(
+      manifest.edges.some(
+        (edge) =>
+          edge.from === 'library/catalyst-api/composed.module.css' &&
+          edge.to === 'library/catalyst-api/deep.module.css' &&
+          edge.kind === 'production:composes'
+      )
+    )
+  })
+  it('reads composed files outside comments and ignores local and global composition', () => {
+    assert.deepEqual(
+      composedSpecifiers(
+        ".a{composes:x from './b.css';COMPOSES:y z from \"@pkg/t.css\"}/* composes:q from './no.css' */" +
+          '.c{composes:local}.d{compose-with:k from global}'
+      ),
+      ['./b.css', '@pkg/t.css']
+    )
+  })
   for (const change of ['hud', 'new-root', 'config', 'lock'])
     it(
       'loads the actual Vite configuration after a local ' +
@@ -925,7 +969,7 @@ describe('the actual compiler and Vite shared-source contract', () => {
           git('add', WEB + '/src/local-added.ts')
         } else if (change === 'config')
           put(config, readFileSync(path.join(root, config)) + '\n// local resolver edit\n')
-        else put(WEB + '/package-lock.json', '{"lockfileVersion":3,"localChange":true}')
+        else put(WEB + '/pnpm-lock.yaml', "lockfileVersion: '9.0'\nlocalChange: true\n")
         const before = readFileSync(path.join(root, MANIFEST))
         assert.throws(() => readSharedPaths(root), /Stale/)
         assert(readSharedPaths(root, { mode: 'config' }).length > 0)
@@ -1001,7 +1045,7 @@ describe('the actual compiler and Vite shared-source contract', () => {
     git('add', 'library/ui/foundations/index.ts')
     assert.throws(
       () => readSharedPaths(root, { mode: 'config' }),
-      /Missing shared input .*run npm run gen:shared-inputs/
+      /Missing shared input .*run pnpm run gen:shared-inputs/
     )
     const { loadConfigFromFile } = await import(
       pathToFileURL(path.join(web, 'node_modules/vite/dist/node/index.js')).href
@@ -1012,7 +1056,7 @@ describe('the actual compiler and Vite shared-source contract', () => {
         path.join(web, 'vite.config.ts'),
         web
       ),
-      /Missing shared input .*run npm run gen:shared-inputs/
+      /Missing shared input .*run pnpm run gen:shared-inputs/
     )
     assert.throws(
       () =>
@@ -1029,7 +1073,7 @@ describe('the actual compiler and Vite shared-source contract', () => {
         ),
       (error) =>
         error.status === 2 &&
-        error.stderr.toString().includes('npm --prefix ' + WEB + ' run gen:shared-inputs')
+        error.stderr.toString().includes('pnpm --dir ' + WEB + ' run gen:shared-inputs')
     )
     const regenerated = await save()
     assert(regenerated.files.some((entry) => entry.path === 'library/ui/foundations/token-next.ts'))

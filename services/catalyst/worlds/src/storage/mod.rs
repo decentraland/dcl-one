@@ -64,9 +64,9 @@ mod tests;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::shared::routing::{erase, get, post};
 use axum::Router;
 use axum::http::{HeaderMap, Uri};
-use axum::routing::{get, post};
 use sqlx::PgPool;
 
 use crate::auth::eip1654::Eip1654Validator;
@@ -107,10 +107,8 @@ pub struct RawSettings {
     pub authoritative_server_address: Option<String>,
     /// `AUTHORIZED_ADDRESSES`: comma-separated wallets always authorized.
     pub authorized_addresses: String,
-    /// `STORAGE_CACHE_ENABLED` (anything but exactly `false`, unset included,
-    /// enables the process-local cache, as upstream's),
-    /// `STORAGE_CACHE_TTL_SECONDS` (60), `STORAGE_CACHE_MAX` (8000, LRU),
-    /// `STORAGE_CACHE_MAX_VALUE_BYTES` (32768).
+    /// Accepted configuration keys for rolling upgrades. Value reads always use SQL;
+    /// `STORAGE_CACHE_*` cannot enable a process-local authority cache.
     pub storage_cache_enabled: Option<String>,
     pub storage_cache_ttl_seconds: u64,
     pub storage_cache_max: u64,
@@ -252,7 +250,7 @@ impl Settings {
                 enabled: raw.storage_cache_enabled.as_deref() != Some("false"),
                 ttl_seconds: raw.storage_cache_ttl_seconds,
                 max_entries: raw.storage_cache_max,
-                max_value_bytes: raw.storage_cache_max_value_bytes as usize,
+                max_value_bytes: crate::shared::casts::to_usize(raw.storage_cache_max_value_bytes),
             },
             env_limits: NamespaceLimits {
                 max_value_size_bytes: positive(
@@ -547,7 +545,9 @@ fn scene_miss(world: &str, parcel: &str) -> ApiError {
 }
 
 /// `(realm.serverName || realmName)?.toLowerCase()`: a `*.eth` realm is a
-/// world, anything else (padded, `artemis`, absent) Genesis City (`main`);
+/// world, as is a non-world name signed beside a realm URL
+/// (`realm.hostname`) ending in `/world/<name>.eth`; anything else (padded,
+/// `artemis`, absent) Genesis City (`main`);
 /// a non-string realm is upstream's `toLowerCase` TypeError, a 500. The
 /// parcel must match upstream's pattern exactly (no whitespace) and defaults
 /// to `0,0`. A world name or parcel that names no scene here (a malformed
@@ -555,7 +555,17 @@ fn scene_miss(world: &str, parcel: &str) -> ApiError {
 fn derive_scene_target(meta: &SceneAuthMetadata) -> Result<SceneTarget, ApiError> {
     let realm = match meta.realm() {
         None => None,
-        Some(JsValue::String(s)) => Some(s.to_lowercase()),
+        // A world published here signs its stripped realm name beside its
+        // realm URL (`comms::world_identity::signed_realm_name`).
+        Some(JsValue::String(s)) => Some(
+            match meta
+                .realm_url()
+                .and_then(crate::comms::world_identity::realm_url_world)
+            {
+                Some(world) if !s.to_lowercase().ends_with(".eth") => world.key().to_string(),
+                _ => s.to_lowercase(),
+            },
+        ),
         Some(_) => {
             return Err(ApiError::internal(
                 "scene context: the realm name is not a string",
@@ -701,7 +711,7 @@ async fn has_logs_access(
         .await?,
         RealmId::Shared(_) => sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM content.deployments WHERE entity_id = $1 AND deleter_deployment IS NULL \
-             AND CASE WHEN $2 = ANY(worlds.logs_permissions_decoded((entity_metadata -> 'logsPermissions')::text)) \
+             AND CASE WHEN $2 = ANY(worlds.logs_permissions_decoded((entity_metadata -> 'v' -> 'logsPermissions')::text)) \
                  THEN land_authz.scene_collaborators_current($3, $4, $5, entity_pointers, entity_timestamp) \
                  ELSE false END)",
         )
@@ -807,6 +817,8 @@ async fn authorize(
         match has_scene_permission(state, target, deployment, signer).await {
             Ok(true) => return Ok(()),
             Ok(false) => {}
+            // The land-authz index not being published is no failed lookup.
+            Err(e @ ApiError::Unavailable(_)) => return Err(e),
             Err(e) => {
                 tracing::warn!(world = target.realm.storage_realm(), error = %e, "world storage: unable to verify world permissions");
                 return Err(ApiError::not_authorized(FAILED_TO_VERIFY_MSG));
@@ -897,10 +909,11 @@ async fn resolve_and_authorize(
     })
 }
 
-/// The old route table (`api_router` plus `/ping`), to nest under
-/// `/world-storage` (the old gateway location, which stripped the prefix and
-/// set `x-original-path`) with the content routes' CORS guard and the query
-/// half of their NUL guard.
+/// The old route table (`api_router`, `/ping` and the `/health/*` status
+/// checks), to nest under `/world-storage` (the old gateway location, which
+/// stripped the prefix and set `x-original-path`) with the query half of the
+/// content routes' NUL guard, and CORS for any origin without credentials
+/// (signed fetch carries its auth in headers).
 pub fn router(state: SharedState) -> Router {
     let largest_value = [
         state.settings.world_limits,
@@ -926,47 +939,51 @@ pub fn router(state: SharedState) -> Router {
         .route("/usage/env", get(handlers::usage_env))
         .route(
             "/values",
-            get(handlers::world_list).delete(handlers::world_clear),
+            get(handlers::world_list).delete(erase(handlers::world_clear)),
         )
         .route(
             "/values/{key}",
             get(handlers::world_get)
-                .put(handlers::world_upsert)
-                .delete(handlers::world_delete),
+                .put(erase(handlers::world_upsert))
+                .delete(erase(handlers::world_delete)),
         )
         .route(
             "/players",
-            get(handlers::players_list).delete(handlers::players_clear_all),
+            get(handlers::players_list).delete(erase(handlers::players_clear_all)),
         )
         .route(
             "/players/{player_address}/values",
-            get(handlers::player_list).delete(handlers::player_clear),
+            get(handlers::player_list).delete(erase(handlers::player_clear)),
         )
         .route(
             "/players/{player_address}/values/{key}",
             get(handlers::player_get)
-                .put(handlers::player_upsert)
-                .delete(handlers::player_delete),
+                .put(erase(handlers::player_upsert))
+                .delete(erase(handlers::player_delete)),
         )
         .route(
             "/env",
-            get(handlers::env_list_keys).delete(handlers::env_clear),
+            get(handlers::env_list_keys).delete(erase(handlers::env_clear)),
         )
         .route(
             "/env/{key}",
             get(handlers::env_get)
-                .put(handlers::env_upsert)
-                .delete(handlers::env_delete),
+                .put(erase(handlers::env_upsert))
+                .delete(erase(handlers::env_delete)),
         )
         .layer(axum::extract::DefaultBodyLimit::max(body_limit))
+        .with_state(state)
+        // The old service's status checks; its component map names the server `server`.
+        .merge(crate::shared::health::status_checks_router_with(
+            crate::shared::health::SERVER_PASS,
+        ))
         // A NUL in a key or player address is the handler's 400, after the
         // credential, as upstream answers it; `validate_key` and
         // `parse_player` keep it from every statement.
         .layer(axum::middleware::from_fn(
             nul_guard::nul_query_guard_middleware,
         ))
-        .layer(axum::middleware::from_fn(cors::cors_middleware))
-        .with_state(state)
+        .layer(axum::middleware::from_fn(cors::cors_without_credentials))
 }
 
 #[cfg(test)]
@@ -1079,6 +1096,30 @@ mod scene_context_tests {
         assert_eq!(t.parcel_raw, "010,-25");
         let t = target(r#"{"parcel":"1,1"}"#).unwrap();
         assert_eq!(t.realm.storage_realm(), GENESIS_CITY_REALM);
+    }
+
+    /// A world published here signs its stripped `/about` realm name beside
+    /// the realm URL `<host>/world/<name>`; a URL without a world keeps Genesis.
+    #[test]
+    fn a_stripped_world_realm_name_reads_as_the_world_its_realm_url_names() {
+        let t = target(
+            r#"{"realm":{"serverName":"pimienta","hostname":"node.example/world/Pimienta.dcl.eth"},"parcel":"0,0"}"#,
+        )
+        .unwrap();
+        assert_eq!(t.realm.storage_realm(), "pimienta.dcl.eth");
+        let t =
+            target(r#"{"realm":{"serverName":"main","hostname":"node.example"},"parcel":"0,0"}"#)
+                .unwrap();
+        assert_eq!(t.realm.storage_realm(), GENESIS_CITY_REALM);
+        let t = target(
+            r#"{"realm":{"serverName":"other.dcl.eth","hostname":"node.example/world/pimienta.dcl.eth"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            t.realm.storage_realm(),
+            "other.dcl.eth",
+            "a signed world name wins"
+        );
     }
 
     #[test]

@@ -3,9 +3,11 @@
 // Its steps: loading, the form, the tip being prepared (the wallet's window), processing (an outcome not yet
 // known), sent (rays, OK) and failed (TRY AGAIN, Contact Support).
 
+import { Button, Spinner } from '@dcl/one-ui'
 import { useState } from 'react'
-import { Avatar, Button, Modal, ModalActions, ModalTitle, Spinner, VerifiedBadge } from '../../design'
+import { ArmedButton, Avatar, Modal, ModalActions, ModalTitle, VerifiedBadge } from '../../design'
 import { MIN_TIP, TIP_AMOUNT, type DonateCreator, type DonateHandlers, type DonateView } from './types'
+import dialog from '../../design/ExplorerDialog.module.css'
 import styles from './DonatePanel.module.css'
 
 const OTHER = -1
@@ -86,10 +88,11 @@ function Form({ view, handlers }: { view: Extract<DonateView, { step: 'form' }>;
     <>
       <ModalTitle
         title={
-          <span className={styles.title}>
+          <span className={dialog.heading}>
             Send a Tip to <span className={styles.scene}>{view.scene}</span>&apos;s Creator
           </span>
         }
+        centered
         onClose={handlers.onClose}
       />
       <div className={styles.body}>
@@ -97,7 +100,7 @@ function Form({ view, handlers }: { view: Extract<DonateView, { step: 'form' }>;
         <div className={styles.balance} data-invalid={tooMuch || undefined}>
           <span className={styles.balanceValue}>{formatBalance(view.balance)}</span>
           <span className={styles.balanceLabel}>{tooMuch ? 'Insufficient MANA' : 'Available'}</span>
-          <Button variant="outline" size="sm" onClick={handlers.onBuyMana}>
+          <Button appearance="hud" variant="outline" size="sm" onClick={handlers.onBuyMana}>
             BUY MANA
           </Button>
         </div>
@@ -147,13 +150,15 @@ function Form({ view, handlers }: { view: Extract<DonateView, { step: 'form' }>;
           </span>
         )}
       </div>
-      <ModalActions>
-        <Button variant="secondary" onClick={handlers.onClose}>
+      <ModalActions equal className={dialog.actions}>
+        <Button appearance="hud" variant="dark" size="dialog" onClick={handlers.onClose}>
           Cancel
         </Button>
-        <Button disabled={!valid} onClick={() => valid && handlers.onSend?.(mana.trim())}>
+        {/* The first suggestion is already picked, so the form opens ready to send: a second click of the press
+            that opened it must not. */}
+        <ArmedButton size="dialog" disabled={!valid} onClick={() => valid && handlers.onSend?.(mana.trim())}>
           SEND TIP
-        </Button>
+        </ArmedButton>
       </ModalActions>
     </>
   )
@@ -164,27 +169,27 @@ export function DonatePanel({ view, handlers }: { view: DonateView; handlers: Do
   switch (view.step) {
     case 'loading':
       return (
-        <Modal ariaLabel={label} width={480}>
-          <ModalTitle title="Send a Tip" onClose={handlers.onClose} />
+        <Modal ariaLabel={label} look="explorer" className={`${dialog.card} ${dialog.noActions}`}>
+          <ModalTitle title={<span className={dialog.heading}>Send a Tip</span>} centered onClose={handlers.onClose} />
           <div className={styles.loading}>
-            <Spinner />
+            <Spinner variant="thin" />
           </div>
         </Modal>
       )
     case 'form':
       return (
-        <Modal ariaLabel={label} width={480}>
+        <Modal ariaLabel={label} look="explorer" className={dialog.card}>
           <Form view={view} handlers={handlers} />
         </Modal>
       )
     case 'sending':
     case 'processing':
       return (
-        <Modal ariaLabel={label} width={480}>
+        <Modal ariaLabel={label} look="explorer" className={dialog.card}>
           <div className={styles.status} role="status">
-            <span className={styles.title}>Preparing {view.amount} MANA Tip for</span>
+            <span className={dialog.heading}>Preparing {view.amount} MANA Tip for</span>
             <Creator creator={view.creator} />
-            {!(view.step === 'processing' && view.final) && <Spinner />}
+            {!(view.step === 'processing' && view.final) && <Spinner variant="thin" />}
             <span className={styles.note}>
               {view.step === 'sending'
                 ? 'A browser window should open for you to confirm this transfer.'
@@ -194,8 +199,8 @@ export function DonatePanel({ view, handlers }: { view: DonateView; handlers: Do
             </span>
           </div>
           {/* Closing while sending cancels before the wallet signs; after, the tip goes on and is watched. */}
-          <ModalActions>
-            <Button variant="secondary" onClick={handlers.onClose}>
+          <ModalActions equal className={dialog.actions}>
+            <Button appearance="hud" variant="dark" size="dialog" onClick={handlers.onClose}>
               CLOSE
             </Button>
           </ModalActions>
@@ -210,20 +215,20 @@ export function DonatePanel({ view, handlers }: { view: DonateView; handlers: Do
             <Avatar src={view.creator.face} name={view.creator.name ?? view.creator.address} color={view.creator.nameColor} size={96} />
             <span className={styles.title}>{view.creator.name ? 'Tip Sent to' : `Tip Sent to ${shortAddress(view.creator.address)}`}</span>
             {view.creator.name && <span className={styles.creatorName}>{view.creator.name}</span>}
-            <Button onClick={handlers.onClose}>OK</Button>
+            <Button appearance="hud" onClick={handlers.onClose}>OK</Button>
           </div>
         </div>
       )
     case 'elsewhere':
       return (
-        <Modal ariaLabel={label} width={480}>
+        <Modal ariaLabel={label} look="explorer" className={dialog.card}>
           <div className={styles.status} role="status">
-            <span className={styles.title}>A tip is in progress in another tab</span>
-            <Spinner />
+            <span className={dialog.heading}>A tip is in progress in another tab</span>
+            <Spinner variant="thin" />
             <span className={styles.note}>This panel continues once it finishes. You can close it meanwhile.</span>
           </div>
-          <ModalActions>
-            <Button variant="secondary" onClick={handlers.onClose}>
+          <ModalActions equal className={dialog.actions}>
+            <Button appearance="hud" variant="dark" size="dialog" onClick={handlers.onClose}>
               CLOSE
             </Button>
           </ModalActions>
@@ -231,19 +236,21 @@ export function DonatePanel({ view, handlers }: { view: DonateView; handlers: Do
       )
     case 'failed':
       return (
-        <Modal ariaLabel="Something Went Wrong" width={420} role="alertdialog">
-          <ModalTitle title="Something Went Wrong" onClose={handlers.onClose} />
-          <div className={styles.body}>
+        <Modal ariaLabel="Something Went Wrong" look="explorer" className={dialog.card} role="alertdialog">
+          <ModalTitle title={<span className={dialog.heading}>Something Went Wrong</span>} centered onClose={handlers.onClose} />
+          <div className={`${styles.body} ${styles.message}`}>
             <p className={styles.note}>Your tip wasn&apos;t delivered. Please try again or contact Support.</p>
             <button type="button" className={styles.link} onClick={handlers.onSupport}>
               Contact Support
             </button>
           </div>
-          <ModalActions>
-            <Button variant="secondary" onClick={handlers.onClose}>
+          <ModalActions equal className={dialog.actions}>
+            <Button appearance="hud" variant="dark" size="dialog" onClick={handlers.onClose}>
               CLOSE
             </Button>
-            <Button onClick={handlers.onRetry}>TRY AGAIN</Button>
+            <Button appearance="hud" size="dialog" onClick={handlers.onRetry}>
+              TRY AGAIN
+            </Button>
           </ModalActions>
         </Modal>
       )

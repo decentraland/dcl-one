@@ -1,0 +1,259 @@
+.HomePage .HomeContent {
+  padding: 0 98px 64px 98px;
+  display: flex;
+  flex-direction: column;
+}
+
+.HomePage .HomeTitle.HomeTitle {
+  margin-bottom: 40px;
+  font-weight: 700;
+}
+
+/* Rows ------------------------------------------------------------------ */
+
+.HomePage .HomeRow {
+  margin-bottom: 48px;
+}
+
+.HomePage .HomeRowHeader {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.HomePage .HomeRowHeader.Clickable {
+  cursor: pointer;
+}
+
+.HomePage .HomeRowTitle.HomeRowTitle {
+  font-weight: 700;
+}
+
+.HomePage .HomeRowChevron {
+  color: var(--dcl);
+  transition: transform 0.15s ease;
+}
+
+.HomePage .HomeRowHeader.Clickable:hover .HomeRowChevron {
+  transform: translateX(3px);
+}
+
+.HomePage .HomeRowDescription {
+  margin: 4px 0 0 0;
+  color: var(--text-on-secondary);
+  font-size: 14px;
+}
+
+/* Cards ----------------------------------------------------------------- */
+
+.HomePage .HomeCardList {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 20px;
+  margin-top: 16px;
+}
+
+/* Figma scene-card, template-card and learn-video-card: a thumbnail above a 110px text block.
+   The doc cards (learn-and-more-card) put a 48px icon in its place. */
+.HomePage .HomeCard {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  overflow: hidden;
+  background-color: var(--palette-whiteTransparent-faint);
+  cursor: pointer;
+}
+
+/* Figma's inside stroke: drawn over the content so the thumbnail keeps its full size. */
+.HomePage .HomeCard::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--palette-whiteTransparent-subtle);
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.HomePage .HomeCard:hover,
+.HomePage .HomeCard:focus-within {
+  background-color: var(--palette-whiteTransparent-soft);
+}
+
+.HomePage .HomeCard:hover::after,
+.HomePage .HomeCard:focus-within::after {
+  border-color: transparent;
+}
+
+.HomePage .HomeCardThumbnail {
+  position: relative;
+  aspect-ratio: 416 / 273;
+  border-radius: 16px;
+  overflow: hidden;
+  background-color: var(--darker-gray);
+}
+
+.HomePage .HomeCardThumbnail video,
+.HomePage .HomeCardImage {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background-size: cover;
+  background-position: center;
+}
+
+.HomePage .HomeCard.Doc {
+  height: 210px;
+}
+
+.HomePage .HomeCardIcon {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  padding: 20px;
+}
+
+.HomePage .HomeCardIcon svg {
+  font-size: 48px;
+  fill: url(#HomeDocIconGradient);
+}
+
+.HomePage .HomeDocIconGradient {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+
+.HomePage .HomeDocIconGradient stop:first-child {
+  stop-color: var(--brand);
+}
+
+.HomePage .HomeDocIconGradient stop:last-child {
+  stop-color: var(--lavender);
+}
+
+.HomePage .HomeCardInfo {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  flex-shrink: 0;
+  gap: 10px;
+  box-sizing: border-box;
+  height: 110px;
+  padding: 20px;
+}
+
+.HomePage .HomeCardTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 24px;
+}
+
+.HomePage .HomeCardTitle.HomeCardTitle {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--palette-neutral-softWhite);
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* The code button shows while the card is hovered or focused. */
+.HomePage .HomeCardAction.HomeCardAction {
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  padding: 7px;
+  border-radius: 12px;
+  color: var(--palette-neutral-softWhite);
+  font-size: 26px;
+  opacity: 0;
+}
+
+.HomePage .HomeCard:hover .HomeCardAction,
+.HomePage .HomeCard:focus-within .HomeCardAction {
+  opacity: 1;
+}
+
+.HomePage .HomeCardAction.HomeCardAction:hover {
+  background-color: var(--palette-whiteTransparent-subtle);
+}
+
+.HomePage .HomeCardExternal.HomeCardExternal {
+  flex-shrink: 0;
+  color: var(--dcl-silver);
+  font-size: 24px;
+}
+
+.HomePage .HomeCardDescription {
+  margin: 0;
+  overflow: hidden;
+  color: var(--dcl-silver);
+  font-size: 0.875rem;
+  line-height: 20px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.HomePage .HomeCardMeta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 0;
+  color: var(--dcl-silver);
+  font-size: 0.875rem;
+  line-height: 20px;
+}
+
+.HomePage .ParcelIcon {
+  width: 16px;
+  height: 16px;
+  display: inline-block;
+  background-color: currentColor;
+  mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M3 3h8v8H3zM13 3h8v8h-8zM3 13h8v8H3zM13 13h8v8h-8z'/></svg>")
+    no-repeat center / contain;
+}
+
+/* Learn tabs ------------------------------------------------------------ */
+
+.HomePage .LearnTabs {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.HomePage .LearnTab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: 20px;
+  border: 1px solid var(--transparent-gray-light);
+  background: transparent;
+  color: var(--text-on-secondary);
+  font-family: var(--font-family);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.HomePage .LearnTab:hover {
+  background-color: var(--transparent-gray-dark);
+  color: var(--text);
+}
+
+.HomePage .LearnTab.active {
+  background-color: var(--card);
+  border-color: transparent;
+  color: var(--text);
+}

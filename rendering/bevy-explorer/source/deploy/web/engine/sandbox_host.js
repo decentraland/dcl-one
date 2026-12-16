@@ -2,6 +2,11 @@
 // memory, and the kill escalation. The page functions `spawn_and_init_sandbox` and
 // `terminate_sandbox` (crates/dcl_wasm) are `spawn` and `terminate` of the host made here.
 
+import { createSceneRoutes } from "./scene_fetch.js";
+
+// the node's routing map for the scenes' third-party requests, read once for every worker
+const sceneRoutes = createSceneRoutes(self.fetch.bind(self));
+
 // the scene runtime every sandbox worker runs its scene on, compiled once for all of them; a
 // failed fetch or compile isn't kept, so the next spawn tries again
 let sceneRuntimeModule;
@@ -13,13 +18,56 @@ const compileSceneRuntime = () =>
     throw e;
   }));
 
+// The interpreter guest (scene-runtime/js-guest) that javascript scenes run in, the system scene
+// too, compiled once for every worker. A host made with `sceneJs` runs them in the worker's own
+// javascript engine instead, where the browser's debugger can step through a scene, and fetches
+// none of this.
+let interpreterModule;
+const compileInterpreter = () =>
+  (interpreterModule ??= WebAssembly.compileStreaming(
+    fetch(new URL("./pkg-guest/js_guest.wasm", import.meta.url))
+  ).catch((e) => {
+    interpreterModule = undefined;
+    throw e;
+  }));
+
+// A scene's javascript is first rewritten onto the guest's native core (scene_rewrite.js), where
+// it is of an SDK the rewrite knows. What that needs is fetched once: its module, its tables as
+// one text, and the library it puts in.
+let rewriterLoaded;
+const loadRewriter = () => {
+  const text = async (name) => {
+    const response = await fetch(new URL(`./pkg-rewrite/${name}`, import.meta.url));
+    if (!response.ok) throw new Error(`pkg-rewrite/${name}: ${response.status}`);
+    return response.text();
+  };
+  return (rewriterLoaded ??= Promise.all([
+    WebAssembly.compileStreaming(
+      fetch(new URL("./pkg-rewrite/scene_rewrite.wasm", import.meta.url))
+    ),
+    text("tables.txt"),
+    text("library.js"),
+  ])
+    .then(([module, tables, library]) => ({ module, tables, library }))
+    .catch((e) => {
+      rewriterLoaded = undefined;
+      throw e;
+    }));
+};
+
 /**
  * @param {{ compiledModule: WebAssembly.Module, sharedMemory: WebAssembly.Memory,
  *           bridgeSession?: string, onWorkerCrash: (e: ErrorEvent) => void,
- *           role?: "server" }} engine
+ *           onScenePolicyMissing?: (message: string) => void, role?: "server",
+ *           sceneJs?: boolean }} engine
+ *   `sceneJs`: run javascript scenes in the worker's own engine, not the interpreter guest (the
+ *   host page's `sceneJs` switch, which it puts to the user first)
  * @returns {{ spawn: () => Promise<void>, terminate: (sceneId: bigint) => void }}
  */
-export function createSandboxHost({ compiledModule, sharedMemory, bridgeSession, onWorkerCrash, role }) {
+export function createSandboxHost({
+  compiledModule, sharedMemory, bridgeSession, onWorkerCrash, onScenePolicyMissing, role, sceneJs,
+}) {
+  let policyFailureReported = false;
   // Live sandbox workers by scene id (BigInt), for kill escalation — see terminate_sandbox.
   // Entries are added on SCENE_READY (a worker reports which scene it popped from the shared
   // queue) and removed on SHUTDOWN_COMPLETE (the worker's dying ack, posted on every exit
@@ -108,15 +156,22 @@ export function createSandboxHost({ compiledModule, sharedMemory, bridgeSession,
   // to the engine through an engine-module instance with no glue (crates/dcl_wasm/src/inner/relay.rs).
   const spawnAndInit = async () => {
     let sceneModule;
+    let interpreter;
+    let rewriter;
     // the engine waits on this for its queued scene, so keep trying rather than fail it
     while (!sceneModule) {
       try {
+        if (!sceneJs) {
+          interpreter = await compileInterpreter();
+          rewriter = await loadRewriter();
+        }
         sceneModule = await compileSceneRuntime();
       } catch (e) {
         console.error("[Main JS] scene runtime failed to load; retrying", e);
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
     }
+    const routes = await sceneRoutes();
     var timeoutId;
     return new Promise((resolve, _reject) => {
       // The BUNDLE, not sandbox_worker.js. Scene code shares this worker's realm, and any
@@ -147,7 +202,9 @@ export function createSandboxHost({ compiledModule, sharedMemory, bridgeSession,
       // messages), so every message the worker script posts carries killToken — a per-worker
       // secret held in the worker's module scope, where scene code can't see it — and anything
       // without it is dropped as a forgery.
-      const spawn = () => {
+      const serviceWorkers = navigator.serviceWorker;
+      const spawn = (retryIfPolicyMissing) => {
+        const controller = serviceWorkers?.controller;
         const sandboxWorker = new Worker(sandboxWorkerPath, { type: "module" });
         sandboxWorker.onerror = onWorkerCrash;
         const killToken = crypto.randomUUID();
@@ -167,6 +224,10 @@ export function createSandboxHost({ compiledModule, sharedMemory, bridgeSession,
             killToken,
             shutdownToken,
             sceneModule,
+            interpreterModule: interpreter,
+            rewriter,
+            sceneRoutes: routes,
+            retryIfPolicyMissing,
           },
         });
         let warnedForgery = false;
@@ -187,7 +248,22 @@ export function createSandboxHost({ compiledModule, sharedMemory, bridgeSession,
             // The failed worker closes itself; this replaces it, wired the same way.
             sandboxWorker.onmessage = null;
             console.log("[Main JS] Sandbox init failed; retrying");
-            spawn();
+            spawn(retryIfPolicyMissing);
+          }
+          if (workerEvent.data.type === "POLICY_RETRY") {
+            sandboxWorker.onmessage = null;
+            const retry = () => {
+              clearTimeout(timer);
+              serviceWorkers.removeEventListener("controllerchange", retry);
+              spawn(false);
+            };
+            const timer = setTimeout(retry, 5000);
+            serviceWorkers.addEventListener("controllerchange", retry);
+            if (serviceWorkers.controller !== controller) retry();
+          }
+          if (workerEvent.data.type === "POLICY_MISSING" && !policyFailureReported) {
+            policyFailureReported = true;
+            onScenePolicyMissing?.("The scene security policy is unavailable. Reload the page to try again.");
           }
           if (workerEvent.data.type === "SCENE_READY") {
             console.debug(`[Main JS] sandbox worker running scene ${workerEvent.data.sceneId}`);
@@ -206,6 +282,9 @@ export function createSandboxHost({ compiledModule, sharedMemory, bridgeSession,
             const entry = sandboxWorkers.get(sid);
             if (entry && entry.worker === sandboxWorker) {
               console.debug(`[Main JS] scene ${sid} worker exited cleanly`);
+              // No timer means terminate hasn't arrived yet. Remember exits from a
+              // scene error, graceful end or early kill flag for that late request.
+              if (entry.timer === undefined) completedScenes.add(sid);
               clearTimeout(entry.timer);
               sandboxWorkers.delete(sid);
             } else if (sid !== undefined && !pendingKills.delete(sid)) {
@@ -218,7 +297,7 @@ export function createSandboxHost({ compiledModule, sharedMemory, bridgeSession,
           }
         };
       };
-      spawn();
+      spawn(Boolean(serviceWorkers));
     }).finally(() => {
       clearTimeout(timeoutId);
     });

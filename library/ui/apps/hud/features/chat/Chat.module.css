@@ -4,22 +4,41 @@
    the engine's per-frame main-thread work. */
 .root {
   position: fixed;
-  left: 56px;
-  bottom: 5px;
+  left: calc(56px * var(--ui-scale));
+  /* 12px off the screen's bottom, as unity-explorer's main UI places the chat */
+  bottom: calc(12px * var(--ui-scale));
   z-index: var(--z-hud);
   display: flex;
   flex-direction: column;
-  width: 356px;
+  /* 400 wide: the 356px column and a 44px strip on its right, which holds the heart button and,
+     with DM or community tabs, the conversation rail. */
+  width: 400px;
+  --strip: 44px;
   font-family: var(--font-family);
   transform: scale(var(--ui-scale)) translateZ(0);
   transform-origin: bottom left;
   contain: layout paint;
+  /* The alphas of the chat's layers over the world. */
+  --chat-focus: rgba(0, 0, 0, 0.4);
+  --chat-head: rgba(0, 0, 0, 0.62);
+  --chat-bubble: rgba(0, 0, 0, 0.651);
+  --chat-day: rgba(0, 0, 0, 0.518);
+  --chat-input: rgba(0, 0, 0, 0.416);
+  --chat-input-focus: rgba(0, 0, 0, 0.425);
+  --chat-members: rgba(0, 0, 0, 0.418);
+  --chat-members-head: rgba(0, 0, 0, 0.851);
+  --chat-strip: rgba(71, 71, 71, 0.537);
+}
+.active {
+  --chat-bubble: rgba(0, 0, 0, 0.68);
+  --chat-day: rgba(0, 0, 0, 0.533);
 }
 
 .open {
-  /* The 738px shared area less the voice chat panel above it (46px by default; the panel
-     publishes its height as --voice-dock, VoiceChatPanel.tsx) and a 3px gap. */
-  height: calc(735px - var(--voice-dock, 46px));
+  /* The 643px shared area less the voice chat panel above it (46px by default; the panel
+     publishes its height as --voice-dock, VoiceChatPanel.tsx) and a 3px gap. Its top stays under
+     the minimap's Night/Day footer on a 1080px-tall screen, as unity-explorer's. */
+  height: calc(640px - var(--voice-dock, 46px));
 }
 /* With DM tabs the conversation rail sits on the panel's right, inside its outline: the column
    keeps its width and place, so the collapsed input does not move, and squares its corners
@@ -28,13 +47,13 @@
   flex-direction: row;
 }
 .withRail {
-  width: 404px;
+  --strip: 0px;
 }
 .withRail .nav {
   border-radius: var(--r-md) 0 0 0;
 }
 .withRail.open::before {
-  right: 48px;
+  right: 44px;
   border-bottom-right-radius: 0;
 }
 .main {
@@ -49,28 +68,108 @@
   flex-direction: column;
   align-items: center;
   gap: 6px;
-  width: 48px;
+  width: 44px;
   flex: none;
-  padding: 6px 0;
+  padding: 0 0 52px;
   box-sizing: border-box;
-  background: var(--rail-bg);
+  /* the title bar runs over the rail's head; under it the strip is lighter than the column */
+  background: linear-gradient(var(--chat-head) 0 46px, var(--chat-strip) 46px);
   border-radius: 0 var(--r-md) var(--r-md) 0;
-  transition:
-    opacity var(--chat-dur-chrome) var(--ease-outquad),
-    visibility 0s;
+  transition: opacity var(--chat-dur-chrome) var(--ease-outquad);
 }
+/* Idle, the chat's chrome is transparent but stays in the Tab order: focus on one of its controls
+   makes the chat active, which shows it (hidden, the keyboard would pass the title bar's buttons). */
 .open:not(.active) .rail {
   opacity: 0;
-  visibility: hidden;
-  transition:
-    opacity var(--chat-dur-chrome) var(--ease-outquad),
-    visibility 0s var(--chat-dur-chrome);
+  pointer-events: none;
 }
+/* The close button, in the title bar's height, behind the bar's divider. */
 .railHead {
+  position: relative;
   display: flex;
   align-items: center;
-  height: 34px; /* with the rail's padding and gap, Nearby starts under the title bar */
+  justify-content: center;
+  width: 100%;
+  height: 46px;
   flex: none;
+}
+.railHead::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 8px;
+  width: 1px;
+  height: 30px;
+  background: var(--chat-divider);
+}
+/* Nearby and the tabs: the rail's height under its head, down to the heart button's place. It
+   scrolls when it holds more than fits, with no scrollbar: the rail is too narrow for one, and
+   the fading edges and arrows below say where more tabs wait. scrollbar-width is the standard
+   property: a ::-webkit-scrollbar is painted on the main thread, which the engine keeps busy. */
+.railScroll {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  /* ConversationRail.tsx keeps the shown tab this far inside the list's edges (EDGE_FADE) */
+  --rail-fade: 25px;
+  --rail-arrow-inset: 5px;
+}
+/* A list that scrolls one way cuts the other. It is 2px wider than the rail on each side, so the
+   marks that hang off a tab's corners (its close button, its mention mark's ring) are drawn as
+   far as they were, and the list has nothing to scroll sideways. */
+.railList {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  width: calc(100% + 4px);
+  height: 100%;
+  margin: 0 -2px;
+  padding: 0 2px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+/* An edge with tabs past it fades; an edge the list ends at does not, so a tab at rest is never
+   dimmed. */
+.railScroll[data-more-up] .railList {
+  mask-image: linear-gradient(transparent, var(--black) var(--rail-fade));
+}
+.railScroll[data-more-down] .railList {
+  mask-image: linear-gradient(var(--black) calc(100% - var(--rail-fade)), transparent);
+}
+.railScroll[data-more-up][data-more-down] .railList {
+  mask-image: linear-gradient(transparent, var(--black) var(--rail-fade), var(--black) calc(100% - var(--rail-fade)), transparent);
+}
+/* The arrow at an edge with tabs past it, centred on the rail and shown while the pointer is on
+   it. Both draw the chat's left arrow, turned. */
+.railScrollBtn {
+  position: absolute;
+  inset-inline: 0;
+  display: flex;
+  width: fit-content;
+  margin-inline: auto;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--chat-dur-chrome) var(--ease-outquad);
+}
+.rail:hover .railScrollBtn {
+  opacity: 1;
+  pointer-events: auto;
+}
+.railScrollUp {
+  top: var(--rail-arrow-inset);
+  transform: rotate(90deg);
+}
+.railScrollDown {
+  bottom: var(--rail-arrow-inset);
+  transform: rotate(-90deg);
+}
+/* A tab's name is drawn on the page's body, over the chat. */
+.railTip {
+  --z-overlay: calc(var(--z-hud) + 1);
 }
 .railTab {
   position: relative;
@@ -92,18 +191,14 @@
 .railBtn:hover {
   background: var(--white-10);
 }
-.railActive .railBtn,
-.railBtn.railActive {
-  background: var(--rail-selected);
-}
 /* The shown conversation is marked by a bar on the rail's edge, as in unity-explorer. */
 .railActive .railBtn::before,
 .railBtn.railActive::before {
   content: '';
   position: absolute;
-  left: -4px;
-  top: 10px;
-  bottom: 10px;
+  left: -2px;
+  top: 0;
+  bottom: 0;
   width: 2px;
   border-radius: 1px;
   background: var(--white);
@@ -181,6 +276,18 @@
   cursor: pointer;
   text-align: left;
 }
+/* the community's thumbnail and name: a bare clear Button laid out as the title */
+.communityTitle {
+  flex: 0 1 auto;
+  justify-content: flex-start;
+  padding: 0 6px 0 0;
+}
+.communityTitle[aria-expanded='true'] {
+  background: var(--tint-clear-hover);
+}
+.communityTitle[aria-expanded='true']:active:not(:disabled) {
+  background: var(--tint-clear-press);
+}
 .dmNames {
   display: flex;
   flex-direction: column;
@@ -250,16 +357,11 @@
   flex: none;
 }
 .nav {
-  transition:
-    opacity var(--chat-dur-chrome) var(--ease-outquad),
-    visibility 0s;
+  transition: opacity var(--chat-dur-chrome) var(--ease-outquad);
 }
 .open:not(.active) .nav {
   opacity: 0;
-  visibility: hidden;
-  transition:
-    opacity var(--chat-dur-chrome) var(--ease-outquad),
-    visibility 0s var(--chat-dur-chrome);
+  pointer-events: none;
 }
 .navLeft {
   display: flex;
@@ -291,12 +393,31 @@
   padding: 7px 8px 7px 6px;
   font-size: var(--type-13);
 }
-.navDivider {
-  width: 1px;
+/* The options kebab: a narrow black tab. Its menu is a layer on the page (the panel clips its own
+   paint), placed by ConversationMenu over the title bar and scaled as the panel is. */
+.kebab {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
   height: 30px;
-  background: var(--chat-divider);
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: var(--black);
+  color: var(--text);
+  cursor: pointer;
 }
-
+.kebab:hover,
+.kebab[aria-expanded='true'] {
+  background: var(--chat-hover);
+}
+.menuLayer {
+  position: fixed;
+  z-index: calc(var(--z-hud) + 1);
+  transform: scale(var(--ui-scale));
+  transform-origin: top left;
+}
 /* Messages — newest pinned to the bottom. Using margin-top:auto on the first row (not
    justify-content:flex-end, which clips overflowed messages above and breaks scrolling)
    keeps few messages bottom-aligned while staying fully scrollable when they overflow. */
@@ -308,18 +429,14 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  margin: 5px 5px 0;
-  padding: 8px 3px;
+  margin: 5px calc(5px + var(--strip)) 0 5px;
+  padding: 8px 0 17px;
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
   mask-image: linear-gradient(transparent, #000 30px);
 }
 .active .messages {
   scrollbar-color: var(--text) transparent;
-}
-.dim {
-  opacity: 0.4;
-  transition: opacity var(--chat-dur-idle) var(--ease-outquad);
 }
 
 /* Fades out with the title bar while the chat is unfocused. */
@@ -341,8 +458,7 @@
   cursor: pointer;
   transition:
     box-shadow var(--dur-fast) ease,
-    opacity var(--chat-dur-chrome) var(--ease-outquad),
-    visibility 0s;
+    opacity var(--chat-dur-chrome) var(--ease-outquad);
 }
 .streamBanner:hover,
 .streamBanner:focus-visible {
@@ -351,10 +467,7 @@
 }
 .open:not(.active) .streamBanner {
   opacity: 0;
-  visibility: hidden;
-  transition:
-    opacity var(--chat-dur-chrome) var(--ease-outquad),
-    visibility 0s var(--chat-dur-chrome);
+  pointer-events: none;
 }
 .focused .streamBanner {
   transition: none;
@@ -410,7 +523,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 30px;
+  height: 26px;
+  padding-right: 7px;
   flex: none;
 }
 .dayPill {
@@ -420,6 +534,7 @@
   border-radius: var(--r-button);
   background: var(--chat-day);
   font-size: var(--type-12);
+  font-weight: var(--fw-semibold);
   line-height: 12px;
   color: var(--white);
 }
@@ -487,18 +602,26 @@
 }
 .text {
   font-size: var(--type-14);
-  font-weight: var(--fw-semibold);
+  font-weight: var(--fw-regular);
   line-height: 17px;
   color: var(--white);
   overflow-wrap: anywhere;
   /* Preserve newlines so multi-line system messages (/help, /commands) read as a list. */
   white-space: pre-wrap;
 }
+/* <b> and <i> in a message; on a link too, as these outrank the links' own font: inherit. */
+.text .bold {
+  font-weight: var(--fw-bold);
+}
+.text .italic {
+  font-style: italic;
+}
 .time {
   margin-top: 6px;
   font-size: 10px;
+  font-weight: var(--fw-semibold);
   line-height: 12px;
-  color: var(--ink-6);
+  color: var(--ink-45);
 }
 /* By the time: a translation's state (white = translated, grey = original / waiting / failed). The
    icon fits the time's line height, so it never changes the bubble's height. */
@@ -517,12 +640,46 @@ button.translationMark {
 .translationLit {
   color: var(--white);
 }
-/* The header's auto-translate switch, off: a grey glyph (on, it is white on the pressed wash). */
-button.autoTranslateOff {
-  color: var(--ink-6);
+.translationHover {
+  opacity: 0;
 }
-button.autoTranslateOff:hover {
-  color: var(--text);
+.translationHover:hover {
+  color: var(--white);
+}
+.entry:hover .translationHover,
+.translationHover:focus-visible {
+  opacity: 1;
+}
+
+/* A message's options, in the bubble's top right corner. */
+.optionsBtn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 27.5px;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-xs);
+  background: var(--black-40);
+  color: var(--white);
+  cursor: pointer;
+  opacity: 0;
+}
+.optionsBtn:hover {
+  background: var(--chat-pressed);
+}
+.optionsBtn[aria-expanded='true'] {
+  background: var(--chat-hover);
+}
+.entry:hover .optionsBtn,
+.optionsBtn:focus-visible,
+.optionsBtn[aria-expanded='true'] {
+  opacity: 1;
 }
 
 /* A message that @-mentions you: purple bubble inside a 3px ruby→purple rim. */
@@ -587,29 +744,6 @@ button.autoTranslateOff:hover {
   background: url('../../assets/chat/emoji-idle.png') center / contain no-repeat;
   visibility: hidden;
 }
-/* Translate by hand: beside the reaction button, shown on hover. */
-.translateBtn {
-  align-self: center;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  margin: 0 0 0 4px;
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--ink-6);
-  cursor: pointer;
-  visibility: hidden;
-}
-.translateBtn:hover {
-  color: var(--white);
-}
-.entry:hover .translateBtn {
-  visibility: visible;
-}
 .entry:hover .reactBtn,
 .reactBtnOn {
   visibility: visible;
@@ -622,23 +756,15 @@ button.autoTranslateOff:hover {
   background-image: url('../../assets/chat/emoji-selected.png');
 }
 
-/* A reaction pill's tooltip: over the panel, its bottom just above the pill. */
+/* The tip of a reaction pill or a translation icon: the HUD panel's 14px type, over the chat. */
 .pillTip {
-  position: absolute;
-  z-index: 3;
-  max-width: 300px;
-  padding: 8px 12px;
+  --tooltip-pad: 8px 12px;
+  --tooltip-radius: var(--r-md);
+  --tooltip-size: var(--type-14);
+  --tooltip-weight: var(--fw-semibold);
+  --tooltip-line-height: 17px;
   box-sizing: border-box;
-  border-radius: var(--r-md);
-  background: var(--panel);
-  box-shadow: var(--shadow-panel);
-  color: var(--text);
-  font-size: var(--type-14);
-  font-weight: var(--fw-semibold);
-  line-height: 17px;
-  overflow-wrap: anywhere;
-  transform: translateY(-100%);
-  pointer-events: none;
+  --z-overlay: calc(var(--z-hud) + 1);
 }
 
 /* The reaction bar, over the panel just above the react button that opened it. */
@@ -650,13 +776,37 @@ button.autoTranslateOff:hover {
   left: 8px;
   z-index: 2;
   display: flex;
-  align-items: center;
-  gap: 2px;
-  height: 40px;
+  flex-direction: column;
   padding: 0 6px;
   box-sizing: border-box;
   border-radius: var(--r-md);
   background: var(--panel);
+}
+.barRow {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 40px;
+}
+/* The reactions button's bar: 4px above the button and ending where it does, its option over
+   its emoji. */
+.reactionBarAnchored {
+  left: auto;
+  right: 5px;
+  bottom: 47px;
+}
+.barOptions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 32px;
+  padding: 0 4px;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--white-10);
+  color: var(--white);
+  font-size: var(--type-12);
+  font-weight: var(--fw-semibold);
 }
 .barEmoji,
 .barMore {
@@ -716,7 +866,7 @@ button.autoTranslateOff:hover {
    It appears at once, and after reaching the bottom it waits 1s, then fades over 0.5s. */
 .toBottom {
   position: absolute;
-  right: 10px;
+  right: calc(10px + var(--strip));
   bottom: calc(100% + 10px);
   width: 29px;
   height: 37px;
@@ -766,12 +916,15 @@ button.autoTranslateOff:hover {
   z-index: 1;
 }
 
-/* Autocomplete: 340 wide, 4px above the input, growing upward; 7 emoji or 5 people rows before it scrolls. */
-.suggest {
+/* Autocomplete: 340 wide, 4px above the input, growing upward; 7 emoji (EmojiSuggestList) or 5
+   people rows before it scrolls. */
+.suggestAt {
   position: absolute;
   left: 5px;
   bottom: 50px;
   z-index: 1;
+}
+.suggest {
   width: 340px;
   border-radius: var(--r-md);
   background: var(--panel);
@@ -783,9 +936,6 @@ button.autoTranslateOff:hover {
   list-style: none;
   overflow-y: auto;
   scrollbar-width: thin;
-}
-.suggestEmoji .suggestList {
-  max-height: calc(7 * 34px + 16px);
 }
 .suggestPeople .suggestList {
   max-height: calc(5 * 40px + 16px);
@@ -802,12 +952,6 @@ button.autoTranslateOff:hover {
   text-align: left;
   cursor: pointer;
 }
-.suggestEmoji .suggestItem {
-  gap: 11px;
-  height: 34px;
-  padding: 0 11px;
-  border-radius: var(--r-button);
-}
 .suggestPeople .suggestItem {
   gap: 8px;
   height: 40px;
@@ -818,14 +962,6 @@ button.autoTranslateOff:hover {
 .suggestActive {
   background: var(--emoji-hover);
 }
-.suggestGlyph {
-  width: 20px;
-  font-size: 20px;
-  line-height: 1;
-}
-.suggestPeople .suggestName {
-  font-weight: var(--fw-semibold);
-}
 
 /* Input row: 46 tall, the field 40 tall sitting 1px above the bottom, controls inside it. */
 .inputRow {
@@ -833,7 +969,7 @@ button.autoTranslateOff:hover {
   display: flex;
   align-items: flex-end;
   min-height: 46px;
-  padding: 0 5px 6px;
+  padding: 0 calc(5px + var(--strip)) 6px 5px;
   box-sizing: border-box;
   flex: none;
 }
@@ -866,33 +1002,63 @@ button.autoTranslateOff:hover {
   box-shadow: inset 0 0 0 2px var(--white);
 }
 .input::placeholder {
-  color: var(--ink-65);
+  color: var(--ink-6);
+  font-weight: var(--fw-bold);
 }
 
 .ring {
   position: absolute;
-  right: 48px;
+  right: calc(48px + var(--strip));
   bottom: 15px;
   pointer-events: none;
 }
 
+/* Where the shared EmojiButton sits in the input. */
 .emojiBtn {
   position: absolute;
-  right: 15px;
+  right: calc(15px + var(--strip));
+  opacity: 0.65;
   bottom: 15px;
-  width: 22px;
-  height: 22px;
+}
+.emojiBtn:hover,
+.emojiBtn[aria-pressed='true'] {
+  opacity: 1;
+}
+
+/* The reactions button: a 34px disc in the strip, level with the input and tinted as it is. Its
+   place keeps that size while the chat is collapsed and draws no button: the reactions on screen
+   rise from beside it either way. */
+.heart {
+  position: absolute;
+  right: 5px;
+  bottom: 9px;
+  display: flex;
+  width: 34px;
+  height: 34px;
+}
+.heartBtn {
+  width: 100%;
+  height: 100%;
   padding: 0;
-  border: none;
-  cursor: pointer;
-  background: url('../../assets/chat/emoji-idle.png') center / contain no-repeat;
+  background: var(--chat-input);
+  color: var(--red);
+  transition: background-color var(--chat-dur-chrome) var(--ease-outquad);
 }
-.emojiBtn:hover {
-  background-image: url('../../assets/chat/emoji-hover.png');
+.membersOpen .heart,
+.membersOpen .rail {
+  visibility: hidden;
 }
-.emojiOn,
-.emojiOn:hover {
-  background-image: url('../../assets/chat/emoji-selected.png');
+.membersOpen.withRail.open::before {
+  right: 0;
+  border-bottom-right-radius: var(--r-md);
+}
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 /* Members view: covers the panel with its own title bar and list; the feed and input hide under it. */
@@ -928,8 +1094,7 @@ button.autoTranslateOff:hover {
   color: var(--text);
 }
 .countNum {
-  font-size: var(--type-13);
-  font-weight: var(--fw-semibold);
+  font-weight: var(--fw-bold);
   color: var(--white);
 }
 .close {
@@ -1016,6 +1181,7 @@ button.avatarBtn {
 .url {
   color: var(--chat-link);
   text-decoration: none;
+  -webkit-touch-callout: none; /* no long-press link preview: a chat link opens through its prompt */
 }
 .location,
 .mention,

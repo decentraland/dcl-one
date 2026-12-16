@@ -98,13 +98,17 @@ fn size_cell(len: usize) -> (&'static str, String) {
     let human = if len < 1024 {
         format!("{len} B")
     } else if len < 1024 * 1024 {
-        format!("{:.1} KB", len as f64 / 1024.0)
+        format!("{:.1} KB", crate::casts::approx(len as u64) / 1024.0)
     } else {
-        format!("{:.2} MB", len as f64 / (1024.0 * 1024.0))
+        format!(
+            "{:.2} MB",
+            crate::casts::approx(len as u64) / (1024.0 * 1024.0)
+        )
     };
     (sgr, human)
 }
 
+#[allow(clippy::print_stdout, reason = "the CLI writes to the terminal")]
 fn print_file_listing(files: &[(String, String, Vec<u8>)]) {
     let color = ux::stdout_color();
     let name_w = files
@@ -130,6 +134,7 @@ struct Packed {
 }
 
 /// Mint the entity, narrate it, and honour `--entity-out`.
+#[allow(clippy::print_stdout, reason = "the CLI writes to the terminal")]
 fn pack(opts: &DeployOptions, prepared: &Prepared, total_steps: usize) -> Result<Packed> {
     let timestamp = opts.timestamp.unwrap_or_else(now_ms);
     let (entity_id, entity_bytes) = build_entity(prepared, timestamp)?;
@@ -170,6 +175,7 @@ fn validates(opts: &DeployOptions) -> bool {
 /// `Ok` is what was published, its message the upload's outcome line. A
 /// programmatic run also prints the final deployment state as one JSON line,
 /// whatever ended it.
+#[allow(clippy::print_stdout, reason = "the CLI writes to the terminal")]
 pub async fn deploy(opts: &DeployOptions) -> Result<Published> {
     let outcome = publish(opts).await;
     if opts.programmatic {
@@ -200,7 +206,11 @@ async fn publish(opts: &DeployOptions) -> Result<Published> {
 
     if opts.dry_run {
         build_unless_skipped(opts).await?;
-        let packed = pack(opts, &super::prepare_checked(&project, validate)?, 1)?;
+        let textures =
+            crate::textures::stage_for_deploy(&project.root, opts.textures, opts.quiet).await?;
+        let prepared = super::prepare_checked(&project, validate)?;
+        drop(textures);
+        let packed = pack(opts, &prepared, 1)?;
         tracing::info!("dry run — not uploading");
         ux::note("dry run \u{2014} entity not uploaded");
         return Ok(Published {
@@ -225,12 +235,16 @@ async fn publish(opts: &DeployOptions) -> Result<Published> {
     };
 
     build_unless_skipped(opts).await?;
+    let textures =
+        crate::textures::stage_for_deploy(&project.root, opts.textures, opts.quiet).await?;
     let prepared = {
         let project = project.clone();
         tokio::task::spawn_blocking(move || super::prepare_checked(&project, validate))
             .await
             .context("preparing the payload")??
     };
+    // the payload's bytes are read: the preview's overlay goes back
+    drop(textures);
 
     if headless {
         deploy_headless(opts, prepared, &target, world.as_deref(), needs_delete).await
@@ -420,7 +434,7 @@ async fn deploy_via_linker(
         programmatic: opts.programmatic,
         host: opts.host_signer.clone(),
     };
-    let published = linker::run(dep, lopts).await?;
+    let published = linker::run(dep, lopts, opts.signing).await?;
     steps.done(&published.message);
     if !opts.quiet {
         ux::note(jump_in_url(world.as_deref(), &base));

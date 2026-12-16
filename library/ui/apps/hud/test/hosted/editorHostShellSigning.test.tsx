@@ -23,7 +23,7 @@ const OWNER = '0x' + '1'.repeat(40)
 const EPHEMERAL = '0x' + '2'.repeat(40)
 const identity = {
   ephemeralIdentity: { address: EPHEMERAL, publicKey: '0x04' },
-  expiration: new Date(Date.now() + 60_000).toISOString(),
+  expiration: new Date(Date.now() + 7 * 86_400_000).toISOString(),
   authChain: [
     { type: 'SIGNER', payload: OWNER, signature: '' },
     { type: 'ECDSA_EPHEMERAL', payload: `Ephemeral address: ${EPHEMERAL}`, signature: '0xowner' }
@@ -54,7 +54,7 @@ describe('editor host signing inside the web shell', () => {
     const headers = fetched.mock.lastCall![1]!.headers as Record<string, string>
     const { signer, message } = sign![1] as { signer: string; message: string }
     expect(signer).toBe(EPHEMERAL)
-    expect(message).toBe(['put', '/projects/p1/manifest', headers['x-identity-timestamp'], headers['x-identity-metadata']].join(':').toLowerCase())
+    expect(message).toBe(['put', '/projects/p1/manifest', headers['x-identity-timestamp'], headers['x-identity-metadata']].join(':'))
     expect(JSON.parse(headers['x-identity-auth-chain-2'])).toEqual({ type: 'ECDSA_SIGNED_ENTITY', payload: message, signature: '0xsigned' })
     expect(read.mock.calls.filter(([key]) => String(key).startsWith('single-sign-on-'))).toEqual([])
   })

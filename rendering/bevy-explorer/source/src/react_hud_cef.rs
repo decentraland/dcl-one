@@ -16,7 +16,7 @@
 // ui) skips this plugin entirely — the engine-side ui drives instead.
 //
 // Run (files only, no servers):
-//   cd react-web && npm run bundle:native   # page -> assets/react-hud, scene -> assets/bridge-scene
+//   cd react-web && pnpm run bundle:native   # page -> assets/react-hud, scene -> assets/bridge-scene
 //   cargo run --release --features react-hud-cef --bin decentra-bevy -- --realm <realm>
 // The page loads from cef://localhost/react-hud (the bevy assets dir) and the bridge-scene loads
 // as a file realm from assets/bridge-scene. Override: REACT_HUD_URL (e.g. a vite dev server with
@@ -59,12 +59,18 @@ pub struct ReactHudCefPlugin {
     /// the page skips its post-login places picker for it (parity with ?realm= on web); the native
     /// driver knows the engine is already there, so it keeps the realm rather than re-switching.
     pub server: Option<String>,
+    /// The engine is NOT on `server`: its rule does not trust that realm
+    /// (`DecentralandAppConfig::realm_awaits_consent`), so it holds the world on the home realm.
+    /// Injected as realmHeld=1: the page's launch gate asks about the realm, then travels there.
+    pub realm_held: bool,
     /// An explicit --position, injected as ?position= alongside the realm for consistency with the
     /// web page URL. The page's native path doesn't read it: the engine already spawned there.
     pub position: Option<String>,
     /// --guest: injected into the page URL as ?guest=1, the page's own auto guest-login boot flag
     /// (parity with ?guest=1 on web).
     pub guest: bool,
+    /// --debug-panel: shows the corner launcher through the HUD's debugPanel query switch.
+    pub debug_panel: bool,
     /// --autopilot: injected as ?autopilot, which takes the page through its sign-in and
     /// destination without a person (always as the local guest; a stored login is never used).
     pub autopilot: bool,
@@ -74,8 +80,10 @@ pub struct ReactHudCefPlugin {
 #[derive(Resource)]
 struct ReactHudOptions {
     server: Option<String>,
+    realm_held: bool,
     position: Option<String>,
     guest: bool,
+    debug_panel: bool,
     autopilot: bool,
 }
 
@@ -83,8 +91,10 @@ impl Plugin for ReactHudCefPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(ReactHudOptions {
             server: self.server.clone(),
+            realm_held: self.realm_held,
             position: self.position.clone(),
             guest: self.guest,
+            debug_panel: self.debug_panel,
             autopilot: self.autopilot,
         });
         // Needed to read engine fps for the perf overlay; may already be added by --log-fps/preview.
@@ -96,7 +106,7 @@ impl Plugin for ReactHudCefPlugin {
             JsEmitEventPlugin::<PageEnvelope>::default(),
         ));
         app.add_plugins(automation::HudAutomationPlugin);
-        diagnostics::register(app);
+        app.add_plugins(diagnostics::CefHudDiagnosticsPlugin);
         app.add_systems(Startup, spawn_hud);
         app.add_systems(
             Update,
@@ -133,9 +143,16 @@ struct PageEnvelope(serde_json::Value);
 #[derive(Component)]
 struct HudUiNode;
 
-/// The HUD texture is part of the window, so it is hidden for the frame a photo is read from.
+/// A photo, or a `--world-only` `/screenshot` (one frame or a sequence), is being captured.
+type Capturing = Or<(
+    With<camera_reel::CapturingPhoto>,
+    With<scene_inspector::WorldOnlyCapture>,
+)>;
+
+/// The HUD texture is part of the window, so it is hidden for the frame a photo is read from, and
+/// while a `--world-only` capture runs.
 fn hide_hud_for_photo_capture(
-    capturing: Query<(), With<camera_reel::CapturingPhoto>>,
+    capturing: Query<(), Capturing>,
     mut hud: Query<&mut Visibility, With<HudUiNode>>,
 ) {
     let visibility = if capturing.is_empty() {
@@ -149,7 +166,7 @@ fn hide_hud_for_photo_capture(
 }
 
 #[derive(Resource)]
-struct ReactHudCef {
+pub(crate) struct ReactHudCef {
     hud: Entity,
     image: Handle<Image>,
     // Cursor currently over an opaque HUD pixel (engine world input gated off via Interaction on
@@ -174,13 +191,37 @@ struct ReactHudCef {
     bridge_sender: Option<RpcStreamSender<String>>,
 }
 
+#[cfg(target_os = "linux")]
+impl ReactHudCef {
+    pub(crate) fn hud(&self) -> Entity {
+        self.hud
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(hud: Entity) -> Self {
+        Self {
+            hud,
+            image: Handle::default(),
+            over_ui: false,
+            pending_prev: Vec::new(),
+            pending_login: Vec::new(),
+            pending_code: Vec::new(),
+            pending_console: Vec::new(),
+            prefs: BTreeMap::new(),
+            player_ready_sent: false,
+            page_seen: false,
+            bridge_sender: None,
+        }
+    }
+}
+
 fn react_hud_url() -> Option<String> {
     // explicit override, e.g. a live vite server (REACT_HUD_URL=http://localhost:5173/app.html?native=1)
     // for HMR against the native engine.
     if let Ok(url) = std::env::var("REACT_HUD_URL") {
         return Some(url);
     }
-    // Bundled page (npm run bundle:native → assets/react-hud) served over the cef:// scheme —
+    // Bundled page (pnpm run bundle:native → assets/react-hud) served over the cef:// scheme —
     // dev and prod run the same embedded build, no server. The path check mirrors the bevy
     // asset root: cwd for packaged runs, the checkout for `cargo run` from any directory.
     let mut roots = vec![
@@ -211,7 +252,7 @@ fn spawn_hud(
 ) {
     let Some(mut url) = react_hud_url() else {
         error!(
-            "[react-hud-cef] no HUD page: run `npm run bundle:native` in react-web (or set \
+            "[react-hud-cef] no HUD page: run `pnpm run bundle:native` in react-web (or set \
              REACT_HUD_URL); the app will run without a HUD"
         );
         return;
@@ -221,6 +262,10 @@ fn spawn_hud(
         url.push_str("realm=");
         url.push_str(&urlencoding::encode(server));
     }
+    if options.realm_held {
+        url.push_str(if url.contains('?') { "&" } else { "?" });
+        url.push_str("realmHeld=1");
+    }
     if let Some(position) = &options.position {
         url.push_str(if url.contains('?') { "&" } else { "?" });
         url.push_str("position=");
@@ -229,6 +274,10 @@ fn spawn_hud(
     if options.guest {
         url.push_str(if url.contains('?') { "&" } else { "?" });
         url.push_str("guest=1");
+    }
+    if options.debug_panel {
+        url.push_str(if url.contains('?') { "&" } else { "?" });
+        url.push_str("debugPanel=1");
     }
     if options.autopilot {
         url.push_str(if url.contains('?') { "&" } else { "?" });
@@ -251,6 +300,7 @@ fn spawn_hud(
         url.push_str("&nativeProfileImageBase=");
         url.push_str(&urlencoding::encode(&base));
     }
+    append_gateway(&mut url, common::base_domain::gateway());
     // and so does each explicit service override the HUD has a param for (it resolves its own
     // service urls); a native-only service is not in its table, so it would land in the page's
     // unrecognised-parameter dialog
@@ -381,32 +431,6 @@ fn hud_alpha_at(image: &Image, window_uv: Vec2) -> u8 {
 
 // Click cadence for CEF's click_count (2 = word select, 3 = paragraph select): with no OS window
 // under the webview, multi-click detection is the host's job.
-#[cfg(test)]
-mod hit_tests {
-    use super::*;
-
-    #[test]
-    fn samples_the_painted_pixel_at_fractional_dpi() {
-        // A 2×2 logical viewport at 150% has a 3×3 paint buffer. Only its
-        // bottom-right device pixel covers the world.
-        let mut pixels = vec![0; 3 * 3 * 4];
-        pixels[35] = 255;
-        let image = Image::new(
-            Extent3d {
-                width: 3,
-                height: 3,
-                depth_or_array_layers: 1,
-            },
-            TextureDimension::D2,
-            pixels,
-            TextureFormat::Bgra8UnormSrgb,
-            RenderAssetUsages::all(),
-        );
-        assert_eq!(hud_alpha_at(&image, Vec2::splat(0.75)), 255);
-        assert_eq!(hud_alpha_at(&image, Vec2::splat(0.25)), 0);
-    }
-}
-
 #[derive(Default)]
 struct MultiClick {
     button: Option<MouseButton>,
@@ -422,7 +446,6 @@ struct MultiClick {
 // is no cursor and the engine keeps everything. While a synthetic aim drives the pointer
 // (`/hover_entity`, `/click_entity`), its presses are meant for the aimed entity, not for the page
 // under the OS cursor, so button presses and releases are not forwarded (motion still is).
-#[allow(clippy::too_many_arguments)]
 fn route_mouse(
     state: Option<ResMut<ReactHudCef>>,
     images: Res<Assets<Image>>,
@@ -631,62 +654,65 @@ fn pump_bridge(
     }
 }
 
-// page -> engine: console commands, the bridge-scene pipe, and the fallback login rpcs.
+// page -> engine: console commands, prefs, clipboard (Wayland), the bridge-scene pipe, and the
+// fallback login rpcs.
 fn on_page_envelope(
     trigger: Trigger<PageEnvelope>,
     state: Option<ResMut<ReactHudCef>>,
     mut sys: EventWriter<SystemApi>,
     bridge: Res<SystemBridge>,
+    #[cfg(target_os = "linux")] wayland_windows: Query<(), With<common::structs::WaylandWindow>>,
+    #[cfg(target_os = "linux")] routed_pages: Query<
+        (),
+        With<crate::wayland_clipboard::ClipboardThroughEngine>,
+    >,
     mut commands: Commands,
 ) {
     let Some(mut state) = state else { return };
-    state.page_seen = true;
-    let env = &trigger.event().0;
-    debug!("[react-hud-cef] page -> engine: {env}");
-    // `window.engine_console_command(line)` (the shim's native stand-in for web.rs's wasm export):
-    // dispatched through the SystemBridge channel like on web, answered by pump_streams.
-    if env.get("to").and_then(|t| t.as_str()) == Some("engine")
-        && env.get("kind").and_then(|k| k.as_str()) == Some("consoleCommand")
-    {
-        let id = env.get("id").and_then(|i| i.as_u64()).unwrap_or_default();
-        let line = env.get("line").and_then(|l| l.as_str()).unwrap_or("");
-        let mut parts = line.split_whitespace();
-        let Some(cmd) = parts.next() else {
-            console_reply(
-                &mut commands,
-                state.hud,
-                id,
-                Err("empty command".to_owned()),
-            );
-            return;
-        };
-        let cmd = if cmd.starts_with('/') {
-            cmd.to_owned()
-        } else {
-            format!("/{cmd}")
-        };
-        let (sx, rx) = RpcResultSender::channel();
-        let _ = bridge.sender.send(SystemApi::ConsoleCommand(
-            cmd,
-            parts.map(String::from).collect(),
-            sx,
-        ));
-        state.pending_console.push((id, rx));
+    if trigger.target() != state.hud {
         return;
     }
-    // The page's stored values (react-web lib/prefs): read once before it renders, then written
-    // through one at a time.
-    if env.get("to").and_then(|t| t.as_str()) == Some("engine") {
-        match env.get("kind").and_then(|k| k.as_str()) {
-            Some("prefsLoad") => {
-                commands.trigger_targets(
-                    HostEmitEvent {
-                        id: "prefs".to_string(),
-                        payload: serde_json::to_string(&state.prefs).unwrap(),
-                    },
-                    state.hud,
-                );
+    state.page_seen = true;
+    let env = &trigger.event().0;
+    let is_engine = env.get("to").and_then(|t| t.as_str()) == Some("engine");
+    let engine_kind = is_engine
+        .then(|| env.get("kind").and_then(|k| k.as_str()))
+        .flatten();
+    // Never log clipboard bodies into the session log.
+    if engine_kind == Some("copyToClipboard") {
+        let len = env.get("text").and_then(|t| t.as_str()).map_or(0, str::len);
+        debug!("[react-hud-cef] page -> engine: copyToClipboard ({len} bytes)");
+    } else {
+        debug!("[react-hud-cef] page -> engine: {env}");
+    }
+    if is_engine {
+        match engine_kind {
+            // `window.engine_console_command(line)` (the shim's native stand-in for web.rs's wasm
+            // export): dispatched through the SystemBridge channel like on web, answered by
+            // pump_streams.
+            Some("consoleCommand") => {
+                let id = env.get("id").and_then(|i| i.as_u64()).unwrap_or_default();
+                let line = env.get("line").and_then(|l| l.as_str()).unwrap_or("");
+                let (sx, rx) = RpcResultSender::channel();
+                let _ = bridge
+                    .sender
+                    .send(SystemApi::ConsoleLine(line.to_owned(), sx));
+                state.pending_console.push((id, rx));
             }
+            // The page's stored values (react-web lib/prefs): read once before it renders, then
+            // written through one at a time.
+            Some("prefsLoad") => match serde_json::to_string(&state.prefs) {
+                Ok(payload) => {
+                    commands.trigger_targets(
+                        HostEmitEvent {
+                            id: "prefs".to_string(),
+                            payload,
+                        },
+                        state.hud,
+                    );
+                }
+                Err(e) => error!("[react-hud-cef] failed to serialize prefs: {e}"),
+            },
             Some("prefSet") => {
                 if let (Some(key), Some(value)) = (
                     env.get("key").and_then(|k| k.as_str()),
@@ -694,6 +720,37 @@ fn on_page_envelope(
                 ) {
                     state.prefs.insert(key.to_owned(), value.to_owned());
                     write_prefs(&state.prefs);
+                }
+            }
+            // The HUD's Exit (library/ui/apps/hud features/gate/exitApplication.ts), on the
+            // launch gate as anywhere else: the gate is up before the page has a session, so
+            // the request comes straight from the page and through no scene.
+            Some("quit") => {
+                sys.write(SystemApi::Quit);
+            }
+            // The page names no path: only the folder the download handler saves to is opened.
+            Some("openDownloads") => {
+                if let Some(dir) = cef_offscreen::prelude::downloads_dir() {
+                    if let Err(e) = opener::open(&dir) {
+                        warn!("[react-hud-cef] could not open {}: {e}", dir.display());
+                    }
+                }
+            }
+            #[cfg(target_os = "linux")]
+            Some("engineClipboard") => {
+                crate::wayland_clipboard::handle_engine_clipboard(
+                    state.hud,
+                    !wayland_windows.is_empty(),
+                    routed_pages.contains(state.hud),
+                    &mut commands,
+                );
+            }
+            #[cfg(target_os = "linux")]
+            Some("copyToClipboard")
+                if !wayland_windows.is_empty() && routed_pages.contains(state.hud) =>
+            {
+                if let Some(text) = env.get("text").and_then(|t| t.as_str()) {
+                    crate::wayland_clipboard::copy_to_clipboard(text);
                 }
             }
             _ => {}
@@ -807,10 +864,17 @@ fn read_prefs() -> BTreeMap<String, String> {
 
 fn write_prefs(prefs: &BTreeMap<String, String>) {
     let Some(file) = prefs_file() else { return };
+    let json = match serde_json::to_string(prefs) {
+        Ok(json) => json,
+        Err(e) => {
+            error!("[react-hud-cef] failed to serialize prefs: {e}");
+            return;
+        }
+    };
     if let Some(folder) = file.parent() {
         let _ = std::fs::create_dir_all(folder);
     }
-    if let Err(e) = std::fs::write(&file, serde_json::to_string(prefs).unwrap()) {
+    if let Err(e) = std::fs::write(&file, json) {
         warn!("[react-hud-cef] failed to write {file:?}: {e}");
     }
 }
@@ -983,7 +1047,8 @@ fn push_engine_fps(
 
 // Mirror of web.rs update_text_focus for the CEF page: key forwarding to the webview is
 // unconditional (keyboard.rs in cef_offscreen), so while an ENGINE-side text field holds the
-// keyboard (scene textinput, engine text box) the page must be told to treat keys as typing —
+// keyboard (scene textinput, engine text box) the page must be told to treat keys as typing
+// (the claim also covers press-a-key capture and the HUD's own declared text focus) —
 // otherwise useMenuShortcuts fires HUD panels off the typed letters. The shim writes this to
 // `window.__engineTextFocus`, the same signal boot.js provides on web.
 fn push_text_focus(
@@ -1003,5 +1068,188 @@ fn push_text_focus(
             },
             state.hud,
         );
+    }
+}
+
+/// Append the latched gateway to the HUD url as `gateway=`, url-encoded.
+fn append_gateway(url: &mut String, gateway: Option<&str>) {
+    if let Some(gateway) = gateway {
+        url.push_str(if url.contains('?') { "&" } else { "?" });
+        url.push_str("gateway=");
+        url.push_str(&urlencoding::encode(gateway));
+    }
+}
+
+#[cfg(test)]
+mod hud_url_tests {
+    use super::append_gateway;
+
+    #[test]
+    fn the_hud_url_carries_the_latched_gateway() {
+        let mut url = "file:///hud/index.html?native=1".to_owned();
+        append_gateway(&mut url, Some("https://gateway.decentraland.org"));
+        assert_eq!(
+            url,
+            "file:///hud/index.html?native=1&gateway=https%3A%2F%2Fgateway.decentraland.org"
+        );
+        let mut without = "file:///hud/index.html".to_owned();
+        append_gateway(&mut without, None);
+        assert_eq!(without, "file:///hud/index.html");
+    }
+}
+
+#[cfg(test)]
+mod hit_tests {
+    use super::*;
+
+    #[test]
+    fn samples_the_painted_pixel_at_fractional_dpi() {
+        // A 2×2 logical viewport at 150% has a 3×3 paint buffer. Only its
+        // bottom-right device pixel covers the world.
+        let mut pixels = vec![0; 3 * 3 * 4];
+        pixels[35] = 255;
+        let image = Image::new(
+            Extent3d {
+                width: 3,
+                height: 3,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            pixels,
+            TextureFormat::Bgra8UnormSrgb,
+            RenderAssetUsages::all(),
+        );
+        assert_eq!(hud_alpha_at(&image, Vec2::splat(0.75)), 255);
+        assert_eq!(hud_alpha_at(&image, Vec2::splat(0.25)), 0);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod wayland_clipboard_tests {
+    use super::*;
+    use bevy::winit::RawWinitWindowEvent;
+    use common::structs::CursorLocks;
+    use input_manager::InputPriorities;
+    use system_bridge::SystemBridgePlugin;
+
+    #[derive(Resource, Default)]
+    struct Answers(Vec<String>);
+
+    fn test_app(on_wayland: bool) -> (App, Entity) {
+        let mut bridge_holder = App::new();
+        bridge_holder.add_plugins(SystemBridgePlugin { bare: true });
+        let bridge = bridge_holder
+            .world_mut()
+            .remove_resource::<SystemBridge>()
+            .unwrap();
+
+        let mut app = App::new();
+        app.add_plugins(crate::wayland_clipboard::WaylandClipboardPlugin)
+            .add_event::<SystemApi>()
+            .add_event::<RawWinitWindowEvent>()
+            .init_resource::<InputPriorities>()
+            .init_resource::<CursorLocks>()
+            .init_resource::<Answers>()
+            .insert_resource(bridge)
+            .add_observer(on_page_envelope)
+            .add_observer(
+                |answer: Trigger<HostEmitEvent>, mut answers: ResMut<Answers>| {
+                    answers.0.push(answer.event().id.clone());
+                },
+            );
+        if on_wayland {
+            app.world_mut().spawn(common::structs::WaylandWindow);
+        }
+        let page = app.world_mut().spawn_empty().id();
+        app.insert_resource(ReactHudCef::for_test(page));
+        (app, page)
+    }
+
+    fn page_asks(app: &mut App, target: Entity) {
+        for kind in ["engineClipboard", "paste"] {
+            app.world_mut().trigger_targets(
+                PageEnvelope(serde_json::json!({ "to": "engine", "kind": kind })),
+                target,
+            );
+        }
+        app.update();
+    }
+
+    #[test]
+    fn a_window_that_is_not_on_wayland_hears_no_clipboard_message() {
+        let (mut app, page) = test_app(false);
+        page_asks(&mut app, page);
+        assert!(app.world().resource::<Answers>().0.is_empty());
+        assert!(app
+            .world()
+            .get::<crate::wayland_clipboard::ClipboardThroughEngine>(page)
+            .is_none());
+    }
+
+    #[test]
+    fn a_non_hud_entity_cannot_claim_clipboard_routing() {
+        let (mut app, _hud) = test_app(true);
+        let other = app.world_mut().spawn_empty().id();
+        page_asks(&mut app, other);
+        assert!(app.world().resource::<Answers>().0.is_empty());
+        assert!(app
+            .world()
+            .get::<crate::wayland_clipboard::ClipboardThroughEngine>(other)
+            .is_none());
+    }
+
+    #[test]
+    fn an_early_handshake_before_wayland_registration_is_answered_once_wayland_activates() {
+        let (mut app, page) = test_app(false);
+        page_asks(&mut app, page);
+        assert!(app.world().resource::<Answers>().0.is_empty());
+        assert!(app
+            .world()
+            .get::<crate::wayland_clipboard::ClipboardOfferPending>(page)
+            .is_some());
+
+        app.world_mut().spawn(common::structs::WaylandWindow);
+        app.update();
+        assert_eq!(app.world().resource::<Answers>().0, ["engineClipboard"]);
+        assert!(app
+            .world()
+            .get::<crate::wayland_clipboard::ClipboardThroughEngine>(page)
+            .is_some());
+        assert!(app
+            .world()
+            .get::<crate::wayland_clipboard::ClipboardOfferPending>(page)
+            .is_none());
+    }
+
+    #[test]
+    fn duplicate_engine_clipboard_handshake_preserves_in_flight_paste() {
+        let (mut app, page) = test_app(true);
+        let (_tx, rx) = RpcResultSender::<String>::channel();
+        app.world_mut().entity_mut(page).insert(
+            crate::wayland_clipboard::ClipboardThroughEngine::with_pending_paste_for_test(1, rx),
+        );
+        app.world_mut().trigger_targets(
+            PageEnvelope(serde_json::json!({ "to": "engine", "kind": "engineClipboard" })),
+            page,
+        );
+        app.update();
+        assert_eq!(app.world().resource::<Answers>().0, ["engineClipboard"]);
+        let routed = app
+            .world()
+            .get::<crate::wayland_clipboard::ClipboardThroughEngine>(page)
+            .unwrap();
+        assert!(routed.has_pending_paste_for_test());
+    }
+
+    #[test]
+    fn a_page_gets_the_route_and_never_the_text_by_asking() {
+        let (mut app, page) = test_app(true);
+        page_asks(&mut app, page);
+        assert_eq!(app.world().resource::<Answers>().0, ["engineClipboard"]);
+        let routed = app
+            .world()
+            .get::<crate::wayland_clipboard::ClipboardThroughEngine>(page)
+            .unwrap();
+        assert!(!routed.has_pending_paste_for_test());
     }
 }

@@ -2,7 +2,7 @@ use std::marker::PhantomData;
 
 use bevy::{prelude::*, render::view::RenderLayers};
 use common::{
-    structs::{AudioDecoderError, AudioSettings},
+    structs::{AudioDecoderError, AudioSettings, MicState},
     util::VolumePanning,
 };
 use comms::{
@@ -85,6 +85,8 @@ impl<T> AudioSpawned<T> {
     }
 }
 
+// R14 exception: kira's `stop` writes the command to a lock-free buffer its audio thread reads, a
+// non-blocking signal.
 impl<T> Drop for AudioSpawned<T> {
     fn drop(&mut self) {
         self.handle.stop(Tween::default());
@@ -190,7 +192,6 @@ fn check_foreign_audio_source_still_playing(
     }
 }
 
-#[allow(clippy::type_complexity)]
 fn update_foreign_audio_player_volume(
     mut streams: Query<
         (
@@ -204,6 +205,7 @@ fn update_foreign_audio_player_volume(
     >,
     pan: VolumePanning,
     settings: Res<AudioSettings>,
+    mic_state: Res<MicState>,
     panning_settings: Res<NearbyPanning>,
     mutes: Res<NearbyMutes>,
     time: Res<Time>,
@@ -212,8 +214,8 @@ fn update_foreign_audio_player_volume(
         streams.iter_mut()
     {
         let (volume, panning) =
-            pan.volume_and_panning(emitter_transform.translation(), render_layers);
-        let volume = if mutes.is_muted(player.address) {
+            pan.voice_volume_and_panning(emitter_transform.translation(), render_layers);
+        let volume = if mic_state.scene_blocked() || mutes.is_muted(player.address) {
             0.0
         } else {
             volume * settings.voice()
@@ -235,15 +237,17 @@ fn av_sink_waiting_sound_data<T: AVPlayer>(
     mut audio_manager: NonSendMut<bevy_kira_audio::audio_output::AudioOutput<DefaultBackend>>,
 ) {
     for (entity, mut av_sink) in av_sinks.into_inner() {
-        if let Some(audio_sink) = av_sink.audio_sink_mut() {
-            match audio_sink.sound_data.try_recv() {
-                Ok(sound_data) => start_sound(entity, audio_sink, &mut audio_manager, sound_data),
-                Err(TryRecvError::Disconnected) => {
-                    debug!("Sound data receiver is disconnected.");
-                    commands.entity(entity).try_remove::<WaitingSoundData>();
-                }
-                Err(TryRecvError::Empty) => {}
+        let Some(audio_sink) = av_sink.audio_sink_mut() else {
+            commands.entity(entity).try_remove::<WaitingSoundData>();
+            continue;
+        };
+        match audio_sink.sound_data.try_recv() {
+            Ok(sound_data) => start_sound(entity, audio_sink, &mut audio_manager, sound_data),
+            Err(TryRecvError::Disconnected) => {
+                debug!("Sound data receiver is disconnected.");
+                commands.entity(entity).try_remove::<WaitingSoundData>();
             }
+            Err(TryRecvError::Empty) => {}
         }
     }
 }

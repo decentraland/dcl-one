@@ -1,7 +1,8 @@
 import * as components from '../components'
-import { ColliderLayer, RaycastQueryType, PBRaycastResult } from '../components'
-import { DeepReadonlyObject, Entity, IEngine } from '../engine'
-import { Vector3 } from '../components/generated/pb/decentraland/common/vectors.gen'
+import type { PBRaycastResult, RaycastShape } from '../components'
+import { ColliderLayer, RaycastQueryType } from '../components'
+import type { DeepReadonlyObject, Entity, IEngine } from '../engine'
+import type { Vector3 } from '../components/generated/pb/decentraland/common/vectors.gen'
 import { EntityState } from '../engine/entity'
 
 /**
@@ -26,6 +27,10 @@ export type RaycastSystemOptions = {
   queryType: RaycastQueryType
   continuous?: boolean | undefined
   collisionMask?: number | undefined
+  /** shape to sweep along the ray, default RS_RAY (a point) */
+  shape?: RaycastShape | undefined
+  /** include colliders from other scenes, default false */
+  includeWorld?: boolean | undefined
 }
 
 export type LocalDirectionRaycastSystemOptions = {
@@ -256,6 +261,8 @@ export function createRaycastSystem(engine: IEngine): RaycastSystem {
       raycast.direction = raycastValue.directionRawValue
       raycast.continuous = raycastValue.continuous
       raycast.queryType = raycastValue.queryType
+      raycast.shape = raycastValue.shape
+      raycast.includeWorld = raycastValue.includeWorld
 
       entitiesCallbackResultMap.set(entity, { callback: callback })
     }

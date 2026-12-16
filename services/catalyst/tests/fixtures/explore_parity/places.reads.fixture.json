@@ -538,20 +538,20 @@
     "notes": "`only_highlighted` also lifts `world IS false`, so highlighted world rows would appear too."
   },
   {
-    "id": "places.get_places.only_excluded_from_ranking_ignored", "area": "places",
+    "id": "places.get_places.only_excluded_from_ranking", "area": "places",
     "request": {"method": "GET", "path": "/api/places", "query": {"only_excluded_from_ranking": "true"}},
     "expected": {
       "status": 200, "content_type": "application/json", "body_match": "shape",
       "shape": {
         "envelope": ["total", "ok", "data"], "data_type": "array", "item_keys": "places.$defs.place_row",
-        "invariants": ["data.length <= 100", "every item.world == false", "every item.disabled == false", "total >= 3"]
+        "invariants": ["every item.exclude_from_ranking == true", "every item.world == false", "total == 1"]
       }
     },
     "source": {
-      "kind": "source", "repo": "decentraland/discovery-server@81f0dcae",
-      "refs": ["src/controllers/handlers/get-places-handler.ts:12-34"]
+      "kind": "source", "repo": "decentraland/places@e660fbc2",
+      "refs": ["src/entities/Place/routes/getPlaceList.ts:49-51,83", "src/entities/Place/model.ts:167-170"]
     },
-    "notes": "The discovery server has no `only_excluded_from_ranking` parameter; the list is the default list."
+    "notes": "The places service filters on the flag (gatsby `bool()`); the discovery server has no such parameter, and the places service is the reference for it."
   },
   {
     "id": "places.get_places.owner_filter", "area": "places",
@@ -2819,5 +2819,42 @@
       ]
     },
     "notes": "status() without an extra handler answers `{ok: true, data: {image, version, timestamp}}`; image/version come from the IMAGE env (`events:<ts>` by default) and are not asserted. dcl-one's accepted answer: the router's `status` handler (`explore/src/lib.rs`) adds `catalogue`, `configured_mirrors` and `mirrors`, the node's mirror state (ADR 2026-11-05, 'Supersets kept')."
+  },
+  {
+    "id": "worlds.get_scenes.ok", "area": "places",
+    "request": {"method": "GET", "path": "/api/worlds/{world_id}/scenes"},
+    "expected": {
+      "status": 200, "content_type": "application/json", "body_match": "shape",
+      "shape": {
+        "envelope": ["ok", "data", "total"], "data_type": "array", "item_keys": "places.$defs.place_row",
+        "invariants": [
+          "total == 1", "data.length == 1", "every item.world == true",
+          "every item.world_name == 'harbour.dcl.eth'", "every item.base_position == '0,0'"
+        ]
+      }
+    },
+    "source": {"kind": "accepted", "refs": ["services/catalyst/explore/src/places/world_scenes.rs:343-370"]},
+    "notes": "dcl-one-only world scenes discovery route."
+  },
+  {
+    "id": "worlds.get_scenes.missing", "area": "places",
+    "request": {"method": "GET", "path": "/api/worlds/{world_id}/scenes"},
+    "expected": {
+      "status": 404, "content_type": "application/json",
+      "body": {"ok": false, "error": "Not found world \"{world_id}\"", "code": "not_found"},
+      "body_match": "exact"
+    },
+    "source": {"kind": "accepted", "refs": ["services/catalyst/explore/src/places/world_scenes.rs:285-300"]},
+    "harness": {"world_id": "missing"}
+  },
+  {
+    "id": "worlds.get_scenes.invalid_limit", "area": "places",
+    "request": {"method": "GET", "path": "/api/worlds/{world_id}/scenes", "query": {"limit": "abc"}},
+    "expected": {
+      "status": 400, "content_type": "application/json",
+      "body": {"ok": false, "error": "Invalid limit: expected an integer", "code": "bad_request"},
+      "body_match": "exact"
+    },
+    "source": {"kind": "accepted", "refs": ["services/catalyst/explore/src/places/world_scenes.rs:351-358"]}
   }
 ]

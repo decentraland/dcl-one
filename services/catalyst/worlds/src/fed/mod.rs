@@ -40,9 +40,9 @@ pub mod wire;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::shared::routing::{get, post, put};
 use anyhow::{Context, Result};
 use axum::Router;
-use axum::routing::{get, post, put};
 use sqlx::PgPool;
 
 use crate::jobs::{Jobs, PeriodicCfg};
@@ -119,7 +119,7 @@ impl FedState {
             let state = state.clone();
             async move {
                 let results = state.mirror.poll_all(&state.peers).await;
-                let (mut ok, mut failed) = (0usize, 0usize);
+                let (mut ok, mut failed, mut overtaken) = (0usize, 0usize, 0usize);
                 for (peer, outcome) in &results {
                     match outcome {
                         poll::PollOutcome::Polled(r) => {
@@ -138,9 +138,14 @@ impl FedState {
                             ctx.error(format!("{peer}: {e}"));
                             tracing::warn!(peer = %peer, error = %e, "worlds mirror poll failed");
                         }
+                        // An admin refresh began after this poll and applies
+                        // the peer's listing: not a failure of the job.
+                        poll::PollOutcome::Superseded => overtaken += 1,
                     }
                 }
-                ctx.progress(format!("{ok} peers refreshed, {failed} failed"));
+                ctx.progress(format!(
+                    "{ok} peers refreshed, {failed} failed, {overtaken} left to a later poll"
+                ));
                 Ok(())
             }
         });

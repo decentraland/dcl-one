@@ -1,15 +1,12 @@
-import type { MouseEvent } from 'react'
+import type { MouseEvent, ReactNode } from 'react'
 
-/**
- * The card contract of /places, modeled on `WhatsOnCardData` (home/WhatsOn.tsx). The shared
- * PlaceCard and EventCard from the design system replace the provisional cards behind these slots;
- * the swap touches only the slot files.
- */
 type PlaceCardCreator = {
   name: string
   /** The creator's profile; without it the name is plain text. */
   href?: string
   avatarUrl?: string
+  /** A CSS colour behind the face, the creator's ADR-292 colour; the design's default otherwise. */
+  avatarBackground?: string
   /** Shows the Decentraland logo as the avatar, as source does for the Foundation's scenes. */
   foundation?: boolean
 }
@@ -27,7 +24,7 @@ type PlaceCardData = {
   creator?: PlaceCardCreator
   /** The parcel ("-3,-2") or, for a World, its name. */
   coords?: string
-  world?: boolean
+  rating?: number
   /** Curated by the team (places-api `highlighted`). */
   featured?: boolean
   /** An event is running there now; `liveEventName` titles the LIVE badge. */
@@ -40,16 +37,24 @@ type PlaceCardData = {
 type PlaceCardLabels = { by: string; jumpIn: string; featured: string; live: string }
 
 type PlaceCardHandlers = {
+  renderActions?: (card: PlaceCardData, reached: boolean) => ReactNode
   /** The card's page link was followed; call `preventDefault()` to handle it in place. */
   onOpen?: (card: PlaceCardData, event: MouseEvent<HTMLAnchorElement>) => void
   /** Jump In was activated; call `preventDefault()` to launch another way. */
   onJumpIn?: (card: PlaceCardData, event: MouseEvent<HTMLAnchorElement>) => void
 }
 
-type PlaceCardSlotProps =
+type PlaceCardSlotProps = { listItemClassName?: string } & (
   | ({ skeleton?: false; card: PlaceCardData; labels: PlaceCardLabels } & PlaceCardHandlers)
   /** A loading placeholder with the card's footprint. */
-  | { skeleton: true; card?: never; labels?: never; onOpen?: never; onJumpIn?: never }
+  | {
+      skeleton: true | 'with-actions'
+      card?: never
+      labels?: never
+      onOpen?: never
+      onJumpIn?: never
+    }
+)
 
 export type {
   PlaceCardCreator,

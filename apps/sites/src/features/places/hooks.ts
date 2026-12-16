@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { skipToken, useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 
 import type { AuthIdentity } from "@/data/lib/auth/types";
@@ -19,6 +19,12 @@ import {
 
 import { creatorBatches, type CreatorProfiles } from "./cards";
 
+const subscribeHydration = () => () => {};
+
+export function usePlacesHydrated(): boolean {
+  return useSyncExternalStore(subscribeHydration, () => true, () => false);
+}
+
 /** The Explore all grid, page by page. */
 export function useBrowsePlaces(filters: BrowseFilters, enabled: boolean) {
   const query = useInfiniteQuery({ ...browsePlacesQuery(filters), enabled });
@@ -27,10 +33,10 @@ export function useBrowsePlaces(filters: BrowseFilters, enabled: boolean) {
   return { ...query, rows, pageRows };
 }
 
-/** Live Now: the busiest four from the live feed. Not read while a search collapses the section. */
-export function useLiveRail(enabled: boolean) {
+/** Live Now: the busiest four with at least `minUsers` people. Not read while a search collapses the section. */
+export function useLiveRail(enabled: boolean, minUsers: number) {
   const query = useQuery({ ...liveFeedQuery(), enabled });
-  const rail = useMemo(() => selectLiveRail(query.data?.data ?? []), [query.data]);
+  const rail = useMemo(() => selectLiveRail(query.data?.data ?? [], minUsers), [query.data, minUsers]);
   return { ...query, rail };
 }
 

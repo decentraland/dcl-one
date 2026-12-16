@@ -1,5 +1,7 @@
 import { infiniteQueryOptions, queryOptions, type DehydratedState } from "@tanstack/react-query";
 import { z } from "zod";
+import { REMOTE_FLAG, type RemoteFlag } from "@shop/discovery/lib/rolloutFlags";
+import { postProfileFaces } from "@web-core/catalyst/memberProfiles";
 
 import type { AuthIdentity } from "../../auth/types";
 import { profileFaceUrl } from "../../auth/profile-face-url";
@@ -64,12 +66,14 @@ const memberKey = (account: string, list: MemberList): readonly ["private", stri
 
 export const placesKeys = {
   all: ["places"] as const,
+  browseFeed: ["places", "browse"] as const,
   browse: (filters: BrowseFilters) => ["places", "browse", filters.category, filters.search] as const,
   live: () => ["places", "live"] as const,
   memberIdle: () => ["places", "member-idle"] as const,
   creators: (addresses: readonly string[]) => ["places", "creators", ...addresses] as const,
   favourites: (account: string) => memberKey(account, "favourites"),
   mine: (account: string) => memberKey(account, "mine"),
+  viewer: (account: string | undefined, id: string) => ["private", account?.toLowerCase() ?? null, "places", "viewer", id] as const,
 };
 
 /** The offset after `page`, or undefined once the feed is drained: a short page ends it even when `total` says otherwise. */
@@ -87,7 +91,7 @@ export const browsePlacesQuery = (filters: BrowseFilters) =>
     initialPageParam: 0,
     queryFn: ({ pageParam, signal }) =>
       fetchDestinations(
-        { limit: BROWSE_LIMIT, offset: pageParam || undefined, search: filters.search || undefined, ...categoryParams(filters.category) },
+        { limit: BROWSE_LIMIT, offset: pageParam, search: filters.search || undefined, ...categoryParams(filters.category) },
         { signal },
       ),
     getNextPageParam: (last, _pages, offset) => nextBrowseOffset(last, offset),
@@ -98,7 +102,7 @@ export const liveFeedQuery = () =>
   queryOptions({
     queryKey: placesKeys.live(),
     staleTime: PLACES_STALE_MS,
-    queryFn: ({ signal }) => fetchDestinations({ limit: LIVE_FEED_LIMIT }, { signal }),
+    queryFn: ({ signal }) => fetchDestinations({ limit: LIVE_FEED_LIMIT, offset: 0 }, { signal }),
   });
 
 /** The member's saved places, signed as them; the key names only their account. */
@@ -118,8 +122,24 @@ export const myPlacesQuery = (identity: AuthIdentity) =>
       fetchDestinations({ owner: identity.signer.toLowerCase(), limit: MEMBER_LIMIT, order_by: undefined }, { identity, signal }),
   });
 
+/**
+ * Live Now's head count from the `dapps-places-live-min-user` variant, as production reads it (sites discover.flags.ts
+ * useLiveMinUsers): the payload trimmed, and only a plain non-negative integer counts. Anything else is 0, so the rail
+ * always shows the most active scenes (Genesis Plaza first on a quiet node) instead of an empty section.
+ */
+export function liveMinUsers(variant: string | null | undefined): number {
+  const raw = variant?.trim();
+  return raw !== undefined && /^\d+$/.test(raw) ? Number(raw) : 0;
+}
+
+/** Live Now's head count from a flags reading: the variant counts only while its flag is on. */
+export function liveMinUsersFrom(on: (flag: RemoteFlag) => boolean, variant: (flag: RemoteFlag) => string | null): number {
+  const flag = REMOTE_FLAG.placesLiveMinUsers;
+  return on(flag) ? liveMinUsers(variant(flag)) : 0;
+}
+
 /** The four busiest scenes with at least `minUsers` people, from the live feed. */
-export function selectLiveRail(rows: readonly Destination[], minUsers = 1): Destination[] {
+export function selectLiveRail(rows: readonly Destination[], minUsers = 0): Destination[] {
   return rows
     .filter((place) => !hiddenFromBrowse(place) && (place.user_count ?? 0) >= minUsers)
     .sort((a, b) => (b.user_count ?? 0) - (a.user_count ?? 0))
@@ -140,7 +160,7 @@ export function browsePageRows(pages: readonly DestinationPage[], filters: Brows
 
 const ADDRESS = /^0x[0-9a-f]{40}$/;
 
-/** The wallet a place is credited to: the deployer before the LAND or name owner, and only a wallet-shaped value. */
+/** The wallet a place is credited to: its creator before its owner, and only a wallet-shaped value. */
 export function placeCreatorAddress(place: Pick<Destination, "creator_address" | "owner">): string | undefined {
   for (const value of [place.creator_address, place.owner]) {
     const address = value?.trim().toLowerCase();
@@ -149,7 +169,8 @@ export function placeCreatorAddress(place: Pick<Destination, "creator_address" |
   return undefined;
 }
 
-export type PlaceCreatorProfile = { name: string; avatarUrl?: string };
+/** `claimed` tells the display name (`name#1234` otherwise), which decides the avatar's background colour (ADR-292). */
+export type PlaceCreatorProfile = { name: string; avatarUrl?: string; claimed?: boolean };
 
 const ProfilesEnvelope = z.array(
   z
@@ -159,6 +180,7 @@ const ProfilesEnvelope = z.array(
           .object({
             ethAddress: z.string(),
             name: z.string().optional(),
+            hasClaimedName: z.boolean().optional(),
             avatar: z
               .object({ snapshots: z.object({ face256: z.string().optional() }).passthrough().optional() })
               .passthrough()
@@ -170,26 +192,33 @@ const ProfilesEnvelope = z.array(
     .passthrough(),
 );
 
-/** One `POST /lambdas/profiles` for a batch of creators; an address without a profile is left out. */
+/** One `POST` of the node's profile faces for a batch of creators; an address without a profile is left out. */
 export async function fetchPlaceCreators(addresses: readonly string[], signal?: AbortSignal): Promise<Record<string, PlaceCreatorProfile>> {
   if (!addresses.length) return {};
-  const res = await fetch(`${catalystBase()}/lambdas/profiles`, {
-    method: "POST",
-    headers: { accept: "application/json", "content-type": "application/json" },
-    body: JSON.stringify({ ids: addresses }),
-    signal,
+  const body = await postProfileFaces(async (path) => {
+    const res = await fetch(`${catalystBase()}${path}`, {
+      method: "POST",
+      headers: { accept: "application/json", "content-type": "application/json" },
+      body: JSON.stringify({ ids: addresses }),
+      signal,
+    });
+    if (!res.ok) {
+      // Release the connection before failing: an unread body keeps it busy.
+      await res.body?.cancel().catch(() => undefined);
+      throw Object.assign(new Error(`Profiles returned ${res.status}`), { status: res.status });
+    }
+    return (await res.json()) as unknown;
   });
-  if (!res.ok) {
-    // Release the connection before failing: an unread body keeps it busy.
-    await res.body?.cancel().catch(() => undefined);
-    throw new Error(`Profiles returned ${res.status}`);
-  }
   const out: Record<string, PlaceCreatorProfile> = {};
-  for (const entry of ProfilesEnvelope.parse(await res.json())) {
+  for (const entry of ProfilesEnvelope.parse(body)) {
     const avatar = entry.avatars[0];
     if (!avatar) continue;
     const face = profileFaceUrl(avatar.avatar?.snapshots?.face256);
-    out[avatar.ethAddress.toLowerCase()] = { name: avatar.name ?? "", ...(face ? { avatarUrl: face } : {}) };
+    out[avatar.ethAddress.toLowerCase()] = {
+      name: avatar.name ?? "",
+      ...(face ? { avatarUrl: face } : {}),
+      ...(avatar.hasClaimedName ? { claimed: true } : {}),
+    };
   }
   return out;
 }

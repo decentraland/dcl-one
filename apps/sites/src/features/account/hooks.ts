@@ -12,7 +12,13 @@ import {
 
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import { optOutOfCredits } from "@/data/lib/account/credits";
-import { putEmail, putSubscription, type SubscriptionDetails } from "@/data/lib/account/notifications";
+import {
+  confirmEmail,
+  putEmail,
+  putSubscription,
+  type EmailConfirmation,
+  type SubscriptionDetails,
+} from "@/data/lib/account/notifications";
 import {
   ACCOUNT_STALE_MS,
   accountKeys,
@@ -101,12 +107,21 @@ export function useUpdateSubscription() {
  */
 export function useSetEmail() {
   const client = useQueryClient();
-  return useMutation({
-    mutationFn: ({ identity, email }: { identity: AuthIdentity; email: string }) =>
-      putEmail(identity, email),
+  const subscriptionReadCount = (signer: string) =>
+    client.getQueryState(accountKeys.subscription(signer))?.dataUpdateCount ?? 0;
+  const mutation = useMutation({
+    mutationFn: async ({ identity, email }: { identity: AuthIdentity; email: string }) => {
+      await putEmail(identity, email);
+      // Count reads from acceptance: a concurrent read before the PUT completed cannot confirm it.
+      return subscriptionReadCount(identity.signer);
+    },
     onSuccess: (_result, { identity }) =>
       client.invalidateQueries({ queryKey: accountKeys.subscription(identity.signer) }),
   });
+  return {
+    ...mutation,
+    awaitingRead: mutation.isSuccess && subscriptionReadCount(mutation.variables.identity.signer) === mutation.data,
+  };
 }
 
 export function useCreditsStatus(identity: AuthIdentity | null) {
@@ -124,5 +139,16 @@ export function useOptOutOfCredits() {
     mutationFn: ({ identity }: { identity: AuthIdentity }) => optOutOfCredits(identity),
     onSuccess: (_result, { identity }) =>
       client.invalidateQueries({ queryKey: accountKeys.creditsStatus(identity.signer) }),
+  });
+}
+
+/** Unsigned: the emailed link names the account, which this browser may not be signed in as. */
+export function useConfirmEmail() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (confirmation: EmailConfirmation) =>
+      confirmEmail(confirmation, { signal: AbortSignal.timeout(SUBSCRIPTION_WRITE_TIMEOUT_MS) }),
+    onSuccess: (_result, { address }) =>
+      client.invalidateQueries({ queryKey: accountKeys.subscription(address) }),
   });
 }

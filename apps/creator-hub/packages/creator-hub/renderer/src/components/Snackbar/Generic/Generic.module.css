@@ -1,0 +1,16 @@
+/* A notice with a detail: its mark and close button stay on the first line. */
+.detailed.detailed {
+  align-items: flex-start;
+}
+
+.description {
+  max-height: 120px;
+  margin: 0;
+  overflow-y: auto;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 400;
+  white-space: pre-wrap;
+  word-break: break-word;
+  opacity: 0.9;
+}

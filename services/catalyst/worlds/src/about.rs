@@ -9,6 +9,7 @@ use super::SharedState;
 use super::queries::{self, WorldScene};
 use crate::core::http::ApiError;
 use crate::core::settings_policy::js_truthy;
+use crate::index::content_file_hash;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -154,7 +155,53 @@ pub async fn get_about(
             .await
             .map_err(|e| ApiError::internal(format!("quota block: {e}")))?;
     }
-    Ok(Json(build_about(&state.settings, &world_name, about)?))
+    // Only the deployed World that owns a label can advertise it to clients.
+    if let Some(world) = about.world.as_mut()
+        && let Some(name) = world.realm_name_override.clone()
+        && queries::realm_label_conflicts(
+            &state.pool,
+            &world.name,
+            &name,
+            &state.settings.realm_name,
+        )
+        .await
+        .map_err(read)?
+    {
+        tracing::warn!(
+            world = %world.name,
+            realm_name_override = %name,
+            "realm name override belongs to another deployed World"
+        );
+        world.realm_name_override = None;
+    }
+    let has_override = about.world.as_ref().is_some_and(|world| {
+        world
+            .realm_name_override
+            .as_ref()
+            .is_some_and(|name| !name.trim().is_empty())
+    });
+    let mut response = build_about(&state.settings, &world_name, about)?;
+    if !has_override
+        && queries::realm_label_conflicts(
+            &state.pool,
+            &world_name.to_lowercase(),
+            &response.configurations.realm_name,
+            &state.settings.realm_name,
+        )
+        .await
+        .map_err(read)?
+    {
+        if crate::comms::world_identity::is_public_avatar_realm(
+            &world_name,
+            Some(&state.settings.realm_name),
+        ) {
+            return Err(ApiError::not_found(
+                "World name is reserved by the realm service.",
+            ));
+        }
+        response.configurations.realm_name = world_name;
+    }
+    Ok(Json(response))
 }
 
 pub fn build_about(
@@ -209,8 +256,19 @@ pub fn build_about(
             .as_ref()
             .and_then(|w| w.realm_name_override.as_deref()),
         cfg.realm_name_strip_ens,
-        is_locally_published(scenes),
+        about.has_local_scene,
     );
+    let reserved = |name: &str| {
+        crate::comms::world_identity::is_public_avatar_realm(name, Some(&cfg.realm_name))
+    };
+    if reserved(&rt.name) {
+        if reserved(world_name) {
+            return Err(ApiError::not_found(
+                "World name is reserved by the realm service.",
+            ));
+        }
+        rt.name = world_name.to_owned();
+    }
     if let Some(w) = world {
         if let Some(t) = w.skybox_time {
             rt.skybox_fixed_time = Some(t.into());
@@ -293,20 +351,27 @@ pub fn build_about(
 
 const ENS_WORLD_SUFFIX: &str = ".dcl.eth";
 
-/// Whether an owner deployed to this node, as opposed to the mirror copying
-/// someone else's world here. A mirror keeps the ENS realm name pointing
-/// clients at the original registry; a local publish is authoritative and
-/// must not lose to it.
-fn is_locally_published(scenes: &[WorldScene]) -> bool {
-    scenes.iter().any(WorldScene::is_local)
-}
-
-fn strip_ens_suffix(name: &str) -> &str {
+pub(crate) fn strip_ens_suffix(name: &str) -> &str {
     let cut = name.len().saturating_sub(ENS_WORLD_SUFFIX.len());
-    match name[cut..].eq_ignore_ascii_case(ENS_WORLD_SUFFIX) && cut > 0 {
+    let has_suffix = name
+        .get(cut..)
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(ENS_WORLD_SUFFIX));
+    match has_suffix && cut > 0 {
         true => &name[..cut],
         false => name,
     }
+}
+
+pub(crate) fn scene_realm_name<'a>(world: &'a str, config: Option<&'a Value>) -> &'a str {
+    config
+        .and_then(|c| {
+            c.get("dclName")
+                .filter(|value| js_truthy(value))
+                .or_else(|| c.get("name"))
+        })
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(world)
 }
 
 /// An explicit override always wins: it is the only value here a republish
@@ -362,12 +427,7 @@ impl RuntimeMeta {
             .get("metadata")
             .and_then(|m| m.get("worldConfiguration"));
         let legacy = |key: &str| wc.and_then(|c| c.get(key)).filter(|v| js_truthy(v));
-        let name = legacy("dclName")
-            .or_else(|| wc.and_then(|c| c.get("name")))
-            .and_then(Value::as_str)
-            .filter(|n| !n.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| world_name.to_string());
+        let name = scene_realm_name(world_name, wc).to_owned();
         let legacy_mini_map = legacy("minimapVisible").map(|v| serde_json::json!({ "visible": v }));
         let mini_map = legacy_mini_map
             .as_ref()
@@ -384,14 +444,8 @@ impl RuntimeMeta {
             .and_then(Value::as_number)
             .cloned();
 
-        let content = scene.entity.get("content").and_then(Value::as_array);
         let resolve = |filename: &str| -> Option<String> {
-            content.and_then(|arr| {
-                arr.iter()
-                    .find(|c| c.get("file").and_then(Value::as_str) == Some(filename))
-                    .and_then(|c| c.get("hash").and_then(Value::as_str))
-                    .map(str::to_string)
-            })
+            content_file_hash(&scene.entity, filename).map(str::to_string)
         };
         let minimap_data_image = mini_map
             .and_then(|m| m.get("dataImage"))
@@ -492,12 +546,39 @@ mod tests {
     }
 
     #[test]
-    fn only_a_scene_without_a_mirror_source_counts_as_locally_published() {
-        assert!(!is_locally_published(&[scene(Some("https://up.example"))]));
-        assert!(is_locally_published(&[
-            scene(Some("https://up.example")),
-            scene(None)
-        ]));
+    fn stripping_respects_non_ascii_names() {
+        // The suffix-length cut lands inside the three-byte euro sign.
+        assert_eq!(strip_ens_suffix("€abcdefg"), "€abcdefg");
+        assert_eq!(strip_ens_suffix("café.dcl.eth"), "café");
+        assert_eq!(strip_ens_suffix("名前.DCL.ETH"), "名前");
+    }
+
+    #[test]
+    fn only_a_world_with_a_local_scene_strips_the_ens_suffix() {
+        let cfg = super::super::Settings::for_tests("https://worlds.example.org");
+        let mirrored_only = build_about(
+            &cfg,
+            "mixed.dcl.eth",
+            WorldAbout {
+                world: None,
+                scenes: vec![scene(Some("https://up.example"))],
+                has_local_scene: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(mirrored_only.configurations.realm_name, "mixed.dcl.eth");
+
+        let with_older_local = build_about(
+            &cfg,
+            "mixed.dcl.eth",
+            WorldAbout {
+                world: None,
+                scenes: vec![scene(Some("https://up.example"))],
+                has_local_scene: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(with_older_local.configurations.realm_name, "mixed");
     }
 
     #[test]
@@ -593,6 +674,7 @@ mod tests {
                     realm_name_override: None,
                 }),
                 scenes,
+                has_local_scene: false,
             },
         )
         .unwrap();
@@ -660,6 +742,7 @@ mod tests {
                     deployer: "0xabc".into(),
                     mirror_source: None,
                 }],
+                has_local_scene: true,
             },
         )
         .unwrap();
@@ -690,6 +773,7 @@ mod tests {
                     deployer: "0xabc".into(),
                     mirror_source: None,
                 }],
+                has_local_scene: true,
             },
         )
         .unwrap();
@@ -709,6 +793,7 @@ mod tests {
                     deployer: "0xabc".into(),
                     mirror_source: None,
                 }],
+                has_local_scene: true,
             },
         )
         .unwrap()
@@ -765,6 +850,7 @@ mod tests {
             WorldAbout {
                 world: None,
                 scenes: vec![],
+                has_local_scene: false,
             },
         )
         .unwrap_err();
@@ -785,6 +871,7 @@ mod tests {
                 realm_name_override: None,
             }),
             scenes: vec![scene(Some("https://up.example"))],
+            has_local_scene: false,
         };
         let err = build_about(&cfg, "b.dcl.eth", blocked.clone()).unwrap_err();
         assert_eq!(err.status(), 401);
@@ -892,6 +979,7 @@ mod tests {
                     scene_with("bafkreinewest", entity("two.dcl.eth")),
                     scene_with("bafkreiolder", entity("two.dcl.eth")),
                 ],
+                has_local_scene: true,
             },
         )
         .unwrap();
@@ -912,6 +1000,7 @@ mod tests {
                     WorldAbout {
                         world: None,
                         scenes: vec![scene_with("bafkreientity", e)],
+                        has_local_scene: true,
                     },
                 )
                 .unwrap(),

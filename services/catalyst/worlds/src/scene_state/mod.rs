@@ -27,9 +27,9 @@
 //!   made through the worlds routes (an allow-list removal, an access
 //!   setting or secret change, an operator block) reaches the running
 //!   sockets at once: the host is a [`RevocationSink`] of the worlds core
-//!   ([`SceneHostState::revoke`]); the `scene-host-sweep` job re-runs the
-//!   decision for every connected client as the safety net for changes made
-//!   elsewhere ([`SceneHostState::spawn_jobs`]). Presence is not proof of
+//!   ([`SceneHostState::revoke`]); mandatory `scene-host-authority` recovery
+//!   rechecks local connections even when optional scene maintenance is disabled
+//!   ([`SceneHostState::spawn_jobs`]). Presence is not proof of
 //!   permission.
 //! - **Redeploy**: the sweep also re-resolves each hosted scene and reloads
 //!   it when the active deployment moved (the old host needed the debugging
@@ -54,8 +54,14 @@
 //! bundle is the same code the explorer runs, and per-scene isolates give
 //! the isolation, heap limit, wall-clock watchdog and cancellation the plan
 //! requires. It is the one native dependency of this module (a prebuilt
-//! `librusty_v8.a`; `RUSTY_V8_ARCHIVE` points the build at it, as the old
-//! flake did).
+//! `librusty_v8.a`). The Linux nix shell holds it as
+//! `CATALYST_RUSTY_V8_ARCHIVE`, and catalyst's entry points (Makefile,
+//! `tooling/dev-test.sh`, `tooling/dev.py`, `tooling/ci-local.py`,
+//! `tooling/dev-regressions.py`, `tooling/catalyst-smoke-cache.py`,
+//! `tooling/capture-social-schema-v2.cjs`) pass it as `RUSTY_V8_ARCHIVE`. rusty_v8 reruns its build script when that variable
+//! changes, so a plain `cargo` or rust-analyzer build in `services/catalyst`
+//! relinks V8 (and downloads it) after an entry-point build, and back. Not set
+//! in `.cargo/config.toml`: the store path exists only in the Linux nix shell.
 
 pub mod admin;
 pub mod auth;
@@ -79,11 +85,12 @@ mod tests {
 }
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use crate::shared::routing::{get, post};
 use anyhow::{Context, anyhow};
 use axum::Router;
-use axum::routing::{get, post};
 use sqlx::PgPool;
 
 use crate::auth::eip1654::Eip1654Validator;
@@ -91,7 +98,7 @@ use crate::comms::world_identity::{Parcel, SceneId, WorldName, is_world_realm_na
 use crate::core::{Revocation, RevocationSink};
 use crate::http::{HttpClientCfg, Outbound};
 use crate::jobs::{Jobs, PeriodicCfg};
-use crate::policy::{AccessGrant, Policy};
+use crate::policy::Policy;
 use crate::shared::cors;
 use crate::shared::nul_guard;
 use catalyst_storage::Storage;
@@ -107,6 +114,11 @@ pub use loader::{LOCAL_SCENE_NAME, load_or_reload};
 pub const ROUTE_PREFIX: &str = "/scene-state";
 
 pub const DEFAULT_REALM_NAME: &str = "dcl-one";
+
+/// How long after a join reloaded a scene whose runtime had stopped another
+/// join may reload it again; joins in between are refused, so a scene that
+/// stops whenever a client is present does not reload on every reconnect.
+pub(crate) const STOPPED_RELOAD_COOLDOWN: Duration = Duration::from_secs(10);
 
 /// Which scene a `/ws/{scene}` (or admin) path names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,7 +154,8 @@ impl SceneKey {
     }
 
     /// The name a hosted scene is registered under (one per world, one per
-    /// Genesis scene id, one per parcel).
+    /// Genesis scene id; a parcel names its own key until
+    /// [`SceneHostState::canonical_key`] resolves it to the scene id).
     pub fn room_key(&self) -> String {
         match self {
             Self::Local => LOCAL_SCENE_NAME.to_string(),
@@ -202,6 +215,19 @@ pub struct RawSettings {
     pub crdt_max_components: usize,
     /// `WS_MAX_FRAME_BYTES` (2 MiB).
     pub ws_max_frame_bytes: usize,
+    /// `CRDT_MAX_VALUE_BYTES` (256 KiB): largest single component payload a scene's state keeps.
+    pub crdt_max_value_bytes: usize,
+    /// `CRDT_MAX_BYTES` (32 MiB): payload bytes one scene's state keeps.
+    pub crdt_max_bytes: usize,
+    /// `CLIENT_INBOUND_MAX_BYTES` (8 MiB): unread client bytes queued toward the scene, per client.
+    pub client_inbound_max_bytes: usize,
+    /// `SCENE_INBOUND_MAX_BYTES` (32 MiB): unread client bytes queued toward
+    /// one scene, a quarter of it for frames held before the observer registers.
+    pub scene_inbound_max_bytes: usize,
+    /// `CLIENT_OUTBOUND_MAX_BYTES` (8 MiB): scene bytes queued to one client.
+    pub client_outbound_max_bytes: usize,
+    /// `JS_ARRAY_BUFFER_LIMIT_MB` (128): ArrayBuffer memory one isolate holds outside its JS heap.
+    pub js_array_buffer_limit_mb: usize,
     /// `SCENE_HOST_STORAGE_URL`: the world-storage origin, the ONLY origin
     /// `~system/SignedFetch` may reach; unset disables scene storage.
     pub storage_url: Option<String>,
@@ -230,12 +256,17 @@ pub struct RawSettings {
     /// `SCENE_HOST_MAX_SCENES` (64): hosted scenes at once (one isolate,
     /// two threads and up to `JS_HEAP_LIMIT_MB` each).
     pub max_scenes: usize,
-    /// `SCENE_HOST_AUTOLOAD` (true): `/ws/{scene}` loads an unhosted scene
-    /// that has a local active deployment.
+    /// `SCENE_HOST_AUTOLOAD` (true): `/ws/{scene}` loads, for an admitted
+    /// client, an unhosted scene that has a local active deployment with
+    /// `authoritativeMultiplayer` set.
     pub autoload: bool,
     /// `SCENE_HOST_SWEEP_INTERVAL_SECS` (30; 0 disables): the re-admission and
     /// redeploy sweep.
     pub sweep_interval_secs: u64,
+    /// `SCENE_HOST_IDLE_UNLOAD_SECS` (300; 0 disables): the sweep unloads a
+    /// scene that has had no client for this long, including one loaded by
+    /// the admin or reload routes.
+    pub idle_unload_secs: u64,
 }
 
 /// Masks the key, the tokens and the pre-minted delegation.
@@ -258,6 +289,12 @@ impl std::fmt::Debug for RawSettings {
             .field("client_inbound_max", &self.client_inbound_max)
             .field("crdt_max_components", &self.crdt_max_components)
             .field("ws_max_frame_bytes", &self.ws_max_frame_bytes)
+            .field("crdt_max_value_bytes", &self.crdt_max_value_bytes)
+            .field("crdt_max_bytes", &self.crdt_max_bytes)
+            .field("client_inbound_max_bytes", &self.client_inbound_max_bytes)
+            .field("scene_inbound_max_bytes", &self.scene_inbound_max_bytes)
+            .field("client_outbound_max_bytes", &self.client_outbound_max_bytes)
+            .field("js_array_buffer_limit_mb", &self.js_array_buffer_limit_mb)
             .field("storage_url", &self.storage_url)
             .field("storage_allow_http", &self.storage_allow_http)
             .field("authoritative_key", &set(&self.authoritative_key))
@@ -284,6 +321,7 @@ impl std::fmt::Debug for RawSettings {
             .field("max_scenes", &self.max_scenes)
             .field("autoload", &self.autoload)
             .field("sweep_interval_secs", &self.sweep_interval_secs)
+            .field("idle_unload_secs", &self.idle_unload_secs)
             .finish()
     }
 }
@@ -306,6 +344,12 @@ impl Default for RawSettings {
             client_inbound_max: 1024,
             crdt_max_components: 100_000,
             ws_max_frame_bytes: 2 * 1024 * 1024,
+            crdt_max_value_bytes: 256 * 1024,
+            crdt_max_bytes: 32 * 1024 * 1024,
+            client_inbound_max_bytes: 8 * 1024 * 1024,
+            scene_inbound_max_bytes: 32 * 1024 * 1024,
+            client_outbound_max_bytes: 8 * 1024 * 1024,
+            js_array_buffer_limit_mb: 128,
             storage_url: None,
             storage_allow_http: false,
             authoritative_key: None,
@@ -320,6 +364,7 @@ impl Default for RawSettings {
             max_scenes: 64,
             autoload: true,
             sweep_interval_secs: 30,
+            idle_unload_secs: 300,
         }
     }
 }
@@ -358,6 +403,7 @@ pub struct Settings {
     pub max_scenes: usize,
     pub autoload: bool,
     pub sweep_interval: Option<Duration>,
+    pub idle_unload: Option<Duration>,
 }
 
 fn non_empty(value: Option<String>) -> Option<String> {
@@ -417,6 +463,43 @@ impl Settings {
                  SCENE_HOST_STORAGE_DELEGATION; scene storage requests fail closed"
             );
         }
+        for (name, value) in [
+            ("CRDT_MAX_VALUE_BYTES", raw.crdt_max_value_bytes),
+            ("CRDT_MAX_BYTES", raw.crdt_max_bytes),
+            ("CLIENT_INBOUND_MAX_BYTES", raw.client_inbound_max_bytes),
+            ("SCENE_INBOUND_MAX_BYTES", raw.scene_inbound_max_bytes),
+            ("CLIENT_OUTBOUND_MAX_BYTES", raw.client_outbound_max_bytes),
+            ("JS_ARRAY_BUFFER_LIMIT_MB", raw.js_array_buffer_limit_mb),
+        ] {
+            if value == 0 {
+                return Err(anyhow!("{name} must be at least 1"));
+            }
+        }
+        // getMessages copies a client's whole queue, crdtGetState the whole snapshot.
+        if raw.js_array_buffer_limit_mb.saturating_mul(1024 * 1024)
+            < raw.client_inbound_max_bytes.max(raw.crdt_max_bytes)
+        {
+            return Err(anyhow!(
+                "JS_ARRAY_BUFFER_LIMIT_MB is below CLIENT_INBOUND_MAX_BYTES or CRDT_MAX_BYTES"
+            ));
+        }
+        if raw.crdt_max_value_bytes > raw.crdt_max_bytes {
+            return Err(anyhow!("CRDT_MAX_VALUE_BYTES exceeds CRDT_MAX_BYTES"));
+        }
+        // A client must be able to queue at least one frame of the largest size.
+        if raw.client_inbound_max_bytes < raw.ws_max_frame_bytes {
+            return Err(anyhow!(
+                "CLIENT_INBOUND_MAX_BYTES is below WS_MAX_FRAME_BYTES"
+            ));
+        }
+        // A quarter of the scene bound is for frames held before registration.
+        let readable = raw.scene_inbound_max_bytes
+            - runtime::InboundBudget::held_share(raw.scene_inbound_max_bytes);
+        if readable < raw.client_inbound_max_bytes {
+            return Err(anyhow!(
+                "three quarters of SCENE_INBOUND_MAX_BYTES are below CLIENT_INBOUND_MAX_BYTES"
+            ));
+        }
         if admin_token.is_none() {
             tracing::warn!(
                 "SCENE_HOST_ADMIN_TOKEN / SCENE_HOST_DEBUGGING_SECRET unset; the scene admin and reload routes refuse every caller"
@@ -442,6 +525,12 @@ impl Settings {
                 fetch_max_body_bytes: raw.signed_fetch_max_body_bytes,
                 fetch_max_in_flight: raw.signed_fetch_max_in_flight,
                 fetch_timeout_ms: raw.signed_fetch_timeout_ms,
+                crdt_max_value_bytes: raw.crdt_max_value_bytes,
+                crdt_max_bytes: raw.crdt_max_bytes,
+                client_inbound_max_bytes: raw.client_inbound_max_bytes,
+                scene_inbound_max_bytes: raw.scene_inbound_max_bytes,
+                client_outbound_max_bytes: raw.client_outbound_max_bytes,
+                js_array_buffer_limit_mb: raw.js_array_buffer_limit_mb,
             },
             ws_max_frame_bytes: raw.ws_max_frame_bytes,
             storage,
@@ -450,6 +539,8 @@ impl Settings {
             autoload: raw.autoload,
             sweep_interval: (raw.sweep_interval_secs > 0)
                 .then(|| Duration::from_secs(raw.sweep_interval_secs)),
+            idle_unload: (raw.idle_unload_secs > 0)
+                .then(|| Duration::from_secs(raw.idle_unload_secs)),
         })
     }
 
@@ -457,6 +548,12 @@ impl Settings {
     pub fn for_tests() -> Self {
         Self::resolve(RawSettings::default(), &Outbound::for_tests()).expect("the defaults resolve")
     }
+}
+
+#[derive(Default)]
+struct AuthorityHints {
+    worlds: std::collections::BTreeMap<String, Option<(String, u64)>>,
+    after: Option<String>,
 }
 
 pub struct SceneHostState {
@@ -473,15 +570,57 @@ pub struct SceneHostState {
     /// for an operator-allowed `http://` storage origin.
     pub(crate) fetch_http: Outbound,
     pub eip1654: Option<Arc<dyn Eip1654Validator>>,
-    /// Loads are rare and disk-bound; one at a time keeps two sockets from
-    /// loading the same scene twice.
-    loads: tokio::sync::Mutex<()>,
+    /// Joins and unloads exclude each other briefly; loads of one key run
+    /// one at a time without holding up other keys.
+    loads: SceneLocks,
     /// The jobs' root token once `spawn_jobs` ran: every per-scene delegation
     /// renewal loop stops with it, not only when its scene is dropped.
     shutdown: std::sync::OnceLock<tokio_util::sync::CancellationToken>,
+    authority_wake: tokio::sync::Notify,
+    authority_cursor: parking_lot::Mutex<Option<(String, u64)>>,
+    authority_hints: parking_lot::Mutex<AuthorityHints>,
+    /// What a V8 OOM parked since start: refused until restart.
+    parked: parking_lot::Mutex<ParkedScenes>,
+    /// When a join last reloaded each room key whose runtime had stopped
+    /// ([`STOPPED_RELOAD_COOLDOWN`]); entries older than that are dropped.
+    stopped_reloads: parking_lot::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+}
+
+/// Scenes this host retired after a V8 OOM parked their isolate.
+#[derive(Default)]
+struct ParkedScenes {
+    /// Room keys refused from then on.
+    keys: std::collections::HashSet<String>,
+    /// Genesis parcels refused from then on, so a redeploy under a new id
+    /// cannot take the slot again.
+    parcels: std::collections::HashSet<String>,
+    /// Isolates still held; each keeps a slot.
+    isolates: usize,
 }
 
 pub type SharedState = Arc<SceneHostState>;
+
+/// How loads and joins exclude each other.
+#[derive(Default)]
+struct SceneLocks {
+    /// Held, never across an await, while a scene is looked up and a client
+    /// added, or a scene removed.
+    membership: parking_lot::Mutex<()>,
+    /// One lock per key: loads of the same key run one at a time.
+    per_key: parking_lot::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Loads in flight, counted against the scene cap.
+    loading: std::sync::atomic::AtomicUsize,
+}
+
+struct SlotReservation<'a>(Option<&'a std::sync::atomic::AtomicUsize>);
+
+impl Drop for SlotReservation<'_> {
+    fn drop(&mut self) {
+        if let Some(loading) = self.0 {
+            loading.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
 
 impl SceneHostState {
     pub fn with_secret_max_attempts(mut self, max: u32) -> Self {
@@ -519,8 +658,13 @@ impl SceneHostState {
             scenes: SceneManager::new(),
             fetch_http,
             eip1654,
-            loads: tokio::sync::Mutex::new(()),
+            loads: SceneLocks::default(),
             shutdown: std::sync::OnceLock::new(),
+            authority_wake: tokio::sync::Notify::new(),
+            authority_cursor: parking_lot::Mutex::new(None),
+            authority_hints: parking_lot::Mutex::new(AuthorityHints::default()),
+            parked: parking_lot::Mutex::new(ParkedScenes::default()),
+            stopped_reloads: parking_lot::Mutex::new(std::collections::HashMap::new()),
         })
     }
 
@@ -537,25 +681,233 @@ impl SceneHostState {
         self.eip1654.as_deref()
     }
 
-    /// Loads (or reloads) `key` under the load lock and the scene cap. A
-    /// reload of an already hosted scene never counts against the cap.
+    /// The key a scene is hosted under: a Genesis parcel names the scene
+    /// standing on it, so every parcel of a scene shares one host.
+    pub async fn canonical_key(&self, key: &SceneKey) -> SceneKey {
+        if let SceneKey::GenesisParcel(_) = key
+            && let Ok(Some(id)) = loader::current_scene_id(self, key).await
+        {
+            return SceneKey::Genesis(id);
+        }
+        key.clone()
+    }
+
+    /// The scene hosted for `key`, parcel aliases included.
+    pub async fn hosted(&self, key: &SceneKey) -> Option<Arc<scene::Scene>> {
+        self.scenes.get(&self.canonical_key(key).await.room_key())
+    }
+
+    /// Loads (or reloads) `key` under its key's load lock and the scene cap.
+    /// A reload reserves a slot too, for the time its old scene is down.
     pub async fn load(&self, key: &SceneKey) -> anyhow::Result<()> {
-        let _guard = self.loads.lock().await;
-        let hosted = self.scenes.get(&key.room_key()).is_some();
-        if !hosted && self.scenes.len() >= self.settings.max_scenes {
+        let key = self.canonical_key(key).await;
+        let lock = self.load_lock(&key);
+        let _guard = lock.lock().await;
+        self.retire_parked();
+        let _slot = self.reserve_slot(&key)?;
+        load_or_reload(self, &key).await
+    }
+
+    /// The lock loads of `key` take; loads of other keys never wait on it.
+    pub(crate) fn load_lock(&self, key: &SceneKey) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.loads.per_key.lock();
+        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+        Arc::clone(locks.entry(key.room_key()).or_default())
+    }
+
+    /// Holds a place under the scene cap for a load of `key` until the
+    /// returned guard drops; a reload of a hosted `key` is never refused.
+    fn reserve_slot(&self, key: &SceneKey) -> anyhow::Result<SlotReservation<'_>> {
+        let _membership = self.loads.membership.lock();
+        let loading = &self.loads.loading;
+        // A reload keeps its slot while the old scene is down.
+        if self.scenes.get(&key.room_key()).is_some() {
+            loading.fetch_add(1, Ordering::SeqCst);
+            return Ok(SlotReservation(Some(loading)));
+        }
+        // Isolates parked by an OOM keep their memory, so they hold a slot.
+        let held = self.scenes.len() + loading.load(Ordering::SeqCst) + self.parked_count();
+        if held >= self.settings.max_scenes {
             anyhow::bail!(
                 "scene host is full ({} scenes hosted, SCENE_HOST_MAX_SCENES)",
                 self.settings.max_scenes
             );
         }
-        load_or_reload(self, key).await
+        loading.fetch_add(1, Ordering::SeqCst);
+        Ok(SlotReservation(Some(loading)))
+    }
+
+    /// Removes and kicks the scene hosted under `name`, atomically with joins.
+    /// Every removal goes through here or [`Self::unload_idle`], which both
+    /// record an OOM-parked scene ([`Self::note_removed`]).
+    pub(crate) fn remove_hosted(&self, name: &str) -> Option<(Arc<scene::Scene>, usize)> {
+        let _membership = self.loads.membership.lock();
+        let scene = self.scenes.remove(name)?;
+        self.note_removed(&scene);
+        let kicked = scene.kick_all();
+        Some((scene, kicked))
+    }
+
+    /// Adds an admitted client to the scene hosting `identity`'s deployment.
+    /// The lookup and the add happen under the membership lock unloads take,
+    /// so a client never lands in an unloaded scene; only a missing scene
+    /// waits, on its own key's load lock. A scene that is no longer hosted is
+    /// loaded again only if it sets `authoritativeMultiplayer`, as is one
+    /// whose runtime stopped (at most once per [`STOPPED_RELOAD_COOLDOWN`]
+    /// per key; joins in between are refused); a different
+    /// deployment now hosted under the key refuses the join (the client was
+    /// admitted for the old one).
+    pub async fn join<R>(
+        &self,
+        identity: &scene::SceneIdentity,
+        add: impl FnOnce(&Arc<scene::Scene>) -> R,
+    ) -> anyhow::Result<(Arc<scene::Scene>, R)> {
+        let key = &identity.key;
+        let mut add = Some(add);
+        for _ in 0..2 {
+            if let Some(joined) = self.try_join(identity, &mut add)? {
+                return Ok(joined);
+            }
+            let lock = self.load_lock(key);
+            let _guard = lock.lock().await;
+            if let Some(joined) = self.try_join(identity, &mut add)? {
+                return Ok(joined);
+            }
+            self.allow_stopped_reload(key)?;
+            let _slot = self.reserve_slot(key)?;
+            loader::load_scene(self, key, true).await?;
+        }
+        Err(anyhow!("{key} was not hosted after loading"))
+    }
+
+    /// Under `key`'s load lock: when the scene hosted under `key` has a
+    /// stopped runtime, refuses the reload if a join reloaded that key less
+    /// than [`STOPPED_RELOAD_COOLDOWN`] ago, and otherwise records this one.
+    fn allow_stopped_reload(&self, key: &SceneKey) -> anyhow::Result<()> {
+        let name = key.room_key();
+        let stopped = self
+            .scenes
+            .get(&name)
+            .is_some_and(|scene| !scene.runtime.is_running());
+        if !stopped {
+            return Ok(());
+        }
+        let now = std::time::Instant::now();
+        let mut reloads = self.stopped_reloads.lock();
+        reloads.retain(|_, at| now.duration_since(*at) < STOPPED_RELOAD_COOLDOWN);
+        if reloads.contains_key(&name) {
+            anyhow::bail!("{key} stopped again right after a reload; it is not reloaded again yet");
+        }
+        reloads.insert(name, now);
+        Ok(())
+    }
+
+    fn try_join<R, F: FnOnce(&Arc<scene::Scene>) -> R>(
+        &self,
+        identity: &scene::SceneIdentity,
+        add: &mut Option<F>,
+    ) -> anyhow::Result<Option<(Arc<scene::Scene>, R)>> {
+        let _membership = self.loads.membership.lock();
+        match self.scenes.get(&identity.key.room_key()) {
+            // A stopped runtime is not joined: the load that follows replaces
+            // it, kicking whoever is left through `remove_hosted`.
+            Some(scene) if !scene.runtime.is_running() => Ok(None),
+            Some(scene) if scene.identity.scene_id() == identity.scene_id() => {
+                let add = add.take().ok_or_else(|| anyhow!("client already added"))?;
+                let added = add(&scene);
+                Ok(Some((scene, added)))
+            }
+            Some(_) => Err(anyhow!(
+                "{} was redeployed while the client was admitted",
+                identity.key
+            )),
+            None => Ok(None),
+        }
+    }
+
+    /// Unloads every scene other than the local one that has had no client
+    /// for the idle timeout; each check and removal is atomic with joins.
+    pub async fn unload_idle(&self) -> usize {
+        let Some(timeout) = self.settings.idle_unload else {
+            return 0;
+        };
+        let mut unloaded = 0;
+        for scene in self.scenes.all() {
+            let key = scene.identity.key.clone();
+            let _membership = self.loads.membership.lock();
+            let still_hosted = self
+                .scenes
+                .get(&key.room_key())
+                .is_some_and(|hosted| Arc::ptr_eq(&hosted, &scene));
+            if still_hosted
+                && key != SceneKey::Local
+                && scene.idle_for().is_some_and(|idle| idle >= timeout)
+            {
+                tracing::info!(scene = %key, "no clients for the idle timeout; unloading");
+                self.scenes.remove(&key.room_key());
+                self.note_removed(&scene);
+                scene.kick_all();
+                unloaded += 1;
+            }
+        }
+        unloaded
+    }
+
+    /// Unloads every scene an OOM parked; [`Self::note_removed`] records it.
+    pub fn retire_parked(&self) -> usize {
+        if jsruntime::parked_isolates() == 0 {
+            return 0;
+        }
+        let mut retired = 0;
+        for scene in self.scenes.all() {
+            if scene.runtime.parked()
+                && self.remove_hosted(&scene.identity.key.room_key()).is_some()
+            {
+                retired += 1;
+            }
+        }
+        retired
+    }
+
+    /// For a removed scene an OOM parked: its key (and a Genesis scene's
+    /// parcels) are refused until restart and its isolate keeps a slot.
+    /// Per runtime: a Genesis scene hosted under two keys is two runtimes.
+    fn note_removed(&self, scene: &scene::Scene) {
+        if !scene.runtime.parked() {
+            return;
+        }
+        let key = &scene.identity.key;
+        tracing::error!(scene = %key, "scene ran out of memory; unloaded and not loaded again until restart");
+        let mut parked = self.parked.lock();
+        parked.keys.insert(key.room_key());
+        if matches!(key, SceneKey::Genesis(_) | SceneKey::GenesisParcel(_))
+            && let Some(deployment) = &scene.identity.deployment
+        {
+            parked.parcels.extend(deployment.parcels.canonical());
+        }
+        parked.isolates += 1;
+    }
+
+    /// Whether an OOM parked the scene under `room_key` since start.
+    pub fn is_key_parked(&self, room_key: &str) -> bool {
+        self.parked.lock().keys.contains(room_key)
+    }
+
+    /// Whether a scene on any of `parcels` was parked by an OOM since start.
+    pub fn covers_parked_parcel(&self, parcels: &[String]) -> bool {
+        let parked = self.parked.lock();
+        parcels.iter().any(|p| parked.parcels.contains(p))
+    }
+
+    /// Isolates this host retired after an OOM; each keeps a slot.
+    pub fn parked_count(&self) -> usize {
+        self.parked.lock().isolates
     }
 
     /// Stops hosting `key`: every client is kicked and the runtime dropped.
     pub fn unload(&self, key: &SceneKey) -> usize {
-        match self.scenes.remove(&key.room_key()) {
-            Some(scene) => {
-                let kicked = scene.kick_all();
+        match self.remove_hosted(&key.room_key()) {
+            Some((_, kicked)) => {
                 tracing::info!(scene = %key, kicked, "scene unloaded");
                 kicked
             }
@@ -588,12 +940,80 @@ impl SceneHostState {
             .sum()
     }
 
-    /// Decides every connected client of `world`'s scene again, now, and
-    /// kicks the refused. With `void_secrets` a client admitted by the
-    /// shared secret is not carried by that prior grant: the secret changed,
-    /// it must present the new one.
-    pub async fn readmit_world(&self, world: &WorldName, void_secrets: bool) -> usize {
-        let now = chrono::Utc::now().naive_utc();
+    /// Coalesces PostgreSQL hints into a wake of the fair local authority pass.
+    /// Only currently hosted worlds enter the pending set; repeated hints keep
+    /// their cursor so neither other worlds nor a world's tail can starve.
+    pub fn authority_changed(&self, payload: &str) {
+        if let Some(name) = payload.strip_prefix("world:")
+            && let Ok(world) = WorldName::parse(name)
+        {
+            let hosted: std::collections::BTreeSet<String> = self
+                .scenes
+                .all()
+                .iter()
+                .filter_map(|scene| {
+                    scene
+                        .identity
+                        .key
+                        .world()
+                        .map(|world| world.key().to_owned())
+                })
+                .collect();
+            let mut hints = self.authority_hints.lock();
+            hints.worlds.retain(|world, _| hosted.contains(world));
+            if hosted.contains(world.key()) {
+                hints.worlds.entry(world.key().to_owned()).or_default();
+            }
+        }
+        self.authority_wake.notify_one();
+    }
+
+    async fn recheck_client(
+        &self,
+        scene: &Arc<scene::Scene>,
+        client: scene::ClientInfo,
+    ) -> SweepSummary {
+        let mut summary = SweepSummary::default();
+        let Ok(address) = crate::shared::identity::Address::parse(&client.address) else {
+            return summary;
+        };
+        let prior = ws::Admission {
+            grant: client.grant,
+            revision: client.access_revision,
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            ws::admit_current(
+                self,
+                &scene.identity,
+                &address,
+                None,
+                Some(prior),
+                chrono::Utc::now().naive_utc(),
+            ),
+        )
+        .await;
+        match result {
+            Ok(Ok(_)) => {}
+            Ok(Err(ws::AdmissionRefused::Undetermined(why))) => {
+                tracing::warn!(scene = %scene.identity.key, %address, %why, "admission undetermined; client kept");
+                summary.errors = 1;
+            }
+            Err(_) => {
+                tracing::warn!(scene = %scene.identity.key, %address, "admission recheck timed out; client kept");
+                summary.errors = 1;
+            }
+            Ok(Err(reason)) => {
+                tracing::info!(scene = %scene.identity.key, %address, %reason, "admission revoked; closing the socket");
+                summary.kicked = usize::from(scene.remove_connection(client.index, client.id));
+            }
+        }
+        summary
+    }
+
+    /// Re-evaluate current policy. A delayed local wake cannot void a connection
+    /// admitted under the replacement secret: the captured access revision decides.
+    pub async fn readmit_world(&self, world: &WorldName) -> usize {
         let mut kicked = 0;
         for scene in self
             .scenes
@@ -602,31 +1022,111 @@ impl SceneHostState {
             .filter(|s| s.identity.key.world() == Some(world))
         {
             for client in scene.clients() {
-                let Ok(address) = crate::shared::identity::Address::parse(&client.address) else {
-                    continue;
-                };
-                let prior = client
-                    .grant
-                    .filter(|g| !void_secrets || *g != AccessGrant::SharedSecret);
-                if let Err(reason) = ws::admit(self, &scene, &address, None, prior, now).await {
-                    if let ws::AdmissionRefused::Undetermined(why) = &reason {
-                        tracing::warn!(scene = %scene.identity.key, %address, %why, "admission undetermined; client kept");
-                        continue;
-                    }
-                    tracing::info!(scene = %scene.identity.key, %address, %reason, "admission revoked; closing the socket");
-                    scene.remove_client(client.index);
-                    kicked += 1;
-                }
+                kicked += self.recheck_client(&scene, client).await.kicked;
             }
         }
         kicked
     }
 
-    /// One sweep: reload every hosted scene whose active deployment moved
-    /// (or unload one that lost it), then re-run admission for every
-    /// connected client and kick the refused.
-    pub async fn sweep(&self) -> SweepSummary {
+    /// Snapshot and sort local connections, then perform at most 64 client
+    /// decisions with eight in flight. The cursor advances on failures too.
+    /// Snapshot work is O(clients) memory and O(clients log clients) CPU.
+    pub async fn recheck_authority(&self) -> SweepSummary {
+        use futures::StreamExt;
+        let mut clients = self
+            .scenes
+            .all()
+            .into_iter()
+            .flat_map(|scene| {
+                scene
+                    .clients()
+                    .into_iter()
+                    .map(move |client| ((scene.name.clone(), client.id), scene.clone(), client))
+            })
+            .collect::<Vec<_>>();
+        clients.sort_by(|a, b| a.0.cmp(&b.0));
+        let after = self.authority_cursor.lock().clone();
+        let first = after
+            .as_ref()
+            .map_or(0, |key| clients.partition_point(|item| item.0 <= *key));
+        if clients.is_empty() {
+            *self.authority_cursor.lock() = None;
+            self.authority_hints.lock().worlds.clear();
+            return SweepSummary::default();
+        }
+        let mut by_world: std::collections::BTreeMap<&str, Vec<usize>> = Default::default();
+        for (index, (_, scene, _)) in clients.iter().enumerate() {
+            if let Some(world) = scene.identity.key.world() {
+                by_world.entry(world.key()).or_default().push(index);
+            }
+        }
+        let mut selected = Vec::with_capacity(64);
+        {
+            let mut hints = self.authority_hints.lock();
+            hints
+                .worlds
+                .retain(|world, _| by_world.contains_key(world.as_str()));
+            // One connection per pending world per turn, at most half the pass.
+            for _ in 0..32 {
+                let world = hints
+                    .worlds
+                    .keys()
+                    .find(|world| hints.after.as_ref().is_none_or(|after| *world > after))
+                    .or_else(|| hints.worlds.keys().next())
+                    .cloned();
+                let Some(world) = world else {
+                    break;
+                };
+                let cursor = hints.worlds.get(&world).cloned().flatten();
+                let indices = &by_world[world.as_str()];
+                let next_index = cursor.as_ref().map_or(0, |after| {
+                    indices.partition_point(|index| clients[*index].0 <= *after)
+                });
+                let next = indices.get(next_index).map(|index| &clients[*index]);
+                if let Some(item) = next {
+                    hints.worlds.insert(world.clone(), Some(item.0.clone()));
+                    selected.push(item.clone());
+                } else {
+                    hints.worlds.remove(&world);
+                }
+                hints.after = Some(world);
+            }
+        }
+        // Fill the remaining capacity from the rotating global population.
+        // At most 64 positions suffice: every duplicate is already selected.
+        for offset in 0..clients.len().min(64) {
+            let index = (first + offset) % clients.len();
+            let item = &clients[index];
+            if !selected.iter().any(|chosen| chosen.0 == item.0) {
+                selected.push(item.clone());
+            }
+            *self.authority_cursor.lock() = Some(item.0.clone());
+            if selected.len() == 64 {
+                break;
+            }
+        }
+        let results =
+            futures::stream::iter(selected.into_iter().map(|(_, scene, client)| async move {
+                self.recheck_client(&scene, client).await
+            }))
+            .buffer_unordered(8)
+            .collect::<Vec<_>>()
+            .await;
         let mut summary = SweepSummary::default();
+        for result in results {
+            summary.kicked += result.kicked;
+            summary.errors += result.errors;
+        }
+        summary
+    }
+
+    /// Optional scene maintenance: reload moved deployments and unload scenes
+    /// that lost their source or became idle. Admission has its own mandatory job.
+    pub async fn sweep(&self) -> SweepSummary {
+        let mut summary = SweepSummary {
+            unloaded: self.retire_parked() + self.unload_idle().await,
+            ..SweepSummary::default()
+        };
         for scene in self.scenes.all() {
             let key = scene.identity.key.clone();
             match loader::current_scene_id(self, &key).await {
@@ -656,25 +1156,6 @@ impl SceneHostState {
                     continue;
                 }
             }
-            let now = chrono::Utc::now().naive_utc();
-            for client in scene.clients() {
-                let Ok(address) = crate::shared::identity::Address::parse(&client.address) else {
-                    continue;
-                };
-                match ws::admit(self, &scene, &address, None, client.grant, now).await {
-                    Ok(_) => {}
-                    // An authority or store fault keeps the client, as the comms re-admit does.
-                    Err(ws::AdmissionRefused::Undetermined(why)) => {
-                        tracing::warn!(scene = %key, %address, %why, "admission undetermined; client kept");
-                        summary.errors += 1;
-                    }
-                    Err(reason) => {
-                        tracing::info!(scene = %key, %address, %reason, "admission revoked; closing the socket");
-                        scene.remove_client(client.index);
-                        summary.kicked += 1;
-                    }
-                }
-            }
         }
         summary
     }
@@ -692,9 +1173,33 @@ impl SceneHostState {
                 Ok(())
             });
         }
+        let state = self.clone();
+        jobs.spawn("scene-host-authority", move |ctx| async move {
+            let run = async {
+                let mut interval = tokio::time::interval(Duration::from_secs(1));
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                let mut next = tokio::time::Instant::now();
+                loop {
+                    tokio::select! {
+                        _ = interval.tick() => {},
+                        _ = state.authority_wake.notified() => {},
+                    }
+                    tokio::time::sleep_until(next).await;
+                    let began = std::time::Instant::now();
+                    let summary = state.recheck_authority().await;
+                    ctx.progress(format!(
+                        "{summary:?}; pass {} ms",
+                        began.elapsed().as_millis()
+                    ));
+                    next = tokio::time::Instant::now() + Duration::from_millis(250);
+                }
+            };
+            tokio::select! { _ = ctx.cancel.cancelled() => {}, _ = run => {} }
+            Ok(())
+        });
         let Some(interval) = self.settings.sweep_interval else {
             tracing::info!(
-                "SCENE_HOST_SWEEP_INTERVAL_SECS=0: no re-admission sweep; revocation reaches running rooms only through kick_address"
+                "SCENE_HOST_SWEEP_INTERVAL_SECS=0: scene maintenance disabled; admission recovery remains active"
             );
             return;
         };
@@ -718,8 +1223,8 @@ impl RevocationSink for SceneHostState {
     async fn revoke(&self, revocation: &Revocation) {
         let kicked = match revocation {
             Revocation::Address { world, address } => self.kick_from_world(world, address),
-            Revocation::AccessSetting { world } => self.readmit_world(world, true).await,
-            Revocation::AccessRecheck { world } => self.readmit_world(world, false).await,
+            Revocation::AccessSetting { world } => self.readmit_world(world).await,
+            Revocation::AccessRecheck { world } => self.readmit_world(world).await,
             Revocation::Platform { address } => self.kick_address(address),
         };
         tracing::info!(?revocation, kicked, "scene host applied the revocation");
@@ -813,6 +1318,38 @@ mod key_tests {
         );
         raw.authoritative_key = Some("nope".into());
         assert!(Settings::resolve(raw, &http).is_err());
+    }
+
+    #[test]
+    fn byte_limits_are_validated() {
+        let http = Outbound::for_tests();
+        let ok = |tune: fn(&mut RawSettings)| {
+            let mut raw = RawSettings::default();
+            tune(&mut raw);
+            Settings::resolve(raw, &http).is_ok()
+        };
+        assert!(ok(|_| {}));
+        assert!(!ok(|r| r.client_outbound_max_bytes = 0));
+        assert!(!ok(|r| r.js_array_buffer_limit_mb = 0));
+        assert!(!ok(
+            |r| r.js_array_buffer_limit_mb = r.crdt_max_bytes / (1024 * 1024) - 1
+        ));
+        assert!(!ok(|r| r.crdt_max_value_bytes = r.crdt_max_bytes + 1));
+        assert!(!ok(
+            |r| r.client_inbound_max_bytes = r.ws_max_frame_bytes - 1
+        ));
+        assert!(!ok(
+            |r| r.scene_inbound_max_bytes = r.client_inbound_max_bytes
+        ));
+        // The boundary: three quarters of the scene bound hold exactly one client.
+        assert!(ok(|r| {
+            r.client_inbound_max_bytes = 3 << 20;
+            r.scene_inbound_max_bytes = 4 << 20;
+        }));
+        assert!(!ok(|r| {
+            r.client_inbound_max_bytes = 3 << 20;
+            r.scene_inbound_max_bytes = (4 << 20) - 4;
+        }));
     }
 
     #[test]

@@ -6,10 +6,14 @@
 // the identity directly, with no polling and no auth-server request. For a fresh login we
 // redirect the browser to `/auth/login?redirectTo=<here>`; the auth site signs in and
 // redirects back, by which point the identity is already in localStorage.
+//
+// An origin that serves the HUD without the auth site (a build on the package CDN) has no
+// `/auth/login` to leave for, and the auth site's identity is another origin's: there the web
+// shell signs in with the browser wallet itself (shell/walletLogin.ts) and keeps the identity for
+// its own tab only (storeTabLogin).
 
 import { attributionParams, sessionId } from '../../lib/analytics'
 import { inShell, postToShell, shellRequest } from '../../lib/shell'
-import { GUEST_SESSION_KEY } from './thirdweb'
 import { AUTH_RETURN_PARAM } from './authReturn'
 
 export { AUTH_RETURN_PARAM }
@@ -43,6 +47,18 @@ const SSO_PREFIX = 'single-sign-on-'
 // The guest account. It is kept apart from the `single-sign-on-*` entries so the other sites on
 // this origin don't treat it as a sign-in.
 const GUEST_IDENTITY_KEY = 'dcl-guest-identity'
+// Set when the guest signs out, as unity-explorer's guest session stops being active: the guest is
+// kept but not signed in again on its own, and PLAY AS GUEST brings it back (resumeGuestLogin).
+const GUEST_SIGNED_OUT_KEY = 'dcl-guest-signed-out'
+// The sign-in the shell made itself on an origin without the auth site. That origin is shared with
+// pages this one has no reason to trust (every package and pull request preview on the CDN), and
+// any of them reads its localStorage: this one is kept in sessionStorage, which only this tab's
+// pages on the origin read, and lasts a day (shell/walletLogin.ts).
+const TAB_LOGIN_KEY = 'dcl-tab-sign-in'
+
+/** A stored sign-in with this long or less to run is not started with: it could expire while the player
+ *  is in-world, where its signed requests would start failing. */
+export const RELOGIN_MARGIN_MS = 24 * 60 * 60 * 1000
 
 // Expiration: prefer the top-level field; fall back to the `Expiration: <date>` line in the
 // ECDSA_EPHEMERAL payload (what `sites` parses), for identities stored without the top field.
@@ -80,7 +96,15 @@ function parseIdentity(raw: string | null): AuthIdentity | null {
 
 // Scan every `single-sign-on-0x*` entry and the guest, and return the freshest non-expired
 // identity (the most recently created session), mirroring sites' getStoredAddress().
+// One within RELOGIN_MARGIN_MS of expiring is forgotten instead: the player signs in again, and the
+// auth site, which sends a reader with an unexpired sign-in straight back, then asks for a new one. A
+// thirdweb guest keeps its wallet session, so PLAY AS GUEST signs the same wallet in again; a guest
+// whose key this browser made (features/auth/guest.ts localGuestBackend) gets a new wallet. A guest
+// that signed out is left for PLAY AS GUEST.
 export function getStoredLogin(): StoredLogin | null {
+  // this tab's own sign-in comes first; it lasts a day, so it is used until it expires
+  const tab = getTabLogin()
+  if (tab) return tab
   const logins: StoredLogin[] = []
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i)
@@ -89,13 +113,53 @@ export function getStoredLogin(): StoredLogin | null {
     const identity = readIdentity(address)
     if (identity) logins.push({ address, identity })
   }
-  const guest = getStoredGuestLogin()
+  const guest = localStorage.getItem(GUEST_SIGNED_OUT_KEY) == null ? getStoredGuestLogin() : null
   if (guest) logins.push(guest)
   let best: StoredLogin | null = null
   for (const login of logins) {
+    if (loginExpiresSoon(login)) {
+      localStorage.removeItem(login.guest === true ? GUEST_IDENTITY_KEY : SSO_PREFIX + login.address)
+      continue
+    }
     if (!best || expirationMs(login.identity) > expirationMs(best.identity)) best = login
   }
   return best
+}
+
+/**
+ * The stored sign-in of exactly `address`: its `single-sign-on-*` entry, or the guest's while it hasn't signed out, or
+ * null. What signs as that account, whichever other sign-in this browser holds or expires later (getStoredLogin picks
+ * the freshest of them all). One about to expire counts as none, as getStoredLogin treats it; it is not removed here.
+ */
+export function getStoredLoginFor(address: string): StoredLogin | null {
+  const owner = address.toLowerCase()
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i)
+    if (!key || !key.startsWith(SSO_PREFIX + '0x') || key.slice(SSO_PREFIX.length).toLowerCase() !== owner) continue
+    const login = (() => {
+      const identity = readIdentity(key.slice(SSO_PREFIX.length))
+      return identity ? { address: key.slice(SSO_PREFIX.length), identity } : null
+    })()
+    if (login && !loginExpiresSoon(login)) return login
+  }
+  const guest = localStorage.getItem(GUEST_SIGNED_OUT_KEY) == null ? getStoredGuestLogin() : null
+  return guest != null && guest.address === owner && !loginExpiresSoon(guest) ? guest : null
+}
+
+export function loginExpiresSoon(login: StoredLogin, now: number = Date.now()): boolean {
+  return expirationMs(login.identity) - now <= RELOGIN_MARGIN_MS
+}
+
+/** This tab's own sign-in (storeTabLogin), until it expires. */
+export function getTabLogin(): StoredLogin | null {
+  const identity = parseIdentity(sessionStorage.getItem(TAB_LOGIN_KEY))
+  return identity ? { address: rootAddress(identity).toLowerCase(), identity } : null
+}
+
+/** Keep an account's sign-in for this tab only: it signs in here until the tab closes, the account
+ *  signs out or another one signs in, and no other tab's page finds it. */
+export function storeTabLogin(identity: AuthIdentity): void {
+  sessionStorage.setItem(TAB_LOGIN_KEY, JSON.stringify(identity))
 }
 
 export function getStoredGuestLogin(): StoredLogin | null {
@@ -103,14 +167,38 @@ export function getStoredGuestLogin(): StoredLogin | null {
   return identity ? { address: rootAddress(identity).toLowerCase(), identity, guest: true } : null
 }
 
-export function storeGuestLogin(identity: AuthIdentity): void {
-  localStorage.setItem(GUEST_IDENTITY_KEY, JSON.stringify(identity))
+/** Keep an account's sign-in the way the auth site does (`single-sign-on-<address>`), as the only
+ *  account signed in on this origin: the next visit, and the site's own pages, find it. */
+export function storeAccountLogin(identity: AuthIdentity): void {
+  const address = rootAddress(identity).toLowerCase()
+  for (let i = localStorage.length - 1; i >= 0; i--) {
+    const key = localStorage.key(i)
+    if (key?.startsWith(SSO_PREFIX + '0x') && key !== SSO_PREFIX + address) localStorage.removeItem(key)
+  }
+  localStorage.setItem(SSO_PREFIX + address, JSON.stringify(identity))
+  sessionStorage.removeItem(TAB_LOGIN_KEY)
 }
 
-// Forget the guest account. Without its session id the wallet cannot be reached again.
-export function clearGuestLogin(): void {
-  localStorage.removeItem(GUEST_IDENTITY_KEY)
-  localStorage.removeItem(GUEST_SESSION_KEY)
+export function storeGuestLogin(identity: AuthIdentity): void {
+  localStorage.setItem(GUEST_IDENTITY_KEY, JSON.stringify(identity))
+  localStorage.removeItem(GUEST_SIGNED_OUT_KEY)
+  sessionStorage.removeItem(TAB_LOGIN_KEY)
+}
+
+/** PLAY AS GUEST: the kept guest, signed out or not, signed in again; null when there is none or it
+ *  expires within RELOGIN_MARGIN_MS. */
+export function resumeGuestLogin(): StoredLogin | null {
+  const guest = getStoredGuestLogin()
+  if (guest == null || loginExpiresSoon(guest)) return null
+  localStorage.removeItem(GUEST_SIGNED_OUT_KEY)
+  sessionStorage.removeItem(TAB_LOGIN_KEY)
+  return guest
+}
+
+/** Keep the guest for PLAY AS GUEST without signing it in on its own, as unity-explorer does after a
+ *  sign-out and when an account signs in. */
+export function signOutGuest(): void {
+  if (localStorage.getItem(GUEST_IDENTITY_KEY) != null) localStorage.setItem(GUEST_SIGNED_OUT_KEY, '1')
 }
 
 export function loginExpired(login: StoredLogin): boolean {
@@ -147,11 +235,32 @@ export function rootAddress(identity: AuthIdentity): string {
   return identity.authChain?.[0]?.payload ?? ''
 }
 
+/** The sign-in methods the Explorer's sign-in screen offers besides email, by the auth site's names: the
+ *  site's sign-in page starts the one named in `?loginMethod=`. */
+export const LOGIN_METHODS = ['google', 'metamask', 'discord', 'apple', 'x', 'coinbase', 'wallet-connect'] as const
+export type LoginMethod = (typeof LOGIN_METHODS)[number]
+
+export function isLoginMethod(value: unknown): value is LoginMethod {
+  return typeof value === 'string' && (LOGIN_METHODS as readonly string[]).includes(value)
+}
+
+function inviteReferrer(url: string): string | null {
+  try {
+    const referrer = new URL(url, location.href).searchParams.get('referrer')
+    return referrer != null && /^0x[a-fA-F0-9]{40}$/.test(referrer) ? referrer.toLowerCase() : null
+  } catch {
+    return null
+  }
+}
+
 // Same-origin auth site. Redirecting here keeps us on decentraland.org/.zone/.today so the
 // identity it writes lands in this origin's localStorage.
-export function authLoginUrl(redirectTo: string = location.href, attribution = attributionParams()): string {
+export function authLoginUrl(redirectTo: string = location.href, attribution = attributionParams(), loginMethod?: LoginMethod): string {
   const campaign = attribution.map(([name, value]) => `&${name}=${encodeURIComponent(value)}`).join('')
-  return `/auth/login?redirectTo=${encodeURIComponent(redirectTo)}${campaign}`
+  const method = loginMethod != null ? `&loginMethod=${loginMethod}` : ''
+  const referrer = inviteReferrer(redirectTo)
+  const invite = referrer != null ? `&referrer=${referrer}` : ''
+  return `/auth/login?redirectTo=${encodeURIComponent(redirectTo)}${method}${invite}${campaign}`
 }
 
 /** `url` marked as the auth site's return, so the page it lands on knows the sign-in just happened
@@ -170,13 +279,14 @@ const entryUrl = location.href
 
 // Send the browser to the auth site to sign in (fresh account or switch account). Inside the shell
 // the shell navigates, so the auth site gets the top-level page and returns to the shell's URL.
-export function redirectToAuth(redirectTo: string = entryUrl): void {
-  if (inShell) postToShell({ type: 'bevy-shell:auth-login', session: sessionId() })
-  else location.assign(authLoginUrl(authReturnUrl(redirectTo)))
+export function redirectToAuth(redirectTo: string = entryUrl, loginMethod?: LoginMethod): void {
+  if (inShell) postToShell({ type: 'bevy-shell:auth-login', session: sessionId(), ...(loginMethod != null ? { loginMethod } : {}) })
+  else location.assign(authLoginUrl(authReturnUrl(redirectTo), undefined, loginMethod))
 }
 
 // Sign out: drop every SSO identity for this origin (matches sites' disconnect for the
-// single-sign-on-* keys). The engine logout is handled separately by the driver.
+// single-sign-on-* keys), and keep the guest but signed out. The engine logout is handled
+// separately by the driver.
 export function clearStoredLogins(): void {
   const keys: string[] = []
   for (let i = 0; i < localStorage.length; i++) {
@@ -184,4 +294,6 @@ export function clearStoredLogins(): void {
     if (key && key.startsWith(SSO_PREFIX)) keys.push(key)
   }
   keys.forEach((k) => localStorage.removeItem(k))
+  sessionStorage.removeItem(TAB_LOGIN_KEY)
+  signOutGuest()
 }

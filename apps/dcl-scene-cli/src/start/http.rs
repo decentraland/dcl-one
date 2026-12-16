@@ -54,14 +54,33 @@ pub(super) async fn root(State(st): State<Arc<AppState>>, req: Request) -> Respo
             // has completed gets every reload sent from then on, including one
             // sent before the socket's task first runs.
             let rx = st.reload_tx.subscribe();
-            upgrade.on_upgrade(move |socket| handle_ws(socket, rx))
+            // the texture import's last status, so a client that connects
+            // mid-run or after a run it missed can still offer the reload
+            let first = super::texture_status_frames(&st);
+            upgrade.on_upgrade(move |socket| handle_ws(socket, rx, first))
         }
         Err(e) => e.into_response(),
     }
 }
 
-async fn handle_ws(socket: axum::extract::ws::WebSocket, mut rx: broadcast::Receiver<ReloadFrame>) {
+fn ws_message(frame: ReloadFrame) -> Message {
+    match frame {
+        ReloadFrame::Text(text) => Message::Text(text.into()),
+        ReloadFrame::Binary(bytes) => Message::Binary(bytes.into()),
+    }
+}
+
+async fn handle_ws(
+    socket: axum::extract::ws::WebSocket,
+    mut rx: broadcast::Receiver<ReloadFrame>,
+    first: Vec<ReloadFrame>,
+) {
     let (mut sink, mut stream) = socket.split();
+    for frame in first {
+        if sink.send(ws_message(frame)).await.is_err() {
+            return;
+        }
+    }
     let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(20));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     tracing::info!("scene-update websocket client connected");
@@ -74,11 +93,7 @@ async fn handle_ws(socket: axum::extract::ws::WebSocket, mut rx: broadcast::Rece
             },
             msg = rx.recv() => match msg {
                 Ok(frame) => {
-                    let message = match frame {
-                        ReloadFrame::Text(text) => Message::Text(text.into()),
-                        ReloadFrame::Binary(bytes) => Message::Binary(bytes.into()),
-                    };
-                    if sink.send(message).await.is_err() {
+                    if sink.send(ws_message(frame)).await.is_err() {
                         break;
                     }
                 }
@@ -147,6 +162,7 @@ pub(super) fn contents_cache_dir(st: &AppState) -> Option<PathBuf> {
 }
 
 pub(super) async fn about(State(st): State<Arc<AppState>>, req: Request) -> Json<Value> {
+    st.voice_settled().await;
     let headers = req.headers();
     let host = preview_host(headers);
     let origin = preview_origin(headers);
@@ -216,6 +232,7 @@ pub(super) async fn get_scene_adapter(
     body: Bytes,
 ) -> Response {
     let body: Option<Value> = serde_json::from_slice(&body).ok();
+    st.voice_settled().await;
     if let Some(lk) = st.voice() {
         let (signer, metadata) = match verified_signer(&headers, "/get-scene-adapter").await {
             Ok(v) => v,
@@ -263,7 +280,8 @@ fn no_scene_id() -> Response {
 /// endpoint through its fixed-room path (over plain http only with its
 /// `--accept-untrusted-realm`, over a tunnel's https with nothing).
 pub(super) async fn signed_login(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let Some(lk) = &st.livekit else {
+    st.voice_settled().await;
+    let Some(lk) = st.livekit.get() else {
         return (
             StatusCode::NOT_FOUND,
             "this preview has no LiveKit server (--no-livekit, or none could start)\n",
@@ -477,7 +495,9 @@ pub(super) async fn contents(
         tracing::info!(target: "access", "contents <scene-entity-json> 200");
         return Json(scene_entity(&st, &project)).into_response();
     }
-    let Ok(canonical) = dunce::canonicalize(project.root.join(&rel)) else {
+    let source = crate::textures::staged_source(&project.root, &rel)
+        .unwrap_or_else(|| project.root.join(&rel));
+    let Ok(canonical) = dunce::canonicalize(source) else {
         return not_found();
     };
     if !canonical.starts_with(&project.root) {
@@ -683,7 +703,7 @@ fn build_and_cache(st: &AppState, project: &Project) -> (Value, PublishedPaths) 
 pub(super) fn build_scene_entity(project: &Project, machine: &str) -> Value {
     let root = &project.root;
     let rels = match collect_publishable_files(root) {
-        Ok(rels) => rels,
+        Ok(rels) => crate::textures::publishable(root, rels),
         Err(e) => {
             tracing::warn!(
                 "collecting scene files under {} failed ({e:#}); serving an empty scene entity",
@@ -694,14 +714,15 @@ pub(super) fn build_scene_entity(project: &Project, machine: &str) -> Value {
     };
     let tag = root_tag(root, machine);
     let content: Vec<Value> = crate::scene::parallel_map(&rels, |rel| {
+        let source = crate::textures::staged_source(root, rel).unwrap_or_else(|| root.join(rel));
         json!({
             "file": rel,
-            "hash": b64_content_hash_in_root(&tag, rel, &root.join(rel)),
+            "hash": b64_content_hash_in_root(&tag, rel, &source),
         })
     });
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
+        .map(crate::casts::millis_i64)
         .unwrap_or(0);
     json!({
         "version": "v3",
@@ -1239,7 +1260,7 @@ mod tests {
     fn livekit_state() -> State<Arc<AppState>> {
         let mut st = testkit::state(vec![]);
         st.offline_comms = false;
-        st.livekit = Some(
+        st.livekit = std::sync::OnceLock::from(
             crate::livekit::Livekit::new(
                 "ws://127.0.0.1:7880",
                 "devkey",
@@ -1354,7 +1375,7 @@ mod tests {
     async fn an_embedded_server_is_advertised_on_the_host_the_peer_dialled() {
         let mut st = testkit::state(vec![]);
         st.offline_comms = false;
-        st.livekit = Some(
+        st.livekit = std::sync::OnceLock::from(
             crate::livekit::Livekit::embedded(7880, "dcl-scene-cli", "devsecret", "LocalPreview")
                 .unwrap(),
         );

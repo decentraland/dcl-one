@@ -1,6 +1,4 @@
 // from: catalyrst/crates/catalyrst-pulse/tests/webtransport_loopback.rs
-#[path = "support/wt_client.rs"]
-mod wt_client;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -11,8 +9,8 @@ use catalyst::comms::pulse::transport::webtransport::framing::{datagram_frame, s
 use catalyst::comms::pulse::transport::webtransport::{WtConfig, WtHost};
 use catalyst::comms::pulse::transport::{Event, Packet};
 
+use catalyst::comms::pulse::transport::webtransport::client::{Client, ClientConfig};
 use sha2::{Digest, Sha256};
-use wt_client::{Client, ClientConfig};
 
 const SLOT_BASE: u32 = 4095;
 
@@ -76,7 +74,7 @@ fn webtransport_stream_and_datagram_roundtrip() {
         matches!(e, Event::Connect { .. })
     })
     .expect("Connect event");
-    let Event::Connect { peer, ip } = connect else {
+    let Event::Connect { peer, ip, .. } = connect else {
         unreachable!()
     };
     assert_eq!(peer as u32, SLOT_BASE, "first WT peer takes the base slot");

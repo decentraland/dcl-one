@@ -32,18 +32,41 @@ const dbConfig = {
   },
 };
 
-var dbPromise;
-function openDB() {
-  if (dbPromise) {
-    return dbPromise;
-  }
-  dbPromise = new Promise((resolve, reject) => {
+function requestDB() {
+  return new Promise((resolve, reject) => {
     const request = indexedDB.open(dbConfig.name, dbConfig.version);
     request.onupgradeneeded = (event) => {
       dbConfig.onUpgrade(event.target.result);
     };
     request.onsuccess = (event) => resolve(event.target.result);
     request.onerror = (event) => reject(event.target.error);
+  });
+}
+
+function deleteDB() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.deleteDatabase(dbConfig.name);
+    request.onsuccess = resolve;
+    request.onblocked = resolve;
+    request.onerror = () => reject(request.error);
+  });
+}
+
+var dbPromise;
+function openDB() {
+  if (dbPromise) {
+    return dbPromise;
+  }
+  dbPromise = requestDB().catch(async (error) => {
+    // A newer build served on this origin left the database at a higher version; `open` refuses to
+    // downgrade (VersionError), which used to abort the whole render worker. The cache is disposable,
+    // so start it over.
+    if (error && error.name === "VersionError") {
+      console.warn(`gpu cache: ${error.message}; recreating ${dbConfig.name}`);
+      await deleteDB();
+      return requestDB();
+    }
+    throw error;
   });
   return dbPromise;
 }
@@ -86,18 +109,48 @@ async function fetchRequiredItems() {
   });
 }
 
-async function storeRequiredItems() {
+// A burst of new shaders and layouts changes one index. Share the write until
+// the next microtask, then allow new changes even while IndexedDB is busy.
+let indexWriteScheduled = false;
+function scheduleIndexWrite() {
+  if (indexWriteScheduled) return;
+  indexWriteScheduled = true;
+  queueMicrotask(() => {
+    indexWriteScheduled = false;
+    storeRequiredItems();
+  });
+}
+
+function persistItem(itemType, hash, jsonArgs) {
+  if (!requiredItemTypes.has(itemType)) {
+    requiredItemTypes.set(itemType, new Set());
+  }
+  const requiredItems = requiredItemTypes.get(itemType);
+  if (requiredItems.has(hash)) return;
+  requiredItems.add(hash);
+  // Persist the exact snapshot we hashed, even if the caller reuses the descriptor.
+  scheduleIndexWrite();
+  storeCacheEntry(itemType, hash, jsonArgs);
+}
+
+function storeRequiredItems() {
+  storeCacheEntry("requiredItems", "it", requiredItemTypes);
+}
+
+// Cache persistence is best effort. Pipeline readiness only depends on GPU work.
+function storeCacheEntry(type, key, value) {
+  putEntry(type, key, value).catch((error) => {
+    console.warn(`[GPU Cache] failed to store ${type}`, error);
+  });
+}
+
+async function putEntry(type, key, value) {
   const db = await openDB();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction("requiredItems", "readwrite");
-    tx.oncomplete = () => {
-      resolve();
-    };
-    tx.onerror = () => {
-      console.log("[GPU Cache] failed to store requiredItems");
-      reject(tx.error);
-    };
-    tx.objectStore("requiredItems").put(requiredItemTypes, "it");
+    const tx = db.transaction(type, "readwrite");
+    tx.oncomplete = () => resolve();
+    tx.onerror = tx.onabort = (event) => reject(tx.error ?? event.target.error);
+    tx.objectStore(type).put(value, key);
   });
 }
 
@@ -111,14 +164,8 @@ async function getConfig(key) {
   });
 }
 
-async function setConfig(key, value) {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction("deviceConfig", "readwrite");
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-    tx.objectStore("deviceConfig").put(value, key);
-  });
+function setConfig(key, value) {
+  return putEntry("deviceConfig", key, value);
 }
 
 async function fetchInstance(type, hash) {
@@ -136,21 +183,6 @@ async function fetchInstance(type, hash) {
     request.onerror = () => {
       reject("error");
     };
-  });
-}
-
-async function storeInstance(type, hash, value) {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(type, "readwrite");
-    tx.oncomplete = () => {
-      resolve();
-    };
-    tx.onerror = () => {
-      console.log("[GPU Cache] failed to store ${type} instance");
-      reject(tx.error);
-    };
-    tx.objectStore(type).put(JSON.stringify(value), hash);
   });
 }
 
@@ -239,33 +271,25 @@ function patchWebgpuAdapter(fakeAsync) {
     // The precache device is only armed if the engine ends up using it (the branch above).
     if (!precaching) armDeviceLost(device);
 
+    function createItem(itemType, originalFunction, args, jsonArgs, hash) {
+      const item = originalFunction.apply(device, args);
+      item.__gpu_item_type = itemType;
+      item.__gpu_hash = hash;
+      gpuSessionState[itemType].set(hash, item);
+
+      if (!precaching) {
+        console.log(`[GPU Cache] no cached ${itemType} for ${hash}`);
+        persistItem(itemType, hash, jsonArgs);
+      }
+      return item;
+    }
+
     function wrapDeviceFunction(itemType, originalFunction) {
       return (...args) => {
         const jsonArgs = JSON.stringify(args);
         const hash = simpleHash(jsonArgs);
-        const cachedItem = gpuSessionState[itemType].get(hash);
-        if (cachedItem !== undefined) {
-          return cachedItem;
-        }
-
-        const item = originalFunction.apply(device, args);
-        item.__gpu_item_type = itemType;
-        item.__gpu_hash = hash;
-        gpuSessionState[itemType].set(hash, item);
-
-        if (!precaching) {
-          console.log(`[GPU Cache] no cached ${itemType} for ${hash}`);
-          if (!requiredItemTypes.has(itemType)) {
-            requiredItemTypes.set(itemType, new Set());
-          }
-          const requiredItems = requiredItemTypes.get(itemType);
-          if (!requiredItems.has(hash)) {
-            requiredItems.add(hash);
-            storeRequiredItems();
-            storeInstance(itemType, hash, args);
-          }
-        }
-        return item;
+        return gpuSessionState[itemType].get(hash) ??
+          createItem(itemType, originalFunction, args, jsonArgs, hash);
       };
     }
 
@@ -287,7 +311,7 @@ function patchWebgpuAdapter(fakeAsync) {
         device.createRenderPipeline
       );
     } else {
-      let inline_function = wrapDeviceFunction("pipeline", device.createRenderPipeline);
+      const createPipeline = device.createRenderPipeline;
 
       globalThis.pendingAsyncPipelineCount = 0;
       globalThis.lastPipelineWasValidFlag = false;
@@ -308,28 +332,20 @@ function patchWebgpuAdapter(fakeAsync) {
         console.log(`[GPU Cache] (async) no cached ${itemType} for ${hash}`);
 
         if (!globalThis.nextPipelineCanFail) {
-          return inline_function.apply(device, args);
+          return createItem(itemType, createPipeline, args, jsonArgs, hash);
         }
         globalThis.__setShaderCompiling?.(true);
         globalThis.nextPipelineCanFail = false;
         globalThis.lastPipelineWasValidFlag = false;
         globalThis.pendingAsyncPipelineCount++;
 
-        const promise = device.createRenderPipelineAsync(args[0]).then(async (item) => {
+        device.createRenderPipelineAsync(args[0]).then((item) => {
           item.__gpu_item_type = itemType;
           item.__gpu_hash = hash;
           gpuSessionState[itemType].set(hash, item);
           globalThis.pendingAsyncPipelineCount--;
 
-          if (!requiredItemTypes.has(itemType)) {
-            requiredItemTypes.set(itemType, new Set());
-          }
-          const requiredItems = requiredItemTypes.get(itemType);
-          if (!requiredItems.has(hash)) {
-            requiredItems.add(hash);
-            await storeRequiredItems();
-            await storeInstance(itemType, hash, args);
-          }
+          persistItem(itemType, hash, jsonArgs);
 
           if (globalThis.pendingAsyncPipelineCount === 0) {
             while (globalThis.wgpuResolveIdle.length > 0) {
@@ -337,9 +353,7 @@ function patchWebgpuAdapter(fakeAsync) {
             }
             globalThis.__setShaderCompiling?.(false);
           }
-
-          return item;
-        })
+        });
 
         return placeholderPipeline;
       }

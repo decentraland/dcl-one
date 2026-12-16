@@ -46,6 +46,35 @@
   height: 1px;
 }
 
+/* The frame corners: white brackets just inside the photo's edge */
+.corner {
+  position: absolute;
+  box-sizing: border-box;
+  width: calc(92px * var(--s));
+  height: calc(92px * var(--s));
+  border: 0 solid var(--text);
+}
+.corner[data-corner='tl'] {
+  left: calc(7px * var(--s));
+  top: calc(2px * var(--s));
+  border-width: calc(3px * var(--s)) 0 0 calc(3px * var(--s));
+}
+.corner[data-corner='tr'] {
+  right: calc(7px * var(--s));
+  top: calc(2px * var(--s));
+  border-width: calc(3px * var(--s)) calc(3px * var(--s)) 0 0;
+}
+.corner[data-corner='bl'] {
+  left: calc(7px * var(--s));
+  bottom: calc(2px * var(--s));
+  border-width: 0 0 calc(3px * var(--s)) calc(3px * var(--s));
+}
+.corner[data-corner='br'] {
+  right: calc(7px * var(--s));
+  bottom: calc(2px * var(--s));
+  border-width: 0 calc(3px * var(--s)) calc(3px * var(--s)) 0;
+}
+
 /* the design's control button at the frame's reference size */
 .close {
   position: absolute;
@@ -55,6 +84,16 @@
   height: calc(46px * var(--s));
   border-radius: var(--r-md);
   pointer-events: auto;
+}
+button.close {
+  background: var(--black-40);
+  transition: background-color var(--dur-tap) linear;
+}
+button.close:hover:not(:disabled) {
+  background: var(--photo-mode-close-hover);
+}
+button.close:active:not(:disabled) {
+  background: var(--black-80);
 }
 
 /* the row under the frame: Gallery left, Shoot centre, camera controls right */
@@ -77,17 +116,17 @@
   color: var(--text);
   font-family: inherit;
   cursor: pointer;
+  transition: background-color var(--dur-tap) linear;
 }
 .button:hover {
   background: var(--panel);
 }
-.button:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+.button[aria-disabled='true'] {
+  cursor: default;
 }
-.label {
+.galleryLabel {
   font-size: calc(var(--type-15) * var(--s));
-  font-weight: var(--fw-semibold);
+  font-weight: var(--fw-regular);
   text-transform: uppercase;
   white-space: nowrap;
 }
@@ -100,30 +139,50 @@
   gap: calc(2px * var(--s));
   padding-left: calc(6px * var(--s));
 }
-.galleryIcon {
+.filters {
+  position: absolute;
+}
+.galleryIcon,
+.controlsIcon {
   display: inline-flex;
 }
 .shoot {
   left: 50%;
   width: calc(170px * var(--s));
-  gap: calc(8px * var(--s));
-  justify-content: center;
   background: var(--brand);
   transform: translateX(-50%);
 }
-.shoot:hover:not(:disabled) {
-  background: var(--brand-hover);
+.shoot:hover {
+  background: var(--photo-mode-shoot-hover);
 }
-.shootText {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  line-height: 1.1;
+.shootIcon {
+  position: absolute;
+  left: calc(38px * var(--s));
+  top: calc(6.2px * var(--s));
+  display: inline-flex;
 }
-.shootKey {
-  font-size: calc(var(--type-10) * var(--s));
+.shootLabel {
+  position: absolute;
+  left: calc(66px * var(--s));
+  top: calc(18.7px * var(--s));
+  font-size: calc(var(--type-15) * var(--s));
+  font-weight: var(--fw-semibold);
+  line-height: normal;
   text-transform: uppercase;
   white-space: nowrap;
+  transform: translateY(-50%);
+}
+.shootKey {
+  position: absolute;
+  left: 50%;
+  top: calc(35.7px * var(--s));
+  font-size: calc(var(--type-10) * var(--s));
+  font-weight: var(--fw-semibold);
+  line-height: normal;
+  color: var(--white-50);
+  text-transform: uppercase;
+  white-space: nowrap;
+  transform: translate(-50%, -50%);
 }
 .controlsAnchor {
   position: absolute;
@@ -133,14 +192,22 @@
 .controls {
   position: relative;
   width: calc(200px * var(--s));
-  gap: calc(8px * var(--s));
-  justify-content: center;
+  gap: calc(6px * var(--s));
+  padding-left: calc(14px * var(--s));
 }
 .controls[aria-expanded='true'] {
-  background: var(--menu-tab-selected);
+  background: var(--pale-black);
+}
+.button:active:not(.shoot) {
+  background: var(--black);
+}
+.shoot:active {
+  background: var(--photo-mode-shoot-pressed);
 }
 .controlsLabel {
   font-size: calc(var(--type-14) * var(--s));
+  font-weight: var(--fw-regular);
+  text-transform: uppercase;
   white-space: nowrap;
 }
 

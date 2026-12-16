@@ -13,12 +13,16 @@
 
 import type { SatelliteView } from '../../engine/generated/index'
 import { serviceUrl } from '@hud-host'
+import { GRID, ORIGIN_X, ORIGIN_Y, PARCELS_PER_TILE } from './satellitePyramid'
+
+// The satellite grid, its base chunks (TILE_BASE_URL, tileUrl) and its detail pyramid, which need no host
+// (satellitePyramid.ts), keep their names here.
+export * from './satellitePyramid'
 
 export const PARCEL_METERS = 16
 
 // ---- satellite atlas -------------------------------------------------------
 
-export const TILE_BASE_URL = 'https://media.githubusercontent.com/media/genesis-city/parcels/new-client-images/maps/lod-0/3/'
 // The satellite map Genesis City realms advertise (`configurations.map.satelliteView` in their
 // `/about`). The tiles above are that map, so a realm is only treated as Genesis City — DOM map
 // styles, place markers — when it advertises this map's url.
@@ -33,19 +37,7 @@ export function isGenesisSatelliteView(view: SatelliteView | null): boolean {
   return view !== null && view.baseUrl === GENESIS_SATELLITE_VIEW.baseUrl
 }
 
-export const GRID = 8 // 8×8 satellite chunks
-export const PARCELS_PER_TILE = 40 // one chunk spans 40 parcels
-export const SPAN = GRID * PARCELS_PER_TILE // 320 parcels across
-// Unity places the top-left chunk's center at parcel (-133, 132); chunks are 40 wide, so the
-// atlas's top-left corner sits at parcel (-153, 152). x increases right, y increases up.
-export const ORIGIN_X = -153 // parcel x at the atlas left edge
-export const ORIGIN_Y = 152 // parcel y at the atlas top edge
 export const SIZE = 8 // px per parcel in the base (untransformed) atlas
-
-/** File {col}%2C{row}.jpg is the chunk at column `col` (left→right), row `row` (top→bottom). */
-export function tileUrl(col: number, row: number): string {
-  return `${TILE_BASE_URL}${col}%2C${row}.jpg`
-}
 
 /** Position of a world-metres point in atlas px, at `size` px per parcel. */
 export function atlasPx(worldX: number, worldZ: number, size: number): { x: number; y: number } {
@@ -111,4 +103,42 @@ export function parcelTileFor(worldX: number, worldZ: number): ParcelTile {
     centerZ: centerParcelY * PARCEL_METERS,
     meters: PARCEL_TILE_PARCELS * PARCEL_METERS
   }
+}
+
+// ---- parcels map ----
+
+// The full-screen map's Parcels type: the same on-demand images as above, laid out as a fixed
+// grid of square chunks, each centred on a parcel and 51 parcels wide.
+const PARCELS_CHUNK_PX = 1020
+const PARCELS_CHUNK_PARCEL_PX = 20
+/** Parcels across one chunk. */
+export const PARCELS_CHUNK_PARCELS = PARCELS_CHUNK_PX / PARCELS_CHUNK_PARCEL_PX
+const PARCELS_GRID_MIN = -150
+const PARCELS_GRID_MAX = 175
+
+export interface ParcelsChunk {
+  /** The parcel the image is centred on. */
+  x: number
+  y: number
+  url: string
+}
+
+/** Every chunk of the parcels map, west to east then south to north. */
+export function parcelsChunks(): ParcelsChunk[] {
+  const base = `${serviceUrl('mapApi')}/v1/map.png`
+  const out: ParcelsChunk[] = []
+  for (let x = PARCELS_GRID_MIN; x <= PARCELS_GRID_MAX; x += PARCELS_CHUNK_PARCELS) {
+    for (let y = PARCELS_GRID_MIN; y <= PARCELS_GRID_MAX; y += PARCELS_CHUNK_PARCELS) {
+      out.push({ x, y, url: `${base}?center=${x},${y}&width=${PARCELS_CHUNK_PX}&height=${PARCELS_CHUNK_PX}&size=${PARCELS_CHUNK_PARCEL_PX}` })
+    }
+  }
+  return out
+}
+
+// ---- satellite chunks in map units ----
+
+/** Centre of satellite chunk (col, row) in parcels: the grid starts three parcels west and two
+ *  north of the city's corner, where the imagery's border lies outside the world. */
+export function satelliteChunkCenter(col: number, row: number): { x: number; y: number } {
+  return { x: -133 + col * PARCELS_PER_TILE, y: 132 - row * PARCELS_PER_TILE }
 }

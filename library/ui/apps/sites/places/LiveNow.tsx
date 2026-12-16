@@ -1,7 +1,16 @@
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
-import { GeneralLeftArrow, GeneralLive, GeneralRightArrow } from '../../../foundations/icons'
-import { Button } from '../shared/Button/Button'
-import { LiveEventCardSlot } from './cards/LiveEventCardSlot'
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent
+} from 'react'
+import { GeneralLeftArrow, GeneralRightArrow } from '../../../foundations/icons'
+import { Button } from '../../../components/Button/Button'
+import { PaginationDots } from '../../../components/PaginationDots/PaginationDots'
+import { PlaceCardSlot } from './cards/PlaceCardSlot'
 import type { PlaceCardData, PlaceCardHandlers, PlaceCardLabels } from './cards/types'
 import styles from './LiveNow.module.css'
 
@@ -19,9 +28,40 @@ type LiveNowLabels = {
 type LiveNowProps = {
   title: string
   cards: readonly PlaceCardData[]
+  skeletons?: number
   labels: LiveNowLabels
   cardLabels: PlaceCardLabels
 } & PlaceCardHandlers
+
+/** Source's heading glyph: a dot between two pairs of broadcast arcs, wider than it is tall. */
+function LiveHeadingGlyph({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 34.7077 26.4477" fill="none" aria-hidden="true">
+      <circle
+        cx="17.3539"
+        cy="13.2237"
+        r="3.57023"
+        fill="currentColor"
+        stroke="currentColor"
+        strokeWidth="1.61412"
+      />
+      <path
+        d="M23.4508 6.78243C25.1579 8.39872 26.2228 10.6864 26.2228 13.2228C26.2228 15.7592 25.1579 18.0469 23.4508 19.6632M11.2593 6.78243C9.55219 8.39872 8.48731 10.6864 8.48731 13.2228C8.48731 15.7592 9.55219 18.0469 11.2593 19.6632"
+        stroke="currentColor"
+        strokeWidth="2.2998"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M27.9388 1.72486C31.04 4.58095 32.9829 8.67551 32.9829 13.2238C32.9829 17.7722 31.04 21.8667 27.9388 24.7228M6.76889 1.72486C3.66775 4.58095 1.72485 8.67551 1.72485 13.2238C1.72485 17.7722 3.66775 21.8667 6.76889 24.7228"
+        stroke="currentColor"
+        strokeWidth="3.4497"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
 
 function scrollBehavior(): ScrollBehavior {
   return window.matchMedia?.(REDUCED_MOTION).matches ? 'auto' : 'smooth'
@@ -81,9 +121,51 @@ function useRailEdges(count: number) {
  * it overflows) and one card per swipe on phones (dots); it moves to the design system's
  * multi-item carousel once there is one.
  */
-function LiveNow({ title, cards, labels, cardLabels, onOpen, onJumpIn }: LiveNowProps) {
+function LiveNow({
+  title,
+  cards,
+  skeletons = 0,
+  labels,
+  cardLabels,
+  onOpen,
+  onJumpIn,
+  renderActions
+}: LiveNowProps) {
   const titleId = useId()
   const { rail, edges, active } = useRailEdges(cards.length)
+
+  const drag = useRef<{ id: number; x: number; y: number; left: number } | null>(null)
+  const scrollable = skeletons === 0 && (edges.left || edges.right)
+  const startDrag = (event: PointerEvent<HTMLUListElement>) => {
+    if (!scrollable || event.pointerType !== 'mouse' || event.button !== 0) return
+    if (
+      event.target instanceof Element &&
+      event.target.closest('button, input, select, textarea, [role="button"]')
+    )
+      return
+    drag.current = {
+      id: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      left: event.currentTarget.scrollLeft
+    }
+  }
+  const endDrag = (event: PointerEvent<HTMLUListElement>) => {
+    if (drag.current?.id === event.pointerId) drag.current = null
+  }
+  const moveDrag = (event: PointerEvent<HTMLUListElement>) => {
+    const start = drag.current
+    if (!start || start.id !== event.pointerId) return
+    if (!scrollable || !(event.buttons & 1)) return endDrag(event)
+    const el = event.currentTarget
+    const dx = event.clientX - start.x
+    // Capture only after a horizontal drag so plain clicks still reach the card link.
+    if (!el.hasPointerCapture(start.id)) {
+      if (Math.abs(dx) < 6 || Math.abs(dx) <= Math.abs(event.clientY - start.y)) return
+      el.setPointerCapture(start.id)
+    }
+    el.scrollLeft = start.left - dx
+  }
 
   const nudge = (direction: -1 | 1) => {
     const el = rail.current
@@ -104,38 +186,50 @@ function LiveNow({ title, cards, labels, cardLabels, onOpen, onJumpIn }: LiveNow
     nudge(event.key === 'ArrowLeft' ? -1 : 1)
   }
 
-  if (!cards.length) return null
+  const loading = skeletons > 0
+  if (!cards.length && !loading) return null
   return (
-    <section className={styles.root} aria-labelledby={titleId}>
+    <section className={styles.root} aria-labelledby={titleId} aria-busy={loading}>
       <h2 id={titleId} className={styles.heading}>
-        <GeneralLive className={styles.headingIcon} aria-hidden="true" />
+        <LiveHeadingGlyph className={styles.headingIcon} />
         {title}
       </h2>
       <div
         className={styles.layer}
+        aria-hidden={loading || undefined}
         role="group"
         aria-roledescription="carousel"
         aria-labelledby={titleId}
         onKeyDown={onKeyDown}
       >
-        {/* Both stay mounted and go disabled at the ends, so the pressed one keeps the focus. */}
-        {edges.left || edges.right ? (
+        {/* Native disabled drops focus at the edge. Button guards activation while aria-disabled. */}
+        {!loading && (edges.left || edges.right) ? (
           <>
-            <div className={`${styles.arrow} ${styles.arrowStart}`}>
+            <div
+              className={`${styles.arrow} ${styles.arrowStart}`}
+              data-disabled={!edges.left || undefined}
+            >
               <Button
+                size="lg"
                 variant="quaternary"
                 aria-label={labels.previous}
-                disabled={!edges.left}
+                aria-disabled={!edges.left}
+                tabIndex={edges.left ? undefined : -1}
                 onClick={() => nudge(-1)}
               >
                 <GeneralLeftArrow size={24} aria-hidden="true" />
               </Button>
             </div>
-            <div className={`${styles.arrow} ${styles.arrowEnd}`}>
+            <div
+              className={`${styles.arrow} ${styles.arrowEnd}`}
+              data-disabled={!edges.right || undefined}
+            >
               <Button
+                size="lg"
                 variant="quaternary"
                 aria-label={labels.next}
-                disabled={!edges.right}
+                aria-disabled={!edges.right}
+                tabIndex={edges.right ? undefined : -1}
                 onClick={() => nudge(1)}
               >
                 <GeneralRightArrow size={24} aria-hidden="true" />
@@ -143,33 +237,51 @@ function LiveNow({ title, cards, labels, cardLabels, onOpen, onJumpIn }: LiveNow
             </div>
           </>
         ) : null}
-        <ul ref={rail} className={styles.rail}>
+        <ul
+          ref={rail}
+          className={styles.rail}
+          data-fade-left={(scrollable && edges.left) || undefined}
+          data-fade-right={(scrollable && edges.right) || undefined}
+          onPointerDown={startDrag}
+          onPointerMove={moveDrag}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          onLostPointerCapture={endDrag}
+          onPointerLeave={(event) => {
+            if (!event.currentTarget.hasPointerCapture(event.pointerId)) endDrag(event)
+          }}
+          onDragStart={(event) => {
+            if (drag.current) event.preventDefault()
+          }}
+        >
+          {Array.from({ length: skeletons }, (_, index) => (
+            <PlaceCardSlot
+              key={`skeleton-${index}`}
+              listItemClassName={styles.slide}
+              skeleton="with-actions"
+            />
+          ))}
           {cards.map((card) => (
-            <li key={card.id} className={styles.slide}>
-              <LiveEventCardSlot
-                card={card}
-                labels={cardLabels}
-                onOpen={onOpen}
-                onJumpIn={onJumpIn}
-              />
-            </li>
+            <PlaceCardSlot
+              key={card.id}
+              listItemClassName={styles.slide}
+              card={card}
+              labels={cardLabels}
+              onOpen={onOpen}
+              onJumpIn={onJumpIn}
+              renderActions={renderActions}
+            />
           ))}
         </ul>
       </div>
-      {cards.length > 1 ? (
-        <div className={styles.dots}>
-          {cards.map((card, index) => (
-            <button
-              key={card.id}
-              type="button"
-              className={index === active ? `${styles.dot} ${styles.dotActive}` : styles.dot}
-              aria-label={labels.goTo(index + 1, card.title)}
-              aria-current={index === active ? 'true' : undefined}
-              onClick={() => goTo(index)}
-            />
-          ))}
-        </div>
-      ) : null}
+      <PaginationDots
+        appearance="lobby"
+        className={styles.dots}
+        count={cards.length}
+        current={active}
+        onSelect={goTo}
+        pageLabel={(page) => labels.goTo(page, cards[page - 1]?.title ?? '')}
+      />
     </section>
   )
 }

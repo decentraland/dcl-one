@@ -12,6 +12,22 @@
     {
       "file": "tip_received.content.handlebars",
       "change": "formatMana reads metadata.manaAmount (wei) instead of metadata.amount, which the producer sends as decimal MANA; upstream rendered about 0.00 MANA."
+    },
+    {
+      "file": "worlds_permission_granted.content.handlebars",
+      "change": "arrayToString reads metadata.permissions instead of the top-level permissions, which the notification never has; upstream rendered an empty list."
+    },
+    {
+      "file": "worlds_permission_revoked.content.handlebars",
+      "change": "arrayToString reads metadata.permissions instead of the top-level permissions, which the notification never has; upstream rendered an empty list."
+    },
+    {
+      "file": "credits_on_demand_granted.content.handlebars",
+      "change": "Use the configured Credits email artwork base for grant images."
+    },
+    {
+      "file": "credits_on_demand_granted.subject.handlebars",
+      "change": "Use the configured Credits email artwork base for grant images."
     }
   ],
   "files": {
@@ -25,8 +41,8 @@
     "bid_accepted.subject.handlebars": "b1ae8d9b88d691b92663083817f005336b7b2207e9b7dc4a3d3ab9cc8f7c490b",
     "bid_received.content.handlebars": "ff748b86e0dcf503c9b1c0e105853801ecfcc0d9e670e194453b7f747128ab2a",
     "bid_received.subject.handlebars": "a041ae0ed68e2c97c025ba85856f17ae74301ec218945279470f58e403f9f711",
-    "credits_on_demand_granted.content.handlebars": "5371923f6a15da3b9bff221be22585940eb9fe597c419a19895082a5f93b5349",
-    "credits_on_demand_granted.subject.handlebars": "e3b4230d6b4d0eca88717a757ca5abb89d996d2b7dbb556898835c03becdee33",
+    "credits_on_demand_granted.content.handlebars": "6f183c21a6ec92f4176bba62fc7b9ebb4ad96817930352f1be940011834d238d",
+    "credits_on_demand_granted.subject.handlebars": "75a7d00624526fbf80f364dd45ce02d4c0f32397268085ca13a4d543f1b6895f",
     "credits_reminder_claim_credits.content.handlebars": "397ca730ef6995ef759e2c2a114b41f28c0bb3a05f2a7bd3b2191e8e0bdc442d",
     "credits_reminder_claim_credits.subject.handlebars": "f6d7483a7cd66b54c605c7bfff47e1b9b4008d56aa0158a100d54e5fcbef8e1a",
     "credits_reminder_complete_goals.content.handlebars": "c937f70a82e64d395d6c8f252ded6967d8b2c03b972eed5638e8b222516b50a9",
@@ -101,9 +117,9 @@
     "worlds_access_restricted.subject.handlebars": "81d45a62d8fe3ad1b828ec02e0e46628e93452a4aaa3736b137aa87513b6af05",
     "worlds_missing_resources.content.handlebars": "bb8614a79e6400d946cd8ed7d295b29d53cb80965c20315438a07b9a8e7f8ac1",
     "worlds_missing_resources.subject.handlebars": "b6b6a54aae1775a11b12703ea86b4ac7bf3c8cfdecadeb1b4dace7a9ed34bb6f",
-    "worlds_permission_granted.content.handlebars": "99c5ef2e3702850deed06e1478fbcedc78320226b69a74c8cc8a1020b6e21634",
+    "worlds_permission_granted.content.handlebars": "cddd84f4c6eb2f71d973e9d6e5bc2d39becaa3fe898fd08456b15e4eb9186f92",
     "worlds_permission_granted.subject.handlebars": "836f11f17c5319a8d65758ae58a2b133610f8e7d1874c05fb9d31cdbae9f8d1d",
-    "worlds_permission_revoked.content.handlebars": "a7916e2c7b8019042540982dae479525031dbef9da5d987db7ebfe4e2c7970ed",
+    "worlds_permission_revoked.content.handlebars": "6f9cbbcfe1247f564d8f4af17d2d5b53188aca4b8fa87ba0e1034d7859adaaf8",
     "worlds_permission_revoked.subject.handlebars": "f39c652b861066fa18deb9d42abbebcfe96c5805e66ea798ff1c81c4ad3cdc4e"
   },
   "update_instructions": [

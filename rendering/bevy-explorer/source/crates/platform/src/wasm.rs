@@ -3,17 +3,11 @@ use std::{
     time::Duration,
 };
 
+use crate::CameraLook;
 use anyhow::anyhow;
-use bevy::log::warn;
+use bevy::log::{error, warn};
 use bevy::{
-    core_pipeline::{
-        bloom::Bloom,
-        prepass::{DepthPrepass, NormalPrepass},
-        tonemapping::{DebandDither, Tonemapping},
-    },
-    ecs::bundle::Bundle,
-    pbr::ShadowFilteringMethod,
-    render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection},
+    core_pipeline::tonemapping::DebandDither, ecs::bundle::Bundle, pbr::ShadowFilteringMethod,
 };
 
 use futures_util::{
@@ -156,9 +150,15 @@ pub fn compat<F>(f: F) -> F {
 pub fn project_directories() -> Option<directories::ProjectDirs> {
     None
 }
-pub fn write_config_file<T: Serialize + Clone + 'static>(config: &T) {
+pub fn write_config_file<T: Serialize>(config: &T) {
     use futures_lite::io::AsyncWriteExt;
-    let config = config.clone();
+    let json = match serde_json::to_string(config) {
+        Ok(json) => json,
+        Err(e) => {
+            error!("couldn't serialize config file: {e:?}");
+            return;
+        }
+    };
 
     // Systems may run on a compute worker; the io pool drives this on the engine worker's event loop.
     bevy::tasks::IoTaskPool::get()
@@ -171,10 +171,7 @@ pub fn write_config_file<T: Serialize + Clone + 'static>(config: &T) {
                 }
             };
 
-            if let Err(e) = f
-                .write_all(serde_json::to_string(&config).unwrap().as_bytes())
-                .await
-            {
+            if let Err(e) = f.write_all(json.as_bytes()).await {
                 warn!("couldn't write config file: {e:?}");
             }
         })
@@ -251,38 +248,17 @@ pub fn system_language() -> Option<String> {
         .and_then(|scope| scope.navigator().language())
 }
 
+/// A camera's components for the explorer's look: [`CameraLook`], and the components it sets
+/// with its values, for cameras that nothing composes.
 pub fn default_camera_components() -> impl Bundle {
+    let look = CameraLook::default();
     (
-        Tonemapping::AcesFitted,
+        look.tonemapping,
         DebandDither::Enabled,
-        ColorGrading {
-            // ACES tonemapping with slightly deepened midtones; tune live with
-            // /tonemap /exposure /gamma /saturation
-            global: ColorGradingGlobal {
-                exposure: 0.0,
-                ..Default::default()
-            },
-            shadows: ColorGradingSection {
-                gamma: 0.9,
-                ..Default::default()
-            },
-            midtones: ColorGradingSection {
-                gamma: 0.9,
-                ..Default::default()
-            },
-            highlights: ColorGradingSection {
-                gamma: 0.9,
-                ..Default::default()
-            },
-        },
-        Bloom {
-            // tune live with /bloom
-            intensity: 0.15,
-            ..Bloom::OLD_SCHOOL
-        },
+        look.grading.clone(),
+        look.bloom.clone().unwrap_or_default(),
         ShadowFilteringMethod::Gaussian,
-        DepthPrepass,
-        NormalPrepass,
+        look,
     )
 }
 

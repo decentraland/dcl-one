@@ -1,0 +1,56 @@
+.action-area {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: flex-end;
+  column-gap: 8px;
+  visibility: hidden;
+}
+
+.Tree .item .selectable-area .action-area {
+  padding-right: 2px;
+}
+
+.Tree .item:hover:not(:has(input)) .selectable-area .action-area .action-button {
+  visibility: visible;
+}
+
+/* The lock and visibility toggles: a 16px box with a 12px glyph in Gray. A
+   locked or hidden row keeps its toggle showing when the row is not hovered.
+   The UI Designer's node tree renders <button>s with its own compact control
+   styling, so these rules stay off them. */
+.action-area .action-button:not(button) {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  color: var(--palette-neutral-gray4);
+}
+
+.action-area .action-button:not(button):hover {
+  background-color: var(--white-10);
+  color: var(--palette-neutral-softWhite);
+}
+
+.action-area .action-button > svg:is(.lock-icon, .unlock-icon, .visible-icon, .invisible-icon) {
+  width: 12px;
+  height: 12px;
+}
+
+.Tree .item:not(:has(input)) .selectable-area .action-area .action-button .lock-icon,
+.Tree .item:not(:has(input)) .selectable-area .action-area .action-button .invisible-icon {
+  visibility: visible;
+}
+
+/* A hidden entity's name and type icon fade to White 40. */
+.Tree .item .selectable-area:has(.action-area .action-button .invisible-icon) {
+  color: var(--palette-whiteTransparent-blurry);
+}
+
+.Tree .item .selectable-area:has(.action-area .action-button .invisible-icon) > .tree-icon {
+  opacity: 0.4;
+}

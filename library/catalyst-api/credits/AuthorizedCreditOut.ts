@@ -7,4 +7,10 @@ export type AuthorizedCreditOut = { id: string, amount: string, availableAmount:
 /**
  * Unix seconds.
  */
-expiresAt: number, signature: string, contract: string, };
+expiresAt: number, 
+/**
+ * The credits signer's signature. A credit holding a NAME line answers
+ * none here: it is signed only with its route (`name_route`), which
+ * carries this credit with its signature.
+ */
+signature?: string, contract: string, };

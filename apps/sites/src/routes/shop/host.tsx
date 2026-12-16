@@ -1,35 +1,32 @@
-// The Shop's host in sites: ONE wallet session (sites' signed identity), ONE cart and ONE /shop-api
-// client for every /shop page, around ui3's Shop frame. The pages themselves are ui3/src/shop's; this
-// file only says who is signed in, how (a web3 wallet or a managed in-app wallet, a fact of the sign-in,
-// never inferred from an address or a balance), what signs for it (the browser wallet, or the in-app
-// signer for a managed session, so a web2 buyer can confirm the credits purchase that is their main
-// action), how to sign in, and where the node is.
-
+// The website supplies its recorded sign-in kind, account signer and API client to the Shop.
 import { useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useLocation } from "react-router";
 
-import { createShopClient, hostApiOptions, identitySigner, setShopClient } from "@ui/shop/api";
-import { ShopServicesProvider, type ShopServices } from "@ui/shop/checkout/services";
-import ShopChrome from "@ui/shop/discovery/frames/ShopChrome";
-import { ShopWalletProvider } from "@ui/shop/wallet/context";
-import type { ShopWalletHost } from "@ui/shop/wallet/session";
-import type { AuthIdentity } from "@ui/data/auth/identity";
+import { ItemPreviewSession } from "@dcl/one-ui/apps/shop/preview";
+import { RemoteFlagsProvider } from "@dcl/one-ui/apps/shop/remote-flags";
+import { identitySigner } from "@web-core/auth/shopRequest";
+import { ShopServicesProvider, useShopServices, type ShopServices } from "@/features/shop/checkout/services";
+import ShopChrome from "./frames/ShopChrome";
+import { ShopManaHeldProvider } from "@/features/shop/market/mana-held";
+import ShopCreditsChip from "./frames/ShopCreditsChip";
+import { ShopWalletProvider, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
+import type { AuthIdentity } from "@web-core/auth/identity";
 
 import { useAuth } from "@/data/lib/auth/index";
-import { getIdentity } from "@/data/lib/auth/session";
-import { browserProvider, currentWalletKind, inAppSessionFor, managedShopProvider, web3Usable } from "@/data/lib/auth/shop-wallet";
+import { browserProvider, currentWalletKind, managedShopProvider, managedSignerFor, web3Usable, type EthereumSend } from "@/data/lib/auth/shop-wallet";
+import { installSitesShopClient } from "@/data/lib/auth/shop-client";
+import { readDappsFlags } from "@/data/lib/feature-flags.browser";
 import { openSignIn } from "@/features/components/auth/signin-store";
-
-let installed = false;
-
-/** The document's Shop client signs with sites' current identity, read per request. */
-export function installSitesShopClient(): void {
-  if (installed || typeof window === "undefined") return;
-  installed = true;
-  setShopClient(createShopClient(hostApiOptions({ signer: () => identitySigner(getIdentity() as AuthIdentity | null) })));
-}
+import SitesTopBar from "@/features/components/chrome/SitesTopBar";
 
 const noSubscription = () => () => {};
+
+// The web Shop's in-app wallet sends an email account's confirmed purchases on Ethereum; the code loads on the first send.
+const shopEthereumSend: EthereumSend = async (account, tx, intent, step, live) => {
+  const { defaultEthereumSend } = await import("@/features/shop/market/ethereum/defaultSender");
+  return defaultEthereumSend(account, tx, intent, step, live);
+};
 
 /** The wallet host for the Shop from sites' auth; the return destination is the page the buyer is on. */
 export function useSitesShopHost(): ShopWalletHost {
@@ -48,11 +45,12 @@ export function useSitesShopHost(): ShopWalletHost {
     return {
       identity,
       walletKind,
+      // A managed login signs through its in-app signer: a thirdweb session or a Magic sign-in (as the in-world Shop's wallet).
       provider:
         walletKind === "web3"
           ? browserProvider
-          : identity && inAppSessionFor(identity.signer)
-            ? () => managedShopProvider(identity.signer)
+          : identity && managedSignerFor(identity.signer)
+            ? () => managedShopProvider(identity.signer, undefined, undefined, shopEthereumSend)
             : null,
       onSignIn: signIn,
       onConnectWallet: signIn,
@@ -73,19 +71,48 @@ export function ShopProviders({ host, services, children }: { host: ShopWalletHo
     [host.identity, services],
   );
   return (
-    <ShopWalletProvider host={host}>
-      <ShopServicesProvider value={value}>{children}</ShopServicesProvider>
-    </ShopWalletProvider>
+    <RemoteFlagsProvider reader={readDappsFlags}>
+      <ShopWalletProvider host={host}>
+        <ShopServicesProvider value={value}>
+          <ShopManaHeldProvider>{children}</ShopManaHeldProvider>
+        </ShopServicesProvider>
+      </ShopWalletProvider>
+    </RemoteFlagsProvider>
   );
 }
 
-/** The /shop layout: sites' session around ui3's Shop frame. */
+/** The web Shop's top bar, over the session and services the providers above it give. */
+export function ShopTopBar() {
+  const { reader } = useShopServices();
+  const wallet = useShopWallet();
+  return (
+    <SitesTopBar
+      manaReader={reader}
+      variant="sites"
+      shadeOnScroll
+      active="shop"
+      signedIn={wallet.session.kind !== "signedOut"}
+      account={wallet.account ?? undefined}
+      onSignIn={wallet.host?.onSignIn}
+      balances={<ShopCreditsChip />}
+    />
+  );
+}
+
+function BrowseSession({ children }: { children: ReactNode }) {
+  const { account } = useShopWallet();
+  return <ItemPreviewSession account={account ?? null}>{children}</ItemPreviewSession>;
+}
+
+/** The web Shop frame and its document session. */
 export default function SitesShopFrame({ children }: { children: ReactNode }) {
   useState(installSitesShopClient);
   const host = useSitesShopHost();
   return (
     <ShopProviders host={host}>
-      <ShopChrome>{children}</ShopChrome>
+      <ShopChrome topbar={<ShopTopBar />}>
+        <BrowseSession>{children}</BrowseSession>
+      </ShopChrome>
     </ShopProviders>
   );
 }

@@ -11,18 +11,37 @@ import { engineLaunch, PAGE_DIR, seedBridgeSession } from '@hud-host'
 import { inShell, shellRequest } from '@explorer-core/lib/shell'
 import type { LaunchOptions } from '@explorer-core/lib/webParams'
 
-// Engine media libs the wasm expects as globals (LivekitClient, Hls) — loaded from CDNs like the
+// Engine media libs the wasm expects as globals (LivekitClient) — loaded from CDNs like the
 // old boot page did. Pinned with integrity hashes: they run in the app, which the shell signs for.
 const CDN_LIBS = [
   {
     src: 'https://cdn.jsdelivr.net/npm/livekit-client@2.22.4/dist/livekit-client.umd.min.js',
     integrity: 'sha384-JNwhkdJAnQYgi7FD+ASalB7FiUYwy+oCbt+5PgiIKYp7//rkJN4Gm8JGw2/13hit'
-  },
-  {
-    src: 'https://cdn.jsdelivr.net/npm/hls.js@1.7.3/dist/hls.min.js',
-    integrity: 'sha384-cciJ0zi8d1uMKC2zJd7jvPY4HQt7W4ByUI/FlMkltvBi31aW61rcpVBhpmW8/NwX'
   }
 ]
+
+/** The engine's wasm under the host's engine dir, as deploy/web/engine/engine.js names it in
+ *  initEngine: change both together (react-web's enginePreload test compares them). */
+export const ENGINE_WASM_PATH = 'pkg/webgpu_build_bg.wasm'
+
+let preloaded = false
+/** Starts the engine wasm's download without booting anything, for a page that holds the boot on a
+ *  question to the user (App.tsx's launch gate). No query param moves the address, and the bytes
+ *  are only fetched: nothing of the engine runs. The host's launch options are built to reach the
+ *  engine dir and discarded, never handed to the page. initEngine's own fetch of the same address
+ *  then takes this response instead of starting over. */
+export function preloadEngine(): void {
+  // as injectEngine: a host page that set the boot config itself loads the engine itself
+  if (preloaded || window.__bevyBootConfig != null) return
+  preloaded = true
+  const link = document.createElement('link')
+  link.rel = 'preload'
+  link.setAttribute('as', 'fetch')
+  // a fetch() only takes a preload made in its own mode: cors, with no credentials across origins
+  link.crossOrigin = 'anonymous'
+  link.href = `${engineLaunch(new URLSearchParams(location.search)).engineDir}/${ENGINE_WASM_PATH}`
+  document.head.appendChild(link)
+}
 
 let injected = false
 function injectEngine(): void {
@@ -31,7 +50,6 @@ function injectEngine(): void {
   // is opt-in per host page — engine.js never generates one — so this call is what turns it on.
   // Above the guard so a host page that pre-set __bevyBootConfig (and bails below) still seeds
   // the id the page-side channel constructors will use.
-  // The host's own bridge session (/play's editor embed), if it has one.
   seedBridgeSession()
   bridgeChannelName()
 
@@ -51,6 +69,9 @@ function injectEngine(): void {
   // space; base64 has no spaces, so each one was a `+`.
   const pulseCertificateHash = params.get('pulseCertificateHash')?.replaceAll(' ', '+')
   if (pulseCertificateHash) window.__bevyPulseCertificateHash = pulseCertificateHash
+  // Another page switch, gated the same way: engine.js hands it to the scene sandboxes, which
+  // then run scenes in their own javascript engine, for the browser's debugger.
+  if (params.has('sceneJs')) window.__bevySceneJs = true
 
   // The engine's signer for an identity whose key the web shell holds (crates/wallet remote_signer):
   // the ephemeral address and the message to sign, answered with the signature's hex.
@@ -80,6 +101,9 @@ declare global {
     // The SHA-256 (hex or base64) of a self-signed Pulse server's certificate to pin the
     // WebTransport connection to; boot.js passes it to engine_set_pulse_certificate_hash.
     __bevyPulseCertificateHash?: string
+    // Has the scene sandboxes run scenes in their own javascript engine, not the scene container
+    // (deploy/web/engine/sandbox_host.js `sceneJs`).
+    __bevySceneJs?: boolean
     __signMessage?: (signer: string, message: string) => Promise<string>
   }
 }

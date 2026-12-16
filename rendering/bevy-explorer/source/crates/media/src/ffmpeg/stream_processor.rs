@@ -49,6 +49,8 @@ impl AudioOutput {
     }
 }
 
+// R14 exception: kira's `stop` writes the command to a lock-free buffer its audio thread reads, a
+// non-blocking signal.
 impl Drop for AudioOutput {
     fn drop(&mut self) {
         if let Some(sound) = &mut self.sound {
@@ -60,8 +62,6 @@ impl Drop for AudioOutput {
 pub trait FfmpegContext {
     fn is_live(&self) -> bool;
     fn stream_index(&self) -> Option<usize>;
-    #[expect(unused)]
-    fn has_frame(&self) -> bool;
     fn buffered_time(&self) -> f64;
     fn receive_packet(&mut self, packet: Packet) -> Result<(), anyhow::Error>;
     fn send_frame(&mut self);

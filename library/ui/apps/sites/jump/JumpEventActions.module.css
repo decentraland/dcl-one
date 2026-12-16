@@ -1,33 +1,59 @@
+/* The event actions are the shared Button: Add to calendar and Share outline, Remind me as the events dialog's. */
 .root {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
   gap: var(--dcl-space-12);
   width: 100%;
+  margin-top: var(--dcl-space-16);
 }
 
-.share {
-  min-width: var(--dcl-space-48);
-  padding-inline: 0;
+.bell {
+  position: relative;
+  display: inline-flex;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
 }
 
-.grow {
-  flex: 1 1 10rem;
-  min-width: 0;
-}
-
-.wide {
+.bellLayer {
+  position: absolute;
+  inset: 0;
   width: 100%;
+  height: 100%;
+  transition: opacity 0.2s ease;
+}
+
+.hidden {
+  opacity: 0;
+}
+
+.explore {
+  width: 100%;
+}
+
+/* A phone stacks the actions at full width; Share keeps its square. */
+.share {
+  align-self: flex-start;
+}
+
+/* The share mark is the button's only content: as a block it sits in its middle. */
+.shareIcon {
+  display: block;
 }
 
 .notice {
-  composes: text626f64792f6d64 from '../../../foundations/typography/text-styles.module.css';
+  composes: text626f64792f736d from '../../../foundations/typography/text-styles.module.css';
   margin: 0;
-  color: var(--dcl-text-secondary);
+  color: var(--dcl-neutrals-snow);
 }
 
 .notice a {
-  color: var(--dcl-text-link);
+  color: var(--dcl-primary-primary);
+  text-decoration: none;
+}
+
+.notice a:hover {
+  text-decoration: underline;
 }
 
 .status {
@@ -45,17 +71,9 @@
   clip-path: inset(50%);
 }
 
-@media (max-width: 767px) {
+@media (max-width: 767.98px) {
   .root {
     flex-direction: column;
-    align-items: stretch;
-  }
-
-  .grow {
-    flex: none;
-  }
-
-  .share {
-    align-self: flex-start;
+    margin-top: 0;
   }
 }

@@ -130,16 +130,12 @@ pub fn close_ui_silent(mut commands: Commands, parents: Query<&ChildOf>, c: Res<
 }
 
 pub fn close_ui_happy(mut commands: Commands, parents: Query<&ChildOf>, c: Res<UiCaller>) {
-    commands.send_event(SystemAudio(
-        "embedded://sounds/ui/toggle_enable.wav".to_owned(),
-    ));
+    commands.send_event(SystemAudio::new("embedded://sounds/ui/toggle_enable.wav"));
     close_ui_silent(commands, parents, c)
 }
 
 pub fn close_ui_sad(mut commands: Commands, parents: Query<&ChildOf>, c: Res<UiCaller>) {
-    commands.send_event(SystemAudio(
-        "embedded://sounds/ui/toggle_disable.wav".to_owned(),
-    ));
+    commands.send_event(SystemAudio::new("embedded://sounds/ui/toggle_disable.wav"));
     close_ui_silent(commands, parents, c)
 }
 
@@ -409,7 +405,6 @@ fn run_actions<M: ActionMarker>(world: &mut World, mut query: Local<Option<Actio
     }
 }
 
-#[allow(clippy::type_complexity)]
 fn update_click(
     mut commands: Commands,
     mut q: Query<
@@ -446,7 +441,6 @@ fn update_click(
     }
 }
 
-#[allow(clippy::type_complexity)]
 fn update_drag(
     mut commands: Commands,
     mut q: Query<
@@ -524,7 +518,6 @@ fn update_drag(
     }
 }
 
-#[allow(clippy::type_complexity)]
 fn update_wheel(
     mut commands: Commands,
     mut q: Query<

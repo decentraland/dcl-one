@@ -12,7 +12,8 @@ import type { LoginDriver, NewAccountPick } from '@explorer-core/engine/driver'
 import type { AuthIdentity } from '@explorer-core/features/auth/sso'
 import type { PageToScene, SceneToPage } from '@explorer-core/engine/protocol'
 import { GENESIS_SATELLITE_VIEW } from '@explorer-core/features/map/atlas'
-import { useEngineSession, type EngineSession, type ProfileState } from '../features/session/useEngineSession'
+import { emptyEventsStore } from '../features/events/eventsStore'
+import { useEngineSession, type EngineSession, type ProfileState, type SessionHost } from '../features/session/useEngineSession'
 
 export async function renderSettled(...args: Parameters<typeof render>): Promise<ReturnType<typeof render>> {
   let view!: ReturnType<typeof render>
@@ -35,6 +36,9 @@ export class FakeDriver implements LoginDriver {
   welcome: { terms: boolean; newProfile: boolean } | null = { terms: false, newProfile: false }
   /** What the autopilot reported when its sign-in failed. */
   readonly autopilotFailures: string[] = []
+  /** Whether the bridge scene has answered the page (`LoginDriver.bridgeReady`); unset, a driver
+   *  with no bridge to wait for. */
+  bridgeReady?: () => boolean
 
   private readonly listeners = new Set<(msg: SceneToPage) => void>()
 
@@ -55,8 +59,11 @@ export class FakeDriver implements LoginDriver {
   async autopilotFailed(reason: string): Promise<void> {
     this.autopilotFailures.push(reason)
   }
-  async logout(): Promise<void> {
+  /** Each `logout`: whether it dropped the stored sign-in (a Sign Out) or not (a Cancel). */
+  readonly logouts: boolean[] = []
+  async logout(forget?: boolean): Promise<void> {
     this.calls.push('logout')
+    this.logouts.push(forget === true)
   }
   /** What `loginWithIdentity` was handed, in order (a `/hud_login`'s identity and pick). */
   readonly identityLogins: { identity: AuthIdentity; defaultOnError?: boolean; guest?: boolean; pick?: NewAccountPick }[] = []
@@ -130,10 +137,11 @@ export interface Harness {
 /** Render the real session hook wired to a FakeDriver (pass a subclass to simulate boot panics). */
 export function renderSession(
   previousLogin?: { userId: string | null },
-  driver: FakeDriver = new FakeDriver()
+  driver: FakeDriver = new FakeDriver(),
+  host: SessionHost = {}
 ): Harness {
   if (previousLogin) driver.previousLogin = previousLogin
-  const { result, unmount } = renderHook(() => useEngineSession(() => driver))
+  const { result, unmount } = renderHook(() => useEngineSession(() => driver, host))
   return { driver, result, session: () => result.current, unmount }
 }
 
@@ -142,7 +150,7 @@ export function renderSession(
  * waits for the login screen, clicks guest, then emits playerReady. Leaves the
  * driver's `sent` cleared of the world-entry auto-fetches unless `keepSent`.
  */
-export async function enterAsGuest(h: Harness, opts: { keepSent?: boolean } = {}): Promise<void> {
+export async function enterAsGuest(h: Pick<Harness, 'driver' | 'session'>, opts: { keepSent?: boolean } = {}): Promise<void> {
   await waitFor(() => expect(h.session().login.status).not.toBe('loading'))
   act(() => h.session().login.exploreAsGuest())
   // Jump in signs in and shows the lobby; getPreviousLogin is the first call, the login the second.
@@ -188,31 +196,50 @@ export const fakeProfileState = (over: Partial<ProfileState> = {}): ProfileState
   ...over
 })
 
+/** The sounds `session` was asked to play since this was last asked. */
+export function soundsPlayed(session: Pick<EngineSession, 'playSound'>): string[] {
+  const play = vi.mocked(session.playSound)
+  const sounds = play.mock.calls.map((c) => c[0] as string)
+  play.mockClear()
+  return sounds
+}
+
 export function fakeSession(): EngineSession {
   return {
     phase: 'world',
+    playSound: vi.fn(),
     playerReady: true,
     lobbyStageReady: false,
-    lobbyPage: { open: false, toggle: vi.fn(), travel: vi.fn() },
+    signinStageReady: false,
+    turnLobbyAvatar: vi.fn(),
+    lobbyPage: { open: false, toggle: vi.fn(), travel: vi.fn(() => true) },
+    lobbyData: { warm: vi.fn(), communitiesLoaded: true, covered: false },
+    queryGifting: vi.fn(async (q) => ({ kind: 'giftingPage' as const, catalog: q.catalog, items: [], total: 0, equipped: [], failed: false, requestId: 0 })),
     homeScene: () => null,
     avatarPreviewRect: null,
-    pickDestination: vi.fn(),
-    welcome: { terms: false, newProfile: false, pending: false, saving: false, error: null, reroll: vi.fn(), showLook: vi.fn(), preloadLook: vi.fn(), lookPending: false, lastLook: null, expectLook: vi.fn(), accept: vi.fn(), openLegal: vi.fn() },
+    avatarPreviewReady: false,
+    passportPreview: { send: vi.fn(), state: null },
+    pickDestination: vi.fn(() => true),
+    welcome: { terms: false, newProfile: false, pending: false, saving: false, error: null, showLook: vi.fn(), accept: vi.fn(), openLegal: vi.fn(), email: null },
     sceneLoading: null,
     connectivity: { state: null, retry: vi.fn() },
     loadingProgress: 0,
+    loadingAdvances: 0,
     travelError: null,
     dismissTravelError: vi.fn(),
+    platformBan: { notice: null, travelRefused: false, dismissTravelRefused: vi.fn(), confirmed: false, recheck: vi.fn(async () => undefined) },
+    autoGraphics: { notice: null, dismiss: vi.fn() },
     travellingTo: null,
+    loadingTips: null,
     fatalError: null,
     reload: vi.fn(),
     dismissFatal: vi.fn(),
     hover: [],
     cursorLocked: false,
     proximity: [],
-    chat: { messages: [], send: vi.fn(), react: vi.fn(), nearby: [], bubbleText: vi.fn(), channel: 'Nearby', select: vi.fn(), conversations: [], openConversation: vi.fn(), closeConversation: vi.fn(), deleteHistory: vi.fn(), communities: [], openCommunity: vi.fn(), closeCommunity: vi.fn(), open: true, toggle: vi.fn(), members: [], speaking: new Set(), mention: vi.fn(), pendingMention: null, consumeMention: vi.fn(), unread: 0, setActive: vi.fn(), nearbyUnread: 0, focusTick: 0, requestFocus: vi.fn() },
-    friends: { available: true, list: [], received: [], sent: [], blocked: [], blockedUsers: [], blockedBy: [], loading: false, open: false, toggle: vi.fn(), act: vi.fn(), pending: new Set(), mutuals: {}, loadMutuals: vi.fn() },
-    settings: { list: [], open: false, toggle: vi.fn(), set: vi.fn(), load: vi.fn() },
+    chat: { messages: [], send: vi.fn(), playSound: vi.fn(), react: vi.fn(), sendReaction: vi.fn(), onReaction: vi.fn(() => () => undefined), nearby: [], bubbleText: vi.fn(), channel: 'Nearby', select: vi.fn(), conversations: [], openConversation: vi.fn(), closeConversation: vi.fn(), deleteHistory: vi.fn(), communities: [], openCommunity: vi.fn(), closeCommunity: vi.fn(), open: true, toggle: vi.fn(), members: [], speaking: new Set(), mention: vi.fn(), pendingMention: null, consumeMention: vi.fn(), unread: 0, setActive: vi.fn(), nearbyUnread: 0, focusTick: 0, requestFocus: vi.fn() },
+    friends: { available: true, list: [], received: [], sent: [], blocked: [], blockedUsers: [], blockedBy: [], loading: false, open: false, toggle: vi.fn(), close: vi.fn(), act: vi.fn(), pending: new Set(), mutuals: {}, loadMutuals: vi.fn(), friendCounts: {}, loadFriendCount: vi.fn() },
+    settings: { list: [], open: false, toggle: vi.fn(), openOn: vi.fn(), set: vi.fn(), load: vi.fn(), refresh: vi.fn() },
     bindings: {
       list: [],
       set: vi.fn(),
@@ -222,23 +249,23 @@ export function fakeSession(): EngineSession {
     profile: fakeProfileState(),
     notifications: { list: [], unread: 0, open: false, toggle: vi.fn(), markAllRead: vi.fn() },
     runDebugCommand: vi.fn(),
-    skybox: { open: false, toggle: vi.fn(), hours: 10, progressing: true, setHours: vi.fn(), setProgressing: vi.fn() },
+    skybox: { open: false, toggle: vi.fn(), watch: vi.fn(() => () => {}), hours: 10, progressing: true, sceneLocked: false, setHours: vi.fn(), setProgressing: vi.fn() },
     emotes: { list: [], open: false, toggle: vi.fn(), play: vi.fn(), equip: vi.fn() },
-    backpack: { list: [], total: 0, loading: false, query: vi.fn(), equipped: [], setColor: vi.fn(), open: false, toggle: vi.fn(), equip: vi.fn(), saveError: null, retrySave: vi.fn(), revertSave: vi.fn(), preview: vi.fn(), focus: vi.fn(), stage: vi.fn(), emote: vi.fn(), rotate: vi.fn(), zoom: vi.fn(), outfitsLoaded: true, forceRender: [], setForceRender: vi.fn(), outfits: [], outfitSlots: 5, saveOutfit: vi.fn(), deleteOutfit: vi.fn(), equipOutfit: vi.fn(), outfitHistory: { canUndo: false, canRedo: false, rolling: false }, randomizeOutfit: vi.fn(), undoOutfit: vi.fn(), redoOutfit: vi.fn() },
-    communities: { list: [], browse: { search: '', items: [], total: 0, loading: false, loadingMore: false }, loadBrowse: vi.fn(), loadMoreBrowse: vi.fn(), open: false, toggle: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), deleted: null, save: null, clearSave: vi.fn(), placeOptions: null, loadPlaceOptions: vi.fn(), clearPlaceOptions: vi.fn(), removePlace: vi.fn(), memberAction: vi.fn(), join: vi.fn(), requestToJoin: vi.fn(), cancelRequest: vi.fn(), leave: vi.fn(), error: null, detail: null, loadDetail: vi.fn(), cards: {}, fetch: vi.fn(), invites: null, loadInvites: vi.fn(), pendingCount: null, loadInvitesCount: vi.fn(), manageRequest: vi.fn(), memberSections: {}, cardOpen: vi.fn(), loadMemberSection: vi.fn(), invitable: null, loadInvitable: vi.fn(), invite: vi.fn(), unban: vi.fn() },
-    map: { x: 0, y: 0, open: false, toggle: vi.fn(), teleport: vi.fn(), changeRealm: vi.fn(), teleportToPlace: vi.fn() },
-    minimap: { pose: { current: { x: 0, z: 0, yaw: 0, camYaw: 0 } }, satelliteView: GENESIS_SATELLITE_VIEW, sceneTitle: '', donatePlace: null, setConfig: vi.fn() },
-    places: { open: false, toggle: vi.fn() },
-    events: { open: false, toggle: vi.fn() },
+    backpack: { list: [], total: 0, loading: false, failed: false, query: vi.fn(), retry: vi.fn(), equipped: [], setColor: vi.fn(), open: false, toggle: vi.fn(), show: vi.fn(), equip: vi.fn(), saveError: null, retrySave: vi.fn(), revertSave: vi.fn(), preview: vi.fn(), focus: vi.fn(), stage: vi.fn(), nametag: vi.fn(), emote: vi.fn(), rotate: vi.fn(), zoom: vi.fn(), scroll: vi.fn(), pan: vi.fn(), outfitsLoaded: true, outfitOperation: null, outfitEquipping: null, forceRender: [], setForceRender: vi.fn(), outfits: [], outfitSlots: 5, warnAboutClearingExtraOutfits: false, saveOutfit: vi.fn(), deleteOutfit: vi.fn(), outfitError: null, dismissOutfitError: vi.fn(), equipOutfit: vi.fn(), previewOutfit: vi.fn(), restoreOutfitPreview: vi.fn(), showOutfits: vi.fn(), outfitHistory: { canUndo: false, canRedo: false, rolling: false }, randomizeOutfit: vi.fn(), undoOutfit: vi.fn(), redoOutfit: vi.fn() },
+    communities: { list: [], loaded: true, browse: { search: '', items: [], total: 0, loading: false, loadingMore: false }, loadBrowse: vi.fn(), loadMoreBrowse: vi.fn(), open: false, toggle: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), deleted: null, save: null, clearSave: vi.fn(), placeOptions: null, loadPlaceOptions: vi.fn(), clearPlaceOptions: vi.fn(), removePlace: vi.fn(), memberAction: vi.fn(), join: vi.fn(), requestToJoin: vi.fn(), cancelRequest: vi.fn(), leave: vi.fn(), error: null, notifications: null, loadNotifications: vi.fn(), setNotifications: vi.fn(), members: null, loadMembers: vi.fn(), loadMoreMembers: vi.fn(), detail: null, loadDetail: vi.fn(), cards: {}, fetch: vi.fn(), invites: null, loadInvites: vi.fn(), pendingCount: null, requestsReceived: {}, loadInvitesCount: vi.fn(), manageRequest: vi.fn(), memberSections: {}, cardOpen: vi.fn(), loadMemberSection: vi.fn(), loadMoreMemberSection: vi.fn(), invitable: null, loadInvitable: vi.fn(), invite: vi.fn(), unban: vi.fn(), photos: null, loadMorePhotos: vi.fn(), retryPhotos: vi.fn(), posts: null, loadPosts: vi.fn(), loadMorePosts: vi.fn(), events: null, loadEvents: vi.fn(), loadMoreEvents: vi.fn(), createPost: vi.fn(), deletePost: vi.fn(), likePost: vi.fn() },
+    map: { x: 0, y: 0, open: false, toggle: vi.fn(), teleport: vi.fn(() => 'sent' as const), changeRealm: vi.fn(() => 'sent' as const), teleportToPlace: vi.fn(() => 'sent' as const), home: null, canPinHome: true, setHome: vi.fn(), clearHome: vi.fn() },
+    minimap: { pose: { current: { x: 0, z: 0, yaw: 0, camYaw: 0 } }, satelliteView: GENESIS_SATELLITE_VIEW, sceneTitle: '', restrictions: [], sceneBan: null, donatePlace: null, linkRealm: null, setConfig: vi.fn(), cameraReady: true, reloadScene: vi.fn() },
+    places: { open: false, toggle: vi.fn(), close: vi.fn(), readSigned: vi.fn(async () => null), worldAccess: vi.fn(async () => 'allowed' as const) },
+    events: { open: false, toggle: vi.fn(), close: vi.fn(), data: { store: emptyEventsStore(), loadCalendar: vi.fn(), loadDay: vi.fn(), loadLobby: vi.fn(), setAttending: vi.fn(), holdCommunity: vi.fn(), clear: vi.fn(), resetAll: vi.fn() }, memberOf: [] },
     shop: { open: false, toggle: vi.fn() },
-    gallery: { list: [], current: 0, max: 0, loaded: false, open: false, toggle: vi.fn(), metas: {}, loadPhoto: vi.fn(), remove: vi.fn() },
+    gallery: { open: false, toggle: vi.fn(), fetchPage: vi.fn(async () => ({ ok: true, photos: [], total: 0, max: 0 })), metas: {}, loadPhoto: vi.fn(), loadWearables: vi.fn(async () => []), setPublic: vi.fn(async () => ({ ok: true })), remove: vi.fn(async () => ({ ok: true })) },
     photoMode: { snapshot: null, active: false, capture: null, set: vi.fn(), take: vi.fn() },
-    permissions: { pending: [], visit: [], triggered: [], unseenDenied: 0, markSeen: vi.fn(), rules: null, loadRules: vi.fn(), setRule: vi.fn(), clearRule: vi.fn(), resetDefaults: vi.fn(), resolve: vi.fn() },
+    permissions: { pending: [], visit: [], triggered: [], inForce: [], scene: 'bafkscenehash', unseenDenied: 0, markSeen: vi.fn(), rules: null, loadRules: vi.fn(), setRule: vi.fn(), clearRule: vi.fn(), resetDefaults: vi.fn(), resolve: vi.fn() },
     worldPassword: { pending: null, resolve: vi.fn() },
     portables: { list: [], stop: vi.fn(), restart: vi.fn() },
     create: { open: false, toggle: vi.fn(), show: vi.fn() },
     editor: { mode: 'off', setMode: vi.fn() },
-    mic: { enabled: false, available: true, toggle: vi.fn() },
+    mic: { enabled: false, available: true, sceneBlocked: false, refusals: 0, keyHeld: false, toggle: vi.fn() },
     nearbyMutes: { muted: new Set(), set: vi.fn() },
     voiceChat: {
       // the engine's first snapshot: idle (null would mean a build without voice chat)
@@ -250,14 +277,20 @@ export function fakeSession(): EngineSession {
       act: vi.fn()
     },
     nav: vi.fn(),
+    openExternalUrl: vi.fn(async () => true),
+    fetchSatelliteTile: vi.fn(async () => null),
     setEngineViewport: vi.fn(),
+    lobbyStage: { preset: 'halloween-2026', offered: ['game-world', 'halloween-2026', 'holidays-2026'], set: vi.fn() },
     setInteractableArea: vi.fn(),
     logout: vi.fn(),
     menuOpen: false,
+    hudHidden: false,
     closeAllPanels: vi.fn(),
     login: {
       status: 'sign-in-or-guest',
       account: null,
+      authenticated: false,
+      signedInAs: null,
       busy: false,
       error: null,
       engineReady: true,
@@ -268,13 +301,13 @@ export function fakeSession(): EngineSession {
       authPending: false,
       authCode: null,
       cancelLogin: vi.fn(),
+      cancelSignIn: vi.fn(),
       exploreAsGuest: vi.fn(),
       acceptQueued: false,
-      jumpIn: vi.fn(),
-      profile: {},
-      profileFetchFailed: false,
-      resetProfileAndJumpIn: vi.fn(),
-      useDifferentAccount: vi.fn()
+      emailAvailable: true,
+      sendEmailCode: vi.fn(async () => undefined),
+      verifyEmailCode: vi.fn(async () => undefined),
+      emailQueued: false,
     }
   }
 }

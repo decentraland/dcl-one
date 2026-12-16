@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use bevy::log::warn;
+use bevy::platform::time::Instant;
 use futures_util::future::{select, Either};
 use gloo_timers::future::TimeoutFuture;
 use js_sys::{Reflect, Uint8Array};
@@ -34,8 +35,8 @@ use super::framing::{
     frame_datagram, frame_stream, StreamAssembler, CHANNEL_SEQUENCED, CHANNEL_UNSEQUENCED,
 };
 use super::transport::{
-    collapse_inputs, PulseDisconnect, PulseDriverChannels, PulseFrame, PulseReliability,
-    PulseStatus, PulseTransportConfig,
+    collapse_inputs, FrameKind, PulseDisconnect, PulseDriverChannels, PulseFrame, PulseInbound,
+    PulseReliability, PulseStatus, PulseTransportConfig,
 };
 
 /// How often the outbound pump wakes to re-check the stop flag when no frames are flowing, so a
@@ -45,6 +46,12 @@ const STOP_POLL_MS: u32 = 200;
 /// How long the session may take to come up: the same 10 s the native driver allows the ENet
 /// connect.
 const CONNECT_TIMEOUT_MS: u32 = 10_000;
+
+/// How many inbound datagrams the browser may queue before `read_datagrams` reads them. The
+/// browser default is 1 and silently drops datagrams beyond it, so a burst of deltas sent in one
+/// server tick would lose all but one, each loss costing a resync. Matches the inbound channel's
+/// capacity.
+const INCOMING_DATAGRAM_QUEUE: f64 = 1024.0;
 
 pub(super) fn spawn(
     config: PulseTransportConfig,
@@ -65,6 +72,8 @@ async fn run(config: PulseTransportConfig, channels: PulseDriverChannels, stop: 
         outbound,
         inbound,
         status,
+        // No acknowledgements to gate on: the report stays empty.
+        uplink: _,
     } = channels;
 
     let _ = status.try_send(PulseStatus::Connecting);
@@ -116,6 +125,7 @@ async fn run(config: PulseTransportConfig, channels: PulseDriverChannels, stop: 
         .unchecked_into::<ReadableStreamDefaultReader>();
 
     let datagrams = transport.datagrams();
+    datagrams.set_incoming_high_water_mark(INCOMING_DATAGRAM_QUEUE);
     let datagram_writer = match datagrams.writable().get_writer() {
         Ok(writer) => writer,
         Err(err) => {
@@ -210,6 +220,10 @@ async fn pump_outbound(
         }
 
         for frame in collapse_inputs(batch) {
+            // Nothing held back here to withdraw.
+            if frame.kind == FrameKind::WithdrawTeleport {
+                continue;
+            }
             match frame.reliability {
                 PulseReliability::Reliable => {
                     // The reliable channel is a single ordered stream: a failed write means it's
@@ -249,10 +263,10 @@ async fn pump_outbound(
 }
 
 /// Read the reliable bidi stream, reassemble length-framed messages, and forward each into the
-/// shared inbound channel.
+/// shared inbound channel, stamped with the read that completed it.
 async fn read_stream(
     reader: ReadableStreamDefaultReader,
-    inbound: mpsc::Sender<Vec<u8>>,
+    inbound: mpsc::Sender<PulseInbound>,
     stop: Arc<AtomicBool>,
     transport: Rc<WebTransport>,
 ) {
@@ -264,14 +278,24 @@ async fn read_stream(
             // Stream done or errored — the session is going away.
             Ok(None) | Err(_) => break,
         };
+        // The first point this task sees the bytes. It runs on the engine worker's event loop, so
+        // a long frame there delays the read itself; the stamp still leaves out the wait for the
+        // next frame's drain.
+        let received_at = Instant::now();
 
         assembler.append(&chunk);
         loop {
             match assembler.next_message() {
                 // Waits for room rather than dropping: the decoder must see every reliable message
                 // (each `PlayerLeft` above all), and holding the stream back is just flow control.
-                Ok(Some(message)) => {
-                    let _ = inbound.send(message).await;
+                Ok(Some(bytes)) => {
+                    let _ = inbound
+                        .send(PulseInbound {
+                            bytes,
+                            received_at,
+                            reliable: true,
+                        })
+                        .await;
                 }
                 Ok(None) => break,
                 Err(err) => {
@@ -288,17 +312,18 @@ async fn read_stream(
 }
 
 /// Read inbound datagrams. Server→client datagrams are bare `ServerMessage`s (no transport header —
-/// each already carries its own body sequence), so each chunk is forwarded as-is.
+/// each already carries its own body sequence), so each chunk is forwarded as-is, stamped with
+/// its read (see `read_stream`).
 async fn read_datagrams(
     reader: ReadableStreamDefaultReader,
-    inbound: mpsc::Sender<Vec<u8>>,
+    inbound: mpsc::Sender<PulseInbound>,
     stop: Arc<AtomicBool>,
     transport: Rc<WebTransport>,
 ) {
     while !stop.load(Ordering::Relaxed) {
         match read_chunk(&reader).await {
             Ok(Some(chunk)) => {
-                let _ = inbound.try_send(chunk);
+                let _ = inbound.try_send(PulseInbound::now(chunk, false));
             }
             Ok(None) | Err(_) => break,
         }

@@ -1,0 +1,5 @@
+/* The dots sit 24px under the cards, with 8px below them. */
+.dots {
+  margin-top: var(--dcl-space-24);
+  margin-bottom: var(--dcl-space-8);
+}

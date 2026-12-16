@@ -2,13 +2,12 @@
 //! and the same at `/explorer/{address}/...`. Three legs, merged, filtered,
 //! sorted (UCA order, rarest or newest first) and paged in Rust exactly as
 //! the old handler did: the base wearables (content entities), the owner's
-//! on-chain copies (the collections subgraph readers, plus the active escrow
-//! grants of `shop.usage_grants` unless `EXPLORER_ESCROW_GRANTS_ENABLED` is
-//! off, as under the mirror posture; the item type from the `items`
-//! mirror, the definitions from the content entities) and the third-party
-//! wearables (`third_party`). The old on-chain leg read the squid's `nft`
-//! table; without the subgraph readers this route answers the unavailable
-//! envelope, as the other ownership lambdas do.
+//! on-chain copies (the `nft` index, `owned_items`; the item type from the
+//! `items` mirror, the definitions from the content entities) and the third-party
+//! wearables (`third_party`). Until the index is published and recent and
+//! the items mirror has completed a pass, a read with the on-chain leg
+//! answers the unavailable envelope (`nft-index`), as the other ownership
+//! lambdas do.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -16,7 +15,6 @@ use std::time::Duration;
 use axum::Json;
 use axum::extract::{Path, Request, State};
 use axum::response::{IntoResponse, Response};
-use chrono::Utc;
 use serde_json::{Value, json};
 use sqlx::Row;
 
@@ -30,18 +28,28 @@ use crate::shared::query_params::{
 use super::definitions::{
     default_sort_direction, locale_cmp, rarity_rank, validate_rarity, validate_sort,
 };
-use super::graph;
 use super::lambdas_catalog::cached_base_wearables;
-use super::readers;
+use super::third_party::collection_provider;
 use super::third_party::{FetchFailure, OnFailure, TpwElement, fetch_all_third_party_wearables};
-use super::user_items::is_third_party_name_urn;
 use super::{MarketplaceState, SharedState, bad_request};
 
 const EXPLORER_CACHE_TTL: Duration = Duration::from_secs(30);
 const EXPLORER_CACHE_MAX_ENTRIES: usize = 50_000;
 
 /// `(address, sort, direction, collection types, category, filters)`.
-pub type ExplorerKey = (String, String, String, String, &'static str, String);
+/// `(address, sort, direction, collection types, category, filters,
+/// publications)`: the publications of the nft index the on-chain leg was
+/// read under (none without that leg), so a page of another publication is
+/// never served.
+pub type ExplorerKey = (
+    String,
+    String,
+    String,
+    String,
+    &'static str,
+    String,
+    super::owned_items::Publications,
+);
 
 pub fn explorer_cache() -> TtlMap<ExplorerKey, Value> {
     TtlMap::bounded(EXPLORER_CACHE_TTL, EXPLORER_CACHE_MAX_ENTRIES)
@@ -176,7 +184,7 @@ impl OwnedItem {
 }
 
 /// One owned copy: `(urn, token id, transferred at (seconds), rarity, price,
-/// subgraph item type, subgraph category)`.
+/// item type, item category)`.
 type CopyRow = (
     String,
     String,
@@ -187,14 +195,13 @@ type CopyRow = (
     Option<String>,
 );
 
-/// The owner's copies of `category` (the subgraph readers) and their active
-/// escrow grants, newest first, grouped by URN in first-seen order.
+/// The owner's copies of `category` (the `nft` index), newest first,
+/// grouped by URN in first-seen order.
 async fn fetch_owned_items(
     state: &MarketplaceState,
-    owner: &str,
+    copies: &[super::owned_items::OwnedCopy],
     category: &str,
 ) -> Result<Vec<OwnedItem>, String> {
-    let copies = graph::owned_copies(&state.index, owner, category).await?;
     let mut rows: Vec<CopyRow> = copies
         .iter()
         .map(|c| {
@@ -209,34 +216,6 @@ async fn fetch_owned_items(
             )
         })
         .collect();
-    // lamb2 lists chain-owned tokens only (explorer-handler.ts:74-104):
-    // `EXPLORER_ESCROW_GRANTS_ENABLED`, off under the mirror posture.
-    let grants = if state.settings.explorer_escrow_grants {
-        sqlx::query(
-            "SELECT urn, COALESCE(token_id, '') AS token_id, extract(epoch FROM granted_at)::bigint AS granted_at \
-             FROM shop.usage_grants WHERE grantee_address = $1 AND status = 'active' AND category = $2 AND unlock_at > $3 \
-             ORDER BY granted_at DESC LIMIT 1000",
-        )
-        .bind(owner.to_lowercase())
-        .bind(category)
-        .bind(Utc::now().naive_utc())
-        .fetch_all(&state.pool)
-        .await
-        .map_err(|e| format!("usage grants: {e}"))?
-    } else {
-        Vec::new()
-    };
-    for g in &grants {
-        rows.push((
-            graph::normalize_urn(&g.get::<String, _>("urn")),
-            g.get("token_id"),
-            g.get("granted_at"),
-            None,
-            None,
-            None,
-            None,
-        ));
-    }
     rows.sort_by_key(|row| std::cmp::Reverse(row.2));
     if rows.is_empty() {
         return Ok(Vec::new());
@@ -245,6 +224,10 @@ async fn fetch_owned_items(
     let mut grouped: HashMap<String, OwnedItem> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
     for (urn, token_id, transferred_at, rarity, price, item_type, category) in rows {
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "a millisecond timestamp, far below 2^53"
+        )]
         let transferred_num = transferred_at as f64;
         let individual = json!({
             "id": format!("{urn}:{token_id}"),
@@ -322,7 +305,7 @@ async fn fetch_owned_items(
         };
         // The category is the source item's, as lamb2 spreads the fetched
         // element (a v0 emote's entity has none); the entity's when the
-        // subgraph has none (an escrow grant).
+        // subgraph has none.
         let (name, cat) = extract_name_category(entity, category);
         item.name = name;
         if item.category.is_empty() {
@@ -615,7 +598,7 @@ async fn fetch_base_items(state: &MarketplaceState) -> Vec<OwnedItem> {
 
 fn third_party_item(e: TpwElement) -> OwnedItem {
     OwnedItem {
-        amount: e.individual_data.len() as i64,
+        amount: crate::market::casts::len_i64(e.individual_data.len()),
         individual_data: e.individual_data,
         urn: e.urn,
         rarity: String::new(),
@@ -639,25 +622,24 @@ fn third_party_item(e: TpwElement) -> OwnedItem {
 /// one provider list its wearables twice and the response grows with the
 /// number of values; here a provider is listed once, which keeps the
 /// uncapped value list from multiplying the answer.
-fn third_party_provider_names(collection_ids: &[String]) -> Vec<&str> {
-    let mut seen: HashSet<&str> = HashSet::new();
+fn third_party_providers(collection_ids: &[String]) -> Vec<&str> {
+    let mut seen = HashSet::new();
     collection_ids
         .iter()
-        .filter_map(|id| {
-            let cleaned = id.splitn(6, ':').take(5).collect::<Vec<_>>().join(":");
-            if !is_third_party_name_urn(&cleaned) {
-                return None;
-            }
-            id.split(':').nth(4)
-        })
-        .filter(|name| seen.insert(name))
+        .filter_map(|id| collection_provider(id))
+        .filter(|provider| seen.insert(*provider))
         .collect()
 }
 
 /// The third-party leg: every provider's wearables, or with
 /// `thirdPartyCollectionId` only the providers it names
-/// ([`third_party_provider_names`]); a name no approved provider has is
+/// ([`third_party_providers`]); a name no approved provider has is
 /// `Third Party not found`.
+///
+/// A node with the registry index off holds no third-party leg to read, so
+/// an unnamed leg is empty and the backpack keeps its base and on-chain
+/// items; `thirdPartyCollectionId` asks for that leg alone and answers the
+/// index's own 503, as the dedicated third-party routes do.
 async fn fetch_third_party_items(
     state: &MarketplaceState,
     owner: &str,
@@ -665,12 +647,17 @@ async fn fetch_third_party_items(
     on_failure: OnFailure,
 ) -> Result<Vec<OwnedItem>, FetchFailure> {
     if collection_ids.is_empty() {
-        let found = fetch_all_third_party_wearables(state, owner, None, on_failure).await?;
+        let found = match fetch_all_third_party_wearables(state, owner, None, on_failure).await {
+            Ok(found) => found,
+            Err(FetchFailure::RegistryDisabled) => return Ok(Vec::new()),
+            Err(failure) => return Err(failure),
+        };
         return Ok(found.into_iter().map(third_party_item).collect());
     }
     let mut items = Vec::new();
-    for name in third_party_provider_names(collection_ids) {
-        let found = fetch_all_third_party_wearables(state, owner, Some(name), on_failure).await?;
+    for provider in third_party_providers(collection_ids) {
+        let found =
+            fetch_all_third_party_wearables(state, owner, Some(provider), on_failure).await?;
         items.extend(found.into_iter().map(third_party_item));
     }
     Ok(items)
@@ -693,13 +680,33 @@ async fn explorer_items(
     let owner_valid = super::is_valid_eth_address(&addr.to_lowercase());
     let on_chain_allowed =
         q.collection_types.is_empty() || q.collection_types.iter().any(|t| t == "on-chain");
-    if owner_valid
-        && on_chain_allowed
-        && let Err(envelope) = readers::require_both_collections(state)
-    {
-        return envelope;
-    }
     let addr_lc = addr.to_lowercase();
+    // The on-chain leg's copies, read on the gate's own snapshot (memoized
+    // per owner), before the page cache: the gate holds on every request.
+    let mut publications = super::owned_items::Publications::default();
+    let copies = if owner_valid && on_chain_allowed {
+        let gate = match super::owned_items::require_inventory(
+            state,
+            category,
+            super::lambdas_internal_error,
+        )
+        .await
+        {
+            Ok(gate) => gate,
+            Err(envelope) => return envelope,
+        };
+        publications = gate.publications();
+        match super::owned_items::owned_copies(state, gate, &addr_lc, category).await {
+            Ok(copies) => Some(copies),
+            Err(e) => {
+                let e = FetchFailure::Fetch(e.to_string());
+                tracing::warn!(error = ?e, address = %addr_lc, category, "explorer backpack reader failed");
+                return e.response(&addr_lc);
+            }
+        }
+    } else {
+        None
+    };
     let mut ct_sorted = q.collection_types.clone();
     ct_sorted.sort();
     let mut cats_sorted = q.categories.clone();
@@ -716,9 +723,9 @@ async fn explorer_items(
         if q.third_party_collection_ids.is_empty() {
             String::new()
         } else {
-            let mut names = third_party_provider_names(&q.third_party_collection_ids);
+            let mut names = third_party_providers(&q.third_party_collection_ids);
             names.sort_unstable();
-            format!("[{}]", names.join(","))
+            json!(names).to_string()
         },
     );
     let cache_key: ExplorerKey = (
@@ -728,13 +735,14 @@ async fn explorer_items(
         ct_sorted.join(","),
         category,
         filter_key,
+        publications,
     );
     let pagination = q.pagination;
     let valid: Vec<&'static str> = valid_collection_types.to_vec();
     let result = state
         .explorer_cache
-        .get_or_fetch(cache_key, || {
-            compute_explorer_items(state, &addr_lc, owner_valid, q, category, &valid)
+        .get_or_fetch_shared(cache_key, || {
+            compute_explorer_items(state, &addr_lc, copies.as_deref(), q, category, &valid)
         })
         .await;
     match result {
@@ -760,7 +768,7 @@ async fn explorer_items(
 async fn compute_explorer_items(
     state: &MarketplaceState,
     addr: &str,
-    owner_valid: bool,
+    copies: Option<&Vec<super::owned_items::OwnedCopy>>,
     q: ExplorerQuery,
     category: &'static str,
     valid_collection_types: &[&'static str],
@@ -774,8 +782,6 @@ async fn compute_explorer_items(
         && valid_collection_types.contains(&"base-wearable")
         && (q.collection_types.is_empty()
             || q.collection_types.iter().any(|t| t == "base-wearable"));
-    let on_chain_allowed = owner_valid
-        && (q.collection_types.is_empty() || q.collection_types.iter().any(|t| t == "on-chain"));
     let third_party_allowed = item_types.is_none()
         && valid_collection_types.contains(&"third-party")
         && (q.collection_types.is_empty() || q.collection_types.iter().any(|t| t == "third-party"));
@@ -787,8 +793,8 @@ async fn compute_explorer_items(
         }
     };
     let owned_leg = async {
-        if on_chain_allowed {
-            let mut owned = fetch_owned_items(state, addr, category).await?;
+        if let Some(copies) = copies {
+            let mut owned = fetch_owned_items(state, copies, category).await?;
             if let Some(types) = item_types {
                 owned.retain(|it| it.item_type.as_deref().is_some_and(|t| types.contains(&t)));
             }
@@ -818,7 +824,7 @@ async fn compute_explorer_items(
     items.extend(third_party?);
     items.retain(|it| passes_filters(it, &q));
     sort_items(&mut items, &q.sort, &q.direction);
-    let total = items.len() as i64;
+    let total = crate::market::casts::len_i64(items.len());
     let include_item_type = category == "wearable";
     let elements: Vec<Value> = items
         .iter()

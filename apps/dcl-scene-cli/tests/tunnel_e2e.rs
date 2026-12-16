@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, reason = "test support")]
+
 mod common {
     pub mod wait;
     pub mod wallet;
@@ -11,11 +13,11 @@ use axum::response::Response;
 use axum::routing::get;
 use axum::{Json, Router};
 use common::ws::{connect_ws, handshake, recv_message, send_packet, wallet_address};
+use dcl_preview_tunnel::{AppState, Config, router};
 use dcl_scene_cli::comms::proto::{WsPeerUpdate, ws_packet};
 use dcl_scene_cli::comms::{CommsState, routes as comms_routes};
 use dcl_scene_cli::live_reload::{scene_update_json, update_scene_frame};
 use dcl_scene_cli::tunnel::{AgentConfig, AgentEvent, spawn};
-use dcl_preview_tunnel::{AppState, Config, router};
 use futures::StreamExt;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
@@ -95,6 +97,7 @@ async fn spawn_tunnel_service() -> SocketAddr {
     let addr = listener.local_addr().unwrap();
     let cfg = Config {
         public_base_url: Some(format!("http://{addr}")),
+        allow_anonymous: true,
         ..Config::default()
     };
     let app = router(Arc::new(AppState::new(cfg)));

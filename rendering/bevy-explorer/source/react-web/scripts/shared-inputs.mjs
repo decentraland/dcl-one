@@ -23,7 +23,7 @@ const GENERATING = Symbol.for('dcl.hud.shared-inputs.generating')
 const CONTROL_PATHS = [
   GENERATOR,
   WEB + '/package.json',
-  WEB + '/package-lock.json',
+  WEB + '/pnpm-lock.yaml',
   WEB + '/tsconfig.json',
   WEB + '/vite.config.ts',
   WEB + '/vitest.config.ts',
@@ -33,7 +33,13 @@ const CONTROL_PATHS = [
 ]
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPOSITORY = path.resolve(HERE, '../../../../..')
-const SHARED = ['library/ui/', 'library/shop/', 'library/catalyst-api/', 'library/explorer-core/']
+const SHARED = [
+  'library/ui/',
+  'library/shop/',
+  'library/catalyst-api/',
+  'library/explorer-core/',
+  'library/web-core/'
+]
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const relative = (root, file) => path.relative(root, file).split(path.sep).join('/')
 const portable = (value) =>
@@ -53,6 +59,28 @@ const git = (root, ...args) =>
     maxBuffer: 1 << 28
   })
 const hasGit = (root) => existsSync(path.join(root, '.git'))
+const COMPOSITION = /(?:^|[;{\s])compose(?:s|-with)\s*:([^;}]*)/gi
+const COMPOSED_FILE = /\sfrom\s+(['"])(.+?)\1\s*$/
+/** The files a stylesheet composes classes from (`composes: name from './file.css'`), comments aside. */
+export function composedSpecifiers(css) {
+  const found = new Set()
+  for (const [, value] of css.replace(/\/\*[\s\S]*?\*\//g, ' ').matchAll(COMPOSITION)) {
+    const file = COMPOSED_FILE.exec(value)
+    if (file) found.add(file[2])
+  }
+  return [...found]
+}
+/** A composed file's path: relative to its importer, or through one of the build's aliases. */
+function composedTarget(specifier, importer, config) {
+  if (specifier.startsWith('.')) return path.resolve(path.dirname(importer), specifier)
+  for (const { find, replacement } of config.resolve.alias) {
+    if (typeof find === 'string') {
+      if (specifier === find) return replacement
+      if (specifier.startsWith(find + '/')) return replacement + specifier.slice(find.length)
+    } else if (find.test(specifier)) return specifier.replace(find, replacement)
+  }
+  return undefined
+}
 function rejectAutomaticPostcss(root) {
   const names = new Set([
     '.postcssrc',
@@ -168,9 +196,68 @@ function regular(root, file) {
   if (!lstatSync(current).isFile()) throw Error('Non-file shared input: ' + file)
   return readFileSync(current)
 }
-function identity(root, file, paths, expectedLfs) {
+const LFS_PREFIX = Buffer.from('version https://git-lfs.github.com/spec/v1\n', 'utf8')
+function indexLfsPointers(root, files) {
+  if (!hasGit(root)) return undefined
+  const pointers = new Map()
+  const wanted = new Set(files)
+  if (wanted.size === 0) return pointers
+  const stage = git(root, 'ls-files', '--stage', '-z').toString()
+  const fileToOid = new Map()
+  const unmerged = new Set()
+  for (const entry of stage.split('\0')) {
+    if (!entry) continue
+    const tab = entry.indexOf('\t')
+    if (tab === -1) continue
+    const file = entry.slice(tab + 1)
+    if (!wanted.has(file)) continue
+    const parts = entry.slice(0, tab).split(' ')
+    const oid = parts[1]
+    const stageNum = parts[2]
+    if (stageNum === '0') fileToOid.set(file, oid)
+    else unmerged.add(file)
+  }
+  for (const file of unmerged) {
+    if (!fileToOid.has(file)) throw Error(`path '${file}' is in the index, but not at stage 0`)
+  }
+  const blobToFiles = new Map()
+  for (const [file, oid] of fileToOid) {
+    let list = blobToFiles.get(oid)
+    if (!list) {
+      list = []
+      blobToFiles.set(oid, list)
+    }
+    list.push(file)
+  }
+  const oids = [...blobToFiles.keys()]
+  if (oids.length === 0) return pointers
+  const batchOut = execFileSync(
+    'git',
+    ['--no-replace-objects', '-C', root, 'cat-file', '--batch'],
+    { input: oids.join('\n') + '\n', maxBuffer: 1 << 29 }
+  )
+  let offset = 0
+  for (let index = 0; index < oids.length; index++) {
+    const nl = batchOut.indexOf(10, offset)
+    if (nl === -1) throw Error('Truncated git cat-file output for shared inputs')
+    const header = batchOut.subarray(offset, nl).toString('utf8')
+    const [oid, type, sizeStr] = header.split(' ')
+    offset = nl + 1
+    const size = Number(sizeStr)
+    if (oid !== oids[index] || type !== 'blob' || !Number.isInteger(size) || size < 0 || offset + size > batchOut.length) {
+      throw Error('Unreadable index blob for shared input: ' + oids[index])
+    }
+    if (size >= LFS_PREFIX.length && batchOut.subarray(offset, offset + LFS_PREFIX.length).equals(LFS_PREFIX)) {
+      const content = batchOut.subarray(offset, offset + size).toString('utf8')
+      for (const file of blobToFiles.get(oid) ?? []) pointers.set(file, content)
+    }
+    offset += size + 1
+  }
+  return pointers
+}
+function identity(root, file, paths, expectedLfs, indexPointers, cachedBytes) {
   if (!paths.has(file)) throw Error('Missing or untracked shared import or control: ' + file)
-  const bytes = regular(root, file)
+  const bytes = cachedBytes ?? regular(root, file)
   if (bytes.subarray(0, 43).toString().startsWith('version https://git-lfs.github.com/spec/'))
     throw Error('Unmaterialized shared input: ' + file)
   if (!hasGit(root) && expectedLfs) {
@@ -178,7 +265,11 @@ function identity(root, file, paths, expectedLfs) {
       throw Error('Unverified filtered-source LFS payload: ' + file)
     return { path: file, sha256: expectedLfs.oid, lfs: expectedLfs }
   }
-  const index = hasGit(root) ? git(root, 'show', ':' + file).toString() : ''
+  const index = hasGit(root)
+    ? indexPointers !== undefined
+      ? (indexPointers.get(file) ?? '')
+      : git(root, 'show', ':' + file).toString()
+    : ''
   if (index.startsWith('version https://git-lfs.github.com/spec/v1\n')) {
     const match =
       /^version https:\/\/git-lfs.github.com\/spec\/v1\noid sha256:([a-f0-9]{64})\nsize (\d+)\n$/.exec(
@@ -307,11 +398,11 @@ function validateResolutionDirectories(root, manifest, paths, strict) {
       const indexed = indexedNamespace(paths, directory.path)
       if (JSON.stringify(indexed) !== JSON.stringify(directory.entries))
         throw Error(
-          'Stale HUD resolution namespace; run npm run gen:shared-inputs: ' + directory.path
+          'Stale HUD resolution namespace; run pnpm run gen:shared-inputs: ' + directory.path
         )
       if (JSON.stringify(physical) !== JSON.stringify(indexed))
         throw Error(
-          'Untracked or missing HUD resolution namespace entry; repair inputs and run npm run gen:shared-inputs: ' +
+          'Untracked or missing HUD resolution namespace entry; repair inputs and run pnpm run gen:shared-inputs: ' +
             directory.path
         )
     } else if (!namespaceSubset(physical, directory.entries))
@@ -372,8 +463,15 @@ export function readSharedPaths(root = REPOSITORY, { mode = 'strict' } = {}) {
       throw Error('Invalid HUD shared-input list')
   }
   const sharedFiles = new Set(manifest.files.map((entry) => entry.path))
+  const allEntries = [...manifest.controls, ...manifest.files]
+  const indexPointers = strict
+    ? indexLfsPointers(
+        root,
+        allEntries.map((entry) => entry.path)
+      )
+    : undefined
   const seen = new Set()
-  for (const entry of [...manifest.controls, ...manifest.files]) {
+  for (const entry of allEntries) {
     if (!portable(entry.path) || !/^[a-f0-9]{64}$/.test(entry.sha256) || seen.has(entry.path))
       throw Error('Invalid HUD shared-input identity')
     seen.add(entry.path)
@@ -389,7 +487,7 @@ export function readSharedPaths(root = REPOSITORY, { mode = 'strict' } = {}) {
     )
       throw Error('Invalid HUD shared-input LFS identity')
     if (strict) {
-      const actual = identity(root, entry.path, paths, entry.lfs)
+      const actual = identity(root, entry.path, paths, entry.lfs, indexPointers)
       if (
         actual.sha256 !== entry.sha256 ||
         JSON.stringify(actual.lfs) !== JSON.stringify(entry.lfs)
@@ -401,7 +499,7 @@ export function readSharedPaths(root = REPOSITORY, { mode = 'strict' } = {}) {
         bytes = regular(root, entry.path)
       } catch (error) {
         if (error.code === 'ENOENT')
-          throw Error('Missing shared input ' + entry.path + '; run npm run gen:shared-inputs', {
+          throw Error('Missing shared input ' + entry.path + '; run pnpm run gen:shared-inputs', {
             cause: error
           })
         throw error
@@ -598,27 +696,6 @@ export async function generateSharedInputs({ root = REPOSITORY, filteredSource =
                 throw Error(
                   'External PostCSS configuration is unsupported by the checked HUD contract'
                 )
-              return {
-                css: {
-                  postcss: {
-                    plugins: [
-                      {
-                        postcssPlugin: 'checked-hud-css-composition',
-                        Once(css) {
-                          css.walkDecls((declaration) => {
-                            if (
-                              ['composes', 'compose-with'].includes(declaration.prop.toLowerCase())
-                            )
-                              throw declaration.error(
-                                'Unsupported HUD CSS Modules composition: Vite/postcss-modules does not report these dependency reads. Upstream dependency reporting is required before enabling composition in this contract.'
-                              )
-                          })
-                        }
-                      }
-                    ]
-                  }
-                }
-              }
             },
             configResolved(config) {
               resolvedConfig = config
@@ -711,6 +788,20 @@ export async function generateSharedInputs({ root = REPOSITORY, filteredSource =
                   if (!shared(from)) controls.add(from)
                   edge(from, to, mode + ':css')
                 }
+                // Vite's CSS Modules pipeline reads a composed file without reporting it, so the contract
+                // resolves each `composes ... from` target itself and walks the target as a module too.
+                for (const specifier of composedSpecifiers(regular(root, from).toString())) {
+                  const target = composedTarget(specifier, path.join(root, from), resolvedConfig)
+                  if (!target || !existsSync(target))
+                    throw Error(
+                      'Unresolved HUD CSS Modules composition: ' + specifier + ' in ' + from
+                    )
+                  const to = relative(root, realpathSync(target))
+                  if (!include(to)) continue
+                  if (!shared(from)) controls.add(from)
+                  edge(from, to, mode + ':composes')
+                  cssModules.add(to)
+                }
               }
             }
           }
@@ -719,6 +810,9 @@ export async function generateSharedInputs({ root = REPOSITORY, filteredSource =
           write: false,
           emptyOutDir: false,
           assetsInlineLimit: 0,
+          minify: false,
+          cssMinify: false,
+          sourcemap: false,
           ssr: mode === 'test',
           ssrEmitAssets: mode === 'test'
         }
@@ -750,10 +844,16 @@ export async function generateSharedInputs({ root = REPOSITORY, filteredSource =
     throw Error('HUD source inventory changed while resolving imports')
   if (JSON.stringify(resolverRoles(afterPaths)) !== JSON.stringify(beforeResolverRoles))
     throw Error('HUD resolver control inventory changed while resolving imports')
+  const afterBytes = new Map()
   for (const file of new Set([...controls, ...files, ...resolverCandidates])) {
-    if (beforeInputs.get(file) !== sha256(regular(root, file)))
+    const bytes = regular(root, file)
+    if (beforeInputs.get(file) !== sha256(bytes))
       throw Error('HUD input changed while resolving imports: ' + file)
+    afterBytes.set(file, bytes)
   }
+  const sortedControls = sorted(controls)
+  const sortedFiles = sorted(files)
+  const indexPointers = indexLfsPointers(root, [...sortedControls, ...sortedFiles])
   const resolutionDirectories = resolutionDirectoryPaths(files).map((directory) => {
     const entries = hasGit(root)
       ? indexedNamespace(paths, directory)
@@ -776,9 +876,13 @@ export async function generateSharedInputs({ root = REPOSITORY, filteredSource =
   const manifest = {
     schema: 2,
     resolutionDirectories,
-    controls: sorted(controls).map((file) => identity(root, file, paths, expectedLfs.get(file))),
+    controls: sortedControls.map((file) =>
+      identity(root, file, paths, expectedLfs.get(file), indexPointers, afterBytes.get(file))
+    ),
     roots,
-    files: sorted(files).map((file) => identity(root, file, paths, expectedLfs.get(file))),
+    files: sortedFiles.map((file) =>
+      identity(root, file, paths, expectedLfs.get(file), indexPointers, afterBytes.get(file))
+    ),
     edges: [...edges.values()].sort((a, b) => {
       const left = [a.from, a.to, a.kind].join('\0'),
         right = [b.from, b.to, b.kind].join('\0')

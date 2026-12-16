@@ -485,15 +485,24 @@ impl Credits {
                 },
             )
             .await?;
+            sqlx::query(
+                "INSERT INTO credits.wallets (address, is_blocked_for_claiming) VALUES ($1, true) \
+                 ON CONFLICT (address) DO UPDATE SET is_blocked_for_claiming = true",
+            )
+            .bind(address)
+            .execute(&mut **tx)
+            .await?;
             tracing::error!(
                 address = %address,
                 tx_ref = %tx_ref,
                 charged_back = %amount,
-                "credits revoke found NO wallet row: the entire charge-back is an unrecovered loss"
+                "credits revoke found NO wallet row: the entire charge-back is an unrecovered loss; wallet blocked"
             );
             return Ok(RevokeOutcome {
                 available: "0".to_string(),
                 removed: "0".to_string(),
+                paid_removed: "0".to_string(),
+                earned_removed: "0".to_string(),
                 shortfall: amount.to_string(),
                 has_shortfall: true,
             });
@@ -501,10 +510,18 @@ impl Credits {
         let available_before: String = before.get("available");
         let earned_before: String = before.get("earned");
 
+        // A reversal the balance cannot cover, net of live pledges, blocks the
+        // wallet from spending until an operator reviews it.
         let row = sqlx::query(
-            "UPDATE credits.wallets \
+            "WITH held AS ( \
+               SELECT COALESCE(SUM(usd_cents), 0)::numeric / $5::numeric AS credits \
+               FROM credits.authorizations \
+               WHERE address = $1 AND status IN ('authorized', 'retired') \
+             ) \
+             UPDATE credits.wallets \
              SET available = GREATEST(available - $2::numeric, 0), \
                  earned_available = LEAST(earned_available, GREATEST(available - $2::numeric, 0)), \
+                 is_blocked_for_claiming = is_blocked_for_claiming OR $2::numeric > available - (SELECT credits FROM held), \
                  updated_at = timezone('UTC', now()) \
              WHERE address = $1 \
              RETURNING available::text AS available, \
@@ -512,14 +529,21 @@ impl Credits {
                        ($4::numeric - earned_available)::text AS earned_removed, \
                        (($3::numeric - available) - ($4::numeric - earned_available))::text AS paid_removed, \
                        GREATEST($2::numeric - ($3::numeric - available), 0)::text AS shortfall, \
-                       ($2::numeric > $3::numeric - available) AS has_shortfall",
+                       ($2::numeric > $3::numeric - available) AS has_shortfall, \
+                       ($2::numeric > $3::numeric - (SELECT credits FROM held)) AS uncovered",
         )
         .bind(address)
         .bind(amount)
         .bind(&available_before)
         .bind(&earned_before)
+        .bind(UsdCents::CENTS_PER_CREDIT)
         .fetch_one(&mut **tx)
         .await?;
+        // This reversal's own condition, not a block an operator set earlier.
+        let blocked: bool = row.get("uncovered");
+        if blocked {
+            tracing::error!(address = %address, tx_ref = %tx_ref, "fiat reversal exceeds the unpledged balance: wallet blocked from spending credits");
+        }
         let available: String = row.get("available");
         let removed: String = row.get("removed");
         let earned_removed: String = row.get("earned_removed");
@@ -531,6 +555,7 @@ impl Credits {
         if let serde_json::Value::Object(map) = &mut detail {
             map.insert("txRef".into(), json!(tx_ref));
             map.insert("chargedBack".into(), json!(amount));
+            map.insert("blocked".into(), json!(blocked));
             map.insert("removed".into(), json!(removed));
             map.insert("shortfall".into(), json!(shortfall));
             map.insert("reason".into(), json!(reason));
@@ -551,9 +576,65 @@ impl Credits {
         Ok(RevokeOutcome {
             available,
             removed,
+            paid_removed,
+            earned_removed,
             shortfall,
             has_shortfall,
         })
+    }
+
+    /// Puts back what a dispute's [`Self::revoke_in_tx`] removed once Stripe
+    /// closes the dispute as won: each bucket gets back exactly what left it,
+    /// so the balance and its earned share return to where the reversal found
+    /// them; a shortfall the buyer had spent was never removed and is not
+    /// added. The `grant` rows name a `restore` audit row. A claim block the
+    /// reversal set stays for an operator to lift. Answers the new balance.
+    pub(crate) async fn restore_in_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        address: &str,
+        paid: &str,
+        earned: &str,
+        tx_ref: &str,
+        detail: &serde_json::Value,
+    ) -> Result<String, ApiError> {
+        let row = sqlx::query(
+            "INSERT INTO credits.wallets (address, available, earned_available, has_started_program, updated_at) \
+             VALUES ($1, $2::numeric + $3::numeric, $3::numeric, FALSE, timezone('UTC', now())) \
+             ON CONFLICT (address) DO UPDATE \
+                 SET available = credits.wallets.available + $2::numeric + $3::numeric, \
+                     earned_available = credits.wallets.earned_available + $3::numeric, \
+                     updated_at = timezone('UTC', now()) \
+             RETURNING available::text AS available, ($2::numeric + $3::numeric)::text AS restored",
+        )
+        .bind(address)
+        .bind(paid)
+        .bind(earned)
+        .fetch_one(&mut **tx)
+        .await?;
+        let available: String = row.get("available");
+        let restored: String = row.get("restored");
+
+        let mut detail = detail.clone();
+        if let serde_json::Value::Object(map) = &mut detail {
+            map.insert("txRef".into(), json!(tx_ref));
+            map.insert("restoredPaid".into(), json!(paid));
+            map.insert("restoredEarned".into(), json!(earned));
+            map.insert("reason".into(), json!("stripe dispute won"));
+            map.insert("amount".into(), json!(restored));
+        }
+        sqlx::query(LEDGER_SPLIT_INSERT_WITH_AUDIT)
+            .bind(address)
+            .bind(earned)
+            .bind(paid)
+            .bind(tx_ref)
+            .bind("grant")
+            .bind("restore")
+            .bind(SYSTEM_ACTOR)
+            .bind(&detail)
+            .execute(&mut **tx)
+            .await?;
+        Ok(available)
     }
 }
 
@@ -561,6 +642,9 @@ impl Credits {
 pub struct RevokeOutcome {
     pub available: String,
     pub removed: String,
+    /// `removed`, split by the bucket it left (paid first).
+    pub paid_removed: String,
+    pub earned_removed: String,
     /// Credits that could NOT be removed because the buyer had already spent
     /// them. Non-zero means an unrecovered loss; callers must log it loudly.
     pub shortfall: String,

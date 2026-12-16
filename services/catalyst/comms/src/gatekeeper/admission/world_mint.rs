@@ -9,8 +9,9 @@
 //! `w1:<base36 key length>:<key><scene id>`, resolved by `SceneIdentity`),
 //! the decision the ONE permission core's (`AccessPolicy::world_admission`:
 //! an unknown world or one blocked past its grace is 404;
-//! `AccessPolicy::is_banned`, `AccessPolicy::can_access`), the capacity the
-//! live presence's (`crate::presence`, `MAX_USERS_PER_WORLD`, 100), and a
+//! `AccessPolicy::is_banned`, `AccessPolicy::can_access`). Capacity counts
+//! observed participants and unexpired player reservations together
+//! (`MAX_USERS_PER_WORLD`, 100). A
 //! shared-secret world's wrong secrets are throttled per world and caller
 //! (`SHARED_SECRET_MAX_ATTEMPTS_PER_MINUTE`, 3) in Postgres, so every replica
 //! shares one count. The old explorer-api shim proxied the two `/worlds/...`
@@ -18,10 +19,10 @@
 //! denylist is checked through the shared DENY_LIST_URL reader, alongside
 //! the operator's block list, platform and scene bans.
 
+use crate::shared::routing::post;
 use axum::extract::{OriginalUri, Path, State};
 use axum::http::{HeaderMap, Uri, header::CONTENT_LENGTH};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
 use axum::{Json, Router};
 use chrono::NaiveDateTime;
 use serde::Serialize;
@@ -58,7 +59,7 @@ impl Default for MintState {
 }
 
 fn window_start_cutoff(now: NaiveDateTime) -> NaiveDateTime {
-    now - chrono::TimeDelta::seconds(RATE_LIMIT_WINDOW_SECONDS as i64)
+    now - chrono::TimeDelta::seconds(i64::try_from(RATE_LIMIT_WINDOW_SECONDS).unwrap_or(i64::MAX))
 }
 
 /// One shared caller budget across world mint, adapter and scene-host entry points.
@@ -90,7 +91,7 @@ impl SecretThrottle<'_> {
              window_start = CASE WHEN a.window_start <= $4 THEN $3 ELSE a.window_start END \
              WHERE a.window_start <= $4 OR a.attempts < $5 RETURNING window_start")
             .bind(self.world).bind(self.subject_key()).bind(now).bind(window_start_cutoff(now))
-            .bind(self.max_attempts.clamp(1, i32::MAX as u32) as i32).fetch_optional(self.pool).await?;
+            .bind(i32::try_from(self.max_attempts.max(1)).unwrap_or(i32::MAX)).fetch_optional(self.pool).await?;
         Ok(window.map(|window| SecretReservation { window }))
     }
 
@@ -127,7 +128,7 @@ impl SecretThrottle<'_> {
             )
             .bind(self.world)
             .bind(self.subject_key())
-            .bind(self.max_attempts.clamp(1, i32::MAX as u32) as i32)
+            .bind(i32::try_from(self.max_attempts.max(1)).unwrap_or(i32::MAX))
             .bind(window_start_cutoff(now))
             .fetch_optional(self.pool),
         )
@@ -173,9 +174,28 @@ pub async fn sweep_secret_attempts(pool: &PgPool, now: NaiveDateTime) -> anyhow:
             .await?
             .rows_affected();
         if removed < SWEEP_BATCH as u64 || started.elapsed() >= SWEEP_BUDGET {
-            return Ok(());
+            break;
         }
     }
+    let cleanup = async {
+        loop {
+            let removed = sqlx::query("DELETE FROM social.pulse_world_password_admissions WHERE (world_name,wallet,session) IN (SELECT world_name,wallet,session FROM social.pulse_world_password_admissions WHERE expires_at <= $1 ORDER BY expires_at LIMIT $2 FOR UPDATE SKIP LOCKED)")
+                .bind(now.and_utc())
+                .bind(SWEEP_BATCH)
+                .execute(pool)
+                .await?
+                .rows_affected();
+            if removed < SWEEP_BATCH as u64 {
+                return Ok::<_, sqlx::Error>(());
+            }
+        }
+    };
+    match tokio::time::timeout(SWEEP_BUDGET, cleanup).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "expired World password admission cleanup failed"),
+        Err(_) => tracing::warn!("expired World password admission cleanup timed out"),
+    }
+    Ok(())
 }
 
 fn too_many_attempts() -> ApiError {
@@ -196,7 +216,7 @@ fn invalid_world(world_name: &str, adapter: bool) -> ApiError {
 
 /// `logic/comms/errors.ts` texts.
 const PLATFORM_BANNED: &str = "Access denied, platform-banned user.";
-const DENY_LISTED: &str = "Access denied, deny-listed wallet.";
+pub(crate) const DENY_LISTED: &str = "Access denied, deny-listed wallet.";
 
 fn not_allowed(world_name: &str) -> String {
     format!("You are not allowed to access world \"{world_name}\".")
@@ -389,9 +409,51 @@ fn answer(result: Result<Json<CommsAdapterResponse>, ApiError>, reasons: &[u16])
     response
 }
 
+impl super::world_capacity::CapacityError {
+    fn refusal(self, world_name: &str, unavailable_message: &str) -> ApiError {
+        match self {
+            Self::Full => ApiError::service_unavailable(format!(
+                "World \"{world_name}\" has reached its maximum capacity."
+            )),
+            Self::PendingLimit => {
+                ApiError::too_many("Too many pending World admissions. Try again later.", 1)
+            }
+            Self::Unavailable(error) => {
+                tracing::error!(%error, "world capacity unavailable");
+                ApiError::service_unavailable(unavailable_message)
+            }
+            Self::Signing(error) => {
+                tracing::error!(%error, "failed to sign world admission token");
+                ApiError::http(500, "Internal Server Error")
+            }
+        }
+    }
+
+    fn world_error(self, world_name: &str) -> ApiError {
+        self.refusal(world_name, WORLD_AUTHORITY_UNAVAILABLE)
+    }
+
+    pub(super) fn scene_adapter_error(
+        self,
+        world_name: &str,
+    ) -> crate::gatekeeper::errors::ApiError {
+        use crate::gatekeeper::errors::ApiError as SceneError;
+
+        match self.refusal(world_name, "World capacity unavailable") {
+            ApiError::TooManyRequests {
+                message,
+                retry_after,
+            } => SceneError::too_many(message, retry_after),
+            error => SceneError::http(error.status(), error.public_message()),
+        }
+    }
+}
+
+const WORLD_AUTHORITY_UNAVAILABLE: &str = "World access could not be decided; retry shortly.";
+
 fn undetermined(e: impl std::fmt::Display) -> ApiError {
     tracing::error!(error = %e, "world comms mint: access could not be decided");
-    ApiError::service_unavailable("World access could not be decided; retry shortly.")
+    ApiError::service_unavailable(WORLD_AUTHORITY_UNAVAILABLE)
 }
 
 fn require_explorer_handshake(metadata: &serde_json::Value) -> Result<(), ApiError> {
@@ -491,7 +553,7 @@ async fn mint(
     let world = WorldName::parse(world_name)
         .ok()
         .filter(|world| world.display() == world_name);
-    let admission = match &world {
+    let mut admission = match &world {
         Some(world) => Some(
             state
                 .policy
@@ -501,6 +563,25 @@ async fn mint(
         ),
         None => None,
     };
+    // A world published here advertises its `/about` realm name without
+    // `.dcl.eth` (`WORLDS_REALM_NAME_STRIP_ENS`), and an explorer builds the
+    // scene-room mint from that name: a bare label no world is stored under
+    // names the `.dcl.eth` world.
+    let mut world = world;
+    if matches!(admission, Some(WorldAdmission::Unknown))
+        && !crate::world_identity::is_world_realm_name(world_name)
+        && let Ok(suffixed) = WorldName::parse(&format!("{world_name}.dcl.eth"))
+    {
+        let found = state
+            .policy
+            .world_admission(&suffixed, now)
+            .await
+            .map_err(undetermined)?;
+        if !matches!(found, WorldAdmission::Unknown) {
+            world = Some(suffixed);
+            admission = Some(found);
+        }
+    }
     let ip = crate::shared::client_ip::client_ip(headers);
     let subject = if ip.is_empty() {
         identity.as_str().to_string()
@@ -620,16 +701,6 @@ async fn mint(
     .await?;
     let by_secret = refusal(access, world_name, explorer_handshake)?;
 
-    let participants = state
-        .presence
-        .admission_occupancy(state, world_name, scene_id.is_some())
-        .await
-        .map_err(undetermined)?;
-    if participants >= state.world_mint.max_users_per_world {
-        return Err(ApiError::service_unavailable(format!(
-            "World \"{world_name}\" has reached its maximum capacity."
-        )));
-    }
     let proof = authorization_proof(
         &state.livekit.api_secret,
         world,
@@ -646,11 +717,29 @@ async fn mint(
     .with_attribute(
         AUTHORIZATION_ATTRIBUTE,
         json!({AUTHORIZATION_FIELD: proof}).to_string(),
-    )
-    .to_jwt()
-    .map_err(|e| ApiError::internal(format!("token mint failed: {e}")))?;
+    );
+    let token = super::world_capacity::mint(state, world, scene_id.is_some(), token)
+        .await
+        .map_err(|error| error.world_error(world_name))?;
     if by_secret {
         attempts.clear().await;
+        if let Some((session, expires_ms)) = auth.avatar_session
+            && let Some(expires) = chrono::DateTime::from_timestamp_millis(expires_ms)
+        {
+            let result =
+                super::functions::bounded(super::avatar_policy::record_password_admission(
+                    &state.pool,
+                    world,
+                    &identity,
+                    &session,
+                    started,
+                    expires,
+                ))
+                .await;
+            if let Err(error) = result {
+                tracing::warn!(%error, "could not record Pulse password admission");
+            }
+        }
     }
     Ok(Json(CommsAdapterResponse {
         fixed_adapter: build_adapter_url(&state.livekit.client_url, &token),
@@ -798,32 +887,96 @@ mod throttle_tests {
         let Some(pool) = crate::db::scratch::pool(4).await else {
             return;
         };
+        // Resolve the installed function names outside the stamp's own bound.
+        crate::gatekeeper::admission::functions::installed(&pool)
+            .await
+            .unwrap();
+        let label = format!("stamp-{}", uuid::Uuid::new_v4());
+        let stamp_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                pool.connect_options()
+                    .as_ref()
+                    .clone()
+                    .application_name(&label),
+            )
+            .await
+            .unwrap();
+        sqlx::query("SELECT 1").execute(&stamp_pool).await.unwrap();
         let world = WorldName::parse(&format!("stamp-{}.dcl.eth", uuid::Uuid::new_v4())).unwrap();
         sqlx::query("INSERT INTO worlds.worlds(name) VALUES($1)")
             .bind(world.key())
             .execute(&pool)
             .await
             .unwrap();
-        let mut edit = pool.begin().await.unwrap();
-        sqlx::query("SELECT name FROM worlds.worlds WHERE name=$1 FOR UPDATE")
-            .bind(world.key())
-            .fetch_one(&mut *edit)
+        // The stamp's lock wait gives up after its function-local lock timeout
+        // (55P03), which refuses the mint. A host stall longer than that
+        // between the observed wait and the edit's commit is therefore a
+        // refused stamp, never an early one: only that refusal reruns the
+        // scenario, and every accepted stamp must follow the edit.
+        let mut refusals = Vec::new();
+        for _ in 0..5 {
+            let started = std::time::Instant::now();
+            let mut edit = pool.begin().await.unwrap();
+            sqlx::query("SELECT name FROM worlds.worlds WHERE name=$1 FOR UPDATE")
+                .bind(world.key())
+                .fetch_one(&mut *edit)
+                .await
+                .unwrap();
+            let (stamp_pool, stamped) = (stamp_pool.clone(), world.clone());
+            let stamp =
+                tokio::spawn(async move { authorization_started(&stamp_pool, &stamped).await });
+            // A time inside the edit at which the stamp is observed blocked on
+            // the edit's row lock. The bound only ends a hang.
+            let cutoff = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                loop {
+                    let waiting: bool = sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM pg_stat_activity \
+                         WHERE application_name=$1 AND wait_event_type='Lock')",
+                    )
+                    .bind(&label)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                    if waiting {
+                        let now: NaiveDateTime =
+                            sqlx::query_scalar("SELECT timezone('UTC',clock_timestamp())")
+                                .fetch_one(&mut *edit)
+                                .await
+                                .unwrap();
+                        return Some(now);
+                    }
+                    if stamp.is_finished() {
+                        return None;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                }
+            })
             .await
-            .unwrap();
-        let cutoff: NaiveDateTime = sqlx::query_scalar("SELECT timezone('UTC',clock_timestamp())")
-            .fetch_one(&mut *edit)
-            .await
-            .unwrap();
-        let (cloned_pool, cloned_world) = (pool.clone(), world.clone());
-        let stamp =
-            tokio::spawn(async move { authorization_started(&cloned_pool, &cloned_world).await });
-        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-        assert!(
-            !stamp.is_finished(),
-            "stamp must wait for the accepted edit"
+            .expect("the stamp reaches the edit's row lock");
+            edit.commit().await.unwrap();
+            match stamp.await.unwrap() {
+                Ok(stamped) => {
+                    let cutoff = cutoff.expect("stamp must wait for the accepted edit");
+                    assert!(stamped >= cutoff, "{stamped} precedes the edit at {cutoff}");
+                    return;
+                }
+                Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("55P03") => {
+                    let elapsed = started.elapsed();
+                    eprintln!(
+                        "stamp gave up at its lock timeout after {elapsed:?}; rerunning the edit"
+                    );
+                    refusals.push((elapsed, error.to_string()));
+                }
+                Err(error) => panic!("stamp failed: {error}"),
+            }
+        }
+        let elapsed: Vec<_> = refusals.iter().map(|(elapsed, _)| *elapsed).collect();
+        let last = refusals.last().map_or("", |(_, error)| error.as_str());
+        panic!(
+            "every stamp gave up at its lock timeout ({} attempts, elapsed {elapsed:?}); last: {last}",
+            refusals.len()
         );
-        edit.commit().await.unwrap();
-        assert!(stamp.await.unwrap().unwrap() >= cutoff);
     }
 
     /// Concurrent attempts each reserve atomically: only `max` get past the throttle.
@@ -996,6 +1149,86 @@ mod throttle_tests {
         .await
         .unwrap();
         assert_eq!(count, 0, "unban must not leave an effective legacy alias");
+    }
+
+    #[tokio::test]
+    async fn capacity_refusals_preserve_each_route_envelope_and_retry_header() {
+        use super::super::world_capacity::CapacityError;
+        use axum::http::{StatusCode, header::RETRY_AFTER};
+
+        let world = "example.dcl.eth";
+        let full = || CapacityError::Full;
+        let pending = || CapacityError::PendingLimit;
+        let unavailable = || CapacityError::Unavailable(anyhow::anyhow!("database detail"));
+        let signing = || CapacityError::Signing(anyhow::anyhow!("signing detail"));
+        for (refusal, status, message, scene_message) in [
+            (
+                full as fn() -> CapacityError,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "World \"example.dcl.eth\" has reached its maximum capacity.",
+                None,
+            ),
+            (
+                pending,
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many pending World admissions. Try again later.",
+                None,
+            ),
+            (
+                unavailable,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "World access could not be decided; retry shortly.",
+                Some("World capacity unavailable"),
+            ),
+            (
+                signing,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal Server Error",
+                None,
+            ),
+        ] {
+            let scene_body = json!({ "error": scene_message.unwrap_or(message) });
+            let world_body = if status == StatusCode::INTERNAL_SERVER_ERROR {
+                scene_body.clone()
+            } else {
+                json!({ "error": message, "message": message })
+            };
+            let alias_body = if status == StatusCode::SERVICE_UNAVAILABLE {
+                json!({ "error": "Service Unavailable", "message": message })
+            } else {
+                world_body.clone()
+            };
+            for (response, expected) in [
+                (
+                    refusal().scene_adapter_error(world).into_response(),
+                    scene_body,
+                ),
+                (
+                    answer(Err(refusal().world_error(world)), WORLD_ROUTE_REASONS),
+                    world_body,
+                ),
+                (
+                    answer(Err(refusal().world_error(world)), ADAPTER_ROUTE_REASONS),
+                    alias_body,
+                ),
+            ] {
+                assert_eq!(response.status(), status);
+                assert_eq!(
+                    response
+                        .headers()
+                        .get(RETRY_AFTER)
+                        .map(|value| value.to_str().unwrap()),
+                    (status != StatusCode::INTERNAL_SERVER_ERROR).then_some("1")
+                );
+                let bytes = axum::body::to_bytes(response.into_body(), 1024)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+                    expected
+                );
+            }
+        }
     }
 
     #[tokio::test]

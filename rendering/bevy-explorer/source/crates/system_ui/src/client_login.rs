@@ -13,28 +13,32 @@ use common::{
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 use wallet::Wallet;
 
-pub(super) fn register(app: &mut App) {
-    app.init_resource::<ClientLoginDelivery>()
-        .add_console_command::<ClientLoginDebug, _>(debug)
-        .add_debug_section(DebugSection {
-            title: "Client login events",
-            query: "/client_login_state",
-            fields: &[
-                ("Delivery active", "active"),
-                ("Pending events", "pending"),
-                ("Queue saved", "durable"),
-                ("Memory-only delivery", "memoryOnly"),
-                ("Storage failures", "storageFailures"),
-                ("Storage in flight", "storageInFlight"),
-                ("Request in flight", "inFlight"),
-                ("Attempts", "attempts"),
-                ("Result", "result"),
-                ("Discarded events", "discarded"),
-                ("Retry in milliseconds", "retryInMs"),
-            ],
-            actions: &[],
-            inputs: &[],
-        });
+pub(super) struct ClientLoginPlugin;
+
+impl Plugin for ClientLoginPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<ClientLoginDelivery>()
+            .add_console_command::<ClientLoginDebug, _>(debug)
+            .add_debug_section(DebugSection {
+                title: "Client login events",
+                query: "/client_login_state",
+                fields: &[
+                    ("Delivery active", "active"),
+                    ("Pending events", "pending"),
+                    ("Queue saved", "durable"),
+                    ("Memory-only delivery", "memoryOnly"),
+                    ("Storage failures", "storageFailures"),
+                    ("Storage in flight", "storageInFlight"),
+                    ("Request in flight", "inFlight"),
+                    ("Attempts", "attempts"),
+                    ("Result", "result"),
+                    ("Discarded events", "discarded"),
+                    ("Retry in milliseconds", "retryInMs"),
+                ],
+                actions: &[],
+                inputs: &[],
+            });
+    }
 }
 
 #[derive(Resource)]
@@ -52,6 +56,7 @@ pub(super) struct ClientLoginDelivery {
     next_attempt: u64,
     result: &'static str,
     discarded: usize,
+    held: bool,
 }
 
 impl Default for ClientLoginDelivery {
@@ -70,6 +75,7 @@ impl Default for ClientLoginDelivery {
             next_attempt: 0,
             result: "",
             discarded: 0,
+            held: false,
         }
     }
 }
@@ -124,6 +130,10 @@ impl ClientLoginDelivery {
         });
         self.active = Some(address);
         self.result = "queued";
+    }
+
+    pub(super) fn hold(&mut self, held: bool) {
+        self.held = held;
     }
 
     pub(super) fn drive(&mut self, wallet: &Wallet) {
@@ -241,6 +251,10 @@ impl ClientLoginDelivery {
         if !self.memory_only && !self.queue.ready() {
             return;
         }
+        if self.held {
+            self.result = "waiting for referral";
+            return;
+        }
         let Some(event) = self
             .queue
             .events
@@ -272,50 +286,96 @@ impl ClientLoginDelivery {
     }
 }
 
+pub(crate) enum SignedRequestError {
+    InvalidUrl,
+    Signing(String),
+    Transport(String),
+}
+
+impl std::fmt::Display for SignedRequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidUrl => f.write_str("invalid endpoint URL"),
+            Self::Signing(e) | Self::Transport(e) => f.write_str(e),
+        }
+    }
+}
+
+pub(crate) async fn send_signed(
+    wallet: &Wallet,
+    method: reqwest::Method,
+    endpoint: &str,
+    metadata: String,
+    body: Option<String>,
+    client: &reqwest::Client,
+) -> Result<u16, SignedRequestError> {
+    let url = endpoint
+        .parse::<reqwest::Url>()
+        .map_err(|_| SignedRequestError::InvalidUrl)?;
+    let headers = wallet::sign_service_request(
+        &method.as_str().to_ascii_lowercase(),
+        endpoint,
+        wallet,
+        metadata,
+    )
+    .await
+    .map_err(|e| SignedRequestError::Signing(e.to_string()))?;
+    let mut request = client.request(method, url);
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    if let Some(body) = body {
+        request = request
+            .header("content-type", "application/json")
+            .body(body);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|e| SignedRequestError::Transport(e.to_string()))?;
+    let status = response.status().as_u16();
+    drain(response).await;
+    Ok(status)
+}
+
 async fn send(
     wallet: &Wallet,
     event: &PendingClientLogin,
     client: reqwest::Client,
 ) -> AttemptResult {
-    if event.endpoint.parse::<reqwest::Url>().is_err() {
-        return AttemptResult::Rejected;
-    }
-    let Ok(headers) =
-        wallet::sign_service_request("post", &event.endpoint, wallet, event.metadata()).await
-    else {
-        return AttemptResult::Retry;
-    };
-    let mut request = client.post(&event.endpoint);
-    for (name, value) in headers {
-        request = request.header(name, value);
-    }
-    match request.send().await {
-        Ok(response) => {
-            let status = response.status().as_u16();
-            #[cfg(not(target_arch = "wasm32"))]
-            drain(response).await;
-            if status == 204 {
-                AttemptResult::Accepted
-            } else if matches!(status, 404 | 405) {
-                warn!(
-                    status,
-                    "login event endpoint unavailable; retaining event for retry"
-                );
-                AttemptResult::EndpointUnavailable
-            } else if retryable_status(status) {
-                AttemptResult::Retry
-            } else {
-                warn!(status, "login event rejected");
-                AttemptResult::Rejected
-            }
+    match send_signed(
+        wallet,
+        reqwest::Method::POST,
+        &event.endpoint,
+        event.metadata(),
+        None,
+        &client,
+    )
+    .await
+    {
+        Ok(204) => AttemptResult::Accepted,
+        Ok(status @ (404 | 405)) => {
+            warn!(
+                status,
+                "login event endpoint unavailable; retaining event for retry"
+            );
+            AttemptResult::EndpointUnavailable
         }
-        Err(_) => AttemptResult::Retry,
+        Ok(status) if retryable_status(status) => AttemptResult::Retry,
+        Ok(status) => {
+            warn!(status, "login event rejected");
+            AttemptResult::Rejected
+        }
+        Err(SignedRequestError::InvalidUrl) => AttemptResult::Rejected,
+        Err(SignedRequestError::Signing(_) | SignedRequestError::Transport(_)) => {
+            AttemptResult::Retry
+        }
     }
 }
 
 // Native reqwest needs body consumption for reuse; browser fetch manages its connections.
 #[cfg(not(target_arch = "wasm32"))]
-async fn drain(mut response: reqwest::Response) {
+pub(crate) async fn drain(mut response: reqwest::Response) {
     // Bound error bodies and wall time; small responses return connections to the pool.
     let _ = async_std::future::timeout(Duration::from_secs(1), async {
         let mut bytes = 0;
@@ -328,6 +388,9 @@ async fn drain(mut response: reqwest::Response) {
     })
     .await;
 }
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn drain(_response: reqwest::Response) {}
 
 async fn storage_timeout<T>(
     future: impl std::future::Future<Output = Result<T, String>>,
@@ -357,6 +420,7 @@ fn debug(mut cmd: ConsoleCommand<ClientLoginDebug>, state: Res<ClientLoginDelive
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
     use std::io::{Read, Write};
@@ -372,8 +436,10 @@ mod tests {
 
     fn pending_state(wallet: &Wallet, endpoint: &str) -> ClientLoginDelivery {
         IoTaskPool::get_or_init(Default::default);
-        let mut state = ClientLoginDelivery::default();
-        state.active = Some(format!("{:#x}", wallet.address().unwrap()));
+        let mut state = ClientLoginDelivery {
+            active: Some(format!("{:#x}", wallet.address().unwrap())),
+            ..Default::default()
+        };
         state.queue.push(PendingClientLogin {
             wallet: state.active.clone().unwrap(),
             endpoint: endpoint.into(),
@@ -534,7 +600,7 @@ mod tests {
         poll_until(&mut state, &wallet, endpoint, |s| !s.memory_only);
         assert_eq!(
             state.queue.begin_save().unwrap().additions,
-            [original.clone()]
+            std::slice::from_ref(&original)
         );
         state.storage = Some(
             IoTaskPool::get()
@@ -720,5 +786,54 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn hold_defers_ready_login_report_until_released() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = format!("http://{}/v1/client-login", listener.local_addr().unwrap());
+        let wallet = signed_wallet();
+        let mut state = pending_state(&wallet, &endpoint);
+        state.queue.load(Vec::new());
+        state.storage_needs_load = false;
+        state.queue.begin_save().unwrap();
+        state.queue.finish_save(true);
+        assert!(state.queue.ready());
+
+        state.hold(true);
+        state.drive_at(&wallet, now_ms(), &endpoint);
+        assert!(state.task.is_none());
+        assert_eq!(state.result, "waiting for referral");
+        assert_eq!(state.queue.events.len(), 1);
+        assert!(listener.accept().is_err());
+
+        listener.set_nonblocking(false).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut bytes = Vec::new();
+            while !bytes.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                bytes.push(byte[0]);
+            }
+            write!(
+                stream,
+                "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            String::from_utf8(bytes).unwrap()
+        });
+
+        state.hold(false);
+        state.drive_at(&wallet, now_ms(), &endpoint);
+        poll_until(&mut state, &wallet, &endpoint, |s| s.task.is_none());
+        let request = server.join().unwrap();
+        assert!(request.starts_with("POST /v1/client-login HTTP/1.1\r\n"));
+        assert_eq!(state.result, "accepted");
+        assert!(state.queue.events.is_empty());
     }
 }

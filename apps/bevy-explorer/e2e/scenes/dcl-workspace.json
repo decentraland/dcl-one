@@ -62,6 +62,18 @@
     },
     {
       "path": "audio"
+    },
+    {
+      "path": "video"
+    },
+    {
+      "path": "environment"
+    },
+    {
+      "path": "material-fidelity"
+    },
+    {
+      "path": "placed-colliders"
     }
   ]
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { SessionProvider } from '../../features/session/SessionContext'
 import { VoiceChatPanel } from '../../features/voiceChat/VoiceChatPanel'
@@ -9,6 +9,7 @@ import { streamTarget } from '../../features/notifications/summary'
 import type { ActiveCommunityVoiceChat, AppNotification, VoiceChatParticipant, VoiceChatState } from '@explorer-core/engine/protocol'
 import { resetProfileStore, seedProfiles } from '../../features/session/profileStore'
 import { fakeSession } from '../harness'
+import { PopupHost, resetPopups } from '../../design'
 
 const PEER = '0x5854cce95d5e25817b41f4c41f06b695a83bc495'
 const ME = '0x0000000000000000000000000000000000000001'
@@ -42,12 +43,16 @@ function renderPanel(state: Partial<VoiceChatState>, over: { active?: ActiveComm
     <SessionProvider value={s}>
       <VoiceChatPanel />
       <SceneVoiceChatBanner />
+      <PopupHost />
     </SessionProvider>
   )
   return s
 }
 
-afterEach(() => resetProfileStore())
+afterEach(() => {
+  resetProfileStore()
+  resetPopups()
+})
 
 describe('voice call panel', () => {
   it('shows nothing while disconnected', () => {
@@ -92,6 +97,21 @@ describe('voice call panel', () => {
     expect(mic).toHaveAttribute('aria-pressed', 'true')
     await userEvent.click(mic)
     expect(vi.mocked(s.voiceChat.act)).toHaveBeenLastCalledWith({ op: 'setMic', enabled: false })
+  })
+
+  it('a connected call names the peer while nobody talks', () => {
+    seedProfiles([{ address: PEER, name: 'Mojito' }])
+    renderPanel({ status: 'inCall', kind: 'private', callId: 'c1', peer: PEER, connection: 'connected', participants: [participant(PEER, '')] })
+    const call = screen.getByRole('dialog', { name: 'Voice call' })
+    expect(within(call).getAllByText('Mojito')).toHaveLength(1)
+    expect(call).toHaveTextContent('*Crickets*')
+  })
+
+  it('a call that connects names the peer once, under its state', () => {
+    seedProfiles([{ address: PEER, name: 'Mojito' }])
+    renderPanel({ status: 'inCall', kind: 'private', callId: 'c1', peer: PEER, connection: 'connecting', participants: [participant(PEER, '')] })
+    expect(screen.getByRole('status')).toHaveTextContent(/^Connecting with$/)
+    expect(within(screen.getByRole('dialog', { name: 'Voice call' })).getAllByText('Mojito')).toHaveLength(1)
   })
 
   it('busy and errors are shown and dismissed', async () => {
@@ -148,7 +168,43 @@ describe('community stream panel', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Unmute microphone' }))
     expect(vi.mocked(s.voiceChat.act)).toHaveBeenLastCalledWith({ op: 'setMic', enabled: true })
     await userEvent.click(screen.getByRole('button', { name: 'End stream' }))
+    const question = screen.getByRole('dialog', { name: "Are you sure you want to end Community stream's live voice stream?" })
+    expect(vi.mocked(s.voiceChat.act)).not.toHaveBeenCalledWith({ op: 'endCommunityCall' })
+    await userEvent.click(within(question).getByRole('button', { name: 'NO' }))
+    expect(vi.mocked(s.voiceChat.act)).not.toHaveBeenCalledWith({ op: 'endCommunityCall' })
+    await userEvent.click(screen.getByRole('button', { name: 'End stream' }))
+    await userEvent.click(within(screen.getByRole('dialog', { name: /live voice stream/ })).getByRole('button', { name: 'YES' }))
     expect(vi.mocked(s.voiceChat.act)).toHaveBeenLastCalledWith({ op: 'endCommunityCall' })
+  })
+
+  it('a moderator bans a participant from the community, once the question is answered', async () => {
+    const s = renderPanel(inStream({ localRole: 'moderator', localSpeaker: true }))
+    s.communities.memberAction = vi.fn()
+    await userEvent.click(screen.getByRole('button', { name: 'People' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Options for Pravus' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Ban from Community' }))
+    const question = screen.getByRole('dialog', { name: 'Are you sure you want to ban [Pravus] from the [Community stream] Community?' })
+    await userEvent.click(within(question).getByRole('button', { name: 'CANCEL' }))
+    expect(s.communities.memberAction).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Options for Pravus' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Ban from Community' }))
+    await userEvent.click(within(screen.getByRole('dialog', { name: /ban \[Pravus\]/ })).getByRole('button', { name: 'BAN' }))
+    expect(s.communities.memberAction).toHaveBeenCalledWith('c1', '0x1e105bb213754519903788022b962fe2b9c4b263', 'ban')
+  })
+
+  it('offers the ban for another moderator too, and to nobody who is not one', async () => {
+    renderPanel(inStream({ localRole: 'moderator', localSpeaker: true, participants: [participant(ME, 'Me', { isSpeaker: true, role: 'moderator' }), participant(PEER, 'Mojito', { isSpeaker: true, role: 'moderator' })] }))
+    await userEvent.click(screen.getByRole('button', { name: 'People' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Options for Mojito' }))
+    expect(screen.getByRole('menuitem', { name: 'Ban from Community' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'Remove from stream' })).toBeNull()
+  })
+
+  it('a listener who is not a moderator is offered no ban', async () => {
+    renderPanel(inStream({ localRole: 'user' }))
+    await userEvent.click(screen.getByRole('button', { name: 'People' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Options for Pravus' }))
+    expect(screen.queryByRole('menuitem', { name: 'Ban from Community' })).toBeNull()
   })
 
   it('a moderator demotes or removes a speaker from the People view', async () => {
@@ -161,6 +217,33 @@ describe('community stream panel', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Options for Mojito' }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Remove from stream' }))
     expect(vi.mocked(s.voiceChat.act)).toHaveBeenLastCalledWith({ op: 'kickPlayer', address: PEER })
+  })
+
+  it('a moderator mutes a speaker from the People view', async () => {
+    const s = renderPanel(inStream({ localRole: 'owner', localSpeaker: true }))
+    await userEvent.click(screen.getByRole('button', { name: 'People' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Options for Mojito' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Mute' }))
+    expect(vi.mocked(s.voiceChat.act)).toHaveBeenLastCalledWith({ op: 'muteSpeaker', address: PEER, muted: true })
+  })
+
+  it('a muted speaker or a listener offers no Mute', async () => {
+    renderPanel(inStream({
+      localRole: 'owner',
+      localSpeaker: true,
+      participants: [
+        participant(ME, 'Me', { isSpeaker: true, role: 'owner' }),
+        participant(PEER, 'Mojito', { isSpeaker: true, isMuted: true }),
+        participant('0x1e105bb213754519903788022b962fe2b9c4b263', 'Pravus')
+      ]
+    }))
+    await userEvent.click(screen.getByRole('button', { name: 'People' }))
+    for (const name of ['Mojito', 'Pravus']) {
+      await userEvent.click(screen.getByRole('button', { name: `Options for ${name}` }))
+      expect(screen.getByRole('menuitem', { name: 'Remove from stream' })).toBeInTheDocument()
+      expect(screen.queryByRole('menuitem', { name: 'Mute' })).toBeNull()
+      await userEvent.keyboard('{Escape}')
+    }
   })
 
   it('a speaker who is not a moderator can leave the stage', async () => {

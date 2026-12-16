@@ -2,7 +2,7 @@ use super::join_card::*;
 use super::layout_card::*;
 use super::*;
 use crate::scene::Project;
-use crate::start::chrome::{STYLE, ui3};
+use crate::start::chrome::{STYLE, UI};
 use serde_json::json;
 use std::sync::Mutex;
 
@@ -57,7 +57,7 @@ fn gather_state() -> AppState {
 }
 
 fn gather_knobs(query: &str) -> Knobs {
-    knobs(Some(query), &["entrance".to_string()])
+    knobs(Some(query), &["entrance".to_string()], &DEFAULT_ON)
 }
 
 fn render_local(st: &AppState, lan: Option<&str>, knobs: &Knobs) -> String {
@@ -303,7 +303,13 @@ fn page_knobs_reach_the_link_but_cannot_repoint_it() {
 #[test]
 fn the_mcp_knob_adds_exactly_the_mcp_pair() {
     let st = scene_state(json!({ "display": { "title": "Gather" } }));
-    let link = |query: &str| launch_href(&render_local(&st, None, &knobs(Some(query), &[])));
+    let link = |query: &str| {
+        launch_href(&render_local(
+            &st,
+            None,
+            &knobs(Some(query), &[], &DEFAULT_ON),
+        ))
+    };
     let (off, on) = (link("mcp=off"), link("mcp=on"));
     assert_eq!(
         on.replace(
@@ -326,7 +332,7 @@ fn the_mcp_knob_adds_exactly_the_mcp_pair() {
 #[test]
 fn the_knobs_take_only_what_the_page_offers() {
     let names = ["entrance".to_string()];
-    let tokens = |q: Option<&str>| knobs(q, &names).tokens(Carry::Loopback);
+    let tokens = |q: Option<&str>| knobs(q, &names, &DEFAULT_ON).tokens(Carry::Loopback);
     let terrain_off = ["--landscape-terrain-enabled=false".to_string()];
     assert_eq!(
         tokens(None),
@@ -366,15 +372,18 @@ fn the_knobs_take_only_what_the_page_offers() {
             "{smuggled} smuggles nothing beyond the terrain default"
         );
     }
-    assert_eq!(knobs(Some("where=lan"), &names).where_key, "lan");
     assert_eq!(
-        knobs(Some("where=%2F%2Fevil"), &names).where_key,
+        knobs(Some("where=lan"), &names, &DEFAULT_ON).where_key,
+        "lan"
+    );
+    assert_eq!(
+        knobs(Some("where=%2F%2Fevil"), &names, &DEFAULT_ON).where_key,
         "",
         "a target that is not on offer selects nothing"
     );
-    assert_eq!(knobs(Some("mcp=on"), &names).mcp, Some(true));
+    assert_eq!(knobs(Some("mcp=on"), &names, &DEFAULT_ON).mcp, Some(true));
     assert_eq!(
-        knobs(Some("mcp=maybe"), &names).mcp,
+        knobs(Some("mcp=maybe"), &names, &DEFAULT_ON).mcp,
         None,
         "the mcp knob has two states and nothing else"
     );
@@ -595,17 +604,22 @@ fn the_knob_copy_clears_aa_in_both_schemes() {
         let (a, b) = (lum(fg), lum(bg));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
-    // Dark inks and the brand come from ui3's sheet; the light inks are the
+    // Dark inks and the brand come from the base sheet; the light inks are the
     // CLI's own `prefers-color-scheme` block.
     let alpha = |ink: &str| {
         let sheet = match ink.contains("rgba(255") {
-            true => ui3(),
+            true => UI,
             false => STYLE,
         };
         let at = sheet.find(ink).unwrap_or_else(|| panic!("no {ink}"));
         let open = sheet[at..].find('(').unwrap() + at + 1;
         let decl = &sheet[open..][..sheet[open..].find(')').unwrap()];
-        decl.rsplit(',').next().unwrap().parse::<f64>().unwrap()
+        decl.rsplit(',')
+            .next()
+            .unwrap()
+            .trim()
+            .parse::<f64>()
+            .unwrap()
     };
     let over = |ink: (f64, f64, f64), a: f64, bg: (f64, f64, f64)| {
         let mix = |i: f64, b: f64| i * a + b * (1.0 - a);
@@ -651,7 +665,7 @@ fn the_knob_copy_clears_aa_in_both_schemes() {
     let hex = |name: &str| {
         let sheet = match STYLE.contains(name) {
             true => STYLE,
-            false => ui3(),
+            false => UI,
         };
         let at = sheet.find(name).unwrap_or_else(|| panic!("no {name}"));
         let h = &sheet[at + name.len()..][..6];
@@ -663,7 +677,7 @@ fn the_knob_copy_clears_aa_in_both_schemes() {
         label >= 4.5,
         "white on --brand-cta is {label:.2}:1, under AA"
     );
-    // ui3's primary button hovers to `--brand-hover`, too light for white
+    // The base primary button hovers to `--brand-hover`, too light for white
     // text, so the CLI sheet points that token at its own darker red.
     assert!(STYLE.contains(".btn--primary { --brand-hover: var(--brand-cta-hover); }"));
     let hover = contrast(white, hex("--brand-cta-hover: #"));
@@ -677,7 +691,7 @@ fn the_knob_copy_clears_aa_in_both_schemes() {
 ///
 /// The sheet gets exactly two shouts, both brand idioms: the button that
 /// launches (the builder's SIGN IN / BUILD SCENES, tracked at .04em through
-/// the ui3 button's `--ctl-tracking`) and
+/// the companion button's `--ctl-tracking`) and
 /// `.knob__k` — the join card's micro-captions ("SPAWN POINT",
 /// "DEEP-LINK FLAGS"), the Creator Hub datumtile caption brought back by
 /// the join-card mockup. Every other label stays quiet: a shouted caption
@@ -1060,7 +1074,7 @@ fn the_layout_card_leads_with_info_and_counts_its_tabs() {
 /// form still names its own set, so unchecking sticks.
 #[test]
 fn the_default_knobs_launch_a_second_client_straight_in() {
-    let fresh = knobs(None, &[]);
+    let fresh = knobs(None, &[], &DEFAULT_ON);
     assert_eq!(
         fresh.opts,
         ["multi-instance", "skip-auth-screen", TERRAIN],
@@ -1072,8 +1086,15 @@ fn the_default_knobs_launch_a_second_client_straight_in() {
         "the fresh page's launch link carries both; checked terrain is the client's own default"
     );
     assert!(
-        knobs(Some("where=desktop"), &[]).opts.is_empty(),
+        knobs(Some("where=desktop"), &[], &DEFAULT_ON)
+            .opts
+            .is_empty(),
         "a submitted form names its own set"
+    );
+    assert_eq!(
+        knobs(None, &[], &["skip-auth-screen"]).tokens(Carry::Loopback),
+        ["--skip-auth-screen=true"],
+        "the fresh page of a run that gave one flag turns on that parameter alone"
     );
 }
 
@@ -1115,19 +1136,19 @@ fn the_multiplayer_pane_carries_the_switch_and_says_what_the_server_is_doing() {
     );
 }
 
-/// Every page is one document: the ui3 sheets ride inline ahead of the CLI's
+/// Every page is one document: the base styles ride inline ahead of the CLI's
 /// own, and nothing in the emitted style asks the browser for another file.
 #[tokio::test]
-async fn the_ui3_sheets_are_embedded_with_nothing_left_to_fetch() {
+async fn the_companion_styles_are_embedded_with_nothing_left_to_fetch() {
     for class in [
         ".btn--primary",
         ".u-pill--default",
         ".ui-card",
         ".ui-filter",
     ] {
-        assert!(ui3().contains(class), "ui3 no longer ships {class}");
+        assert!(UI.contains(class), "the base sheet is missing {class}");
     }
-    assert!(!ui3().contains("@import") && !STYLE.contains("@import"));
+    assert!(!UI.contains("@import") && !STYLE.contains("@import"));
     let html = scene_html(&scene_state(json!({}))).await;
     let style = &html[html.find("<style>").unwrap()..html.find("</style>").unwrap()];
     assert!(
@@ -1136,6 +1157,6 @@ async fn the_ui3_sheets_are_embedded_with_nothing_left_to_fetch() {
     );
     assert!(
         style.find(".ui-card").unwrap() < style.find("--ui-panel: var(--panel)").unwrap(),
-        "the CLI sheet follows ui3, so its tokens and light scheme win"
+        "the CLI sheet follows the base sheet, so its tokens and light scheme win"
     );
 }

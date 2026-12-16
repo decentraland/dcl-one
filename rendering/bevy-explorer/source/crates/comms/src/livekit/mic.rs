@@ -1,3 +1,4 @@
+use common::sync::MutexExt;
 #[cfg(not(target_arch = "wasm32"))]
 use std::borrow::Cow;
 use std::sync::{
@@ -5,14 +6,21 @@ use std::sync::{
     Arc, Mutex,
 };
 
-use bevy::{ecs::relationship::Relationship, prelude::*};
-use common::structs::{MicState, SystemAudio};
+use bevy::{
+    ecs::{relationship::Relationship, system::SystemParam},
+    prelude::*,
+};
+#[cfg(target_arch = "wasm32")]
+use common::structs::AppConfig;
+#[cfg(any(target_arch = "wasm32", test))]
+use common::structs::MicrophoneDevices;
+use common::structs::{AudioSettings, ClientWindowFocus, MicState, SystemAudio};
 use tokio::{sync::oneshot, task::JoinHandle};
 use web_time::Instant;
 #[cfg(target_arch = "wasm32")]
 use {
     bevy::render::view::RenderLayers,
-    common::{structs::AudioSettings, util::AsH160, util::VolumePanning},
+    common::{util::AsH160, util::VolumePanning},
     livestream_manager::AudioTransmitterVolume,
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -67,12 +75,13 @@ impl Plugin for MicPlugin {
         #[cfg(not(target_arch = "wasm32"))]
         app.init_non_send_resource::<MicStream>();
 
-        debug::register(app);
+        app.add_plugins(debug::MicDebugPlugin);
         app.init_state::<MicrophoneAvailability>();
         app.init_state::<MicrophonePermission>();
         app.init_state::<MicrophoneState>();
         app.init_state::<MicrophoneTransmissionState>();
         app.init_resource::<MicrophoneDrain>();
+        app.init_resource::<LastTransmission>();
 
         #[cfg(target_arch = "wasm32")]
         app.add_systems(Startup, setup_microphone_permission);
@@ -83,11 +92,11 @@ impl Plugin for MicPlugin {
                 poll_microphone_permission,
                 verify_availability.run_if(in_state(MicrophoneAvailability::Unavailable)),
                 verify_microphone_device_health.run_if(in_state(MicrophoneAvailability::Available)),
-                verify_enabled.run_if(
+                enable_microphone_state_system.run_if(
                     in_state(MicrophoneAvailability::Available)
                         .and(in_state(MicrophoneState::Disabled)),
                 ),
-                verify_disabled.run_if(in_state(MicrophoneState::Enabled)),
+                disable_microphone_state_system.run_if(in_state(MicrophoneState::Enabled)),
                 // Revocation runs even when permission or device availability was lost.
                 reconcile_publications,
             )
@@ -115,8 +124,21 @@ impl Plugin for MicPlugin {
             tear_down_microphone,
         );
 
+        #[cfg(target_arch = "wasm32")]
+        app.add_systems(
+            Update,
+            follow_microphone_choice.after(reconcile_publications),
+        );
         app.add_systems(Startup, add_ping_systems);
-        app.add_systems(Update, transmission_state);
+        app.add_systems(
+            Update,
+            (close_nearby_mic_while_hearing_is_off, transmission_state),
+        );
+        app.add_systems(
+            Update,
+            suppress_nearby_voice_on_refusal
+                .run_if(resource_exists_and_changed::<crate::SceneAdmission>),
+        );
 
         #[cfg(not(target_arch = "wasm32"))]
         app.insert_state(MicrophonePermission::Granted);
@@ -178,6 +200,9 @@ struct PublicationControl {
     draining: bool,
     transmitting: bool,
     retry: RetryState,
+    /// The input last asked of the live track; not asked again until the inputs change.
+    #[cfg(target_arch = "wasm32")]
+    switching_to: Option<String>,
 }
 
 /// Dropping a participant or changing its route revokes its async work, including work which
@@ -210,31 +235,31 @@ impl MicrophonePublication {
         // A task exit without an acknowledged stop still needs the drain barrier.
         !eligible
             || self.revoked.load(Ordering::SeqCst)
-            || (self.task.is_finished()
-                && self
-                    .state
-                    .lock()
-                    .unwrap_or_else(|err| err.into_inner())
-                    .stopped_at
-                    .is_none())
+            || (self.task.is_finished() && self.state.lock_ignore_poison().stopped_at.is_none())
     }
 
     fn retry_state(&self, now: Instant) -> Option<RetryState> {
         if !self.task.is_finished() {
             return None;
         }
-        let state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        let state = self.state.lock_ignore_poison();
         let elapsed = now
             .saturating_duration_since(state.stopped_at?)
             .as_secs_f64();
         (!state.revoked && state.retry.ready(elapsed)).then(|| state.retry.clone())
     }
 
+    /// Runs from `Drop`, outside the livekit runtime, so it only signals: the capture stops
+    /// feeding samples, and the task mutes, disables and unpublishes the track. On web it also
+    /// tells the page to stop the browser mic.
     pub(crate) fn revoke(&self) {
         self.revoked.store(true, Ordering::SeqCst);
-        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        let mut state = self.state.lock_ignore_poison();
         state.revoked = true;
         state.transmitting = false;
+        // On web this is a command to the page, which stops the browser source now, even while
+        // `publish_track` still waits. On native, muting a published track spawns on tokio.
+        #[cfg(target_arch = "wasm32")]
         if let Some(track) = &state.track {
             mute_local_track(track, true);
         }
@@ -253,7 +278,7 @@ impl Drop for MicrophonePublication {
 }
 
 fn complete_publication(state: &Mutex<PublicationControl>, drain: &MicrophoneDrain, stopped: bool) {
-    let mut state = state.lock().unwrap_or_else(|err| err.into_inner());
+    let mut state = state.lock_ignore_poison();
     state.transmitting = false;
     if stopped {
         state.track = None;
@@ -299,33 +324,138 @@ struct CaptureFormat {
 fn add_ping_systems(world: &mut World) {
     // This stops the ping being played during startup
     world.resource_scope::<Schedules, ()>(|_, mut schedules| {
-        schedules.add_systems(OnEnter(MicrophoneTransmissionState::Enabled), ping_enabled);
+        schedules.add_systems(
+            OnEnter(MicrophoneTransmissionState::Enabled),
+            ping_enabled.run_if(|last: Res<LastTransmission>| !last.focus_paused),
+        );
         schedules.add_systems(
             OnEnter(MicrophoneTransmissionState::Disabled),
-            ping_disabled,
+            ping_disabled.run_if(
+                |mic_state: Res<MicState>,
+                 audio: Res<AudioSettings>,
+                 last: Res<LastTransmission>| {
+                    !last.focus_paused
+                        && mic_off_pings(
+                            mic_state.scene_blocked() || !audio.hear_nearby_voice,
+                            last.call,
+                        )
+                },
+            ),
         );
     });
 }
 
+/// Whether the call's mic was among those transmitting when the last one stopped, and whether
+/// that stop was a focus pause still awaiting its resume.
+#[derive(Resource, Default)]
+struct LastTransmission {
+    call: bool,
+    focus_paused: bool,
+}
+
+/// The scene room refused the player as banned: nearby voice is off until the admission resets
+/// on the next scene, realm or wallet, or the room admits the player. Calls are unaffected.
+fn suppress_nearby_voice_on_refusal(
+    admission: Res<crate::SceneAdmission>,
+    mut mic_state: ResMut<MicState>,
+) {
+    let banned = admission.is_refused();
+    if mic_state.scene_banned() != banned {
+        mic_state.set_scene_banned(banned);
+    }
+}
+
+/// With [`AudioSettings::hear_nearby_voice`] off the nearby mic stays closed. Turning hearing
+/// back on does not reopen it.
+fn close_nearby_mic_while_hearing_is_off(
+    audio: Res<AudioSettings>,
+    mut mic_state: ResMut<MicState>,
+) {
+    if !audio.hear_nearby_voice && (mic_state.enabled || mic_state.key_held()) {
+        mic_state.key_up();
+    }
+}
+
+/// The client window's focus as [`AudioSettings::microphone_focus`] adjusts it.
+#[derive(SystemParam)]
+pub(crate) struct MicrophoneFocus<'w> {
+    focus: Res<'w, ClientWindowFocus>,
+    audio: Res<'w, AudioSettings>,
+}
+
+impl MicrophoneFocus<'_> {
+    pub(crate) fn get(&self) -> ClientWindowFocus {
+        self.audio.microphone_focus(self.window())
+    }
+
+    fn window(&self) -> ClientWindowFocus {
+        *self.focus
+    }
+
+    pub(crate) fn hears_nearby_voice(&self) -> bool {
+        self.audio.hear_nearby_voice
+    }
+}
+
+/// While nearby voice is off (the scene blocks it, or the player turned hearing off), only the
+/// call's mic can be the one that stopped by choice.
+fn mic_off_pings(nearby_off: bool, call_was_transmitting: bool) -> bool {
+    !nearby_off || call_was_transmitting
+}
+
+/// How loud the mic chimes play for a nearby mic the key opened, so quick presses stay quiet.
+const NEARBY_KEY_CHIME_VOLUME: f32 = 0.2;
+
+fn mic_chime_volume(mic_state: &MicState, call_was_transmitting: bool) -> f32 {
+    if !call_was_transmitting && mic_state.opened_by_key() {
+        NEARBY_KEY_CHIME_VOLUME
+    } else {
+        1.0
+    }
+}
+
 fn transmission_state(
-    tracks: Query<&MicrophonePublication>,
+    tracks: Query<(&MicrophonePublication, &HostedBy)>,
+    voice_rooms: Query<(), With<VoiceRoom>>,
     microphone_transmission_state: Res<State<MicrophoneTransmissionState>>,
     mut next_state: ResMut<NextState<MicrophoneTransmissionState>>,
+    mut last: ResMut<LastTransmission>,
+    focus: MicrophoneFocus,
+    mic: Res<MicState>,
+    call_mic: Res<CallMic>,
 ) {
-    let transmitting = tracks.iter().any(|publication| {
-        let state = publication
-            .state
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        state.transmitting
-    });
+    let focus = focus.get();
+    let mut transmitting = false;
+    let mut call = false;
+    for (publication, room) in &tracks {
+        let state = publication.state.lock_ignore_poison();
+        if state.transmitting {
+            transmitting = true;
+            call |= voice_rooms.contains(room.get());
+        }
+    }
+    if transmitting && last.call != call {
+        last.call = call;
+    }
+    // the pause ends on focus with nothing left to resume or a mic change since
+    if focus == ClientWindowFocus::Focused
+        && (!can_capture_microphone(&mic, &call_mic, focus)
+            || mic.is_changed()
+            || call_mic.is_changed())
+    {
+        last.focus_paused = false;
+    }
     if !transmitting && microphone_transmission_state.get() == &MicrophoneTransmissionState::Enabled
     {
+        last.focus_paused = focus == ClientWindowFocus::NoFocus;
         next_state.set(MicrophoneTransmissionState::Disabled);
     } else if transmitting
         && microphone_transmission_state.get() == &MicrophoneTransmissionState::Disabled
     {
         next_state.set(MicrophoneTransmissionState::Enabled);
+    } else if transmitting {
+        // the pause ends once transmission is back
+        last.focus_paused = false;
     }
 }
 
@@ -437,12 +567,39 @@ fn tear_down_microphone(mut commands: Commands) {
 }
 
 /// A call holds the nearby mic off without changing the user's setting.
-fn nearby_mic_on(mic_state: &MicState, call_mic: &CallMic) -> bool {
-    mic_state.enabled && !call_mic.suppress_nearby
+const fn nearby_mic_on(mic_state: &MicState, call_mic: &CallMic) -> bool {
+    mic_state.enabled && !mic_state.scene_blocked() && !call_mic.suppress_nearby
 }
 
-fn verify_enabled(mut commands: Commands, mic_state: Res<MicState>, call_mic: Res<CallMic>) {
-    if nearby_mic_on(&mic_state, &call_mic) || call_mic.enabled {
+/// True while focused and the nearby mic or the call mic is on.
+const fn can_capture_microphone(
+    mic_state: &MicState,
+    call_mic: &CallMic,
+    focus: ClientWindowFocus,
+) -> bool {
+    matches!(focus, ClientWindowFocus::Focused)
+        && (nearby_mic_on(mic_state, call_mic) || call_mic.enabled)
+}
+
+/// The focus [`MicrophoneState`] follows: the client window's natively, always `Focused` on the
+/// web.
+const fn microphone_state_focus(focus: ClientWindowFocus) -> ClientWindowFocus {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = focus;
+        ClientWindowFocus::Focused
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    focus
+}
+
+fn enable_microphone_state_system(
+    mut commands: Commands,
+    mic_state: Res<MicState>,
+    call_mic: Res<CallMic>,
+    focus: MicrophoneFocus,
+) {
+    if can_capture_microphone(&mic_state, &call_mic, microphone_state_focus(focus.get())) {
         debug!("Microphone is now enabled.");
         commands.set_state(MicrophoneState::Enabled);
     }
@@ -468,17 +625,15 @@ fn build_cpal_stream(
     let num_channels = config.channels() as u32;
     let sample_rate = config.sample_rate().0;
 
-    let new_stream = microphone_device
+    let Ok(new_stream) = microphone_device
         .build_input_stream(
             &config.into(),
             move |data_f32: &[f32], _: &cpal::InputCallbackInfo| {
-                let mut data_uninit = Arc::new_uninit_slice(data_f32.len());
-                let data_slice = Arc::get_mut(&mut data_uninit).unwrap();
-                for (src, dest) in data_f32.iter().zip(data_slice.iter_mut()) {
-                    dest.write((*src * i16::MAX as f32).round() as i16);
-                }
-                // SAFETY: we have initialized all 'len' elements
-                let data = unsafe { data_uninit.assume_init() };
+                // an exact-size iterator, so this allocates once and writes in place
+                let data: Arc<[i16]> = data_f32
+                    .iter()
+                    .map(|src| (*src * i16::MAX as f32).round() as i16)
+                    .collect();
                 if sender
                     .send(LocalAudioFrame {
                         data: data.to_owned(),
@@ -496,7 +651,10 @@ fn build_cpal_stream(
             },
             None,
         )
-        .unwrap();
+        .inspect_err(|err| error!("{err}"))
+    else {
+        return;
+    };
 
     if let Err(err) = new_stream.play() {
         error!("{err}");
@@ -518,11 +676,29 @@ fn drop_cpal_stream(mut commands: Commands, mut mic_stream: NonSendMut<MicStream
     commands.set_state(MicrophoneState::Disabled);
 }
 
-fn verify_disabled(mut commands: Commands, mic_state: Res<MicState>, call_mic: Res<CallMic>) {
-    if !nearby_mic_on(&mic_state, &call_mic) && !call_mic.enabled {
+fn disable_microphone_state_system(
+    mut commands: Commands,
+    mic_state: Res<MicState>,
+    call_mic: Res<CallMic>,
+    focus: MicrophoneFocus,
+) {
+    if !can_capture_microphone(&mic_state, &call_mic, microphone_state_focus(focus.get())) {
         debug!("Microphone is now disabled.");
         commands.set_state(MicrophoneState::Disabled);
     }
+}
+
+/// True while focused and the mic is available, permitted and on its device.
+const fn microphone_routes_open(
+    focus: ClientWindowFocus,
+    mic: &MicState,
+    permission: MicrophonePermission,
+    availability: MicrophoneAvailability,
+) -> bool {
+    matches!(focus, ClientWindowFocus::Focused)
+        && mic.available
+        && matches!(permission, MicrophonePermission::Granted)
+        && matches!(availability, MicrophoneAvailability::Available)
 }
 
 fn can_publish_microphone(participant: &Participant) -> bool {
@@ -549,7 +725,6 @@ fn microphone_route_enabled(
         }
 }
 
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn reconcile_publications(
     mut commands: Commands,
     participants: Query<
@@ -569,16 +744,16 @@ fn reconcile_publications(
     )>,
     mic: Res<MicState>,
     call_mic: Res<CallMic>,
+    focus: MicrophoneFocus,
     permission: Res<State<MicrophonePermission>>,
     availability: Res<State<MicrophoneAvailability>>,
     drain: Res<MicrophoneDrain>,
     livekit_runtime: LivekitRuntimeRes,
     #[cfg(not(target_arch = "wasm32"))] source: Res<LocalAudioSource>,
     #[cfg(not(target_arch = "wasm32"))] format: Option<Res<CaptureFormat>>,
+    #[cfg(target_arch = "wasm32")] config: Res<AppConfig>,
 ) {
-    let enabled = mic.available
-        && *permission.get() == MicrophonePermission::Granted
-        && *availability.get() == MicrophoneAvailability::Available;
+    let enabled = microphone_routes_open(focus.get(), &mic, *permission.get(), *availability.get());
     let eligible = |room: Entity, participant: &LivekitParticipant| {
         rooms.get(room).is_ok_and(|room| {
             enabled
@@ -641,6 +816,14 @@ fn reconcile_publications(
         let receiver = source.subscribe();
         #[cfg(not(target_arch = "wasm32"))]
         let (sample_rate, channels) = (format.sample_rate, format.channels);
+        // starts on the chosen input when it is present, else on the system default, which the
+        // browser lists as "default", as livekit's fallback does
+        #[cfg(target_arch = "wasm32")]
+        let task_device = config
+            .audio
+            .microphone
+            .clone()
+            .unwrap_or_else(|| "default".to_owned());
 
         let task = livekit_runtime.spawn(async move {
             if installed.await.is_err() || task_revoked.load(Ordering::SeqCst) {
@@ -657,7 +840,7 @@ fn reconcile_publications(
             )
             .await;
             #[cfg(target_arch = "wasm32")]
-            let track = match build_audio_local_track().await {
+            let track = match build_audio_local_track(task_device).await {
                 Ok(Ok(track)) => track,
                 Ok(Err(err)) => {
                     warn!("microphone creation failed: {err}");
@@ -673,7 +856,7 @@ fn reconcile_publications(
             // Both backends create tracks muted. Publishing itself may outlive cancellation;
             // a canceled publication is never unmuted.
             {
-                let mut state = task_state.lock().unwrap_or_else(|err| err.into_inner());
+                let mut state = task_state.lock_ignore_poison();
                 state.track = Some(track.clone());
             }
             let mut published = false;
@@ -694,7 +877,7 @@ fn reconcile_publications(
             }
             if published {
                 {
-                    let mut state = task_state.lock().unwrap_or_else(|err| err.into_inner());
+                    let mut state = task_state.lock_ignore_poison();
                     if !state.revoked {
                         mute_local_track(&track, false);
                         state.transmitting = true;
@@ -756,6 +939,7 @@ fn locate_foreign_streams(
     >,
     pan: VolumePanning,
     settings: Res<AudioSettings>,
+    mic_state: Res<MicState>,
     panning_settings: Res<NearbyPanning>,
     mutes: Res<crate::nearby_mutes::NearbyMutes>,
     time: Res<Time>,
@@ -788,8 +972,8 @@ fn locate_foreign_streams(
             };
 
             let (volume, panning) =
-                pan.volume_and_panning(emitter_transform.translation(), render_layers);
-            let volume = if mutes.is_muted(player.address) {
+                pan.voice_volume_and_panning(emitter_transform.translation(), render_layers);
+            let volume = if mic_state.scene_blocked() || mutes.is_muted(player.address) {
                 0.0
             } else {
                 volume * settings.voice()
@@ -797,7 +981,9 @@ fn locate_foreign_streams(
             let panning = voice_pan.update(panning, &panning_settings, time.delta_secs());
             for (livekit_track, multiplier) in tracks.iter_many(publishing) {
                 if let Some(track) = livekit_track.track() {
-                    track.pan_and_volume(panning, volume * multiplier.map_or(1.0, |value| **value));
+                    let multiplier =
+                        crate::livekit::track::transmitter_volume(multiplier.map(|value| **value));
+                    track.pan_and_volume(panning, volume * multiplier);
                 }
             }
         }
@@ -836,11 +1022,7 @@ async fn build_audio_local_track(
                 break;
             }
             // Keep real samples out of the source until this route has activated transmission.
-            if !state
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .transmitting
-            {
+            if !state.lock_ignore_poison().transmitting {
                 continue;
             }
             if let Err(e) = new_source
@@ -864,9 +1046,60 @@ async fn build_audio_local_track(
     (local_audio_track, capture)
 }
 
+/// The input a live track should capture from: the chosen one while the page lists it, the
+/// browser's `"default"` without a choice, and none (leave the track where livekit restarted it)
+/// while the chosen input is unplugged.
+#[cfg(any(target_arch = "wasm32", test))]
+fn input_to_follow<'a>(choice: Option<&'a str>, devices: &MicrophoneDevices) -> Option<&'a str> {
+    match choice {
+        Some(id) if devices.offers(id) => Some(id),
+        Some(_) => None,
+        None => Some("default"),
+    }
+}
+
+/// Keeps each live route's track on the chosen input, in place. A new choice moves the track;
+/// once an unplugged choice is listed again, the track moves back from the system default livekit
+/// restarted it on.
 #[cfg(target_arch = "wasm32")]
-async fn build_audio_local_track() -> super::web::RoomResult<Result<LocalAudioTrack, String>> {
+fn follow_microphone_choice(
+    config: Res<AppConfig>,
+    devices: Res<MicrophoneDevices>,
+    inputs: Res<super::web::MicrophoneTrackInputs>,
+    routes: Query<&MicrophonePublication>,
+) {
+    let choice = config.audio.microphone.as_deref();
+    let wanted = input_to_follow(choice, &devices);
+    for route in &routes {
+        let mut state = route.state.lock_ignore_poison();
+        if devices.is_changed() {
+            state.switching_to = None;
+        }
+        // a restart enables the capture, so only a published, unmuted track is switched
+        if state.revoked || !state.transmitting {
+            continue;
+        }
+        let (Some(wanted), Some(track)) = (wanted, state.track.clone()) else {
+            continue;
+        };
+        let Some(input) = inputs.get(track.id()) else {
+            continue;
+        };
+        if input.device == wanted {
+            state.switching_to = None;
+        } else if state.switching_to.as_deref() != Some(wanted) {
+            state.switching_to = Some(wanted.to_owned());
+            track.set_device(choice.map(str::to_owned));
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn build_audio_local_track(
+    device_id: String,
+) -> super::web::RoomResult<Result<LocalAudioTrack, String>> {
     LocalAudioTrack::new(AudioCaptureOptions {
+        device_id: Some(device_id),
         echo_cancellation: Some(true),
         noise_suppression: Some(true),
         auto_gain_control: Some(true),
@@ -875,16 +1108,18 @@ async fn build_audio_local_track() -> super::web::RoomResult<Result<LocalAudioTr
     .await
 }
 
-fn ping_enabled(mut commands: Commands) {
-    commands.send_event(SystemAudio(
-        "embedded://sounds/ui/voice_chat_mic_on.wav".to_owned(),
-    ));
+fn ping_enabled(mut commands: Commands, mic_state: Res<MicState>, last: Res<LastTransmission>) {
+    commands.send_event(
+        SystemAudio::new("embedded://sounds/ui/voice_chat_mic_on.wav")
+            .with_volume(mic_chime_volume(&mic_state, last.call)),
+    );
 }
 
-fn ping_disabled(mut commands: Commands) {
-    commands.send_event(SystemAudio(
-        "embedded://sounds/ui/voice_chat_mic_off.wav".to_owned(),
-    ));
+fn ping_disabled(mut commands: Commands, mic_state: Res<MicState>, last: Res<LastTransmission>) {
+    commands.send_event(
+        SystemAudio::new("embedded://sounds/ui/voice_chat_mic_off.wav")
+            .with_volume(mic_chime_volume(&mic_state, last.call)),
+    );
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -893,6 +1128,13 @@ mod routing_tests {
     use web_time::Duration;
 
     use super::*;
+
+    fn mic_state(available: bool, enabled: bool) -> MicState {
+        let mut mic = MicState::default();
+        mic.available = available;
+        mic.enabled = enabled;
+        mic
+    }
 
     fn pending(
         runtime: &tokio::runtime::Runtime,
@@ -909,15 +1151,29 @@ mod routing_tests {
     }
 
     #[test]
+    fn a_track_follows_the_choice_while_listed_and_stays_on_the_default_while_it_is_unplugged() {
+        let mut devices = MicrophoneDevices::default();
+        let headset = common::structs::MicrophoneInput {
+            id: "headset".to_owned(),
+            label: "Headset".to_owned(),
+        };
+        assert_eq!(input_to_follow(None, &devices), Some("default"));
+        assert_eq!(input_to_follow(Some("headset"), &devices), None);
+        devices.replace(vec![headset.clone()]);
+        assert_eq!(input_to_follow(Some("headset"), &devices), Some("headset"));
+        devices.replace(Vec::new());
+        assert_eq!(input_to_follow(Some("headset"), &devices), None);
+        devices.replace(vec![headset]);
+        assert_eq!(input_to_follow(Some("headset"), &devices), Some("headset"));
+    }
+
+    #[test]
     fn call_routing_suppresses_nearby_and_waits_for_both_publications_to_stop() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
         let drain = MicrophoneDrain::default();
-        let mic = MicState {
-            available: true,
-            enabled: true,
-        };
+        let mic = mic_state(true, true);
         let mut call_mic = CallMic::default();
         let nearby_room = (true, false, false, true);
         let voice_room = (false, false, true, true);
@@ -950,10 +1206,7 @@ mod routing_tests {
 
     #[test]
     fn call_mute_and_reconnect_never_restore_nearby_publication() {
-        let mic = MicState {
-            available: true,
-            enabled: true,
-        };
+        let mic = mic_state(true, true);
         let mut call_mic = CallMic {
             enabled: false,
             in_call: true,
@@ -978,10 +1231,7 @@ mod routing_tests {
 
     #[test]
     fn call_publication_uses_its_own_mute_and_never_enables_private_chat() {
-        let mic = MicState {
-            available: true,
-            enabled: false,
-        };
+        let mic = mic_state(true, false);
         let call_mic = CallMic {
             enabled: true,
             in_call: true,
@@ -1025,7 +1275,7 @@ mod routing_tests {
         assert_eq!(drain.pending(), 1);
         assert!(revoked.load(Ordering::SeqCst));
         // A late completion retains revocation; it can never unmute the old route.
-        assert!(state.lock().unwrap().revoked);
+        assert!(state.lock_ignore_poison().revoked);
         complete_publication(&state, &drain, true);
         assert_eq!(drain.pending(), 0);
     }
@@ -1069,7 +1319,7 @@ mod routing_tests {
         publication.task =
             runtime.spawn(async move { complete_publication(&state, &task_drain, true) });
         runtime.block_on(&mut publication.task).unwrap();
-        let stopped_at = publication.state.lock().unwrap().stopped_at.unwrap();
+        let stopped_at = publication.state.lock_ignore_poison().stopped_at.unwrap();
         assert!(publication.retry_state(stopped_at).is_none());
         assert!(publication.should_remove(false));
         assert!(!publication.should_remove(true));
@@ -1155,13 +1405,16 @@ mod routing_tests {
         );
     }
 
-    #[test]
-    fn revocation_disables_a_muted_native_track_reenabled_by_publish() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        let drain = MicrophoneDrain::default();
-        let publication = pending(&runtime, &drain);
+    /// A muted track on `publication`, enabled as native LiveKit leaves it at the end of publish,
+    /// with its frame source and capture task.
+    fn reenabled_native_track(
+        runtime: &tokio::runtime::Runtime,
+        publication: &MicrophonePublication,
+    ) -> (
+        LocalAudioTrack,
+        broadcast::Sender<LocalAudioFrame>,
+        JoinHandle<()>,
+    ) {
         let (source, receiver) = broadcast::channel::<LocalAudioFrame>(1);
         let (track, capture) = runtime.block_on(build_audio_local_track(
             receiver,
@@ -1170,14 +1423,40 @@ mod routing_tests {
             publication.revoked.clone(),
             publication.state.clone(),
         ));
-        publication.state.lock().unwrap().track = Some(track.clone());
-        // Native LiveKit finishes publish by enabling the RTC track while its mute bit is set.
+        publication.state.lock_ignore_poison().track = Some(track.clone());
         track.enable();
         assert!(track.is_muted() && track.is_enabled());
+        (track, source, capture)
+    }
 
+    #[test]
+    fn revoke_leaves_the_native_track_to_the_task() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let publication = pending(&runtime, &MicrophoneDrain::default());
+        let (track, source, capture) = reenabled_native_track(&runtime, &publication);
+
+        // Revocation runs outside the runtime: muting a published track there would spawn with
+        // no runtime entered.
         publication.revoke();
+        assert!(track.is_enabled());
 
+        drop(source);
+        runtime.block_on(capture).unwrap();
+    }
+
+    #[test]
+    fn muting_disables_a_muted_track_reenabled_by_publish() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let publication = pending(&runtime, &MicrophoneDrain::default());
+        let (track, source, capture) = reenabled_native_track(&runtime, &publication);
+
+        mute_local_track(&track, true);
         assert!(!track.is_enabled());
+
         drop(source);
         runtime.block_on(capture).unwrap();
     }
@@ -1192,5 +1471,289 @@ mod routing_tests {
         complete_publication(&publication.state, &drain, true);
         drop(publication);
         assert_eq!(drain.pending(), 0);
+    }
+
+    #[test]
+    fn a_scene_that_disables_nearby_voice_holds_the_nearby_mic_off() {
+        let mut mic = mic_state(true, false);
+        mic.set_scene_disabled(true);
+        // The route reads the block itself, not only the closed mic.
+        mic.enabled = true;
+        let call_mic = CallMic::default();
+        let nearby_room = (true, false, false, true);
+        assert!(!microphone_route_enabled(nearby_room, &mic, &call_mic));
+
+        mic.set_scene_disabled(false);
+        assert!(microphone_route_enabled(nearby_room, &mic, &call_mic));
+    }
+
+    #[test]
+    fn a_scene_room_ban_turns_nearby_voice_off_until_the_admission_resets() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.insert_resource(mic_state(true, true));
+        let mut admit = |admission: crate::SceneAdmission| {
+            world.insert_resource(admission);
+            world
+                .run_system_once(suppress_nearby_voice_on_refusal)
+                .unwrap();
+            let mic = world.resource::<MicState>();
+            (mic.scene_blocked(), mic.enabled)
+        };
+        assert_eq!(admit(crate::SceneAdmission::allowed("s")), (false, true));
+        assert_eq!(
+            admit(crate::SceneAdmission::from_refusal(
+                403,
+                Some("User is banned from this scene"),
+                false,
+                "s",
+            )),
+            (true, false),
+            "a scene ban closes the mic and silences nearby voice"
+        );
+        assert_eq!(
+            admit(crate::SceneAdmission::unknown()),
+            (false, false),
+            "leaving lifts the ban without reopening the mic"
+        );
+        assert_eq!(
+            admit(crate::SceneAdmission::from_refusal(
+                401,
+                Some("You are banned from world x"),
+                true,
+                "w",
+            )),
+            (true, false),
+            "a world ban too"
+        );
+    }
+
+    #[test]
+    fn a_scene_that_disables_nearby_voice_leaves_the_call_mic_alone() {
+        let mut mic = mic_state(true, false);
+        mic.set_scene_disabled(true);
+        let call_mic = CallMic {
+            enabled: true,
+            in_call: true,
+            suppress_nearby: true,
+        };
+        assert!(microphone_route_enabled(
+            (false, false, true, true),
+            &mic,
+            &call_mic,
+        ));
+    }
+
+    #[test]
+    fn muting_the_call_in_a_scene_that_disables_nearby_voice_still_pings() {
+        assert!(mic_off_pings(false, false), "nearby mic closed by the user");
+        assert!(mic_off_pings(false, true), "call mic muted");
+        assert!(
+            !mic_off_pings(true, false),
+            "nearby mic closed by the scene"
+        );
+        assert!(
+            mic_off_pings(true, true),
+            "call mic muted in a blocked scene"
+        );
+    }
+
+    #[test]
+    fn only_a_nearby_mic_the_key_opened_chimes_quietly() {
+        let mut mic = mic_state(true, false);
+        mic.request_enabled(true);
+        assert_eq!(mic_chime_volume(&mic, false), 1.0, "opened from the HUD");
+        mic.request_enabled(false);
+        mic.key_down();
+        assert_eq!(mic_chime_volume(&mic, false), NEARBY_KEY_CHIME_VOLUME);
+        mic.key_up();
+        assert_eq!(
+            mic_chime_volume(&mic, false),
+            NEARBY_KEY_CHIME_VOLUME,
+            "the closing chime of a key press"
+        );
+        assert_eq!(mic_chime_volume(&mic, true), 1.0, "the call's mic");
+    }
+
+    #[test]
+    fn hearing_off_closes_the_nearby_mic_and_hearing_on_leaves_it_closed() {
+        let mut app = App::new();
+        app.insert_resource(mic_state(true, false))
+            .init_resource::<AudioSettings>()
+            .add_systems(Update, close_nearby_mic_while_hearing_is_off);
+        app.world_mut().resource_mut::<MicState>().key_down();
+        app.update();
+        assert!(app.world().resource::<MicState>().enabled);
+
+        app.world_mut()
+            .resource_mut::<AudioSettings>()
+            .hear_nearby_voice = false;
+        app.update();
+        let mic = app.world().resource::<MicState>();
+        assert!(!mic.enabled && !mic.key_held());
+
+        app.world_mut()
+            .resource_mut::<AudioSettings>()
+            .hear_nearby_voice = true;
+        app.update();
+        assert!(!app.world().resource::<MicState>().enabled);
+    }
+
+    #[test]
+    fn the_nearby_mic_captures_only_while_the_window_has_focus() {
+        let mic = mic_state(true, true);
+        let call_mic = CallMic::default();
+        assert!(can_capture_microphone(
+            &mic,
+            &call_mic,
+            ClientWindowFocus::Focused
+        ));
+        assert!(!can_capture_microphone(
+            &mic,
+            &call_mic,
+            ClientWindowFocus::NoFocus
+        ));
+    }
+
+    #[test]
+    fn the_call_mic_captures_only_while_the_window_has_focus() {
+        let mic = mic_state(true, false);
+        let call_mic = CallMic {
+            enabled: true,
+            in_call: true,
+            suppress_nearby: true,
+        };
+        assert!(can_capture_microphone(
+            &mic,
+            &call_mic,
+            ClientWindowFocus::Focused
+        ));
+        assert!(!can_capture_microphone(
+            &mic,
+            &call_mic,
+            ClientWindowFocus::NoFocus
+        ));
+    }
+
+    #[test]
+    fn microphone_routes_close_without_focus_and_reopen_with_it() {
+        let mic = mic_state(true, true);
+        let open = |focus| {
+            microphone_routes_open(
+                focus,
+                &mic,
+                MicrophonePermission::Granted,
+                MicrophoneAvailability::Available,
+            )
+        };
+        assert!(!open(ClientWindowFocus::NoFocus));
+        assert!(open(ClientWindowFocus::Focused));
+    }
+
+    #[test]
+    fn a_focus_pause_plays_no_mic_chimes_and_a_player_toggle_still_does() {
+        use bevy::state::app::StatesPlugin;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let drain = MicrophoneDrain::default();
+        let mut app = App::new();
+        app.add_plugins(StatesPlugin)
+            .init_state::<MicrophoneTransmissionState>()
+            .add_event::<SystemAudio>()
+            .init_resource::<LastTransmission>()
+            .insert_resource(mic_state(true, true))
+            .init_resource::<CallMic>()
+            .insert_resource(ClientWindowFocus::Focused)
+            .init_resource::<AudioSettings>()
+            .add_systems(Startup, add_ping_systems)
+            .add_systems(Update, transmission_state);
+        let room = app.world_mut().spawn_empty().id();
+        let publication = pending(&runtime, &drain);
+        let control = publication.state.clone();
+        app.world_mut()
+            .spawn((publication, <HostedBy as Relationship>::from(room)));
+        // two frames: one to request the transmission state, one to enter it
+        let volume = std::cell::Cell::new(0.0);
+        let chimes = |app: &mut App| {
+            (0..2)
+                .map(|_| {
+                    app.update();
+                    app.world()
+                        .resource::<Events<SystemAudio>>()
+                        .iter_current_update_events()
+                        .inspect(|chime| volume.set(chime.volume))
+                        .count()
+                })
+                .sum::<usize>()
+        };
+        let transmit = |transmitting: bool| {
+            control.lock_ignore_poison().transmitting = transmitting;
+        };
+
+        transmit(true);
+        assert_eq!(chimes(&mut app), 1, "the player opens the mic");
+        assert_eq!(volume.get(), 1.0, "a mic the key did not open");
+
+        transmit(false);
+        assert_eq!(chimes(&mut app), 1, "the player closes the mic");
+        app.world_mut().resource_mut::<MicState>().enabled = false;
+        app.world_mut().resource_mut::<MicState>().key_down();
+        transmit(true);
+        assert_eq!(chimes(&mut app), 1, "the key opens the mic");
+        assert_eq!(volume.get(), NEARBY_KEY_CHIME_VOLUME);
+        app.world_mut().resource_mut::<MicState>().key_up();
+        transmit(false);
+        assert_eq!(chimes(&mut app), 1, "the key's release closes the mic");
+        assert_eq!(volume.get(), NEARBY_KEY_CHIME_VOLUME);
+        app.world_mut()
+            .resource_mut::<MicState>()
+            .request_enabled(true);
+        transmit(true);
+        assert_eq!(chimes(&mut app), 1, "the player opens the mic");
+        assert_eq!(volume.get(), 1.0);
+
+        app.insert_resource(ClientWindowFocus::NoFocus);
+        transmit(false);
+        assert_eq!(chimes(&mut app), 0, "focus loss");
+        app.insert_resource(ClientWindowFocus::Focused);
+        assert_eq!(chimes(&mut app), 0, "focus return, republish pending");
+        transmit(true);
+        assert_eq!(chimes(&mut app), 0, "resume");
+
+        transmit(false);
+        assert_eq!(chimes(&mut app), 1, "the player closes the mic");
+
+        // the mic closed during the pause: nothing resumes, and reopening it chimes
+        transmit(true);
+        assert_eq!(chimes(&mut app), 1, "the player opens the mic");
+        app.insert_resource(ClientWindowFocus::NoFocus);
+        transmit(false);
+        assert_eq!(chimes(&mut app), 0, "focus loss");
+        app.world_mut().resource_mut::<MicState>().enabled = false;
+        assert_eq!(chimes(&mut app), 0, "the player closes the mic while away");
+        app.insert_resource(ClientWindowFocus::Focused);
+        assert_eq!(chimes(&mut app), 0, "focus return");
+        app.world_mut().resource_mut::<MicState>().enabled = true;
+        transmit(true);
+        assert_eq!(chimes(&mut app), 1, "the player reopens the mic");
+
+        // a resume that never republishes: the player's next start still chimes
+        app.insert_resource(ClientWindowFocus::NoFocus);
+        transmit(false);
+        assert_eq!(chimes(&mut app), 0, "focus loss");
+        app.insert_resource(ClientWindowFocus::Focused);
+        assert_eq!(chimes(&mut app), 0, "focus return, nothing republishes");
+        app.world_mut().resource_mut::<CallMic>().enabled = true;
+        transmit(true);
+        assert_eq!(chimes(&mut app), 1, "the player's call mic starts");
+
+        // Mute Mic in Background off: a stop without focus chimes
+        app.world_mut()
+            .resource_mut::<AudioSettings>()
+            .mute_mic_in_background = false;
+        app.insert_resource(ClientWindowFocus::NoFocus);
+        transmit(false);
+        assert_eq!(chimes(&mut app), 1, "the player closes the mic while away");
     }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 /**
  * The Intercom chat widget, ported from decentraland/sites src/components/Intercom (IntercomWidget, Intercom). The
@@ -7,10 +7,15 @@ import { useEffect, useState } from "react";
 
 export type IntercomSettings = {
   readonly alignment?: "left" | "right";
+  /** The launcher's distance from the bottom of the window, in pixels. */
+  readonly vertical_padding?: number;
 };
 
 type IntercomFn = (...args: unknown[]) => void;
-type IntercomWindow = Window & { Intercom?: IntercomFn; intercomSettings?: IntercomSettings };
+type IntercomWindow = Window & {
+  Intercom?: IntercomFn;
+  intercomSettings?: IntercomSettings;
+};
 
 export const INTERCOM_WIDGET_URL = "https://widget.intercom.io/widget/";
 
@@ -85,45 +90,105 @@ export function showIntercom(): boolean {
   return true;
 }
 
-/**
- * Whether this page has booted the messenger since the last shutdown. A shutdown ends the session, and only `boot`
- * starts a new one: `update` after a shutdown changes nothing, so returning to the page must boot again.
- */
-let booted = false;
+type LiveSession = {
+  readonly key: string;
+  users: number;
+  ready: boolean;
+  readonly onReady: Set<() => void>;
+  shutdownTimer?: ReturnType<typeof setTimeout>;
+};
 
 /**
- * Boots the widget for this page and shuts it down when the page unmounts or the wallet changes, so the next account
- * starts its own conversation. `wallet` rides along as the `Wallet` attribute, as on decentraland.org, so support
- * sees which account is asking. An empty `appId` loads nothing. Returns whether the chat can open: false when it is
- * switched off or its script failed to load.
+ * How long a session no page holds waits for the next page to claim it: a next page whose content suspends mounts
+ * only after its chunk arrives.
  */
-export function useIntercom(appId: string, settings: IntercomSettings, wallet?: string | null): boolean {
-  const { alignment } = settings;
-  const [failed, setFailed] = useState<string | null>(null);
+export const INTERCOM_HANDOFF_MS = 1000;
+
+// One messenger session for the page load: a page that leaves hands it to the next page that asks for the same
+// workspace and visitor, so a client navigation keeps an open conversation instead of shutting it down.
+let live: LiveSession | null = null;
+
+/** Whether a messenger session is running, being handed between pages, or its widget script is still downloading. */
+export function intercomRunning(): boolean {
+  if (live !== null) return true;
+  return intercomWindow()?.document.querySelector('script[data-intercom]:not([data-loaded="true"])') != null;
+}
+
+/** Enable chat only after the workspace accepts this visitor's session. */
+export function useIntercom(appId: string, settings: IntercomSettings, wallet?: string | null) {
+  const { alignment, vertical_padding } = settings;
+  const key = appId ? `${appId}\n${wallet ?? ""}` : "";
+  const placement = useRef<IntercomSettings>({});
+  const [readyKey, setReadyKey] = useState<string | null>(null);
+
+  // Declared first, so a page taking over a running session moves its launcher before the session is claimed.
+  // Intercom merges updates, so an unset padding sends its 20px default instead of keeping the previous page's.
   useEffect(() => {
-    if (!appId) return;
+    placement.current = { alignment, vertical_padding: vertical_padding ?? 20 };
+    if (live && live.key === key) client()?.("update", placement.current);
+  }, [key, alignment, vertical_padding]);
+
+  useEffect(() => {
+    if (!key) return;
     let active = true;
-    loadIntercom(appId, { alignment })
-      .then(() => {
-        const fn = client();
-        if (!active || !fn) return;
-        const attributes = { app_id: appId, alignment, ...(wallet ? { Wallet: wallet } : {}) };
-        if (booted) {
-          fn("update", attributes);
-        } else {
-          fn("boot", attributes);
-          booted = true;
-        }
-      })
-      .catch((error: unknown) => {
-        console.error("Could not render Intercom", error instanceof Error ? error.message : error);
-        if (active) setFailed(appId);
-      });
+    let session: LiveSession | null = null;
+    const markReady = () => {
+      if (active) setReadyKey(key);
+    };
+    const claim = (target: LiveSession) => {
+      session = target;
+      target.users++;
+      if (target.ready) markReady();
+      else target.onReady.add(markReady);
+    };
+
+    clearTimeout(live?.shutdownTimer);
+    if (live) live.shutdownTimer = undefined;
+    if (live && live.key === key) {
+      claim(live);
+    } else {
+      if (live) {
+        client()?.("shutdown");
+        live = null;
+      }
+      loadIntercom(appId, placement.current)
+        .then(() => {
+          const fn = client();
+          if (!active || !fn) return;
+          if (live && live.key === key) return claim(live);
+          const booted: LiveSession = { key, users: 0, ready: false, onReady: new Set() };
+          live = booted;
+          claim(booted);
+          fn("ready", () => {
+            booted.ready = true;
+            booted.onReady.forEach((notify) => notify());
+          });
+          fn("boot", { app_id: appId, ...placement.current, ...(wallet ? { Wallet: wallet } : {}) });
+        })
+        .catch((error: unknown) => {
+          console.error("Could not render Intercom", error instanceof Error ? error.message : error);
+        });
+    }
     return () => {
       active = false;
-      client()?.("shutdown");
-      booted = false;
+      const leaving: LiveSession | null = session;
+      if (!leaving) return;
+      leaving.onReady.delete(markReady);
+      if (--leaving.users > 0) return;
+      leaving.shutdownTimer = setTimeout(() => {
+        if (live !== leaving) return;
+        client()?.("shutdown");
+        live = null;
+      }, INTERCOM_HANDOFF_MS);
     };
-  }, [appId, alignment, wallet]);
-  return Boolean(appId) && failed !== appId;
+  }, [key]);
+
+  const chatAvailable = key !== "" && readyKey === key;
+  const openMessenger = () => {
+    if (!chatAvailable) return false;
+    if (showIntercom()) return true;
+    setReadyKey(null);
+    return false;
+  };
+  return { chatAvailable, openMessenger };
 }

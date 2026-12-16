@@ -32,13 +32,16 @@ use common::{
     sets::SceneSets,
 };
 use console::{DoAddConsoleCommand, PendingConsoleResponses};
-use dcl_component::{proto_components::sdk::components::common::PointerEventType, SceneEntityId};
+use dcl_component::{
+    proto_components::sdk::components::common::{InputAction, PointerEventType},
+    SceneEntityId,
+};
 use input_manager::{InputManager, InputPriority};
 use scene_inspector::{parse_entity_id, SceneResolver};
 use scene_runner::{
     renderer_context::RendererSceneContext,
     update_scene::{
-        pointer_results::{PointerTarget, PointerTargetInfo},
+        pointer_results::{IaToCommon, PointerTarget, PointerTargetInfo},
         synthetic_pointer::{
             anchor_point, hover_entries, Anchor, Hold, HoverEntryReport, PointerEventLog,
             SyntheticAim, SyntheticPointer,
@@ -58,6 +61,31 @@ const DEFAULT_TIMEOUT_FRAMES: u32 = 600;
 /// The id a hit reports when it is no entity of the job's scene (an avatar, another scene).
 const FOREIGN_HIT: u32 = u32::MAX;
 
+/// The scene input action `/click_entity --button` presses: its SDK name in lowercase without
+/// the `IA_` prefix.
+fn button_action(name: &str) -> Option<CommonInputAction> {
+    pressable_actions()
+        .find(|action| button_name(*action) == name)
+        .map(|action| action.to_common())
+}
+
+/// The names `--button` takes, in the SDK's order.
+fn button_names() -> Vec<String> {
+    pressable_actions().map(button_name).collect()
+}
+
+/// The SDK's input actions but `IA_ANY`, which matches any action in a scene's entry and is
+/// bound to no input.
+fn pressable_actions() -> impl Iterator<Item = InputAction> {
+    (0..)
+        .map_while(InputAction::from_i32)
+        .filter(|action| *action != InputAction::IaAny)
+}
+
+fn button_name(action: InputAction) -> String {
+    action.as_str_name()["IA_".len()..].to_lowercase()
+}
+
 mod machine;
 pub use machine::{
     binding_error, check_hover_frames, refuse_while_held, ClickKind, ClickMachine, Effect,
@@ -65,16 +93,20 @@ pub use machine::{
 };
 use machine::{ENTITY_NOT_LIVE, HUD_HOLDS_INPUT};
 
-pub(crate) fn register(app: &mut App) {
-    app.init_resource::<PointerJob>()
-        .add_console_command::<HoverEntityCommand, _>(hover_entity_cmd)
-        .add_console_command::<ClickEntityCommand, _>(click_entity_cmd)
-        .add_systems(
-            Update,
-            (settle_release, drive_pointer_job)
-                .chain()
-                .after(SceneSets::Input),
-        );
+pub(crate) struct AutomationPointerPlugin;
+
+impl Plugin for AutomationPointerPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<PointerJob>()
+            .add_console_command::<HoverEntityCommand, _>(hover_entity_cmd)
+            .add_console_command::<ClickEntityCommand, _>(click_entity_cmd)
+            .add_systems(
+                Update,
+                (settle_release, drive_pointer_job)
+                    .chain()
+                    .after(SceneSets::Input),
+            );
+    }
 }
 
 /// The input script step pressing or releasing `binding`; `None` for a gamepad binding.
@@ -225,7 +257,6 @@ impl Job {
 /// release, once the release has been played and the pointer pipeline has run after it
 /// ([`settle_release`]), so the release lands on the aimed entity and no new command takes the aim
 /// before it does.
-#[allow(clippy::too_many_arguments)]
 fn wind_down(
     jobs: &mut PointerJob,
     synthetic: &mut SyntheticPointer,
@@ -370,7 +401,8 @@ pub struct ClickEntityCommand {
     /// rather than at its origin (the origin when it has none)
     #[arg(long)]
     bounds: bool,
-    /// The action to press: pointer, primary or secondary
+    /// The scene input action to press, by its SDK name in lowercase without IA_ (pointer, jump,
+    /// action_3...); an unknown name is refused with the list
     #[arg(long, default_value = "pointer")]
     button: String,
     /// click (down then up), down or up
@@ -595,15 +627,12 @@ fn click_request(
         "up" => ClickKind::Up,
         other => return Answer::Failed(format!("unknown event `{other}`: use click, down or up")),
     };
-    let action = match command.button.as_str() {
-        "pointer" => CommonInputAction::IaPointer,
-        "primary" => CommonInputAction::IaPrimary,
-        "secondary" => CommonInputAction::IaSecondary,
-        other => {
-            return Answer::Failed(format!(
-                "unknown button `{other}`: use pointer, primary or secondary"
-            ));
-        }
+    let Some(action) = button_action(&command.button) else {
+        return Answer::Failed(format!(
+            "unknown button `{}`: use one of {}",
+            command.button,
+            button_names().join(", ")
+        ));
     };
     let (binding, hud_holds) = if kind == ClickKind::Up {
         (None, false)
@@ -681,7 +710,6 @@ fn target_seen(
 
 /// Follows the running job each frame after the pointer pipeline: snapshots what the pipeline
 /// saw, steps the machine, plays its presses and releases, and answers when it finishes.
-#[allow(clippy::too_many_arguments)]
 fn drive_pointer_job(
     mut jobs: ResMut<PointerJob>,
     frame: Res<FrameCount>,
@@ -918,6 +946,26 @@ mod tests {
         assert_eq!(app.world().resource::<PointerJob>().busy(), None);
         assert!(app.world().resource::<SyntheticPointer>().0.is_none());
         assert_eq!(rx.try_recv().ok(), Some(Ok("cleared".to_owned())));
+    }
+
+    #[test]
+    fn button_takes_each_sdk_input_action_by_its_lowercase_name_but_any() {
+        assert_eq!(
+            button_action("action_3"),
+            Some(CommonInputAction::IaAction3)
+        );
+        assert_eq!(
+            button_action("modifier"),
+            Some(CommonInputAction::IaModifier)
+        );
+        assert_eq!(button_action("any"), None);
+        assert_eq!(button_action("JUMP"), None);
+        assert_eq!(button_action("nope"), None);
+        let names = button_names();
+        assert_eq!(names.len(), 14);
+        assert_eq!(names.first().map(String::as_str), Some("pointer"));
+        assert!(!names.iter().any(|name| name == "any"));
+        assert!(names.iter().all(|name| button_action(name).is_some()));
     }
 
     #[test]

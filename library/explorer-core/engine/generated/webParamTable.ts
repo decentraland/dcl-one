@@ -27,6 +27,12 @@ export const WEB_PARAMS: WebParam[] = [
     "doc": "The base domain for all services (comms, profiles, etc); absent = the hosting origin (on web), or decentraland.org"
   },
   {
+    "name": "gateway",
+    "kind": "string",
+    "delivery": "resolved",
+    "doc": "Route first-party HTTP APIs through this gateway base url (a `gateway.` host: service aliases and forwarded signing paths; any other host: direct paths); explicit service urls win. Pulse, the social and Ethereum RPC sockets, storage, abgen's CDN and the auth and reels pages keep the base domain's hosts unless their own service option names them (natively, Pulse also reads `PULSE_SERVER`)"
+  },
+  {
     "name": "realmProvider",
     "kind": "string",
     "delivery": "resolved",
@@ -66,13 +72,7 @@ export const WEB_PARAMS: WebParam[] = [
     "name": "abgenCdn",
     "kind": "string",
     "delivery": "resolved",
-    "doc": "Asset-bundle generator CDN (Bevy variants); absent = `https://abgen-cdn.<base>`"
-  },
-  {
-    "name": "storage",
-    "kind": "string",
-    "delivery": "resolved",
-    "doc": "World storage; absent = `https://storage.<base>`. https only: an http instance is never signed for (the delegation claim must not go out in cleartext)"
+    "doc": "Asset-bundle generator CDN (Bevy variants, the scenes' near-LOD descriptors and far-LOD meshes); absent = `https://abgen-cdn.<base>`"
   },
   {
     "name": "ethereumRpc",
@@ -109,6 +109,12 @@ export const WEB_PARAMS: WebParam[] = [
     "kind": "string",
     "delivery": "resolved",
     "doc": "Map tile api, used by the HUD; absent = `https://api.<base>`"
+  },
+  {
+    "name": "satelliteMaps",
+    "kind": "string",
+    "delivery": "resolved",
+    "doc": "Genesis City satellite map; absent = `https://satellite-maps.<base>`"
   },
   {
     "name": "cameraReel",
@@ -153,6 +159,30 @@ export const WEB_PARAMS: WebParam[] = [
     "doc": "Chat translation, used by the HUD; absent = `https://autotranslate-server.<base>`"
   },
   {
+    "name": "dclLists",
+    "kind": "string",
+    "delivery": "resolved",
+    "doc": "Curated lists (points of interest), used by the HUD; absent = `https://dcl-lists.<base>`"
+  },
+  {
+    "name": "archipelagoStats",
+    "kind": "string",
+    "delivery": "resolved",
+    "doc": "Archipelago stats (connected players), used by the HUD; absent = `https://archipelago-ea-stats.<base>`"
+  },
+  {
+    "name": "builderApi",
+    "kind": "string",
+    "delivery": "resolved",
+    "doc": "Builder api (the newsletter sign-up), used by the HUD; absent = `https://builder-api.<base>`"
+  },
+  {
+    "name": "featureFlags",
+    "kind": "string",
+    "delivery": "resolved",
+    "doc": "Feature flags (the engine reads `/explorer.json`); absent = `https://feature-flags.<base>`"
+  },
+  {
     "name": "pulseServer",
     "kind": "string",
     "delivery": "resolved",
@@ -177,6 +207,24 @@ export const WEB_PARAMS: WebParam[] = [
     "doc": "Log the frame rate to the console"
   },
   {
+    "name": "computeThreads",
+    "kind": "number",
+    "delivery": "launch",
+    "doc": "Compute task-pool threads (on web, the workers the page spawns for it); absent = from the core count. The server a web page runs has no compute workers and ignores it"
+  },
+  {
+    "name": "portables",
+    "kind": "string",
+    "delivery": "launch",
+    "doc": "`;`-separated portable/startup scene sources; absent = the movement scene the host ships (`bundledPortables`: the web pages and the desktop client), else `movecontroller.dcl.eth` (DEFAULT_PORTABLES: the headless binaries, the npm engine, a build without the export)"
+  },
+  {
+    "name": "bundledPortables",
+    "kind": "string",
+    "delivery": "host",
+    "doc": "The movement scene the build ships, run when `portables` is absent. The web pages pass it; the desktop client finds the export in `assets/movement-scene` itself, and this flag replaces what it finds. The headless binaries look for none"
+  },
+  {
     "name": "contentServer",
     "kind": "string",
     "delivery": "launch",
@@ -189,28 +237,28 @@ export const WEB_PARAMS: WebParam[] = [
     "doc": "Super-user ui scene source, or `none` for no ui scene. The engine trusts it completely. Absent = the default bridge scene for the react HUD; any explicit value opts out of the HUD"
   },
   {
-    "name": "portables",
-    "kind": "string",
-    "delivery": "launch",
-    "doc": "`;`-separated portable/startup scene sources; absent = `basiccontroller.dcl.eth` (DEFAULT_PORTABLES)"
-  },
-  {
     "name": "gpuBytesPerFrame",
     "kind": "number",
     "delivery": "launch",
     "doc": "Cap per-frame gpu uploads; absent = the saved setting (10 MB by default), 0 = unlimited"
   },
   {
-    "name": "computeThreads",
-    "kind": "number",
-    "delivery": "launch",
-    "doc": "Compute task-pool threads (on web, the workers the page spawns for it); absent = from the core count"
-  },
-  {
     "name": "autopilot",
     "kind": "flag",
     "delivery": "launch",
     "doc": "Benchmark run, unattended: sign in as the local guest (an account of its own, made once and kept with this install, so its address never changes; a stored account is never used or replaced), wait until in world, stand at spawn for 90 s of real time while the CSV records, then quit. With no CSV destination it quits on arriving in world (the warm-up). For decentraland/performance-testing; `common::autopilot` has the details"
+  },
+  {
+    "name": "autopilotWalkTo",
+    "kind": "string",
+    "delivery": "launch",
+    "doc": "Benchmark walk-in (`autopilot` with a CSV): once measuring starts, walk from where the run arrived to the centre of this parcel at 6 m/s, then stand there; the scenes on the way load during play, with no loading screen. Without it the run stands at spawn"
+  },
+  {
+    "name": "autopilotAvatars",
+    "kind": "number",
+    "delivery": "launch",
+    "doc": "Benchmark crowd (`autopilot` with a CSV): once measuring starts, spawn this many demo avatars (1 to 1024), the same looks every run, in a grid in front of where the player faces, with the Max Avatars cap lifted for the session, so every avatar in the realm is shown; the measured time includes building them"
   },
   {
     "name": "editor",
@@ -225,6 +273,12 @@ export const WEB_PARAMS: WebParam[] = [
     "doc": "Load no realm scenes and join no realm comms (Pulse still connects) until the first successful realm change request. For a lobby shown before entering the world. Set by the host page"
   },
   {
+    "name": "bounds",
+    "kind": "string",
+    "delivery": "launch",
+    "doc": "Keep the player on these parcels (a LAND or an estate): invisible walls stand just outside the edges of the set, a landing anywhere else moves to its first parcel, any realm change is refused, and so are a teleport and a scene's move or walk off the set. Entries separated by `;`, each a parcel `x,y` or the rectangle of parcels between two corners `x1,y1,x2,y2`. For a page that shows one LAND, such as the web Shop's scene view; a link may set it, since it only holds the player back. Absent = no walls"
+  },
+  {
     "name": "sessionId",
     "kind": "string",
     "delivery": "host",
@@ -235,5 +289,17 @@ export const WEB_PARAMS: WebParam[] = [
     "kind": "string",
     "delivery": "host",
     "doc": "The landing page's Segment anonymous id, stamped on every analytics event so the warehouse joins this session to the web visit it came from"
+  },
+  {
+    "name": "referrer",
+    "kind": "string",
+    "delivery": "launch",
+    "doc": "Inviter wallet (`0x` + 40 hex digits; anything else is ignored) from the launcher or web URL"
+  },
+  {
+    "name": "ff",
+    "kind": "string",
+    "delivery": "launch",
+    "doc": "Override the remote feature flags, a comma list: `name` forces a flag on, `name:variant` on with that variant, `-name` off; `-*` ignores the service entirely (nothing is fetched and every flag not forced on is off). Names the client does not read are dropped. A link may set it: a flag only hides or shows a feature, never a permission"
   }
 ]

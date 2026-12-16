@@ -1,10 +1,8 @@
 //! `/admin/reconcile`: the invariants the ledger design rests on, asserted
 //! in SQL. `available` and `earned_available` must equal the signed ledger
 //! sums per wallet (a `FULL OUTER JOIN` of the per-address sums against
-//! `credits.wallets`), paid purchases must equal the granted `purchase`
-//! rows, a fulfilled checkout's total must equal its confirmed lines, and
-//! every confirmed line must have its escrow lease (`shop.usage_grants`,
-//! a local table now). Drift is never tolerated: `realign_ledger_to_balances`
+//! `credits.wallets`), and paid purchases must equal the granted `purchase`
+//! rows. Drift is never tolerated: `realign_ledger_to_balances`
 //! records it as an explicit adjustment row, walked in keyset chunks so the
 //! widest lock it ever holds is one chunk.
 //!
@@ -15,8 +13,6 @@
 //! `creditUsageIndex` says `unavailable` (not configured), `not_ready` or
 //! `ready`, and `writes_disabled` when `OPS_WRITES_ENABLED` is off (the
 //! fold debits the ledger, so it does not run).
-
-use std::collections::HashSet;
 
 use serde::Serialize;
 use serde_json::json;
@@ -43,41 +39,6 @@ pub struct PurchaseGrantDiff {
 }
 
 #[derive(Debug, Serialize)]
-pub struct CheckoutFulfillmentDiff {
-    #[serde(rename = "checkoutId")]
-    pub checkout_id: i64,
-    #[serde(rename = "totalCredits")]
-    pub total_credits: String,
-    #[serde(rename = "confirmedSum")]
-    pub confirmed_sum: String,
-}
-
-#[derive(Debug, Serialize)]
-pub struct EscrowHoldings {
-    pub available: bool,
-    pub active: i64,
-    pub revoked: i64,
-    pub released: i64,
-}
-
-#[derive(Debug, Serialize)]
-pub struct EscrowGrantDiff {
-    #[serde(rename = "checkoutId")]
-    pub checkout_id: i64,
-    #[serde(rename = "outboxId")]
-    pub outbox_id: i64,
-    pub address: String,
-    pub urn: String,
-    #[serde(rename = "tokenId")]
-    pub token_id: Option<String>,
-    pub collection: Option<String>,
-    #[serde(rename = "escrowRef")]
-    pub escrow_ref: String,
-    #[serde(rename = "unitPriceCredits")]
-    pub unit_price_credits: String,
-}
-
-#[derive(Debug, Serialize)]
 pub struct CreditUsageDiff {
     #[serde(rename = "creditId")]
     pub credit_id: String,
@@ -87,7 +48,9 @@ pub struct CreditUsageDiff {
     pub replayed: bool,
     #[serde(rename = "newBalance")]
     pub new_balance: String,
-    /// `purchase` (the group's charged cents) or `remainder` (a later use of the same credit).
+    /// `purchase` (the group's charged cents), `remainder` (a later use of the
+    /// same credit) or `deferred` (an earlier use of the credit is not settled
+    /// yet; a pass covering it settles both in order).
     pub kind: String,
 }
 
@@ -100,12 +63,6 @@ pub struct ReconcileReport {
     pub earned_balance_mismatches: Vec<LedgerBalanceDiff>,
     #[serde(rename = "purchaseGrantMismatches")]
     pub purchase_grant_mismatches: Vec<PurchaseGrantDiff>,
-    #[serde(rename = "checkoutFulfillmentMismatches")]
-    pub checkout_fulfillment_mismatches: Vec<CheckoutFulfillmentDiff>,
-    #[serde(rename = "escrowHoldings")]
-    pub escrow_holdings: EscrowHoldings,
-    #[serde(rename = "escrowGrantMismatches")]
-    pub escrow_grant_mismatches: Vec<EscrowGrantDiff>,
     #[serde(rename = "creditUsagesReconciled")]
     pub credit_usages_reconciled: Vec<CreditUsageDiff>,
     /// `unavailable` | `not_ready` | `ready` | `writes_disabled` (the CreditUsed index).
@@ -132,20 +89,10 @@ pub struct LedgerRealignment {
 
 impl Credits {
     pub async fn reconcile(&self) -> Result<ReconcileReport, ApiError> {
-        let (
-            ledger_balance_mismatches,
-            earned_balance_mismatches,
-            purchase_grant_mismatches,
-            checkout_fulfillment_mismatches,
-            escrow_holdings,
-            escrow_grant_mismatches,
-        ) = tokio::try_join!(
+        let (ledger_balance_mismatches, earned_balance_mismatches, purchase_grant_mismatches) = tokio::try_join!(
             self.reconcile_ledger_balance(),
             self.reconcile_earned_balance(),
             self.reconcile_purchase_grant(),
-            self.reconcile_checkout_fulfillment(),
-            self.reconcile_escrow_holdings(),
-            self.reconcile_escrow_grants(),
         )?;
 
         if !ledger_balance_mismatches.is_empty() {
@@ -171,36 +118,16 @@ impl Credits {
                 "RECONCILE ALERT: paid Stripe purchases do not equal granted 'purchase' Credits"
             );
         }
-        if !checkout_fulfillment_mismatches.is_empty() {
-            tracing::error!(
-                invariant = "checkout_total==confirmed_sum",
-                count = checkout_fulfillment_mismatches.len(),
-                "RECONCILE ALERT: fulfilled checkout totals do not equal confirmed line sums"
-            );
-        }
-        if !escrow_grant_mismatches.is_empty() {
-            tracing::error!(
-                invariant = "confirmed_line==usage_grant",
-                count = escrow_grant_mismatches.len(),
-                escrow_refs = ?escrow_grant_mismatches.iter().map(|d| d.escrow_ref.as_str()).collect::<Vec<_>>(),
-                "RECONCILE ALERT: confirmed fulfilment lines (Credits spent, escrow minted) lack a usage_grant \u{2014} the lease overlay is missing and must be re-granted"
-            );
-        }
 
         let ok = ledger_balance_mismatches.is_empty()
             && earned_balance_mismatches.is_empty()
-            && purchase_grant_mismatches.is_empty()
-            && checkout_fulfillment_mismatches.is_empty()
-            && escrow_grant_mismatches.is_empty();
+            && purchase_grant_mismatches.is_empty();
 
         Ok(ReconcileReport {
             ok,
             ledger_balance_mismatches,
             earned_balance_mismatches,
             purchase_grant_mismatches,
-            checkout_fulfillment_mismatches,
-            escrow_holdings,
-            escrow_grant_mismatches,
             credit_usages_reconciled: Vec::new(),
             credit_usage_index: "unavailable",
         })
@@ -328,7 +255,7 @@ impl Credits {
 
             tracing::info!(chunk = chunks, wallets_scanned, adjustments_this_chunk = applied_here, adjustments_total = out.len(), cursor = %cursor, "ledger realign progress");
 
-            if (addresses.len() as i64) < batch {
+            if i64::try_from(addresses.len()).is_ok_and(|n| n < batch) {
                 break;
             }
         }
@@ -432,118 +359,5 @@ impl Credits {
                 granted_credits: r.get("granted_credits"),
             })
             .collect())
-    }
-
-    async fn reconcile_checkout_fulfillment(
-        &self,
-    ) -> Result<Vec<CheckoutFulfillmentDiff>, ApiError> {
-        let rows = sqlx::query(
-            "SELECT c.id AS id, \
-                    c.total_credits::text AS total_credits, \
-                    COALESCE(o.s, 0)::text AS confirmed_sum \
-             FROM credits.checkouts c \
-             LEFT JOIN ( \
-                 SELECT checkout_id, SUM(unit_price_credits) AS s \
-                 FROM credits.fulfillment_outbox WHERE status = 'confirmed' GROUP BY checkout_id \
-             ) o ON o.checkout_id = c.id \
-             WHERE c.status = 'fulfilled' AND c.total_credits <> COALESCE(o.s, 0) \
-             ORDER BY c.id LIMIT $1",
-        )
-        .bind(RECONCILE_LIMIT)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .map(|r| CheckoutFulfillmentDiff {
-                checkout_id: r.get("id"),
-                total_credits: r.get("total_credits"),
-                confirmed_sum: r.get("confirmed_sum"),
-            })
-            .collect())
-    }
-
-    async fn reconcile_escrow_grants(&self) -> Result<Vec<EscrowGrantDiff>, ApiError> {
-        let confirmed = sqlx::query(
-            "SELECT o.id AS outbox_id, o.checkout_id, c.address AS address, o.urn, \
-                    o.token_id, o.collection, o.external_ref, \
-                    o.unit_price_credits::text AS unit_price_credits \
-             FROM credits.fulfillment_outbox o \
-             JOIN credits.checkouts c ON c.id = o.checkout_id \
-             WHERE o.status = 'confirmed' AND o.external_ref IS NOT NULL \
-             ORDER BY o.id LIMIT $1",
-        )
-        .bind(RECONCILE_LIMIT)
-        .fetch_all(&self.pool)
-        .await?;
-
-        if confirmed.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let refs: Vec<String> = {
-            let mut seen = HashSet::new();
-            confirmed
-                .iter()
-                .filter_map(|r| {
-                    let er: String = r.get("external_ref");
-                    seen.insert(er.clone()).then_some(er)
-                })
-                .collect()
-        };
-
-        let existing: HashSet<String> = sqlx::query(
-            "SELECT DISTINCT escrow_ref FROM shop.usage_grants WHERE escrow_ref = ANY($1)",
-        )
-        .bind(&refs)
-        .fetch_all(&self.pool)
-        .await?
-        .into_iter()
-        .map(|r| r.get::<String, _>("escrow_ref"))
-        .collect();
-
-        Ok(confirmed
-            .into_iter()
-            .filter_map(|r| {
-                let escrow_ref: String = r.get("external_ref");
-                if existing.contains(&escrow_ref) {
-                    return None;
-                }
-                Some(EscrowGrantDiff {
-                    checkout_id: r.get("checkout_id"),
-                    outbox_id: r.get("outbox_id"),
-                    address: r.get("address"),
-                    urn: r.get("urn"),
-                    token_id: r.get("token_id"),
-                    collection: Some(r.get("collection")),
-                    escrow_ref,
-                    unit_price_credits: r.get("unit_price_credits"),
-                })
-            })
-            .collect())
-    }
-
-    async fn reconcile_escrow_holdings(&self) -> Result<EscrowHoldings, ApiError> {
-        let rows = sqlx::query(
-            "SELECT status, count(*)::bigint AS n FROM shop.usage_grants GROUP BY status",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        let mut holdings = EscrowHoldings {
-            available: true,
-            active: 0,
-            revoked: 0,
-            released: 0,
-        };
-        for r in rows {
-            let status: String = r.get("status");
-            let n: i64 = r.get("n");
-            match status.as_str() {
-                "active" => holdings.active = n,
-                "revoked" => holdings.revoked = n,
-                "released" => holdings.released = n,
-                _ => {}
-            }
-        }
-        Ok(holdings)
     }
 }

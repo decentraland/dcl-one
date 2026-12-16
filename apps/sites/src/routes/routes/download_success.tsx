@@ -1,32 +1,29 @@
-import "@dcl/one-ui/foundations/foundations.css";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
-import { DownloadSuccess } from "@dcl/one-ui/apps/sites/download/DownloadSuccess";
-import { DownloadSuccessFooter } from "@dcl/one-ui/apps/sites/download/DownloadSuccessFooter";
-import { parseCookies } from "@/core/lib/telemetry/session";
 import {
-  installerSelection,
-  installerUrl,
-} from "@/features/download/installers";
+  DownloadSuccess,
+  DownloadSuccessFooter,
+  sitesFooterCopy,
+  SITES_LANGUAGES,
+  SitesLocaleContext,
+  type SitesLocaleHandle,
+  saveSitesLocale,
+  sitesLanguage,
+} from "@dcl/one-ui";
+import { parseCookies } from "@/core/lib/telemetry/session";
+import { clearDownloadReferrer, parseReferrer, withReferrer } from "@/core/lib/referrer";
+import { installerUrl } from "@/data/lib/download/installers";
+import { installerSelection } from "@/features/download/installers";
+import { useDownloadReferrer } from "@/features/download/useDownloadReferrer";
 import {
   detectDownloadBrowser,
   stepImages,
   type DownloadBrowser,
 } from "@/features/download/steps";
-import {
-  successCopy,
-  type SuccessLocale,
-} from "@/features/download/success-copy";
+import { successCopy } from "@/features/download/success-copy";
+import { publicBase } from "../lib/social-meta";
+import { staticPageMeta } from "../lib/static-page-meta";
 import type { Route } from "./+types/download_success";
-
-const LOCALES = [
-  { code: "en", label: "English" },
-  { code: "es", label: "Español" },
-  { code: "fr", label: "Français" },
-  { code: "zh", label: "中文" },
-  { code: "ko", label: "한국어" },
-  { code: "ja", label: "日本語" },
-];
 
 function linkText(message: string, link: ReactNode) {
   const [before, after = ""] = message.split("{link}");
@@ -39,44 +36,40 @@ function linkText(message: string, link: ReactNode) {
   );
 }
 
-export function meta() {
-  return [
-    {
-      title:
-        "You're almost done — finish installing Decentraland | Decentraland",
-    },
-    { name: "robots", content: "noindex" },
-  ];
+export const handle = { sitesLocalized: true } satisfies SitesLocaleHandle;
+
+// The card follows decentraland.org; the page itself stays out of the index.
+export function meta({ matches }: Route.MetaArgs) {
+  return staticPageMeta("/download_success", publicBase(matches), { noindex: true });
 }
 
 export function loader({ request }: Route.LoaderArgs) {
   const params = new URL(request.url).searchParams;
-  const requested =
-    params.get("lang") ??
-    parseCookies(request.headers.get("cookie")).lang ??
-    "en";
-  const locale: SuccessLocale = Object.hasOwn(successCopy, requested)
-    ? (requested as SuccessLocale)
-    : "en";
+  const locale = sitesLanguage(
+    params.get("lang") ?? parseCookies(request.headers.get("cookie")).lang,
+  ).code;
+  const selection = installerSelection(params);
+  // The installers come from the host the deployment configures; without one there is nothing to start.
+  const url = installerUrl(selection.os, selection.arch);
+  if (!url) throw new Response(null, { status: 404, statusText: "Not Found" });
   return {
-    ...installerSelection(params),
+    ...selection,
+    url,
     locale,
     year: new Date().getUTCFullYear(),
+    queryReferrer: parseReferrer(params.get("referrer")),
   };
 }
 
 export default function DownloadSuccessRoute({
   loaderData,
 }: Route.ComponentProps) {
-  const { os, arch, locale, year } = loaderData;
-  useEffect(() => {
-    document.documentElement.lang = locale;
-  }, [locale]);
+  const { os, url: href, locale, year, queryReferrer } = loaderData;
   const copy = successCopy[locale];
   const success = copy.success;
-  const footer = copy.footer;
-  const href = installerUrl(os, arch);
+  const footer = sitesFooterCopy[locale];
   const navigate = useNavigate();
+  const preference = useContext(SitesLocaleContext);
   const started = useRef<string | null>(null);
   const [browser, setBrowser] = useState<DownloadBrowser>("chrome");
   useEffect(() => {
@@ -84,18 +77,22 @@ export default function DownloadSuccessRoute({
       detectDownloadBrowser(navigator.userAgent, "brave" in navigator),
     );
   }, []);
+  const { referrer, ready } = useDownloadReferrer(queryReferrer);
+  const installer = withReferrer(href, referrer);
   useEffect(() => {
+    if (!ready) return;
     // Locale changes keep this attempt; a different artifact or a new mount starts another.
     const visit = href;
     if (started.current === visit) return;
     started.current = visit;
     const link = document.createElement("a");
-    link.href = href;
+    link.href = installer;
     link.hidden = true;
     document.body.append(link);
     link.click();
     link.remove();
-  }, [href]);
+    clearDownloadReferrer();
+  }, [href, installer, ready]);
   const steps = success.steps[os === "windows" ? "windows" : "macOS"];
   return (
     <>
@@ -111,7 +108,7 @@ export default function DownloadSuccessRoute({
         footerLines={[
           {
             text: (link) => linkText(success.footer_retry, link),
-            link: { label: success.footer_retry_link, href },
+            link: { label: success.footer_retry_link, href: installer },
           },
           {
             text: (link) => linkText(success.footer_help, link),
@@ -168,22 +165,23 @@ export default function DownloadSuccessRoute({
           },
         ]}
         language={{
-          listLabel: "Languages",
-          triggerLabel: (label) => `Change language: ${label}`,
-          locales: LOCALES,
+          triggerLabel: (label) => `${footer.language.change}: ${label}`,
+          locales: SITES_LANGUAGES,
           current: locale,
           onChange: (code) => {
-            document.cookie = `lang=${code}; path=/; max-age=31536000; samesite=lax`;
+            const nextLocale = sitesLanguage(code).code;
+            saveSitesLocale(nextLocale);
+            preference?.onSelect(nextLocale);
             const url = new URL(window.location.href);
-            url.searchParams.set("lang", code);
+            url.searchParams.set("lang", nextLocale);
             void navigate(`${url.pathname}${url.search}`);
           },
         }}
         legal={[
-          { label: "Privacy Policy", href: "/privacy" },
-          { label: "Terms of Use", href: "/terms" },
-          { label: "Content Policy", href: "/content" },
-          { label: "Code of Ethics", href: "/ethics" },
+          { label: footer.legal.privacy, href: "/privacy" },
+          { label: footer.legal.terms, href: "/terms" },
+          { label: footer.legal.content, href: "/content" },
+          { label: footer.legal.ethics, href: "/ethics" },
         ]}
         copyright={`© ${year} Decentraland`}
       />

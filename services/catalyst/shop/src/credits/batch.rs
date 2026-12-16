@@ -10,14 +10,24 @@
 //! our signer holds the role), reserve the charged total under the wallet
 //! lock, sign the contract digest (`digest.rs`), answer the upstream wire.
 //!
-//! Deliberate departures from the pinned handlers (SHOP.md, backend items 3
-//! and 4): a line must name what it buys (a trade, a store item or a NAME);
-//! a bare `usdPriceCents` is refused, since nothing authoritative can be
-//! derived from it; the quote is the server's, a differing `usdPriceCents`
-//! answers 409 `Price changed` instead of being charged; a resale or LAND
-//! line answers 400 with the rule's reason; NAME registration with credits
-//! stays unavailable (503) until an executor that builds the registration on
-//! chain exists (docs/shop/CONTRACTS.md, "NAME credits").
+//! Deliberate departures from the pinned handlers, kept on purpose (#1664):
+//! a line must name what it buys (a trade, a store item or a NAME); a bare
+//! `usdPriceCents` is refused, since nothing authoritative can be derived
+//! from it; the quote is the server's, a differing `usdPriceCents` answers
+//! 409 `Price changed` instead of being charged; a resale or LAND line
+//! answers 400 with the rule's reason; NAME registration with credits stays
+//! unavailable (503) until an executor that builds the registration on chain
+//! exists.
+//!
+//! A request of exactly one line of one unit, on either route, may pay part
+//! of the price with credits (`creditsCents`, whole credits below the quote)
+//! and the rest with the buyer's MANA in the same `useCredits` call. The
+//! price check stays on the whole quote; only the Credits part is reserved,
+//! recorded and settled, and the credit is that part's share of the MANA the
+//! line's sale moves, with no buffer (`policy::partial_credit_cap`), the
+//! bound the guard enforces. A NAME, a bundle, a USD-pegged listing, a
+//! listing not paid in the chain's MANA, a second line or a second unit with
+//! a Credits part answers 400, before anything is reserved or signed.
 
 use std::str::FromStr;
 
@@ -45,9 +55,9 @@ pub const DEFAULT_TTL_SECONDS: u64 = 300;
 pub const DEFAULT_CAP_HEADROOM_PCT: u32 = 100;
 /// Upstream `USD_CREDIT_BUFFER_BPS` default.
 pub const DEFAULT_ORACLE_BUFFER_BPS: u32 = 200;
-/// The unavailable-source name of NAME credits (docs/shop/CONTRACTS.md).
+/// The unavailable-source name of NAME credits (`name_route`).
 pub const NAME_EXECUTOR_SOURCE: &str = "credits-name-executor";
-pub const NAME_EXECUTOR_CONFIGURE: &str = "CREDITS_NAME_EXECUTOR";
+pub const NAME_EXECUTOR_CONFIGURE: &str = super::name_route::CONFIGURE;
 
 /// `CollectionStore` per chain (docs/shop/CONTRACTS.md, "Addresses").
 pub fn collection_store(chain_id: ChainId) -> Option<EvmAddress> {
@@ -68,13 +78,30 @@ pub struct ValidatedLine {
     pub contract_address: Option<String>,
     pub item_id: Option<String>,
     pub registered_name: Option<String>,
+    /// The Credits part of the line's price (`creditsCents`), whole credits
+    /// below `quoted_cents`; the buyer's MANA pays the rest in the same call.
+    /// `None` pays the whole price with credits.
+    pub credits_cents: Option<i64>,
 }
 
-fn is_eth_address(s: &str) -> bool {
-    s.len() == 42 && s.starts_with("0x") && s[2..].bytes().all(|b| b.is_ascii_hexdigit())
-}
+/// What refuses a `creditsCents` that is not a whole number of credits inside the price.
+pub const CREDITS_CENTS_RANGE: &str = "\"creditsCents\" must be a positive whole number of credits (10 cents each) below \"usdPriceCents\"";
+/// What refuses a Credits part on a NAME registration.
+pub const CREDITS_CENTS_NAME: &str = "\"creditsCents\" cannot pay part of a NAME registration";
+/// What refuses a Credits part for more than one unit.
+pub const CREDITS_CENTS_QUANTITY: &str = "\"creditsCents\" pays one unit: \"quantity\" must be 1";
+/// What refuses a Credits part beside other lines.
+pub const CREDITS_CENTS_ALONE: &str =
+    "\"creditsCents\" pays part of one line alone: a request with it holds exactly one line";
+/// What refuses a NAME line beside other lines: its credit is signed only with
+/// its route, so it holds that line alone.
+pub const NAME_ALONE: &str =
+    "a NAME is authorized alone: a request with \"name\" holds exactly one line";
+/// What refuses a Credits part while this node takes none.
+pub const CREDITS_CENTS_OFF: &str = "this node takes no Credits part (\"creditsCents\"): pay the whole price with Credits or with MANA";
 
-/// Upstream `validateCreditLine`, message for message.
+/// Upstream `validateCreditLine`, message for message, then this node's
+/// Credits part (`creditsCents`, with `quantity` 1 at most and no NAME).
 pub fn validate_line(raw: &Value) -> Result<ValidatedLine, String> {
     let quoted = match raw.get("usdPriceCents").and_then(Value::as_i64) {
         Some(c) if c > 0 => c,
@@ -85,7 +112,7 @@ pub fn validate_line(raw: &Value) -> Result<ValidatedLine, String> {
     if contract_address.is_some() || item_id.is_some() {
         let Some(address) = contract_address
             .and_then(Value::as_str)
-            .filter(|s| is_eth_address(s))
+            .filter(|s| crate::types::is_hex_address(s))
         else {
             return Err(
                 "\"contractAddress\" must be a valid address when an item is given".to_string(),
@@ -120,6 +147,23 @@ pub fn validate_line(raw: &Value) -> Result<ValidatedLine, String> {
             }
         },
     };
+    let credits_cents = match raw.get("creditsCents").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => match v.as_i64() {
+            Some(c) if c > 0 && c % UsdCents::CENTS_PER_CREDIT == 0 && c < quoted => Some(c),
+            _ => return Err(CREDITS_CENTS_RANGE.to_string()),
+        },
+    };
+    if credits_cents.is_some() {
+        if registered_name.is_some() {
+            return Err(CREDITS_CENTS_NAME.to_string());
+        }
+        if let Some(quantity) = raw.get("quantity").filter(|v| !v.is_null())
+            && quantity.as_i64() != Some(1)
+        {
+            return Err(CREDITS_CENTS_QUANTITY.to_string());
+        }
+    }
     let charged = UsdCents::new(quoted)
         .charge_for_quote()
         .map(UsdCents::get)
@@ -133,6 +177,7 @@ pub fn validate_line(raw: &Value) -> Result<ValidatedLine, String> {
             .map(|s| s.to_ascii_lowercase()),
         item_id: item_id.and_then(Value::as_str).map(str::to_string),
         registered_name,
+        credits_cents,
     })
 }
 
@@ -158,7 +203,12 @@ pub struct AuthorizedCreditOut {
     #[serde(rename = "expiresAt")]
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub expires_at: i64,
-    pub signature: String,
+    /// The credits signer's signature. A credit holding a NAME line answers
+    /// none here: it is signed only with its route (`name_route`), which
+    /// carries this credit with its signature.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub signature: Option<String>,
     pub contract: String,
 }
 
@@ -229,6 +279,10 @@ pub enum AuthorizeError {
     OperationReused,
     /// 403: a trial (`CREDITS_TRIAL_MODE`) whose buyers don't include the signer.
     NotATrialBuyer,
+    /// 400: a Credits part (`creditsCents`) while this node takes none (`State::credits_mana_split`).
+    CreditsPartOff {
+        index: usize,
+    },
     Api(ApiError),
 }
 
@@ -324,6 +378,25 @@ impl AuthorizeError {
                     extra,
                 )
             }
+            Self::CreditsPartOff { index } => {
+                let mut extra = serde_json::Map::new();
+                extra.insert("index".into(), json!(index));
+                extra.insert("code".into(), json!("credits_mana_split_off"));
+                let reason = format!(
+                    "{CREDITS_CENTS_OFF} ({}-{})",
+                    crate::market::features::APP,
+                    crate::market::features::CREDITS_MANA_SPLIT
+                );
+                envelope(
+                    400,
+                    if single {
+                        reason
+                    } else {
+                        format!("items[{index}]: {reason}")
+                    },
+                    extra,
+                )
+            }
             Self::Api(e) => {
                 let status = e.status().as_u16();
                 let message = if status >= 500 {
@@ -366,6 +439,8 @@ pub fn refusal_code(r: &Refusal) -> &'static str {
         Refusal::GroupTooLarge { .. } | Refusal::EmptyGroup => "group_size",
         Refusal::NegativeDebit { .. } => "negative_debit",
         Refusal::CreditValueTooLarge { .. } => "credit_too_large",
+        Refusal::PartialCreditOutOfRange { .. } => "partial_credit_out_of_range",
+        Refusal::PartialCreditUnavailable { .. } => "partial_credit_unavailable",
         Refusal::SettlementNeedAboveReference { .. } => "settlement_need_above_reference",
         Refusal::UnlistedMarketplace { .. } => "unlisted_marketplace",
     }
@@ -487,6 +562,125 @@ async fn item_lookup(
     }
 }
 
+/// The wallets a trade pays: its `received[].beneficiary` (an unparsable one is skipped;
+/// the chain pays the signer for a zero beneficiary, which the signer check covers).
+pub(crate) fn trade_payees(json: &Value) -> Vec<EvmAddress> {
+    json.get("received")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a.get("beneficiary").and_then(Value::as_str))
+        .filter_map(|b| EvmAddress::parse(&b.to_ascii_lowercase()).ok())
+        .collect()
+}
+
+/// Credits never pay a wallet for its own item: the buyer may not be the
+/// item's creator or the trade's signer, who receive the proceeds.
+fn refuse_own_sale(
+    session: Session,
+    index: usize,
+    seller: EvmAddress,
+) -> Result<(), AuthorizeError> {
+    if pays_buyer(session, seller) {
+        return Err(AuthorizeError::Api(ApiError::forbidden(format!(
+            "items[{index}]: {OWN_SALE}"
+        ))));
+    }
+    Ok(())
+}
+
+/// The refusal of a line that would pay the buyer's own wallet.
+pub(crate) const OWN_SALE: &str = "credits cannot buy an item from the buyer's own wallet";
+
+/// A NAME line's facts: registered on Ethereum through the controller with
+/// MANA, or with credits through dcl-one's NAME executor on the credits chain
+/// (`name_route`), only while this node issues NAME routes. Held, it is taken;
+/// unknown to the names index, incomplete.
+async fn name_facts(
+    state: &State,
+    session: Session,
+    chain_id: ChainId,
+    label: NameLabel,
+) -> Result<Facts, LineError> {
+    let routes = match &state.name_routes {
+        super::name_route::Availability::On(routes) => routes,
+        super::name_route::Availability::Off(why) => {
+            return Err(LineError::Unavailable(format!(
+                "NAME registration with credits is unavailable ({why}); register the NAME with MANA"
+            )));
+        }
+    };
+    if routes.chain_id != chain_id.0 {
+        return Err(LineError::Policy(Refusal::WrongChain {
+            expected: chain_id,
+            got: ChainId(routes.chain_id),
+        }));
+    }
+    let registrar = ContractRef {
+        chain_id: ChainId::ETHEREUM,
+        contract: EvmAddress::new(NAME_REGISTRAR),
+    };
+    let asset = crate::types::AssetId::name(registrar, &label);
+    let token = match state.name_holders.as_ref() {
+        None => Lookup::Unknown,
+        Some(holders) => match holders.is_held(label.as_str()).await {
+            Ok(true) => return Err(LineError::Policy(Refusal::NameTaken { asset })),
+            Ok(false) => Lookup::Absent,
+            Err(why) => {
+                tracing::warn!(error = %why, "the names index cannot say whether a NAME is free");
+                Lookup::Unknown
+            }
+        },
+    };
+    Ok(Facts {
+        session,
+        offer: Offer::NameRegistration {
+            label,
+            registrar,
+            mana_venue: ContractRef {
+                chain_id: ChainId::ETHEREUM,
+                contract: EvmAddress::new(routes.pins.controller),
+            },
+            credits_venue: ContractRef {
+                chain_id,
+                contract: EvmAddress::new(routes.executor),
+            },
+            price: ManaWei::new(super::name_route::route::NAME_PRICE_WEI),
+        },
+        contract: Lookup::Found(ContractRole::NameRegistrar),
+        item: Lookup::Absent,
+        token,
+    })
+}
+
+/// The NAME registrar on Ethereum (`policy_entry::static_role`).
+const NAME_REGISTRAR: Address =
+    alloy_primitives::address!("0x2a187453064356c898cae034eaed119e1663acb8");
+
+/// Why [`name_facts`] gives no facts, before the line's index is known.
+enum LineError {
+    Unavailable(String),
+    Policy(Refusal),
+}
+
+impl LineError {
+    fn at(self, index: usize) -> AuthorizeError {
+        match self {
+            Self::Unavailable(message) => AuthorizeError::Unavailable {
+                source: NAME_EXECUTOR_SOURCE,
+                configure: NAME_EXECUTOR_CONFIGURE,
+                message,
+            },
+            Self::Policy(refusal) => AuthorizeError::Policy { index, refusal },
+        }
+    }
+}
+
+/// Whether paying `payee` pays the signed-in buyer.
+pub(crate) fn pays_buyer(session: Session, payee: EvmAddress) -> bool {
+    matches!(session, Session::Web3 { wallet } | Session::Web2 { account: wallet } if wallet == payee)
+}
+
 /// One line's authoritative facts from the mirrors and the decoded order,
 /// through the rule; `chain_id` is the credits chain this node serves.
 pub(super) async fn derive_line(
@@ -501,22 +695,28 @@ pub(super) async fn derive_line(
     let (facts, record_identity): (Facts, (Option<String>, Option<String>)) = if let Some(label) =
         &v.registered_name
     {
-        let _ = NameLabel::parse(label).map_err(|_| AuthorizeError::Line {
+        let label = NameLabel::parse(label).map_err(|_| AuthorizeError::Line {
             index,
             message: "\"name\" must be 2-15 alphanumeric characters".to_string(),
         })?;
-        return Err(AuthorizeError::Unavailable {
-            source: NAME_EXECUTOR_SOURCE,
-            configure: NAME_EXECUTOR_CONFIGURE,
-            message: "NAME registration with credits is unavailable: no executor builds the registration on chain yet (docs/shop/CONTRACTS.md); register the NAME with MANA".to_string(),
-        });
+        (
+            name_facts(state, session, chain_id, label)
+                .await
+                .map_err(|e| e.at(index))?,
+            (None, None),
+        )
     } else if let Some(trade_id) = &v.trade_id {
         let (trade, trade_type) = match state.pricing.fetch_trade(trade_id).await? {
             TradeLookup::Open(json) => (
-                decode_trade(&json).map_err(|m| AuthorizeError::Line {
-                    index,
-                    message: format!("trade {trade_id} cannot be decoded: {m}"),
-                })?,
+                {
+                    for payee in trade_payees(&json) {
+                        refuse_own_sale(session, index, payee)?;
+                    }
+                    decode_trade(&json).map_err(|m| AuthorizeError::Line {
+                        index,
+                        message: format!("trade {trade_id} cannot be decoded: {m}"),
+                    })?
+                },
                 json.get("type")
                     .and_then(Value::as_str)
                     .unwrap_or_default()
@@ -541,6 +741,7 @@ pub(super) async fn derive_line(
                 got: trade.venue.chain_id,
             }));
         }
+        refuse_own_sale(session, index, trade.signer)?;
         // The coupon the line's purchase offer was priced with, chosen again
         // here by the same server rule: the authorized price is the offer's,
         // and a coupon that ended or was outbid since is a changed price.
@@ -555,6 +756,7 @@ pub(super) async fn derive_line(
             if sent.asset_type == TradeAssetType::CollectionItem {
                 match item_lookup(state, chain_id, sent.contract, sent.value).await? {
                     Lookup::Found((record, _)) => {
+                        refuse_own_sale(session, index, record.creator)?;
                         contract = Lookup::Found(ContractRole::Collection);
                         item = Lookup::Found(record);
                     }
@@ -600,6 +802,7 @@ pub(super) async fn derive_line(
         };
         match item_lookup(state, chain_id, collection, item_id).await? {
             Lookup::Found((record, info)) => {
+                refuse_own_sale(session, index, record.creator)?;
                 if !info.store_mintable {
                     return Err(AuthorizeError::Line {
                         index,
@@ -680,7 +883,8 @@ pub(super) async fn derive_line(
             AssetKind::Name => "name",
             _ => "other",
         },
-        asset_chain_id: asset.chain_id.0 as i64,
+        asset_chain_id: crate::types::chain_id_column(asset.chain_id.0)
+            .map_err(|e| ApiError::Internal(e.to_string()))?,
         asset_contract: asset.contract.to_string(),
         asset_item_id,
         asset_token_id,
@@ -698,10 +902,16 @@ pub(super) async fn derive_line(
 }
 
 /// The whole flow for `lines` on behalf of `signer` (lowercase, from the
-/// verified auth chain); `single` shapes the messages.
+/// verified auth chain); `single` shapes the messages. `metadata` is the
+/// signed auth-chain metadata, read only for a Credits part (below).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per part of the signed request"
+)]
 pub async fn authorize_group(
     state: &State,
     signer: &str,
+    metadata: Option<&str>,
     lines: &[ValidatedLine],
     source: Option<&str>,
     idempotency_key: &str,
@@ -740,11 +950,48 @@ pub async fn authorize_group(
             message: format!("A checkout may hold at most {MAX_LINES_PER_GROUP} items"),
         });
     }
+    // A Credits part is taken only while its rollout is on: refused here, on
+    // either route, before an operation is recovered (a replay of one issued
+    // while it was on included), anything is read, reserved or signed.
+    if !state.credits_mana_split()
+        && let Some(index) = lines.iter().position(|l| l.credits_cents.is_some())
+    {
+        return Err(AuthorizeError::CreditsPartOff { index });
+    }
+    // A Credits part pays one line of one unit, on either route: refused here,
+    // before an operation is recovered or anything is read or reserved.
+    if lines.len() > 1
+        && let Some(index) = lines.iter().position(|l| l.credits_cents.is_some())
+    {
+        return Err(AuthorizeError::Line {
+            index,
+            message: CREDITS_CENTS_ALONE.to_string(),
+        });
+    }
+    // A NAME's credit is signed only with its route, which binds one NAME: it
+    // holds that line alone, refused here before anything is read or reserved.
+    if lines.len() > 1
+        && let Some(index) = lines.iter().position(|l| l.registered_name.is_some())
+    {
+        return Err(AuthorizeError::Line {
+            index,
+            message: NAME_ALONE.to_string(),
+        });
+    }
+    let leg = lines
+        .first()
+        .and_then(|l| l.credits_cents)
+        .map(UsdCents::new);
     let wallet = TreasuryWallet::from_hex(signer_key)
         .map_err(|e| ApiError::Internal(format!("invalid credits signer key: {e}")))?;
     let buyer = EvmAddress::parse(signer)
         .map_err(|_| ApiError::bad_request("Invalid or missing signed-fetch authentication"))?;
-    let chain_id = ChainId(settings.usage.chain_id as u64);
+    let chain_id = ChainId(u64::try_from(settings.usage.chain_id).map_err(|_| {
+        ApiError::Internal(format!(
+            "invalid usage chain id {}",
+            settings.usage.chain_id
+        ))
+    })?);
     let manager = EvmAddress::parse(contract).map_err(|_| {
         ApiError::Internal("CREDITS_MANAGER_CONTRACT is not an address".to_string())
     })?;
@@ -752,19 +999,18 @@ pub async fn authorize_group(
     // A purchase that names itself is recovered from what it reserved, before the
     // index, the gate, the feed, the catalogue or the price is read: those decide
     // whether to issue a new credit, never whether to hand back the one it has.
-    if let Some(digest) = request_digest {
-        if let Some(prior) = state
+    if let Some(digest) = request_digest
+        && let Some(prior) = state
             .credits
             .authorization_for_key(idempotency_key, signer)
             .await?
-        {
-            if prior.request_digest.as_deref() != Some(digest) {
-                return Err(AuthorizeError::OperationReused);
-            }
-            let (issued, lines) =
-                replayed(state, &prior.id, buyer, manager, chain_id, None, "").await?;
-            return credit_out(&wallet, issued, lines, single, signer, true);
+    {
+        if prior.request_digest.as_deref() != Some(digest) {
+            return Err(AuthorizeError::OperationReused);
         }
+        let (issued, lines) =
+            replayed(state, &prior.id, buyer, manager, chain_id, None, "").await?;
+        return credit_out(&wallet, issued, lines, single, signer, true);
     }
 
     // A trial issues new credits only to the buyers it names. This is the one place a new
@@ -798,7 +1044,16 @@ pub async fn authorize_group(
             "oracle rate {mana_usd:?} is not a positive decimal"
         ))
     })?;
-    let session = Session::Web3 { wallet: buyer };
+    // A Credits part is judged on the session the quote that offered it was:
+    // the signed metadata's (`mana::quote::session_of`), so only a signed web3
+    // wallet may pay the rest in MANA (`policy::mana_remainder_allowed`): a
+    // web2 or unstated session is refused, even one the rule lets pay MANA
+    // alone. A whole-price credit keeps the signed address as its session, as
+    // before, so clients that send no metadata keep working.
+    let session = match leg {
+        Some(_) => crate::mana::quote::session_of(Some(signer), metadata),
+        None => Session::Web3 { wallet: buyer },
+    };
 
     let mut derived = Vec::with_capacity(lines.len());
     for (index, v) in lines.iter().enumerate() {
@@ -824,6 +1079,18 @@ pub async fn authorize_group(
         charged_total = charged_total
             .checked_add(d.charged)
             .ok_or_else(|| ApiError::bad_request("the group total overflows"))?;
+    }
+    // The whole quote is what the price check above compared and what the
+    // credit is sized from (the authorization's `quoted_cents`); a Credits
+    // part is what is reserved, charged, echoed and settled. Its line records
+    // the part as quoted and charged: whole credits, so the line keeps
+    // `charged_cents >= quoted_cents` and the lines still sum to the charge.
+    if let Some(leg) = leg {
+        charged_total = leg;
+        for d in &mut derived {
+            d.record.quoted_cents = leg.get();
+            d.record.charged_cents = leg.get();
+        }
     }
     let mut sizing = CreditSizing::new(
         rate,
@@ -862,6 +1129,7 @@ pub async fn authorize_group(
                 chain_id,
                 value,
                 sizing,
+                leg,
             },
         )
     };
@@ -937,7 +1205,11 @@ pub async fn authorize_group(
         tracing::info!(marketplace = %venue.contract.address(), aggregator = %reading.aggregator, block = reading.block, updated_at = reading.updated_at_s, rate = %reading.rate.rate(), "sizing a USD-pegged credit group at its marketplace's feed");
         sizing = sizing.with_settlement_rate(reading.rate);
     }
-    let value = policy::credit_cap(&authoritative, &sizing).map_err(|refusal| match refusal {
+    let sized = match leg {
+        Some(leg) => policy::partial_credit_cap(&authoritative, &sizing, leg),
+        None => policy::credit_cap(&authoritative, &sizing),
+    };
+    let value = sized.map_err(|refusal| match refusal {
         Refusal::SettlementNeedAboveReference { need, reference } => {
             tracing::warn!(need = %need, reference = %reference, "a USD-pegged credit group needs more at its marketplace's feed than its quote allows");
             AuthorizeError::Unavailable {
@@ -950,8 +1222,9 @@ pub async fn authorize_group(
         }
         refusal => policy_refusal(refusal),
     })?;
-    // Defense in depth: the guard recomputes the same `credit_cap` from the
-    // same inputs, so it only fails if the sizing above stops using it.
+    // Defense in depth: the guard recomputes the same cap (the whole price's,
+    // or a Credits part's share of the line's MANA) from the same inputs, so
+    // it only fails if the sizing above stops using it.
     guard(value, sizing).map_err(policy_refusal)?;
     let recorded_rate = sizing.recorded_rate();
 
@@ -960,8 +1233,13 @@ pub async fn authorize_group(
     );
     let salt_hex = bytes32_hex(salt);
     let now = chrono::Utc::now();
-    let expires_at_s = now.timestamp() as u64 + settings.credit_ttl_seconds;
-    let expires_at = chrono::DateTime::from_timestamp(expires_at_s as i64, 0)
+    let expires_at_s = u64::try_from(now.timestamp())
+        .ok()
+        .and_then(|t| t.checked_add(settings.credit_ttl_seconds))
+        .ok_or_else(|| ApiError::Internal("expiry out of range".into()))?;
+    let expires_at = i64::try_from(expires_at_s)
+        .ok()
+        .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
         .ok_or_else(|| ApiError::Internal("expiry out of range".into()))?
         .naive_utc();
     let identity = CreditIdentity {
@@ -977,21 +1255,22 @@ pub async fn authorize_group(
     let group = NewGroup {
         id: &salt_hex,
         address: signer,
-        chain_id: chain_id.0 as i64,
+        chain_id: crate::types::chain_id_column(chain_id.0)
+            .map_err(|e| ApiError::Internal(e.to_string()))?,
         contract: &manager.to_string(),
         credit_hash: &credit_hash,
         quoted_cents: quoted_total.get(),
         charged_cents: charged_total.get(),
         amount_wei: &value.get().to_string(),
         oracle_rate: &recorded_rate.rate().to_string(),
-        oracle_decimals: recorded_rate.decimals() as i16,
+        oracle_decimals: i16::from(recorded_rate.decimals()),
         source,
         expires_at,
         lines: &records,
     };
     let reserved = match state
         .credits
-        .reserve_credit_group(&group, idempotency_key, request_digest)
+        .reserve_credit_group(&group, idempotency_key, request_digest, None)
         .await?
     {
         Ok(reserved) => reserved,
@@ -1071,10 +1350,17 @@ async fn replayed(
         .ok_or_else(|| ApiError::Internal("a replayed authorization has no value".into()))?;
     let identity = CreditIdentity {
         sender: buyer.address(),
-        chain_id: row.chain_id.unwrap_or(chain_id.0 as i64) as u64,
+        chain_id: match row.chain_id {
+            Some(c) => u64::try_from(c).map_err(|_| {
+                ApiError::Internal(format!("a replayed authorization has chain id {c}"))
+            })?,
+            None => chain_id.0,
+        },
         manager: stored_manager,
         value,
-        expires_at: row.expires_at.and_utc().timestamp() as u64,
+        expires_at: u64::try_from(row.expires_at.and_utc().timestamp()).map_err(|_| {
+            ApiError::Internal("a replayed authorization expires before 1970".into())
+        })?,
         salt: B256::from_str(&row.id).map_err(|_| {
             ApiError::Internal("a replayed authorization has a non-bytes32 id".into())
         })?,
@@ -1100,16 +1386,24 @@ fn credit_out(
     replayed: bool,
 ) -> Result<AuthorizeCreditOut, AuthorizeError> {
     let (identity, amount, usd_cents, oracle_rate) = issued;
-    let signature = wallet
-        .sign_credit(&identity)
-        .map_err(|e| ApiError::Internal(format!("credit signing failed: {e}")))?;
+    // A NAME's credit is signed only with its route: nothing spendable leaves here.
+    let signature = if super::authorize::withholds_signature(&issued_lines) {
+        None
+    } else {
+        Some(
+            wallet
+                .sign_credit(&identity)
+                .map_err(|e| ApiError::Internal(format!("credit signing failed: {e}")))?,
+        )
+    };
     tracing::info!(address = %signer, salt = %bytes32_hex(identity.salt), usd_cents, value = %amount, lines = issued_lines.len(), replayed, "authorized a credit");
     Ok(AuthorizeCreditOut {
         credit: AuthorizedCreditOut {
             id: bytes32_hex(identity.salt),
             amount: amount.clone(),
             available_amount: amount.clone(),
-            expires_at: identity.expires_at as i64,
+            expires_at: i64::try_from(identity.expires_at)
+                .map_err(|_| ApiError::Internal("credit expiry is past i64".into()))?,
             signature,
             contract: format!("{:#x}", identity.manager),
         },
@@ -1141,7 +1435,7 @@ fn listed_marketplace(venue: ContractRef) -> bool {
         .is_some_and(|routes| routes.marketplaces.contains(&venue.contract.address()))
 }
 
-fn getrandom_32() -> Option<[u8; 32]> {
+pub(super) fn getrandom_32() -> Option<[u8; 32]> {
     let mut buf = [0u8; 32];
     getrandom::fill(&mut buf).ok()?;
     Some(buf)
@@ -1150,6 +1444,27 @@ fn getrandom_32() -> Option<[u8; 32]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_buyer_cannot_pay_itself_with_credits() {
+        let me = EvmAddress::parse("0x2222222222222222222222222222222222222222").unwrap();
+        let seller = EvmAddress::parse("0x3333333333333333333333333333333333333333").unwrap();
+        let err = refuse_own_sale(Session::Web3 { wallet: me }, 2, me).unwrap_err();
+        assert!(
+            matches!(&err, AuthorizeError::Api(ApiError::Forbidden(m)) if m.starts_with("items[2]")),
+            "got {err:?}"
+        );
+        assert!(refuse_own_sale(Session::Web3 { wallet: me }, 0, seller).is_ok());
+        let trade = json!({ "received": [
+            { "beneficiary": "0x3333333333333333333333333333333333333333" },
+            { "beneficiary": "0x2222222222222222222222222222222222222222" },
+        ] });
+        assert_eq!(
+            trade_payees(&trade),
+            vec![seller, me],
+            "the payee may be the buyer"
+        );
+    }
 
     #[test]
     fn line_validation_is_upstreams_message_for_message() {
@@ -1221,6 +1536,64 @@ mod tests {
         assert_eq!(
             parse_source(Some(&json!("client"))).unwrap(),
             Some("client")
+        );
+    }
+
+    #[test]
+    fn a_credits_part_is_whole_credits_inside_the_price_of_one_unit() {
+        let item = |extra: Value| {
+            let mut body = json!({ "usdPriceCents": 200, "contractAddress": "0x3b5306be0da3202a5e7b00d1acc16a46cd88dfdc", "itemId": "12" });
+            for (k, v) in extra.as_object().unwrap() {
+                body[k] = v.clone();
+            }
+            validate_line(&body)
+        };
+        let ok = item(json!({ "creditsCents": 120 })).unwrap();
+        assert_eq!(
+            (ok.quoted_cents, ok.charged_cents, ok.credits_cents),
+            (200, 200, Some(120))
+        );
+        assert_eq!(item(json!({})).unwrap().credits_cents, None);
+        assert_eq!(
+            item(json!({ "creditsCents": null })).unwrap().credits_cents,
+            None
+        );
+        assert_eq!(
+            item(json!({ "creditsCents": 120, "quantity": 1 }))
+                .unwrap()
+                .credits_cents,
+            Some(120)
+        );
+        for leg in [
+            json!(0),
+            json!(-10),
+            json!(125),
+            json!(200),
+            json!(210),
+            json!(12.5),
+            json!("120"),
+        ] {
+            assert_eq!(
+                item(json!({ "creditsCents": leg })).unwrap_err(),
+                CREDITS_CENTS_RANGE,
+                "{leg}"
+            );
+        }
+        for quantity in [json!(2), json!(0), json!("1")] {
+            assert_eq!(
+                item(json!({ "creditsCents": 120, "quantity": quantity })).unwrap_err(),
+                CREDITS_CENTS_QUANTITY,
+                "{quantity}"
+            );
+        }
+        assert!(
+            item(json!({ "quantity": 2 })).is_ok(),
+            "a whole-price line keeps ignoring a quantity"
+        );
+        assert_eq!(
+            validate_line(&json!({ "usdPriceCents": 500, "name": "mauri", "creditsCents": 100 }))
+                .unwrap_err(),
+            CREDITS_CENTS_NAME
         );
     }
 

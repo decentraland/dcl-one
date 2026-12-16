@@ -1,0 +1,54 @@
+.ui-designer-nodetree {
+  padding: var(--uid-space-1) 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  font-size: 12px;
+}
+
+/* Row geometry, colours and the selected/hover fills come from the entity-row
+   rules in Tree.css; this file adds what only the node tree has. */
+.ui-designer-nodetree .selectable-area > svg {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  color: var(--palette-neutral-gray4);
+}
+
+/* A platform-variant branch for the device that isn't being edited: still listed
+   (clicking it switches device) but visibly not the live one. */
+.ui-designer-tree-branch.inactive {
+  color: var(--sub-text);
+  opacity: 0.55;
+}
+
+/* A hidden node's name and type icon fade to White 40. */
+.ui-designer-nodetree .selectable-area:has(.action-area.is-hidden),
+.ui-designer-nodetree .selectable-area:has(.action-area.is-hidden) > svg {
+  color: var(--palette-whiteTransparent-blurry);
+}
+
+/* The lock / visibility / delete controls: 16px boxes 8px apart. Each button is
+   a 24px hit area painting a 16px fill (`.ui-designer-compact`), so the
+   buttons themselves sit flush. */
+.ui-designer-nodetree .Tree .action-area {
+  column-gap: 0;
+  margin-right: -4px;
+}
+
+.ui-designer-nodetree .action-area .action-button[aria-pressed="true"] {
+  visibility: visible;
+}
+
+/* A locked or hidden toggle shows its glyph only, like a resting one; the
+   pressed fill would read as a selection inside the selected row. */
+.ui-designer-nodetree .Tree .action-area .action-button {
+  --ui-designer-ctl-fg: var(--palette-neutral-gray4);
+  --ui-designer-ctl-fill: transparent;
+  --ui-designer-ctl-edge: transparent;
+}
+
+.ui-designer-nodetree .Tree .action-area .action-button:hover {
+  --ui-designer-ctl-fg: var(--palette-neutral-softWhite);
+  --ui-designer-ctl-fill: var(--white-10);
+}

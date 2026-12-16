@@ -2,10 +2,9 @@
 //! replayed against the Segment webhooks router as `serve` mounts it
 //! (`social::segment_webhooks::router` behind `social::writes::guard`, nested
 //! under `/events-notifier`): each entry's body is signed as Segment signs it,
-//! sent, and its answer and effect (the `social.client_events` row, the
-//! onboarding checkpoint) compared; `known_gaps.json` ratchets the recorded
-//! differences. Needs CATALYST_TEST_DATABASE_URL; one scratch database for
-//! the file, the tables truncated and the onboarding state fresh per entry.
+//! sent, and its answer and `social.client_events` row compared.
+//! `known_gaps.json` ratchets the recorded differences. Needs CATALYST_TEST_DATABASE_URL; one scratch database for
+//! the file, its `social.client_events` truncated per entry.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -21,13 +20,11 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 
 use catalyst::auth::Wallet;
-use catalyst::explore::api::onboarding::{CheckpointRequest, OnboardingState};
 use catalyst::shared::segment_signature;
 use catalyst::social::segment_webhooks::{self, Settings, State};
 use catalyst::social::writes;
 
-#[path = "support/db.rs"]
-mod db;
+use crate::db;
 
 const SIGNING_KEY: &[u8] = b"fixture-signing-key";
 const PREFIX: &str = "/events-notifier";
@@ -90,9 +87,6 @@ struct Harness {
     signing_key: Option<bool>,
     #[serde(default)]
     repeat: Option<u32>,
-    /// A checkpoint body recorded before the request.
-    #[serde(default)]
-    seed_checkpoint: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -111,9 +105,6 @@ struct Effect {
     /// A subset of the stored row's columns (`metadata` compared as a subset too).
     #[serde(default)]
     row: Option<Value>,
-    /// `{user, checkpoint, recorded: false}` or a subset of the recorded state.
-    #[serde(default)]
-    checkpoint: Option<Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -171,16 +162,10 @@ fn load_known_gaps() -> BTreeMap<String, String> {
 /// it published broken or unverified, and the writes it keyed on a wallet
 /// before any proof of it. Checked like every other entry, never a known
 /// gap: a failure is a regression.
-const ACCEPTED_ENTRIES: [&str; 11] = [
+const ACCEPTED_ENTRIES: [&str; 5] = [
     "forward.expired_chain",
     "forward.no_received_at",
     "forward.no_message_id",
-    "forward.otp.reached",
-    "forward.otp.reached_bound",
-    "forward.otp.unverified",
-    "checkpoint.string_id",
-    "checkpoint.full",
-    "checkpoint.completed",
     "forward-web.no_traits",
     "forward-web.no_page",
 ];
@@ -342,7 +327,6 @@ fn subset(expected: &Value, actual: &Value, path: &str, out: &mut Vec<String>) {
 struct Effects {
     rows: i64,
     row: Option<Value>,
-    onboarding: Arc<OnboardingState>,
 }
 
 fn compare_effects(entry: &Entry, identity: Option<&Identity>, effects: &Effects) -> Vec<String> {
@@ -356,30 +340,6 @@ fn compare_effects(entry: &Entry, identity: Option<&Identity>, effects: &Effects
         match &effects.row {
             Some(row) => subset(&substitute(expected, identity), row, "row", &mut out),
             None => out.push("row missing".into()),
-        }
-    }
-    if let Some(expected) = &entry.effect.checkpoint {
-        let expected = substitute(expected, identity);
-        let user = expected["user"].as_str().unwrap_or_default();
-        let checkpoint = expected["checkpoint"].as_i64().unwrap_or_default();
-        let state = effects.onboarding.checkpoint_state(user, checkpoint);
-        if expected.get("recorded") == Some(&json!(false)) {
-            if let Some(state) = state {
-                out.push(format!(
-                    "checkpoint {checkpoint} of {user} recorded: {}",
-                    json!(state)
-                ));
-            }
-        } else {
-            match state {
-                Some(state) => {
-                    let mut wanted = expected.clone();
-                    wanted.as_object_mut().unwrap().remove("user");
-                    wanted.as_object_mut().unwrap().remove("checkpoint");
-                    subset(&wanted, &json!(state), "checkpoint", &mut out);
-                }
-                None => out.push(format!("checkpoint {checkpoint} of {user} not recorded")),
-            }
         }
     }
     out
@@ -410,17 +370,6 @@ async fn run_entry(entry: &Entry, pool: &PgPool) -> Outcome {
         Some(Err(reason)) => return Outcome::Invalid(reason),
         None => None,
     };
-    let onboarding = Arc::new(OnboardingState::default());
-    if let Some(seed) = &harness.seed_checkpoint {
-        let seed: CheckpointRequest =
-            match serde_json::from_value(substitute(seed, identity.as_ref())) {
-                Ok(seed) => seed,
-                Err(e) => return Outcome::Invalid(format!("seed_checkpoint: {e}")),
-            };
-        if let Err(e) = onboarding.record_checkpoint(seed) {
-            return Outcome::Invalid(format!("seed_checkpoint refused: {e}"));
-        }
-    }
     let settings = Settings {
         signing_key: (harness.signing_key != Some(false))
             .then(|| String::from_utf8(SIGNING_KEY.to_vec()).unwrap()),
@@ -430,7 +379,7 @@ async fn run_entry(entry: &Entry, pool: &PgPool) -> Outcome {
         web_project_id: WEB_PROJECT_ID.to_string(),
         retention: Duration::from_secs(30 * 24 * 3600),
     };
-    let state = Arc::new(State::new(pool.clone(), settings, onboarding.clone()));
+    let state = Arc::new(State::new(pool.clone(), settings));
     let router = Router::new().nest(
         PREFIX,
         writes::guard(
@@ -486,11 +435,7 @@ async fn run_entry(entry: &Entry, pool: &PgPool) -> Outcome {
     diffs.extend(compare_effects(
         entry,
         identity.as_ref(),
-        &Effects {
-            rows,
-            row,
-            onboarding,
-        },
+        &Effects { rows, row },
     ));
     if diffs.is_empty() {
         Outcome::Pass
@@ -679,4 +624,34 @@ async fn segment_webhooks_match_the_notifier_fixtures_except_the_known_gaps() {
             "known gaps whose observed difference changed (CHANGED above); check none got worse, then refresh with NOTIFIER_PARITY_WRITE_GAPS=1: {changed:#?}"
         );
     }
+}
+
+#[tokio::test]
+async fn retired_onboarding_ingress_does_not_accept_checkpoints() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://nobody@127.0.0.1:1/nowhere")
+        .unwrap();
+    let settings = Settings {
+        signing_key: Some(String::from_utf8(SIGNING_KEY.to_vec()).unwrap()),
+        ..Default::default()
+    };
+    let state = Arc::new(State::new(pool, settings));
+    let app = Router::new().nest(PREFIX, segment_webhooks::router(state));
+    let body = br#"{"event":"otp_verification_success","properties":{"email":"user@example.com"}}"#
+        .to_vec();
+    let signature = segment_signature::sign(SIGNING_KEY, &body);
+    let headers = [("x-signature", signature.as_str())];
+    let (status, _) = send(
+        &app,
+        "/events-notifier/forward-onboarding-checkpoint",
+        body.clone(),
+        &headers,
+    )
+    .await;
+    assert_eq!(status, 404);
+    let (status, _) = send(&app, "/events-notifier/forward", body, &headers).await;
+    assert_eq!(
+        status, 400,
+        "an OTP event has no supported event type or storage side effect"
+    );
 }
