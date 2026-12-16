@@ -220,6 +220,20 @@ describe("useEthereumPurchase", () => {
       expect(chain.sent).toHaveLength(1);
     });
 
+    it("should say that it waits for another purchase of the account, and review once that one ended", async () => {
+      const { env } = paying();
+      const hash = `0x${"02".repeat(32)}`;
+      env.records.write(wallet.account, [{ purchase: `${TEST_CHAIN}:name:another`, step: "buy", attempt: "a1", hash: hash as Hex, nonce: 4, maxFee: "1", sentAt: env.now() }]);
+      chain.known.add(hash);
+      const { result } = renderHook(() => useEthereumPurchase(NAME, env), { wrapper });
+      await waitFor(() => expect(result.current.waitsForAnother).toBe(true));
+      expect(result.current).toMatchObject({ review: null, send: null });
+      chain.receipts.set(hash, { status: 1, gasUsed: 1n, price: 1n, block: chain.block });
+      act(() => result.current.refresh());
+      await waitFor(() => expect(result.current.review).not.toBeNull());
+      expect(result.current.waitsForAnother).toBe(false);
+    });
+
     it("should offer a new try over a step the network never got", async () => {
       const { env } = paying();
       env.records.write(wallet.account, [{ purchase: `${TEST_CHAIN}:name:juanito`, step: "buy", attempt: "a1", hash: `0x${"01".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: env.now() - 16 * 60 * 1000 }]);

@@ -78,8 +78,11 @@ type Plan = {
   ethBalance: bigint | null;
 };
 
-/** A review's plan, why there is none (`ended`), or `unknown` when something it needs can't be read. */
-type Planned = { kind: "plan"; plan: Plan; funds: ShopEthereumFunds } | { kind: "ended"; cause: ShopEthereumRefusal | null; funds: ShopEthereumFunds } | { kind: "unknown"; funds: ShopEthereumFunds };
+/**
+ * A review's plan, why there is none (`ended`; `behind` another purchase that is on its way), or `unknown` when something
+ * it needs can't be read.
+ */
+type Planned = { kind: "plan"; plan: Plan; funds: ShopEthereumFunds } | { kind: "ended"; cause: ShopEthereumRefusal | null; funds: ShopEthereumFunds } | { kind: "behind" | "unknown"; funds: ShopEthereumFunds };
 
 type Step = { step: SendStep; state: ShopEthereumSentStep["state"]; fee?: bigint; hash?: Hex };
 
@@ -95,6 +98,11 @@ export type PurchaseView = {
    * doesn't read), so nothing can be sent from it: the account has to free it up or use another one.
    */
   historyBlocked: boolean;
+  /**
+   * Another purchase of the account is on its way, and this one can't be reviewed or sent until that one ends: it may spend
+   * the MANA, or the allowance, this one counts on.
+   */
+  waitsForAnother: boolean;
   mustStayOpen: boolean;
   busy: boolean;
 };
@@ -115,7 +123,7 @@ export type PurchaseDeps = {
   signedIn: () => boolean;
 };
 
-export const IDLE: PurchaseView = { funds: "checking", review: null, send: null, txUrlHash: null, replaceable: false, historyBlocked: false, mustStayOpen: false, busy: false };
+export const IDLE: PurchaseView = { funds: "checking", review: null, send: null, txUrlHash: null, replaceable: false, historyBlocked: false, waitsForAnother: false, mustStayOpen: false, busy: false };
 
 const UNKNOWN_FUNDS: ShopEthereumFunds = { mana: { needed: 0n, balance: null }, eth: null };
 
@@ -209,12 +217,12 @@ export class EthereumPurchaseStore {
       if (found) return;
       if (kept) return this.unsure();
     }
-    this.set({ busy: true, funds: "checking", review: null, replaceable: false, historyBlocked: !this.readable() });
+    this.set({ busy: true, funds: "checking", review: null, replaceable: false, historyBlocked: !this.readable(), waitsForAnother: false });
     const result = await this.latestPlan();
     this.plan = result.kind === "plan" ? result.plan : null;
     if (result.kind === "plan") this.set({ funds: result.funds, review: result.plan.review, send: null });
     else if (result.kind === "ended") this.set({ funds: result.funds, review: null, send: { kind: "failed", reason: "rejected", ...(result.cause ? { cause: result.cause } : {}), steps: [] } });
-    else this.set({ funds: result.funds, review: null });
+    else this.set({ funds: result.funds, review: null, waitsForAnother: result.kind === "behind" });
     this.set({ busy: false });
   };
 
@@ -297,10 +305,30 @@ export class EthereumPurchaseStore {
     return this.purchase.kind === "legacy" && /^\d+$/.test(this.purchase.order.price) ? BigInt(this.purchase.order.price) : 0n;
   }
 
-  /** The head, no older than this purchase's last mined step; null when no node answers one. */
+  /** The head, no older than the account's last mined step; null when no node answers one. */
   private head(): Promise<bigint | null> {
     const { account, chainId, records, sleep } = this.deps;
-    return headAtLeast(chainId, minedFloor(records.show(account), this.key), sleep);
+    return headAtLeast(chainId, minedFloor(records.show(account), chainId), sleep);
+  }
+
+  /** The account's records, with what the chain says of the unresolved ones read again and kept. A failed read keeps them. */
+  private async resolved(): Promise<readonly SendRecord[]> {
+    const { account, chainId, now, records } = this.deps;
+    const kept = records.show(account);
+    const all = await resolveRecords(chainId, account, kept, now()).catch(() => kept);
+    if (all !== kept) await this.keep(all.filter((r, i) => r !== kept[i]));
+    return all;
+  }
+
+  /** Whether another purchase of the account has a step that goes before this one's, or may be reaching the network. */
+  private async behindAnother(): Promise<boolean> {
+    const { account, chainId, now, records } = this.deps;
+    const another = (of: readonly SendRecord[]) => of.some((r) => unresolved(r) && r.purchase !== this.key);
+    if (!another(records.show(account))) return false;
+    const all = await this.resolved();
+    if (!another(all)) return false;
+    const { kind } = await nonceFor(chainId, account, all, this.key, now());
+    return kind === "behind" || kind === "reaching";
   }
 
   /** The account's ETH now, after what its mined steps paid; null when it can't be read. */
@@ -317,6 +345,7 @@ export class EthereumPurchaseStore {
   /** Reads what `purchase` needs: the one object given, as the page may pass a newer one meanwhile. */
   private async makePlan(purchase: EthereumPurchase): Promise<Planned> {
     const { chainId, account } = this.deps;
+    if (await this.behindAnother()) return { kind: "behind", funds: UNKNOWN_FUNDS };
     const venue = venueOf(purchase, account, chainId);
     const unknown = (needed: bigint) => ({ kind: "unknown" as const, funds: { mana: { needed, balance: null }, eth: null } });
     if (!venue) return unknown(0n);
@@ -420,6 +449,7 @@ export class EthereumPurchaseStore {
           return moved ? this.feeMoved(intent, moved) : this.fail("rejected", null);
         }
         if (e instanceof SendRefusedError && e.reason === "storage") this.set({ historyBlocked: true });
+        if (e instanceof SendRefusedError && e.reason === "behind") this.set({ waitsForAnother: true });
         return this.fail("rejected", e instanceof SendRefusedError ? e.cause : null);
       }
       // So that a reload shows the price that was confirmed, whatever it would be quoted at then.
@@ -593,10 +623,8 @@ export class EthereumPurchaseStore {
    */
   private async fromRecords(mine: () => boolean, within = SETTLED_RECENT_MS): Promise<boolean> {
     const { account, chainId } = this.deps;
-    const kept = this.deps.records.show(account);
-    if (!recordsOf(kept, this.key).some((r) => r.outcome !== "refused")) return false;
-    const all = await resolveRecords(chainId, account, kept, this.deps.now()).catch(() => kept);
-    if (all !== kept) await this.keep(all.filter((r, i) => r !== kept[i]));
+    if (!recordsOf(this.deps.records.show(account), this.key).some((r) => r.outcome !== "refused")) return false;
+    const all = await this.resolved();
     const sent = recordsOf(all, this.key).filter((r) => r.outcome !== "refused");
     const { attempt } = sent[sent.length - 1]!;
     const nonces = new Set(sent.filter((r) => r.attempt === attempt).map((r) => r.nonce));

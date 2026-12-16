@@ -177,10 +177,10 @@ export function notePrice(store: RecordStore, account: string, hash: Hex, price:
   if (records.some((r) => r.hash === hash)) store.write(account, records.map((r) => (r.hash === hash ? { ...r, price: price.toString() } : r)));
 }
 
-/** The newest block a step of `purchase` succeeded in, from any confirmation: what is read next must be there or past it. */
-export function minedFloor(records: readonly SendRecord[], purchase: string): bigint {
+/** The newest block a step of the account succeeded in, of any purchase: what is read next must be there or past it. */
+export function minedFloor(records: readonly SendRecord[], chainId: EthereumChainId): bigint {
   return records.reduce((newest, r) => {
-    const block = r.purchase === purchase && r.outcome === "success" && r.block !== undefined ? BigInt(r.block) : 0n;
+    const block = onChain(r, chainId) && r.outcome === "success" && r.block !== undefined ? BigInt(r.block) : 0n;
     return block > newest ? block : newest;
   }, 0n);
 }
