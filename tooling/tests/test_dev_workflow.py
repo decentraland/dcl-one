@@ -742,8 +742,10 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertEqual(len(selected), 4)
         for app, command in [('play', 'bevy-explorer/src/play test'), ('play', 'bevy-explorer/src/play test:browser'),
                              ('sites', 'sites test'),
-                             ('sites', 'sites test:browser')]:
-            step = next(step for step in selected if f'pnpm --dir apps/{command}\n' in step)
+                             ('play', 'sites test:browser')]:
+            matches = [step for step in steps if f'pnpm --dir apps/{command}\n' in step]
+            self.assertEqual(len(matches), 1, command)
+            step, = matches
             self.assertIn(f"if: matrix.app == '{app}' && needs.changes.outputs.web-units != 'false'", step)
         # The /play web host's types (and library/shop's and library/web-core's) are checked in the play leg.
         for package, app in (('bevy-explorer/src/play', 'play'), ('sites', 'sites')):

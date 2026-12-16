@@ -777,8 +777,8 @@ impl<'a> Backfill<'a> {
     }
 }
 
-// Both the read fence and the conditional write bind generation and chain
-// immediately after the cursor key. A NULL chain must never admit an owner.
+// Bind $1 indexer, $2 network, $3 owner generation, $4 chain ID in every
+// statement using this fence. A NULL chain must never admit an owner.
 macro_rules! owner_fence {
     () => {
         "owner_generation = $3 AND chain_id = $4 AND quarantine_reason IS NULL"
@@ -791,22 +791,26 @@ impl Owner {
     /// in quarantine. Take this lock before writing projection tables
     /// covered by the publication trigger.
     pub async fn check(&self, conn: &mut PgConnection) -> anyhow::Result<()> {
-        self.verify(conn, true).await
+        self.verify(conn, true).await.map(|_| ())
     }
 
     // Only transactions that will write need a row lock.
-    async fn verify(&self, conn: &mut PgConnection, lock: bool) -> anyhow::Result<()> {
+    async fn verify(&self, conn: &mut PgConnection, lock: bool) -> anyhow::Result<i64> {
         macro_rules! select_owner {
             ($suffix:literal) => {
-                concat!("SELECT (", owner_fence!(), ") IS TRUE, owner_generation, chain_id, quarantine_reason FROM shop.chain_cursor WHERE indexer = $1 AND network = $2", $suffix)
+                concat!(
+                    "SELECT (",
+                    owner_fence!(),
+                    ") IS TRUE, owner_generation, chain_id, quarantine_reason, last_block ",
+                    "FROM shop.chain_cursor WHERE indexer = $1 AND network = $2",
+                    $suffix
+                )
             };
         }
-        let statement = if lock {
-            select_owner!(" FOR UPDATE")
-        } else {
-            select_owner!("")
-        };
-        let row: Option<(bool, i64, Option<i64>, Option<String>)> = sqlx::query_as(statement)
+        const READ: &str = select_owner!("");
+        const LOCK: &str = select_owner!(" FOR UPDATE");
+        type Status = (bool, i64, Option<i64>, Option<String>, i64);
+        let row: Option<Status> = sqlx::query_as(if lock { LOCK } else { READ })
             .bind(self.indexer)
             .bind(self.net.db_name())
             .bind(self.generation)
@@ -815,13 +819,13 @@ impl Owner {
             .await?;
         let reason = match row {
             None => "its cursor row is gone".to_string(),
-            Some((true, ..)) => return Ok(()),
-            Some((_, generation, _, _)) if generation != self.generation => format!(
+            Some((true, .., block)) => return Ok(block),
+            Some((_, generation, ..)) if generation != self.generation => format!(
                 "another job took it (generation {generation}; this job holds {})",
                 self.generation
             ),
-            Some((_, _, _, Some(why))) => format!("it is in quarantine ({why})"),
-            Some((_, _, chain, None)) => {
+            Some((_, _, _, Some(why), _)) => format!("it is in quarantine ({why})"),
+            Some((_, _, chain, None, _)) => {
                 format!("it is bound to chain {chain:?}, not {}", self.chain_id)
             }
         };
@@ -1232,7 +1236,11 @@ pub async fn record_fold(pool: &PgPool, owner: &Owner, block: i64) -> anyhow::Re
         // A moved cursor is harmless. A lost generation must still
         // invalidate the supervisor's cached claim.
         let mut conn = pool.acquire().await?;
-        owner.check(&mut conn).await?;
+        let current = owner.verify(&mut conn, true).await?;
+        anyhow::ensure!(
+            current != block,
+            "fold record missed the current cursor at block {block}"
+        );
     }
     Ok(())
 }
@@ -1279,7 +1287,25 @@ pub async fn mark_folded(
     }
     owner.check(&mut tx).await?;
     tx.commit().await?;
+    // An empty range can advance evidence another projection was waiting
+    // for, or the published clock used by rentals and tip expiry.
+    if published && let Some(topic) = publication_topic(owner.indexer, owner.net) {
+        crate::jobs::notify(pool, topic).await;
+    }
     Ok(published)
+}
+
+fn publication_topic(indexer: &str, net: ChainNet) -> Option<&'static str> {
+    use crate::shared::notifications::wake;
+    match (indexer, net) {
+        (INDEXER_NFT, ChainNet::Matic) => Some(wake::NFT),
+        (INDEXER_SALES, ChainNet::Matic) => Some(wake::SALES),
+        (INDEXER_TRADE_EVENTS, _) => Some(wake::TRADES),
+        (INDEXER_MANA, ChainNet::Matic) => Some(wake::TIPS),
+        (crate::rentals::index::INDEXER_RENTALS, ChainNet::Ethereum) => Some(wake::RENTALS),
+        (INDEXER_COLLECTIONS, _) => Some(wake::CATALOGUE),
+        _ => None,
+    }
 }
 
 /// Withdraws the publish of the row still at `block`: a fold that may not
@@ -3332,6 +3358,32 @@ pub(crate) async fn test_owner(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn publication_wakes_only_consumers_of_that_chain() {
+        use super::{
+            ChainNet::{Ethereum, Matic},
+            INDEXER_COMMITTEE, INDEXER_MANA, INDEXER_NFT, INDEXER_SALES, INDEXER_TRADE_EVENTS,
+            publication_topic,
+        };
+        use crate::shared::notifications::wake;
+        for (indexer, net, topic) in [
+            (INDEXER_NFT, Matic, Some(wake::NFT)),
+            (INDEXER_SALES, Matic, Some(wake::SALES)),
+            (INDEXER_MANA, Matic, Some(wake::TIPS)),
+            (INDEXER_TRADE_EVENTS, Matic, Some(wake::TRADES)),
+            (INDEXER_TRADE_EVENTS, Ethereum, Some(wake::TRADES)),
+            (
+                crate::rentals::index::INDEXER_RENTALS,
+                Ethereum,
+                Some(wake::RENTALS),
+            ),
+            (INDEXER_NFT, Ethereum, None),
+            (INDEXER_COMMITTEE, Matic, None),
+        ] {
+            assert_eq!(publication_topic(indexer, net), topic);
+        }
+    }
+
     #[tokio::test]
     async fn only_an_incremental_fold_without_events_or_repairs_is_idle() {
         use super::{FoldPlan, FoldRange};

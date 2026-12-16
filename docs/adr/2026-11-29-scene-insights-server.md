@@ -33,6 +33,9 @@ no database or LiveKit credentials.
   `x,y`. Probes are `/health/live` and `/health/ready`, on a listener of their own, so the API
   port is open to the gateway alone; ready also needs the node's content `/status`. The gateway
   routes `/multiplayer-scenes-insights-service/` (and that host) to it with the prefix stripped.
+  Prometheus scrapes `/metrics` on the probe listener. Service telemetry uses operation names and
+  route templates so the series count stays independent of the number of scenes and wallets.
+  Creator queries remain on the signed API routes.
 - **Errors and caching.** Every error, unknown routes and methods included, is `{"error": reason}`:
   400, 401, 403, 404, 405, 422 for a result too large to read, 429 for the caller's own limits and
   503 for the server's (both with `Retry-After`), and 504 for a query out of time. Every answer is
@@ -100,8 +103,10 @@ no database or LiveKit credentials.
 - **Levels** come from OpenTelemetry severity numbers: 1-8 debug, 9-12 info, 13-16 warn and 17 or
   more error. The severity text is used when the number is unset. Sources other than `scene`,
   `engine` and `stderr` read as `unknown`. A missing event id reads as `""`.
-- **Sums** are read as delta points: a bucket's `sum` is the total of its points, and `rate` is
-  that total divided by the step. `metrics` lists only `dcl.scene.<group>.<field>` names.
+- **Metric names and series** include samples from `from` up to but excluding `to`. The catalog lists
+  only `dcl.scene.<group>.<field>` names. Gauge averages give each execution with samples in the bucket
+  equal weight. The maximum is the largest sample across executions. Sums include only delta points.
+  The rate divides their total by the full step because each delta covers a window ending at its timestamp.
 - **`instanceId`** is the stored `service.instance.id` (the scene pod's name), returned unchanged.
 - **Ranges.** `to` is capped at now. A range longer than 7 days is refused, and `from` is clamped
   to the retention start. When omitted, the defaults are 1 hour for logs and series and 24 hours

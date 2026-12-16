@@ -11,7 +11,7 @@ import { KIT, kitNode } from "./kit";
 // Credits amount's visible figure, which is aria-hidden, on its own.
 
 /** A Credits amount's visible figure: the aria-hidden number beside its coin, which is aria-hidden too. */
-const figure = (amount: HTMLElement) => amount.querySelector(':scope span[aria-hidden="true"]')?.textContent ?? null;
+const figure = (amount: HTMLElement) => amount.querySelector('span[aria-hidden="true"]')?.textContent ?? null;
 
 describe("the checkout kit's capture views", () => {
   it.each(KIT.map((view) => view.id))("should draw %s in the kit's dialog with no host providers", (id) => {
@@ -32,16 +32,17 @@ describe("the checkout kit's capture views", () => {
   });
 
   it.each([
-    ["shop/kit/head-credits", "My Credits Balance:1,250 Credits", "1,250"],
-    ["shop/kit/head-zero", "My Credits Balance:0 Credits", "0"],
-    ["shop/kit/head-unavailable", "My Credits Balance:—", null],
-    ["shop/kit/head-mana-ethereum", "My MANA Balance:12.5", null],
-    ["shop/kit/head-mana-polygon", "My MANA Balance:12.5", null],
-    ["shop/kit/head-mana-unavailable", "My MANA Balance:—", null],
-  ])("should draw exactly the balance of %s, label and value", (id, balance, visible) => {
+    ["shop/kit/head-credits", "My Credits Balance:1,250 Credits", "1,250", null],
+    ["shop/kit/head-zero", "My Credits Balance:0 Credits", "0", null],
+    ["shop/kit/head-unavailable", "My Credits Balance:—", null, null],
+    ["shop/kit/head-mana-ethereum", "My MANA Balance:12.5", null, "ethereum"],
+    ["shop/kit/head-mana-polygon", "My MANA Balance:12.5", null, "polygon"],
+    ["shop/kit/head-mana-unavailable", "My MANA Balance:—", null, "ethereum"],
+  ])("should draw exactly the balance of %s, label and value, with its network's mark", (id, balance, visible, network) => {
     render(kitNode(id));
     const head = screen.getByTestId("kit-balance");
     expect(textWithoutHidden(head)).toBe(balance);
     expect(figure(head)).toBe(visible);
+    expect([...head.querySelectorAll("[data-network]")].map((mark) => mark.getAttribute("data-network"))).toEqual(network ? [network] : []);
   });
 });
