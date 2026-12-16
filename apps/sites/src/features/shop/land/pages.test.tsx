@@ -990,15 +990,27 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
       expect(within(dialog).getByText(/with a point for decimals, such as 2\.5/)).toBeInTheDocument();
       expect(within(dialog).getByRole("button", { name: "List for rent" })).toBeDisabled();
     }
-    fireEvent.change(within(dialog).getByLabelText(/Price per day/), { target: { value: "25" } });
+    // Pasted as a person does, so a limit on the field's length would cut it: neither one may lose its end.
+    const user = userEvent.setup();
+    const paste = async (text: string) => {
+      const field = within(dialog).getByLabelText(/Price per day/);
+      await user.clear(field);
+      await user.click(field);
+      await user.paste(text);
+      expect(field).toHaveValue(text);
+    };
+    await paste("1.000000000000000000,50");
+    expect(within(dialog).getByRole("button", { name: "List for rent" })).toBeDisabled();
+    await paste("12.123456789123456789");
     expect(within(dialog).queryByText(/with a point for decimals/)).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "List for rent" }));
     const confirmation = await screen.findByRole("dialog", { name: "Confirm Listing" });
     fireEvent.click(within(confirmation).getByRole("button", { name: "Confirm" }));
     expect(await screen.findByText("Parcel 12,-4 is listed for rent.")).toBeInTheDocument();
     const post = client.requests.find((r) => r.method === "POST")!;
-    expect(JSON.parse(post.body!).periods).toEqual([{ minDays: 30, maxDays: 30, pricePerDay: (25n * MANA).toString() }]);
+    expect(JSON.parse(post.body!).periods).toEqual([{ minDays: 30, maxDays: 30, pricePerDay: "12123456789123456789" }]);
     expect(wallet.signed).toHaveLength(1);
+    expect(JSON.stringify(wallet.signed[0])).toContain('"pricePerDay":["12123456789123456789"]');
   });
 
   it("asks for the Rentals operator approval before the listing form", async () => {
@@ -1076,7 +1088,7 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     renderRent("web3", renting(), { wallet });
     fireEvent.click(await screen.findByRole("radio", { name: "7 days" }));
     fireEvent.click(await enabledButton("Rent"));
-    for (const other of ["13", "14,0", "0x0e"]) {
+    for (const other of ["13", "14.000000000000000001", "14,0", "0x0e"]) {
       fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: other } });
       expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
     }

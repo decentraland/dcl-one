@@ -119,13 +119,13 @@ export function parseManaWei(value: unknown): ManaWei | null {
   return parsed === null ? null : (parsed as ManaWei);
 }
 
-/** A typed MANA amount ("12.5") as exact wei; null for anything that is not a positive amount with at most 18 decimals. */
+/** A typed MANA amount ("12.5") as exact wei; null for anything that is not a positive amount a contract can take, with at most 18 decimals. */
 export function parseManaInput(text: string): ManaWei | null {
   const t = text.trim();
   if (!/^\d+(\.\d{1,18})?$/.test(t)) return null;
   const [whole, fraction = ""] = t.split(".");
   const wei = BigInt(whole!) * 10n ** 18n + BigInt(fraction.padEnd(18, "0") || "0");
-  return wei > 0n ? (wei as ManaWei) : null;
+  return wei > 0n && inU256(wei) ? (wei as ManaWei) : null;
 }
 
 /**
@@ -142,6 +142,7 @@ export function typedManaProblem(text: string): string | undefined {
   const typed = text.trim();
   if (/^0*\.?0*$/.test(typed) || parseTypedMana(typed) !== null) return undefined;
   if (/^\d*\.\d{19,}$/.test(typed)) return "MANA has up to 18 decimals.";
+  if (/^\d+\.?\d*$/.test(typed)) return "This amount is too large.";
   return "Enter a MANA amount, with a point for decimals, such as 2.5.";
 }
 

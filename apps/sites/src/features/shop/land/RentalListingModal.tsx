@@ -276,7 +276,6 @@ export default function RentalListingModal({
               inputMode="decimal"
               placeholder="1000"
               value={price}
-              maxLength={20}
               error={price !== "" && priceError ? priceError : undefined}
               hint={`2.5% of the price goes to the DAO. The minimum is ${RENTAL_MIN_PRICE_MANA} MANA per day.`}
               onChange={(e) => setPrice(e.target.value)}
