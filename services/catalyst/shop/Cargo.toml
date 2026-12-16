@@ -74,7 +74,6 @@ catalyst-price = { path = "../price", features = ["test-support"] }
 catalyst-chain-index = { path = "../chain-index", features = ["test-support"] }
 catalyst-land-authz = { path = "../land-authz", features = ["test-support"] }
 catalyst-content = { path = "../content", features = ["test-support"] }
-catalyst-comms = { path = "../comms" }
 catalyst-db = { path = "../db", features = ["test-support"] }
 catalyst-fed = { path = "../fed", features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
