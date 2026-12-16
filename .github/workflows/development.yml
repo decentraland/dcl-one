@@ -520,8 +520,10 @@ jobs:
         if: ${{ failure() && steps.sites-tests.outcome == 'failure' && steps.sites-tests.outputs.capture-missing-port == 'true' }}
         timeout-minutes: 4
         run: nix develop --command pnpm --dir apps/sites test src/features/components/chrome/header-geometry.test.ts
+      # Both legs install both apps. Use the shorter Play leg so the two
+      # Sites suites can run concurrently without a third install.
       - name: Run Sites browser tests
-        if: matrix.app == 'sites' && needs.changes.outputs.web-units != 'false'
+        if: matrix.app == 'play' && needs.changes.outputs.web-units != 'false'
         timeout-minutes: 10
         run: nix develop --command pnpm --dir apps/sites test:browser
       - name: Check the /play web host types

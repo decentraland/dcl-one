@@ -3,6 +3,7 @@
 
 import { Avatar, ControlButton } from '../../design'
 import { shortAddr, splitName, userColor } from '@explorer-core/lib/identity'
+import { isValidLinkUrl } from '@explorer-core/features/profile/profileFields'
 import type { ProfileState } from '../session/useEngineSession'
 import styles from './ProfilePanel.module.css'
 
@@ -12,6 +13,8 @@ export function ProfilePanel({ profile }: { profile: ProfileState }): React.JSX.
   const labelName = p ? (p.name.trim() ? p.name : shortAddr(p.address)) : ''
   const { base, tag } = splitName(labelName)
   const color = p ? userColor(p.address, p.name, p.hasClaimedName, p.nameColor) : 'var(--fill-4)'
+  // Only links a browser opens as a page are drawn as links (a profile deployed elsewhere may carry another scheme).
+  const links = (p?.links ?? []).filter((l) => isValidLinkUrl(l.url))
 
   return (
     <div className={styles.root}>
@@ -34,9 +37,9 @@ export function ProfilePanel({ profile }: { profile: ProfileState }): React.JSX.
           <div className={styles.addr}>{shortAddr(p.address)}</div>
           {p.isGuest && <span className={styles.guest}>Guest</span>}
           {p.description && <p className={styles.desc}>{p.description}</p>}
-          {p.links && p.links.length > 0 && (
+          {links.length > 0 && (
             <div className={styles.links}>
-              {p.links.map((l) => (
+              {links.map((l) => (
                 <a key={l.url} className={styles.link} href={l.url} target="_blank" rel="noreferrer">
                   {l.title}
                 </a>

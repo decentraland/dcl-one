@@ -57,6 +57,14 @@ async function clickWhenEnabled(button: () => HTMLElement) {
   await act(async () => {});
 }
 
+
+/** Whether leaving the page now would make the browser ask first (a cancelable beforeunload, cancelled). */
+const leaving = () => {
+  const event = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
+};
+
 describe("the cart line, drawn as upstream's", () => {
   it("one ready way to pay needs no chooser", async () => {
     renderCart({ session: "web2", lines: [MIXED![0]!] });
@@ -149,11 +157,12 @@ describe("the cart page", () => {
     expect(within(resale).getByTestId("payment-mana-only").textContent).toContain("This is a resale: the seller is paid in MANA.");
     expect(within(resale).getByTestId("payment-mana-only").textContent).not.toMatch(/credit/i);
     expect(screen.getByTestId("total-credits").textContent).toContain("12");
-    expect(screen.getByTestId("total-mana-137").textContent).toMatch(/MANA on Polygon\s*2\s*MANA/);
+    expect(screen.getByTestId("total-mana-137").textContent).toMatch(/2\s*MANA on Polygon/);
     // No group before checkout, as upstream; the resale takes the credits rail away, so the button is Checkout.
     expect(screen.queryAllByTestId("checkout-group")).toHaveLength(0);
     expect(screen.queryByTestId("pay-with-credits")).toBeNull();
-    expect(screen.getByTestId("pay-with-credits-topup").textContent).toBe("Checkout");
+    // Two currencies pay it, so the button names no figure.
+    expect(screen.getByTestId("pay-with-credits-topup")).toHaveAccessibleName("Checkout");
 
     await clickWhenEnabled(confirmButton);
     const approve = await screen.findByTestId("authorize-step-action");
@@ -194,6 +203,9 @@ describe("the cart page", () => {
     });
     await clickWhenEnabled(confirmButton);
     const approve = await screen.findByTestId("authorize-step-action");
+    // The cart's page draws no checkout dialog while the wallet approves, so it holds no leave question then.
+    expect(screen.queryByTestId("cart-checkout")).toBeNull();
+    expect(leaving()).toBe(false);
     // The resale's price is set in US dollars: 2 MANA now, and up to 2% more at settlement.
     expect(screen.getByTestId("authorize-step").textContent).toContain("spend up to 2.04 MANA from your wallet");
     expect(screen.getByTestId("authorize-step-pegged")).toBeTruthy();
@@ -429,10 +441,42 @@ describe("the cart page", () => {
     };
   }
 
+  it.each([
+    ["shows the cart's Credits on the button while all of it is still to buy", false],
+    ["shows no figure on the button when a line was already bought, and buys only the other", true],
+  ])("%s", async (_, bought) => {
+    const offers = [(s: Parameters<typeof creatorOrder>[0]) => creatorOrder(s), (s: Parameters<typeof storeMint>[0]) => storeMint(s, "wearable", 8n)];
+    const { demo } = renderCart({
+      session: "web3",
+      lines: [{ offer: offers[0]!, listing: { tradeId: "trade-creator-1" }, name: "Order" }, { offer: offers[1]!, name: "Mint" }],
+      checkout: bought
+        ? (_lines, cart) => {
+            const session = { kind: "web3", wallet: BOOK.buyer } as const;
+            const part = partitionCart(cart.getSnapshot().lines.map((line, i) => ({ line, offer: offers[i]!(session) })), session);
+            const state = newCheckout(BOOK.buyer, part.groups, Date.now(), "earlier");
+            const order = cart.getSnapshot().lines[0]!.id;
+            state.groups = state.groups.map((g) => (g.lineIds.includes(order) ? { ...g, status: "confirmed", attempts: 1, txHash: `0x${"ab".repeat(32)}` } : g));
+            return state;
+          }
+        : undefined,
+    });
+    const button = await waitFor(() => {
+      const b = screen.getByTestId("pay-with-credits");
+      expect(b).toBeEnabled();
+      return b;
+    });
+    expect(button).toHaveAccessibleName(bought ? "Checkout" : "Checkout 22 Credits");
+    await act(async () => fireEvent.click(button));
+    await waitFor(() => expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(true));
+    const asked = demo.shop.log.filter((r) => r.name === "authorizeCreditBatch").map((r) => JSON.stringify(r.body));
+    expect(asked.some((b) => /"itemId":"?8"?/.test(b))).toBe(true);
+    expect(asked.some((b) => /"itemId":"?7"?/.test(b))).toBe(!bought);
+  });
+
   it("a covered credits cart pays from one Checkout button, and the line has no chooser", async () => {
     renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }] });
     await waitFor(() => expect(screen.getByTestId("pay-with-credits")).toBeEnabled());
-    expect(screen.getByTestId("pay-with-credits").textContent).toBe("Checkout");
+    expect(screen.getByTestId("pay-with-credits")).toHaveAccessibleName("Checkout 12 Credits");
     expect(within(screen.getByRole("article", { name: "Rainbow Hat" })).queryByTestId("payment-choice")).toBeNull();
     expect(screen.queryByText(/Your Credits/)).toBeNull();
   });
@@ -575,7 +619,7 @@ describe("the cart page", () => {
       };
     });
     await waitFor(() => expect(screen.getByTestId("pay-with-mana")).toBeEnabled());
-    expect(screen.getByTestId("pay-with-credits").textContent).toBe("Buy with Credits");
+    expect(screen.getByTestId("pay-with-credits")).toHaveAccessibleName("Buy with Credits 10 Credits");
     await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
     expect(demo.cart.getSnapshot().lines[0]!.method).toBe("mana");
     expect(screen.queryByTestId("authorize-step-action")).toBeNull();
@@ -711,7 +755,7 @@ describe("the cart page", () => {
     expect(screen.queryByTestId("pay-with-credits")).toBeNull();
     expect(screen.queryByTestId("pay-with-mana")).toBeNull();
     await clickWhenEnabled(() => screen.getByTestId("pay-with-credits-topup"));
-    expect(within(await screen.findByTestId("cart-checkout")).getByRole("heading", { name: "Buy Credits and Items" })).toBeTruthy();
+    expect(within(await screen.findByTestId("cart-checkout")).getByRole("heading", { name: "Buy Items" })).toBeTruthy();
     expect(demo.cart.getSnapshot().lines[0]!.method).toBeNull();
   });
 
@@ -1249,18 +1293,18 @@ describe("the cart page", () => {
     await waitFor(() => expect(screen.getByTestId("pay-with-credits-topup")).toBeEnabled());
     expect(screen.queryByText(/57 Credits/)).toBeNull();
     await clickWhenEnabled(() => screen.getByTestId("pay-with-credits-topup"));
-    const dialog = await screen.findByRole("dialog", { name: "Buy Credits and Items" });
-    expect(within(dialog).getByRole("heading", { name: "Buy Credits and Items" })).toBeTruthy();
+    const dialog = await screen.findByRole("dialog", { name: "Buy Items" });
+    expect(within(dialog).getByRole("heading", { name: "Buy Items" })).toBeTruthy();
     expect(within(dialog).getByTestId("cart-checkout-balance")).toHaveTextContent("My Credits Balance:3");
-    expect(within(dialog).getByTestId("cart-checkout-insufficient")).toHaveTextContent("Insufficient Funds. You will need to buy 57 Credits to purchase these items.Learn More");
+    expect(within(dialog).getByTestId("cart-checkout-insufficient")).toHaveTextContent(/^Insufficient Funds\. You will need to buy 57 Credits to purchase these items\.$/);
     // The line, its units and what they cost: 5 at 12 Credits.
-    expect(within(within(dialog).getByTestId("dialog-lines")).getByText("Rainbow Hat").textContent).toBe("Rainbow Hat× 5");
+    // The name and its units on one line, the units kept whole when the name is cut.
+    expect(within(within(dialog).getByTestId("dialog-lines")).getByText("Rainbow Hat").parentElement!.textContent).toBe("Rainbow Hat× 5");
     expect(within(dialog).getByTestId("dialog-lines")).toHaveTextContent("60");
-    expect(within(dialog).getAllByTestId("credit-pack").map((b) => b.getAttribute("aria-label"))).toEqual([
-      expect.stringContaining("100 Credits"),
-      expect.stringContaining("260 Credits"),
-      expect.stringContaining("540 Credits"),
-    ]);
+    const packs = within(within(dialog).getByTestId("credit-packs")).getAllByRole("radio");
+    expect(packs).toHaveLength(3);
+    // jsdom's computation drops the space a browser keeps between the figure and its unit.
+    [100, 260, 540].forEach((credits, i) => expect(packs[i]).toHaveAccessibleName(new RegExp(`^${credits}\\s*Credits$`)));
     expect(demo.cart.getSnapshot().lines[0]!.method).toBeNull();
     expect(dialog.textContent).not.toMatch(/MANA/);
     // Cancel closes it, and the cart is as it was.
@@ -1327,7 +1371,7 @@ describe("the cart page", () => {
     await clickWhenEnabled(() => screen.getByTestId("pay-with-credits-topup"));
     const dialog = await screen.findByTestId("cart-checkout");
     expect(within(dialog).getByTestId("cart-checkout-insufficient")).toHaveTextContent("Get Credits in the Decentraland app, then come back to finish this purchase.");
-    expect(within(dialog).queryByTestId("credit-pack")).toBeNull();
+    expect(within(dialog).queryByTestId("credit-packs")).toBeNull();
     expect(within(dialog).queryByRole("link", { name: "Learn More" })).toBeNull();
     expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeTruthy();
   });
@@ -1433,11 +1477,17 @@ describe("the cart page", () => {
     const dialog = await screen.findByTestId("cart-checkout");
     expect(within(dialog).getByRole("heading", { name: "Buy Items" })).toBeTruthy();
     expect(dialog).toHaveTextContent("Preparing your purchase…");
+    // Read out through the shell's status region, once: the bar names itself but is no live region.
+    await waitFor(() => expect(within(dialog).getByTestId("cart-checkout-status")).toHaveTextContent("Preparing your purchase…"));
+    expect(within(dialog).getAllByText("Preparing your purchase…")).toHaveLength(2);
     expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
-    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(dialog, { key: "Escape" });
     expect(screen.getByTestId("cart-checkout")).toBeTruthy();
+    // Leaving the page now makes the browser ask first; once the purchase is done it lets go.
+    expect(leaving()).toBe(true);
     await act(async () => release());
     await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+    expect(leaving()).toBe(false);
   });
 
   it("process death: a reloaded cart finds its pending group, watches it, and a late receipt completes it", async () => {

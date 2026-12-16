@@ -1,9 +1,10 @@
 import { ReelsEmpty, ReelsPage } from "@dcl/one-ui";
 
 import { REELS_TITLE } from "../lib/reels-route";
+import { homeMeta } from "../lib/social-meta";
 
 export function meta() {
-  return [{ title: REELS_TITLE }];
+  return homeMeta(undefined, REELS_TITLE);
 }
 
 export default function ReelsIndex() {

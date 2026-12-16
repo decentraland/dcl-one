@@ -6,6 +6,7 @@ use super::*;
 async fn dapps_variants_and_sdk_boolean_overrides_drive_community_permissions() {
     let _flags = DAPPS_FLAGS.lock().await;
     let mut settings = Settings::for_tests();
+    settings.features.base_url = "https://flags.example.org".into();
     settings
         .features
         .overrides

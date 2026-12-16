@@ -387,10 +387,19 @@ impl Db<'_> {
 
 pub(super) use crate::shared::postgres::bound_statement as bound;
 
+#[cfg(test)]
+tokio::task_local! {
+    /// Mock replies advance Tokio time while PostgreSQL runs on the wall clock.
+    pub(super) static TEST_SQL_DEADLINE: std::time::Instant;
+}
+
 /// [`bound`] by a deadline on this module's clock. The server's timeouts run
 /// on real time, which Tokio's clock is outside tests.
 async fn bound_by(conn: &mut PgConnection, deadline: Instant) -> sqlx::Result<()> {
-    bound(conn, deadline.into_std()).await
+    let deadline = deadline.into_std();
+    #[cfg(test)]
+    let deadline = TEST_SQL_DEADLINE.try_with(|at| *at).unwrap_or(deadline);
+    bound(conn, deadline).await
 }
 
 /// Runs the repair for one gate attempt ([`ATTEST_BUDGET`]) on the Polygon
