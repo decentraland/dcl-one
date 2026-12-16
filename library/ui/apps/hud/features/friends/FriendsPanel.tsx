@@ -25,8 +25,8 @@ import jumpInIcon from '../../assets/friends/jump-in.png'
 import styles from './FriendsPanel.module.css'
 import { getHudScale } from '@explorer-core/lib/hudScale'
 
-/** Sidebar buttons that switch between Friends and Chat. */
-const DOCK_BUTTONS = '[data-rail-friends], [data-rail-chat]'
+/** Sidebar buttons whose click already closes Friends. */
+const EXCLUSIVE_BUTTON = '[data-rail-exclusive]'
 
 type Tab = 'friends' | 'requests' | 'blocked'
 /** Open the user menu for `address` above the element that was clicked. */
@@ -320,15 +320,15 @@ export function FriendsPanel({
         })
       }
 
-  // Outside presses close Friends. The Friends and Chat buttons handle their own clicks.
-  // Restoring chat on pointerdown would make the Chat click immediately close it.
+  // Exclusive panels handle their own clicks. Restoring chat on pointerdown would mark
+  // messages read before the other panel opens, or toggle Chat twice.
   const close = friends.close
   useEffect(() => {
     if (!friends.open) return
     const onDown = (e: PointerEvent): void => {
       const t = e.target as Node | null
       if (t == null || rootRef.current?.contains(t) || hasOpenPopup()) return
-      if (t instanceof Element && t.closest(DOCK_BUTTONS)) return
+      if (t instanceof Element && t.closest(EXCLUSIVE_BUTTON)) return
       close()
     }
     document.addEventListener('pointerdown', onDown, true)

@@ -269,7 +269,7 @@ export function Sidebar({
             label="Backpack"
             active={session.backpack.open}
             quiet={session.backpack.open}
-            onClick={openBackpack}
+            onClick={openBackpack} data-rail-exclusive=""
           />
           <IconButton icon="map" art={glyph(mapVisible ? mapOnArt : mapArt)} label="Map" active={mapVisible} quiet={mapVisible} onClick={toggleMap} data-rail-map="" />
           <IconButton
@@ -282,7 +282,7 @@ export function Sidebar({
           />
           {/* The in-world Shop where this HUD runs it (always, unless `?shop=old`) and in the mock HUD, pressed while it is open; otherwise the web Shop in a new tab. */}
           {shopHere ? (
-            <IconButton icon="marketplace" art={glyph(session.shop.open ? shopOnArt : shopArt)} label="Shop" active={session.shop.open} quiet={session.shop.open} onClick={toggleShop} />
+            <IconButton icon="marketplace" art={glyph(session.shop.open ? shopOnArt : shopArt)} label="Shop" active={session.shop.open} quiet={session.shop.open} onClick={toggleShop} data-rail-exclusive="" />
           ) : (
             <IconButton icon="marketplace" art={glyph(shopArt)} label="Shop" onClick={openWebShop} />
           )}
@@ -301,7 +301,7 @@ export function Sidebar({
             badge={session.notifications.unread}
             active={session.notifications.open}
             quiet={session.notifications.open}
-            onClick={session.notifications.toggle}
+            onClick={session.notifications.toggle} data-rail-exclusive=""
           />
           {/* the scene editor, only where this build offers it: without it the rail is unity-explorer's */}
           {EDITOR_BUILD && create && (
@@ -309,7 +309,7 @@ export function Sidebar({
               icon="create"
               art={glyph(createArt)}
               label="Create"
-              onClick={openCreate}
+              onClick={openCreate} data-rail-exclusive=""
             />
           )}
         </div>
@@ -356,7 +356,7 @@ export function Sidebar({
               togglePanel('volume')(e)
             }}
           />
-          <RasterButton icon="emotes" src={emotesArt} size={32} label="Emotes" tooltip="Emotes Wheel" shortcut={keyHintFor(snap, 'Emote')} active={session.emotes.open} onClick={session.emotes.toggle} />
+          <RasterButton icon="emotes" src={emotesArt} size={32} label="Emotes" tooltip="Emotes Wheel" shortcut={keyHintFor(snap, 'Emote')} active={session.emotes.open} onClick={session.emotes.toggle} data-rail-exclusive="" />
           <IconButton
             icon="friends"
             art={glyph(session.friends.open ? friendsOnArt : friendsArt)}
@@ -367,7 +367,7 @@ export function Sidebar({
             active={session.friends.open}
             quiet={session.friends.open}
             onClick={session.friends.toggle}
-            data-rail-friends=""
+            data-rail-exclusive=""
           />
           <IconButton
             icon="camera"
@@ -412,7 +412,7 @@ export function Sidebar({
             active={session.chat.open}
             quiet={session.chat.open}
             onClick={session.chat.toggle}
-            data-rail-chat=""
+            data-rail-exclusive=""
           />
         </div>
       </nav>

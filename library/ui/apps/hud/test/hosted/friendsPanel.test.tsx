@@ -180,8 +180,21 @@ describe('friends panel beside the bar', () => {
     expect(h.session().chat.open).toBe(true)
   })
 
-  it.each([true, false])('closing Friends preserves chat open=%s', async (open) => {
+  it.each(['Backpack', 'Notifications', 'Emotes', 'Shop'])('switching from Friends to %s keeps unread messages', async (button) => {
     const h = await barWithFriends()
+    if (!h.session().chat.open) await press('Chat')
+    await press('Friends')
+    h.driver.emit({ kind: 'chat', chat: { sender: '0xabc', message: 'hello', channel: 'Nearby', messageId: 'nearby:1' } })
+    expect(h.session().chat.unread).toBe(1)
+    await press(button)
+    expect(h.session().friends.open).toBe(false)
+    expect(h.session().chat.open).toBe(false)
+    expect(h.session().chat.unread).toBe(1)
+  })
+
+  it.each([true, false])('a later chatVisibility request wins over the prior state (open=%s)', async (open) => {
+    const h = await barWithFriends()
+    if (h.session().chat.open === open) await press('Chat')
     await press('Friends')
     h.driver.emit({ kind: 'chatVisibility', open })
     await userEvent.click(screen.getByRole('button', { name: 'Close friends' }))

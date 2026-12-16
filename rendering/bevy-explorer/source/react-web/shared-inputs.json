@@ -17741,7 +17741,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/friends/FriendsPanel.tsx",
-      "sha256": "78f70d3deaef3956d950fe772cb708470e3aeefc60d216b7348b0c9eb5ce56c0"
+      "sha256": "68c552a5133acf72935041a7b645cc403391adc23cde8ae3b401c3f7d3378056"
     },
     {
       "path": "library/ui/apps/hud/features/friends/MutualFriends.module.css",
@@ -18493,7 +18493,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/Sidebar.tsx",
-      "sha256": "a8e89aeca2d1a3c475012436ff606f4af9966a0dba07d432ac649110086a34e3"
+      "sha256": "622b0d49fde1706c2e3b0efdf360bdf3d441d0db5bf59833452724b5f2820af6"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/inviteLink.ts",
@@ -19185,7 +19185,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/friendsPanel.test.tsx",
-      "sha256": "dda9c76c6d3b0639b3f67fb845acd3137556e3ffe9a621d0da29e942c5ba68cd"
+      "sha256": "6ed36f1312ec006255d4dfe5957c0d299911a89d0cd419139aeead4b34cf7c97"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/gallery.page.test.tsx",
