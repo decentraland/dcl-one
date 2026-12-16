@@ -63,14 +63,14 @@ type PlaceMetricsReading = { status: 'loading' } | { status: 'ready'; values: Pl
 const rangeValues = (location: LocationMetrics | undefined): PlaceStatValues => ({
   newPlayers: metricValue(location, 'new_decentraland_players_range'),
   d3Retention: metricValue(location, 'd3_retention_rate_range'),
-  playtimeSeconds: metricValue(location, 'total_playtime_seconds_range'),
+  playtimeSeconds: metricValue(location, 'active_playtime_seconds_range'),
 });
 
 /** A closed cycle's totals, as the Creator Fund service stored them. */
 const storedValues = (metrics: CycleMetrics | null | undefined): PlaceStatValues => ({
   newPlayers: metrics?.new_decentraland_players ?? null,
   d3Retention: metrics?.d3_retention_rate ?? null,
-  playtimeSeconds: metrics?.total_playtime_seconds ?? null,
+  playtimeSeconds: metrics?.active_playtime_seconds ?? null,
 });
 
 /**

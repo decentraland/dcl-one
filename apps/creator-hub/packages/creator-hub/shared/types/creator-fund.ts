@@ -97,7 +97,7 @@ export type CycleMetrics = {
   from: string;
   to: string;
   new_decentraland_players: number | null;
-  total_playtime_seconds: number | null;
+  active_playtime_seconds: number | null;
   d3_retention_rate: number | null;
   exported_at: string;
   final: boolean;

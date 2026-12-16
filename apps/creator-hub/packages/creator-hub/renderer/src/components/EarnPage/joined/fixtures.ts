@@ -91,7 +91,7 @@ export const cycleMetrics = (overrides: Partial<CycleMetrics> = {}): CycleMetric
   from: '2026-10-01',
   to: '2026-10-15',
   new_decentraland_players: 321,
-  total_playtime_seconds: 61_200,
+  active_playtime_seconds: 61_200,
   d3_retention_rate: 0.25,
   exported_at: '2026-10-20T06:00:00Z',
   final: true,
@@ -130,7 +130,7 @@ type Values = Partial<
   Record<
     | 'new_decentraland_players_range'
     | 'd3_retention_rate_range'
-    | 'total_playtime_seconds_range'
+    | 'active_playtime_seconds_range'
     | 'unique_visitors_30d',
     number
   >
@@ -142,7 +142,7 @@ export const metricsBatch = (
   values: Values = {
     new_decentraland_players_range: 1234,
     d3_retention_rate_range: 0.102,
-    total_playtime_seconds_range: 307200,
+    active_playtime_seconds_range: 307200,
   },
 ): MetricsBatch => ({
   exported_at: '2026-11-03T15:24:00Z',
