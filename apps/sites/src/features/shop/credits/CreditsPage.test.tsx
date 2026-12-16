@@ -273,6 +273,9 @@ describe("the credits page", () => {
   it("paid but not landed yet: 'on the way', never an error", async () => {
     renderCredits({ path: "/shop/credits?order=order-1", handlers: { packOrder: () => ({ status: "pending" }) } });
     expect((await screen.findByTestId("credits-pending")).textContent).toContain("Your Credits are on the way");
+    // The message is announced; its buttons are beside it, not part of it.
+    expect(within(screen.getByTestId("credits-pending")).queryAllByRole("button")).toEqual([]);
+    expect(screen.getByRole("button", { name: "Got it" })).toBeInTheDocument();
   });
 
   it("uses neutral wording when the order is still unconfirmed at the polling deadline", async () => {
@@ -308,6 +311,8 @@ describe("the credits page", () => {
   it("a failed grant says so; an unpaid order goes back to the packs with the canceled note", async () => {
     renderCredits({ path: "/shop/credits?order=order-1", handlers: { packOrder: () => ({ status: "failed", error: "declined" }) } });
     expect((await screen.findByTestId("credits-error")).textContent).toContain("We couldn't add your Credits");
+    expect(within(screen.getByTestId("credits-error")).queryAllByRole("button")).toEqual([]);
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
   });
 
   it("Stripe return on a full page load: waits for the session, then checks a signed-in buyer's order", async () => {

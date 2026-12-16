@@ -23,6 +23,9 @@ import { resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
 import { takeTopUpReturn } from "../credits/returns";
 import { RESUME_CART_KEY } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
+import { setShopClient } from "@play/shop/api";
+import { fakeShop, type FakeRoute } from "../market/testing";
+import { shopFavorites } from "../market/store/favorites";
 
 function renderCart(s: DemoScenario, tweak?: (demo: ReturnType<typeof createDemo>) => void) {
   const demo = createDemo(s);
@@ -64,6 +67,54 @@ const leaving = () => {
   window.dispatchEvent(event);
   return event.defaultPrevented;
 };
+
+describe("a cart line's heart", () => {
+  const FAILED = "We couldn't update your favorites. Press the heart to try again.";
+  type Reply = { status?: number; body: unknown };
+  /** The catalogue's answer for the item, and the favorites service's for the press. */
+  function heart(catalogue: () => Reply, pick: () => Reply = () => ({ body: { ok: true, data: { pickedByUser: true } } })) {
+    const routes: FakeRoute[] = [
+      { method: "GET", path: /^\/v1\/lists\/[^/]+\/picks$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0 } } }) },
+      { method: "GET", path: /^\/v3\/catalog\/items$/, reply: catalogue },
+      { method: "POST", path: /^\/v1\/picks\/[^/]+$/, reply: pick },
+    ];
+    setShopClient(fakeShop(routes).client);
+    onTestFinished(() => {
+      setShopClient(null);
+      shopFavorites.reloadFor(null);
+    });
+    const { demo } = renderCart({ session: "web3", lines: [MIXED![0]!] });
+    const { contract, token } = demo.lines[0]!.asset;
+    const row = { id: "row", contractAddress: contract, itemId: token.kind === "item" ? String(token.itemId) : "", name: "Rainbow Hat", thumbnail: "", rarity: "rare", category: "wearable", isOnSale: false, data: {} };
+    return { found: { body: { data: [row], total: 1 } }, press: () => act(async () => fireEvent.click(screen.getByRole("button", { name: /favorites$/ }))) };
+  }
+
+  it.each<[string, Reply]>([
+    ["can't be looked up", { status: 503, body: { ok: false } }],
+    ["isn't in the catalogue", { body: { data: [], total: 0 } }],
+  ])("says so when the item %s, and saves it on the next press", async (_, first) => {
+    let answer = first;
+    const { found, press } = heart(() => answer);
+    await walletSettled();
+    await press();
+    expect(await screen.findByText(FAILED)).toHaveAttribute("role", "alert");
+    expect(screen.getByRole("button", { name: "Add Rainbow Hat to favorites" })).toHaveAttribute("aria-pressed", "false");
+    answer = found;
+    await press();
+    expect(await screen.findByRole("button", { name: "Remove Rainbow Hat from favorites" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText(FAILED)).toBeNull();
+  });
+
+  it("says so when the favorites service refuses it, and shows it unsaved again", async () => {
+    let found: Reply = { body: { data: [], total: 0 } };
+    const h = heart(() => found, () => ({ status: 503, body: { ok: false } }));
+    found = h.found;
+    await walletSettled();
+    await h.press();
+    expect(await screen.findByText(FAILED)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add Rainbow Hat to favorites" })).toHaveAttribute("aria-pressed", "false");
+  });
+});
 
 describe("the cart line, drawn as upstream's", () => {
   it("one ready way to pay needs no chooser", async () => {

@@ -22169,7 +22169,7 @@
     },
     {
       "path": "library/ui/components/CoverUploader/CoverUploader.tsx",
-      "sha256": "e1fc873b12482c9388d03cdfaa8c9f6d914f14c076fdeaf2f2588c95ed8cb7d7"
+      "sha256": "71719efcdd99ca8b24dbe9d1d1e3cb2972fd193c28c643a9907a9d8375117418"
     },
     {
       "path": "library/ui/components/CreditsButton/CreditsButton.module.css",
@@ -22329,7 +22329,7 @@
     },
     {
       "path": "library/ui/components/InputField/InputField.module.css",
-      "sha256": "daaeefffe7da58f0f64c38df8b11b3850757b7480c7016450183904bf2c651ff"
+      "sha256": "5f73c3737cc69f27ff719c846539560ab3fa1cb3f0ff2d188285b2ee471c9b99"
     },
     {
       "path": "library/ui/components/InputField/InputField.module.css.d.ts",
@@ -22389,7 +22389,7 @@
     },
     {
       "path": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "sha256": "8320b160ae9f0b7e8bbfada4b4e3001cc3a427da7ee9c8ef3600a98e183498cc"
+      "sha256": "403b431e4e325f3350ec284c11014369abcb1a510c5ffdbcc25336bbe8dc048e"
     },
     {
       "path": "library/ui/components/MaskIcon/MaskIcon.module.css",

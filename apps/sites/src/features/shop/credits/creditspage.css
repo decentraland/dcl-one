@@ -245,6 +245,19 @@
   padding: 48px 16px;
 }
 
+/* The buttons sit outside the message, which is announced: as far from it as an empty state's own. */
+.shop-credits__outcome {
+  --es-pad: 0 20px;
+  gap: 16px;
+}
+
+.shop-credits__outcome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
 .shop-credits__processing-body {
   display: grid;
   gap: 8px;

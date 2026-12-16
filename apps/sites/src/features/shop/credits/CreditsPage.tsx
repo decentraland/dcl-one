@@ -495,17 +495,15 @@ function CreditsScreen() {
                 ? "Your payment went through. Your balance will update automatically once the Credits are added."
                 : "We couldn’t confirm your payment yet. Check your recent purchases before trying again."
             }
-            actions={
-              <>
-                <Button variant="secondary" size="lg" onClick={() => navigate("/shop/items")}>
-                  Go shopping
-                </Button>
-                <Button size="lg" onClick={reset}>
-                  Got it
-                </Button>
-              </>
-            }
           />
+          <div className="shop-credits__outcome-actions">
+            <Button variant="secondary" size="lg" onClick={() => navigate("/shop/items")}>
+              Go shopping
+            </Button>
+            <Button size="lg" onClick={reset}>
+              Got it
+            </Button>
+          </div>
         </section>
       ) : null}
 
@@ -518,12 +516,12 @@ function CreditsScreen() {
             data-testid="credits-error"
             title="Something went wrong"
             subtitle={error ?? undefined}
-            actions={
-              <Button size="lg" onClick={reset}>
-                Try again
-              </Button>
-            }
           />
+          <div className="shop-credits__outcome-actions">
+            <Button size="lg" onClick={reset}>
+              Try again
+            </Button>
+          </div>
         </section>
       ) : null}
     </main>
