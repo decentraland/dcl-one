@@ -40,9 +40,11 @@ const catalystOwner: readonly (readonly [RegExp, string])[] = [
   [/^(> \.\/init\.sh)\n[\s\S]*?(?=^```)/m, "$1\n"],
 ];
 
+const sceneInsights = "creator/sdk7/debugging/scene-insights.md";
+
 const updates: Record<string, readonly (readonly [string | RegExp, string])[]> = {
   // The hosted pod gauges and query semantics are specific to Scene Insights on ONE.
-  "creator/sdk7/debugging/scene-insights.md": [
+  [sceneInsights]: [
     [
       "npx sdk-commands scene-insights metrics mem.heap_used --from 2h --step 60 --json",
       [
@@ -56,7 +58,7 @@ const updates: Record<string, readonly (readonly [string | RegExp, string])[]> =
       [
         "`--step` sets the bucket size in seconds. Available metrics depend on the engine version and scene activity. Check `metrics --json` first because some deployments omit `pod.*`. Metric discovery and `executions` default to the last 24 hours. Use `--execution EXECUTION_ID` on a metric series to isolate a run.",
         "",
-        "A pod is the group of containers that runs your scene’s engine and its supervisor together. The supervisor manages the engine and forwards logs and metrics.",
+        "A pod is the group of containers that runs your scene's engine and its supervisor together. The supervisor manages the engine and forwards logs and metrics.",
       ].join("\n"),
     ],
     [
@@ -71,7 +73,7 @@ const updates: Record<string, readonly (readonly [string | RegExp, string])[]> =
     [
       "CPU metrics do not measure the entire server, and memory metrics are not the process's total memory or container limit. Compare the same execution, time window, and workload before diagnosing a leak or performance problem.\n\nGauges return `avg` and `max` per bucket. Sums return `sum` and a per-second `rate`. A `null` point means no stored sample, not zero usage; idle scenes, delays, and collection failures can all cause gaps.",
       [
-        "Use `cpu.*` for the scene execution thread and `mem.*` for JavaScript memory. Use `pod.*` for total usage across both containers. None of these metrics reports a container’s memory limit. Compare the same execution, time window, and workload before diagnosing a leak or performance problem.",
+        "Use `cpu.*` for the scene execution thread and `mem.*` for JavaScript memory. Use `pod.*` for total usage across both containers. None of these metrics reports a container's memory limit. Compare the same execution, time window, and workload before diagnosing a leak or performance problem.",
         "",
         "Gauges return `avg` and `max` per bucket. Sums return `sum` and a per-second `rate`. A `null` point means no sample was stored. Only a measured zero indicates zero usage. Idle scenes, delays, and collection failures can cause gaps.",
         "",
@@ -200,8 +202,24 @@ const updates: Record<string, readonly (readonly [string | RegExp, string])[]> =
   "player/decentraland-in-world/overview.md": [["and it's archipelago of off-map Worlds", "and its off-map Worlds"]],
 };
 
+// A metric name still identifies the same row or example if its description or options change.
+function metricLineKey(line: string): string {
+  return line.match(/^(?:\| `[a-z_.]+` \||npx sdk-commands scene-insights metrics [a-z_.]+)/)?.[0] ?? line;
+}
+
 export function updateCommsDocs(source: string, markdown: string): string {
+  // An upstream addition can leave the insertion anchor intact. Check the original lines
+  // before inserting commands, metric rows or explanatory paragraphs a second time.
+  const original = source === sceneInsights ? new Set(markdown.split("\n").map(metricLineKey)) : undefined;
   for (const [before, after] of updates[source] ?? []) {
+    if (original) {
+      const retained = typeof before === "string" ? before.split("\n") : [];
+      for (const line of after.split("\n")) {
+        if (line && line !== "$&" && !retained.includes(line) && original.has(metricLineKey(line))) {
+          throw new Error(`[docs-content] upstream already contains this line in ${source}: ${line}`);
+        }
+      }
+    }
     const revised = typeof before === "string" ? markdown.replaceAll(before, after) : markdown.replace(before, after);
     if (revised === markdown) {
       throw new Error(`[docs-content] comms prose rule did not match in ${source}: ${before}`);

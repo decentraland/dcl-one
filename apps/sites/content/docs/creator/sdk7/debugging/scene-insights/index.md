@@ -175,7 +175,7 @@ npx sdk-commands scene-insights metrics pod.memory_bytes --from 2h --step 60 --j
 
 `--step` sets the bucket size in seconds. Available metrics depend on the engine version and scene activity. Check `metrics --json` first because some deployments omit `pod.*`. Metric discovery and `executions` default to the last 24 hours. Use `--execution EXECUTION_ID` on a metric series to isolate a run.
 
-A pod is the group of containers that runs your scene’s engine and its supervisor together. The supervisor manages the engine and forwards logs and metrics.
+A pod is the group of containers that runs your scene's engine and its supervisor together. The supervisor manages the engine and forwards logs and metrics.
 
 | Metric | What it tells you |
 | --- | --- |
@@ -191,7 +191,7 @@ A pod is the group of containers that runs your scene’s engine and its supervi
 | `comms.msgs_out`, `comms.bytes_out` | Messages and bytes sent to players |
 | `comms.msgs_dropped` | Messages not sent: binary messages over the size limit, and binary messages or topic publishes past the per-tick send budget or with the tick's RPC queue full |
 
-Use `cpu.*` for the scene execution thread and `mem.*` for JavaScript memory. Use `pod.*` for total usage across both containers. None of these metrics reports a container’s memory limit. Compare the same execution, time window, and workload before diagnosing a leak or performance problem.
+Use `cpu.*` for the scene execution thread and `mem.*` for JavaScript memory. Use `pod.*` for total usage across both containers. None of these metrics reports a container's memory limit. Compare the same execution, time window, and workload before diagnosing a leak or performance problem.
 
 Gauges return `avg` and `max` per bucket. Sums return `sum` and a per-second `rate`. A `null` point means no sample was stored. Only a measured zero indicates zero usage. Idle scenes, delays, and collection failures can cause gaps.
 
