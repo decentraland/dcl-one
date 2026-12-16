@@ -120,6 +120,7 @@ it("should preserve the hosted lifecycle and quota guidance on sync", () => {
   const generated = updateCommsDocs(insightsSource, upstreamInsights);
   const logs = page.slice(page.indexOf("`executionId` identifies"), page.indexOf("Add `--json` for machine-readable output")).trim();
   const limits = page.slice(page.indexOf("| Daily scene log quota"), page.indexOf("The engine also has a separate per-tick")).trim();
+  expect(generated).toContain("`Rate limit: dropped`");
   expect(generated.startsWith(logs + "\n\n")).toBe(true);
   expect(generated.endsWith("\n\n" + limits)).toBe(true);
 });

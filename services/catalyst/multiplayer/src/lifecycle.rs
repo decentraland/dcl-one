@@ -14,6 +14,7 @@ use tokio::time::Instant;
 const CAPACITY: usize = 128;
 const TOKEN_BACKOFF: Duration = Duration::from_secs(10);
 const CLAIM_TIMEOUT: Duration = Duration::from_secs(3);
+const VERIFY_TIMEOUT: Duration = Duration::from_secs(1);
 const CLAIM_BACKOFF: Duration = Duration::from_secs(60);
 
 pub(crate) struct Lifecycle {
@@ -143,10 +144,12 @@ impl Lifecycle {
                     };
                     if ambiguous
                         && let Ok(Ok(Some(pod))) =
-                            tokio::time::timeout(CLAIM_TIMEOUT, pods.get(&claim.name)).await
+                            tokio::time::timeout(VERIFY_TIMEOUT, pods.get(&claim.name)).await
                         && claim.owns_marker(&pod, &manager)
                     {
                         result = Ok(Ok(()));
+                    } else if ambiguous {
+                        crate::metrics::unconfirmed_restart_claim();
                     }
                     match result {
                         Ok(Ok(())) => {
@@ -358,34 +361,94 @@ impl Lifecycle {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn missing_token_blocks_only_that_restart_for_ten_seconds() -> anyhow::Result<()> {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let config = kube::Config::new("http://127.0.0.1:1".parse()?);
-    let pods = Pods::new(kube::Client::try_from(config)?, "scenes");
-    let logs = Lifecycle::spawn(
-        "http://127.0.0.1:1/v1/logs",
-        std::path::PathBuf::new(),
-        pods,
-    )?;
-    assert!(logs.reserve_restart("scene-a"));
-    logs.tx
-        .try_send(Report {
-            claim: Some(RestartClaim {
-                uid: "a".into(),
-                name: "scene-a".into(),
-                version: "1".into(),
-                counts: "1,0".into(),
-            }),
-            payload: Value::Null,
-        })
-        .map_err(|_| anyhow::anyhow!("test queue unavailable"))?;
-    // Join the worker so the token read has completed before advancing the clock.
-    logs.drain().await;
-    tokio::time::advance(Duration::from_secs(9)).await;
-    assert!(!logs.reserve_restart("scene-a"));
-    assert!(logs.reserve_restart("scene-b"));
-    tokio::time::advance(Duration::from_secs(1)).await;
-    assert!(logs.reserve_restart("scene-a"));
-    Ok(())
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::{Method, Request};
+    use axum::response::IntoResponse;
+    use std::convert::Infallible;
+
+    fn queue_restart(logs: &Lifecycle) -> anyhow::Result<()> {
+        assert!(logs.reserve_restart("scene-a"));
+        logs.tx
+            .try_send(Report {
+                claim: Some(RestartClaim {
+                    uid: "a".into(),
+                    name: "scene-a".into(),
+                    version: "1".into(),
+                    counts: "1,0".into(),
+                }),
+                payload: Value::Null,
+            })
+            .map_err(|_| anyhow::anyhow!("test queue unavailable"))?;
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn missing_token_blocks_only_that_restart_for_ten_seconds() -> anyhow::Result<()> {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let config = kube::Config::new("http://127.0.0.1:1".parse()?);
+        let pods = Pods::new(kube::Client::try_from(config)?, "scenes");
+        let logs = Lifecycle::spawn(
+            "http://127.0.0.1:1/v1/logs",
+            std::path::PathBuf::new(),
+            pods,
+        )?;
+        queue_restart(&logs)?;
+        // Join the worker so the token read has completed before advancing the clock.
+        logs.drain().await;
+        tokio::time::advance(Duration::from_secs(9)).await;
+        assert!(!logs.reserve_restart("scene-a"));
+        assert!(logs.reserve_restart("scene-b"));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(logs.reserve_restart("scene-a"));
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unconfirmed_claim_skips_export_and_backs_off_for_a_minute() -> anyhow::Result<()> {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        for stall_get in [false, true] {
+            let (tx, mut calls) = mpsc::unbounded_channel();
+            let service = tower::service_fn(move |request: Request<_>| {
+                let _ = tx.send((request.method().clone(), Instant::now()));
+                async move {
+                    if request.method() == Method::PATCH || stall_get {
+                        std::future::pending::<()>().await;
+                    }
+                    // The original pod, without the marker: the PATCH never committed.
+                    let pod = json!({
+                        "apiVersion": "v1", "kind": "Pod",
+                        "metadata": {"uid": "a", "name": "scene-a"}
+                    });
+                    Ok::<_, Infallible>(axum::Json(pod).into_response())
+                }
+            });
+            let pods = Pods::new(kube::Client::new(service, "scenes"), "scenes");
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            listener.set_nonblocking(true)?;
+            let url = format!("http://{}/v1/logs", listener.local_addr()?);
+            let token = std::env::temp_dir().join(format!("restart-{}", uuid::Uuid::new_v4()));
+            std::fs::write(&token, "test-token")?;
+            let logs = Lifecycle::spawn(&url, token.clone(), pods)?;
+            queue_restart(&logs)?;
+            logs.drain().await;
+            std::fs::remove_file(token)?;
+            let (method, patch_at) = calls.try_recv()?;
+            assert_eq!(method, Method::PATCH);
+            let (method, get_at) = calls.try_recv()?;
+            assert_eq!(method, Method::GET);
+            assert_eq!(get_at - patch_at, Duration::from_secs(3));
+            assert_eq!(get_at.elapsed(), Duration::from_secs(u64::from(stall_get)));
+            assert!(calls.try_recv().is_err());
+            assert!(
+                matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+            );
+            tokio::time::advance(Duration::from_secs(59)).await;
+            assert!(!logs.reserve_restart("scene-a"));
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert!(logs.reserve_restart("scene-a"));
+        }
+        Ok(())
+    }
 }

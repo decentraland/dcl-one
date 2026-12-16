@@ -202,6 +202,7 @@ including pings, when deciding that a peer is unreachable.
 | gatekeeper → every `serve`, multiplayer controller | `RoomEvent` on `comms.room_events.v1`: each replica applies World joins and leaves to its social online view; the controller starts and stops scene pods |
 | multiplayer controller → gatekeeper | signed `POST /get-server-scene-adapter`, `GET /v1/scene-rooms?occupied=true` and `GET /v1/scene-rooms/{realm}/{sceneId}` (public routes) |
 | multiplayer controller → cluster API | get, list, create, patch and delete scene pods in the scenes namespace |
+| multiplayer controller → telemetry collector | OTLP lifecycle logs over `POST /v1/logs` on a separate controller-only listener, authenticated by a projected `scene-telemetry` token |
 | scene pod supervisor → multiplayer controller | `POST /internal/multiplayer/v1/credentials`: room adapter, storage and credits delegations and Pulse grant for the pod's own scene, authenticated by pod identity |
 | scene pod supervisor ↔ engine | stdin/stdout JSON lines over two FIFOs (`add-scene`, delegation and Pulse grant renewals, `@bevy-ctl` events, `@scene-log` and `@scene-stats` lines) |
 | scene pod supervisor → telemetry collector | OTLP logs and metrics; the collector labels records from the sending pod's identity |
@@ -958,11 +959,13 @@ supervisor is the crate and binary `catalyst-scene-supervisor`
 control-channel additions, Pulse grant, telemetry export):
 [multiplayer-channels.md](multiplayer-channels.md).
 
-**Telemetry.** A collector in the cluster alone holds the store's writer credentials and overwrites
-scene labels from the sending pod's identity. The store is a ClickHouse instance in the cluster
-with the legacy tables plus an `InsertedAt` column, and 7-day retention. Before enabling controller logging,
-deploy the separate controller-only listener for the assigned execution and configure the collector
-to apply the same persistent daily scene quota to both log streams. The creator insights service, `catalyst-scene-insights`, reads the store with
+**Telemetry.** Only the in-cluster collector holds the store's writer credentials. On the
+supervisor listener it overwrites scene labels from the sending pod's identity. On the
+controller-only listener it preserves the scene and execution attributes from the authenticated
+controller, even after the scene pod stops. Before enabling lifecycle logging, deploy that
+separate listener and apply the same persistent daily scene quota to both log streams.
+The store is a ClickHouse instance in the cluster with the legacy tables plus an `InsertedAt`
+column and 7-day retention. The creator insights service, `catalyst-scene-insights`, reads the store with
 reader credentials only and serves scenes under `/v1/realms/{realm}/scenes/{parcel}/…` to the
 `insights` scoped login; its design is in `docs/adr/2026-11-29-scene-insights-server.md`. The
 legacy TypeScript service is not deployed.

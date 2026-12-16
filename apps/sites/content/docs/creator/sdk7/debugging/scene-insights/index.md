@@ -225,7 +225,7 @@ Log and execution searches include records at the end time. An execution seen on
 
 On deployments with collector quotas, usage follows the scene across restarts and redeployments. Where controller logging is enabled, its records count toward the same daily limits. Reaching any limit can prevent further logs from being stored.
 
-Rate limits and daily quotas drop excess logs; dropped lines cannot be retrieved later. The scene keeps running after reaching the daily quota. Reduce repeated per-frame logging so useful messages fit within the budget.
+Rate limits and daily quotas drop excess logs; dropped lines cannot be retrieved later. Check the engine logs for `Rate limit: dropped` warnings to see how many lines and bytes the supervisor discarded. The scene keeps running after reaching the daily quota. Reduce repeated per-frame logging so useful messages fit within the budget.
 
 The engine also has a separate per-tick log budget (1,000 lines by default); excess lines are discarded before export and counted in `logs.dropped`.
 

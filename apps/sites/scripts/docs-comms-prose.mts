@@ -59,7 +59,7 @@ const updates: Record<string, readonly (readonly [string | RegExp, string])[]> =
     ],
     [
       "Rate limits and daily quotas drop excess logs; dropped lines cannot be retrieved later. Engine warning messages report drops and quota resets. Reaching the daily quota stops additional log persistence until the reset; the scene keeps running. Reduce repeated per-frame logging so useful messages fit within the budget.",
-      "Rate limits and daily quotas drop excess logs; dropped lines cannot be retrieved later. The scene keeps running after reaching the daily quota. Reduce repeated per-frame logging so useful messages fit within the budget.",
+      "Rate limits and daily quotas drop excess logs; dropped lines cannot be retrieved later. Check the engine logs for `Rate limit: dropped` warnings to see how many lines and bytes the supervisor discarded. The scene keeps running after reaching the daily quota. Reduce repeated per-frame logging so useful messages fit within the budget.",
     ],
     [
       "npx sdk-commands scene-insights metrics mem.heap_used --from 2h --step 60 --json",
