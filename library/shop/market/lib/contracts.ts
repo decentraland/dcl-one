@@ -62,6 +62,13 @@ export function marketplaceForTrade(trade: { contract: string; chainId: number }
   return null;
 }
 
+/** Which deployment of the marketplace a trade names on its own chain, as people call it ("V2"), or null for any other contract. */
+export function marketplaceVersion(trade: { contract: string; chainId: number }): string | null {
+  const wanted = trade.contract.toLowerCase();
+  const version = (["v3", "v2", "v1"] as const).find((v) => OFF_CHAIN_MARKETPLACES[v][trade.chainId]?.address === wanted);
+  return version ? version.toUpperCase() : null;
+}
+
 /** Every off-chain marketplace version on a chain, newest first (grants on older ones stay live). */
 export function deployedOffChainMarketplaces(chainId: ChainId): ContractData[] {
   return (["v3", "v2", "v1"] as const).flatMap((v) => OFF_CHAIN_MARKETPLACES[v][chainId] ?? []);

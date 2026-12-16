@@ -13,18 +13,45 @@ import { Link, useHref, useLinkClickHandler, useNavigate, useSearchParams } from
 
 import { sameAddress } from "@shop/model/address";
 import { MANA_BALANCE_QUERY_KEY } from "@shop/credits/mana-balance-query";
-import { isPolygon } from "@shop/model/chain";
+import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
+import { marketplaceVersion } from "@shop/market/lib/contracts";
+import { chainLabel, isPolygon } from "@shop/model/chain";
 import { shopPath } from "@shop/route-pages";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { fetchBidsByAsset, type Bid } from "@shop/market/lib/api";
-import { acceptablePrice, acceptBid, bidPrice, cancelBid, isBidExpired, OfferMismatchError } from "../purchase/bids";
+import { acceptablePrice, acceptBid, bidPrice, cancelBid, isBidExpired, isBidTrade, OfferMismatchError } from "../purchase/bids";
 import { EnsureQueryClient, LoadFailure, Loading, ManaAmount, manaNetworkOf, NetworkNotice, shortAddr, useShopProvider, useWrite, WalletGate, WriteStatus } from "../components/kit";
 import { useIsOwner, WithRouteToken, type TokenRecord } from "../components/TokenAction";
 import { ConfirmValueModal, distanceToNow, TokenActionRoot } from "../pages/tokenActionUi";
 import emptyBids from "./empty-bids.png";
 import "./acceptbid.css";
+
+/**
+ * What a signed offer may ask its owner first: to let the marketplace it was signed for take the token. That covers the whole
+ * collection and outlives the sale, so it is said before the wallet asks. A legacy offer takes the token straight away.
+ */
+function ApprovalNotice({ bid }: { bid: Bid }) {
+  const contract = isBidTrade(bid) ? (bid.tradeContractAddress ?? null) : null;
+  const version = contract && marketplaceVersion({ contract, chainId: bid.chainId });
+  if (!contract || !version) return null;
+  const name = `Decentraland Marketplace ${version}`;
+  const explorer = explorerAddressUrl(bid.chainId, contract);
+  return (
+    <p className="shop-ta-confirm__hint" data-testid="shop-accept-approval">
+      This offer uses{" "}
+      {explorer ? (
+        <a href={explorer} target="_blank" rel="noopener noreferrer" aria-label={`${name} (opens in a new tab)`}>
+          {name}
+        </a>
+      ) : (
+        name
+      )}{" "}
+      on {chainLabel(bid.chainId)}. If you haven&apos;t approved it, you&apos;ll be asked to let it transfer all your tokens in this collection until you revoke that permission.
+    </p>
+  );
+}
 
 function AcceptConfirm({ token, bid, onDone, onBack }: { token: TokenRecord; bid: Bid; onDone: () => void; onBack: () => void }) {
   const qc = useQueryClient();
@@ -52,6 +79,7 @@ function AcceptConfirm({ token, bid, onDone, onBack }: { token: TokenRecord; bid
             </p>
             {token.isOnSale ? <p className="shop-ta-confirm__hint">Your open listing for this item stops working once it is sold.</p> : null}
             {token.openRentalId ? <p className="shop-ta-confirm__hint">This LAND has an open rental listing; accepting ends it.</p> : null}
+            <ApprovalNotice bid={bid} />
             <p>Please re-enter the price to confirm:</p>
           </>
         }

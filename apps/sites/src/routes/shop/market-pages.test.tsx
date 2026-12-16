@@ -1352,6 +1352,29 @@ describe("Accept a bid", () => {
     }
   });
 
+  it.each([
+    ["V3", CHAIN.POLYGON, "0xe38ef22abe871513555cba89adfe45ab4f548ada", "Polygon", "https://polygonscan.com"],
+    ["V2", CHAIN.POLYGON, "0xA40b1d129B8906888720686f3a01921ddF37716f", "Polygon", "https://polygonscan.com"],
+    ["V1", CHAIN.POLYGON, "0x540fb08edb56aae562864b390542c97f562825ba", "Polygon", "https://polygonscan.com"],
+    ["V2", CHAIN.ETHEREUM, "0x1b67d0e31eeb6b52d8eeed71d3616c2f5b33b8e7", "Ethereum", "https://etherscan.io"],
+  ])("says what approving the marketplace of a signed offer covers before anything is asked: %s on chain %s", async (version, chainId, contract, network, explorer) => {
+    const { wallet, row } = await offersWith({ tradeId: "t-9", tradeContractAddress: contract, chainId });
+    fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
+    const confirm = await screen.findByTestId("shop-accept-confirm");
+    expect(within(confirm).getByTestId("shop-accept-approval")).toHaveTextContent(
+      `This offer uses Decentraland Marketplace ${version} on ${network}. If you haven't approved it, you'll be asked to let it transfer all your tokens in this collection until you revoke that permission.`,
+    );
+    expect(within(confirm).getByRole("link", { name: `Decentraland Marketplace ${version} (opens in a new tab)` })).toHaveAttribute("href", `${explorer}/address/${contract.toLowerCase()}`);
+    expect(wallet.sent).toEqual([]);
+  });
+
+  it("says nothing of an approval for a legacy offer, which needs none", async () => {
+    const { row } = await offersWith({});
+    fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
+    const confirm = await screen.findByTestId("shop-accept-confirm");
+    expect(within(confirm).queryByTestId("shop-accept-approval")).toBeNull();
+  });
+
   it("whoever made a bid can still cancel it when its price can't be read", async () => {
     const me = fakeWallet().address;
     const { row } = await offersWith({ price: "invalid", bidder: me });
