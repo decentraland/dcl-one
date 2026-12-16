@@ -4859,9 +4859,11 @@ The leased coupon state refresh selects up to 200 live or upcoming coupons per
 pass. Successful observations keep their compare-and-set on
 `shop.coupon_state.checked_at`. A failed read or write records the pass start
 in `shop.coupon_refresh_failure` in one batch, with at most one row per
-affected coupon, deleted with its parent. No state row is fabricated. A newer
-successful check overrides that failure. A failure waits at least a minute
-from selection and moves behind older attempts even after the delay expires.
+affected coupon, deleted with its parent. No state row is fabricated.
+Selection, failure attempts and successful checks use the PostgreSQL UTC
+clock. A newer successful check overrides that failure. A failure waits at
+least a minute from selection and moves behind older attempts even after
+the delay expires.
 Selection still scans the small live set. Ties use the coupon ID. An outage of
 the scheduling write fails the pass and the existing job backoff applies.
 Run `catalyst schema migrate` before deploying the new worker. The additive

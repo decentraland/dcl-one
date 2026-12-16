@@ -8369,6 +8369,17 @@ async fn a_coupon_is_stored_once_for_its_collections_creator_and_its_state_refre
     let retried: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.coupon_refresh_failure WHERE attempted_at > timezone('UTC', now()) - interval '1 minute'")
         .fetch_one(&db.pool).await.unwrap();
     assert_eq!(retried, 200);
+
+    // A successful observation supersedes an older failure even inside
+    // the one-minute retry delay. The other 200 rows are still deferred.
+    sqlx::query(
+        "INSERT INTO shop.coupon_refresh_failure (coupon_id, attempted_at)
+                 SELECT coupon_id, checked_at - interval '1 second' FROM shop.coupon_state",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(component.refresh_state().await.unwrap(), 1);
     db.drop().await;
 }
 

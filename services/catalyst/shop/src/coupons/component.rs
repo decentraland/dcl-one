@@ -681,7 +681,10 @@ impl CouponsComponent {
     /// Re-reads the on-chain state of every live or upcoming coupon. Answers how many were
     /// refreshed.
     pub async fn refresh_state(&self) -> Result<usize, CouponError> {
-        let started = Utc::now().naive_utc();
+        // Use the clock that stamps successful observations on every replica.
+        let started: NaiveDateTime = sqlx::query_scalar("SELECT timezone('UTC', now())")
+            .fetch_one(&self.pool)
+            .await?;
         let rows: Vec<DbCouponWithState> =
             sqlx::query_as(sqlx::AssertSqlSafe(sql::coupons_to_refresh()))
                 .bind(REFRESH_BATCH)
