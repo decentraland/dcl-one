@@ -191,8 +191,10 @@ fn choose_poses(
     }
 }
 
-// Only detach targets owned by this build during Bevy's curve evaluation. The player and
-// graph stay available to event dispatch. Explorer avatar clips put events on the player.
+// The pinned evaluator skips missing players. Redirect only held bones, leaving
+// the armature and player events live. Events on held bones are skipped.
+// A fork-level player flag would need per-target exemptions. Keep that policy
+// local while the preview experiment has no proven frame-time benefit.
 fn hold_targets(
     poses: Query<(Entity, &PoseCadence), Without<PausedAnimation>>,
     mut targets: Query<&mut AnimationTarget>,
