@@ -289,6 +289,11 @@ async fn a_rights_reset_between_fold_and_publication_waits_for_the_rebuild() {
     };
     assert_eq!(rights().await, 2);
 
+    let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+
     // The next pass: its first eth_blockNumber is answered, the one after
     // its fold is held while the rights are reset offline.
     *chain.block_number_hold.lock() = Some(1);
@@ -313,9 +318,31 @@ async fn a_rights_reset_between_fold_and_publication_waits_for_the_rebuild() {
     assert_eq!(folded, None, "the cursor stays unpublished");
     assert_eq!(rights().await, 0);
 
+    sqlx::query("SELECT pg_notify('catalyst_jobs', 'before_rebuild')")
+        .execute(&db.pool)
+        .await
+        .unwrap();
     let out = indexer::run_pass(&state, &ctx).await.unwrap();
     assert!(out.published, "{out:?}");
     assert_eq!(rights().await, 2, "the rebuild restored every right");
+    // Only the successful publication wakes Social. An ordered marker
+    // makes a stray wake from the refused publication visible.
+    sqlx::query("SELECT pg_notify('catalyst_jobs', 'done')")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    for expected in [
+        "before_rebuild",
+        crate::shared::notifications::wake::LAND,
+        "done",
+    ] {
+        let message = tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(message.payload(), expected);
+    }
+    drop(listener);
     db.drop().await;
 }
 
@@ -5796,6 +5823,64 @@ async fn a_replay_whose_write_waits_past_the_lock_timeout_defers() {
     );
     writer.rollback().await.unwrap();
     assert!(cursor(pool, NETWORK_MAINNET).await.unwrap().is_none());
+    db.drop().await;
+}
+
+/// The same publication can answer one reader after another reader's
+/// deadline. PostgreSQL fixes now() at transaction start, so the writer and
+/// all three checks see exactly the same age, even at an inclusive boundary.
+#[tokio::test]
+async fn an_empty_walk_preserves_each_readers_own_publication_window() {
+    let Some(db) = ScratchDb::create().await else {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "CI requires CATALYST_TEST_DATABASE_URL"
+        );
+        return;
+    };
+    let pool = &db.pool;
+    let state = state_over(pool.clone(), Settings::for_tests());
+    let token = land_token(3, 4);
+    let minted = ev(10, 0, KIND_TRANSFER, Some(&token), Some(ALICE), None, None);
+    insert(pool, &[minted]).await;
+    fold_all(pool).await;
+    let mut tx = pool.begin().await.unwrap();
+    for last_block in [10_i64, 15] {
+        for age in [-1_i32, 0, 329, 330, 331, 599, 600, 601, 1799, 1800, 1801] {
+            sqlx::query(
+                "UPDATE land_authz.index_cursor SET last_block = $1, folded_block = 10, \
+                 folded_at = timezone('UTC', now()) - $2::integer * interval '1 second', \
+                 history_timestamps_ready = true",
+            )
+            .bind(last_block)
+            .bind(age)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            let observation = indexer::cursor_observed(&mut *tx, NETWORK_MAINNET)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!observation.events_past_fold);
+            let public =
+                indexer::observation_ready_within(&observation, LAND, ESTATE, LAMBDAS_FOLD_WINDOW);
+            let deploy = indexer::observation_ready(&observation, LAND, ESTATE);
+            let reward = state
+                .holds_role_on(&mut tx, &[(3, 4)], ALICE, chrono::Duration::minutes(5))
+                .await
+                .unwrap();
+            assert_eq!(
+                (public, deploy, reward),
+                (
+                    (0..=600).contains(&age),
+                    (0..=1800).contains(&age),
+                    (0..=330).contains(&age).then_some(true),
+                ),
+                "walked through {last_block}, publication age {age}s"
+            );
+        }
+    }
+    tx.rollback().await.unwrap();
     db.drop().await;
 }
 

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, fireEvent, act } from '@testing-library/react'
-import { PopupHost, openPopup, closeTopPopup, showConfirm, showDialog, resetPopups } from '../design'
+import { PopupHost, openPopup, closeTopPopup, hasOpenPopup, requestCloseAllPopups, showConfirm, showDialog, resetPopups } from '../design'
 import { CrashModal } from '../features/error/CrashModal'
 
 // The popup layer has NO keyboard handling of its own: the cancel key flows to the engine
@@ -171,5 +171,56 @@ describe('popup stack', () => {
     act(() => closeTopPopup())
     expect(screen.queryByText('passport')).toBeNull()
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('leaving every popup for another surface', () => {
+  it('closes them from the top down, each with its dismiss contract, and says none is left', async () => {
+    const closed: string[] = []
+    act(() => {
+      openPopup(() => <div>below</div>, { onClose: () => closed.push('below') })
+      openPopup(() => <div>above</div>, { onClose: () => closed.push('above') })
+    })
+    let left = false
+    await act(async () => {
+      left = await requestCloseAllPopups()
+    })
+    expect(left).toBe(true)
+    expect(closed).toEqual(['above', 'below'])
+    expect(hasOpenPopup()).toBe(false)
+  })
+
+  it('stops at a popup that keeps itself, with it and the ones below left open', async () => {
+    const closed: string[] = []
+    const keep = vi.fn(async () => false)
+    act(() => {
+      openPopup(() => <div>below</div>, { onClose: () => closed.push('below') })
+      openPopup(() => <div>guarded</div>, { confirmClose: keep, onClose: () => closed.push('guarded') })
+      openPopup(() => <div>above</div>, { onClose: () => closed.push('above') })
+    })
+    let left = true
+    await act(async () => {
+      left = await requestCloseAllPopups()
+    })
+    expect(left).toBe(false)
+    expect(keep).toHaveBeenCalledTimes(1)
+    expect(closed).toEqual(['above'])
+    expect(hasOpenPopup()).toBe(true)
+  })
+
+  it('closes a guarded popup whose guard lets it go', async () => {
+    act(() => {
+      openPopup(() => <div>guarded</div>, { confirmClose: () => true })
+    })
+    let left = false
+    await act(async () => {
+      left = await requestCloseAllPopups()
+    })
+    expect(left).toBe(true)
+    expect(hasOpenPopup()).toBe(false)
+  })
+
+  it('says none is left when none was open', async () => {
+    expect(await requestCloseAllPopups()).toBe(true)
   })
 })

@@ -14,10 +14,21 @@ use axum::extract::MatchedPath;
 use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
-use serde::Serializer;
+use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 
 pub use crate::shared::errors::ApiData;
+
+/// [`ApiData`] of a listing of the signer's own rows, with
+/// `third_parties_unavailable: true` when the third-party registry couldn't
+/// tell which linked rows are the signer's, so `data` holds none of them.
+#[derive(Debug, Serialize)]
+pub struct OwnRows<T> {
+    pub ok: bool,
+    pub data: T,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub third_parties_unavailable: bool,
+}
 
 const INTERNAL_MESSAGE: &str = "Internal Server Error";
 

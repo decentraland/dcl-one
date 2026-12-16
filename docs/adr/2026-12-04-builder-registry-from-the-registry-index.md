@@ -1,6 +1,6 @@
 # ADR: The builder reads the third-party registry from the node's registry index
 
-- Status: Accepted
+- Status: Accepted; amended by [Everyone with a role on a Builder collection reads its latest items and files](2026-12-15-builder-roles-read-the-latest-state.md)
 - Date: 2026-12-04
 - Amends: [The builder decides access in one module and reads the current committee](2026-11-19-builder-access-decisions.md),
   [Polygon third-party registry provider reads](2026-11-24-polygon-third-party-registry.md)
@@ -48,9 +48,9 @@ decision also accepts a read that started up to 5 seconds before it
 
 An index with no current publication, one the readiness rule calls stale,
 quarantined, diverged or partial, a cursor bound to another chain, or a read
-that fails can't tell: that answer lasts 30 seconds, and every decision,
-listing and view that involves a third-party collection answers 503 until a
-read succeeds. The registry is never read as empty.
+that fails can't tell: that answer lasts 30 seconds, and every decision that
+involves a third-party collection answers 503 until a read succeeds; a wallet's
+listings answer their standard rows without it. The registry is never read as empty.
 
 The builder's registry-subgraph plumbing goes with the leg: `RawSettings`'
 `third_party_registry_subgraph_url`, `Settings::default_registry_subgraph`,

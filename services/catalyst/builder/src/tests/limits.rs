@@ -482,6 +482,16 @@ async fn a_listing_charges_its_rows(
         })
         .await;
         let collection = seeded(&state, 60).await;
+        if committee {
+            sqlx::query(
+                "UPDATE builder.items SET blockchain_item_id = '0' \
+                 WHERE id = (SELECT id FROM builder.items WHERE collection_id = $1 LIMIT 1)",
+            )
+            .bind(collection)
+            .execute(state.items.pool())
+            .await
+            .unwrap();
+        }
         if item_curations {
             sqlx::query(
                 "INSERT INTO builder.item_curations (id, item_id, status, content_hash) \
@@ -771,9 +781,11 @@ async fn every_item_answers_the_committee_member_at_most_its_cap() {
     };
     let member = super::support::address(OWNER_KEY);
     sqlx::query(
-        "INSERT INTO builder.items (id, name, eth_address, type) \
-         SELECT gen_random_uuid(), 'Item ' || g, $1, 'wearable' \
-         FROM generate_series(1, $2) g",
+        "WITH made AS (INSERT INTO builder.collections (id, name, eth_address) \
+           VALUES (gen_random_uuid(), 'Published', $1) RETURNING id) \
+         INSERT INTO builder.items (id, collection_id, name, eth_address, type, blockchain_item_id) \
+         SELECT gen_random_uuid(), made.id, 'Item ' || g, $1, 'wearable', g \
+         FROM made, generate_series(1, $2) g",
     )
     .bind(&member)
     .bind(crate::items::listing::EVERY_ITEM_CAP as i32 + 1)
@@ -1229,6 +1241,10 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
         ("limits::NODE_FILES", count(l::NODE_FILES)),
         ("limits::UNPUBLISHED_KEPT", span(l::UNPUBLISHED_KEPT)),
         (
+            "preview_grant::GRANT_TTL",
+            span(crate::preview_grant::GRANT_TTL.to_std().unwrap()),
+        ),
+        (
             "review::MAX_EVENTS",
             count(crate::review::MAX_EVENTS as u64),
         ),
@@ -1391,6 +1407,10 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
         ),
         ("kept::READ_WINDOW", span(crate::kept::READ_WINDOW)),
         (
+            "third_parties::LISTING_WAIT",
+            span(crate::third_parties::LISTING_WAIT),
+        ),
+        (
             "committee::MAX_MEMBERS",
             count(crate::committee::MAX_MEMBERS as u64),
         ),
@@ -1542,6 +1562,14 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
         "validator::claims::LONG_TEXT",
         "validator::claims::MAX_FINDINGS",
         "validator::claims::LOGGED_ERROR",
+        "preview_grant::MAX_TOKEN",
+        "preview_grant::MAX_EXPIRATION",
+        "preview_grant::MAX_LOGIN_PAYLOAD",
+        "preview_grant::CLOCK_SKEW",
+        "preview_grant::COMPACT",
+        "preview_grant::FULL",
+        "preview_grant::CHECKSUMMED",
+        "preview_grant::HEADER",
     ];
     let mut wrong = numeric_constants(std::path::Path::new(concat!(
         env!("DCL_ONE_ROOT"),

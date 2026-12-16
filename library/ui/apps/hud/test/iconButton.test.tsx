@@ -31,6 +31,15 @@ describe('IconButton', () => {
     expect(art?.getAttribute('alt')).toBe('')
   })
 
+  it('draws colour art with its hover picture in one cell, the hover one hidden until the pointer is over it', () => {
+    render(<IconButton icon="map" art={{ src: 'map.svg', size: 32, color: true, hover: 'map-on.svg' }} label="Map" />)
+    const pictures = screen.getByRole('button', { name: 'Map' }).querySelectorAll('img')
+    expect([...pictures].map((img) => img.getAttribute('src'))).toEqual(['map.svg', 'map-on.svg'])
+    expect(pictures[0].parentElement).toBe(pictures[1].parentElement)
+    expect(pictures[0].className).not.toBe(pictures[1].className)
+    expect(pictures[1].getAttribute('alt')).toBe('')
+  })
+
   it("draws the player's picture in place of the glyph, with the initial while there is no picture", () => {
     const view = render(<IconButton icon="profile" label="Me" />)
     const plain = screen.getByRole('button', { name: 'Me' }).className

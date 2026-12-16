@@ -3724,6 +3724,7 @@
           "kind": "enum-string",
           "values": [
             "bid",
+            "ethereumPurchase",
             "listing",
             "name",
             "purchase",
@@ -3737,13 +3738,17 @@
           "values": [
             "account",
             "allowedRoot",
+            "approve",
             "call",
+            "chain",
             "checks",
             "contract",
             "credits",
             "domain",
             "expiration",
             "externalChecks",
+            "fee",
+            "fields",
             "from",
             "intent",
             "kind",
@@ -3751,10 +3756,14 @@
             "received",
             "sent",
             "spent",
+            "step",
+            "to",
             "types",
             "unconfirmed",
             "units",
-            "uses"
+            "uses",
+            "value",
+            "venue"
           ],
           "optional": false
         },
@@ -3763,6 +3772,7 @@
           "values": [
             "legacy",
             "purchase",
+            "send",
             "trade",
             "transfer"
           ],
