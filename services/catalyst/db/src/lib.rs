@@ -1050,7 +1050,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn cache_revision_writes_do_not_publish_inside_the_transaction() {
+    async fn cache_revision_writes_emit_no_database_hints() {
         let Some(db) = scratch::OwnedDatabase::new("cache_wakes", scratch::Schema::Full, 3).await
         else {
             return;

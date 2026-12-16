@@ -299,7 +299,6 @@ impl State {
         if hashes.is_empty() {
             return;
         }
-        jobs::notify(self.db.pool(), "camera-withheld-reload").await;
         let _reload = self.denylist.camera_reload.lock().await;
         match self.db.withheld_among(&hashes).await {
             Ok(withheld) => {
@@ -307,6 +306,7 @@ impl State {
             }
             Err(error) => tracing::warn!(%error, "camera moderation projection reload failed"),
         }
+        jobs::shared_cache::hint(self.db.pool(), "camera-withheld-reload");
     }
 
     async fn verify(
