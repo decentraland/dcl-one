@@ -135,7 +135,7 @@ export function ShopEthereumReview({
           <div className={dialog.row}>
             <dt className={dialog.rowLabel}>Network fee</dt>
             <dd className={styles.value}>
-              <span className={dialog.figure}>
+              <span className={`${dialog.figure} ${styles.wraps}`}>
                 about {formatEth(fee.likely, 'up')} ETH
                 {feeUsd ? <span className={styles.usd}>{feeUsd}</span> : null}
               </span>

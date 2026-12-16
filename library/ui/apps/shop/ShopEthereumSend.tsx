@@ -250,7 +250,7 @@ function Body({
           <div className={dialog.row}>
             <dt className={dialog.rowLabel}>Network fee now</dt>
             <dd className={styles.value}>
-              <span className={dialog.figure}>
+              <span className={`${dialog.figure} ${styles.wraps}`}>
                 about {shown.likely} ETH
                 {feeUsd ? <span className={styles.usd}>{feeUsd}</span> : null}
               </span>

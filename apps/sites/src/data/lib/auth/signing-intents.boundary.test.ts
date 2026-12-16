@@ -87,6 +87,9 @@ const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[]
   { name: "sellItem", definedIn: `${SITES}/data/lib/creators/sales.ts`, users: [`${SITES}/features/creators/hooks/useSales.ts`] },
   { name: "updatePrice", definedIn: `${SITES}/data/lib/creators/sales.ts`, users: [`${SITES}/features/creators/hooks/useSales.ts`] },
   { name: "guardedGiftProvider", definedIn: "apps/bevy-explorer/src/play/shell/gift/guard.ts", users: ["apps/bevy-explorer/src/play/shell/gift/gifting.ts"] },
+  // Its `confirm` and `confirmFee` send an email account's purchase with no wallet window: only the dialog that shows the
+  // review may call them.
+  { name: "useEthereumPurchase", definedIn: `${SHOP}/market/ethereum/useEthereumPurchase.ts`, users: [`${SHOP}/detail/components/EthereumPay.tsx`] },
   // The calls that buy, and the useCredits around them. `encodeUseCredits` is the cart's (encoding.ts) and the NAME's
   // (names.ts); the checkout's fakes decode what the demo relays.
   { name: "wrapInUseCredits", definedIn: `${RAILS}/encoding.ts`, users: [] },

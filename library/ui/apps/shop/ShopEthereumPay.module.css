@@ -90,6 +90,13 @@
     gap: 2px;
     align-items: flex-end;
     margin: 0;
+    text-align: end;
+  }
+
+  /* On a narrow screen what it is in USD goes under the figure, whole, instead of breaking both. */
+  .wraps {
+    flex-wrap: wrap;
+    justify-content: flex-end;
   }
 
   .valueNote {
@@ -102,6 +109,7 @@
     composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
     margin-inline-start: var(--dcl-space-4);
     color: var(--dcl-text-secondary-on-brand);
+    white-space: nowrap;
   }
 
   .struck {

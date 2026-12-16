@@ -803,13 +803,13 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
                   </a>
                 ) : null}
                 <div className="shop-landtoken__sale-buttons">
-                  {buyable && web3 ? (
-                    <button type="button" className="shop-landtoken__primary" onClick={() => (account ? setBuyingFor(orderReviewKey) : onSignIn?.())} data-testid="land-buy">
-                      <ShopManaMark size={16} network="ethereum" />
-                      <span>Buy with MANA</span>
-                    </button>
-                  ) : onEthereum.offered ? (
-                    <button type="button" className="shop-landtoken__primary" onClick={onEthereum.open} data-testid="land-buy">
+                  {(buyable && web3) || onEthereum.offered ? (
+                    <button
+                      type="button"
+                      className="shop-landtoken__primary"
+                      onClick={!web3 ? onEthereum.open : () => (account ? setBuyingFor(orderReviewKey) : onSignIn?.())}
+                      data-testid="land-buy"
+                    >
                       <ShopManaMark size={16} network="ethereum" />
                       <span>{onEthereum.underWay ? "View purchase" : "Buy with MANA"}</span>
                     </button>
