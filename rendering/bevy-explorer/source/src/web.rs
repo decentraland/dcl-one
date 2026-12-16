@@ -5,7 +5,10 @@ use bevy::{
         BoxedLayer,
     },
     prelude::*,
-    render::{render_resource::PipelineCompilationHandler, renderer::RenderDevice},
+    render::{
+        render_resource::{PipelineCacheError, PipelineCompilationHandler},
+        renderer::RenderDevice,
+    },
     tasks::BoxedFuture,
     web_worker::{WebWorkerConfig, WorkerSpec},
     winit::{UpdateMode, WinitSettings},
@@ -998,13 +1001,24 @@ impl PipelineCompilationHandler for PipelineHandler {
         &self,
         device: &'a RenderDevice,
         desc: &'a wgpu::RenderPipelineDescriptor,
-    ) -> BoxedFuture<'a, ()> {
+    ) -> BoxedFuture<'a, Result<(), PipelineCacheError>> {
         Box::pin(async {
             allow_a_dummy_pipeline();
             let _ = device.create_render_pipeline(desc);
             if !last_pipeline_was_valid() {
-                let _ = wasm_bindgen_futures::JsFuture::from(wait_for_async_pipelines()).await;
+                wasm_bindgen_futures::JsFuture::from(wait_for_async_pipelines())
+                    .await
+                    .map_err(|error| {
+                        let reason = js_sys::Reflect::get(&error, &"message".into())
+                            .ok()
+                            .and_then(|message| message.as_string())
+                            .or_else(|| error.as_string())
+                            .unwrap_or_else(|| "unknown GPU error".into());
+                        let label = desc.label.unwrap_or("unlabelled");
+                        PipelineCacheError::RenderPipelineRejected(format!("{label}: {reason}"))
+                    })?;
             }
+            Ok(())
         })
     }
 }

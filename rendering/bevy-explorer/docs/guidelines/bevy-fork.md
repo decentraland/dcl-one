@@ -96,7 +96,9 @@ across workers:
   view bind groups once per frame. Their layouts
   depend only on the render device. Each material still specializes its own prepass pipelines.
 - Pipeline cache: `PipelineCompilationMode::async_with_handler` with a
-  `PipelineCompilationHandler` that is notified as pipelines compile.
+  `PipelineCompilationHandler` that returns the result of each asynchronous request.
+  A rejected pipeline stays in `RenderPipelineRejected` in the current cache.
+  Other pipelines can finish independently.
 - **Skinning, where skins use storage buffers**: the joint matrix buffer holds one world matrix
   per joint entity, shared by every skin that names the joint and written once a frame when
   the joint moves; slot 0 is the identity. A second buffer, `SkinUniforms::skin_joints_buffer`,
