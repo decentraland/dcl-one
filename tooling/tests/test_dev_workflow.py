@@ -169,7 +169,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         web = jobs()['web']
         original = re.search(r'(?ms)^      - name: Run Sites unit tests\n(.*?)(?=^      - |\Z)', web).group(1)
         self.assertIn('id: sites-tests', original)
-        self.assertIn('run: nix develop --command pnpm --dir apps/sites test\n', original)
+        self.assertIn('run: nix develop --command pnpm --dir apps/sites test --shard=', original)
         self.assertNotIn('continue-on-error', original)
         control = re.findall(r'(?ms)^      - name: Diagnose isolated header geometry startup\n(.*?)(?=^      - |\Z)', web)
         self.assertEqual(len(control), 1)
@@ -405,7 +405,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                     # One Rust test shard and the web job's Sites leg save; the other jobs save from every main run.
                     self.assertIn("save: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1'"
                                   + (' && matrix.shard == 1 }}' if 'shard: [' in job else
-                                     " && matrix.app == 'sites' }}" if 'app: [sites, play]' in job else ' }}'), snapshot)
+                                     " && matrix.app == 'sites' }}" if 'matrix.app' in job else ' }}'), snapshot)
                     self.assertIn('gc-max-store-size: 0', snapshot)
                     self.assertIn('mkdir -p .cache/nix-roots\n', roots)
                     self.assertIn('nix develop ' + ('.#ci ' if shell == 'ci' else '') + '--profile .cache/nix-roots/env --command true', roots)
@@ -736,17 +736,21 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertIn('BASE_SHA: ${{ github.event.pull_request.base.sha }}', changes)
         self.assertIn('web-units: ${{ steps.web-coverage.outputs.run-web-unit-tests }}', changes)
         self.assertIn('fail-fast: false', web)
-        self.assertIn('app: [sites, play]', web)
+        matrix = re.search(r"""app: \$\{\{ fromJSON\(needs.changes.outputs.web-units == 'false' && '([^']+)' \|\| '([^']+)'\) \}\}""", web)
+        self.assertEqual(json.loads(matrix[1]), ['sites', 'play'])
+        self.assertEqual(json.loads(matrix[2]), ['sites', 'sites-2', 'play', 'browser'])
         steps = re.split(r'^      - ', web, flags=re.M)[1:]
         selected = [step for step in steps if 'needs.changes.outputs.web-units' in step]
         self.assertEqual(len(selected), 4)
         for app, command in [('play', 'bevy-explorer/src/play test'), ('play', 'bevy-explorer/src/play test:browser'),
-                             ('sites', 'sites test'),
-                             ('play', 'sites test:browser')]:
+                             ('browser', 'sites test:browser')]:
             matches = [step for step in steps if f'pnpm --dir apps/{command}\n' in step]
             self.assertEqual(len(matches), 1, command)
             step, = matches
             self.assertIn(f"if: matrix.app == '{app}' && needs.changes.outputs.web-units != 'false'", step)
+        units, = [step for step in selected if 'pnpm --dir apps/sites test ' in step]
+        self.assertIn("if: (matrix.app == 'sites' || matrix.app == 'sites-2') && needs.changes.outputs.web-units != 'false'", units)
+        self.assertIn("pnpm --dir apps/sites test --shard=${{ matrix.app == 'sites' && 1 || 2 }}/2\n", units)
         # The /play web host's types (and library/shop's and library/web-core's) are checked in the play leg.
         for package, app in (('bevy-explorer/src/play', 'play'), ('sites', 'sites')):
             contracts = next(step for step in steps if f'pnpm --dir apps/{package} typecheck\n' in step)
