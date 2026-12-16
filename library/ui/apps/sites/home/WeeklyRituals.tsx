@@ -35,11 +35,13 @@ function WeeklyRituals({ title, cards, labels, onCardClick }: WeeklyRitualsProps
           {title}
         </h2>
         <Carousel
+          className={styles.carousel}
           items={cards}
           autoplayDelay={AUTOPLAY_MS}
           getKey={(card) => card.id}
           labelledBy={titleId}
           labels={labels}
+          pagination="dots"
           renderSlide={(card) => (
             // The design's web event card; the Carousel keeps the peeks inert.
             <div className={styles.card}>

@@ -103,7 +103,7 @@
   right: var(--dcl-space-24);
 }
 
-/* Figma's pagination-carrousel pill, centred under the slide. */
+/* Pagination centred under the slide. */
 .dots {
   position: relative;
   z-index: 3;
@@ -151,7 +151,7 @@
   .active {
     opacity: 1;
     transform: scale(1);
-    box-shadow: 0 2px 8px 8px rgba(255, 255, 255, 0.15);
+    box-shadow: var(--carousel-active-shadow, 0 2px 8px 8px rgba(255, 255, 255, 0.15));
   }
 
   .peekStart,

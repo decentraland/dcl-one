@@ -1,0 +1,149 @@
+import { fireEvent, render, screen, within } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+
+import { ShopSendOffer, type ShopSendOfferItem, type ShopSendOfferStep } from './ShopSendOffer'
+
+const ITEM: ShopSendOfferItem = { name: 'Dance Bug', image: '/dance-bug.png', rarity: 'epic', creator: { name: 'Aurora' } }
+
+function form(overrides: Partial<Extract<ShopSendOfferStep, { kind: 'form' }>> = {}): Extract<ShopSendOfferStep, { kind: 'form' }> {
+  return {
+    kind: 'form',
+    network: 'polygon',
+    price: '',
+    onPrice: vi.fn(),
+    expiresAt: '2026-12-31',
+    minExpiresAt: '2026-12-15',
+    onExpiresAt: vi.fn(),
+    canSend: false,
+    onSend: vi.fn(),
+    ...overrides
+  }
+}
+
+describe('when the offer dialog shows its form', () => {
+  it('should title it, show the balance, the item and its creator, and the two fields', () => {
+    render(<ShopSendOffer item={ITEM} step={form()} balance="200" onClose={() => {}} />)
+    const dialog = screen.getByRole('dialog', { name: 'Make an offer' })
+    expect(dialog).toHaveTextContent('My MANA Balance: 200')
+    expect(dialog).toHaveTextContent('Set a price and expiration date for your bid on Dance Bug.')
+    expect(within(dialog).getByText('Aurora')).toBeInTheDocument()
+    expect(screen.getByLabelText('Price')).toHaveAttribute('inputmode', 'decimal')
+    expect(screen.getByLabelText('Expiration Date')).toHaveAttribute('type', 'date')
+    expect(screen.getByLabelText('Expiration Date')).toHaveAttribute('min', '2026-12-15')
+  })
+
+  it('should leave the balance line out while it is unknown', () => {
+    render(<ShopSendOffer item={ITEM} step={form()} onClose={() => {}} />)
+    expect(screen.getByRole('dialog', { name: 'Make an offer' })).not.toHaveTextContent('My MANA Balance')
+  })
+
+  it('should report edits and send only when the page allows it', () => {
+    const step = form()
+    const { rerender } = render(<ShopSendOffer item={ITEM} step={step} onClose={() => {}} />)
+    fireEvent.change(screen.getByLabelText('Price'), { target: { value: '12.5' } })
+    fireEvent.change(screen.getByLabelText('Expiration Date'), { target: { value: '2027-01-15' } })
+    expect(step.onPrice).toHaveBeenCalledWith('12.5')
+    expect(step.onExpiresAt).toHaveBeenCalledWith('2027-01-15')
+    const send = screen.getByRole('button', { name: 'Send offer' })
+    expect(send).toBeDisabled()
+    fireEvent.submit(screen.getByRole('form', { name: 'Offer on Dance Bug' }))
+    expect(step.onSend).not.toHaveBeenCalled()
+
+    const ready = form({ price: '12.5', canSend: true })
+    rerender(<ShopSendOffer item={ITEM} step={ready} onClose={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Send offer' }))
+    expect(ready.onSend).toHaveBeenCalledOnce()
+  })
+
+  it('should say on the button how much it offers, once there is an amount', () => {
+    const { rerender } = render(<ShopSendOffer item={ITEM} step={form()} onClose={() => {}} />)
+    expect(screen.getByRole('button', { name: 'Send offer' })).toBeDisabled()
+    const ready = form({ price: '2500', amount: '2,500', canSend: true })
+    rerender(<ShopSendOffer item={ITEM} step={ready} onClose={() => {}} />)
+    const send = screen.getByRole('button', { name: 'Offer 2,500 MANA' })
+    expect(send.querySelector('[data-network="polygon"]')).toHaveAttribute('aria-hidden', 'true')
+    fireEvent.click(send)
+    expect(ready.onSend).toHaveBeenCalledOnce()
+  })
+
+  it('should say an amount too long for the button whole, right over it', () => {
+    const { rerender } = render(<ShopSendOffer item={ITEM} step={form({ price: '999999.5', amount: '99,999.5', canSend: true })} onClose={() => {}} />)
+    expect(screen.getByRole('button', { name: 'Offer 99,999.5 MANA' })).not.toHaveAttribute('aria-describedby')
+    expect(screen.queryByText(/You're offering/)).toBeNull()
+    rerender(<ShopSendOffer item={ITEM} step={form({ price: '1000000', amount: '1,000,000', canSend: true })} onClose={() => {}} />)
+    const send = screen.getByRole('button', { name: 'Send offer' })
+    expect(send).toHaveAccessibleDescription("You're offering 1,000,000 MANA")
+    expect(screen.getByText(/You're offering/).querySelector('[data-network="polygon"]')).toHaveAttribute('aria-hidden', 'true')
+  })
+
+  it('should offer Cancel beside Send offer, which closes without sending', () => {
+    const step = form({ price: '12.5', canSend: true })
+    const onClose = vi.fn()
+    render(<ShopSendOffer item={ITEM} step={step} onClose={onClose} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(onClose).toHaveBeenCalledOnce()
+    expect(step.onSend).not.toHaveBeenCalled()
+  })
+
+  it('should say in dollars what the item costs and what the typed MANA is worth', () => {
+    const { rerender } = render(<ShopSendOffer item={{ ...ITEM, price: '80 MANA', priceInUsd: '≈ $3.79' }} step={form({ price: '100', priceInUsd: '≈ $4.73' })} onClose={() => {}} />)
+    expect(screen.getByRole('dialog', { name: 'Make an offer' })).toHaveTextContent('80 MANA ≈ $3.79')
+    expect(screen.getByLabelText('Price')).toHaveAccessibleDescription('≈ $4.73')
+    rerender(<ShopSendOffer item={{ ...ITEM, price: '50 Credits' }} step={form({ price: '100' })} onClose={() => {}} />)
+    expect(screen.getByRole('dialog', { name: 'Make an offer' })).not.toHaveTextContent('$')
+  })
+
+  it('should show a price error on its field', () => {
+    render(<ShopSendOffer item={ITEM} step={form({ price: '5000', priceError: "You don't have enough MANA." })} onClose={() => {}} />)
+    expect(screen.getByLabelText('Price')).toHaveAccessibleDescription(expect.stringContaining("You don't have enough MANA."))
+  })
+
+  it('should hold the fields and the close button while the offer is being sent', () => {
+    render(<ShopSendOffer item={ITEM} step={form({ price: '12', canSend: true, busy: true, status: <p>Sign your bid in your wallet…</p> })} onClose={() => {}} />)
+    expect(screen.getByRole('button', { name: 'Sending…' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+    expect(screen.getByLabelText('Price')).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
+    expect(screen.getByText('Sign your bid in your wallet…')).toBeInTheDocument()
+  })
+})
+
+describe('when the buyer cannot offer', () => {
+  it('should show the message in place of the fields, with no Send offer', () => {
+    render(<ShopSendOffer item={ITEM} step={{ kind: 'message', message: <p role="alert">You own Dance Bug.</p> }} onClose={() => {}} />)
+    expect(screen.getByRole('alert')).toHaveTextContent('You own Dance Bug.')
+    expect(screen.queryByLabelText('Price')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Send offer' })).toBeNull()
+  })
+})
+
+describe('when the offer is sent', () => {
+  it('should say so and lead to the offers or back to shopping', () => {
+    const onContinue = vi.fn()
+    render(<ShopSendOffer item={ITEM} step={{ kind: 'sent', myOffers: { href: '/shop/my-items?section=bids' }, onContinue }} onClose={() => {}} />)
+    expect(screen.getByRole('dialog', { name: 'Offer sent!' })).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('Your offer has been sent successfully!')
+    expect(screen.getByRole('link', { name: 'My offers' })).toHaveAttribute('href', '/shop/my-items?section=bids')
+    fireEvent.click(screen.getByRole('button', { name: 'Continue shopping' }))
+    expect(onContinue).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    { where: 'side by side', phone: false, order: ['My offers', 'Continue shopping'] },
+    { where: 'on a phone, the main one first', phone: true, order: ['Continue shopping', 'My offers'] }
+  ])('should order its two actions $where', ({ phone, order }) => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: phone && query === '(max-width: 767px)',
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    }))
+    try {
+      render(<ShopSendOffer item={ITEM} step={{ kind: 'sent', myOffers: { href: '/offers' }, onContinue: vi.fn() }} onClose={() => {}} />)
+      const actions = [screen.getByRole('link', { name: 'My offers' }), screen.getByRole('button', { name: 'Continue shopping' })]
+      actions.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
+      expect(actions.map((action) => action.textContent?.trim())).toEqual(order)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})

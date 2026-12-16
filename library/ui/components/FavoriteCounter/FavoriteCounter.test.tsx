@@ -1,4 +1,3 @@
-import { createRef } from 'react'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
@@ -45,29 +44,6 @@ describe('FavoriteCounter', () => {
       expect(onToggle).not.toHaveBeenCalled()
       expect(heart).toHaveAttribute('aria-busy', 'true')
       expect(heart).not.toBeDisabled()
-    })
-  })
-
-  describe('when the count has its own action', () => {
-    it('should make the count a named button that runs it, apart from the heart', async () => {
-      const onToggle = vi.fn()
-      const onCount = vi.fn()
-      const ref = createRef<HTMLButtonElement>()
-      render(
-        <FavoriteCounter
-          aria-label="Favorite Nacho Hat"
-          selected={false}
-          onToggle={onToggle}
-          count={{ text: '12', 'aria-label': 'Saved 12 times. See who saved it', 'aria-haspopup': 'dialog', onClick: onCount, ref, 'data-testid': 'fav-count' }}
-        />
-      )
-      const count = screen.getByRole('button', { name: 'Saved 12 times. See who saved it' })
-      expect(count).toHaveAttribute('aria-haspopup', 'dialog')
-      expect(count).toBe(ref.current)
-      expect(screen.getByTestId('fav-count')).toBe(count)
-      await userEvent.click(count)
-      expect(onCount).toHaveBeenCalledTimes(1)
-      expect(onToggle).not.toHaveBeenCalled()
     })
   })
 

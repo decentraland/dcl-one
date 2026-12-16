@@ -14,6 +14,8 @@ import {
   GeneralBell,
   GeneralCopy,
   GeneralEdit,
+  GeneralExternalLink,
+  GeneralLink,
   GeneralZoomIn,
   GeneralRightArrow,
   HintsButton,
@@ -32,6 +34,7 @@ import {
   JumpInIcon,
   ProfilePic,
   RailButton,
+  ShopCart,
   SocialLink,
   ToggleIconTextButton,
   type FriendCTAStatus
@@ -196,6 +199,25 @@ export const actionEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'plain-label',
+        title: 'A label kept as written',
+        note: 'labelStyle="plain" draws a title someone wrote in body/sm-strong, with 20px icons at md: a profile\'s link buttons.',
+        render: () => (
+          <div className={layout.row}>
+            <Button
+              variant="tertiary"
+              size="md"
+              labelStyle="plain"
+              href="#link"
+              startIcon={<GeneralLink />}
+              endIcon={<GeneralExternalLink />}
+            >
+              My portfolio
+            </Button>
+          </div>
+        )
+      },
+      {
         id: 'sizes',
         title: 'Sizes, desktop and mobile',
         render: () => (
@@ -300,6 +322,81 @@ export const actionEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'square-primary',
+        title: 'Primary square beside an action',
+        note: 'variant="primary" with square="md" is Figma\'s button, primary at md, as a 40px square with a 20px icon: the end of a card\'s actions row, the action beside it taking the rest. Below it, forced hover, pressed and focus, then disabled.',
+        render: () => (
+          <div className={layout.stack}>
+            <div className={layout.actionsRow}>
+              <Button
+                variant="secondary"
+                size="md"
+                contentLayout="center"
+                startIcon={<GeneralAdd size={20} aria-hidden="true" />}
+              >
+                Add to list
+              </Button>
+              <Button variant="primary" iconOnly square="md" aria-label="Add to cart" tooltip="top">
+                <ShopCart size={20} aria-hidden="true" />
+              </Button>
+            </div>
+            <div className={layout.row}>
+              {(['hover', 'pressed', 'focus'] as const).map((state) => (
+                <Button
+                  key={state}
+                  variant="primary"
+                  iconOnly
+                  square="md"
+                  aria-label={`Add to cart (${state})`}
+                  forceState={state}
+                >
+                  <ShopCart size={20} aria-hidden="true" />
+                </Button>
+              ))}
+              <Button variant="primary" iconOnly square="md" aria-label="Add to cart" disabled>
+                <ShopCart size={20} aria-hidden="true" />
+              </Button>
+            </div>
+          </div>
+        )
+      },
+      {
+        id: 'content-center',
+        title: 'Centred icon and label, wide and narrow',
+        note: 'contentLayout="center" keeps the icon and label together in the middle of a Button wider than them. In a Button too narrow for the label, the label is cut with an ellipsis and the icon stays whole. fill starts them at the edge instead.',
+        render: () => (
+          <div className={layout.stack}>
+            <Button
+              variant="secondary"
+              size="md"
+              contentLayout="center"
+              style={{ width: 280 }}
+              startIcon={<GeneralAdd size={20} aria-hidden="true" />}
+            >
+              Add to list
+            </Button>
+            <Button
+              variant="secondary"
+              size="md"
+              contentLayout="center"
+              style={{ width: 160 }}
+              startIcon={<GeneralAdd size={20} aria-hidden="true" />}
+            >
+              Remove from this list
+            </Button>
+            <Button
+              variant="secondary"
+              size="md"
+              contentLayout="fill"
+              style={{ width: 160 }}
+              startIcon={<GeneralAdd size={20} aria-hidden="true" />}
+            >
+              Remove from this list
+            </Button>
+          </div>
+        )
+      },
+      {
         id: 'hud',
         title: 'Explorer HUD',
         render: () => (
@@ -354,6 +451,18 @@ export const actionEntries: GalleryEntry[] = [
               </Button>
               <Button appearance="hud" size="sm" radius="md">
                 radius md
+              </Button>
+              <Button appearance="hud" size="card">
+                Buy
+              </Button>
+              <Button
+                appearance="hud"
+                variant="secondary"
+                size="cardIcon"
+                href="#item"
+                aria-label="Open the item on the web"
+              >
+                <GeneralExternalLink size={20} />
               </Button>
             </div>
             <div className={layout.strip}>
@@ -949,9 +1058,20 @@ export const actionEntries: GalleryEntry[] = [
           <div className={layout.row}>
             <CloseButton variant="solid" />
             <CloseButton variant="filled" />
+            <CloseButton variant="filled" size="sm" />
             <CloseButton variant="plain" aria-label="Dismiss" />
             <CloseButton variant="thick" />
             <CloseButton variant="thick" size="lg" />
+          </div>
+        )
+      },
+      {
+        id: 'cover',
+        title: 'The cover control: at every width, and from 768px only',
+        render: () => (
+          <div className={layout.row}>
+            <CloseButton variant="filled" appearance="cover" />
+            <CloseButton variant="filled" appearance="desktop-cover" />
           </div>
         )
       },

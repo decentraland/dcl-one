@@ -16,6 +16,7 @@ import { openSignIn } from "@/features/components/auth/signin-store";
 
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 
+import WorldDetailRoute from "./places_.world.$name";
 import Places, { clientLoader, resetPlacesFlagsRead } from "./places";
 import { page, track } from "@/core/lib/telemetry/track";
 
@@ -62,6 +63,8 @@ function SessionFrame() {
   return <Outlet />;
 }
 
+const studio = destination({ id: "not-the-world-name", title: "Studio", contact_name: "Artist", world: true, world_name: "studio.dcl.eth" });
+
 function DestinationPage() {
   const navigate = useNavigate();
   return <><p>Place page</p><Location /><button onClick={() => navigate(-1)}>Back to Places</button></>;
@@ -90,7 +93,19 @@ function renderPage(url = "/places", platform: object = DESKTOP, unavailable = f
       ],
     },
     { path: "/places/:id", Component: DestinationPage },
-    { path: "/places/world/:name", Component: DestinationPage },
+    {
+      path: "/places/world/:name",
+      Component: (props: ComponentProps<typeof WorldDetailRoute>) => (
+        <>
+          <WorldDetailRoute {...props} />
+          <Location />
+        </>
+      ),
+      loader: () => ({
+        place: studio, scenes: [], sid: "sid", livePlayers: 0, mobile: true, unavailable: false,
+        travel: { playBase: "/play/", jumpHref: "/play/?realm=studio.dcl.eth" },
+      }),
+    },
   ]);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
@@ -896,17 +911,43 @@ describe("Places page", () => {
       });
     });
 
+    it("should return to the same category after closing a World opened from a mobile card", async () => {
+      serve({ browse: [studio] });
+      const { user } = renderPage("/places?category=music", { kind: "mobile" });
+      await user.click(await screen.findByRole("link", { name: "Studio" }));
+      await user.click(await screen.findByRole("button", { name: "Close" }));
+      await screen.findByRole("button", { name: "Remove filter: Music" });
+      expect(location()).toBe("/places?category=music");
+    });
+
+    it("should close a direct World link to Places without relying on a previous entry", async () => {
+      serve({ browse: [studio] });
+      const { user } = renderPage("/places/world/studio.dcl.eth");
+      await user.click(await screen.findByRole("button", { name: "Close" }));
+      await screen.findByRole("combobox", { name: "Search places" });
+      expect(location()).toBe("/places");
+    });
+
     describe("and a matching World is selected", () => {
       beforeEach(async () => {
-        serve({ browse: [destination({ id: "not-the-world-name", title: "Studio", world: true, world_name: "studio.dcl.eth" })] });
+        serve({ browse: [studio] });
         ({ user } = renderPage("/places?search=studio", { kind: "mobile" }));
         await user.click(await screen.findByRole("combobox", { name: "Search places" }));
       });
 
       it("should open the canonical World detail from the suggestion", async () => {
         await user.click(await screen.findByRole("option", { name: /Studio/ }));
-        await screen.findByText("Place page");
+        await screen.findByRole("button", { name: "Close" });
         expect(location()).toBe("/places/world/studio.dcl.eth");
+      });
+
+      it("should restore the search and filtered grid when the visitor closes the detail", async () => {
+        await user.click(await screen.findByRole("option", { name: /Studio/ }));
+        await user.click(await screen.findByRole("button", { name: "Close" }));
+        expect(await screen.findByRole("combobox", { name: "Search places" })).toHaveProperty("value", "studio");
+        expect(location()).toBe("/places?search=studio");
+        const grid = await screen.findByRole("list", { name: "Explore all" });
+        expect(within(grid).getByRole("link", { name: "Studio" })).toBeTruthy();
       });
     });
 
@@ -1130,13 +1171,18 @@ describe("Places page", () => {
         ).toMatch(/^\/play/);
       });
 
+      it("should send a signed-out visitor to sign-in before rating or saving", async () => {
+        for (const action of ["Like", "Dislike", "Favorite"]) await user.click(within(dialog).getByRole("button", { name: action }));
+        expect(openSignIn).toHaveBeenCalledTimes(3);
+      });
+
       it("should show the description", () => {
         expect(within(dialog).getByText("Come by")).toBeTruthy();
       });
 
-      it("should open the shared scene dialog and close on Escape, returning focus to the card", () => {
+      it("should open the shared place dialog and close on Escape, returning focus to the card", () => {
         expect(dialog.tagName).toBe("DIALOG");
-        expect(dialog.getAttribute("data-layout")).toBe("scene");
+        expect(dialog.getAttribute("data-layout")).toBe("detail");
         // The native dialog keeps focus inside in a browser; jsdom does not move it, so Escape goes to the dialog.
         fireEvent.keyDown(dialog, { key: "Escape" });
         expect(screen.queryByRole("dialog")).toBeNull();
@@ -1156,10 +1202,12 @@ describe("Places page", () => {
       });
 
       it("should stay silent when the clipboard refuses and confirm once it accepts", async () => {
-        await user.click(screen.getByRole("button", { name: "Copy link" }));
+        await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Share Quiet" }));
+        await user.click(screen.getByRole("menuitem", { name: "Copy link" }));
         await waitFor(() => expect(writeText).toHaveBeenCalledOnce());
         expect(screen.queryByText("Copied!")).toBeNull();
-        await user.click(screen.getByRole("button", { name: "Copy link" }));
+        await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Share Quiet" }));
+        await user.click(screen.getByRole("menuitem", { name: "Copy link" }));
         expect(await screen.findByText("Copied!")).toBeTruthy();
         expect(writeText).toHaveBeenLastCalledWith(`${window.location.origin}/places/plaza`);
       });

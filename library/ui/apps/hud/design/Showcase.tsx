@@ -6,10 +6,12 @@
 // features import them: that test watches the entry. Sections use local data only: no network,
 // wallet or engine call.
 
-import { BrowseControl, BrowseLoading, BrowsePanel, BrowseToolbar, Button, CharCounter, CodeInput, CountBadge, DateField, DclLogo, EmptyState, EquippedItemCard, FieldLabel, KeyCap, MaskIcon, MenuDivider, MenuList, MenuPanel, MenuRow, MenusCommunity, MenusDelete, MenusNotifications, MenusTranslate, Panel, Slider, Spinner, SubmitField, Switch } from '@dcl/one-ui'
+import { BrowseControl, BrowseLoading, BrowsePanel, BrowseToolbar, Button, CharCounter, CodeInput, CountBadge, DateField, DclLogo, EmptyState, EquippedItemCard, FieldLabel, GeneralExternalLink, KeyCap, MaskIcon, MenuDivider, MenuList, MenuPanel, MenuRow, MenusCommunity, MenusDelete, MenusNotifications, MenusTranslate, Panel, ShopCard, ShopCardPrice, Slider, Spinner, SubmitField, Switch } from '@dcl/one-ui'
 import { useId, useState, useSyncExternalStore } from 'react'
 import { getHudScale, subscribeHudScale } from '@explorer-core/lib/hudScale'
 import {
+  ConfirmationDialog,
+  showConfirmation,
   AnchoredMenu,
   ARM_MS,
   ArmedButton,
@@ -53,7 +55,12 @@ import {
   type Rarity
 } from '.'
 import { SHOWCASE_INDEX, type ShowcaseName } from './ShowcaseIndex'
-import { pressedWith, releasePointerFocus, type PressedWith } from '../lib/pressedWith'
+import { releasePointerFocus, useMenuOpener } from '../lib/pressedWith'
+import confirmDeleteImage from '../assets/confirmation/delete.png'
+import confirmWarningImage from '../assets/confirmation/warning.png'
+import confirmBanIcon from '../assets/confirmation/ban-icon.png'
+import confirmTransferIcon from '../assets/confirmation/transfer-icon.png'
+import confirmCommunityImage from '../assets/communities/discover-communities.png'
 import reelShareIcon from '../assets/camera-reel/share-x.png'
 import reelLinkIcon from '../assets/camera-reel/copy-link.png'
 import reelDownloadIcon from '../assets/camera-reel/download.png'
@@ -65,6 +72,7 @@ import { ChatBubble, DaySeparator, MemberRow } from '../features/chat/Chat'
 import { seedProfiles } from '../features/session/profileStore'
 import { EmoteSlot } from '../features/emotes/EmoteSlot'
 import streamBadge from '../assets/voice/stream-badge.png'
+import nameColorIcon from '../assets/passport/color.png'
 
 // A chat bubble resolves its sender through the profile store, so the demo line's author is seeded.
 const MOJITO = '0x5854cce95d5e25817b41f4c41f06b695a83bc495'
@@ -257,6 +265,14 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
       <Button appearance="hud"
         variant="secondary"
         onClick={() => {
+          void showConfirmation({ text: 'Are you sure you want to delete this Outfit?', cancelLabel: 'CANCEL', confirmLabel: 'YES', image: confirmDeleteImage })
+        }}
+      >
+        Confirmation with a picture
+      </Button>
+      <Button appearance="hud"
+        variant="secondary"
+        onClick={() => {
           void showDialog({
             title: 'Report submitted',
             body: 'Thanks — our moderators will review this report.',
@@ -285,6 +301,65 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
       </Button>
     </div>
   ),
+
+  ConfirmationDialog: () => {
+    const nothing = (): void => undefined
+    return (
+      <div style={{ ...row, alignItems: 'flex-start', gap: 24 }}>
+        <ConfirmationDialog text="Are you sure you want to leave 'All Hail The Cube'?" cancelLabel="NO" confirmLabel="YES" image={confirmCommunityImage} imageRim quitBadge onCancel={nothing} onConfirm={nothing} />
+        <ConfirmationDialog
+          text="Are you sure you want to delete [Genesis Plaza] from [All Hail The Cube]'s Places?"
+          subText="Photos and events associated with this Place won't appear on the Community's profile anymore."
+          cancelLabel="CANCEL"
+          confirmLabel="DELETE"
+          image={confirmDeleteImage}
+          onCancel={nothing}
+          onConfirm={nothing}
+        />
+        <ConfirmationDialog
+          text="Are you sure you want to ban [Pablo] from the [All Hail The Cube] Community?"
+          cancelLabel="CANCEL"
+          confirmLabel="BAN"
+          image={confirmBanIcon}
+          user={{ name: 'Pablo', color: '#ffd140' }}
+          onCancel={nothing}
+          onConfirm={nothing}
+        />
+        <ConfirmationDialog
+          text="Transferring Community Ownership to Pablo"
+          subText="Once you transfer ownership of a Community, you will be demoted from Owner to Moderator. This action cannot be undone by you."
+          cancelLabel="CANCEL"
+          confirmLabel="TRANSFER"
+          image={confirmTransferIcon}
+          fromUser={{ name: 'Eve', color: '#ff40fe' }}
+          user={{ name: 'Pablo', color: '#73d3d3' }}
+          onCancel={nothing}
+          onConfirm={nothing}
+        />
+        <ConfirmationDialog
+          text="Something went wrong"
+          subText="Your gift wasn't delivered. Please try again or contact Support."
+          cancelLabel="CLOSE"
+          confirmLabel="TRY AGAIN"
+          image={confirmWarningImage}
+          imageFit="contain"
+          link={{ label: 'Contact Support', onClick: nothing }}
+          onCancel={nothing}
+          onConfirm={nothing}
+        />
+        <ConfirmationDialog text="Sign out?" subText="You leave the world and return to the start screen." subTextBlock cancelLabel="Cancel" confirmLabel="Sign Out" onCancel={nothing} onConfirm={nothing} />
+        <ConfirmationDialog
+          text="Are you sure you want to ban [SomePlayerName15] from the [Decentraland Community Thirty] Community?"
+          subText="Once you transfer ownership of a Community, you will be demoted from Owner to Moderator. This action cannot be undone by you."
+          cancelLabel="CANCEL"
+          confirmLabel="BAN"
+          image={confirmDeleteImage}
+          onCancel={nothing}
+          onConfirm={nothing}
+        />
+      </div>
+    )
+  },
 
   Modal: () => (
     // The cards the popup layer centres, drawn in place (not modal here).
@@ -424,6 +499,7 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
         { kind: 'option', label: 'Mentions Only', checked: false },
         { kind: 'option', label: 'None', checked: false },
         { kind: 'separator' },
+        { label: 'Make Community Owner', disabledReason: 'Community ownership can only be transferred to users who own a NAME.' },
         { label: 'Delete Chat History', icon: <MenusDelete size={20} />, danger: true }
       ]}
     />
@@ -496,7 +572,18 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
   ),
 
   NameColorPicker: () => (
-    <ColorPicker label="Name color" value="#40eaff" presets={['#a140ff', '#ff40ad', '#ff9840', '#ffe340', '#40ff45', '#40eaff']} hueOnly swatch onChange={() => undefined} />
+    <ColorPicker
+      label="Name color"
+      value="#40eaff"
+      presets={['#a140ff', '#ff40ad', '#ff9840', '#ffe340', '#40ff45', '#40eaff']}
+      hueOnly
+      trigger={(button) => (
+        <ControlButton variant="solid" size="lg" aria-pressed={undefined} {...button}>
+          <MaskIcon src={nameColorIcon} size={20} />
+        </ControlButton>
+      )}
+      onChange={() => undefined}
+    />
   ),
 
   Brand: () => (
@@ -564,6 +651,40 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
     </>
   ),
 
+  ShopCardTile: () => (
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 150px)', gap: '26px 24px' }}>
+      <ShopCard
+        variant="tile"
+        name="On sale emote"
+        rarity="epic"
+        categoryIcon={<Icon name="emotes" size={20} />}
+        price={<ShopCardPrice kind="credits" coin amount="13" />}
+        headingLevel={3}
+        actions={
+          <>
+            <Button size="sm">Buy</Button>
+            <Button variant="secondaryLight" size="sm" href="https://decentraland.org/shop/item/0xa42e166edac870aa5351b098ae6458d39ca0fca6/0" target="_blank" rel="noopener" aria-label="Open On sale emote on the web">
+              <GeneralExternalLink size={16} aria-hidden="true" />
+            </Button>
+          </>
+        }
+      />
+      <ShopCard
+        variant="tile"
+        name="Listed item"
+        rarity="legendary"
+        categoryIcon={<Icon name="emotes" size={20} />}
+        headingLevel={3}
+        actions={
+          <Button variant="secondaryLight" size="sm" href="https://decentraland.org/shop/item/0xa42e166edac870aa5351b098ae6458d39ca0fca6/0" target="_blank" rel="noopener" endIcon={<GeneralExternalLink aria-hidden="true" />}>
+            View
+          </Button>
+        }
+      />
+      <ShopCard variant="tile" name="Base item" rarity="base" categoryIcon={<Icon name="emotes" size={20} />} headingLevel={3} />
+    </div>
+  ),
+
   Toast: () => (
     <>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -628,17 +749,20 @@ export function Showcase(): React.JSX.Element {
 }
 
 function AnchoredMenuDemo(): React.JSX.Element {
-  const [anchor, setAnchor] = useState<{ x: number; y: number; opener: Element; openedWith: PressedWith } | null>(null)
+  const menu = useMenuOpener<{ x: number; y: number; opener: Element }>()
+  const anchor = menu.target
   const [pub, setPub] = useState(true)
   return (
     <>
       <Button appearance="hud"
         variant="secondary"
         onClick={(e) => {
+          if (anchor != null) {
+            releasePointerFocus(e)
+            return menu.close()
+          }
           const box = e.currentTarget.getBoundingClientRect()
-          const opener = e.currentTarget
-          releasePointerFocus(e)
-          setAnchor(anchor == null ? { x: box.left + box.width / 2, y: box.top + box.height / 2, opener, openedWith: pressedWith(e) } : null)
+          menu.press(e, { x: box.left + box.width / 2, y: box.top + box.height / 2, opener: e.currentTarget })
         }}
       >
         Open the photo options
@@ -647,16 +771,17 @@ function AnchoredMenuDemo(): React.JSX.Element {
         <AnchoredMenu
           anchor={anchor}
           ignore={anchor.opener}
-          openedWith={anchor.openedWith}
-          onClose={() => setAnchor(null)}
+          openedWith={menu.openedWith ?? 'pointer'}
+          onClose={menu.close}
+          width={186}
           aria-label="Photo options"
           items={[
             { kind: 'toggle', label: 'Set as Public', checked: pub, onChange: setPub },
             { kind: 'separator' },
-            { label: 'Share on X', icon: <MaskIcon src={reelShareIcon} size={18} />, onClick: () => {} },
-            { label: 'Copy Link', icon: <MaskIcon src={reelLinkIcon} size={18} />, onClick: () => {} },
-            { label: 'Download', icon: <MaskIcon src={reelDownloadIcon} size={18} />, onClick: () => {} },
-            { label: 'Delete', icon: <MaskIcon src={reelDeleteIcon} size={18} />, onClick: () => {} }
+            { label: 'Share on X', icon: <MaskIcon src={reelShareIcon} size={20} />, onClick: () => {} },
+            { label: 'Copy Link', icon: <MaskIcon src={reelLinkIcon} size={20} />, onClick: () => {} },
+            { label: 'Download', icon: <MaskIcon src={reelDownloadIcon} size={20} />, onClick: () => {} },
+            { label: 'Delete', icon: <MaskIcon src={reelDeleteIcon} size={20} />, onClick: () => {} }
           ]}
         />
       )}

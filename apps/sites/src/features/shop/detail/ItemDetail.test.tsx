@@ -32,6 +32,7 @@ import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { setShopChainReader } from "@/data/lib/shop/checkout/chain/rpc";
 import { createFakeChain } from "@dcl/one-ui/apps/shop/checkout/fakes";
 // The purchase's network (the item and token routes at an address Ethereum and Polygon share).
+import { formatMana, type ManaWei } from "@shop/model/money";
 import * as catalogFixtures from "../discovery/fixtures";
 import { storeMint, web3 } from "@shop/payment/fixtures";
 import { liveResolvers, purchaseTargetFor, resolveLine } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
@@ -82,6 +83,16 @@ function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?:
   );
 }
 
+const capability = vi.hoisted(() => ({ on: false }));
+const ethereumPay = vi.hoisted(() => ({ props: null as object | null }));
+vi.mock("./components/EthereumPay", () => ({
+  default: (props: { open: boolean }) => {
+    ethereumPay.props = props;
+    return props.open ? <div data-testid="ethereum-pay" /> : null;
+  },
+}));
+vi.mock("@/features/shop/market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on, ethereumByEmailNow: () => capability.on }));
+
 describe("the item route (a collection item, sold by its creator)", () => {
   it("loading: the preview and the info column hold skeletons", async () => {
     itemPage({ scenario: "loading" });
@@ -106,10 +117,10 @@ describe("the item route (a collection item, sold by its creator)", () => {
     expect(screen.queryByTestId("pay-mana")).toBeNull();
     fireEvent.click(screen.getByTestId("cta-buy-now"));
     const dialog = await screen.findByTestId("buy-modal");
-    expect(dialog).toHaveAttribute("aria-label", "Buy Nacho Hat");
+    expect(dialog).toHaveAccessibleName("Buy Item — Nacho Hat");
     await waitFor(() => expect(dialog.querySelector("[data-phase]")?.getAttribute("data-phase")).not.toBe("loading"));
     expect(within(dialog).getByTestId("buy-modal-asset")).toHaveTextContent("Nacho Hat");
-    fireEvent.click(within(dialog).getByTestId("buy-modal-close"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(screen.queryByTestId("buy-modal")).toBeNull();
   });
 
@@ -193,11 +204,11 @@ describe("the item route (a collection item, sold by its creator)", () => {
     itemPage({ offers: { kind: "storeMint" }, overrides });
     const activity = await screen.findByTestId("item-activity");
     expect((await within(activity).findByRole("alert")).textContent).toContain("This page could not be loaded.");
-    expect(activity.textContent).not.toContain("No copies are on sale right now.");
+    expect(activity.textContent).not.toContain("There are no listings yet");
     const readsBefore = resaleReads;
     ordersUp = true;
     fireEvent.click(within(activity).getByRole("button", { name: "Try again" }));
-    expect(await within(activity).findByText("No copies are on sale right now.")).toBeTruthy();
+    expect(await within(activity).findByText("There are no listings yet")).toBeTruthy();
     expect(within(activity).queryByRole("alert")).toBeNull();
     // Only the failed read is read again: the resales, which the buy panel reads too, keep their answer.
     expect(readsBefore).toBeGreaterThan(0);
@@ -466,7 +477,7 @@ describe("the item route (a collection item, sold by its creator)", () => {
     itemPage({ session: "web3", offers: { kind: "storeMint" } });
     await waitFor(() => expect(balanceReads()).toBe(1));
     const dialog = await openBuyNow();
-    expect(within(dialog).getByTestId("payment-method-step")).toHaveTextContent("Mana Balance:1,000");
+    expect(within(dialog).getByTestId("payment-method-step")).toHaveTextContent(/MANA Balance:\s*1,000/);
     expect(balanceReads()).toBe(1);
   });
 
@@ -542,7 +553,7 @@ describe("the item route (a collection item, sold by its creator)", () => {
     const dialog = await screen.findByTestId("buy-modal");
     // Taken: the record cannot reopen it again.
     expect(takeBuyNowReturn(path, BOOK.buyer, "order-1")).toBeNull();
-    fireEvent.click(within(dialog).getByTestId("buy-modal-close"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     await act(async () => {});
     expect(screen.queryByTestId("buy-modal")).toBeNull();
   });
@@ -594,9 +605,9 @@ describe("the item route (a collection item, sold by its creator)", () => {
     expect(within(error).getByText("Try again")).toBeTruthy();
   });
 
-  it("an index without a complete pass reads as catching up, not as missing", async () => {
+  it("shows a temporary outage when the item index has no complete pass", async () => {
     itemPage({ scenario: "outage" });
-    expect(await screen.findByTestId("index-notice")).toHaveTextContent("the items mirror has no complete pass yet");
+    expect(await screen.findByTestId("index-notice")).toHaveTextContent("Item is temporarily unavailable.");
   });
 });
 
@@ -674,7 +685,10 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
     expect(links.length).toBeGreaterThan(0);
     expect(links.length).toBeLessThanOrEqual(3);
     for (const link of links) expect(link).toHaveAccessibleName();
-    expect(within(similar).getByRole("link", { name: /view all/i })).toBeTruthy();
+    // The rail shows what's on sale, and so does the list its View all opens.
+    const all = new URL(within(similar).getByRole("link", { name: /view all/i }).getAttribute("href")!, "http://shop.test");
+    expect(all.searchParams.get("status")).toBe("on_sale");
+    expect(all.pathname).toBe(`/shop/collection/${BOOK.collection}`);
   });
 });
 
@@ -845,6 +859,93 @@ describe("the token route (one existing copy)", () => {
     expect(screen.getByTestId("cta-add-to-cart")).toBeDisabled();
     fireEvent.click(buy);
     expect(screen.getByTestId("buy-guide").textContent).toContain("MANA on Ethereum");
+  });
+
+  describe("for an email account that can send on Ethereum", () => {
+    const ETHEREUM = { chainId: 1, network: "ETHEREUM" };
+    const ORDER_PRICE = 12n * 10n ** 18n;
+    beforeEach(() => {
+      onTestFinished(marketplaceOn());
+      onTestFinished(() => {
+        capability.on = false;
+        ethereumPay.props = null;
+      });
+    });
+
+    /** The token page of one sale on `chain`, and everything the page asks for. */
+    const visit = async ({ holds = false, sends = true, chain = ETHEREUM, nft = {}, tradeId = null }: { holds?: boolean; sends?: boolean; chain?: { chainId: number; network: string }; nft?: object; tradeId?: string | null } = {}) => {
+      capability.on = sends;
+      invalidateShopQueries();
+      const asked = new Set<string>();
+      const offers: OfferSource = async (queries, session) => {
+        for (const q of queries) asked.add(`offer ${q.key}`);
+        const offer = serverOffer({ asset: tokenAsset(CHAIN.ETHEREUM, BOOK.collection, TOKEN_ID), kind: "wearable", sale: "secondary", price: { usdWei: 10n ** 18n }, venues: { mana: BOOK.ethMarketplace }, call: { kind: "accept" } }, session);
+        return Object.fromEntries(queries.map((q) => [q.key, offer]));
+      };
+      const row = catalogFixtures.tokenNft();
+      const order = { id: "order-42", marketplaceAddress: BOOK.ethMarketplace.contract, price: ORDER_PRICE.toString(), chainId: chain.chainId, tradeId, owner: row.nft.owner };
+      const client = catalogClient("ok", {
+        "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") && !url.searchParams.get("owner") ? { data: [{ ...row, nft: { ...row.nft, ...chain, ...nft }, order }], total: 1 } : { data: [], total: 0 }),
+        "/v1/orders": { data: [], total: 0 },
+        "/v1/bids": { results: [], total: 0 },
+      });
+      const view = render(
+        <ShopManaHeldContext.Provider value={holds}>
+          <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${COLLECTION}/${TOKEN_ID}`} session="web2" client={client} offers={offers}>
+            <ItemDetailRoute />
+          </ShopHarness>
+        </ShopManaHeldContext.Provider>,
+      );
+      expect(await screen.findByRole("heading", { level: 1 })).toBeTruthy();
+      const all = () => [...new Set([...asked, ...client.calls.map((call) => `${call.method} ${call.url} ${call.body ?? ""}`)])].sort();
+      return { view, all };
+    };
+
+    it("offers the token of an Ethereum sale, asking for exactly what a holder of Polygon MANA asks", async () => {
+      const holder = await visit({ holds: true, sends: false });
+      await screen.findByTestId("cta-buy-guide");
+      const asked = holder.all();
+      expect(asked.some((request) => request.startsWith("offer "))).toBe(true);
+      holder.view.unmount();
+      const sender = await visit();
+      expect(await screen.findByTestId("cta-buy-ethereum")).toHaveAccessibleName("Buy with MANA");
+      expect(screen.queryByTestId("what-you-need")).toBeNull();
+      await waitFor(() => expect(sender.all()).toEqual(asked));
+    });
+
+    it("offers no resale of a Polygon copy: the token's own chain decides", async () => {
+      await visit({ chain: { chainId: 137, network: "MATIC" } });
+      expect(screen.queryByTestId("payment-panel")).toBeNull();
+    });
+
+    it("hands the purchase the order's price, and the one the page shows to compare it with", async () => {
+      await visit();
+      fireEvent.click(await screen.findByTestId("cta-buy-ethereum"));
+      await waitFor(() => expect(ethereumPay.props).toMatchObject({ open: true, manaQuote: null, listing: { tradeId: null, price: ORDER_PRICE } }));
+      // The copy it buys, named as the page's heading names it.
+      expect(ethereumPay.props).toMatchObject({ item: { name: screen.getByRole("heading", { level: 1 }).textContent } });
+      const { quoted } = (ethereumPay.props as unknown as { listing: { quoted: bigint } }).listing;
+      expect(quoted).not.toBe(ORDER_PRICE);
+      expect(screen.getByTestId("item-price")).toHaveTextContent(formatMana(quoted as ManaWei, { group: true }));
+    });
+
+    it("says what an offer on Ethereum needs, as to a holder of Polygon MANA, and takes none", async () => {
+      await visit();
+      fireEvent.click(await screen.findByRole("tab", { name: /Offers/ }));
+      fireEvent.click(await screen.findByTestId("activity-make-offer"));
+      await screen.findByText("The MANA you offer, held on Ethereum.");
+      const dialog = screen.getByRole("dialog", { name: "Make an offer" });
+      expect(within(dialog).queryByLabelText("Price")).toBeNull();
+      expect(within(dialog).queryByRole("button", { name: /^(Send offer|Offer )/ })).toBeNull();
+    });
+
+    it("offers a NAME sold by a signed trade, which no resale list names", async () => {
+      await visit({ nft: { category: "ens", itemId: null, name: "juanito" }, tradeId: "trade-9" });
+      fireEvent.click(await screen.findByTestId("cta-buy-ethereum"));
+      await waitFor(() => expect(ethereumPay.props).toMatchObject({ subject: "This NAME", listing: { tradeId: "trade-9" } }));
+      const { listing, manaQuote } = ethereumPay.props as unknown as { listing: { quoted: bigint }; manaQuote: bigint };
+      expect(manaQuote).toBe(listing.quoted);
+    });
   });
 
   it("a web2 session sees the token but no resale to buy: resales are the Marketplace's", async () => {
@@ -1183,7 +1284,8 @@ describe("a LAND legacy order, bought from its token page", () => {
       const confirm = within(dialog).getByTestId("order-buy");
       await waitFor(() => expect(confirm).toBeEnabled());
       await act(async () => fireEvent.click(confirm));
-      expect(await within(dialog).findByText(/Purchase complete/)).toBeTruthy();
+      // The success screen (its title and the status region both say so).
+      expect(await within(dialog).findByTestId("order-complete")).toBeTruthy();
       const calls = wallet.sent.map((tx) => [tx.to.toLowerCase(), decodeFunctionData({ abi: [...ERC20_ABI, ...LEGACY_MARKETPLACE_ABI], data: tx.data as Hex })]);
       expect(calls.map(([to, d]) => [to, (d as { functionName: string }).functionName])).toEqual([
         [manaToken(CHAIN.ETHEREUM).address.toLowerCase(), "approve"],
@@ -1262,14 +1364,15 @@ describe("a LAND legacy order, bought from its token page", () => {
       await waitFor(() => expect(confirm).toBeEnabled());
       const before = tokenReads;
       await act(async () => fireEvent.click(confirm));
-      expect(await within(dialog).findByText(/Purchase complete/)).toBeTruthy();
+      // The success screen (its title and the status region both say so).
+      expect(await within(dialog).findByTestId("order-complete")).toBeTruthy();
       // Not read under the success: the read drops the token until it answers, and would take the dialog with it.
       // A whole task later (the page's reads answer as promises), still none.
       await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
       expect(tokenReads).toBe(before);
       expect(screen.getByTestId("legacy-order-buy")).toBeTruthy();
 
-      fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Continue shopping" }));
       await waitFor(() => expect(tokenReads).toBeGreaterThan(before));
       expect(screen.queryByTestId("legacy-order-buy")).toBeNull();
     } finally {
@@ -1496,7 +1599,7 @@ describe("latest sales and owners", () => {
     await waitFor(() => expect(seen.sales.length).toBeGreaterThan(0));
     expect(screen.queryByTestId("latest-sales")).toBeNull();
     fireEvent.click(within(screen.getByTestId("item-activity")).getByRole("tab", { name: "Owners" }));
-    expect(await screen.findByText("No one owns this item yet.")).toBeTruthy();
+    expect(await screen.findByText("There are no owners yet")).toBeTruthy();
   });
 });
 
