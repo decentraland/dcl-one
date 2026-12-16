@@ -12,10 +12,10 @@ import { WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import type { Bid } from "@shop/market/lib/api";
 import { bid, LEGACY_BID_ROW, RECEIVED_BIDS, MANA } from "../fixtures";
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, LEGACY_ACCEPT_BID_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
-import { createManaListing, createUsdPeggedListing, type Trade } from "../lib/trades";
+import { createBidTrade, createManaListing, createUsdPeggedListing, type Trade } from "../lib/trades";
 import { fakeChain, fakeWallet, noWait, STALL, type FakeWallet } from "../testing";
 import { archiveBid, archivedBidIds, resetArchivedBidsForTests, unarchiveBid } from "../store/archivedBids";
-import { acceptBid, cancelBid, isBidTrade, placeBid } from "./bids";
+import { acceptBid, cancelBid, isBidTrade, OfferMismatchError, placeBid } from "./bids";
 import { approvingOnly, offerTotal, OfferLockUnavailableError, OfferTermsChangedError, OfferUnderWayError, readOfferTerms, readOpenOffers } from "./offerAllowance";
 import { buyTradeWithMana, executeLegacyOrder, manaAllowanceFor } from "./executeOrder";
 import { ensureManaAllowance, resetUnconfirmedApprovalsForTests } from "../lib/mana";
@@ -477,15 +477,83 @@ describe("bids are MANA only", () => {
     });
   });
 
+  const TOKEN = { contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON };
+
+  it("refuses a bid on another token than the one its owner is giving, before any wallet work", async () => {
+    const wallet = fakeWallet();
+    for (const other of [{ tokenId: "105313" }, { contractAddress: BOOK.creator }, { chainId: CHAIN.ETHEREUM }]) {
+      await expect(acceptBid({ review: reviewAttempt(), provider: wallet, bid: { ...LEGACY_BID_ROW, seller: wallet.address }, token: { ...TOKEN, ...other }, wait: noWait })).rejects.toThrow(OfferMismatchError);
+    }
+    expect(wallet.sent).toEqual([]);
+  });
+
+  describe("accepting a signed offer", () => {
+    const PRICE = manaFromWhole(8) as bigint;
+
+    /** The owner accepts an 8 MANA offer whose trade the node answers as `over` makes it. */
+    async function accept(over: (trade: Trade) => unknown) {
+      const bidder = fakeWallet({ key: `0x${"77".repeat(32)}` });
+      const owner = fakeWallet();
+      const target = { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "105312" };
+      restore = fakeChain({
+        contracts: {
+          [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+          [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? true : 0n) },
+        },
+      });
+      const signed = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: target, priceWei: PRICE, expiresAtMs: Date.now() + 86_400_000 });
+      const offer = bid({ id: "b9", tradeId: "t-9", bidder: bidder.address, seller: owner.address, price: PRICE.toString(), tradeContractAddress: MARKET });
+      const trade: Trade = { ...signed, id: "t-9", contract: MARKET };
+      const { setShopClient } = await import("@play/shop/api");
+      const { fakeShop } = await import("../testing");
+      setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/t-9$/, reply: () => ({ body: { ok: true, data: over(trade) } }) }]).client);
+      const hash = await acceptBid({ review: reviewAttempt(), provider: owner, bid: offer, token: TOKEN, wait: noWait })
+        .then((h) => ({ hash: h }), (error: unknown) => ({ error }))
+        .finally(() => setShopClient(null));
+      return { ...hash, sends: owner.sent.length + relayed.length, signs: owner.signed.length };
+    }
+    const sent = (t: Trade, over: object) => ({ ...t, sent: [{ ...t.sent[0]!, ...over }] });
+    const received = (t: Trade, over: object) => ({ ...t, received: [{ ...t.received[0]!, ...over }] });
+
+    it("sends the offer its owner confirmed", async () => {
+      const done = await accept((t) => t);
+      expect(done).not.toHaveProperty("error");
+      expect(done.sends).toBe(1);
+    });
+
+    it.each<[string, (t: Trade) => unknown]>([
+      ["pays one wei less", (t) => sent(t, { amount: (PRICE - 1n).toString() })],
+      ["pays one wei more", (t) => sent(t, { amount: (PRICE + 1n).toString() })],
+      ["pays an amount that can't be read", (t) => sent(t, { amount: "8 MANA" })],
+      ["pays in another token", (t) => sent(t, { contractAddress: BOOK.creator })],
+      ["pays what MANA is worth in dollars", (t) => sent(t, { assetType: 2 })],
+      ["pays nothing", (t) => ({ ...t, sent: [] })],
+      ["pays in two parts", (t) => ({ ...t, sent: [t.sent[0], t.sent[0]] })],
+      ["takes another token", (t) => received(t, { tokenId: "105313" })],
+      ["takes another collection's", (t) => received(t, { contractAddress: BOOK.creator })],
+      ["takes an item, not this token", (t) => received(t, { assetType: 4, itemId: "105312", tokenId: undefined })],
+      ["takes a second token too", (t) => ({ ...t, received: [t.received[0], { ...t.received[0]!, tokenId: "105313" }] })],
+      ["gives the token to somebody else", (t) => received(t, { beneficiary: BOOK.creator })],
+      ["is somebody else's", (t) => ({ ...t, signer: BOOK.creator })],
+      ["is on another chain", (t) => ({ ...t, chainId: CHAIN.ETHEREUM })],
+      ["is another trade", (t) => ({ ...t, id: "t-10" })],
+      ["is a listing", (t) => ({ ...t, type: "public_nft_order" })],
+    ])("sends nothing when the offer to send %s", async (_, over) => {
+      const refused = await accept(over);
+      expect((refused as { error?: unknown }).error).toBeInstanceOf(OfferMismatchError);
+      expect([refused.sends, refused.signs]).toEqual([0, 0]);
+    });
+  });
+
   it("accepting a legacy bid sends the token to the Bid contract with the bid id; a trade bid accepts on the marketplace", async () => {
     const wallet = fakeWallet();
     restore = fakeChain({});
     // A price nobody could have confirmed never reaches the wallet.
     for (const price of ["invalid", "0", undefined as never]) {
-      await expect(acceptBid({ review: reviewAttempt(), provider: wallet, bid: { ...LEGACY_BID_ROW, seller: wallet.address, price }, wait: noWait })).rejects.toThrow("can't be read");
+      await expect(acceptBid({ review: reviewAttempt(), provider: wallet, bid: { ...LEGACY_BID_ROW, seller: wallet.address, price }, token: TOKEN, wait: noWait })).rejects.toThrow("can't be read");
     }
     expect(wallet.sent).toEqual([]);
-    const hash = await acceptBid({ review: reviewAttempt(), provider: wallet, bid: { ...LEGACY_BID_ROW, seller: wallet.address }, wait: noWait });
+    const hash = await acceptBid({ review: reviewAttempt(), provider: wallet, bid: { ...LEGACY_BID_ROW, seller: wallet.address }, token: TOKEN, wait: noWait });
     const call = decodeFunctionData({ abi: LEGACY_ACCEPT_BID_ABI, data: wallet.sent[0]!.data });
     expect(lower(call.args)).toEqual([wallet.address, LEGACY_BID_ROW.bidAddress, 105312n, LEGACY_BID_ROW.blockchainId]);
     expect(wallet.sent[0]!.to).toBe(LEGACY_BID_ROW.contractAddress);

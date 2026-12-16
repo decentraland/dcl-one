@@ -11,10 +11,10 @@ import type { ReviewToken } from "@shop/model/review";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import { parseManaWei, type ManaWei } from "@shop/model/money";
-import { LEGACY_ACCEPT_BID_ABI, LEGACY_BID, LEGACY_BID_ABI, latestOffChainMarketplace } from "@shop/market/lib/contracts";
+import { LEGACY_ACCEPT_BID_ABI, LEGACY_BID, LEGACY_BID_ABI, latestOffChainMarketplace, manaToken } from "@shop/market/lib/contracts";
 import type { Bid } from "@shop/market/lib/api";
 import { ensureManaAllowance } from "../lib/mana";
-import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, postTrade, type CancelMode, type Trade } from "../lib/trades";
+import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, postTrade, TRADE_ASSET, type CancelMode, type Trade } from "../lib/trades";
 import { sendCall, waitForReceipt, walletAccount, type WaitOptions } from "../lib/tx";
 import { approvingOnly, offerTotal, OfferTermsChangedError, oneOfferAtATime, readOpenOffers, type OfferTerms } from "./offerAllowance";
 
@@ -26,6 +26,8 @@ export type BidPhase = "approving" | "signing" | "publishing";
 export const DEFAULT_BID_DAYS = 30;
 /** On Ethereum ending an offer before its date costs a network fee, so it lasts less unless the buyer says otherwise. */
 export const DEFAULT_ETHEREUM_BID_DAYS = 7;
+
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 
 /** marketplace `isBidTrade`: an off-chain bid carries its trade id. */
 export function isBidTrade(bid: Bid): boolean {
@@ -101,19 +103,60 @@ export async function placeBid(opts: {
  * approved for the collection first (once); a legacy bid is accepted by transferring the token to the Bid
  * contract with the bid id as data.
  */
+/** The offer to send isn't the one its owner confirmed. Nothing was asked of the wallet. */
+export class OfferMismatchError extends Error {
+  override name = "OfferMismatchError";
+  constructor() {
+    super("This offer isn't the one you confirmed, so nothing was sent. Go back and review it again.");
+  }
+}
+
+/**
+ * Whether `trade` is `bid`, the offer its owner confirmed: the bidder pays its exact price in MANA, once, and gets that one
+ * token. The two are read apart, and the marketplace takes whatever the trade says.
+ */
+function isBidsTrade(trade: Trade, bid: Bid): boolean {
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  const [paid, ...morePaid] = trade.sent;
+  const [given, ...moreGiven] = trade.received;
+  return (
+    trade.id === bid.tradeId &&
+    trade.type === "bid" &&
+    trade.chainId === bid.chainId &&
+    same(trade.signer, bid.bidder) &&
+    !!paid &&
+    morePaid.length === 0 &&
+    paid.assetType === TRADE_ASSET.ERC20 &&
+    same(paid.contractAddress, manaToken(bid.chainId).address) &&
+    parseManaWei(paid.amount) !== null &&
+    parseManaWei(paid.amount) === acceptablePrice(bid) &&
+    !!given &&
+    moreGiven.length === 0 &&
+    given.assetType === TRADE_ASSET.ERC721 &&
+    same(given.contractAddress, bid.contractAddress) &&
+    given.tokenId === bid.tokenId &&
+    // Without one the marketplace gives it to the signer.
+    (!given.beneficiary || same(given.beneficiary, ZERO_ADDRESS) || same(given.beneficiary, bid.bidder))
+  );
+}
+
 export async function acceptBid(opts: {
   provider: Eip1193Provider;
   /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
   review: ReviewToken;
   bid: Bid;
+  /** The token its owner is giving, as the page names it. */
+  token: { contractAddress: string; tokenId: string; chainId: number };
   onSubmitted?: (hash: string) => void;
   wait?: WaitOptions;
 }): Promise<string> {
-  const { bid } = opts;
+  const { bid, token } = opts;
+  if (bid.contractAddress.toLowerCase() !== token.contractAddress.toLowerCase() || bid.tokenId !== token.tokenId || bid.chainId !== token.chainId) throw new OfferMismatchError();
   // Nobody can have confirmed a price that can't be read.
   if (acceptablePrice(bid) === null) throw new Error("This offer's price can't be read, so it can't be accepted. Nothing was sent.");
   if (isBidTrade(bid)) {
     const trade = await fetchTrade(bid.tradeId!);
+    if (!isBidsTrade(trade, bid)) throw new OfferMismatchError();
     await ensureApproval({ provider: opts.provider, review: opts.review, contractAddress: bid.contractAddress, chainId: bid.chainId, wait: opts.wait });
     return acceptTrade({ provider: opts.provider, review: opts.review, trade, onSubmitted: opts.onSubmitted, wait: opts.wait });
   }
