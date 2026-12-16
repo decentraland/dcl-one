@@ -167,31 +167,57 @@ const SHOP_ETHEREUM: CaptureView[] = [
     id: 'shop/ethereum/buy-eth-intro',
     title: 'Buy ETH: the introduction',
     shows: ['Buy ETH', 'ETH is added directly to your account', 'Continue to Transak'],
-    render: () => <ShopBuyManaDialog currency="ETH" step={{ kind: 'intro', onContinue: noop }} onClose={noop} />
+    render: () => (
+      <ShopBuyManaDialog currency="ETH" step={{ kind: 'intro', onContinue: noop }} onClose={noop} />
+    )
   },
   {
     id: 'shop/ethereum/buy-eth-processing',
     title: 'Buy ETH: on its way',
     shows: ['Your ETH is on its way!', '0.0123', 'Back to your purchase'],
-    render: () => <ShopBuyManaDialog currency="ETH" step={{ kind: 'status', outcome: 'pending', network: 'ethereum', amount: 0.0123 }} onClose={noop} />
+    render: () => (
+      <ShopBuyManaDialog
+        currency="ETH"
+        step={{ kind: 'status', outcome: 'pending', network: 'ethereum', amount: 0.0123 }}
+        onClose={noop}
+      />
+    )
   },
   {
     id: 'shop/ethereum/buy-eth-done',
     title: 'Buy ETH: it arrived',
     shows: ["You're all set!", '+0.0123', 'Back to your purchase'],
-    render: () => <ShopBuyManaDialog currency="ETH" step={{ kind: 'status', outcome: 'completed', network: 'ethereum', amount: 0.0123 }} onClose={noop} />
+    render: () => (
+      <ShopBuyManaDialog
+        currency="ETH"
+        step={{ kind: 'status', outcome: 'completed', network: 'ethereum', amount: 0.0123 }}
+        onClose={noop}
+      />
+    )
   },
   {
     id: 'shop/ethereum/buy-eth-failed',
     title: 'Buy ETH: the payment failed',
     shows: ["The payment didn't go through", 'No ETH was sent.', 'Try again'],
-    render: () => <ShopBuyManaDialog currency="ETH" step={{ kind: 'status', outcome: 'failed', network: 'ethereum', onRetry: noop }} onClose={noop} />
+    render: () => (
+      <ShopBuyManaDialog
+        currency="ETH"
+        step={{ kind: 'status', outcome: 'failed', network: 'ethereum', onRetry: noop }}
+        onClose={noop}
+      />
+    )
   },
   {
     id: 'shop/ethereum/buy-eth-unconfirmed',
     title: "Buy ETH: complete, but what it bought isn't known",
     shows: ['This purchase is complete', "We couldn't confirm what it bought."],
-    render: () => <ShopBuyManaDialog currency="ETH" step={{ kind: 'status', outcome: 'unconfirmed', network: 'ethereum' }} onClose={noop} />
+    render: () => (
+      <ShopBuyManaDialog
+        currency="ETH"
+        step={{ kind: 'status', outcome: 'unconfirmed', network: 'ethereum' }}
+        onClose={noop}
+      />
+    )
   },
   {
     id: 'shop/ethereum/review',
@@ -429,6 +455,15 @@ const SHOP_ETHEREUM: CaptureView[] = [
         onClose={noop}
       />
     )
+  },
+  {
+    id: 'shop/ethereum/notice-estate-changed',
+    title: "Notice: the Estate doesn't hold the parcels the page shows",
+    shows: [
+      "This Estate's parcels changed, so it isn't the one this page shows.",
+      'Nothing was sent.'
+    ],
+    render: () => <ShopEthereumNotice reason="estate-changed" onClose={noop} />
   },
   {
     id: 'shop/ethereum/notice-unread',
