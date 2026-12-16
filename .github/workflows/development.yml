@@ -466,8 +466,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Keep both contract jobs on backend-only changes. Missing selection runs every suite.
-        app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["sites","play"]' || '["sites","sites-2","play","browser"]') }}
+        app: [sites, play]
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
@@ -514,15 +513,17 @@ jobs:
         run: nix develop --command pnpm --dir apps/bevy-explorer/src/play test:browser
       - name: Run Sites unit tests
         id: sites-tests
-        if: (matrix.app == 'sites' || matrix.app == 'sites-2') && needs.changes.outputs.web-units != 'false'
+        if: matrix.app == 'sites' && needs.changes.outputs.web-units != 'false'
         timeout-minutes: 20
-        run: nix develop --command pnpm --dir apps/sites test --shard=${{ matrix.app == 'sites' && 1 || 2 }}/2
+        run: nix develop --command pnpm --dir apps/sites test
       - name: Diagnose isolated header geometry startup
         if: ${{ failure() && steps.sites-tests.outcome == 'failure' && steps.sites-tests.outputs.capture-missing-port == 'true' }}
         timeout-minutes: 4
         run: nix develop --command pnpm --dir apps/sites test src/features/components/chrome/header-geometry.test.ts
+      # Both legs install both apps. Use the shorter Play leg so the two
+      # Sites suites can run concurrently without a third install.
       - name: Run Sites browser tests
-        if: matrix.app == 'browser' && needs.changes.outputs.web-units != 'false'
+        if: matrix.app == 'play' && needs.changes.outputs.web-units != 'false'
         timeout-minutes: 10
         run: nix develop --command pnpm --dir apps/sites test:browser
       - name: Check the /play web host types
@@ -538,7 +539,7 @@ jobs:
           for check in gen:schemas:check schemas:honesty:check schemas:dupes:check telemetry:check check:flowmap; do
             nix develop --command pnpm --dir apps/sites "$check"
           done
-      # All legs install Sites and Play and share a cache key.
+      # Both legs install Sites and Play and share a cache key.
       - name: Save the pnpm store from main
         if: matrix.app == 'sites' && github.ref == 'refs/heads/main' && steps.pnpm-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
