@@ -774,7 +774,7 @@ async fn pick_inner(
     let picked_by_user =
         pick_and_unpick_in_bulk(&state.pool, item_id, &user, &pick_ids, &unpick_ids).await?;
     state.catalog_cache.invalidate();
-    crate::jobs::notify(&state.pool, "catalogue-picks-reload").await;
+    crate::jobs::shared_cache::hint(&state.pool, "catalogue-picks-reload");
     Ok(ok(serde_json::json!({ "pickedByUser": picked_by_user })))
 }
 
@@ -803,7 +803,7 @@ pub async fn unpick_everywhere(
         return e.into_response();
     }
     state.catalog_cache.invalidate();
-    crate::jobs::notify(&state.pool, "catalogue-picks-reload").await;
+    crate::jobs::shared_cache::hint(&state.pool, "catalogue-picks-reload");
     ok(serde_json::json!({ "pickedByUser": false }))
 }
 
@@ -1546,7 +1546,7 @@ async fn delete_list_inner(
     let user = authenticate(state, headers, "delete", &format!("/v1/lists/{id}")).await?;
     delete_list(&state.pool, id, &user).await?;
     state.catalog_cache.invalidate();
-    crate::jobs::notify(&state.pool, "catalogue-picks-reload").await;
+    crate::jobs::shared_cache::hint(&state.pool, "catalogue-picks-reload");
     Ok(Json(serde_json::json!({ "ok": true })).into_response())
 }
 
@@ -1584,7 +1584,7 @@ async fn add_pick_inner(
     require_uuid(id)?;
     let pick = add_pick_to_list(state, id, &body.item_id.to_lowercase(), &user).await?;
     state.catalog_cache.invalidate();
-    crate::jobs::notify(&state.pool, "catalogue-picks-reload").await;
+    crate::jobs::shared_cache::hint(&state.pool, "catalogue-picks-reload");
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({ "ok": true, "data": pick })),
@@ -1623,7 +1623,7 @@ async fn delete_pick_inner(
     .await?;
     delete_pick_in_list(&state.pool, id, &item_id.to_lowercase(), &user).await?;
     state.catalog_cache.invalidate();
-    crate::jobs::notify(&state.pool, "catalogue-picks-reload").await;
+    crate::jobs::shared_cache::hint(&state.pool, "catalogue-picks-reload");
     Ok(Json(serde_json::json!({ "ok": true })).into_response())
 }
 

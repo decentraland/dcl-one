@@ -16198,8 +16198,11 @@ The local `shared_cache` module uses the existing `job-wakes` listener for
 satellite regions, the Explorer and Content denylists, the manifest and the four
 scalar revisions below. Each cache retains its own timing metrics and handler
 report. Application writers publish best-effort hints on `catalyst_jobs`
-after committing the corresponding edit. An unavailable or full notification
-queue cannot abort a source edit. Direct SQL, a lost hint or a writer that
+after committing the corresponding edit. Camera verdicts and Marketplace picks
+send hints outside the request path, with up to four sends in flight per
+process. Excess hints are dropped. A satellite pass also signals on failure
+or cancellation if region writes have already committed. An unavailable or
+full notification queue cannot abort a source edit. Direct SQL, a lost hint or a writer that
 exits after commit relies on the durable markers. The listener coalesces
 repeated signals and checks all readers on reconnect.
 

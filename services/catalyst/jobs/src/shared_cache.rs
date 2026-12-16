@@ -17,6 +17,23 @@ pub const RECOVERY: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 const SIGNAL_GAP: Duration = Duration::from_secs(1);
 
+const MAX_PENDING_HINTS: usize = 4;
+static HINT_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_PENDING_HINTS);
+
+/// Send a best-effort hint after commit without waiting for another pool slot
+/// on the request path. Bound both spawned tasks and database work. If all
+/// slots are busy, the durable revision still reaches the next recovery probe.
+pub fn hint(pool: &PgPool, topic: &'static str) {
+    let Ok(slot) = HINT_SLOTS.try_acquire() else {
+        return;
+    };
+    let pool = pool.clone();
+    tokio::spawn(async move {
+        let _slot = slot;
+        crate::notify(&pool, topic).await;
+    });
+}
+
 /// The probe can only skip a read. A signal, absent marker or mismatch
 /// always checks the domain's current value before anything is installed.
 pub async fn refresh_if_changed(
@@ -342,6 +359,27 @@ mod tests {
         }
         assert_eq!(calls.load(Ordering::Relaxed), 2);
         assert_eq!(current.load(Ordering::Acquire), 7);
+    }
+
+    #[tokio::test]
+    async fn cache_hints_are_bounded_while_the_pool_is_busy() {
+        let Some(pool) = catalyst_db::scratch::pool(1).await else {
+            return;
+        };
+        let held = pool.acquire().await.unwrap();
+        // The current-thread runtime cannot start a sender until this test yields.
+        for _ in 0..MAX_PENDING_HINTS * 2 {
+            hint(&pool, "test-cache-hint");
+        }
+        assert_eq!(HINT_SLOTS.available_permits(), 0);
+        drop(held);
+        let _all = tokio::time::timeout(
+            Duration::from_secs(5),
+            HINT_SLOTS.acquire_many(u32::try_from(MAX_PENDING_HINTS).unwrap()),
+        )
+        .await
+        .expect("senders release their slots after delivery or timeout")
+        .unwrap();
     }
 
     #[tokio::test]
