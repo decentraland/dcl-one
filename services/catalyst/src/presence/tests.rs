@@ -1344,6 +1344,7 @@ mod module_sources {
             pool: pool.clone(),
             denylist: Arc::new(crate::content::Denylist::default()),
         });
+        // The archive still reads the heartbeat peer; the `/hot-scenes` route reads the member.
         let snapshot = Snapshot {
             peers: vec![Peer {
                 address: "historical".into(),

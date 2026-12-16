@@ -71,7 +71,8 @@ The opt-in `PULSE_AVATAR_ADMISSION_URL` uses the existing moderator bearer. It m
 | Comms offers | Consumers |
 |---|---|
 | `CommsState::revoke(RoomRevocation)`, the one revocation entry point | worlds permission edits |
-| `CommsState::live_participants`, as Explore's `places::live::Participants` through root `serve_adapters::CommsParticipants`: reads only rooms one shared `ListRooms` (kept 3 s, a failure too) lists, whatever count it reports, and is unknown when that listing or a listed room's read fails. A room created after a listing reads empty for up to about 33 s (the 3 s listing plus Explore's 30 s cache) | explore live counts |
+| `CommsState::live_participants`: no caller since places and events count from the population view (see `places.md`); it stays until its removal | none |
+| `admission::handlers::participants`, the room read of `GET /scene-participants` | the presence archive (`src/presence/sources.rs`) |
 | ban status, presence, voice rooms | worlds policy and publish; social, `/worlds/status`; social call signalling |
 | signed `POST /get-server-scene-adapter`, `GET /scene-participants` | scene hosts |
 | signed `GET /v1/scene-rooms?occupied=true` and `GET /v1/scene-rooms/{realm}/{sceneId}`, strict ([gatekeeper-scene-rooms.md](gatekeeper-scene-rooms.md)) | the `multiplayer` controller |
@@ -364,8 +365,7 @@ Every serve subscribes to ordered statistical changes and complete recovery fram
 Contiguous changes become visible at subscription callback completion; no periodic
 timer delays the healthy change path. A gap retains the previous view until a
 watermarked complete recovery arrives. HTTP and about/realms retain one
-immutable snapshot across projection and content I/O, and each archive pass retains one population state. Cold state remains an empty
-successful view, and an outage retains the last complete snapshot without public peer expiry.
+immutable snapshot across projection and content I/O, and each archive pass retains one population state. Cold state (no snapshot yet) and an unavailable view (no update for 30 s) answer 503 on the people routes (`/status` always answers). The people routes and the island rosters list Genesis members only, so no World wallet or position reaches an unauthenticated caller (an island with no listed member is dropped, and `/islands/{id}` of one answers 404); World members still count in the totals elsewhere. A `/ws`-only client is in none of them, and an outage retains the last complete snapshot for the other readers.
 Social keeps its existing topology subscription, united with World presence, and LiveKit keeps admission and capacity authority.
 Hot-scene HTTP and archive enrichment use serve's existing content pool and shared
 content denylist, preserving selected local document order before projection,
