@@ -982,8 +982,16 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     const dialog = await screen.findByRole("dialog", { name: "List for Rent" });
     await within(dialog).findByLabelText(/Price per day/);
     expect(within(dialog).getByRole("button", { name: "List for rent" })).toBeDisabled();
-    fireEvent.change(within(dialog).getByLabelText(/Price per day/), { target: { value: "25" } });
     fireEvent.click(within(dialog).getByRole("checkbox", { name: "30 days" }));
+    // A price with a comma stays as it was typed and lists nothing: it never becomes 15, or 1.0005.
+    for (const typed of ["1,5", "1.000,50"]) {
+      fireEvent.change(within(dialog).getByLabelText(/Price per day/), { target: { value: typed } });
+      expect(within(dialog).getByLabelText(/Price per day/)).toHaveValue(typed);
+      expect(within(dialog).getByText(/with a point for decimals, such as 2\.5/)).toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: "List for rent" })).toBeDisabled();
+    }
+    fireEvent.change(within(dialog).getByLabelText(/Price per day/), { target: { value: "25" } });
+    expect(within(dialog).queryByText(/with a point for decimals/)).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "List for rent" }));
     const confirmation = await screen.findByRole("dialog", { name: "Confirm Listing" });
     fireEvent.click(within(confirmation).getByRole("button", { name: "Confirm" }));
@@ -1068,8 +1076,12 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     renderRent("web3", renting(), { wallet });
     fireEvent.click(await screen.findByRole("radio", { name: "7 days" }));
     fireEvent.click(await enabledButton("Rent"));
-    fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: "13" } });
-    expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
+    for (const other of ["13", "14,0", "0x0e"]) {
+      fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: other } });
+      expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
+    }
+    expect(screen.getByLabelText("Price (MANA)")).toHaveValue("0x0e");
+    expect(screen.getByText(/with a point for decimals, such as 2\.5/)).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: "14" } });
     expect(screen.getByRole("button", { name: "Confirm" })).toBeEnabled();
   });

@@ -15417,7 +15417,7 @@
     },
     {
       "path": "library/shop/model/money.ts",
-      "sha256": "1007a95576330c2a48e96293cb7c681bfa0f1fc401c3ad8dc2ec99477b64abd9"
+      "sha256": "77a54292628a9130586dd70d4429aeeb2df88819f08ece63d3004670cfb7c94a"
     },
     {
       "path": "library/shop/model/payment.ts",
@@ -20113,7 +20113,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopSellForm.tsx",
-      "sha256": "63353ee414dde4a420b4c5156dc9c5a166079cc18f097d8b9bd696f58cb72d8e"
+      "sha256": "b516e00e8707ce26714cadb11cd27b134256cd6fe8e1c7b73826800e097743db"
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.module.css",
@@ -73074,6 +73074,21 @@
     {
       "from": "library/ui/apps/shop/ShopSearch.tsx",
       "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSellForm.tsx",
+      "to": "library/shop/model/money.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSellForm.tsx",
+      "to": "library/shop/model/money.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSellForm.tsx",
+      "to": "library/shop/model/money.ts",
       "kind": "test:runtime"
     },
     {

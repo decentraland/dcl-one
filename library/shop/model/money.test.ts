@@ -22,6 +22,8 @@ import {
   manaUsdRate,
   manaWei,
   parseManaInput,
+  parseTypedMana,
+  typedManaProblem,
   parseManaWei,
   splitLeg,
   usdCents,
@@ -174,6 +176,22 @@ describe("bounds and formatting", () => {
     for (const refused of ["", "0", "0.0", "-1", "1.", ".5", "1e3", "1,5", "0.0000000000000000001", "abc"]) {
       expect(parseManaInput(refused), refused).toBeNull();
     }
+  });
+
+  it("reads a MANA field on the way to an amount, and says what is wrong instead of guessing another one", () => {
+    expect(parseTypedMana("2.")).toBe(2n * 10n ** 18n);
+    expect(parseTypedMana(" .5 ")).toBe(5n * 10n ** 17n);
+    for (const amount of ["2.", ".5", "2.5", "1000"]) expect(typedManaProblem(amount), amount).toBeUndefined();
+    // Nothing is wrong yet with a zero on its way to "0.5".
+    for (const started of ["", "0", "0.", ".", "0.0"]) {
+      expect(parseTypedMana(started), started).toBeNull();
+      expect(typedManaProblem(started), started).toBeUndefined();
+    }
+    for (const refused of ["1,5", "1.000,50", "1,000", "1 000", "-1", "1e3", "0x1e", "2.5 MANA"]) {
+      expect(parseTypedMana(refused), refused).toBeNull();
+      expect(typedManaProblem(refused), refused).toBe("Enter a MANA amount, with a point for decimals, such as 2.5.");
+    }
+    expect(typedManaProblem("1.0000000000000000001")).toBe("MANA has up to 18 decimals.");
   });
 
   it("MANA is shown in exact units", () => {
