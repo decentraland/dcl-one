@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { landChainId } from "@/data/lib/shop/land-chain";
@@ -34,10 +34,12 @@ vi.mock("../components/EthereumPay", () => ({
 const { useEthereumPay } = await import("./useEthereumPay");
 
 const ITEM = { name: "Parcel 1,2", kind: "LAND" };
-const legacy: EthereumPayListing = { tradeId: null, chainId: CHAIN, contractAddress: landNetwork(CHAIN).land, tokenId: "42", price: 5n as ManaWei, quoted: 5n as ManaWei, marketplaceAddress: LEGACY_MARKETPLACE[CHAIN]!.address };
+const legacy: EthereumPayListing = { tradeId: null, chainId: CHAIN, contractAddress: landNetwork(CHAIN).land, tokenId: "42", price: 5n as ManaWei, quoted: 5n as ManaWei, orderId: "order-1", marketplaceAddress: LEGACY_MARKETPLACE[CHAIN]!.address };
 
-function Page({ listing, onRead }: { listing: EthereumPayListing | null; onRead(): void }) {
-  const pay = useEthereumPay({ listing, item: ITEM, subject: "This LAND", onRead });
+const TOKEN = { chainId: CHAIN, contractAddress: legacy.contractAddress, tokenId: "42" };
+
+function Page({ listing, token, onRead }: { listing: EthereumPayListing | null; token: typeof TOKEN | null; onRead(): void }) {
+  const pay = useEthereumPay({ token, listing, item: ITEM, subject: "This LAND", onRead });
   return (
     <>
       <button onClick={pay.open}>{pay.offered ? (pay.underWay ? "view" : "buy") : "nothing"}</button>
@@ -46,12 +48,12 @@ function Page({ listing, onRead }: { listing: EthereumPayListing | null; onRead(
   );
 }
 
-function show(listing: EthereumPayListing | null) {
+function show(listing: EthereumPayListing | null, token: typeof TOKEN | null = TOKEN) {
   const onRead = vi.fn();
   const client = new QueryClient();
   const tree = (now: EthereumPayListing | null) => (
     <QueryClientProvider client={client}>
-      <Page listing={now} onRead={onRead} />
+      <Page listing={now} token={token} onRead={onRead} />
     </QueryClientProvider>
   );
   const view = render(tree(listing));
@@ -62,6 +64,7 @@ function show(listing: EthereumPayListing | null) {
 function keep(purchase: EthereumPurchase, outcome?: SendRecord["outcome"], onItsWay?: EthereumPurchase) {
   const now = vi.getRealSystemTime();
   const record = (of: EthereumPurchase, nonce: number, ended?: SendRecord["outcome"]) => ({
+    ...(of.kind === "trade" ? { token: `${of.trade.sent[0]!.contractAddress.toLowerCase()}:${(of.trade.sent[0] as { tokenId: string }).tokenId}` } : {}),
     purchase: purchaseKey(of, CHAIN),
     step: "buy",
     attempt: "a",
@@ -90,16 +93,22 @@ describe("useEthereumPay", () => {
   });
 
   it.each([
-    ["the account can't send on Ethereum", false, legacy],
-    ["the listing is on another chain", true, { ...legacy, chainId: 137 }],
-    ["nothing is on sale", true, null],
-  ])("should offer nothing and load nothing when %s", (_when, on, listing) => {
+    ["the account can't send on Ethereum", false, legacy, TOKEN],
+    ["the token is on another chain", true, { ...legacy, chainId: 137 }, { ...TOKEN, chainId: 137 as typeof CHAIN }],
+    ["the page hasn't read its token", true, null, null],
+  ])("should offer nothing and load nothing when %s", (_when, on, listing, token) => {
     capability.on = on;
     keep(order());
-    show(listing);
+    show(listing, token);
     expect(screen.getByText("nothing")).toBeInTheDocument();
     expect(screen.queryByText("following")).not.toBeInTheDocument();
     expect(fetchTrade).not.toHaveBeenCalled();
+  });
+
+  it("should offer nothing for a token that isn't on sale and was never bought here", () => {
+    show(null);
+    expect(screen.getByText("nothing")).toBeInTheDocument();
+    expect(dialog.props).toBeNull();
   });
 
   it("should load the dialog only once it opens, and read the page again only after it bought", async () => {
@@ -142,7 +151,7 @@ describe("useEthereumPay", () => {
     const { onRead } = show(legacy);
     expect(screen.getByText("view")).toBeInTheDocument();
     await screen.findByText("following");
-    expect(dialog.props).toMatchObject({ open: false, underWay: true });
+    expect(dialog.props).toMatchObject({ open: false, kept: { kind: "kept", key: purchaseKey(order(), CHAIN) } });
     act(() => dialog.props!.onBought());
     expect(onRead).toHaveBeenCalledOnce();
   });
@@ -174,30 +183,83 @@ describe("useEthereumPay", () => {
     };
     const bought = { kind: "trade", trade, item: ITEM } as unknown as EthereumPurchase;
 
-    it("should not read it while this browser keeps nothing on its way", () => {
-      keep(order("43"), "success");
+    it("should know its purchase by the token, without reading the trade", async () => {
+      keep(bought);
       show(listing);
-      expect(screen.getByText("buy")).toBeInTheDocument();
+      expect(screen.getByText("view")).toBeInTheDocument();
+      await screen.findByText("following");
+      expect(dialog.props).toMatchObject({ kept: { key: purchaseKey(bought, CHAIN) } });
       expect(fetchTrade).not.toHaveBeenCalled();
     });
 
-    it("should read it to know its purchase when something is on its way", async () => {
-      keep(bought);
-      fetchTrade.mockResolvedValue(trade);
+    it("should not take another token's purchase for it", () => {
+      keep({ ...bought, trade: { ...trade, sent: [{ ...trade.sent[0], tokenId: "43" }] } } as unknown as EthereumPurchase);
       show(listing);
-      await waitFor(() => expect(screen.getByText("view")).toBeInTheDocument());
-      expect(fetchTrade).toHaveBeenCalledExactlyOnceWith("trade-1");
+      expect(screen.getByText("buy")).toBeInTheDocument();
+    });
+  });
+
+  it("should follow the next account's own purchase, not the one the last account opened", async () => {
+    const { again } = show(legacy);
+    fireEvent.click(screen.getByText("buy"));
+    await screen.findByText("close the purchase");
+    wallet.account = `0x${(++accounts).toString(16).padStart(40, "0")}`;
+    keep(order());
+    again(legacy);
+    // The dialog asks to be closed itself (EthereumPay); the page only has to have the right purchase for it.
+    act(() => dialog.props!.onClose());
+    expect(screen.getByText("view")).toBeInTheDocument();
+    expect(dialog.props).toMatchObject({ open: false, kept: { key: purchaseKey(order(), CHAIN) } });
+  });
+
+  describe("when the page is read again and the listing is gone", () => {
+    const ends = (outcome: SendRecord["outcome"]) => keep(order(), outcome);
+
+    it("should still show the purchase on its way, and follow it", async () => {
+      keep(order());
+      show(null);
+      expect(screen.getByText("view")).toBeInTheDocument();
+      await screen.findByText("following");
+      expect(dialog.props).toMatchObject({ open: false, listing: null, gone: true, token: TOKEN, kept: { key: purchaseKey(order(), CHAIN) } });
     });
 
-    it("should not take another token's trade for it", async () => {
-      keep(bought);
-      fetchTrade.mockResolvedValue({ ...trade, sent: [{ ...trade.sent[0], tokenId: "43" }] });
-      show(listing);
-      await waitFor(() => expect(fetchTrade).toHaveBeenCalled());
-      // Once its answer is in.
-      await act(async () => {});
-      await act(async () => {});
-      expect(screen.getByText("buy")).toBeInTheDocument();
+    it("should keep it once it failed with the dialog closed, until the buyer has seen it", async () => {
+      keep(order());
+      const { again } = show(null);
+      await screen.findByText("following");
+      ends("reverted");
+      again(null);
+      fireEvent.click(screen.getByText("view"));
+      fireEvent.click(await screen.findByText("close the purchase"));
+      expect(screen.getByText("nothing")).toBeInTheDocument();
+    });
+
+    it("should keep showing it after it was looked at while it is still on its way", async () => {
+      keep(order());
+      show(null);
+      fireEvent.click(screen.getByText("view"));
+      fireEvent.click(await screen.findByText("close the purchase"));
+      expect(screen.getByText("view")).toBeInTheDocument();
+    });
+
+    it("should let go of it when it went through with the dialog closed, and read the page", async () => {
+      keep(order());
+      const { onRead } = show(null);
+      await screen.findByText("following");
+      ends("success");
+      act(() => dialog.props!.onBought());
+      expect(onRead).toHaveBeenCalledOnce();
+      expect(screen.getByText("nothing")).toBeInTheDocument();
+    });
+
+    it("should never show it to another account", async () => {
+      keep(order());
+      const { again } = show(null);
+      await screen.findByText("following");
+      wallet.account = `0x${(++accounts).toString(16).padStart(40, "0")}`;
+      again(null);
+      expect(screen.getByText("nothing")).toBeInTheDocument();
+      expect(screen.queryByText("following")).not.toBeInTheDocument();
     });
   });
 });
