@@ -10,8 +10,12 @@ export type Biome = {
   label: string;
   /** A `BUILTIN_TEXTURES` id. */
   texture: string;
-  /** Nature models by catalog name; a heavier one is picked more often. */
-  models: { name: string; weight: number }[];
+  /**
+   * Nature models by catalog name; a heavier one is picked more often. `scale` sizes the
+   * copies a biome places: the packs' trees are some 20 m tall and over 15 m wide, wider
+   * than a parcel, so at their own size none would fit a small scene.
+   */
+  models: { name: string; weight: number; scale?: [number, number] }[];
   grass: boolean;
   /** What a stroke leaves, in a few words. */
   line: string;
@@ -23,8 +27,8 @@ export const BIOMES: Biome[] = [
     label: 'Forest',
     texture: 'grass',
     models: [
-      { name: 'Green Oak Tree', weight: 2 },
-      { name: 'Stylized Pine Tree', weight: 2 },
+      { name: 'Green Oak Tree', weight: 2, scale: [0.3, 0.5] },
+      { name: 'Stylized Pine Tree', weight: 2, scale: [0.3, 0.5] },
       { name: 'Fern Plant', weight: 3 },
       { name: 'Bush', weight: 2 },
     ],
@@ -51,7 +55,7 @@ export const BIOMES: Biome[] = [
     models: [
       { name: 'Palm Tree', weight: 1 },
       { name: 'Beachgrass', weight: 3 },
-      { name: 'Beach Rock', weight: 1 },
+      { name: 'Beach Rock', weight: 1, scale: [0.3, 0.6] },
     ],
     grass: false,
     line: 'Sand, palms, beach grass and rocks',
@@ -61,7 +65,7 @@ export const BIOMES: Biome[] = [
     label: 'Snow',
     texture: 'snow',
     models: [
-      { name: 'Stylized Pine Tree', weight: 3 },
+      { name: 'Stylized Pine Tree', weight: 3, scale: [0.3, 0.5] },
       { name: 'Grey Boulder', weight: 1 },
       { name: 'Moody Dead Tree', weight: 1 },
     ],

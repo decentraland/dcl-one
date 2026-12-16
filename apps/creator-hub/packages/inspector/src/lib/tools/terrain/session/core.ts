@@ -91,7 +91,14 @@ export function installCore(shared: Shared): void {
     cliffProjection: true,
     breakUpRepeats: true,
     holeWall: 1,
-    grass: { layers: [], height: 0.45, budget: 1000, color: [1, 1, 1], avoidWater: true },
+    grass: {
+      layers: [],
+      height: 0.45,
+      budget: 1000,
+      color: [1, 1, 1],
+      matchGround: true,
+      avoidWater: true,
+    },
     stamps: [],
   };
 

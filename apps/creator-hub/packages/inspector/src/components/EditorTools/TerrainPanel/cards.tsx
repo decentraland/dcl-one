@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { TbArrowsShuffle, TbEraser, TbPalette, TbPhoto, TbPlus, TbTree } from 'react-icons/tb';
+import { TbArrowsShuffle, TbEraser, TbPalette, TbPhoto, TbPlus, TbTree, TbX } from 'react-icons/tb';
 
 import { Button } from '../../Button';
 import type { Preset } from '../../../lib/tools/terrain/generate';
@@ -367,6 +367,11 @@ export const PaintCard: React.FC<CardProps> = ({ state, perform, busy, openMore,
 export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy, more }) => {
   const hover = usePreview();
   const [adding, setAdding] = useState(false);
+  const picker = useRef<HTMLDivElement>(null);
+  // Under a long model list the picker opens out of sight: bring it into view.
+  useEffect(() => {
+    if (adding) picker.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [adding]);
   const grass = state.brush.scatterMode === 'grass';
   const performRef = useRef(perform);
   performRef.current = perform;
@@ -421,9 +426,11 @@ export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy, more })
           {state.layers.map(layer => {
             const on = state.grass.layers.includes(layer.id);
             return (
-              <Hint label={on ? `Grass grows on ${layer.name}` : `No grass on ${layer.name}`}>
+              <Hint
+                key={layer.id}
+                label={on ? `Grass grows on ${layer.name}` : `No grass on ${layer.name}`}
+              >
                 <button
-                  key={layer.id}
                   type="button"
                   aria-pressed={on}
                   aria-label={layer.name}
@@ -461,45 +468,66 @@ export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy, more })
               const scene = picture(m.name);
               const art = scene ?? thumbnail(m.name);
               return (
-                <button
+                <div
                   key={m.id}
-                  type="button"
-                  aria-pressed={picked(i)}
-                  className={styles.model}
-                  data-problem={m.problem ? true : undefined}
-                  {...hover({
-                    id: `scatter-${m.id}`,
-                    art: art ? (
+                  className={styles.modelTile}
+                >
+                  <button
+                    type="button"
+                    aria-pressed={picked(i)}
+                    className={styles.model}
+                    data-problem={m.problem ? true : undefined}
+                    {...hover({
+                      id: `scatter-${m.id}`,
+                      art: art ? (
+                        <img
+                          src={art}
+                          alt=""
+                          className={
+                            scene
+                              ? styles.previewImage
+                              : `${styles.previewImage} ${styles.previewModel}`
+                          }
+                        />
+                      ) : (
+                        <TbTree size={40} />
+                      ),
+                      line:
+                        m.problem ??
+                        `${m.name}: ${m.copies} placed, ${m.triangles.toLocaleString()} triangles each`,
+                    })}
+                    onClick={() => toggle(i)}
+                  >
+                    {art ? (
                       <img
                         src={art}
                         alt=""
-                        className={
-                          scene
-                            ? styles.previewImage
-                            : `${styles.previewImage} ${styles.previewModel}`
-                        }
+                        draggable={false}
+                        className={scene ? styles.modelPicture : undefined}
                       />
                     ) : (
-                      <TbTree size={40} />
-                    ),
-                    line:
-                      m.problem ??
-                      `${m.name}: ${m.copies} placed, ${m.triangles.toLocaleString()} triangles each`,
-                  })}
-                  onClick={() => toggle(i)}
-                >
-                  {art ? (
-                    <img
-                      src={art}
-                      alt=""
-                      draggable={false}
-                      className={scene ? styles.modelPicture : undefined}
-                    />
-                  ) : (
-                    <TbTree size={30} />
-                  )}
-                  <span className={styles.swatchName}>{m.name}</span>
-                </button>
+                      <TbTree size={30} />
+                    )}
+                    <span className={styles.swatchName}>{m.name}</span>
+                  </button>
+                  <Hint
+                    label={
+                      m.copies > 0
+                        ? `Remove ${m.name} and its ${m.copies} ${m.copies === 1 ? 'copy' : 'copies'}`
+                        : `Remove ${m.name}`
+                    }
+                  >
+                    <button
+                      type="button"
+                      className={styles.modelRemove}
+                      aria-label={`Remove ${m.name}`}
+                      disabled={busy}
+                      onClick={() => void perform({ type: 'removeScatterModel', index: i })}
+                    >
+                      <TbX size={14} />
+                    </button>
+                  </Hint>
+                </div>
               );
             })}
             <Hint label="Add a model from the scene or the asset packs">
@@ -522,12 +550,15 @@ export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy, more })
         {!grass && (
           <>
             {(adding || state.scatter.length === 0) && (
-              <div className={styles.inset}>
+              <div
+                ref={picker}
+                className={styles.inset}
+              >
                 <AddModel
-                  key={state.scatter.length}
                   state={state}
                   perform={perform}
                   busy={busy}
+                  onClose={state.scatter.length > 0 ? () => setAdding(false) : undefined}
                 />
               </div>
             )}

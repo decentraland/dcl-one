@@ -54,15 +54,16 @@ export function scatterActions(shared: Shared) {
         name = src.split('/').pop()!.replace(MODEL_FILE, '');
       }
       const existing = shared.settings.scatter.findIndex(m => m.src === src);
+      // The brush then holds the model just added alone, so it paints what the card shows.
       if (existing >= 0) {
-        shared.setState({ brush: { ...shared.state.brush, model: existing } });
+        shared.setState({ brush: { ...shared.state.brush, model: existing, mix: [] } });
         return;
       }
       const model = await shared.newScatterModel(src, name);
       shared.settings = { ...shared.settings, scatter: [...shared.settings.scatter, model] };
       await shared.commit({ files: { [SETTINGS_PATH]: encodeSettings(shared.settings) } });
       shared.setState({
-        brush: { ...shared.state.brush, model: shared.settings.scatter.length - 1 },
+        brush: { ...shared.state.brush, model: shared.settings.scatter.length - 1, mix: [] },
       });
       shared.showLists();
     },
@@ -99,7 +100,7 @@ export function scatterActions(shared: Shared) {
         }
       }
       const scatter = [...next.scatter];
-      for (const { name } of biome.models) {
+      for (const { name, scale } of biome.models) {
         if (scatter.some(m => m.name === name)) continue;
         const item = shared.state.catalogModels?.find(m => m.name === name);
         if (!item || !ctx.catalog) {
@@ -113,7 +114,8 @@ export function scatterActions(shared: Shared) {
         const src = await ctx.catalog.importModel(item.id);
         const existing = scatter.findIndex(m => m.src === src);
         if (existing >= 0) continue;
-        scatter.push(await shared.newScatterModel(src, name, scatter));
+        const model = await shared.newScatterModel(src, name, scatter);
+        scatter.push(scale ? { ...model, scaleMin: scale[0], scaleMax: scale[1] } : model);
       }
       next = { ...next, scatter };
       const layerId = next.layers.find(l => l.texture === texture.texture)!.id;
@@ -192,10 +194,14 @@ export function scatterActions(shared: Shared) {
       };
       files[SETTINGS_PATH] = encodeSettings(shared.settings);
       await shared.commit({ files, ecs });
+      const { model: picked, mix } = shared.state.brush;
+      const kept = mix.filter(i => i !== index).map(i => (i > index ? i - 1 : i));
       shared.setState({
         brush: {
           ...shared.state.brush,
-          mix: shared.state.brush.mix.filter(i => i !== index).map(i => (i > index ? i - 1 : i)),
+          // The brush keeps the same models; one ticked alone is no longer a mix.
+          model: picked > index ? picked - 1 : picked === index ? (kept[0] ?? 0) : picked,
+          mix: kept.length > 1 ? kept : [],
         },
       });
       shared.showLists();

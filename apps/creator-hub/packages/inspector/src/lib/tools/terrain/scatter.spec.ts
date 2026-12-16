@@ -126,6 +126,21 @@ describe('scatter', () => {
     ).toHaveLength(0);
   });
 
+  it('shrinks a copy to its smallest size where its own size would reach out of the scene', () => {
+    const field = new TerrainField(one, undefined, LEGACY_CELL_SIZE);
+    // A tree 10 m wide each way at full size: on one parcel only its smallest size fits.
+    const tree = { ...bush, id: 'tree', scaleMin: 0.3, scaleMax: 1 };
+    const copies: ScatterCopies = new Map();
+    const mix = [{ index: 0, model: tree, reach: 10 }];
+    for (let i = 0; i < 10; i++)
+      scatterDab(field, copies, { x: 8, z: 8 }, 3, 1, mix, randomSource(i));
+    const placed = copies.get('0,0') ?? [];
+    expect(placed.length).toBeGreaterThan(0);
+    for (const copy of placed)
+      expect(fitsInScene(field, copy.x, copy.z, 10 * copy.scale)).toBe(true);
+    expect(placed.some(copy => copy.scale === tree.scaleMin)).toBe(true);
+  });
+
   it('places a sparse model on the first dab, even where half the circle is refused', () => {
     const field = new TerrainField(one, undefined, LEGACY_CELL_SIZE);
     const tree = { ...bush, id: 'tree', density: 0.05 };

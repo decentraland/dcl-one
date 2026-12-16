@@ -58,7 +58,8 @@ const PROFILES: Record<SculptKind, { before: string; after: string }> = {
     before: 'M0 50 L30 20 L60 45 L90 18 L120 50',
     after: 'M0 50 L25 32 L95 32 L120 50',
   },
-  ramp: { before: 'M0 52 L120 52', after: 'M0 52 L120 14' },
+  // A ramp turns a step between its two clicks into a slope one can walk up.
+  ramp: { before: 'M0 52 L30 52 L34 14 L120 14', after: 'M0 52 L8 52 L112 14 L120 14' },
   stamp: {
     before: 'M0 50 L120 50',
     after: 'M0 50 L30 50 L45 22 L75 22 L90 50 L120 50',

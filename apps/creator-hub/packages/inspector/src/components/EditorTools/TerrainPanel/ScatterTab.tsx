@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { TbTrash } from 'react-icons/tb';
 
 import { Button } from '../../Button';
@@ -35,27 +35,26 @@ const WATER_PLACES: { value: ScatterWater; label: string; hint: string }[] = [
   },
 ];
 
-/** Pick a model to scatter: one of the scene's, or an asset pack's nature model. */
-export const AddModel: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => {
-  const [open, setOpen] = useState(state.scatter.length === 0);
+/**
+ * Pick a model to scatter: one of the scene's, or an asset pack's nature model. `onClose`
+ * puts the picker away again; without it (no model yet) the picker stays.
+ */
+export const AddModel: React.FC<Props & { busy: boolean; onClose?: () => void }> = ({
+  state,
+  perform,
+  busy,
+  onClose,
+}) => {
   const performRef = useRef(perform);
   performRef.current = perform;
   useEffect(() => {
-    if (open) void performRef.current({ type: 'listModels' });
-  }, [open]);
+    void performRef.current({ type: 'listModels' });
+  }, []);
+  const add = (source: { src: string } | { catalogId: string }) => {
+    onClose?.();
+    void perform({ type: 'addScatterModel', source });
+  };
 
-  if (!open) {
-    return (
-      <Button
-        variant="secondary"
-        size="sm"
-        disabled={busy}
-        onClick={() => setOpen(true)}
-      >
-        Add model…
-      </Button>
-    );
-  }
   const used = new Set(state.scatter.map(m => m.src));
   return (
     <div className={styles.layerEditor}>
@@ -68,10 +67,7 @@ export const AddModel: React.FC<Props & { busy: boolean }> = ({ state, perform, 
           .filter(path => !used.has(path))
           .map(path => ({ value: path, label: path }))}
         value=""
-        onChange={e => {
-          setOpen(false);
-          void perform({ type: 'addScatterModel', source: { src: String(e.target.value) } });
-        }}
+        onChange={e => add({ src: String(e.target.value) })}
       />
       {state.catalogModels === null ? (
         <p className={styles.hint}>Loading the asset packs…</p>
@@ -80,16 +76,15 @@ export const AddModel: React.FC<Props & { busy: boolean }> = ({ state, perform, 
           <span className={styles.label}>From the asset packs: Nature</span>
           <div className={styles.catalog}>
             {state.catalogModels.map(model => (
-              <Hint label={model.name}>
+              <Hint
+                key={model.id}
+                label={model.name}
+              >
                 <button
-                  key={model.id}
                   type="button"
                   className={styles.catalogItem}
                   disabled={busy}
-                  onClick={() => {
-                    setOpen(false);
-                    void perform({ type: 'addScatterModel', source: { catalogId: model.id } });
-                  }}
+                  onClick={() => add({ catalogId: model.id })}
                 >
                   {model.thumbnail ? (
                     <img
@@ -106,11 +101,11 @@ export const AddModel: React.FC<Props & { busy: boolean }> = ({ state, perform, 
           </div>
         </>
       ) : null}
-      {state.scatter.length > 0 && (
+      {onClose && (
         <Button
           variant="text"
           size="sm"
-          onClick={() => setOpen(false)}
+          onClick={onClose}
         >
           Cancel
         </Button>
@@ -256,19 +251,31 @@ const GrassMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }
               }
             />
           </Hint>
-          <WithInfo text="Colour is for all grass; give a layer its own colour to keep, say, dry grass on Dirt and green grass on Grass.">
-            <ColorPicker
-              label="Colour"
-              value={hexOfLinear(grass.color)}
+          <WithInfo text="Blades take the colour of the ground they grow from: green on Grass, dry on Sand or Dirt. Turn it off to give all grass one colour.">
+            <CheckboxField
+              label="Match the ground"
+              checked={grass.matchGround}
               disabled={busy}
               onChange={e =>
-                void perform({
-                  type: 'setGrass',
-                  patch: { color: linearOfHex(String(e.target.value)) },
-                })
+                void perform({ type: 'setGrass', patch: { matchGround: e.target.checked } })
               }
             />
           </WithInfo>
+          {!grass.matchGround && (
+            <WithInfo text="Colour is for all grass; give a layer its own colour to keep, say, dry grass on Dirt and green grass on Grass.">
+              <ColorPicker
+                label="Colour"
+                value={hexOfLinear(grass.color)}
+                disabled={busy}
+                onChange={e =>
+                  void perform({
+                    type: 'setGrass',
+                    patch: { color: linearOfHex(String(e.target.value)) },
+                  })
+                }
+              />
+            </WithInfo>
+          )}
           {state.layers
             .filter(layer => grass.layers.includes(layer.id))
             .map(layer => {
@@ -284,7 +291,7 @@ const GrassMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }
                   key={layer.id}
                   className={styles.layerEditor}
                 >
-                  <Hint label="Grass on this layer keeps its own colour; the Colour above no longer changes it">
+                  <Hint label="Grass on this layer keeps a colour of its own, whatever the ground or the Colour above">
                     <CheckboxField
                       label={`Own colour on ${layer.name}`}
                       checked={!!own}

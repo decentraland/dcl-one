@@ -268,7 +268,9 @@ export function scatterDab(
     const x = center.x + Math.cos(angle) * distance;
     const z = center.z + Math.sin(angle) * distance;
     const { index, model, reach } = pick();
-    const scale = model.scaleMin + random() * (model.scaleMax - model.scaleMin);
+    let scale = model.scaleMin + random() * (model.scaleMax - model.scaleMin);
+    // Near the scene's edge a copy too big to fit tries its smallest size before giving up.
+    if (!fitsInScene(field, x, z, reach * scale)) scale = model.scaleMin;
     if (!fitsInScene(field, x, z, reach * scale)) continue;
     if (tooClose(x, z, reach * scale)) continue;
     if (!allowed(x, z, index)) continue;

@@ -21,6 +21,13 @@ import type { Shared } from './shared';
 /** The panel actions on the ground itself: creating, generating, sculpting settings, water, stamps and export. */
 export function groundActions(shared: Shared) {
   const { ctx } = shared;
+  /**
+   * Whole-terrain edits first spread the terrain over parcels the scene gained since it was
+   * made (as Fit to the parcels does), so what they shape is what they save.
+   */
+  const fitFirst = async () => {
+    if (shared.state.layoutChanged && shared.field) await shared.actions.sync();
+  };
   return {
     async create(replaceGround: boolean, preset?: Preset) {
       const layout = await ctx.scene.layout();
@@ -199,6 +206,7 @@ export function groundActions(shared: Shared) {
       shared.summarize(await ctx.scene.layout());
     },
     async fill(height: number) {
+      await fitFirst();
       if (!shared.field) return;
       const parcels = fillHeight(shared.field, height).filter(p => shared.chunks.has(parcelKey(p)));
       shared.touch(parcels);
@@ -214,6 +222,7 @@ export function groundActions(shared: Shared) {
       shared.drawCursor();
     },
     async previewGenerate(recipe: GenerateRecipe) {
+      if (!shared.generateBackup) await fitFirst();
       if (!shared.field) return;
       shared.generateBackup ??= {
         heights: shared.field.heights.slice(),

@@ -75,9 +75,11 @@ export function Segmented<T extends string>(props: {
       aria-label={props.label}
     >
       {props.options.map(option => (
-        <Hint label={option.hint}>
+        <Hint
+          key={option.value}
+          label={option.hint}
+        >
           <button
-            key={option.value}
             type="button"
             role="radio"
             aria-checked={props.value === option.value}

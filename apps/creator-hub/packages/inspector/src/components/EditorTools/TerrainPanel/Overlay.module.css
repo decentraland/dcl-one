@@ -416,10 +416,17 @@
   white-space: nowrap;
 }
 
+/* A long model list scrolls in place, so the brush's settings stay under it. */
 .models {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
+  max-height: 272px;
+  padding: 2px;
+  margin: -2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
 }
 
 .model {
@@ -1074,4 +1081,41 @@
   --tooltip-radius: 8px;
   --tooltip-pad: 6px 10px;
   border: 1px solid var(--white-10);
+}
+
+.modelTile {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+.modelTile > .model {
+  flex: 1;
+}
+
+.modelRemove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: var(--ui-designer-text);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.modelTile:hover .modelRemove,
+.modelRemove:focus-visible {
+  opacity: 1;
+}
+
+.modelRemove:hover:not(:disabled) {
+  background: var(--error-main);
 }

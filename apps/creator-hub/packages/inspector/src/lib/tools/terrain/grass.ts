@@ -7,6 +7,7 @@ import { contentHash, writeGlb } from './glb';
 import { VISIBLE_LIFT, chunkOrigin, srgbToLinear } from './mesh';
 import { isUnderWater, waterLevels } from './water';
 import { fetchBytes } from './fetch-bytes';
+import { groundColorOf } from './layers';
 import grassCard from './textures/grass-card.png';
 
 /**
@@ -29,13 +30,21 @@ const SINK = 0.04;
 
 export type BakedGrass = { path: string; bytes: Uint8Array; triangles: number };
 
-/** Whether some layer's grass has a colour of its own, carried in the blades' vertex colours. */
-const hasLayerColors = (grass: GrassSettings) =>
-  !!grass.layerColors && Object.keys(grass.layerColors).length > 0;
+/** The card picture's mean linear colour: the blades' own green, which a vertex colour multiplies. */
+const CARD_COLOR = [0.551, 0.702, 0.447];
+/**
+ * How much lighter than the ground a blade matching it is drawn, past the foot's shade: just
+ * enough to read as grass on it rather than as the same flat colour.
+ */
+const BLADE_LIFT = 1.4;
+
+/** Whether blades differ in colour by layer, carried in their vertex colours. */
+const colorsByLayer = (grass: GrassSettings) =>
+  grass.matchGround || (!!grass.layerColors && Object.keys(grass.layerColors).length > 0);
 
 export const grassMaterial = (grass: GrassSettings): GlbMaterial => ({
   name: 'terrain_grass',
-  baseColor: hasLayerColors(grass)
+  baseColor: colorsByLayer(grass)
     ? [1, 1, 1, 1]
     : ([...grass.color, 1] as [number, number, number, number]),
   roughness: 0.9,
@@ -45,6 +54,28 @@ export const grassMaterial = (grass: GrassSettings): GlbMaterial => ({
   alphaCutoff: 0.5,
   doubleSided: true,
 });
+
+/**
+ * The vertex colour of the blades on a layer, or null when the material's colour serves
+ * them all: a layer's own grass colour first, then the ground's when blades match it, then
+ * the grass colour.
+ */
+export function bladeColor(
+  grass: GrassSettings,
+  layer: { id: string; texture: string; color?: [number, number, number] } | undefined,
+): [number, number, number] | null {
+  if (!colorsByLayer(grass)) return null;
+  const own = layer && grass.layerColors?.[layer.id];
+  if (own) return own;
+  const ground = grass.matchGround && layer ? groundColorOf(layer) : null;
+  if (!ground) return grass.color;
+  // Over the card's own green, so the blade shows the ground's colour, a little lighter.
+  return [0, 1, 2].map(i => Math.min(1, (ground[i] / CARD_COLOR[i]) * BLADE_LIFT)) as [
+    number,
+    number,
+    number,
+  ];
+}
 
 /** A number in 0..1 from a cell and a counter, the same every bake. */
 function hash(a: number, b: number, c: number): number {
@@ -125,11 +156,8 @@ export function bakeGrass(
   const corner = chunkOrigin(field, parcel);
   let tufts = 0;
   // With colours per layer the material is white and each blade carries its layer's colour.
-  const colorOf = (layer: number): readonly number[] => {
-    if (!hasLayerColors(grass)) return [1, 1, 1];
-    const id = settings.layers[layer]?.id;
-    return (id && grass.layerColors?.[id]) || grass.color;
-  };
+  const colorOf = (layer: number): readonly number[] =>
+    bladeColor(grass, settings.layers[layer]) ?? [1, 1, 1];
 
   for (const { col, row, tufts: expected, layer } of cells) {
     const blade = colorOf(layer);
@@ -174,7 +202,12 @@ export function bakeGrass(
         for (let i = 0; i < 4; i++) {
           // Darker at the foot, where blades shade each other.
           const shade = i < 2 ? 0.7 : 1.1;
-          colors.push(tint[0] * shade, tint[1] * shade, tint[2] * shade, 1);
+          colors.push(
+            Math.min(1, tint[0] * shade),
+            Math.min(1, tint[1] * shade),
+            Math.min(1, tint[2] * shade),
+            1,
+          );
         }
         indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
       }

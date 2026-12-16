@@ -273,9 +273,11 @@ export const NewLayer: React.FC<Props & { busy: boolean; onDone: () => void }> =
       <span className={styles.label}>Texture for the new layer</span>
       <div className={styles.layers}>
         {BUILTIN_TEXTURES.map(texture => (
-          <Hint label={`Add a ${texture.name.toLowerCase()} layer`}>
+          <Hint
+            key={texture.id}
+            label={`Add a ${texture.name.toLowerCase()} layer`}
+          >
             <button
-              key={texture.id}
               type="button"
               className={styles.layer}
               disabled={busy}

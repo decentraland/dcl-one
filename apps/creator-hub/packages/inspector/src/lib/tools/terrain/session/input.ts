@@ -2,6 +2,7 @@ import type { ToolKeyEvent, ToolPointerEvent } from '../../../renderer/types';
 import { raycastTerrain } from '../ray';
 import { NO_MASK, strokeMask } from '../masks';
 import { BIOMES } from '../biomes';
+import { PARCEL_SIZE, parcelKey } from '../field';
 import type { MaskTab } from './state';
 import {
   SCULPT_KINDS,
@@ -66,6 +67,19 @@ export function installInput(shared: Shared): void {
         shared.rampClick(point);
         shared.drawCursor();
         return;
+      }
+      // A scene grown since the terrain was made has parcels with no ground to edit yet.
+      if (point && shared.field && shared.state.layoutChanged) {
+        const parcel = {
+          x: Math.floor(point.x / PARCEL_SIZE) + shared.field.layout.base.x,
+          y: Math.floor(point.z / PARCEL_SIZE) + shared.field.layout.base.y,
+        };
+        if (!shared.chunks.has(parcelKey(parcel))) {
+          shared.setState({
+            hint: 'This parcel has no terrain yet. Fit to the parcels to spread the terrain over it.',
+          });
+          return;
+        }
       }
       const locks = shared.state.brush.lockPaint;
       const grass = shared.state.mode === 'scatter' && shared.state.brush.scatterMode === 'grass';

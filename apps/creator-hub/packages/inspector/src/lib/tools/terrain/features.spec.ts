@@ -4,6 +4,7 @@ import { CELL_HAND, CELL_HOLE, CELL_LOCK, CELL_OPEN, TerrainField } from './fiel
 import { applyBrush, applyCellFlag, applyGrass, applyHoles, applyPaint, applyTint } from './brush';
 import type { PaintLayer, ScatterWater, TerrainSettings } from './codec';
 import {
+  DEFAULT_GRASS,
   DEFAULT_SETTINGS as NEW_TERRAIN_SETTINGS,
   decodeParcelInto,
   decodeSettings,
@@ -20,7 +21,8 @@ import {
   steepBoost,
   variationAt,
 } from './mesh';
-import { bakeGrass, TUFT_TRIANGLES } from './grass';
+import { bakeGrass, bladeColor, TUFT_TRIANGLES } from './grass';
+import { STARTER_LAYERS } from './layers';
 import { strokeMask, lockOutline } from './masks';
 import { applyStamp, presetStamp } from './stamps';
 import { exportHeightmap, heightRangeOf } from './png-write';
@@ -104,6 +106,7 @@ describe('parcel file version 3', () => {
         height: 0.6,
         budget: 2000,
         color: [0.3, 0.5, 0.2],
+        matchGround: false,
         avoidWater: false,
       },
       stamps: [{ id: 'rocky', name: 'Rocky', src: 'assets/terrain/src/stamps/rocky.png' }],
@@ -637,6 +640,7 @@ describe('grass', () => {
       height: 0.4,
       budget: 2000,
       color: [0.2, 0.5, 0.1] as [number, number, number],
+      matchGround: false,
       avoidWater: false,
     };
     const shared = bakeGrass(field, one.parcels[0], settings({ grass }))!;
@@ -652,6 +656,27 @@ describe('grass', () => {
       return JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + length)));
     };
     expect(json(own.bytes).materials[0].pbrMetallicRoughness.baseColorFactor).toEqual([1, 1, 1, 1]);
+  });
+
+  it('colours blades like the ground they grow from, unless a layer has its own', () => {
+    const grass = {
+      ...DEFAULT_GRASS,
+      layerColors: { rock: [0.5, 0.5, 0.5] as [number, number, number] },
+    };
+    const layer = (id: string) => STARTER_LAYERS.find(l => l.id === id)!;
+    const onGrass = bladeColor(grass, layer('grass'))!;
+    const onSand = bladeColor(grass, layer('sand'))!;
+    // Green on grass; on sand red outweighs green, as dry grass.
+    expect(onGrass[1]).toBeGreaterThan(onGrass[0]);
+    expect(onSand[0]).toBeGreaterThan(onSand[1]);
+    expect(bladeColor(grass, layer('rock'))).toEqual([0.5, 0.5, 0.5]);
+    // A creator's texture has no measured colour: its grass keeps the grass colour.
+    expect(bladeColor(grass, { id: 'own', texture: 'assets/terrain/own.png' })).toEqual(
+      grass.color,
+    );
+    expect(
+      bladeColor({ ...grass, matchGround: false, layerColors: undefined }, layer('sand')),
+    ).toBeNull();
   });
 });
 

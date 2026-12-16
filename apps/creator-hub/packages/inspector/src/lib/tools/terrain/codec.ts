@@ -82,8 +82,13 @@ export type GrassSettings = {
   height: number;
   /** Most triangles of grass on one parcel. */
   budget: number;
-  /** Linear RGB of the blades. */
+  /** Linear RGB of the blades, when they don't match the ground. */
   color: [number, number, number];
+  /**
+   * Blades take the colour of the ground they grow from (its texture and tint), so grass
+   * on sand reads as dry grass rather than bright green. Off, every blade has `color`.
+   */
+  matchGround: boolean;
   /**
    * Linear RGB of the blades on one layer, by layer id, in place of `color`: grass on
    * different layers keeps its own colour.
@@ -192,6 +197,7 @@ export const DEFAULT_GRASS: GrassSettings = {
   height: 0.45,
   budget: 1000,
   color: [0.32, 0.5, 0.16],
+  matchGround: true,
   avoidWater: true,
 };
 export const MAX_GRASS_BUDGET = 5000;
@@ -765,6 +771,8 @@ function decodeGrass(raw: unknown, layers: PaintLayer[]): GrassSettings {
     height: finite(g.height, DEFAULT_GRASS.height, 0.1, 2),
     budget: Math.round(finite(g.budget, DEFAULT_GRASS.budget, 0, MAX_GRASS_BUDGET)),
     color: rgb(g.color) ?? DEFAULT_GRASS.color,
+    // Terrains saved before the choice existed match the ground too.
+    matchGround: g.matchGround !== false,
     ...decodeLayerColors(g.layerColors, layers),
     avoidWater: g.avoidWater !== false,
   };

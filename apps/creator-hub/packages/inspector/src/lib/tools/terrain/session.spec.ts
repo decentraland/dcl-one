@@ -473,6 +473,39 @@ describe('the terrain session with model previews', () => {
       session.dispose();
     });
 
+    it('should spread the terrain over parcels the scene gained before a preset reshapes it', async () => {
+      const first = await start();
+      await first.dispose();
+      createEditorComponents(engine).Scene.createOrReplace(engine.RootEntity, {
+        layout: {
+          base: { x: 0, y: 0 },
+          parcels: [
+            { x: 0, y: 0 },
+            { x: 1, y: 0 },
+          ],
+        },
+      } as any);
+      const session = await reopen();
+      expect(session.getState().layoutChanged).toBe(true);
+
+      // A stroke on the new parcel says why it does nothing.
+      pointer('move', 24, 8);
+      pointer('down', 24, 8);
+      pointer('up', 24, 8);
+      expect(session.getState().hint).toMatch(/no terrain yet/);
+
+      await session.perform({
+        type: 'previewGenerate',
+        recipe: { kind: 'preset', preset: 'island', seed: 1 },
+      });
+      await session.perform({ type: 'applyGenerate' });
+      await until(() => !session.getState().saving);
+      expect(session.getState().layoutChanged).toBe(false);
+      expect(srcsMatching(/chunks\/0_0\./)).toHaveLength(1);
+      expect(srcsMatching(/chunks\/1_0\./)).toHaveLength(1);
+      session.dispose();
+    });
+
     it('should preview without saving, then save once on Apply or nothing on Cancel', async () => {
       const session = await start();
       const commits = dataLayer.importAsset.mock.calls.length;
@@ -745,6 +778,30 @@ describe('the terrain session with model previews', () => {
       show('shown');
       await until(() => calls().at(-1)![1] === null);
       expect(surface.setEntitiesHidden).toHaveBeenLastCalledWith([asked[0][0]], false);
+      session.dispose();
+    });
+
+    it('should place copies of every model ticked in the brush', async () => {
+      files.set('assets/models/bush.glb', bush());
+      files.set('assets/models/fern.glb', bush());
+      const session = await start();
+      await session.perform({ type: 'addScatterModel', source: { src: 'assets/models/bush.glb' } });
+      await session.perform({ type: 'addScatterModel', source: { src: 'assets/models/fern.glb' } });
+      await session.perform({ type: 'setMode', mode: 'scatter' });
+      await session.perform({ type: 'setBrush', brush: { mix: [0, 1], model: 1, strength: 1 } });
+      await stroke(session, 8, 8, 400);
+      const copies = session.getState().scatter.map(m => m.copies);
+      expect(copies[0] + copies[1]).toBeGreaterThan(0);
+
+      // A model added next is the one the brush then paints with.
+      files.set('assets/models/rock.glb', bush());
+      await session.perform({ type: 'addScatterModel', source: { src: 'assets/models/rock.glb' } });
+      expect(session.getState().brush).toMatchObject({ model: 2, mix: [] });
+
+      // Removing a model before it keeps the same model in the brush.
+      await session.perform({ type: 'removeScatterModel', index: 0 });
+      expect(session.getState().scatter.map(m => m.id)).toEqual(['fern', 'rock']);
+      expect(session.getState().brush).toMatchObject({ model: 1, mix: [] });
       session.dispose();
     });
 

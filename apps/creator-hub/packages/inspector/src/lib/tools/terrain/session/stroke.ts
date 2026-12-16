@@ -76,7 +76,11 @@ export function installStroke(shared: Shared): void {
       .filter(p => shared.settings.scatter[p.index])
       .map(p => ({
         index: p.index,
-        model: { ...shared.settings.scatter[p.index], weight: p.weight },
+        model: {
+          ...shared.settings.scatter[p.index],
+          weight: p.weight,
+          ...(p.scale && { scaleMin: p.scale[0], scaleMax: p.scale[1] }),
+        },
       }));
     if (models.length > 0) {
       const placed = shared.placeCopies(at, dt, models, mask);

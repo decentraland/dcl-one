@@ -133,7 +133,7 @@ export interface Shared {
   /** What a biome stroke paints with, fixed when it starts. */
   strokeBiome: {
     layer: number;
-    picks: { index: number; weight: number }[];
+    picks: { index: number; weight: number; scale?: [number, number] }[];
     grass: boolean;
   } | null;
   /** Where the stroke started, which an axis lock keeps it in line with. */
@@ -376,7 +376,7 @@ export interface Shared {
    */
   biomeSetup: (id: BiomeId) => {
     layer: number;
-    picks: { index: number; weight: number }[];
+    picks: { index: number; weight: number; scale?: [number, number] }[];
     grass: boolean;
     complete: boolean;
   } | null;

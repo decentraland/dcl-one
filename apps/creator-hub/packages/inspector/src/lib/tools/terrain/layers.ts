@@ -73,6 +73,41 @@ export const BUILTIN_TEXTURES: StarterLayer[] = [
   ...ASSET_PACK_TEXTURES,
 ].filter((layer, i, all) => all.findIndex(l => l.id === layer.id) === i);
 
+/**
+ * The mean linear colour of each texture the editor ships, by its id: what the ground of a
+ * layer looks like from a few metres away, for the grass that grows on it.
+ */
+const TEXTURE_COLORS: Record<string, [number, number, number]> = {
+  grass: [0.06, 0.108, 0.023],
+  dirt: [0.126, 0.085, 0.05],
+  rock: [0.192, 0.124, 0.076],
+  sand: [0.223, 0.171, 0.107],
+  snow: [0.719, 0.748, 0.818],
+  'bermuda-grass': [0.056, 0.153, 0.05],
+  'centipede-grass': [0.111, 0.203, 0.051],
+  mud: [0.282, 0.122, 0.102],
+  'desert-sand': [0.772, 0.267, 0.07],
+  'dusty-sand': [0.485, 0.163, 0.055],
+  'sandy-flagstone': [0.264, 0.173, 0.088],
+  cobblestone: [0.337, 0.235, 0.162],
+  'dark-cobblestone': [0.174, 0.172, 0.166],
+};
+
+/**
+ * The linear colour a layer's ground shows: its texture's mean times the layer's colour.
+ * Null for a creator's own texture, whose colours the editor has not measured.
+ */
+export function groundColorOf(layer: {
+  texture: string;
+  color?: [number, number, number];
+}): [number, number, number] | null {
+  const builtin = BUILTIN_TEXTURES.find(b => b.texture === layer.texture);
+  const mean = builtin && TEXTURE_COLORS[builtin.id];
+  if (!mean) return null;
+  const color = layer.color ?? [1, 1, 1];
+  return [mean[0] * color[0], mean[1] * color[1], mean[2] * color[2]];
+}
+
 /** Metres one texture repeat covers on the ground, the same for every layer. */
 export const TEXTURE_TILE_METRES = 4;
 

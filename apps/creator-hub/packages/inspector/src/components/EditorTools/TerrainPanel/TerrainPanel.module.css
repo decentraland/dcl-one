@@ -233,7 +233,8 @@
 
 .catalog {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  /* Long names end in an ellipsis rather than widen their column past the panel. */
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
   max-height: 240px;
   overflow-y: auto;
@@ -241,6 +242,7 @@
 
 .catalogItem {
   display: flex;
+  min-width: 0;
   flex-direction: column;
   align-items: center;
   gap: 2px;

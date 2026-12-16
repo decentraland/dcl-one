@@ -345,11 +345,11 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
         >
           {TOOLS.map(t => (
             <Hint
+              key={t.mode}
               label={t.title}
               side="right"
             >
               <button
-                key={t.mode}
                 type="button"
                 className={styles.toolButton}
                 aria-pressed={state.mode === t.mode}

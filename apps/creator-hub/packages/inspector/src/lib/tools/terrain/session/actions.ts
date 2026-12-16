@@ -19,9 +19,10 @@ export function installActions(shared: Shared): void {
     const layer = shared.settings.layers.findIndex(l => l.texture === texture?.texture);
     if (layer < 0) return null;
     const picks = biome.models
-      .map(({ name, weight }) => ({
+      .map(({ name, weight, scale }) => ({
         index: shared.settings.scatter.findIndex(m => m.name === name),
         weight,
+        scale,
       }))
       .filter(p => p.index >= 0);
     return { layer, picks, grass: biome.grass, complete: picks.length === biome.models.length };
