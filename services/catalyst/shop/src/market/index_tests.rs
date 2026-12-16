@@ -8405,7 +8405,7 @@ async fn a_coupon_is_stored_once_for_its_collections_creator_and_its_state_refre
     assert_eq!(offline.refresh_state().await.unwrap(), 0);
     assert_eq!(unavailable.reads.load(Ordering::SeqCst), 1);
     let deferred: bool = sqlx::query_scalar(
-        "SELECT f.attempted_at >= s.checked_at FROM shop.coupon_refresh_failure f
+        "SELECT f.attempted_at > s.checked_at FROM shop.coupon_refresh_failure f
          JOIN shop.coupon_state s USING (coupon_id)",
     )
     .fetch_one(&db.pool)
