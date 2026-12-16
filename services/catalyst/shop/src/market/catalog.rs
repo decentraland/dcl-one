@@ -3874,7 +3874,7 @@ mod tests {
             })
         };
         started_rx.await.unwrap();
-        cache.picks_revision.invalidate();
+        cache.picks_revision.invalidate_for_test();
         release_tx.send(()).unwrap();
         filling.await.unwrap();
         let fallback = cache

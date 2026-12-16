@@ -1240,7 +1240,9 @@ mod order_tests {
             .execute(&db.pool)
             .await
             .unwrap();
-        tokio::time::sleep(crate::jobs::shared_cache::RECOVERY).await;
+        tokio::time::pause();
+        tokio::time::advance(crate::jobs::shared_cache::RECOVERY).await;
+        tokio::time::resume();
         assert_eq!(replica.packs.get_stale(&()).unwrap().1[0].title, "Second");
         assert_eq!(
             replica.list_active_packs_display().await.unwrap()[0].title,

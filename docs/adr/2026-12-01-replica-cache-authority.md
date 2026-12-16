@@ -41,10 +41,11 @@ concurrent commits and disappears on rollback.
 World index pages, anonymous pick counts and the active pack list use lazy
 invalidation. Each replica keeps one pending signal per domain. The first
 request, the next eligible request after a signal, or the first request after
-five seconds checks the domain revision. Consecutive signal-driven checks
-are spaced by at least one second. The signal stays pending during that
-interval. Concurrent requests share the check. A changed
-or unreadable revision invalidates the cached generation. Only requested keys
+five seconds checks the domain revision. A signal that prompts an early
+check starts a one-second gap after the check completes. Further signals
+stay pending in that interval. Cold and scheduled checks impose no gap.
+Concurrent requests share the check. A changed revision invalidates the
+cached generation. Only requested keys
 refill. Existing TTLs still apply. Local pack edits clear the list and purchase
 admission continues to read the current offer from PostgreSQL.
 

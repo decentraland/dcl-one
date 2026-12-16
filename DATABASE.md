@@ -16273,16 +16273,20 @@ Existing rows and revisions are preserved.
 World index pages, anonymous Marketplace picks and active credit packs register
 one subscription each. No timer or background reader checks these three
 revisions. The first request per replica and domain checks its revision.
-After a signal the next eligible request checks again. To bound bursts, a
-signal-driven check leaves any further signal pending for one second after
-it finishes. Requests in that interval can still use the cached display.
+The first request after a cold or scheduled check can act on a new signal
+immediately. A check prompted by a signal before the scheduled deadline
+leaves further signals pending for one second after it finishes. Requests
+in that interval can still use the cached display.
 The first request five seconds after the previous check always rechecks,
 even if the listener missed a signal. Concurrent cold requests share the
 check. A current unexpired display can be served during another check.
 A cancelled check leaves the next request responsible for retrying it.
 
 The revision query uses the same 500 ms client and 400 ms server limits as
-the background probe. An unchanged revision keeps current entries usable
+the background probe. The job metrics use `lazy-cache-probe-<topic>` for
+each display, with the same duration and outcome definitions. Ordinary hits
+and cancelled probes do not count as completed checks.
+An unchanged revision keeps current entries usable
 until their normal TTL expires. A changed revision makes the next read of
 each key refill it. An unavailable revision preserves the last marker and
 generation. The first request after one second retries the check even

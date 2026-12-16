@@ -326,7 +326,9 @@ mod tests {
             .await
             .unwrap();
         // With no listener the next active request recovers a missed write.
-        tokio::time::sleep(crate::jobs::shared_cache::RECOVERY).await;
+        tokio::time::pause();
+        tokio::time::advance(crate::jobs::shared_cache::RECOVERY).await;
+        tokio::time::resume();
         assert_eq!(state.index.revision.generation(), old.generation);
         let fresh = super::get_index(
             axum::extract::State(state.clone()),

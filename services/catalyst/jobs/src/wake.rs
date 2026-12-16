@@ -308,6 +308,12 @@ mod tests {
             .await
             .unwrap();
         let jobs = Jobs::new().with_fleet_jobs(false).with_first_pass_now(true);
+        let recorder = dcl_metrics::Registry::new(&[crate::instrumentation::FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let _local = dcl_metrics::set_default_local_recorder(&recorder);
         let revision = LazyRevision::default();
         revision.watch(&jobs, &pool, "lazy", "42::bigint");
         assert!(jobs.report().is_empty());
@@ -396,6 +402,21 @@ mod tests {
         revision.check().await;
         assert_eq!(count.load(Ordering::Relaxed) - before_retry, 1);
         assert_eq!(revision.generation(), installed);
+        let body = recorder.handle().render();
+        assert!(
+            body.contains(
+                r#"dcl_job_runs_total{worker="lazy-cache-probe-lazy",outcome="success"} 6"#
+            )
+        );
+        assert!(
+            body.contains(
+                r#"dcl_job_runs_total{worker="lazy-cache-probe-lazy",outcome="timeout"} 1"#
+            )
+        );
+        assert!(
+            body.contains(r#"dcl_job_duration_seconds_count{worker="lazy-cache-probe-lazy"} 7"#)
+        );
+        assert!(body.contains(r#"dcl_job_in_progress{worker="lazy-cache-probe-lazy"} 0"#));
         pool.close().await;
     }
 

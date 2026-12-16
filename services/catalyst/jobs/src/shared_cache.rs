@@ -45,6 +45,7 @@ struct LazySource {
     expression: &'static str,
     signal: Arc<tokio::sync::Notify>,
     checked: tokio::sync::Mutex<Option<Check>>,
+    metrics: PeriodicJob,
 }
 
 struct Check {
@@ -57,13 +58,20 @@ impl LazyRevision {
     /// Register once during startup. The owning domain supplies a static
     /// scalar SQL expression, just as for an eager cache.
     pub fn watch(&self, jobs: &Jobs, pool: &PgPool, topic: &'static str, expression: &'static str) {
-        self.source.get_or_init(|| LazySource {
+        let source = self.source.get_or_init(|| LazySource {
             pool: pool.clone(),
             topic,
             expression,
             signal: jobs.lazy_signal(topic),
             checked: Default::default(),
+            metrics: PeriodicJob::new(&format!("lazy-cache-probe-{topic}")),
         });
+        debug_assert!(
+            source.topic == topic
+                && source.expression == expression
+                && std::ptr::eq(source.pool.options(), pool.options()),
+            "a display cache must have one revision source"
+        );
     }
 
     /// Tag each fill before reading the data. A later check can invalidate
@@ -72,12 +80,16 @@ impl LazyRevision {
         self.generation.load(Ordering::Acquire)
     }
 
-    pub fn invalidate(&self) {
+    #[cfg(feature = "test-support")]
+    pub fn invalidate_for_test(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
     }
 
     /// A current, unexpired value can be served while another request checks
     /// the marker. Cold readers wait for that check before starting a fill.
+    /// Only contention calls `current`. A `None` result means the check is
+    /// complete or unnecessary. Look up the current generation in the cache
+    /// again before filling, even when the callback returned no entry.
     pub async fn check_or_hit<T>(&self, current: impl FnOnce(u64) -> Option<T>) -> Option<T> {
         let source = self.source.get()?;
         let mut checked = match source.checked.try_lock() {
@@ -116,10 +128,12 @@ impl LazyRevision {
         });
         let mut query = probe_query();
         query.push(source.expression);
-        let revision = match probe(&source.pool, query)
+        let pass = source.metrics.begin();
+        let result = probe(&source.pool, query)
             .await
-            .and_then(|row| row.try_get::<i64, _>(0))
-        {
+            .and_then(|row| row.try_get::<i64, _>(0));
+        pass.finish(probe_outcome(&result), start.elapsed());
+        let revision = match result {
             Ok(revision) => Some(revision),
             Err(error) => {
                 // Don't invalidate every page against the same exhausted pool.
@@ -135,7 +149,7 @@ impl LazyRevision {
             }
         };
         if previous != revision {
-            self.invalidate();
+            self.generation.fetch_add(1, Ordering::AcqRel);
         }
         *checked = Some(Check {
             revision,
@@ -258,7 +272,7 @@ impl Batch {
     }
 }
 
-fn probe_outcome(result: &sqlx::Result<PgRow>) -> &'static str {
+fn probe_outcome<T>(result: &sqlx::Result<T>) -> &'static str {
     match result {
         Ok(_) => "success",
         Err(sqlx::Error::PoolTimedOut) => "timeout",
