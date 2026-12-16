@@ -74,6 +74,50 @@ describe("the activity page", () => {
     expect(reads).toEqual(["bought"]);
   });
 
+  describe("with more purchases than one page, and the next one failing", () => {
+    const bought = (n: number) => ({ id: `p${n}`, status: "SETTLED", usdCents: 100, credits: 10, createdAt: n * 86_400_000, settledTxHash: `0x${n}`, contractAddress: BOOK.collection, itemId: "7" });
+    /** The activity after its "Load more" failed; `up` lets the next page through. */
+    async function failedNextPage() {
+      const offsets: number[] = [];
+      let down = true;
+      renderAt(<ActivityPage />, {
+        path: "/shop/activity",
+        handlers: {
+          userPurchases: ({ query }) => {
+            const offset = Number(query.get("offset") ?? 0);
+            offsets.push(offset);
+            return offset > 0 && down ? DOWN : { purchases: [bought(offset + 1)], total: 2 };
+          },
+          userCreditOrders: () => ({ orders: [] }),
+          sales: ({ query }) => (query.get("seller") ? { data: [SOLD], total: 1 } : { data: [], total: 0 }),
+          items: () => ({ data: [{ name: "Rainbow Hat", thumbnail: "" }] }),
+        },
+      });
+      fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
+      const partial = await screen.findByTestId("activity-partial");
+      return { offsets, partial, up: () => void (down = false) };
+    }
+
+    it("Try again asks for that page, not for all of them", async () => {
+      const { offsets, partial, up } = await failedNextPage();
+      expect(screen.getAllByTestId("purchase-order")).toHaveLength(1);
+      up();
+      fireEvent.click(within(partial).getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(screen.getAllByTestId("purchase-order")).toHaveLength(2));
+      expect(offsets).toEqual([0, 1, 1]);
+      expect(screen.queryByTestId("activity-partial")).toBeNull();
+    });
+
+    it("Sales shows neither the purchases' notice nor their Load more", async () => {
+      await failedNextPage();
+      fireEvent.click(screen.getByTestId("activity-filter-sales"));
+      expect(await screen.findByTestId("activity-sale")).toBeInTheDocument();
+      expect(screen.queryByTestId("purchase-order")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+      expect(screen.queryByTestId("activity-partial")).toBeNull();
+    });
+  });
+
   it("orders show Credits, a failed one says the Credits came back; sales show the exact MANA received and no credit figure", async () => {
     renderAt(<ActivityPage />, {
       path: "/shop/activity",

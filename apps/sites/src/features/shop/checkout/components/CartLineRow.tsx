@@ -96,30 +96,29 @@ function useLineFavorite(favKey: string | null) {
   const favorites = useFavorites();
   const [busy, setBusy] = useState(false);
   const [failedFor, setFailedFor] = useState<string | null>();
+  const saved = !!favKey && !!favorites.items[favKey];
   useEffect(() => {
     if (favKey) shopFavorites.reloadFor(account);
   }, [account, favKey]);
   async function toggle() {
     if (!favKey) return;
+    // What the pressed heart offered. The saved list may arrive while the item is looked up, and already have it so.
+    const wanted = !saved;
     setBusy(true);
     setFailedFor(undefined);
     try {
       const owner = shopFavorites.getState().account;
       const item = shopFavorites.getState().items[favKey] ?? (await fetchCatalogByIds([favKey], shopClient()))[0];
       if (!item) throw new Error("The item isn't in the catalogue");
-      if (shopFavorites.getState().account !== owner) return;
-      const was = shopFavorites.isFavorite(favKey);
-      await shopFavorites.toggle(item);
-      // The store takes a refused change back instead of throwing.
-      const { account: current, error } = shopFavorites.getState();
-      if (error && current === owner && shopFavorites.isFavorite(favKey) === was) throw error;
+      if (shopFavorites.getState().account !== owner || shopFavorites.isFavorite(favKey) === wanted) return;
+      if ((await shopFavorites.toggle(item)) === false) throw new Error("The favorites service refused it");
     } catch {
       setFailedFor(account);
     } finally {
       setBusy(false);
     }
   }
-  return { saved: !!favKey && !!favorites.items[favKey], busy, failed: failedFor !== undefined && failedFor === account, toggle };
+  return { saved, busy, failed: failedFor !== undefined && failedFor === account, toggle };
 }
 
 export default function CartLineRow({ line, offer, view, changes, refusal, disabled = false, onMethod, onQuantity, onRemove, onRetry, guidance, priority = false }: CartLineRowProps) {

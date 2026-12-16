@@ -465,9 +465,9 @@ function ActivityScreen() {
               {feed.map((e) => (
                 <Entry key={e.id} entry={e} />
               ))}
-              {purchases.isFetchingNextPage ? <div className="shop-activity__cardskeleton shop-activity__skeleton" /> : null}
+              {filter !== "sales" && purchases.isFetchingNextPage ? <div className="shop-activity__cardskeleton shop-activity__skeleton" /> : null}
             </div>
-            {purchases.hasNextPage ? (
+            {filter !== "sales" && purchases.hasNextPage ? (
               <div className="shop-activity__more">
                 <Button variant="secondary" size="md" onClick={() => void purchases.fetchNextPage()} disabled={purchases.isFetchingNextPage}>
                   {purchases.isFetchingNextPage ? "Loading…" : "Load more"}
