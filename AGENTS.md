@@ -162,9 +162,11 @@ Code that serves none of these deliverables is removed, not kept for reference:
   `everyone` (rankings, accounts, favorites lists, LAND's page, an item's owners and sales, transferring what one
   owns), `mana` (resales and bids on Polygon, an item page's Listings and Offers tabs included: a web3 session, or a
   web2 account holding Polygon MANA it can spend through the relay) and `web3`
-  (anything on Ethereum, which needs gas, and selling, accepting a bid, managing LAND). `everyone` pages take
-  signed-out visitors too; the Shop's Marketplace tabs and the site's LAND link show only once signed in. A web2
-  account signs only relayed writes, with its in-app signer. Web3 means a web3 sign-in sites recorded
+  (anything on Ethereum, which needs gas, and selling, accepting a bid, managing LAND), save one purchase: behind
+  `dapps-shop-ethereum-by-email`, the page of a token on sale on Ethereum sells it to an email account that can send the
+  transactions from its own address ([ADR](docs/adr/2026-12-16-email-accounts-pay-on-ethereum.md)). `everyone` pages take
+  signed-out visitors too; the Shop's Marketplace tabs and the site's LAND link show only once signed in. Apart from
+  that purchase, a web2 account signs only relayed writes, with its in-app signer. Web3 means a web3 sign-in sites recorded
   (`apps/sites/src/data/lib/auth/signin-kind.ts`) with a wallet here to sign, never an installed extension alone. One
   exception: the in-world HUD outside the web shell (desktop, native) cannot buy or tell the wallet, so a signed-in
   player who is not a guest may browse resales there, and the web Shop decides again. New and migrated Shop code
@@ -176,7 +178,8 @@ Code that serves none of these deliverables is removed, not kept for reference:
   shown, the same in the web Shop and the in-world Shop). Credits and MANA together stay a web3 wallet's.
 - LAND and every secondary sale are MANA-only. A web2 account may pay such a line too where it settles on Polygon
   through the relay (a wearable or emote resale's trade, a bundle), as above. Where it settles on Ethereum (LAND, NAMEs),
-  or on Polygon outside the relay (a legacy order, a rental), it is asked for a web3 wallet.
+  or on Polygon outside the relay (a legacy order, a rental), it is asked for a web3 wallet, except on the token's own
+  page behind `dapps-shop-ethereum-by-email`, as above. The cart and the in-world Shop always ask for one.
 - Enforce eligibility in backend and settlement, including legacy routes; hiding a button is insufficient.
 
 ## Self-contained, public tree

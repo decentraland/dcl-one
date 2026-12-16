@@ -5,7 +5,7 @@
 // the head is past the nonce is every receipt at that nonce read again, and their absence trusted only from a node that
 // has that head. Anything less stays unresolved.
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
-import { headBlock, knowsTransaction, minedNonceAt, receiptOf, type Receipt } from "./chain";
+import { headBlock, knowsTransaction, minedNonceAt, pendingNonce, receiptOf, type Receipt } from "./chain";
 import { onChain, unresolved, type SendRecord } from "./records";
 
 /** How far below the head the mined count is read: a node that lags by fewer blocks still has the receipt. */
@@ -68,4 +68,25 @@ export type Standing = "known" | "reaching" | "lost";
 export async function standingOf(chainId: EthereumChainId, record: SendRecord, next: number, now: number): Promise<Standing> {
   if (record.nonce < next || (await knowsTransaction(chainId, record.hash))) return "known";
   return now - record.sentAt < LOST_AFTER_MS ? "reaching" : "lost";
+}
+
+/**
+ * The nonce a step of `purchase` would be sent at now: the account's next one, past the steps of its own that the node
+ * knows. A step it doesn't know leaves a gap nothing above can be mined over, so while one may still be `reaching` it
+ * nothing is sent, and once it is lost its nonce is the one used. `taken`: this purchase has a step at another nonce, or
+ * one the node knows, so a new one could be mined beside it. It may only take the place of its own lost step.
+ */
+export async function nonceFor(chainId: EthereumChainId, account: string, all: readonly SendRecord[], purchase: string, now: number): Promise<{ kind: "free"; nonce: number } | { kind: "reaching" } | { kind: "taken" }> {
+  const here = all.filter((r) => onChain(r, chainId));
+  const open = here.filter(unresolved);
+  // A node that lags behind a mined step of ours still counts its nonce as free.
+  const used = here.reduce((next, r) => (unresolved(r) || r.outcome === "refused" ? next : Math.max(next, r.nonce + 1)), 0);
+  const next = Math.max(await pendingNonce(chainId, account), used);
+  const standings = await Promise.all(open.map((r) => standingOf(chainId, r, next, now)));
+  if (standings.includes("reaching")) return { kind: "reaching" };
+  const known = new Set(open.filter((_, i) => standings[i] === "known").map((r) => r.nonce));
+  let nonce = next;
+  while (known.has(nonce)) nonce++;
+  const beside = open.some((r, i) => r.purchase === purchase && (standings[i] !== "lost" || r.nonce !== nonce));
+  return beside ? { kind: "taken" } : { kind: "free", nonce };
 }
