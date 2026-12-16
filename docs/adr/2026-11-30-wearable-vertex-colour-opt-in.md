@@ -55,10 +55,11 @@ reaches clients unchanged.
 
 **The creator tools write the flag.** The item editor sets `data.useVertexColor: true` on every
 wearable it creates (`buildItem`, `apps/sites/src/data/lib/creators/itemFactory.ts`), unless the
-zip's `wearable.json` carries a boolean `data.useVertexColor`, which it takes. Its Options section
-has a switch for it. An item saved without the flag shows the switch off and keeps its metadata
-without the key until its creator turns the switch on, so saving another edit of such an item adds
-nothing for the flag (`applyDraftToItem`, `itemDraft.ts`). The editor's previews, the thumbnail
+zip's `wearable.json` carries a `data.useVertexColor`: it takes a boolean and writes `false` for a
+`null`. Its Options section has a switch for it. An item saved without the flag, or with a `null`
+one, shows the switch off and keeps its metadata as it is until its creator turns the switch on, so
+saving another edit of such an item changes nothing for the flag (`applyDraftToItem`,
+`itemDraft.ts`). The editor's previews, the thumbnail
 editor included, draw the item with the flag it has. The builder API keeps the key when it is a
 boolean or `null`, refuses another type with 400, and hashes it after `outlineCompatible`
 (`services/catalyst/builder/src/items/schema.rs`, `hash.rs`); the editor's entity builder

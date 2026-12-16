@@ -191,8 +191,8 @@ export function applyDraftToItem(item: Item, draft: ItemDraft): Item {
       tags: draft.tags,
       blockVrmExport: draft.blockVrmExport,
       outlineCompatible: draft.outlineCompatible,
-      // An absent flag stays absent while off: writing it would change the item's content hash.
-      ...('useVertexColor' in item.data || draft.useVertexColor ? { useVertexColor: draft.useVertexColor } : {}),
+      // Written only when the switch moved: an absent or null flag rewritten as false changes the content hash.
+      ...(draft.useVertexColor === (item.data.useVertexColor ?? false) ? {} : { useVertexColor: draft.useVertexColor }),
       representations: item.data.representations.map(representation => ({
         ...representation,
         overrideHides: draft.hides,

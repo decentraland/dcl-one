@@ -75,7 +75,7 @@ export function useThumbnailEditor(
     <ThumbnailModal
       type={subjectInfo(open).type}
       contents={open.kind === 'files' ? open.contents : (itemContents.data ?? null)}
-      useVertexColor={open.kind === 'item' ? open.item.data.useVertexColor : open.useVertexColor}
+      useVertexColor={open.kind === 'item' ? (open.item.data.useVertexColor ?? false) : open.useVertexColor}
       loadError={open.kind === 'item' && itemContents.isError}
       onClose={() => setOpen(null)}
       onSave={async patch => {

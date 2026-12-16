@@ -144,14 +144,14 @@ export type DefinitionOverrides = {
   loop?: boolean
 }
 
+/** What a new wearable gets; spread in because this @dcl/schemas type has no such key. */
+const NEW_WEARABLE_FLAGS = { useVertexColor: true }
+
 /**
  * A minimal definition-with-blobs the preview renders straight from the GLB. Every push and a loop
  * toggle change the id: the iframe deep-equals successive updates (two Blobs compare equal) and the
  * Unity renderer caches models and emote clips by id, so a constant id would keep the first GLB forever.
  */
-/** What a new wearable gets; spread in because this @dcl/schemas type has no such key. */
-const NEW_WEARABLE_FLAGS = { useVertexColor: true }
-
 export function buildDefinition(
   state: BridgeState,
   glb: Blob,

@@ -76,6 +76,16 @@ describe('item draft', () => {
     expect(applyDraftToItem(flagged, off).data.useVertexColor).toBe(false)
   })
 
+  it('keeps a stored null vertex colour flag through an unrelated save', () => {
+    const stored = { ...item, data: { ...item.data, useVertexColor: null } }
+    const draft = createItemDraft(stored)
+    expect(draft.useVertexColor).toBe(false)
+    const renamed = itemDraftReducer(draft, { type: 'setText', field: 'name', value: 'Cap' })
+    expect(applyDraftToItem(stored, renamed).data.useVertexColor).toBeNull()
+    const on = itemDraftReducer(draft, { type: 'setFlag', field: 'useVertexColor', value: true })
+    expect(applyDraftToItem(stored, on).data.useVertexColor).toBe(true)
+  })
+
   it('tracks edits and picked files as dirty', () => {
     const draft = createItemDraft(item)
     expect(isItemDraftDirty(itemDraftReducer(draft, { type: 'setText', field: 'name', value: 'Cap' }), item)).toBe(true)
