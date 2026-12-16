@@ -17245,11 +17245,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
-      "sha256": "3346fd80e27f264133c1e271e7ce0bba6f4d8e186fdef8a38c9f5aace52802ee"
+      "sha256": "8083305fb44a4279fcc336d3206de02a61b07f8f59594b88e236f56ecd700ae4"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "3d923003524f38f027d8c4cf0fff1dd9e955bdb63413debe7564e3001af5a773"
+      "sha256": "c8e5cfb1ca2f2ae6a088ea2032584b3639615648230f5cba657d18de911b7ac6"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -17777,7 +17777,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/gallery/PhotoPersonRow.tsx",
-      "sha256": "1a5c32bad235e84ace226a97d538da3e96241a181305ea4afb228f56f4b11a05"
+      "sha256": "4e5fcf787019b92d33f433dc504e08a2888a95641aeb24a2315ba2b0ee6b8249"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/ReelGrid.module.css",
@@ -18465,7 +18465,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/shop/whereShopOpens.ts",
-      "sha256": "56d348948abb706b596667e8f3223b1881e5e24e3377c34f3b45db7b05418b30"
+      "sha256": "9672c3f27444e5dac4ac2e81f997f3e8c44ea66653d863d79ae415780f70b90e"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/Sidebar.module.css",
@@ -19425,7 +19425,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/shopLinks.test.tsx",
-      "sha256": "87da073081c9673352349f8599fc93947cb85bfc3354d99e5db3e988e9cdc96a"
+      "sha256": "904ede0efc803b4239fb8024c3b61f555b339484b38bfad48413c49ba1485685"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/shopRequest.test.tsx",
@@ -65389,6 +65389,21 @@
     },
     {
       "from": "library/ui/apps/hud/test/hosted/shopLinks.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/Passport.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/shopLinks.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/Passport.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/shopLinks.test.tsx",
+      "to": "library/ui/apps/hud/features/profile/Passport.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/shopLinks.test.tsx",
       "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
       "kind": "native:runtime"
     },
@@ -65400,6 +65415,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/shopLinks.test.tsx",
       "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/shopLinks.test.tsx",
+      "to": "library/ui/apps/hud/features/session/profileStore.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/shopLinks.test.tsx",
+      "to": "library/ui/apps/hud/features/session/profileStore.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/shopLinks.test.tsx",
+      "to": "library/ui/apps/hud/features/session/profileStore.ts",
       "kind": "test:runtime"
     },
     {

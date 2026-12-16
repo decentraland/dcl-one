@@ -110,8 +110,8 @@ export function PhotoPersonRow({
 }
 
 function PhotoWearable({ wearable, openExternalUrl }: { wearable: Wearable; openExternalUrl?: OpenExternalUrl }): React.JSX.Element {
-  // BUY: the item's panel in the in-world Shop where this HUD runs it and its catalogue lists the item; otherwise the
-  // item's own web page.
+  // BUY: the item's panel in the in-world Shop where this HUD runs it and the item is a Polygon collection item, the
+  // kind its catalogue lists; otherwise the item's own web page.
   const shop = useShopLinks(openExternalUrl)
   const [failed, setFailed] = useState(false)
   const [pressed, setPressed] = useState(false)

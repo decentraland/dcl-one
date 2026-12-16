@@ -26,7 +26,7 @@ export function openWebShop(): void {
 export const WEB_NAMES_URL = siteUrl('/marketplace/names/claim')
 
 /** The web page where a NAME is claimed, in a new tab. */
-export function openWebNames(): void {
+function openWebNames(): void {
   window.open(WEB_NAMES_URL, '_blank', 'noopener')
 }
 
@@ -37,7 +37,9 @@ export interface ShopLinks {
   home: () => void
   /** Where a NAME is claimed: the Shop's Names. */
   names: () => void
-  /** An item's panel in the Shop, for an item its catalogue lists; any other item's own web page (`webUrl`). */
+  /** An item's panel in the Shop, for a Polygon collection item (`inWorldShopItem`: the kind its catalogue lists, told
+   *  by the urn alone, so one the catalogue turns out not to hold opens the Shop on its catalogue, which says so); any
+   *  other item's own web page (`webUrl`). */
   item: (urn: string, kind: ShopItemKind, webUrl: string) => void
 }
 
@@ -47,11 +49,14 @@ export interface ShopLinks {
  * `openExternalUrl` opens an item's web page where the caller was handed an opener; the session's otherwise.
  */
 export function useShopLinks(openExternalUrl?: OpenExternalUrl): ShopLinks {
+  // A page that draws one surface alone hands it only the part of the session that surface reads, which may hold no
+  // Shop: the links are then the web's.
   const session = useOptionalSession()
+  const offered: ShopState | undefined = session?.shop
   // The openers as the session offers them when the popups are gone: it may have withdrawn them while one asked.
   const shop = useRef<ShopState | undefined>(undefined)
-  shop.current = session?.shop
-  const inWorld = session?.shop.openSection != null
+  shop.current = offered
+  const inWorld = offered?.openSection != null
   const leaveFor = (open: (shop: ShopState) => void): void => {
     void requestCloseAllPopups().then((left) => {
       if (left && shop.current != null) open(shop.current)
@@ -62,7 +67,7 @@ export function useShopLinks(openExternalUrl?: OpenExternalUrl): ShopLinks {
     home: () => (inWorld ? leaveFor((s) => s.openSection?.('overview')) : openWebShop()),
     names: () => (inWorld ? leaveFor((s) => s.openSection?.('names')) : openWebNames()),
     item: (urn, kind, webUrl) => {
-      if (session?.shop.openItem != null && inWorldShopItem(urn)) leaveFor((s) => s.openItem?.(urn, kind))
+      if (offered?.openItem != null && inWorldShopItem(urn)) leaveFor((s) => s.openItem?.(urn, kind))
       else openExternal(webUrl, openExternalUrl ?? session?.openExternalUrl)
     }
   }

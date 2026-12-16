@@ -50,7 +50,6 @@ import styles from './BackpackPage.module.css'
 import { siteUrl } from '@hud-host'
 import { WEB_NAMES_URL, useShopLinks } from '../shop/whereShopOpens'
 
-
 type BackpackTab = 'wearables' | 'emotes'
 const BACKPACK_TABS: TabItem<BackpackTab>[] = [
   { id: 'wearables', label: 'Wearables', icon: <MaskIcon src={wearablesIcon} /> },
@@ -215,7 +214,7 @@ function EmptyResults({ search }: { search: boolean }): React.JSX.Element {
         If you want you can find the ideal one for you in the{' '}
         {/* The in-world Shop where this HUD runs it; otherwise the Marketplace on the web. */}
         {shop.inWorld ? (
-          <button type="button" className={styles.emptyLink} onClick={shop.home}>Shop</button>
+          <Button variant="inline" className={styles.emptyLink} onClick={shop.home}>Shop</Button>
         ) : (
           <a className={styles.emptyLink} href={MARKETPLACE_URL} target="_blank" rel="noopener noreferrer">Marketplace</a>
         )}.
@@ -285,8 +284,10 @@ function NameBanner(): React.JSX.Element {
         <p className={styles.nameBannerBody}>Get your own for the full Decentraland experience!</p>
         {/* The in-world Shop's Names where this HUD runs it; otherwise the claim page on the web. */}
         {shop.inWorld ? (
-          <button
-            type="button"
+          <Button
+            appearance="hud"
+            size="bare"
+            variant="clear"
             className={styles.nameBannerCta}
             onClick={() => {
               track('outfit_click_name')
@@ -295,7 +296,7 @@ function NameBanner(): React.JSX.Element {
           >
             <NameSeal />
             GET A NAME
-          </button>
+          </Button>
         ) : (
           <a className={styles.nameBannerCta} href={WEB_NAMES_URL} target="_blank" rel="noopener noreferrer" onClick={() => track('outfit_click_name')}>
             <NameSeal />
