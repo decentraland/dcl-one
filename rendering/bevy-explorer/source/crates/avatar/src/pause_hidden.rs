@@ -44,7 +44,7 @@ pub struct PausedAnimation {
     bones: Vec<(Entity, AnimationTarget)>,
 }
 
-fn pause_hidden_avatar_animation(
+pub(super) fn pause_hidden_avatar_animation(
     mut commands: Commands,
     builds: Query<
         (Entity, &InheritedVisibility, Ref<AvatarProcessed>, &ChildOf),
@@ -86,16 +86,7 @@ fn pause_hidden_avatar_animation(
             (false, Some(paused)) if paused.build == build => (),
             // hidden, or rebuilt hidden while the earlier build was paused
             (false, _) if !primary.contains(avatar) => {
-                let bones: Vec<_> = children
-                    .iter_descendants(build)
-                    .filter_map(|bone| {
-                        targets
-                            .get(bone)
-                            .ok()
-                            .filter(|target| target.player == avatar)
-                            .map(|target| (bone, *target))
-                    })
-                    .collect();
+                let bones = animated_bones(build, avatar, &children, &targets);
                 if bones.is_empty() {
                     continue;
                 }
@@ -109,6 +100,24 @@ fn pause_hidden_avatar_animation(
             _ => (),
         }
     }
+}
+
+pub(super) fn animated_bones(
+    build: Entity,
+    avatar: Entity,
+    children: &Query<&Children>,
+    targets: &Query<&AnimationTarget>,
+) -> Vec<(Entity, AnimationTarget)> {
+    children
+        .iter_descendants(build)
+        .filter_map(|bone| {
+            targets
+                .get(bone)
+                .ok()
+                .filter(|target| target.player == avatar)
+                .map(|target| (bone, *target))
+        })
+        .collect()
 }
 
 #[cfg(test)]

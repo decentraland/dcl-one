@@ -97,6 +97,54 @@ impl Default for HeadIkConfig {
     }
 }
 
+#[cfg(all(test, feature = "explorer"))]
+#[test]
+fn held_head_waits_for_the_accumulated_pose_time() {
+    use crate::pose_lod::PoseCadence;
+    let mut app = App::new();
+    app.init_resource::<Time>()
+        .init_resource::<HeadIkConfig>()
+        .add_systems(Update, (reset_head_ik_chain, apply_head_ik).chain());
+    let root = app
+        .world_mut()
+        .spawn((
+            AvatarShape(default()),
+            Transform::default(),
+            HeadSync::default(),
+            PointAtSync::default(),
+            PoseCadence::default(),
+        ))
+        .id();
+    let rotation = Quat::from_rotation_y(0.5);
+    let head = app
+        .world_mut()
+        .spawn((Transform::from_rotation(rotation), ChildOf(root)))
+        .id();
+    app.world_mut().entity_mut(root).insert(HeadIkRig {
+        head,
+        chain: vec![(head, 1., 1.)],
+        yaw_offset_deg: 20.,
+        pitch_deg: 0.,
+        prev_dcl_avatar_yaw: None,
+    });
+    app.update();
+    assert_eq!(
+        app.world().get::<Transform>(head).unwrap().rotation,
+        rotation
+    );
+    assert_eq!(
+        app.world().get::<HeadIkRig>(root).unwrap().yaw_offset_deg,
+        20.
+    );
+    app.world_mut().get_mut::<PoseCadence>(root).unwrap().delta = Some(SMOOTH_TAU);
+    app.update();
+    assert!(
+        (app.world().get::<HeadIkRig>(root).unwrap().yaw_offset_deg - 20. / std::f32::consts::E)
+            .abs()
+            < 0.001
+    );
+}
+
 fn wrap_180(deg: f32) -> f32 {
     let mut d = deg % 360.0;
     if d > 180.0 {
@@ -177,12 +225,14 @@ fn cache_head_ik_rig(
 /// before animation runs, so a clip with no track for a bone leaves it at
 /// rest instead of holding the previous frame's swing — the swing is only
 /// ever applied once.
-pub(super) fn reset_head_ik_chain(
-    rigs: Query<(&HeadIkRig, Option<&crate::pose_lod::PoseCadence>)>,
+fn reset_head_ik_chain(
+    rigs: Query<(Entity, &HeadIkRig)>,
+    #[cfg(feature = "explorer")] poses: Query<&crate::pose_lod::PoseCadence>,
     mut transforms: Query<&mut Transform>,
 ) {
-    for (rig, pose) in &rigs {
-        if pose.is_some_and(|pose| pose.delta.is_none()) {
+    for (_root, rig) in &rigs {
+        #[cfg(feature = "explorer")]
+        if poses.get(_root).is_ok_and(|pose| pose.delta.is_none()) {
             continue;
         }
         for &(bone, _, _) in &rig.chain {
@@ -206,7 +256,7 @@ fn apply_head_ik(
         ),
         With<AvatarShape>,
     >,
-    poses: Query<&crate::pose_lod::PoseCadence>,
+    #[cfg(feature = "explorer")] poses: Query<&crate::pose_lod::PoseCadence>,
     parents: Query<&ChildOf>,
     mut tx: ParamSet<(Query<&mut Transform>, TransformHelper)>,
 ) {
@@ -227,6 +277,9 @@ fn apply_head_ik(
         // world). Used as the constraint reference and as the neutral pose
         // we blend back to when the gaze input is off or out of range.
         // Read the body only when applying a new pose. Smoothing spans the held frames.
+        #[cfg(not(feature = "explorer"))]
+        let dt = time.delta_secs();
+        #[cfg(feature = "explorer")]
         let Some(dt) = poses
             .get(avatar_entity)
             .map_or(Some(time.delta_secs()), |pose| pose.delta)

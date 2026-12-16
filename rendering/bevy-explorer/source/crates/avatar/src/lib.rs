@@ -86,10 +86,13 @@ pub mod pause_hidden;
 pub mod point_at_ik;
 #[cfg(feature = "explorer")]
 pub mod point_at_marker;
-pub mod pose_lod;
+#[cfg(feature = "explorer")]
+mod pose_lod;
 mod processing_timing;
 #[cfg(feature = "explorer")]
 mod reaction;
+#[cfg(feature = "explorer")]
+mod remote_distance;
 #[cfg(feature = "explorer")]
 pub(crate) mod remote_timeline;
 pub mod spring_bones;
@@ -261,6 +264,7 @@ impl Plugin for AvatarPlugin {
         app.add_plugins(reaction::ReactionPlugin);
         app.add_plugins(JumpMarkerPlugin);
         app.add_plugins(GhostAvatarPlugin);
+        app.add_plugins(remote_distance::RemoteDistancePlugin);
         app.add_plugins(FootIkPlugin);
         app.add_plugins(HeadIkPlugin);
         app.add_plugins(ik_debug::IkDebugPlugin);
@@ -2263,8 +2267,6 @@ fn process_avatar(
                 warn!("no attach points");
             }
 
-            #[cfg(feature = "explorer")]
-            let mut bones = Vec::with_capacity(target_armature_entities.len() + 1);
             // add AnimationTargets
             for (bone, ent) in target_armature_entities.iter() {
                 let mut path = VecDeque::default();
@@ -2297,21 +2299,12 @@ fn process_avatar(
                     }
                 }
 
-                #[cfg(feature = "explorer")]
-                bones.push(*ent);
                 commands.entity(*ent).try_insert(AnimationTarget {
                     id,
                     player: root_player_entity.parent(),
                 });
             }
 
-            #[cfg(feature = "explorer")]
-            {
-                bones.push(armature_node);
-                commands
-                    .entity(root_player_entity.parent())
-                    .try_insert(pose_lod::PoseCadence::new(bones));
-            }
             commands.entity(armature_node).try_insert(AnimationTarget {
                 id: AnimationTargetId::from_name(&Name::new("Armature")),
                 player: root_player_entity.parent(),

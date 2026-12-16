@@ -214,7 +214,7 @@ pub(crate) fn apply_point_at_ik(
         // a paused avatar's fingers keep last frame's curl, which another curl would compound on
         (With<AvatarShape>, Without<PausedAnimation>),
     >,
-    poses: Query<&crate::pose_lod::PoseCadence>,
+    #[cfg(feature = "explorer")] poses: Query<&crate::pose_lod::PoseCadence>,
     parents: Query<&ChildOf>,
     mut tx: ParamSet<(Query<&mut Transform>, TransformHelper)>,
 ) {
@@ -225,6 +225,9 @@ pub(crate) fn apply_point_at_ik(
     let mut finger_curls: Vec<(Entity, Vec3, f32)> = Vec::new();
 
     for (avatar_entity, mut rig, point_at, is_local) in &mut avatars {
+        #[cfg(not(feature = "explorer"))]
+        let dt = time.delta_secs();
+        #[cfg(feature = "explorer")]
         let Some(dt) = poses
             .get(avatar_entity)
             .map_or(Some(time.delta_secs()), |pose| pose.delta)
@@ -500,3 +503,39 @@ fn wrap_180_deg(deg: f32) -> f32 {
 
 #[cfg(all(test, feature = "explorer"))]
 mod bench;
+
+#[cfg(all(test, feature = "explorer"))]
+#[test]
+fn held_arm_waits_for_the_accumulated_pose_time() {
+    use crate::pose_lod::PoseCadence;
+    let mut app = App::new();
+    app.init_resource::<Time>()
+        .add_systems(Update, apply_point_at_ik);
+    let bone = app.world_mut().spawn_empty().id();
+    let root = app
+        .world_mut()
+        .spawn((
+            AvatarShape(default()),
+            PointAtSync::default(),
+            PoseCadence::default(),
+            PointAtIkRig {
+                upper: bone,
+                lower: bone,
+                hand: bone,
+                curled_fingers: vec![],
+                weight: 1.,
+                smoothed_target: None,
+                is_rotating: false,
+                body_yaw: None,
+            },
+        ))
+        .id();
+    app.update();
+    assert_eq!(app.world().get::<PointAtIkRig>(root).unwrap().weight, 1.);
+    app.world_mut().get_mut::<PoseCadence>(root).unwrap().delta = Some(WEIGHT_TAU);
+    app.update();
+    assert!(
+        (app.world().get::<PointAtIkRig>(root).unwrap().weight - 1. / std::f32::consts::E).abs()
+            < 1e-5
+    );
+}
