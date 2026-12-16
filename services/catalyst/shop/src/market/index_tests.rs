@@ -8396,6 +8396,22 @@ async fn a_coupon_is_stored_once_for_its_collections_creator_and_its_state_refre
     assert_eq!(component.refresh_state().await.unwrap(), 1);
     assert_eq!(deferred_attempts().await, before);
 
+    // On a tie the successful observation wins, so this coupon stays eligible.
+    // Put that millisecond in the past to make the next failure strictly newer
+    // even when both refreshes run within one clock tick.
+    let tied = sqlx::query(
+        "WITH observed AS (
+             UPDATE shop.coupon_state SET checked_at = timezone('UTC', now()) - interval '1 second'
+             RETURNING coupon_id, checked_at
+         )
+         UPDATE shop.coupon_refresh_failure f SET attempted_at = s.checked_at
+         FROM observed s WHERE f.coupon_id = s.coupon_id",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(tied.rows_affected(), 1);
+
     // A recognised manager can also fail after its indexes have been read.
     let unavailable = Arc::new(FakeManager {
         uses: None,

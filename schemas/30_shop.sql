@@ -17434,7 +17434,7 @@ CREATE TABLE shop.coupon_state (
 -- must never advance coupon_state.checked_at or create a synthetic state.
 CREATE TABLE shop.coupon_refresh_failure (
     coupon_id uuid PRIMARY KEY REFERENCES shop.coupons(id) ON DELETE CASCADE,
-    attempted_at timestamp without time zone NOT NULL
+    attempted_at timestamp(3) without time zone NOT NULL
 );
 
 -- The favorite-discount producer (shop::coupons::favorites): when it started

@@ -4862,7 +4862,8 @@ pass. Successful observations keep their compare-and-set on
 in `shop.coupon_refresh_failure` in one batch, with at most one row per
 affected coupon, deleted with its parent. No state row is fabricated.
 Selection, failure attempts and successful checks use the PostgreSQL UTC
-clock. A newer successful check overrides that failure. A failure waits at
+clock. Both stored timestamps have millisecond precision. An equal or newer
+successful check takes precedence over the failure. A newer failure waits at
 least a minute from selection and moves behind older attempts even after
 the delay expires.
 Selection still scans the small live set. Ties use the coupon ID. An outage of
