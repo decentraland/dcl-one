@@ -681,9 +681,10 @@ impl Jobs {
         self.spawn_periodic_boxed(name.into(), cfg, task, None)
     }
 
-    /// Run a local pass with an adaptive delay. A permit posted during a pass
-    /// shortens an idle delay to the active interval. Both waits stay outside
-    /// the measured pass and failures retain the active retry interval.
+    /// Run a local pass with an adaptive delay. A permit posted during the
+    /// pass or the idle wait ends that wait once `interval` has elapsed since
+    /// the pass finished. Both waits stay outside the measured pass and
+    /// failures retain the active retry interval.
     pub fn spawn_periodic_with_local_wake<F, Fut>(
         &self,
         name: impl Into<String>,
