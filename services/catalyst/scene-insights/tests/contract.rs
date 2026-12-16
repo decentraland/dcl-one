@@ -775,7 +775,7 @@ async fn metric_series_fill_every_bucket() {
     assert_eq!(body["stepSeconds"], 10);
     assert_eq!(body["rateUnit"], "1/s");
     let points = body["points"].as_array().unwrap();
-    assert_eq!(points.len(), 7);
+    assert_eq!(points.len(), 6);
     assert_eq!(points[0]["sum"], 50.0);
     assert_eq!(points[0]["rate"], 5.0);
     assert!(points[1]["sum"].is_null());

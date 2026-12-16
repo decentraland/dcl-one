@@ -78,6 +78,11 @@ export type PaymentPanelProps = {
    * and the two CTAs only, as upstream's detail page does; how to pay, a top-up and the wallet's state are the dialog's.
    */
   onBuyNow?(): void;
+  /**
+   * An email account pays this MANA on Ethereum from its own address: Buy opens that purchase instead of what it takes to
+   * buy with a wallet. `underWay`: one is on its way, and Buy shows it.
+   */
+  onEthereum?: { open(): void; underWay: boolean } | null;
 };
 
 type OptionRow = { method: PaymentMethod; view: PaymentOptionView | null; state: OptionState };
@@ -200,6 +205,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
   // An email account (web2) can't pay this MANA from its session (an Ethereum line, or Polygon without the relay): the
   // panel stays as ever, and Buy, like "What do I need to buy this?", opens what it takes instead of a dead button.
   const needsWallet = session.kind === "web2" && current.method === "mana" && current.state.kind === "walletRequired";
+  const onEthereum = needsWallet ? (props.onEthereum ?? null) : null;
   const cartDisabled = props.inCart || props.atStockCap || props.canAdd === false || needsWallet;
   const addToCart = () => props.onAddToCart(current.method === primary ? null : current.method);
   // The page's buy action, in the panel and in the phone's pinned bar (`bar`), which takes its own test ids.
@@ -216,6 +222,12 @@ export default function PaymentPanel(props: PaymentPanelProps) {
       return (
         <Button variant="primary" size="lg" className={className} onClick={wallet.onSignIn} data-testid={id("sign-in")}>
           {pdpText("assetCard.buyNow")}
+        </Button>
+      );
+    if (onEthereum)
+      return (
+        <Button variant="primary" size="lg" className={className} onClick={onEthereum.open} data-testid={id("buy-ethereum")}>
+          {onEthereum.underWay ? pdpText("itemDetail.viewPurchase") : buyLabel}
         </Button>
       );
     if (needsWallet)
@@ -388,7 +400,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
         >
           <span className="shop-pay__cartlabel">{cartLabel}</span>
         </Button>
-        {needsWallet ? (
+        {needsWallet && !onEthereum ? (
           <Button variant="text" size="lg" className="shop-pay__resellers" onClick={() => setGuideOpen(true)} data-testid="what-you-need">
             {pdpText("itemDetail.whatYouNeed")}
           </Button>

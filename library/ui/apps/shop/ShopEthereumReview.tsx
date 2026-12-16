@@ -2,8 +2,10 @@
 // (about, and the most it can be), each in USD beside it when a rate is given, and the transactions it sends.
 // Confirming here is what sends them: there is no wallet pop-up after it. On the web modal with its title bar, in the
 // Buy MANA dialog's look.
-import type { RefObject } from 'react'
+import { useState, type RefObject } from 'react'
+import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
+import { CheckboxLabel } from '../../components/CheckboxLabel/CheckboxLabel'
 import { ItemThumb } from '../../components/ItemThumb/ItemThumb'
 import { ManaAmount } from '../../components/ManaAmount/ManaAmount'
 import { Modal } from '../../components/Modal/Modal'
@@ -27,12 +29,20 @@ export type ShopEthereumItem = {
   rarity?: RarityTagRarity
 }
 
+/**
+ * Why a purchase can't be confirmed: `history`, this browser can't read or keep what the account sent, so nothing can be
+ * sent from it; `changed`, the listing isn't the one that was opened.
+ */
+export type ShopEthereumBlock = 'history' | 'changed'
+
 export type ShopEthereumReviewProps = {
   item: ShopEthereumItem
   /** Who takes the MANA once it is allowed, as the approve step names it: "the Marketplace". */
   spender: string
   /** MANA wei. */
   price: bigint
+  /** MANA wei the page showed. When it isn't `price`, the new price has to be accepted before confirming. */
+  quoted?: bigint
   /**
    * MANA wei the approve step lets `spender` spend, when it differs from `price`: the most a price set in USD may come to.
    * Missing or null, the approve step authorizes the price.
@@ -43,11 +53,21 @@ export type ShopEthereumReviewProps = {
   steps: readonly ShopEthereumStep[]
   /** MANA/USD and ETH/USD: the price and the fee show about what they are in USD. */
   usd?: ShopEthereumUsd
+  /** It can't be confirmed: the review says why and what to do, with no button to confirm. */
+  blocked?: ShopEthereumBlock | null
   onConfirm(): void
   onClose(): void
   /** While the confirmation is being sent: the button shows it, and nothing can be confirmed twice. */
   busy?: boolean
   returnFocusRef?: RefObject<HTMLElement | null>
+}
+
+const BLOCKED: Record<ShopEthereumBlock, { title: string; text: string }> = {
+  history: {
+    title: "This browser can't keep your purchases",
+    text: 'Nothing can be sent without keeping track of it. Allow site data for this page, free up storage, or use another browser.'
+  },
+  changed: { title: 'This listing changed', text: 'Close this and review it again.' }
 }
 
 const STEP_NAME = { approve: 'Authorize MANA', buy: 'Buy', register: 'Register' } as const
@@ -66,7 +86,24 @@ function stepText(
 }
 
 /** The last look at a purchase on Ethereum before it is sent. */
-export function ShopEthereumReview({ item, spender, price, approve, fee, steps, usd, onConfirm, onClose, busy, returnFocusRef }: ShopEthereumReviewProps) {
+export function ShopEthereumReview({
+  item,
+  spender,
+  price,
+  quoted,
+  approve,
+  fee,
+  steps,
+  usd,
+  blocked,
+  onConfirm,
+  onClose,
+  busy,
+  returnFocusRef
+}: ShopEthereumReviewProps) {
+  // The price that was accepted, not whether one was: a price that moves again has to be accepted again.
+  const [accepted, setAccepted] = useState<bigint | null>(null)
+  const moved = quoted !== undefined && quoted !== price
   // Exact, as the purchase complete shows it: the amount the buyer authorizes is the amount they pay, unless the approve
   // step authorizes more (a price set in USD), which the step names.
   const shownPrice = formatMana(price as ManaWei, { group: true })
@@ -98,7 +135,7 @@ export function ShopEthereumReview({ item, spender, price, approve, fee, steps, 
           <div className={dialog.row}>
             <dt className={dialog.rowLabel}>Network fee</dt>
             <dd className={styles.value}>
-              <span className={dialog.figure}>
+              <span className={`${dialog.figure} ${styles.wraps}`}>
                 about {formatEth(fee.likely, 'up')} ETH
                 {feeUsd ? <span className={styles.usd}>{feeUsd}</span> : null}
               </span>
@@ -116,14 +153,38 @@ export function ShopEthereumReview({ item, spender, price, approve, fee, steps, 
             ))}
           </ol>
         ) : null}
+        {blocked ? (
+          <Alert tone="warning" role="alert" title={BLOCKED[blocked].title} data-blocked={blocked}>
+            {BLOCKED[blocked].text}
+          </Alert>
+        ) : moved ? (
+          <Alert tone="warning" role="alert" title="The price changed">
+            It was {formatMana(quoted as ManaWei, { group: true })} MANA and it is now {shownPrice} MANA.
+            <CheckboxLabel
+              className={styles.accept}
+              label="Buy at the new price"
+              checked={accepted === price}
+              onCheckedChange={(checked) => setAccepted(checked ? price : null)}
+            />
+          </Alert>
+        ) : null}
         <div className={dialog.action}>
-          {/* Guarded while busy, not disabled: a disabled button would drop the keyboard focus out of the dialog. */}
-          <Button size="lg" className={dialog.wide} onClick={onConfirm} loading={busy}>
-            {action}
-          </Button>
-          <p className={dialog.footnote}>
-            No wallet pop-up: confirming here sends {steps.length === 2 ? 'both' : several ? 'them' : 'it'} from your email account.
-          </p>
+          {blocked ? (
+            // "Done", not "Close": the title bar's close already has that name.
+            <Button size="lg" variant="secondary" className={dialog.wide} onClick={onClose}>
+              Done
+            </Button>
+          ) : (
+            <>
+              {/* Guarded while busy, not disabled: a disabled button would drop the keyboard focus out of the dialog. */}
+              <Button size="lg" className={dialog.wide} onClick={onConfirm} loading={busy} disabled={moved && accepted !== price}>
+                {action}
+              </Button>
+              <p className={dialog.footnote}>
+                No wallet pop-up: confirming here sends {steps.length === 2 ? 'both' : several ? 'them' : 'it'} from your email account.
+              </p>
+            </>
+          )}
         </div>
       </div>
     </Modal>

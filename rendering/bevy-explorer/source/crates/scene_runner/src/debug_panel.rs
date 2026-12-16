@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use bevy::diagnostic::DiagnosticsStore;
-use bevy::render::texture::BC7_UPLOADS_AVOIDED;
+use bevy::render::texture::{BC7_BYTES_AVOIDED, BC7_UPLOADS_AVOIDED};
 use bevy::{asset::RenderAssetUsages, prelude::*, render::render_resource::PrimitiveTopology};
 use bevy_console::ConsoleCommand;
 use common::structs::PrimaryUser;
@@ -234,7 +234,8 @@ impl Plugin for SceneDebugPanelPlugin {
                 fields: &[
                     ("Resident image assets", "count"),
                     ("Retained image bytes (CPU)", "bytes"),
-                    ("BC7 uploads avoided since startup", "bc7UploadsAvoided"),
+                    ("BC7 uploads avoided (web)", "bc7UploadsAvoided"),
+                    ("BC7 bytes avoided (web)", "bc7BytesAvoided"),
                 ],
                 actions: &[],
                 inputs: &[],
@@ -820,12 +821,16 @@ fn texture_state(
             .filter_map(|(_, image)| image.data.as_ref())
             .map(Vec::len)
             .sum();
-        let hits = diagnostics
+        let uploads_avoided = diagnostics
             .get(&BC7_UPLOADS_AVOIDED)
             .and_then(|d| d.value())
             .unwrap_or_default() as usize;
+        let bytes_avoided = diagnostics
+            .get(&BC7_BYTES_AVOIDED)
+            .and_then(|d| d.value())
+            .unwrap_or_default() as u64;
         input.reply_ok(
-            json!({"count":images.len(),"bytes":bytes,"bc7UploadsAvoided":hits}).to_string(),
+            json!({"count":images.len(),"bytes":bytes,"bc7UploadsAvoided":uploads_avoided,"bc7BytesAvoided":bytes_avoided}).to_string(),
         );
     }
 }

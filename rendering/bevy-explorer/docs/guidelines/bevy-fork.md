@@ -81,11 +81,14 @@ across workers:
   for sharing (single-level, single-layer, block-aligned 2D images of at least 64 KiB).
   Only `RenderAssetUsages::RENDER_WORLD` qualifies. First-visit processed copies keep
   main-world pixels for the swap and skip sharing. Clear `bc7_digest` when replacing
-  pixels. Bevy checks the declared usage. wgpu adds `COPY_DST` for the initial upload.
+  pixels. The in-place reuse branch in `GpuImage::prepare_asset` requires `COPY_DST`
+  in the declared usage. wgpu adds it for the initial upload.
   The loader hashes the pixels before publishing the image. The renderer shares immutable
   storage by dimensions, format and BLAKE3 digest. Views and
   samplers stay per image. The per-world index holds up to 2,048 weak references and
-  discards expired entries first.
+  discards expired entries first. A full index of live textures skips new entries.
+  The web debug panel shows `render/bc7_uploads_avoided` and `render/bc7_bytes_avoided`,
+  the cumulative number and payload size of uploads skipped since startup.
 
 - Byte-budgeted, prioritised per-frame uploads: `RenderAssetTransferPriority`,
   `RenderAssetBytesPerFrame::new_with_priorities`, `request_bytes`. `RenderAssets` keeps the
@@ -97,6 +100,7 @@ across workers:
   2D material changed in the same frame as its image binds the new texture.
 - A re-prepared `GpuImage` reuses the previous texture view only when it reuses the texture;
   an immutable texture without `COPY_DST` can still be reused on a shared upload hit.
+  A miss recreates that texture even when its size is unchanged.
 - `immediate_upload` on `Image`, `Mesh` and font atlases, and as a glTF loader setting, to
   bypass the byte budget.
 - **Fallback materials**: `ExtendedMaterial` renders its base while the extension's assets
@@ -164,6 +168,11 @@ across workers:
 
 ## glTF and images
 
+- `GltfLoaderSettings::source` selects `GltfSourceMode::None` (default), `Document` or
+  `Full`. Scenes and wearables keep the document for names and emissive strengths.
+  The first load sets the policy for that path. Only `Full` keeps the GLB binary
+  chunk and copies it when a buffer references it. Other modes move the chunk
+  into the temporary buffers.
 - `GltfLoader::uri_resolver` (`GltfPlugin::with_uri_resolver`): the host resolves every URI a
   glTF references. This is how content paths are contained; see the security page.
 - `GltfLoader::image_path` (`GltfPlugin::with_image_path`): after the resolver, the host names
