@@ -284,13 +284,20 @@ describe("useEthereumPurchase", () => {
       const kept = keptPurchase(wallet.account, TOKEN, ITEM, at.records)!;
       const { result, rerender } = renderHook(({ purchase }: { purchase: EthereumPurchase }) => useEthereumPurchase(purchase, at), { wrapper, initialProps: { purchase: kept } as { purchase: EthereumPurchase } });
       await waitFor(() => expect(result.current.send?.kind).toBe("unconfirmed"));
-      expect(result.current.tryAgain).toBeNull();
+      expect(result.current).toMatchObject({ tryAgain: null, lost: true });
       rerender({ purchase: ORDER_7 });
-      expect(result.current.tryAgain).not.toBeNull();
+      expect(result.current).toMatchObject({ tryAgain: expect.any(Function), lost: true });
       rerender({ purchase: kept });
       mined(1);
       act(() => result.current.refresh());
       await waitFor(() => expect(result.current.send?.kind).toBe("complete"));
+      expect(result.current.lost).toBe(false);
+    });
+
+    it("should not call lost one the network still knows", async () => {
+      const result = reload(step({ sentAt: NOW - UNCONFIRMED_AFTER_MS }));
+      await waitFor(() => expect(result.current.send?.kind).toBe("unconfirmed"));
+      expect(result.current).toMatchObject({ tryAgain: null, lost: false });
     });
 
     it("should say it may still go through when its record is gone too", async () => {

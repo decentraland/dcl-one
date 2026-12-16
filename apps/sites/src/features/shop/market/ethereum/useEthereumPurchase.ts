@@ -35,6 +35,11 @@ export type EthereumPurchaseView = {
    */
   tryAgain: (() => void) | null;
   /**
+   * The purchase is `unconfirmed` and the network doesn't know its step, so another purchase by the account would take its
+   * nonce. `tryAgain` offers that for this same purchase; one known only from its records says it here alone.
+   */
+  lost: boolean;
+  /**
    * This browser can't read or keep the account's purchase history, so nothing can be sent from it. Set with the review,
    * or once a send was refused for it: the account has to allow site data, free up storage or use another browser.
    */
@@ -126,6 +131,7 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
     send: view.send,
     confirmFee: store ? () => void store.confirmFee() : noop,
     tryAgain: store && view.replaceable && purchase?.kind !== "kept" ? () => void store.refresh() : null,
+    lost: view.replaceable,
     historyBlocked: view.historyBlocked,
     txUrl: view.txUrlHash && chainId !== null ? explorerTxUrl(chainId, view.txUrlHash) : null,
     mustStayOpen: view.mustStayOpen,
