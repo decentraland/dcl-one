@@ -959,10 +959,10 @@ describe("the token route (one existing copy)", () => {
       expect(within(dialog).queryByRole("button", { name: /^(Send offer|Offer )/ })).toBeNull();
     });
 
-    it("offers a NAME sold by a signed trade, which no resale list names", async () => {
-      await visit({ nft: { category: "ens", itemId: null, name: "juanito" }, tradeId: "trade-9" });
+    it("offers a token sold by a signed trade, which no resale list names", async () => {
+      await visit({ nft: { itemId: null }, tradeId: "trade-9" });
       fireEvent.click(await screen.findByTestId("cta-buy-ethereum"));
-      await waitFor(() => expect(ethereumPay.props).toMatchObject({ subject: "This NAME", listing: { tradeId: "trade-9" } }));
+      await waitFor(() => expect(ethereumPay.props).toMatchObject({ subject: "This item", listing: { tradeId: "trade-9" } }));
       const { listing, manaQuote } = ethereumPay.props as unknown as { listing: { quoted: bigint }; manaQuote: bigint };
       expect(manaQuote).toBe(listing.quoted);
     });

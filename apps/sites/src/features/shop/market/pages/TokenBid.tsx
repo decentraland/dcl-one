@@ -14,7 +14,7 @@ import { ItemDetailRoute } from "../../detail/ItemDetail";
 import { EnsureQueryClient } from "../components/kit";
 import { OfferEntry, useOfferItem } from "../components/OfferEntry";
 import { useToken, useTokenParams } from "../components/TokenAction";
-import { landChainId } from "@/data/lib/shop/land-chain";
+import { useSendsOnEthereum } from "../../detail/lib/useEthereumPay";
 import { useEthereumByEmail } from "../ethereum/capability";
 
 type OfferIds = NonNullable<ReturnType<typeof useTokenParams>>;
@@ -45,7 +45,7 @@ function OnItem({ ids, itemId }: { ids: OfferIds; itemId: string }) {
 /** The dialog over the item's page. `chainId`: the item's, for an account that can pay on Ethereum itself. */
 function OfferOver({ ids, chainId, reading = false }: { ids: OfferIds; chainId?: number; reading?: boolean }) {
   const navigate = useNavigate();
-  const sendsOnEthereum = chainId !== undefined && chainId === landChainId();
+  const sendsOnEthereum = useSendsOnEthereum(chainId === undefined ? null : { chainId, contractAddress: ids.contractAddress });
   const answer = useMarketplaceAccess("mana", { sendsOnEthereum });
   const access = answer === "off" && reading ? "pending" : answer;
   // Once the dialog is open it waits out an access being read again, as a wallet changing account (OfferEntry).

@@ -365,7 +365,8 @@ export default function ItemDetail() {
   // an item's, whose copies on sale lead to those pages: by the token's or the item's own row (the metadata's read
   // below), never by the placeholder shown until it is read.
   const itemQ = useShopQuery(!isTokenRoute && validContract && routeItemId ? ["item-meta", contractAddress, routeItemId] : null, (signal) => fetchItemMeta(contractAddress, routeItemId!, shopReads(signal)), { staleMs: 5 * 60_000 });
-  const sendsOnEthereum = useSendsOnEthereum(isTokenRoute ? tokenQ.data?.chainId : itemQ.data?.chainId);
+  const onPage = isTokenRoute ? tokenQ.data : itemQ.data;
+  const sendsOnEthereum = useSendsOnEthereum(onPage?.chainId != null ? { chainId: onPage.chainId, contractAddress } : null);
   const marketplaceAccess = useMarketplaceAccess("mana", { sendsOnEthereum });
   const marketplace = marketplaceAccess === "on";
 
@@ -684,11 +685,11 @@ export default function ItemDetail() {
           }
         : null,
     manaQuote: legacyOrder ? null : ethereumPrice,
-    subject: current.category === "ens" ? "This NAME" : "This item",
+    subject: "This item",
     item: {
       // The copy being bought, as the page's heading names it: no wallet window says which one.
       name: current.issuedId ? `${current.name} #${current.issuedId}` : current.name,
-      kind: current.category === "ens" ? "NAME" : current.category === "emote" ? "Emote" : "Wearable",
+      kind: current.category === "emote" ? "Emote" : "Wearable",
       image: current.thumbnail,
       rarity: knownRarity(current.rarity),
     },

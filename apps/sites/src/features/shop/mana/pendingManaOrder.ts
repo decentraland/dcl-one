@@ -5,7 +5,7 @@
 
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 
-import { TRANSAK_FOLLOW_MS, TRANSAK_MAX_BACKOFF_POLLS, isTransakOrderId, type TransakCurrency, type TransakNetwork } from "@shop/checkout/lib/transak";
+import { TRANSAK_MAX_BACKOFF_POLLS, isTransakOrderId, type TransakCurrency, type TransakNetwork } from "@shop/checkout/lib/transak";
 
 import type { TransakFollowHint } from "./followTransakOrder";
 
@@ -39,12 +39,11 @@ const currencyOfKey = (key: string): TransakCurrency | null =>
 /** How long a record is kept past its follow window: a slow card payment can still deliver, or fail, in that time. */
 export const PENDING_KEEP_MS = 24 * 60 * 60_000;
 
-/** Whether `record` still says something at `now`: past its follow window it is read once each time a page shows it. */
-export const isPendingManaOrderKept = (record: PendingManaOrder, now = Date.now()) => now < record.startedAt + PENDING_KEEP_MS;
+/** How often an order past its follow window is read: it was paid, and it is only slow. */
+export const SLOW_POLL_MS = 60_000;
 
-/** Whether `record`'s follow window is still open at `now`. */
-export const isPendingManaOrderLive = (record: PendingManaOrder, now = Date.now(), followMs = TRANSAK_FOLLOW_MS) =>
-  now < record.startedAt + followMs;
+/** Whether `record` still says something at `now`: past its follow window it is only read less often. */
+export const isPendingManaOrderKept = (record: PendingManaOrder, now = Date.now()) => now < record.startedAt + PENDING_KEEP_MS;
 
 function storage(): Storage | null {
   try {

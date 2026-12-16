@@ -269,6 +269,12 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
   const wait = () => {
     if (!view.mustStayOpen) onClose();
   };
+  const canPutAway = view.dismiss !== null && !view.tryAgain && (nothingOnSale || listed.fault !== null);
+  const [notPutAway, setNotPutAway] = useState(false);
+  const putAway = () => {
+    setNotPutAway(false);
+    void view.dismiss?.().then(onClose, () => setNotPutAway(true));
+  };
 
   if (!open) return null;
   if (!capable) {
@@ -297,7 +303,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}
         onCheckAgain={
-          view.send.kind !== "unconfirmed" || view.tryAgain
+          view.send.kind !== "unconfirmed" || view.tryAgain || (canPutAway && !listed.retry)
             ? undefined
             : () => {
                 // What couldn't be read of the listing may be what a new try waits for.
@@ -305,8 +311,10 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
                 view.refresh();
               }
         }
-        // A lost purchase with nothing to take its place: put away, the page stops showing it.
-        onDismiss={view.dismiss && !view.tryAgain && nothingOnSale ? () => void view.dismiss?.().then(onClose, () => {}) : undefined}
+        // A lost purchase with nothing to take its place, or a listing that can't be bought: put away, the page stops
+        // showing it.
+        onDismiss={canPutAway ? putAway : undefined}
+        dismissFailed={notPutAway}
         onMyItems={onMyItems}
         onClose={wait}
       />

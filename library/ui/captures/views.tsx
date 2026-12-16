@@ -553,7 +553,7 @@ const SHOP_ETHEREUM: CaptureView[] = [
   {
     id: 'shop/ethereum/unconfirmed-lost-not-on-sale',
     title: 'Ethereum no longer knows the purchase and nothing is on sale: dismiss it',
-    shows: ["It's no longer on sale here", 'Dismiss'],
+    shows: ['nothing on sale here to try again with', 'Dismiss'],
     render: () => (
       <ShopEthereumSend
         state={{ kind: 'unconfirmed' }}

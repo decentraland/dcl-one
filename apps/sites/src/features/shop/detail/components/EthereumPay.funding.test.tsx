@@ -120,6 +120,22 @@ describe("EthereumPay, short of MANA or ETH", () => {
     expect(readPendingManaOrder(ACCOUNT, "ETH")?.orderId).toBe("e-1");
   });
 
+  it.each(["in the checks", "with its status open"])("should keep an order on its way when its half hour passes %s", async (where) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    writePendingManaOrder(ACCOUNT, kept({ startedAt: Date.now() - TRANSAK_FOLLOW_MS + 3_000 }), "ETH");
+    mount();
+    await screen.findByRole("button", { name: "View status" });
+    const watching = where !== "in the checks";
+    if (watching) press("View status");
+    for (let step = 0; step < 12; step++) await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)));
+    expect(node.reads("e-1")).toBeGreaterThan(1);
+    expect(readPendingManaOrder(ACCOUNT, "ETH")?.orderId).toBe("e-1");
+    if (watching) press("Back to your purchase");
+    expect(screen.getByRole("button", { name: "View status" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Buy ETH" })).not.toBeInTheDocument();
+  }, 20_000);
+
   it("should go back to Buy ETH by itself once it learns the order was never paid", async () => {
     writePendingManaOrder(ACCOUNT, kept({ hint: "closed" }), "ETH");
     node.answer((id) => nodeOrder({ id, status: "AWAITING_PAYMENT_FROM_USER" }));
