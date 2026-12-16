@@ -51,6 +51,25 @@ describe('TextArrow', () => {
     })
   })
 
+  describe('when it is a button', () => {
+    it('should render a button named by its label that takes clicks, with no box of its own', async () => {
+      const onClick = vi.fn()
+      render(<TextArrow as="button" label="View all" onClick={onClick} />)
+      const button = screen.getByRole('button', { name: 'View all' })
+      // never a submit button unless asked: inside a form it would send the form
+      expect(button).toHaveAttribute('type', 'button')
+      await userEvent.click(button)
+      expect(onClick).toHaveBeenCalledTimes(1)
+      const css = readFileSync(join(process.cwd(), 'components/TextArrow/TextArrow.module.css'), 'utf8')
+      expect(css).toMatch(/button\.root\s*\{[^}]*background:\s*none/)
+    })
+
+    it("should keep the caller's type", () => {
+      render(<TextArrow as="button" type="submit" label="Send" />)
+      expect(screen.getByRole('button', { name: 'Send' })).toHaveAttribute('type', 'submit')
+    })
+  })
+
   describe('when the caller passes its router link as `as`', () => {
     it('should render that component with its own props and forward clicks', async () => {
       const onClick = vi.fn()

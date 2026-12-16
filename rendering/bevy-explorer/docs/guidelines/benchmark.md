@@ -695,7 +695,7 @@ reads without variants; with variants on a `glb` model variant embeds its images
 original model's texture reads do not happen and the load count is lower. A variant that fails
 to load and falls back counts as a read of its original only. A `glb-br` variant is the original
 model byte for byte, fetched as its Brotli copy, so its read counts as a read of the original,
-as does a failed `glb` whose reload takes its `glb-br`. A content type well below full coverage names
+as does a failed `glb` whose reload takes its `glb-br`. On web, audio clips count too: an `ogg-mono` variant is a read from a variant, and a clip requested by content hash is not counted. A content type well below full coverage names
 where the variants fall short in `/bevy_variants` (`manifests`: each scene, wearable and emote
 whose manifest abgen has none of or that failed; `recentFallbacks`: files whose variant was
 refused or failed) and in the debug panel's
