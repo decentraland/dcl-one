@@ -726,14 +726,12 @@ async fn an_api_replica_without_a_renderer_sweeps_all_realms_on_takeover() {
     .execute(&pool)
     .await
     .unwrap();
-    let (first, second) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(a.sweep(None), a.sweep(None))
-    })
-    .await
-    .unwrap();
-    let (first, second) = (first.unwrap(), second.unwrap());
-    assert_eq!(first.deleted + second.deleted, 1);
-    assert_eq!(first.requeued + second.requeued, 1);
+    let swept = tokio::time::timeout(Duration::from_secs(5), a.sweep(None))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(swept.deleted, 1);
+    assert_eq!(swept.requeued, 1);
     assert_eq!(stored(&pool, 2).await.unwrap().0, "baking");
     assert_eq!(stored(&pool, 3).await.unwrap().0, "queued");
     blocker.commit().await.unwrap();
@@ -748,6 +746,134 @@ async fn an_api_replica_without_a_renderer_sweeps_all_realms_on_takeover() {
     for replica in [&jobs, &old] {
         assert!(replica.shutdown(Duration::from_secs(5)).await.is_empty());
     }
+}
+
+#[tokio::test]
+async fn the_sweep_caps_each_phase_and_finishes_the_backlog_on_the_next_pass() {
+    let Some((pool, a, b)) = two_replicas().await else {
+        return;
+    };
+    sqlx::query(
+        "INSERT INTO ops.imposter_bakes (realm,level,x,y,status,not_before)
+         SELECT 'main',0,x,y,status,timezone('UTC',now()) - interval '2 hours'
+         FROM generate_series(1, $1::int) x
+         CROSS JOIN (VALUES (7,'resting'),(8,'baking')) AS work(y,status)",
+    )
+    .bind(SWEEP_PHASE_LIMIT as i32 + 1)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let first = a.sweep(None).await.unwrap();
+    assert_eq!(first.deleted, SWEEP_PHASE_LIMIT);
+    assert_eq!(first.requeued, SWEEP_PHASE_LIMIT);
+    assert!(first.progress().contains("capped"));
+    let next = b.sweep(None).await.unwrap();
+    assert_eq!(next.deleted, 1);
+    assert_eq!(next.requeued, 1);
+    assert!(!next.progress().contains("capped"));
+    assert_eq!(a.sweep(None).await.unwrap(), Swept::default());
+}
+
+#[tokio::test]
+async fn an_overlapping_successor_fences_the_second_sweep_batch_but_keeps_the_first() {
+    let Some((pool, a, b)) = two_replicas().await else {
+        return;
+    };
+    let settings = crate::jobs::LeaseSettings {
+        namespace: uuid::Uuid::new_v4().to_string(),
+        ..Default::default()
+    };
+    let old = Jobs::with_leases(pool.clone(), settings.clone());
+    let new = Jobs::with_leases(b.pool.clone(), settings);
+    let name = "imposters-bake-sweep";
+    let guard = old
+        .leases()
+        .unwrap()
+        .try_acquire(name)
+        .await
+        .unwrap()
+        .unwrap();
+    let fence = guard.fence().clone();
+
+    // All negative keys fit in the first batch. Block the delete of key 0
+    // inside the second transaction, after it has taken the row lock.
+    sqlx::query(
+        "INSERT INTO ops.imposter_bakes (realm,level,x,y,status)
+         SELECT 'main',0,x,7,'resting' FROM generate_series($1::int,0) x",
+    )
+    .bind(-(SWEEP_BATCH as i32))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "CREATE FUNCTION ops.pause_bake_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN PERFORM pg_advisory_xact_lock(625117); RETURN NULL; END $$;
+         CREATE TRIGGER pause_bake_delete AFTER DELETE ON ops.imposter_bakes
+         FOR EACH ROW WHEN (OLD.x = 0) EXECUTE FUNCTION ops.pause_bake_delete()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut pause = pool.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid(), pg_advisory_xact_lock(625117)")
+        .fetch_one(&mut *pause)
+        .await
+        .unwrap();
+    let takeover = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity
+             WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(stored(&pool, -1).await.is_none());
+        guard.release().await;
+        let next = new
+            .leases()
+            .unwrap()
+            .try_acquire(name)
+            .await
+            .unwrap()
+            .unwrap();
+        // The new owner can remove other work before the old pass finishes.
+        sqlx::query(
+            "INSERT INTO ops.imposter_bakes (realm,level,x,y,status)
+             VALUES ('main',0,1,7,'resting')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(b.sweep(Some(next.fence())).await.unwrap().deleted, 1);
+        assert!(stored(&pool, 1).await.is_none());
+        pause.commit().await.unwrap();
+        next
+    };
+    let (result, next) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(a.sweep(Some(&fence)), takeover)
+    })
+    .await
+    .unwrap();
+    assert!(
+        result
+            .unwrap_err()
+            .downcast_ref::<crate::jobs::FenceError>()
+            .unwrap()
+            .is_fenced()
+    );
+    assert!(stored(&pool, -1).await.is_none());
+    // Wait for SQLx to finish rolling back before trying SKIP LOCKED again.
+    sqlx::query("SELECT x FROM ops.imposter_bakes WHERE x = 0 FOR UPDATE")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(b.sweep(Some(next.fence())).await.unwrap().deleted, 1);
+    assert!(stored(&pool, 0).await.is_none());
+    next.release().await;
 }
 
 /// The sweep deletes rested rows without failures, failed rows a week past

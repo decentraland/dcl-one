@@ -64,6 +64,9 @@ const MAX_ASKED: usize = 10_000;
 /// How long a tile waits for a realm whose `/about` is not a 200.
 const REALM_RETRY: Duration = Duration::from_secs(60);
 const SWEEP_INTERVAL: Duration = Duration::from_secs(3600);
+const SWEEP_BATCH: i64 = 256;
+const SWEEP_MAX_BATCHES: usize = 16;
+const SWEEP_PHASE_LIMIT: u64 = SWEEP_BATCH as u64 * SWEEP_MAX_BATCHES as u64;
 /// A failed tile's row is kept this long past its `not_before`.
 const FAILURE_RETENTION: Duration = Duration::from_secs(7 * 24 * 3600);
 /// A queued row with no failures that no baker took is dropped at this
@@ -107,6 +110,19 @@ pub struct Swept {
     pub deleted: u64,
     /// `baking` rows without a baker, queued again.
     pub requeued: u64,
+}
+
+impl Swept {
+    fn progress(self) -> String {
+        let mut message = format!(
+            "removed {} bake rows, queued {} again",
+            self.deleted, self.requeued
+        );
+        if self.deleted == SWEEP_PHASE_LIMIT || self.requeued == SWEEP_PHASE_LIMIT {
+            message.push_str(" (capped)");
+        }
+        message
+    }
 }
 
 /// A claimed tile: `claims` fences every later write of this bake.
@@ -501,10 +517,8 @@ impl BakeRows for PgBakeRows {
 
     async fn sweep(&self, fence: Option<&Fence>) -> Result<Swept> {
         // Bound both phases independently so a backlog cannot starve reclamation.
-        const BATCH: i64 = 256;
-        const MAX_BATCHES: usize = 16;
         let mut deleted = 0;
-        for _ in 0..MAX_BATCHES {
+        for _ in 0..SWEEP_MAX_BATCHES {
             let mut tx = self.pool.begin().await?;
             let count = sqlx::query(
                 "WITH victims AS (
@@ -524,7 +538,7 @@ impl BakeRows for PgBakeRows {
             )
             .bind(FAILURE_RETENTION.as_secs_f64())
             .bind(QUEUED_RETENTION.as_secs_f64())
-            .bind(BATCH)
+            .bind(SWEEP_BATCH)
             .execute(&mut *tx)
             .await
             .context("sweeping the bake rows")?
@@ -532,12 +546,12 @@ impl BakeRows for PgBakeRows {
             crate::jobs::check_fence(fence, &mut tx).await?;
             tx.commit().await?;
             deleted += count;
-            if count < BATCH as u64 {
+            if count < SWEEP_BATCH as u64 {
                 break;
             }
         }
         let mut requeued = 0;
-        for _ in 0..MAX_BATCHES {
+        for _ in 0..SWEEP_MAX_BATCHES {
             let mut tx = self.pool.begin().await?;
             let count = sqlx::query(
                 "WITH abandoned AS (
@@ -553,7 +567,7 @@ impl BakeRows for PgBakeRows {
                  WHERE (b.realm,b.level,b.x,b.y) = (a.realm,a.level,a.x,a.y)",
             )
             .bind(BAKING_RETENTION.as_secs_f64())
-            .bind(BATCH)
+            .bind(SWEEP_BATCH)
             .execute(&mut *tx)
             .await
             .context("queueing the bakes without a baker again")?
@@ -561,7 +575,7 @@ impl BakeRows for PgBakeRows {
             crate::jobs::check_fence(fence, &mut tx).await?;
             tx.commit().await?;
             requeued += count;
-            if count < BATCH as u64 {
+            if count < SWEEP_BATCH as u64 {
                 break;
             }
         }
@@ -908,10 +922,7 @@ impl RowBakes {
                         "bakes no baker reclaimed were queued again"
                     );
                 }
-                Ok(format!(
-                    "removed {} bake rows, queued {} again",
-                    swept.deleted, swept.requeued
-                ))
+                Ok(swept.progress())
             }
         });
     }

@@ -1590,13 +1590,16 @@ Workload (expected, not measured):
   including an API replica without a renderer, can hold its independent
   lease. On acquisition and hourly after completion the holder first deletes
   obsolete rows, then requeues abandoned bakes. Each phase takes up to 16
-  batches of 256 rows in primary key order across realms. Each transaction
-  uses `FOR UPDATE SKIP LOCKED` and checks the lease generation before commit.
+  batches of 256 rows in primary key order across realms. Progress shows
+  `capped` when either phase fills all 16 batches. Any remaining work waits
+  for the next pass. Each transaction uses `FOR UPDATE SKIP LOCKED` and
+  checks the lease generation before commit.
   A failed check rolls back that batch. Skipped rows remain eligible on the
   next pass. With `JOB_LEASES_ENABLED=false`, every server with the row queue
   runs the same pass without a fence on startup and hourly after completion,
-  including API-only replicas. If passes overlap, PostgreSQL rechecks the
-  state and age of a row changed by another transaction.
+  including API-only replicas. PostgreSQL skips rows another transaction
+  still holds locked and rechecks state and age for rows another transaction
+  changed and committed.
 
 Invariants:
 
