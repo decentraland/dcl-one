@@ -1163,13 +1163,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             .with_name_deny_list(worlds.names.clone())
             .with_name_authority(market.authorizing_names.clone()),
     );
-    config.node.check_fleet_requirement(
-        FleetRequirement::WorldNames,
-        market.authorizing_names.is_some(),
-    )?;
     config
         .node
-        .check_fleet_requirement(FleetRequirement::WorldEns, policy.ens_enabled())?;
+        .check_world_owner_sources(market.authorizing_names.is_some(), policy.ens_enabled())?;
     worlds.attach_policy(policy.clone());
     // A world read-through holds each mirrored scene's signer to this policy and shares the
     // content read-through's download bound.

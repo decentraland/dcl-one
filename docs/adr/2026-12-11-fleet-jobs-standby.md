@@ -39,8 +39,13 @@ require both on each contender.
 
 Set the same comma-separated `FLEET_JOBS_REQUIRE` list on every primary and
 standby. Before registering the corresponding work, serve rejects a missing
-required local capability. Plain API replicas ignore the requirements. Omit
-the variable to retain collection-only, queue-only or log-only deployments.
+required local capability. Plain API replicas ignore the requirements. On a standby or a leased primary with
+`FLEET_API_PROCESSES` above one, a single world source requires that source
+in the list. A configured read-only usage index requires
+`credits-usage-collect`. This keeps partial replicas from silently winning
+a lease by default. Set the process count accurately on every primary.
+Use `world-names,world-ens,credits-usage-fold` when all three are needed.
+Single-process deployments retain implicit collection-only operation.
 
 | Requirement | Local prerequisite |
 | --- | --- |
@@ -51,6 +56,7 @@ the variable to retain collection-only, queue-only or log-only deployments.
 | `credits-alerts` | Credits writer with alerts webhook |
 | `shop-activity` | Credits writer with live Shop settings |
 | `credits-revocation` | Credits writer with a constructed revoker |
+| `credits-usage-collect` | Read-only usage index with RPC and contract, mutually exclusive with folding |
 | `credits-usage-fold` | Credits writer with the usage index enabled, RPC and contract |
 
 These checks cover local configuration. Verify provider health, matching

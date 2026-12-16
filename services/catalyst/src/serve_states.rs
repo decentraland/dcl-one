@@ -55,10 +55,9 @@ pub(super) async fn ops_states(
         FleetRequirement::CreditsRevocation,
         writer && credits.revoker.is_some(),
     )?;
-    config.node.check_fleet_requirement(
-        FleetRequirement::CreditsUsageFold,
-        writer && credits.settings.usage.is_configured(),
-    )?;
+    config
+        .node
+        .check_usage_mode(credits.settings.usage.is_configured(), writer)?;
     config.node.check_fleet_requirement(
         FleetRequirement::CreditsAlerts,
         writer && credits.settings.alerts_slack_webhook.is_some(),

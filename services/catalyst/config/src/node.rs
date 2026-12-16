@@ -15,6 +15,7 @@ pub enum FleetRequirement {
     ShopActivity,
     CreditsRevocation,
     CreditsUsageFold,
+    CreditsUsageCollect,
 }
 
 /// The process: its database pool, HTTP listener and public URLs, and which jobs it runs.
@@ -331,6 +332,46 @@ impl NodeConfig {
         Ok(())
     }
 
+    // A single lease covers every enabled phase. In a multi-process deployment
+    // require an explicit choice before a partial provider can own that lease.
+    fn shared_fleet(&self) -> bool {
+        self.runs_fleet_jobs()
+            && self.job_leases_enabled
+            && (self.fleet_jobs_standby || self.fleet_api_processes > 1)
+    }
+
+    pub fn check_world_owner_sources(&self, names: bool, ens: bool) -> anyhow::Result<()> {
+        use FleetRequirement::{WorldEns, WorldNames};
+        self.check_fleet_requirement(WorldNames, names)?;
+        self.check_fleet_requirement(WorldEns, ens)?;
+        if self.shared_fleet()
+            && names != ens
+            && !self.fleet_jobs_require.contains(&WorldNames)
+            && !self.fleet_jobs_require.contains(&WorldEns)
+        {
+            anyhow::bail!(
+                "partial world owner reconciliation requires an explicit world-names or world-ens in FLEET_JOBS_REQUIRE on every contender"
+            );
+        }
+        Ok(())
+    }
+
+    pub fn check_usage_mode(&self, configured: bool, writer: bool) -> anyhow::Result<()> {
+        use FleetRequirement::{CreditsUsageCollect, CreditsUsageFold};
+        self.check_fleet_requirement(CreditsUsageFold, configured && writer)?;
+        self.check_fleet_requirement(CreditsUsageCollect, configured && !writer)?;
+        if self.shared_fleet()
+            && configured
+            && !writer
+            && !self.fleet_jobs_require.contains(&CreditsUsageCollect)
+        {
+            anyhow::bail!(
+                "a collection-only Credits fleet requires credits-usage-collect in FLEET_JOBS_REQUIRE on every contender"
+            );
+        }
+        Ok(())
+    }
+
     /// Whether this `serve` is the one process that holds the connector
     /// sockets and runs the island subscriber. A fleet-jobs standby is not.
     pub fn connector_primary(&self) -> bool {
@@ -527,6 +568,44 @@ mod tests {
             cfg.check_fleet_requirement(CreditsRevocation, false)
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn fleet_requirements_disambiguate_partial_lease_holders() {
+        use FleetRequirement::*;
+        let mut cfg = parse(&["x", "--database-url", "postgres:///catalyst"])
+            .unwrap()
+            .node;
+        cfg.fleet_jobs_require.clear();
+        cfg.job_leases_enabled = true;
+        cfg.fleet_jobs_enabled = true;
+        cfg.fleet_api_processes = 1;
+        cfg.check_usage_mode(true, false).unwrap();
+        cfg.check_world_owner_sources(true, false).unwrap();
+        for (primary, standby) in [(true, false), (false, true)] {
+            cfg.fleet_jobs_enabled = primary;
+            cfg.fleet_jobs_standby = standby;
+            cfg.fleet_api_processes = if standby { 1 } else { 2 };
+            cfg.fleet_jobs_require.clear();
+            assert!(cfg.check_world_owner_sources(false, true).is_err());
+            assert!(cfg.check_world_owner_sources(true, false).is_err());
+            cfg.check_world_owner_sources(true, true).unwrap();
+            cfg.check_world_owner_sources(false, false).unwrap();
+            assert!(cfg.check_usage_mode(true, false).is_err());
+            cfg.check_usage_mode(true, true).unwrap();
+            cfg.check_usage_mode(false, false).unwrap();
+            cfg.fleet_jobs_require = vec![WorldNames, CreditsUsageCollect];
+            cfg.check_world_owner_sources(true, false).unwrap();
+            assert!(cfg.check_world_owner_sources(false, true).is_err());
+            cfg.check_usage_mode(true, false).unwrap();
+            assert!(cfg.check_usage_mode(true, true).is_err());
+            cfg.fleet_jobs_require = vec![WorldNames, WorldEns, CreditsUsageFold];
+            assert!(cfg.check_world_owner_sources(true, false).is_err());
+            assert!(cfg.check_usage_mode(true, false).is_err());
+        }
+        cfg.fleet_jobs_standby = false;
+        cfg.check_world_owner_sources(false, false).unwrap();
+        cfg.check_usage_mode(false, false).unwrap();
     }
 
     #[test]
