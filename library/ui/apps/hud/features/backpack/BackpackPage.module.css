@@ -303,10 +303,12 @@
   display: flex;
   flex-direction: column;
 }
+/* The breadcrumb starts 5px right of the grid, as the design draws it. */
 .breadcrumb {
   display: flex;
   align-items: flex-start;
   gap: 20px;
+  margin-left: 5px;
   height: 42px;
   margin-bottom: 42px;
 }
@@ -383,6 +385,10 @@
 }
 .gridAreaEmotes .pager {
   top: 753px;
+}
+/* The emotes grid starts 51px higher; its empty state sits where the wearables' does. */
+.gridAreaEmotes .emptyState {
+  top: 398px;
 }
 .chipDeck {
   display: flex;
@@ -610,32 +616,23 @@
   z-index: 5;
 }
 
-/* Empty results: centred between the grid's left edge and the card's right edge (1004px on the page). */
+/* Empty results: Figma's empty-state, its middle 347px below the breadcrumb's top and 474.5px right of the grid's
+   left edge, its description up to the design's 581px. */
 .emptyState {
   position: absolute;
-  left: 0;
-  top: 265px;
+  left: -27.5px;
+  top: 347px;
   width: 1004px;
+  transform: translateY(-50%);
   --es-pad: 0;
-}
-/* The design's 30px between the art and the text: these 14px, the empty state's 4px under its icon and its 12px gap. */
-.emptyArt {
-  display: block;
-  margin-bottom: 14px;
+  --es-sub-width: 581px;
 }
 /* The modal's card has no detail column: the empty state is centred in the 620px between the grid's left edge and
    the card's right edge, 10px clear of each. */
 .inModal .emptyState {
   left: 10px;
   width: 600px;
-  text-wrap: balance;
-}
-.emptyLink {
-  color: var(--brand);
-  text-decoration: none;
-}
-.emptyLink:hover {
-  text-decoration: underline;
+  --es-sub-width: 560px;
 }
 
 /* Loading: one skeleton tile per slot on the page, with a sweeping shimmer. */

@@ -4,7 +4,7 @@
 // grid, and a right-hand detail panel. Wearables + Emotes tabs. Data via the bridge relay
 // of fetchWearablesPage; equipping goes back through setAvatar.
 
-import { Button, EmoteSlot, EmptyState, GeneralColorPalette, GeneralDownArrow, GeneralFilters, GeneralMarketplace, GeneralRedo, GeneralUndo, GeneralVerifiedOutline, IconButtonSplit, KeyCap, MaskIcon, RarityTag, Skeleton, Tag, TitleBar, Tooltip, type TitleBarSection } from '@dcl/one-ui'
+import { Button, EmoteSlot, EmptyState, GeneralColorPalette, GeneralDownArrow, GeneralFilters, GeneralMarketplace, GeneralRedo, GeneralSearch, GeneralUndo, GeneralVerifiedOutline, IconButtonSplit, KeyCap, MaskIcon, RarityTag, Skeleton, Tag, TitleBar, Tooltip, type TitleBarSection } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { track } from '@explorer-core/lib/analytics'
 import { useOptionalSession } from '../session/SessionContext'
@@ -12,8 +12,7 @@ import { Avatar, Chip, ColorPicker, Slot, HintsButton, OptionMenu, Pager, Search
 import allIcon from '../../assets/category-icons/all.png'
 import deleteImage from '../../assets/confirmation/delete.png'
 import arrowLeftIcon from '../../assets/backpack/icon-arrow-left.webp'
-import emptySearchArt from '../../assets/backpack/empty-search.webp'
-import emptyCategoryArt from '../../assets/backpack/empty-category.webp'
+import emptyCategoryIcon from '../../assets/backpack/empty-category.svg'
 import emotesDeck from '../../assets/backpack/emotes-deck.webp'
 import nameBannerArt from '../../assets/backpack/outfits-name-banner.webp'
 
@@ -91,7 +90,6 @@ const HINTS_MODAL = [HINT_ROTATE, ...HINTS_CAMERA, { icon: <MaskIcon src={leftCl
 
 const RARITIES: Rarity[] = ['base', 'common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic', 'unique', 'exotic']
 const SHOP_URL = siteUrl('/shop')
-const MARKETPLACE_URL = siteUrl('/marketplace')
 
 type Section = 'categories' | 'outfits'
 const SECTION_TABS: TabItem<Section>[] = [
@@ -182,21 +180,24 @@ function CategoryTile({
   )
 }
 
-// The grid's empty state, with the Marketplace to find one: the search art when `search` is set (a wearable search
-// term that finds nothing, or no emote shown while the player owns some), the category's otherwise, so a wearable
-// filter that finds nothing without a search term shows the category's.
+// The grid's empty state, the design system's empty state with the Shop to find one: the search's when `search` is
+// set (a wearable search term that finds nothing, or no emote shown while the player owns some), the category's
+// otherwise, so a wearable filter that finds nothing without a search term shows the category's.
 function EmptyResults({ kind, search }: { kind: 'wearable' | 'emote'; search: boolean }): React.JSX.Element {
+  const shop = kind === 'wearable' ? 'Explore the Shop to find the perfect fit for you.' : 'Explore the Shop to find new ways to express yourself.'
+  const miss = kind === 'wearable' ? 'You do not have any wearable that meets this search criteria.' : 'None of your emotes match your search criteria.'
   return (
     <EmptyState
       className={styles.emptyState}
-      icon={<img className={styles.emptyArt} src={search ? emptySearchArt : emptyCategoryArt} alt="" width={100} height={100} />}
-      title={(
-        <>
-          {search ? `You do not have any ${kind} that meets this category or search criteria.` : 'There are no items in this category.'}
-          <br />
-          If you want you can find the ideal one for you in the{' '}
-          <a className={styles.emptyLink} href={MARKETPLACE_URL} target="_blank" rel="noopener noreferrer">Marketplace</a>.
-        </>
+      size="lg"
+      iconWash
+      icon={search ? <GeneralSearch size={48} /> : <MaskIcon src={emptyCategoryIcon} size={48} />}
+      title={search ? 'No results' : 'No items in this category'}
+      subtitle={search ? `${miss} ${shop}` : shop}
+      actions={(
+        <Button variant="primary" size="lg" onClick={() => window.open(withUtm(SHOP_URL), '_blank', 'noopener,noreferrer')}>
+          Explore the Shop
+        </Button>
       )}
     />
   )

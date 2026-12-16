@@ -10,18 +10,23 @@ function renderBackpack(over: Record<string, unknown> = {}) {
 }
 
 describe('backpack empty and loading states', () => {
-  it('an empty category says so and links to the marketplace, with no detail panel', () => {
+  it('an empty category says so and opens the Shop, with no detail panel', () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
     renderBackpack()
     fireEvent.click(screen.getByRole('button', { name: 'Hat' }))
-    expect(screen.getByText(/There are no items in this category\./)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Marketplace' })).toHaveAttribute('href', 'https://decentraland.org/marketplace')
+    expect(screen.getByText('No items in this category')).toBeInTheDocument()
+    expect(screen.getByText('Explore the Shop to find the perfect fit for you.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Explore the Shop' }))
+    expect(open).toHaveBeenCalledWith(expect.stringContaining('/shop'), '_blank', 'noopener,noreferrer')
     expect(screen.queryByText('No item selected')).toBeNull()
+    open.mockRestore()
   })
 
   it('an empty search has its own message', async () => {
     renderBackpack()
     fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'zzqq' } })
-    expect(await screen.findByText(/meets this category or search criteria/, {}, { timeout: 2000 })).toBeInTheDocument()
+    expect(await screen.findByText('No results', {}, { timeout: 2000 })).toBeInTheDocument()
+    expect(screen.getByText(/You do not have any wearable that meets this search criteria\./)).toBeInTheDocument()
   })
 
   it('shows a skeleton tile per slot while a page loads', () => {
@@ -50,8 +55,8 @@ describe('backpack wearables that fail to load', () => {
     const retry = vi.fn()
     renderBackpack({ failed: true, retry })
     expect(screen.getByText("Couldn't load your wearables")).toBeInTheDocument()
-    expect(screen.queryByText(/There are no items in this category/)).toBeNull()
-    expect(screen.queryByRole('link', { name: 'Marketplace' })).toBeNull()
+    expect(screen.queryByText('No items in this category')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Explore the Shop' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(retry).toHaveBeenCalledTimes(1)
   })
@@ -65,7 +70,7 @@ describe('backpack wearables that fail to load', () => {
   it('a category that loaded with no items still says there are none, with no Retry', () => {
     renderBackpack({ failed: false })
     fireEvent.click(screen.getByRole('button', { name: 'Hat' }))
-    expect(screen.getByText(/There are no items in this category\./)).toBeInTheDocument()
+    expect(screen.getByText('No items in this category')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
   })
 

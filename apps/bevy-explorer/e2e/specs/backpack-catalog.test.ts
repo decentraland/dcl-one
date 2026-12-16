@@ -1,16 +1,16 @@
 // The QA Automation Suite's WEARABLES cases beyond explorer-automation's BackpackWearablesTests
 // (backpack-wearables.test.ts: equip, search, pagination): the category tiles, Filter & Sort, the
-// empty search with its Marketplace link, and the cases the HUD or one client cannot show. Names are
+// empty search with its Explore the Shop button, and the cases the HUD or one client cannot show. Names are
 // the HUD's (BackpackPage.tsx): a category tile is a button named by its category, pressed while it
 // filters the grid, which then shows a `Clear <category>` chip in the breadcrumb; an empty grid keeps
-// the breadcrumb and shows a text with a `Marketplace` link (EmptyState) below it. Filter & Sort opens a menu of
+// the breadcrumb and shows an empty state with an `Explore the Shop` button (EmptyState) below it. Filter & Sort opens a menu of
 // `menuitemradio` options, checked when chosen: Sort by (Newest, Rarest, Less Rare,
 // Name A-Z, Name Z-A, Oldest) and View (All Items, Collectibles Only, Smart Wearables Only).
 //
 // | Suite case                    | Here                                                                   | Class   |
 // | Category Selection            | each of the 18 tiles filters the grid: pressed, then its chip with cards or the empty state | Port    |
 // | Filters                       | Name A-Z and Name Z-A reorder the first page; each View option loads    | Partial |
-// | Search                        | a search nothing matches empties the grid and links to the Marketplace  | Port    |
+// | Search                        | a search nothing matches empties the grid and offers the Shop           | Port    |
 // | Wearable Details Panel        | a selected card's name, rarity and description show in the side panel   | Port    |
 // | Smart Wearables               | an equipped smart wearable runs and the sidebar lists it                 | Partial |
 // | Avatar Updates for Other Users| another user sees the new look                                          | Gap     |
@@ -57,7 +57,7 @@ import { PAGES, closePage } from './pages.ts'
 const scenario = spec(import.meta.url)
 
 const FILTER_BUTTON = { name: 'Filter & Sort', role: 'button' } as const
-const MARKETPLACE = { name: 'Marketplace', role: 'link' } as const
+const EXPLORE_SHOP = { name: 'Explore the Shop', role: 'button' } as const
 const CONTROL_TIMEOUT_MS = 10_000
 const NO_MATCH = 'zzqx automation nothing'
 /** The panel beside the grid (BackpackPage DetailPanel). */
@@ -101,7 +101,7 @@ async function choose(explorer: Explorer, name: string): Promise<void> {
 
 /** The cards of the grid once it has answered: none when it shows its empty state instead. */
 async function settledCards(explorer: Explorer, what: string): Promise<Card[]> {
-  await until(async () => (await wearableCards(explorer)).length > 0 || (await explorer.hud.isVisible(MARKETPLACE)), (settled) => settled, {
+  await until(async () => (await wearableCards(explorer)).length > 0 || (await explorer.hud.isVisible(EXPLORE_SHOP)), (settled) => settled, {
     timeoutMs: GRID_TIMEOUT_MS,
     intervalMs: 500,
     what
@@ -139,10 +139,10 @@ scenario(
       if ((await explorer.hud.get(tile)).checked !== true) await explorer.hud.click(tile)
       await until(async () => (await explorer.hud.get(tile)).checked, (pressed) => pressed === true, { timeoutMs: CONTROL_TIMEOUT_MS, what: `the ${category} tile to read pressed` })
       await catalogReady(explorer)
-      // Both show the category's chip; an empty category also shows the text with the Marketplace link,
-      // so that is checked first, and a category with the chip and no such text has cards.
+      // Both show the category's chip; an empty category also shows the empty state's Explore the Shop
+      // button, so that is checked first, and a category with the chip and no such button has cards.
       const shown = await until(
-        async () => ((await explorer.hud.isVisible(MARKETPLACE)) ? 'empty' : (await explorer.hud.isVisible({ name: `Clear ${category}`, role: 'button' })) ? 'chip' : undefined),
+        async () => ((await explorer.hud.isVisible(EXPLORE_SHOP)) ? 'empty' : (await explorer.hud.isVisible({ name: `Clear ${category}`, role: 'button' })) ? 'chip' : undefined),
         (state) => state !== undefined,
         { timeoutMs: GRID_TIMEOUT_MS, what: `the ${category} grid to show its chip or the empty state` }
       )
@@ -193,7 +193,7 @@ scenario(
   { timeoutMs: 240_000 }
 )
 
-scenario('a search nothing matches empties the grid and links to the Marketplace', async ({ explorer, restore }) => {
+scenario('a search nothing matches empties the grid and offers the Shop', async ({ explorer, restore }) => {
   await openBackpack(explorer, 'wearables')
   restore(async () => {
     if (await explorer.hud.isVisible({ name: 'Search', role: 'textbox' })) {
@@ -202,8 +202,8 @@ scenario('a search nothing matches empties the grid and links to the Marketplace
     }
   })
   await searchFor(explorer, NO_MATCH)
-  // The Marketplace link is the empty state's alone (EmptyState): it shows only when no card does.
-  await explorer.hud.wait(MARKETPLACE, { timeoutMs: GRID_TIMEOUT_MS })
+  // The Explore the Shop button is the empty state's alone (EmptyState): it shows only when no card does.
+  await explorer.hud.wait(EXPLORE_SHOP, { timeoutMs: GRID_TIMEOUT_MS })
   await searchFor(explorer, '')
   await closePage(explorer, 'backpack')
 })

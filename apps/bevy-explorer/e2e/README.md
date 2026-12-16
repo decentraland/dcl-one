@@ -426,7 +426,7 @@ Each new file's header classes its cases as above. The chat helpers the chat spe
 | Wearables | Avatar Updates for Other Users | `backpack-catalog` | Gap |
 | Wearables | Filters | `backpack-catalog` | Partial |
 | Wearables | Category Selection | `backpack-catalog` | Port |
-| Wearables | Search | `backpack-wearables` (a match), `backpack-catalog` (none, Marketplace link) | Port |
+| Wearables | Search | `backpack-wearables` (a match), `backpack-catalog` (none, Explore the Shop button) | Port |
 | Wearables | Pagination | `backpack-wearables` | Port |
 | Wearables | Wearable Details Panel | `backpack-catalog` (the `Item details` panel shows the selected card's name, rarity and description) | Port |
 | Outfits | Outfits Panel, Equip outfit, Save outfit | `backpack-outfits` | Port, Partial |

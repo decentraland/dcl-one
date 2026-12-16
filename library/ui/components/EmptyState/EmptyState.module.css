@@ -179,7 +179,7 @@
   }
 
   /* `lg`, Figma empty-state: 16px apart and centred with 96px under them; the icon in a 96px Transparencies/White 10 wash,
-     the title in heading/3, the subtitle in body/md Text/Secondary up to 420px, and a 48px action. */
+     the title in heading/3, the subtitle in body/md Text/Secondary up to 420px (`--es-sub-width`), and a 48px action. */
   .lg {
     box-sizing: border-box;
     min-height: 100%;
@@ -202,7 +202,7 @@
     line-height: 1.25;
   }
   .lg .sub {
-    max-width: 420px;
+    max-width: var(--es-sub-width, 420px);
     color: var(--dcl-text-secondary);
     font-size: var(--dcl-font-size-body-md);
     line-height: 1.5;

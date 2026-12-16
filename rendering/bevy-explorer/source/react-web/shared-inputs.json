@@ -2035,7 +2035,7 @@
           "kind": "regular"
         },
         {
-          "name": "empty-category.webp",
+          "name": "empty-category.svg",
           "kind": "regular"
         },
         {
@@ -15469,12 +15469,8 @@
       "sha256": "5397233573f59853d50020b2b778fa79efb9f777575ef37e0365cadc11050c2d"
     },
     {
-      "path": "library/ui/apps/hud/assets/backpack/empty-category.webp",
-      "sha256": "c21a6368e31b208e0a294ef4627345596dc9d8afc002ee1f2c97dc423b526650"
-    },
-    {
-      "path": "library/ui/apps/hud/assets/backpack/empty-search.webp",
-      "sha256": "59025bdc030dfd90dbdc6fd0d604bd448d37e797c6775c331afb222c6730eb43"
+      "path": "library/ui/apps/hud/assets/backpack/empty-category.svg",
+      "sha256": "486473de6ec5008f4ef40d617136de0399c7340beee3673fc80f127ee0f77c7c"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/equipped-outline.webp",
@@ -17270,11 +17266,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
-      "sha256": "9e8d71ca17e24c897a39fe8bddf661039e405b4c1494decc88569d638ee291ee"
+      "sha256": "b42556e299f4958c7d02eb1b0ab192238b5c2e9f0ecd55638bcb41bd949e64ee"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "e6e7d5e723128d1a2434a0b25f9383eab39f0b0efbb09d2647401db01149b689"
+      "sha256": "af4f156c6c06d41d06f22cfef4065913f0c97390b759c23171b59661ba3fbccd"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -19006,7 +19002,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackStates.test.tsx",
-      "sha256": "aabd49716e8b3706565afa8b1421966ad455f2a76241bd3aa847d5691a902ffc"
+      "sha256": "a0bddc4649de2757bab0f7920b8e84ce6a299d40071e6150237b47f0982b963d"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/bodyShape.test.tsx",
@@ -22206,7 +22202,7 @@
     },
     {
       "path": "library/ui/components/EmptyState/EmptyState.module.css",
-      "sha256": "9d7f6e8da46afdc7b26494a751ffa4689607182a9a9238b55be49827fd19f133"
+      "sha256": "13210e58ff8393037fb4b60abb060b59414f54983b715dfb78cd356533302c3e"
     },
     {
       "path": "library/ui/components/EmptyState/EmptyState.tsx",
@@ -30718,32 +30714,17 @@
     },
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/empty-category.webp",
+      "to": "library/ui/apps/hud/assets/backpack/empty-category.svg",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/empty-category.webp",
+      "to": "library/ui/apps/hud/assets/backpack/empty-category.svg",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/empty-category.webp",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/empty-search.webp",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/empty-search.webp",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/empty-search.webp",
+      "to": "library/ui/apps/hud/assets/backpack/empty-category.svg",
       "kind": "test:runtime"
     },
     {
@@ -99233,32 +99214,17 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/empty-category.webp",
+      "to": "library/ui/apps/hud/assets/backpack/empty-category.svg",
       "kind": "native:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/empty-category.webp",
+      "to": "library/ui/apps/hud/assets/backpack/empty-category.svg",
       "kind": "production:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/empty-category.webp",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/empty-search.webp",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/empty-search.webp",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/empty-search.webp",
+      "to": "library/ui/apps/hud/assets/backpack/empty-category.svg",
       "kind": "test:asset"
     },
     {
