@@ -391,6 +391,54 @@ describe('createCustomAsset', () => {
         });
       });
 
+      describe('when several entities with scripts are saved together', () => {
+        it('should point the action of each placed entity at its own script', () => {
+          const roots = [
+            createScripted(undefined, SCRIPT_PATH),
+            createScripted(undefined, 'assets/asset-packs/chest/Chest.ts'),
+          ];
+
+          const placed = place(createCustomAsset(engine)(roots));
+          const paths = Array.from(engine.getEntitiesWith(Transform))
+            .filter(([, transform]) => transform.parent === placed)
+            .map(([entity]) => placedPaths(entity));
+
+          expect(paths).toHaveLength(2);
+          expect(paths).toEqual(
+            expect.arrayContaining(
+              ['clap_meter/ClapMeter.ts', 'chest/Chest.ts'].map(file => ({
+                script: `${CUSTOM_BASE}/${file}`,
+                action: `${CUSTOM_BASE}/${file}`,
+              })),
+            ),
+          );
+        });
+      });
+
+      describe('when the path of the script is a url', () => {
+        it('should keep the action and the script on the same path', () => {
+          const entity = createScripted(undefined, 'https://example.com/scripts/Remote.ts');
+
+          const result = createCustomAsset(engine)([entity]);
+
+          const script = findComponentValue(result, 'asset-packs::Script', 0 as Entity).value[0];
+          expect(payloadIn(result, 0 as Entity).scriptPath).toBe(script.path);
+        });
+      });
+
+      describe.each(['', '{not json', 'null', '{}'])('when the action payload is %j', payload => {
+        it('should save the item and leave the action alone', () => {
+          const entity = createScripted(undefined, SCRIPT_PATH);
+          Actions.getMutable(entity).value[0].jsonPayload = payload;
+
+          const result = createCustomAsset(engine)([entity]);
+
+          const actions = findComponentValue(result, ComponentName.ACTIONS, 0 as Entity);
+          expect(actions.value[0].jsonPayload).toBe(payload);
+          expect(result.resources).toEqual([SCRIPT_PATH]);
+        });
+      });
+
       describe('when the script of the action is not part of the item', () => {
         it('should leave the action alone and not add the script to the item', () => {
           const otherScript = 'assets/scripts/Other.ts';

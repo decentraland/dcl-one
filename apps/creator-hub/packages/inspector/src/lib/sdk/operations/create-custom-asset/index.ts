@@ -65,6 +65,15 @@ const RESOURCE_ACTION_TYPES = [
   ActionType.PLAY_SOUND,
 ] as string[];
 
+/** The payload of a "call script method" action, or undefined when it isn't valid. */
+function parseScriptMethodPayload(action: Action) {
+  try {
+    return getPayload<ActionType.CALL_SCRIPT_METHOD>(action) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function createRef(
   engine: IEngine,
   componentId: number,
@@ -352,10 +361,11 @@ export function createCustomAsset(engine: IEngine) {
                 }
                 action.jsonPayload = JSON.stringify(payload);
               } else if (action.type === ActionType.CALL_SCRIPT_METHOD) {
-                // The scene finds the script by its exact path, so this follows the Script
-                // component's `path`. A script outside the item isn't copied and keeps its path.
-                const payload = getPayload<ActionType.CALL_SCRIPT_METHOD>(action);
-                if (scriptPaths.has(payload.scriptPath)) {
+                // The scene looks the script up on the action's own entity, by its exact path, so
+                // this follows the Script component's `path`. A script outside the item isn't
+                // copied, so its path stays.
+                const payload = parseScriptMethodPayload(action);
+                if (payload && scriptPaths.has(payload.scriptPath)) {
                   const relativePath = getRelativeResourcePath(
                     payload.scriptPath,
                     resourcesBasePath,
