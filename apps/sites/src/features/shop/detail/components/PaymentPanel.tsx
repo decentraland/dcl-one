@@ -4,7 +4,7 @@
 import { useEffect, useId, useState } from "react";
 import { useHref, useLinkClickHandler } from "react-router";
 
-import { Button, CurrencyTips, ShopBuyGuideDialog, ShopOfferStock, ShopSaleTimer, Tooltip } from "@dcl/one-ui";
+import { Button, CurrencyTips, Radio, ShopBuyGuideDialog, ShopOfferStock, ShopSaleTimer, Tooltip } from "@dcl/one-ui";
 import Icon from "../../discovery/components/Icon";
 import { pdpText } from "@shop/detail/lib/copy";
 import { chainLabel } from "@shop/model/chain";
@@ -316,9 +316,18 @@ export default function PaymentPanel(props: PaymentPanelProps) {
             <legend>{t("itemDetail.payWith")}</legend>
             {rows.map((row) => (
               <label key={row.method} className="shop-pay__option" data-method={row.method} data-selected={row.method === current.method || undefined}>
-                <input type="radio" name={groupName} value={row.method} checked={row.method === current.method} onChange={() => setSelected(row.method)} data-testid={`pay-${row.method}`} />
-                <span className="shop-pay__label">{row.method === "credits" ? t("itemDetail.creditsOption") : t("itemDetail.manaOption")}</span>
-                <OptionPrice row={row} listing={listing} network={network} />
+                <Radio
+                  name={groupName}
+                  value={row.method}
+                  checked={row.method === current.method}
+                  onChange={() => setSelected(row.method)}
+                  aria-labelledby={`${groupName}-${row.method} ${groupName}-${row.method}-price`}
+                  data-testid={`pay-${row.method}`}
+                />
+                <span id={`${groupName}-${row.method}`} className="shop-pay__label">{row.method === "credits" ? t("itemDetail.creditsOption") : t("itemDetail.manaOption")}</span>
+                <span id={`${groupName}-${row.method}-price`} className="shop-pay__optionprice">
+                  <OptionPrice row={row} listing={listing} network={network} />
+                </span>
               </label>
             ))}
           </fieldset>

@@ -41,6 +41,7 @@ import { clearNotificationToasts, queueNotificationToasts } from '../notificatio
 import { clearRewardPopups, queueRewardPopups } from '../rewards/RewardPopup'
 import { clearGiftPopups } from '../gifting/GiftReceivedPopup'
 import { portableKey, toastPortableChanges } from '../portables/portableToasts'
+import { shopInWorld } from '../shop/whereShopOpens'
 import { showTextureOptimization } from '../preview/textureOptimizationToast'
 import { bootMode, IN_WORLD_SHOP, unattendedRun } from '@hud-host'
 import { notificationTimeMs } from '@explorer-core/lib/notificationTime'
@@ -750,6 +751,10 @@ export interface ShopState {
   /** Opens the Shop on an item (a collections-v2 item urn) of `kind`: its panel beside Wearables or Emotes, the
    *  item tried on. Absent where this host has no in-world Shop. */
   openItem?: (urn: string, kind: ShopItemKind) => void
+  /** Opens the Shop on its first page, never as a toggle, for another HUD surface's own Shop button (the passport's
+   *  Explore the Shop). Absent where the navigation bar's Shop button opens no Shop in place (a host with no in-world
+   *  Shop, outside the mock HUD) or the scene editor holds the HUD. */
+  show?: () => void
   /** Opens the host's purchase confirmation for one unit of an item (a collections-v2 item urn) over the HUD, no
    *  Shop opening, and resolves with how the opening went; `unavailable` for any other urn. `input` is how BUY was
    *  pressed; `onBackpack` runs on the purchase's Go to backpack while `signal` (the asking surface's life) lasts.
@@ -837,6 +842,8 @@ export interface ReelWrite {
 export interface GalleryState {
   open: boolean
   toggle: () => void
+  /** Opens the Gallery page, never as a toggle (the passport's Go to Gallery). */
+  show: () => void
   /** One page of the local player's own reel (signed, so private photos are included). */
   fetchPage: (offset: number, limit: number) => Promise<ReelPage>
   /** Per-photo metadata cache (place + people), filled lazily when a detail view opens. */
@@ -4157,6 +4164,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       }),
     [showOnly, ensure]
   )
+  // Whether the navigation bar's Shop button opens the Shop in place on this page (fixed for the page).
+  const [shopDrawnHere] = useState(shopInWorld)
   // Opens the Shop on an item another HUD surface picked (a passport card). Never a toggle, as a
   // scene's request.
   const openShopItem = useCallback(
@@ -4246,6 +4255,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     if (skyboxOpen) skyboxDragged.current = false
   }, [skyboxOpen])
   const toggleGallery = useCallback(() => exclusive(setGalleryOpen), [exclusive])
+  const showGallery = useCallback(() => showOnly(setGalleryOpen), [showOnly])
   const setPhotoModeEnabled = useCallback((enable: boolean, source: PhotoModeSource) => {
     driverRef.current?.send({ kind: 'setPhotoMode', enable, source })
   }, [])
@@ -6464,7 +6474,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     [satelliteView, sceneTitle, mic.sceneBlocked, sceneBan, donatePlaceKey, linkRealm, setMinimapConfig, minimapCameraReady, reloadScene]
   )
   // Where this host has an in-world Shop the HUD may open: not while the scene editor holds the Shop's surface.
-  const shopActsHere = IN_WORLD_SHOP && !(EDITOR_BUILD && !hudActsOn(editorMode, 'Shop'))
+  const editorHoldsShop = EDITOR_BUILD && !hudActsOn(editorMode, 'Shop')
+  const shopActsHere = IN_WORLD_SHOP && !editorHoldsShop
+  // Where a surface's own Shop button opens the Shop in place, as the navigation bar's does: the mock HUD draws the
+  // Shop on a host without one too.
+  const shopShowsHere = shopDrawnHere && !editorHoldsShop
 
   return {
     phase,
@@ -6609,7 +6623,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     minimap: minimapSlice,
     places: { open: placesOpen, toggle: togglePlaces, close: closePlaces, readSigned: readSignedPlace, worldAccess },
     events: { open: eventsOpen, toggle: toggleEvents, close: closeEvents, data: eventsData, memberOf: eventCommunities },
-    shop: { open: shopOpen, toggle: toggleShop, request: shopRequest, openSection: shopActsHere ? openShopSection : undefined, item: shopItem, openItem: shopActsHere ? openShopItem : undefined, buyItem: shopActsHere && host.openItemPurchase != null ? buyShopItem : undefined },
+    shop: { open: shopOpen, toggle: toggleShop, request: shopRequest, openSection: shopActsHere ? openShopSection : undefined, item: shopItem, openItem: shopActsHere ? openShopItem : undefined, show: shopShowsHere ? showShop : undefined, buyItem: shopActsHere && host.openItemPurchase != null ? buyShopItem : undefined },
     create: { open: createOpen, toggle: toggleCreate, show: showCreate },
     photoMode: {
       snapshot: photoMode,
@@ -6621,6 +6635,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     gallery: {
       open: galleryOpen,
       toggle: toggleGallery,
+      show: showGallery,
       fetchPage: fetchGalleryPage,
       metas: galleryMetas,
       loadPhoto: loadGalleryPhoto,

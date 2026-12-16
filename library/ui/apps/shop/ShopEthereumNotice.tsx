@@ -13,6 +13,8 @@ export type ShopEthereumNoticeReason =
   | 'listing-unread'
   /** An Estate's parcels couldn't be read: what would be bought isn't known. */
   | 'estate-unread'
+  /** The Estate doesn't hold the parcels the page shows. */
+  | 'estate-changed'
   /** The listing asks for something other than MANA, or its MANA price isn't known here. */
   | 'not-in-mana'
   /** Nothing an email account can buy here. */
@@ -33,6 +35,8 @@ const TEXT: Record<ShopEthereumNoticeReason, string> = {
     "This browser can't keep track of your purchases, so nothing can be sent from it. Allow site data for this page, free up storage, or use another browser.",
   'listing-unread': "This listing couldn't be read. It may have been sold or cancelled. Nothing was sent.",
   'estate-unread': "We couldn't read this Estate's parcels to confirm what you are buying. Nothing was sent.",
+  'estate-changed':
+    "This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see what is on sale now. Nothing was sent.",
   'not-in-mana': "This listing isn't priced in MANA, so it can't be bought here.",
   unsupported: "This listing can't be bought with an email account.",
   off: "Paying on Ethereum with an email account isn't available right now. Nothing was sent."

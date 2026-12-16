@@ -390,6 +390,8 @@ describe("the Ethereum purchase sender", () => {
       // A fixed price can't take more than its amount, whatever is allowed.
       const fixed = { ...venue, manaCap: 4n, trade: { ...t, received: [{ ...t.received[0]!, assetType: 1n }] } };
       await expect(buy(fixed)).resolves.toMatch(/^0x[0-9a-f]{64}$/);
+      // Its key has only the trade's signature: the token is kept beside it.
+      expect(records.read(signer.address)).toEqual([expect.objectContaining({ purchase: intentPurchaseKey({ chainId: TEST_CHAIN, venue }), token: `${net.land.toLowerCase()}:7` })]);
       mine(records.read(signer.address)[0]!.hash);
       scriptCall(chain, MANA, ERC20_READS, "allowance", 10n);
       await expect(buy(venue)).resolves.toMatch(/^0x[0-9a-f]{64}$/);

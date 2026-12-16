@@ -8,7 +8,7 @@
 import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useHref, useLinkClickHandler, useLocation, useNavigate, useParams } from "react-router";
 
-import { Button, EmptyState, GeneralEdit, GeneralHideUi, GeneralTransfer, ItemThumb, RarityTag, ShopBadgeSkeleton, ShopSale, Tag, TextArrow, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon, type RarityTagRarity } from "@dcl/one-ui";
+import { Button, EmptyState, GeneralEdit, GeneralHideUi, GeneralLeftArrow, GeneralRightArrow, GeneralTransfer, ItemThumb, RarityTag, ShopBadgeSkeleton, ShopSale, Tag, TextArrow, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon, type RarityTagRarity } from "@dcl/one-ui";
 import { useCart, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { cartLineId } from "@shop/cart/store";
 import { sameAsset, type AssetId } from "@shop/model/asset";
@@ -265,12 +265,13 @@ function PhotoReel({ contractAddress, itemId }: { contractAddress: string; itemI
             );
           })}
         </div>
-        <button type="button" className="shop-reel__nav" data-side="left" onClick={() => scroll(-1)} aria-label={REEL_TEXT.prev}>
-          <Icon name="carousel-arrow" size={48} />
-        </button>
-        <button type="button" className="shop-reel__nav" data-side="right" onClick={() => scroll(1)} aria-label={REEL_TEXT.next}>
-          <Icon name="carousel-arrow" size={48} />
-        </button>
+        {/* over the photos, light or dark: the library's button for a picture */}
+        <Button className="shop-reel__nav" variant="translucent" iconOnly round={34} iconSize={20} onClick={() => scroll(-1)} aria-label={REEL_TEXT.prev}>
+          <GeneralLeftArrow aria-hidden="true" />
+        </Button>
+        <Button className="shop-reel__nav" data-side="right" variant="translucent" iconOnly round={34} iconSize={20} onClick={() => scroll(1)} aria-label={REEL_TEXT.next}>
+          <GeneralRightArrow aria-hidden="true" />
+        </Button>
       </div>
     </section>
   );
@@ -298,9 +299,9 @@ function ClampedDescription({ text }: { text: string }) {
     <>
       <p ref={ref} data-expanded={expanded || undefined}>{text}</p>
       {overflows || expanded ? (
-        <button type="button" className="shop-detail__more" onClick={() => setExpanded((v) => !v)}>
+        <Button className="shop-detail__more" variant="text" size="sm" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)}>
           {expanded ? t("itemDetail.showLess") : t("itemDetail.readMore")}
-        </button>
+        </Button>
       ) : null}
     </>
   );
@@ -662,16 +663,19 @@ export default function ItemDetail() {
   const orderQuote = offer ? offerQuote(offer, "mana") : null;
   // The token an email account buys here, as the page prices it: its classic order, or the trade the node quoted.
   const ethereumPrice = orderQuote?.method === "mana" ? orderQuote.amount : null;
+  // The order's own price is what is paid; the page shows the node's quote for it. One that can't be read sells nothing.
+  const ethereumPays = legacyOrder ? parseManaWei(legacyOrder.price) : ethereumPrice;
   const onEthereum = useEthereumPay({
+    token: isTokenRoute && tokenQ.data && routeTokenId ? { chainId: tokenQ.data.chainId, contractAddress, tokenId: routeTokenId } : null,
     listing:
-      sendsOnEthereum && forSale && routeTokenId && ethereumPrice !== null && (legacyOrder || listingRef.tradeId)
+      sendsOnEthereum && forSale && routeTokenId && ethereumPrice !== null && ethereumPays !== null && (legacyOrder || listingRef.tradeId)
         ? {
             tradeId: legacyOrder ? null : (listingRef.tradeId ?? null),
             chainId: current.chainId,
             contractAddress,
             tokenId: routeTokenId,
-            // The order's own price is what is paid; the page shows the node's quote for it.
-            price: (legacyOrder ? BigInt(legacyOrder.price) : ethereumPrice) as ManaWei,
+            orderId: legacyOrder?.id ?? null,
+            price: ethereumPays,
             quoted: ethereumPrice,
             marketplaceAddress: legacyOrder?.marketplaceAddress,
           }
@@ -1176,6 +1180,12 @@ export default function ItemDetail() {
                       </div>
                     ) : null}
                   </div>
+                  {onEthereum.underWay ? (
+                    // Nothing is on sale any more, and what this account sent for it hasn't ended.
+                    <Button size="lg" onClick={onEthereum.open} data-testid="cta-view-purchase">
+                      {pdpText("itemDetail.viewPurchase")}
+                    </Button>
+                  ) : null}
                   {pageItemId || offersResale ? (
                     <div className="shop-pdp__ctas">
                       {pageItemId ? <NotifyMe contractAddress={contractAddress} itemId={pageItemId} chainId={current.chainId} /> : null}
