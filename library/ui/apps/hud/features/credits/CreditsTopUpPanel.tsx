@@ -8,6 +8,7 @@
 // "Choose your Credits Pack · DCL-ONE"): the loading step keeps its wide card, so the packs replace the spinner in place,
 // and the others are drawn as the Shop's Processing, Purchase successful and error steps are.
 
+import { useId } from 'react'
 import { Button, ShopCredits, Spinner, Tag } from '@dcl/one-ui'
 import { useArmed } from '../../design'
 import { ShopModal, ShopModalHeader } from '../../../shop/ui/ShopModal'
@@ -76,10 +77,10 @@ function Pack({ pack, art, onBuy }: { pack: TopUpPack; art: string; onBuy?: (pac
   )
 }
 
-/** A step's way out, as the Shop's steps draw it: the dark dialog button. */
-function Close({ onClose }: { onClose: () => void }): React.JSX.Element {
+/** A step's way out, as the Shop's steps draw it: the dark dialog button. `describedBy`: the text read with it. */
+function Close({ onClose, describedBy }: { onClose: () => void; describedBy?: string }): React.JSX.Element {
   return (
-    <Button appearance="hud" variant="dark" size="dialog" onClick={onClose}>
+    <Button appearance="hud" variant="dark" size="dialog" aria-describedby={describedBy} onClick={onClose}>
       CLOSE
     </Button>
   )
@@ -91,6 +92,22 @@ function Retry({ onRetry }: { onRetry?: () => void }): React.JSX.Element {
     <Button appearance="hud" size="dialog" onClick={onRetry}>
       RETRY
     </Button>
+  )
+}
+
+/** No pack is sold for now. It takes the loading step's place and the focus lands on CLOSE, so the message is what
+ *  describes that button: a reader hears it with the focus. */
+function Paused({ message, onClose }: { message: string; onClose: () => void }): React.JSX.Element {
+  const messageId = useId()
+  return (
+    <ShopModal label="Buy Credits" onClose={onClose} actions={<Close onClose={onClose} describedBy={messageId} />}>
+      <ShopModalHeader>
+        <h2 className={styles.heading}>Buy Credits</h2>
+      </ShopModalHeader>
+      <p id={messageId} className={styles.text}>
+        {message}
+      </p>
+    </ShopModal>
   )
 }
 
@@ -145,16 +162,7 @@ export function CreditsTopUpPanel({ view, handlers }: { view: CreditsTopUpView; 
         </ShopModal>
       )
     case 'paused':
-      return (
-        <ShopModal label="Buy Credits" onClose={handlers.onClose} actions={<Close onClose={handlers.onClose} />}>
-          <div className={styles.status} role="status">
-            <ShopModalHeader>
-              <h2 className={styles.heading}>Buy Credits</h2>
-            </ShopModalHeader>
-            <p className={styles.text}>{view.message}</p>
-          </div>
-        </ShopModal>
-      )
+      return <Paused message={view.message} onClose={handlers.onClose} />
     case 'creating':
     case 'waiting':
       // As the Shop's Confirm in your wallet: the spinner over the title, then what to do. Busy only while the payment

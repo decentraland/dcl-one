@@ -1,5 +1,6 @@
 // The web shell's side of Buy Credits (shell/credits/topUp): who may buy, the packs, the payment tab, and what the
 // watch of an order comes to. The node (packs, balance, checkout, order status) is a fake here.
+import { act, fireEvent, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ShopApiError } from '@shop/api/client'
 import type { ShopClient } from '@shop/api/shop'
@@ -8,6 +9,7 @@ import { isShellError } from '@explorer-core/lib/shellReply'
 import { CREDITS_BUSY, CREDITS_EVENT, CREDITS_UNAVAILABLE } from '@dcl/one-ui/apps/shop/creditsProtocol'
 import type { CreditsTopUpHandlers, CreditsTopUpView } from '@hud/features/credits/topUpTypes'
 import type { OrderStatus } from '@dcl/one-ui/apps/shop/credits/payments'
+import { createTopUpOverlay } from '../shell/credits/overlay'
 import { createShellTopUp, payable, type ShellTopUpServices } from '../shell/credits/topUp'
 import { CARD_CLOSED, type CardPurchases, type UsdBalance } from '@shop/credits/credits'
 import type { UsdCents } from '@shop/model/money'
@@ -113,6 +115,33 @@ describe('who may buy Credits here', () => {
     expect(t.handlers().onRetry).toBeUndefined()
     expect(t.tabs).toHaveLength(0)
     expect(t.services.checkout).not.toHaveBeenCalled()
+  })
+
+  it("in the shell's dialog, the pause takes the loading step's place with the focus on CLOSE, which its message describes", async () => {
+    let answer!: (a: UsdBalance) => void
+    const restoreFocus = vi.fn()
+    const openPayment = vi.fn()
+    const topUp = createShellTopUp({
+      login: () => LOGIN,
+      ui: createTopUpOverlay(restoreFocus),
+      post: vi.fn(),
+      openPayment,
+      otherDialogOpen: () => false,
+      services: { client: () => CLIENT, packs: async () => PACKS, account: () => new Promise((resolve) => (answer = resolve)) }
+    })
+    await act(async () => void (await topUp.request('credits.open', { v: 1 })))
+    expect(screen.getByRole('status', { name: 'Loading the Credits packs' })).toBeTruthy()
+    await act(async () => answer(account(12, 'paused')))
+    expect(screen.queryByRole('status', { name: 'Loading the Credits packs' })).toBeNull()
+    const close = screen.getByText('CLOSE').closest('button')!
+    expect(document.activeElement).toBe(close)
+    expect(close).toHaveAccessibleName('CLOSE')
+    expect(close).toHaveAccessibleDescription(CARD_CLOSED.paused)
+    expect(openPayment).not.toHaveBeenCalled()
+    act(() => void fireEvent.keyDown(close, { key: 'Escape' }))
+    expect(topUp.dialogOpen()).toBe(false)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(restoreFocus).toHaveBeenCalledOnce()
   })
 
   it('reads the account once per opening, for both its balance and the card switch', async () => {

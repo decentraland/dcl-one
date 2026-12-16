@@ -145,9 +145,11 @@ describe('the Buy Credits panel', () => {
   it('says Credits are not sold for now as a note, not as an error, with CLOSE alone', () => {
     const handlers = show({ step: 'paused', message: 'Buying Credits by card is paused for now.' })
     const dialog = within(screen.getByRole('dialog', { name: 'Buy Credits' }))
-    expect(dialog.getByRole('status').textContent).toBe('Buy CreditsBuying Credits by card is paused for now.')
+    expect(dialog.getByRole('heading', { name: 'Buy Credits' })).toBeTruthy()
     expect(dialog.queryByRole('button', { name: 'RETRY' })).toBeNull()
-    act(() => dialog.getByRole('button', { name: 'CLOSE' }).click())
+    const close = dialog.getByRole('button', { name: 'CLOSE' })
+    expect(close).toHaveAccessibleDescription('Buying Credits by card is paused for now.')
+    act(() => close.click())
     expect(handlers.onClose).toHaveBeenCalledTimes(1)
   })
 
