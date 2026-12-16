@@ -2,6 +2,7 @@
 // depends on the code alone. Add a view where a screen or a state is built, beside the flow it belongs to.
 import type { ReactNode } from 'react'
 import {
+  ShopBuyManaDialog,
   ShopEthereumChecks,
   ShopEthereumNotice,
   ShopEthereumReview,
@@ -123,6 +124,97 @@ const SHOP_ETHEREUM: CaptureView[] = [
         onContinue={noop}
         onBuyMana={noop}
         onRetry={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/checks-buy-both',
+    title: 'Checks: short of both, with a way to buy each and to send them',
+    shows: ['Buy MANA', 'Buy ETH', 'Already have MANA and ETH?', 'Copy address'],
+    render: () => (
+      <ShopEthereumChecks
+        subject={SUBJECT}
+        funds={funds(4_000n * MANA, 0n)}
+        address={ACCOUNT}
+        onContinue={noop}
+        onBuyMana={noop}
+        onBuyEth={noop}
+        onRetry={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/checks-eth-on-its-way',
+    title: 'Checks: the ETH was bought and is on its way',
+    shows: ['13,500 needed · you have 15,000 Ready', 'View status'],
+    render: () => (
+      <ShopEthereumChecks
+        subject={SUBJECT}
+        funds={funds(15_000n * MANA, 0n)}
+        address={ACCOUNT}
+        onContinue={noop}
+        onBuyMana={noop}
+        onBuyEth={noop}
+        onItsWay={{ eth: true }}
+        onRetry={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/buy-eth-intro',
+    title: 'Buy ETH: the introduction',
+    shows: ['Buy ETH', 'ETH is added directly to your account', 'Continue to Transak'],
+    render: () => (
+      <ShopBuyManaDialog currency="ETH" step={{ kind: 'intro', onContinue: noop }} onClose={noop} />
+    )
+  },
+  {
+    id: 'shop/ethereum/buy-eth-processing',
+    title: 'Buy ETH: on its way',
+    shows: ['Your ETH is on its way!', '0.0123', 'Back to your purchase'],
+    render: () => (
+      <ShopBuyManaDialog
+        currency="ETH"
+        step={{ kind: 'status', outcome: 'pending', network: 'ethereum', amount: 0.0123 }}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/buy-eth-done',
+    title: 'Buy ETH: it arrived',
+    shows: ["You're all set!", '+0.0123', 'Back to your purchase'],
+    render: () => (
+      <ShopBuyManaDialog
+        currency="ETH"
+        step={{ kind: 'status', outcome: 'completed', network: 'ethereum', amount: 0.0123 }}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/buy-eth-failed',
+    title: 'Buy ETH: the payment failed',
+    shows: ["The payment didn't go through", 'No ETH was sent.', 'Try again'],
+    render: () => (
+      <ShopBuyManaDialog
+        currency="ETH"
+        step={{ kind: 'status', outcome: 'failed', network: 'ethereum', onRetry: noop }}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/buy-eth-unconfirmed',
+    title: "Buy ETH: complete, but what it bought isn't known",
+    shows: ['This purchase is complete', "We couldn't confirm what it bought."],
+    render: () => (
+      <ShopBuyManaDialog
+        currency="ETH"
+        step={{ kind: 'status', outcome: 'unconfirmed', network: 'ethereum' }}
         onClose={noop}
       />
     )
@@ -363,6 +455,15 @@ const SHOP_ETHEREUM: CaptureView[] = [
         onClose={noop}
       />
     )
+  },
+  {
+    id: 'shop/ethereum/notice-estate-changed',
+    title: "Notice: the Estate doesn't hold the parcels the page shows",
+    shows: [
+      "This Estate's parcels changed, so it isn't the one this page shows.",
+      'Nothing was sent.'
+    ],
+    render: () => <ShopEthereumNotice reason="estate-changed" onClose={noop} />
   },
   {
     id: 'shop/ethereum/notice-unread',

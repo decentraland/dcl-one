@@ -151,7 +151,7 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
     const total = mulCents(option.charge, quantity);
     if (total !== null) {
       const credits = creditsFloor(total);
-      price = <CreditsAmount credits={credits} className="shop-cartline__amount" coinClassName="shop-cartline__coin" />;
+      price = <CreditsAmount credits={credits} colour className="shop-cartline__amount" coinClassName="shop-cartline__coin" />;
     }
   } else if (option?.method === "mana" && option.quote?.method === "mana") {
     const total = mulMana(option.quote.amount, quantity);
@@ -254,7 +254,7 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
         ) : null}
         {view?.guidance && guidance ? (
           <div className="shop-cartline__guidance">
-            <Button variant="inline" className="shop-cartline__toggle" aria-expanded={showGuidance} onClick={() => setShowGuidance((v) => !v)}>
+            <Button variant="text" size="sm" className="shop-cartline__toggle" aria-expanded={showGuidance} onClick={() => setShowGuidance((v) => !v)}>
               {showGuidance ? "Hide how to pay with MANA" : "How to pay with MANA"}
             </Button>
             {showGuidance ? (

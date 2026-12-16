@@ -169,6 +169,45 @@ describe("an email account's Ethereum purchase", () => {
     });
   });
 
+  describe("when the fee moves after a step that was paid", () => {
+    const LEFT = 3n * 10n ** 15n;
+    /** The approve is mined at block 101 and paid from the balance there; then the registration needs more gas. */
+    const moved = async (ethBalanceAt: FakeChain["ethBalanceAt"]) => {
+      const s = store();
+      await s.refresh();
+      const take = chain.broadcast;
+      chain.broadcast = (raw) => {
+        chain.block = 101n;
+        return take(raw);
+      };
+      chain.estimate = (call) => {
+        if (call.to.toLowerCase() === MANA.toLowerCase()) return 46_000n;
+        // The next node asked is a block behind.
+        chain.headAnswers = [100n];
+        return 500_000n;
+      };
+      chain.ethBalanceAt = ethBalanceAt;
+      await s.confirm();
+      return s.snapshot().send;
+    };
+
+    it("should hold the new fee against the ETH that is left, not what the review read", async () => {
+      let asked = 0;
+      const balanceAt = (block: bigint) => {
+        if (++asked === 1) throw new RpcError("header not found", -32000);
+        return block >= 101n ? LEFT : 10n ** 18n;
+      };
+      expect(await moved(balanceAt)).toMatchObject({ kind: "fee-moved", steps: [{ step: "approve", state: "confirmed" }, { step: "register", state: "waiting" }], ethBalance: LEFT });
+    });
+
+    it("should keep what the review read when it can't be read again", async () => {
+      const failing = () => {
+        throw new RpcError("no answer", -32000);
+      };
+      expect(await moved(failing)).toMatchObject({ kind: "fee-moved", ethBalance: 10n ** 18n });
+    });
+  });
+
   describe("when the fee moves between the reset and the approve", () => {
     it("should confirm the rest at the new fee without resetting again", async () => {
       scriptCall(chain, MANA, ERC20_READS, "allowance", 10n ** 18n);
@@ -314,15 +353,13 @@ describe("an email account's Ethereum purchase", () => {
       expect(chain.sent).toHaveLength(3);
     });
 
-    it("should review one quote, and its cap, when a newer one comes while it reads", async () => {
+    it("should review the newer quote, and its cap, when one comes while it reads", async () => {
       const s = await reviewed(2, 0n);
       const newer = { ...trade(2), manaQuote: 2n * QUOTE } as EthereumPurchase;
       const reading = s.refresh();
       s.adopt(newer);
       await reading;
-      expect(s.snapshot().review).toMatchObject({ price: QUOTE, approve: CAP });
-      await s.refresh();
-      expect(s.snapshot().review).toMatchObject({ price: 2n * QUOTE, approve: 2n * CAP });
+      expect(s.snapshot()).toMatchObject({ review: { price: 2n * QUOTE, approve: 2n * CAP }, busy: false });
     });
 
     it("should show the price that was confirmed after a reload, whatever the quote is then", async () => {
@@ -418,6 +455,46 @@ describe("an email account's Ethereum purchase", () => {
       const s = store(purchase);
       await s.refresh();
       expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", cause: "listing-ended", steps: [] });
+    });
+  });
+
+  describe("when the page passes a newer listing while the review is being read", () => {
+    const listed = (price: string): EthereumPurchase => ({ kind: "legacy", order: { contractAddress: net.land, tokenId: "7", price, chainId: TEST_CHAIN }, item: { name: "Parcel", kind: "LAND" } });
+    const SELLER = `0x${"b2".repeat(20)}` as const;
+    let reads: number;
+    /** What the page does while the order is read for the first time. */
+    let meanwhile: () => void;
+
+    beforeEach(() => {
+      const legacy = LEGACY_MARKETPLACE[TEST_CHAIN]!.address;
+      // The seller asks 6 now.
+      scriptCall(chain, legacy, LEGACY_ORDER, "orderByAssetId", [`0x${"0a".repeat(32)}`, SELLER, net.land as Hex, 6n, 4_000_000_000n]);
+      scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+      const key = [...chain.calls.keys()].find((k) => k.startsWith(legacy.toLowerCase()))!;
+      const order = chain.calls.get(key) as Hex;
+      reads = 0;
+      chain.calls.set(key, () => {
+        if (++reads === 1) meanwhile();
+        return order;
+      });
+    });
+
+    it("should review the newer one, never tell that the earlier one ended", async () => {
+      const s = store(listed("5"));
+      meanwhile = () => s.adopt(listed("6"));
+      const told: unknown[] = [];
+      s.subscribe(() => told.push(s.snapshot().send));
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ review: { price: 6n }, send: null, busy: false });
+      expect(told.every((send) => send === null)).toBe(true);
+    });
+
+    it("should read once when it is the same listing in another object", async () => {
+      const s = store(listed("6"));
+      meanwhile = () => s.adopt(listed("6"));
+      await s.refresh();
+      expect(s.snapshot().review).toMatchObject({ price: 6n });
+      expect(reads).toBe(1);
     });
   });
 
@@ -711,6 +788,33 @@ describe("an email account's Ethereum purchase", () => {
     });
   });
 
+  describe("when another tab learned a while ago how an unconfirmed step ended", () => {
+    const HOUR = 60 * 60 * 1000;
+    const ended = async (outcome: "success" | "reverted") => {
+      const step: SendRecord = { purchase: purchaseKey(NAME, TEST_CHAIN), step: "buy", attempt: "a1", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock - UNCONFIRMED_AFTER_MS };
+      records.write(signer.address, [step]);
+      chain.known.add(step.hash);
+      const s = store();
+      s.start();
+      await settle(s);
+      for (let i = 0; i < 20 && s.snapshot().send === null; i++) await new Promise((r) => setTimeout(r, 0));
+      expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, replaceable: false });
+      records.write(signer.address, [{ ...step, outcome, block: "100", fee: "3", settledAt: clock }]);
+      scriptCall(chain, net.nameRegistrar, registrarAbi, "available", outcome !== "success");
+      clock += 2 * HOUR;
+      await s.refresh();
+      return s.snapshot();
+    };
+
+    it("should tell that it went through, never that someone else has the NAME", async () => {
+      expect(await ended("success")).toMatchObject({ send: { kind: "complete", price: NAME_PRICE_WEI, steps: [{ step: "register", state: "confirmed", fee: 3n }] }, busy: false });
+    });
+
+    it("should tell that it was turned down, with what it cost", async () => {
+      expect(await ended("reverted")).toMatchObject({ send: { kind: "failed", reason: "reverted", steps: [{ step: "register", state: "failed", fee: 3n }] }, busy: false });
+    });
+  });
+
   describe("when the records are gone while a step is on its way", () => {
     const pending = () => {
       scriptCall(chain, MANA, ERC20_READS, "allowance", NAME_PRICE_WEI);
@@ -727,6 +831,19 @@ describe("an email account's Ethereum purchase", () => {
       await s.refresh();
       await s.confirm();
       expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, replaceable: false, busy: false, mustStayOpen: false });
+    });
+
+    it("should keep saying so while nothing can be read, and review again once it can", async () => {
+      const s = pending();
+      await s.refresh();
+      await s.confirm();
+      const calls = new Map(chain.calls);
+      chain.calls.clear();
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, review: null, busy: false });
+      for (const [key, answer] of calls) chain.calls.set(key, answer);
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ send: null, review: { steps: ["register"] }, busy: false });
     });
 
     it("should not stay on its way when the step was found in the records", async () => {
@@ -983,6 +1100,17 @@ describe("an email account's Ethereum purchase", () => {
     const s = store();
     await s.refresh();
     expect(s.snapshot()).toMatchObject({ funds: { mana: { balance: null }, eth: null }, review: null, busy: false });
+  });
+
+  it("should not confirm an earlier review once a new one can't be read", async () => {
+    const s = store();
+    await s.refresh();
+    chain.calls.clear();
+    await s.refresh();
+    expect(s.snapshot().review).toBeNull();
+    await s.confirm();
+    expect(s.snapshot().send).toBeNull();
+    expect(chain.sent).toEqual([]);
   });
 
   it("should confirm a review once", async () => {

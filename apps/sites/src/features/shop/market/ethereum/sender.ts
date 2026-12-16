@@ -33,7 +33,7 @@ import { SendLockUnavailableError, type SendLock } from "./lock";
 import { minedFloor, onChain, recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
 import { nonceFor, resolveRecords } from "./resolve";
 import type { SignerFactory } from "./thirdweb";
-import { ethereumMana, intentPurchaseKey, isUsdPegged, pairedCause, venueState } from "./venue";
+import { ethereumMana, intentPurchaseKey, isUsdPegged, pairedCause, recordToken, venueState } from "./venue";
 
 /** How long the in-app wallet may take to load, connect and sign. A signature that comes later is dropped, never sent. */
 export const SIGNER_DEADLINE_MS = 60_000;
@@ -200,7 +200,7 @@ export function createEthereumSender(deps: SenderDeps) {
       const hash = keccak256(raw);
       // The same nonce, call and fees can sign to the same bytes: then it is the same transaction, kept as one record.
       const same = all.find((r) => r.hash === hash);
-      const record: SendRecord = { purchase, step, attempt, hash, nonce, maxFee: (tx.gas * tx.maxFeePerGas).toString(), sentAt: deps.now() };
+      const record: SendRecord = { purchase, ...recordToken(intent.venue), step, attempt, hash, nonce, maxFee: (tx.gas * tx.maxFeePerGas).toString(), sentAt: deps.now() };
       const others = all.filter((r) => r !== same);
       try {
         deps.records.write(self, [...others, record]);

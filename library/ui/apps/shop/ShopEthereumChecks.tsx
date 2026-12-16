@@ -23,7 +23,9 @@ export type ShopEthereumChecksProps = {
   onBuyMana?: () => void
   /** Get ETH on Ethereum (Buy ETH). Without it a short ETH row offers nothing, and `address` says where to send some. */
   onBuyEth?: () => void
-  /** The account's address on Ethereum: where to send what is short and nothing here sells. */
+  /** What was already bought by card and is on its way: that row's button says View status, not Buy. */
+  onItsWay?: { mana?: boolean; eth?: boolean }
+  /** The account's address on Ethereum: where to send what is short, for who has it elsewhere or when nothing here sells it. */
   address?: string
   /** Read the balances and the fee again. */
   onRetry(): void
@@ -110,13 +112,14 @@ function CheckRow({ icon, label, check, buy, onRetry, focusOwner }: RowProps) {
 }
 
 /** The checks before a purchase on Ethereum, and the way on once both are ready. */
-export function ShopEthereumChecks({ subject, funds, onContinue, onBuyMana, onBuyEth, address, onRetry, onClose, returnFocusRef }: ShopEthereumChecksProps) {
+export function ShopEthereumChecks({ subject, funds, onContinue, onBuyMana, onBuyEth, onItsWay, address, onRetry, onClose, returnFocusRef }: ShopEthereumChecksProps) {
   const checks = funds === 'checking' ? null : shopEthereumChecks(funds)
   const focusOwner = useRef<string | null>(null)
-  // What is short and no button here gets more of.
-  const missing = [checks?.mana.state === 'short' && !onBuyMana ? 'MANA' : null, checks?.eth.state === 'short' && !onBuyEth ? 'ETH' : null]
-    .filter(Boolean)
-    .join(' and ')
+  const names = (mana: boolean, eth: boolean) => [mana ? 'MANA' : null, eth ? 'ETH' : null].filter(Boolean).join(' and ')
+  const short = { mana: checks?.mana.state === 'short', eth: checks?.eth.state === 'short' }
+  // What is short and no button here gets more of; and what is short at all, which can also be sent from elsewhere.
+  const missing = names(short.mana && !onBuyMana, short.eth && !onBuyEth)
+  const sendable = missing || names(short.mana && !onItsWay?.mana, short.eth && !onItsWay?.eth)
   return (
     <Modal layout="titled" title="Buy on Ethereum" onClose={onClose} returnFocusRef={returnFocusRef}>
       <div className={dialog.column} data-testid="ethereum-checks">
@@ -129,7 +132,7 @@ export function ShopEthereumChecks({ subject, funds, onContinue, onBuyMana, onBu
             icon={<ShopManaMark network="ethereum" size={24} tip={false} />}
             label="MANA on Ethereum"
             check={checks?.mana ?? null}
-            buy={onBuyMana ? { label: 'Buy MANA', onClick: onBuyMana } : undefined}
+            buy={onBuyMana ? { label: onItsWay?.mana ? 'View status' : 'Buy MANA', onClick: onBuyMana } : undefined}
             onRetry={onRetry}
             focusOwner={focusOwner}
           />
@@ -137,14 +140,14 @@ export function ShopEthereumChecks({ subject, funds, onContinue, onBuyMana, onBu
             icon={<GeneralEthereum size={24} aria-hidden="true" focusable="false" />}
             label="ETH for the network fee"
             check={checks?.eth ?? null}
-            buy={onBuyEth ? { label: 'Buy ETH', onClick: onBuyEth } : undefined}
+            buy={onBuyEth ? { label: onItsWay?.eth ? 'View status' : 'Buy ETH', onClick: onBuyEth } : undefined}
             onRetry={onRetry}
             focusOwner={focusOwner}
           />
         </ul>
-        {address && missing ? (
-          <Alert tone="info" title={`Add ${missing} to your account`}>
-            Send {missing} on Ethereum to this address, then check again.
+        {address && sendable ? (
+          <Alert tone="info" title={missing ? `Add ${missing} to your account` : `Already have ${sendable}?`}>
+            Send {missing || 'it'} on Ethereum to this address, then check again.
             <span className={styles.address}>{address}</span>
             <span className={styles.alertActions}>
               <CopyFeedback value={address} successAnnouncement="Address copied" errorAnnouncement="Could not copy the address">
