@@ -14,7 +14,7 @@ import { useProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { EvmAddress } from "@shop/model/address";
 import { chainLabel, isPolygon, nativeGasRequired, type ChainId } from "@shop/model/chain";
-import { formatMana, formatUsd, manaUsdCentsCeil, type ManaUsdRate, type ManaWei } from "@shop/model/money";
+import { formatMana, formatManaPrice, formatUsd, manaUsdCentsCeil, type ManaUsdRate, type ManaWei } from "@shop/model/money";
 import type { CreditCatalogItem } from "@catalyst-api/market/CreditCatalogItem";
 import { ReviewEndedError } from "@shop/model/review";
 import type { WalletGuidance } from "@shop/model/settlement";
@@ -22,15 +22,21 @@ import { shopPath } from "@shop/route-pages";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { fetchBidsByAsset } from "@shop/market/lib/api";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
+import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
+import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
 import { useManaRate } from "../../credits/hooks";
 import ManaGuidance from "../../wallet/ManaGuidance";
 import { parseManaInput, readManaBalance } from "../lib/mana";
+import { declined } from "../lib/tx";
 import { DEFAULT_BID_DAYS, placeBid, type BidPhase, type BidTarget } from "../purchase/bids";
+import { offerTotal, OfferTermsChangedError, readOfferTerms } from "../purchase/offerAllowance";
 import { dateInputMs, dateInputValue, manaNetwork } from "../pages/tokenActionUi";
 import { LoadFailure, NetworkNotice, shortAddr, useShopProvider, useWalletBlock, useWrite, WriteStatus } from "./kit";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 
 const DAY = 86_400_000;
+/** The account's wallets, where it buys or moves MANA. */
+const WALLETS_HREF = "/account/wallets";
 
 const PHASE_TEXT: Record<BidPhase, string> = {
   approving: "Allowing the marketplace to take the MANA if your bid is accepted…",
@@ -80,6 +86,16 @@ function priceProblem(text: string): string | undefined {
   if (/^0*\.?0*$/.test(typed)) return undefined;
   if (/^\d*\.\d{19,}$/.test(typed)) return "MANA has up to 18 decimals.";
   return "Enter a MANA amount, with a point for decimals, such as 2.5.";
+}
+
+/**
+ * MANA to two decimals, "about" it when it has more. The total rounds up and the balance down, so a total over the balance
+ * never reads as the smaller of the two.
+ */
+function roughly(wei: ManaWei, to: "up" | "down"): string {
+  const exact = formatMana(wei, { group: true });
+  const short = to === "up" ? formatManaPrice(wei) : formatMana(wei, { group: true, decimals: 2 });
+  return exact === short ? exact : `about ${short}`;
 }
 
 /** MANA in dollars at the marketplace's own rate, or none while it isn't known. */
@@ -140,6 +156,12 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
     queryFn: () => readManaBalance(chainId as ChainId, account!),
   };
   const balance = useQuery({ ...balanceRead, enabled: signs && !!account, staleTime: 30_000 });
+  // On Polygon an offer's approval covers the account's other open offers too, so they are read before it can go out.
+  const termsRead = {
+    queryKey: ["offer-terms", chainId, account],
+    queryFn: () => readOfferTerms(account!, chainId as ChainId),
+  };
+  const terms = useQuery({ ...termsRead, enabled: relayed && signs && !isOwner && !!account, staleTime: 30_000 });
   const creator = useProfile(subject.creator ?? null);
   const rate = useManaRate().data;
   const [price, setPrice] = useState("");
@@ -152,14 +174,23 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   const short = amount !== null && balance.isSuccess && balance.data < amount;
   // Only a balance read for this account and chain that covers the offer lets it go out: an unread one doesn't.
   const covered = amount !== null && balance.isSuccess && balance.data >= amount;
+  // Like the balance, terms whose last read failed don't let it out.
+  const offers = terms.isSuccess ? terms.data : null;
+  const total = covered && offers ? offerTotal(offers, amount) : null;
+  // What sending it also approves: nothing while the allowance already covers every open offer.
+  const approves = offers && total !== null && offers.allowance < total ? total : null;
+  const beyond = total !== null && balance.isSuccess && total > balance.data ? total : null;
+  const ready = covered && (!relayed || total !== null);
   // Held from the click, before the write's own state is drawn, so a second click can't start a second offer.
   const sending = useRef(false);
   const myOffersHref = `${shopPath("myItems")}?section=bids`;
   const openMyOffers = useLinkClickHandler<HTMLAnchorElement>(myOffersHref);
 
   const submit = () => {
-    if (!amount || !covered || invalidDate || write.busy || sending.current || !provider) return;
+    if (!amount || !ready || invalidDate || write.busy || sending.current || !provider) return;
     const target = subject.target;
+    // The offers, the allowance and the total on screen as the buyer sends it: the approval is for these or nothing.
+    const shown = offers;
     sending.current = true;
     const sent = write.run("Checking your MANA balance…", "Bid placed.", async (progress, review) => {
       // The balance on screen may be half a minute old, and the dialog may have been open past the expiry.
@@ -167,6 +198,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         throw new Error("We couldn't check your MANA balance. Nothing was sent.");
       });
       if (held < amount) throw new Error("You don't have enough MANA for this offer. Nothing was sent.");
+      // The warning that the open offers add up to more than the balance comes before the offer, never after it.
+      if (total !== null && beyond === null && held < total) throw new Error("Your MANA balance changed, so nothing was sent. Check the amounts and send the offer again.");
       if (!(expiresAtMs > now())) throw new Error("The expiration date has already passed. Nothing was sent.");
       if (!review.live()) throw new ReviewEndedError("This offer changed before it was signed. Nothing was sent.");
       // The wallet signs this bid and no other: the item, the MANA and the expiry confirmed here.
@@ -179,10 +212,24 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         expiresAtMs,
       });
       const bound = intentProvider(provider, confirmed, () => review.live());
-      const trade = await placeBid({ provider: bound, review, target, priceWei: amount, expiresAtMs, onPhase: (phase) => progress(PHASE_TEXT[phase]) });
+      const phases: BidPhase[] = [];
+      const onPhase = (phase: BidPhase) => {
+        phases.push(phase);
+        progress(phase === "approving" && approves !== null ? `Allowing the marketplace to take up to ${formatMana(approves, { group: true })} MANA…` : PHASE_TEXT[phase]);
+      };
+      const trade = await placeBid({ provider: bound, review, target, priceWei: amount, expiresAtMs, terms: shown, onPhase }).catch(async (e: unknown) => {
+        // The amounts on screen are read again before the buyer is told they changed.
+        if (e instanceof OfferTermsChangedError) await qc.fetchQuery({ ...termsRead, staleTime: 0 }).catch(() => {});
+        else if (relayed) void qc.invalidateQueries({ queryKey: termsRead.queryKey });
+        if (declined(e) && approves !== null && phases.includes("approving") && phases.at(-1) === "signing") {
+          throw new Error(`You declined the offer in your wallet, so it wasn't sent. The approval for ${formatMana(approves, { group: true })} MANA stays.`);
+        }
+        throw e;
+      });
       // The offer is out: the lists read again on their own, and a slow one doesn't hold the dialog.
       void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
       void qc.invalidateQueries({ queryKey: ["bids-by-address"] });
+      void qc.invalidateQueries({ queryKey: ["offer-terms"] });
       // The page under the dialog lists the offers from its own cache.
       invalidateShopQueries('["activity-offers"');
       invalidateShopQueries('["land-bids"');
@@ -235,14 +282,37 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                       >
                         We couldn&apos;t read your MANA balance, so the offer can&apos;t go out yet.
                       </Alert>
+                    ) : terms.isError ? (
+                      <Alert
+                        tone="error"
+                        control={
+                          <Button size="sm" variant="secondary" onClick={() => void terms.refetch()}>
+                            Try again
+                          </Button>
+                        }
+                      >
+                        We couldn&apos;t check your other open offers, so this one can&apos;t go out yet.
+                      </Alert>
                     ) : balance.isPending ? (
                       <p role="status">Checking your MANA balance…</p>
+                    ) : relayed && terms.isPending ? (
+                      <p role="status">Checking your other open offers…</p>
                     ) : null}
                   </>
                 ),
                 busy: write.busy,
                 amount: amount === null ? undefined : formatMana(amount, { group: true }),
-                canSend: covered && !invalidDate && !write.busy,
+                approval:
+                  offers && approves !== null && amount !== null
+                    ? {
+                        total: formatMana(approves, { group: true }),
+                        parts: offers.open > 0n ? { offer: formatMana(amount, { group: true }), others: formatMana(offers.open, { group: true }) } : undefined,
+                        contract: { name: latestOffChainMarketplace(chainId).name, href: explorerAddressUrl(chainId, offers.spender) ?? undefined },
+                        chain: chainLabel(chainId),
+                      }
+                    : undefined,
+                beyondBalance: beyond !== null && balance.isSuccess ? { total: roughly(beyond, "up"), balance: roughly(balance.data, "down"), getManaHref: WALLETS_HREF } : undefined,
+                canSend: ready && !invalidDate && !write.busy,
                 onSend: submit,
               };
 
