@@ -108,14 +108,13 @@ use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
 use crate::filecache::{FileCache, Served, Source, Supply};
-use crate::jobs::{Jobs, PeriodicCfg};
+use crate::jobs::Jobs;
 use crate::publication::{IMPOSTERS, Ledger, Outcome, PublishedStore, Record, overlapping};
 use key::{ImposterKey, parse_spec_request, parse_zip_request};
 
 pub const DEFAULT_STORE_ROOT: &str = "/var/lib/catalyst/bvimposters";
 pub const DEFAULT_STORE_MAX_BYTES: u64 = 21_474_836_480;
 pub const DEFAULT_MEM_CACHE_BYTES: u64 = 268_435_456;
-const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(600);
 pub const DEFAULT_UPSTREAM_REALM: &str = "https://realm-provider-ea.decentraland.org/main/about";
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(30);
 /// A tile zip is a few MiB at most; anything past this is not one, whether
@@ -471,9 +470,10 @@ impl State {
             .publication_dir
             .clone()
             .map(|root| {
-                PublishedStore::open(root.clone(), IMPOSTERS, ledger.clone()).with_context(|| {
-                    format!("opening the imposter publications at {}", root.display())
-                })
+                PublishedStore::open_for_serve(root.clone(), IMPOSTERS, ledger.clone())
+                    .with_context(|| {
+                        format!("opening the imposter publications at {}", root.display())
+                    })
             })
             .transpose()?;
         let store = match &published {
@@ -496,10 +496,9 @@ impl State {
                         settings.store_root.display()
                     )
                 })?;
-                let sweep = store.clone();
-                tokio::task::spawn_blocking(move || sweep.maintenance_pass())
-                    .await
-                    .context("imposter store boot sweep")?;
+                if let Err(error) = store.maintenance_pass().await {
+                    tracing::warn!(error = %format!("{error:#}"), "imposter store boot sweep failed");
+                }
                 Some(store)
             }
         };
@@ -684,8 +683,19 @@ impl State {
         }
     }
 
-    /// The sweep + eviction pass every ten minutes, after the boot pass, and
-    /// the publications' hourly staging sweep.
+    pub fn register_file_maintenance(
+        &self,
+        files: &mut crate::jobs::file_maintenance::FileMaintenance,
+    ) {
+        if let Some(published) = &self.published {
+            published.register_staging_sweep(files, "imposters-staging-sweep");
+        }
+        if let Some(store) = &self.store {
+            store.register_maintenance(files, "imposters-maintenance");
+        }
+    }
+
+    /// Start the configured baker under its existing fleet policy.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         let bakes = match &self.bake {
             Some(Baker::Files(_)) => true,
@@ -702,25 +712,6 @@ impl State {
             Some(Baker::Rows(rows)) => rows.spawn_jobs(jobs),
             None => {}
         }
-        if let Some(published) = self.published.clone() {
-            published.spawn_staging_sweep(jobs, "imposters-staging-sweep");
-        }
-        let Some(store) = self.store.clone() else {
-            return;
-        };
-        jobs.spawn_periodic(
-            "imposters-maintenance",
-            PeriodicCfg::every(MAINTENANCE_INTERVAL).after_first_interval(),
-            move |_ctx| {
-                let store = store.clone();
-                async move {
-                    tokio::task::spawn_blocking(move || store.maintenance_pass())
-                        .await
-                        .context("imposter store maintenance")?;
-                    Ok(())
-                }
-            },
-        );
     }
 }
 
