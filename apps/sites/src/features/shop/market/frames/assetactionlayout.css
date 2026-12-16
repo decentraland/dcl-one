@@ -1,16 +1,16 @@
 .assetaction {
   box-sizing: border-box;
-  padding: 0 24px 64px;
+  padding: 0 var(--dcl-space-24) var(--dcl-space-64);
 }
 
 .assetaction__page {
   max-width: 1100px;
   margin: 0 auto;
-  padding: 36px 40px 48px;
+  padding: 36px 40px var(--dcl-space-48);
 }
 
 .assetaction__back {
-  margin: 24px 0 56px;
+  margin: var(--dcl-space-24) 0 56px;
 }
 
 .assetaction__row {
@@ -30,12 +30,12 @@
 }
 
 .assetaction__title {
-  margin: 0 0 8px;
+  margin: 0 0 var(--dcl-space-8);
 }
 
 @media (max-width: 768px) {
-  .assetaction__page { padding: 24px 18px 36px; }
+  .assetaction__page { padding: var(--dcl-space-24) 18px 36px; }
   .assetaction__row { flex-direction: column; align-items: stretch; gap: 28px; }
   .assetaction__left { justify-content: center; margin-right: 0; }
-  .assetaction__back { margin: 12px 0 28px; }
+  .assetaction__back { margin: var(--dcl-space-12) 0 28px; }
 }
