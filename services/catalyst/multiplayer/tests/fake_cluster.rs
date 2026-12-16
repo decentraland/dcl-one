@@ -2300,6 +2300,15 @@ async fn lifecycle_export_requires_both_url_and_token() {
 }
 
 async fn capture_lifecycle(h: &mut Harness) -> tokio::sync::mpsc::UnboundedReceiver<Value> {
+    capture_lifecycle_with_token(h).await.0
+}
+
+async fn capture_lifecycle_with_token(
+    h: &mut Harness,
+) -> (
+    tokio::sync::mpsc::UnboundedReceiver<Value>,
+    std::path::PathBuf,
+) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1/logs", listener.local_addr().unwrap());
@@ -2332,7 +2341,7 @@ async fn capture_lifecycle(h: &mut Harness) -> tokio::sync::mpsc::UnboundedRecei
     h.second = harness_controller(h)
         .with_lifecycle_logs(Some(&url), Some(&path))
         .unwrap();
-    rx
+    (rx, path)
 }
 
 async fn next_lifecycle(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>) -> Value {
@@ -2478,6 +2487,40 @@ async fn a_normal_restart_is_informational_and_failure_can_recall_a_previous_oom
         failure["body"]["stringValue"],
         "[scene controller] Scene pod failed after a memory limit was exceeded."
     );
+}
+
+#[tokio::test]
+async fn unavailable_token_leaves_the_restart_for_a_replica_with_a_valid_token() {
+    for bad_token in [None, Some("  "), Some("bad\r\nheader"), Some("bad token")] {
+        let mut h = harness().await;
+        h.world.lock().rooms.insert("5,5".into(), vec![]);
+        h.controller.handle_event(&join(SCENE_A)).await;
+        let (mut rx, path) = capture_lifecycle_with_token(&mut h).await;
+        match bad_token {
+            None => std::fs::remove_file(&path).unwrap(),
+            Some(value) => std::fs::write(&path, value).unwrap(),
+        }
+        h.edit_pod(SCENE_A, |pod| {
+            pod["status"]["containerStatuses"][0]["restartCount"] = json!(1);
+        });
+        h.controller.reconcile().await.unwrap();
+        h.controller.drain_lifecycle().await;
+        assert!(h.world.lock().claim_results.is_empty());
+        assert!(rx.try_recv().is_err());
+
+        // The collector fixture rotates the token after every successful export.
+        std::fs::write(&path, "restored").unwrap();
+        h.second.reconcile().await.unwrap();
+        next_lifecycle(&mut rx).await;
+        h.edit_pod(SCENE_A, |pod| {
+            pod["status"]["containerStatuses"][0]["restartCount"] = json!(2);
+        });
+        h.second.reconcile().await.unwrap();
+        next_lifecycle(&mut rx).await;
+        h.second.drain_lifecycle().await;
+        assert_eq!(h.world.lock().claim_results, [200, 200]);
+        assert!(rx.try_recv().is_err());
+    }
 }
 
 #[tokio::test]

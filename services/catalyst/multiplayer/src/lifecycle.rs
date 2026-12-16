@@ -33,6 +33,27 @@ struct RestartClaim {
     counts: String,
 }
 
+// Prepare the request before claiming a restart. Token projection can be temporarily
+// unavailable during rotation. The collector verifies the signature and audience.
+async fn prepare_request(
+    client: &reqwest::Client,
+    url: &url::Url,
+    path: &std::path::Path,
+    payload: &Value,
+) -> Option<reqwest::Request> {
+    let token = tokio::fs::read_to_string(path).await.ok()?;
+    let token = token.trim();
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return None;
+    }
+    client
+        .post(url.clone())
+        .bearer_auth(token)
+        .json(payload)
+        .build()
+        .ok()
+}
+
 impl Lifecycle {
     pub(crate) fn spawn(
         url: &str,
@@ -71,6 +92,15 @@ impl Lifecycle {
                     _ = &mut stop, if !rx.is_closed() => { rx.close(); continue; }
                     report = rx.recv() => match report { Some(r) => r, None => break },
                 };
+                let Some(request) =
+                    prepare_request(&client, &url, &token_path, &report.payload).await
+                else {
+                    if let Some(claim) = report.claim {
+                        claims.lock().remove(&claim.name);
+                    }
+                    tracing::warn!("could not prepare authenticated scene lifecycle request");
+                    continue;
+                };
                 if let Some(claim) = report.claim {
                     // A concurrent write leaves the new snapshot for the next pass.
                     match tokio::time::timeout(
@@ -99,18 +129,10 @@ impl Lifecycle {
                         }
                     }
                 }
-                let Ok(token) = tokio::fs::read_to_string(&token_path).await else {
-                    tracing::warn!("could not read scene lifecycle token");
-                    continue;
-                };
-                if token.trim().is_empty()
-                    || !client
-                        .post(url.clone())
-                        .bearer_auth(token.trim())
-                        .json(&report.payload)
-                        .send()
-                        .await
-                        .is_ok_and(|r| r.status().is_success())
+                if !client
+                    .execute(request)
+                    .await
+                    .is_ok_and(|r| r.status().is_success())
                 {
                     tracing::warn!("scene lifecycle export failed");
                 }
