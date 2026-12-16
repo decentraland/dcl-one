@@ -729,7 +729,10 @@ pub fn start_failed_deployments(
         jobs.spawn_leased("failed-deployments", move |ctx| {
             let pool = pool.clone();
             async move {
-                prune(&ctx, pool, settings.prune_ttl_days).await;
+                // Lease loss can arrive while the prune is waiting for a pool slot.
+                ctx.cancel
+                    .run_until_cancelled(prune(&ctx, pool, settings.prune_ttl_days))
+                    .await;
                 Ok(())
             }
         });
@@ -1025,7 +1028,10 @@ mod tests {
             .map(|job| job.name)
             .collect();
         names.sort();
-        jobs.shutdown(Duration::from_secs(5)).await;
+        let aborted = jobs.shutdown(Duration::from_secs(5)).await;
+        if !retry_failed_enabled {
+            assert!(aborted.is_empty(), "prune did not stop on cancellation");
+        }
         names
     }
 
