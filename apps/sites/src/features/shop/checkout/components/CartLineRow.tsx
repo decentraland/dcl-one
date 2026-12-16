@@ -254,7 +254,7 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
         ) : null}
         {view?.guidance && guidance ? (
           <div className="shop-cartline__guidance">
-            <Button variant="inline" className="shop-cartline__toggle" aria-expanded={showGuidance} onClick={() => setShowGuidance((v) => !v)}>
+            <Button variant="text" size="sm" className="shop-cartline__toggle" aria-expanded={showGuidance} onClick={() => setShowGuidance((v) => !v)}>
               {showGuidance ? "Hide how to pay with MANA" : "How to pay with MANA"}
             </Button>
             {showGuidance ? (

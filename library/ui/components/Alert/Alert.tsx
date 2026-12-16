@@ -1,4 +1,5 @@
 import type { HTMLAttributes, ReactNode } from 'react'
+import { GeneralCheckCircle } from '../../foundations/icons/general'
 import styles from './Alert.module.css'
 
 export type AlertTone = 'warning' | 'error' | 'info' | 'success'
@@ -47,8 +48,8 @@ export function Alert({
       data-control={control != null ? '' : undefined}
       role={role ?? (tone === 'error' ? 'alert' : 'status')}
     >
-      {/* Figma `general/alert`, drawn as a mask in the tone's colour. */}
-      <span className={styles.icon} aria-hidden="true" />
+      {/* In the tone's colour: the check for a success, else Figma's `general/alert`, drawn as a mask. */}
+      {tone === 'success' ? <GeneralCheckCircle className={styles.check} size={20} aria-hidden="true" /> : <span className={styles.icon} aria-hidden="true" />}
       <div className={styles.content}>
         {title != null ? <p className={styles.title}>{title}</p> : null}
         <p className={styles.text}>
