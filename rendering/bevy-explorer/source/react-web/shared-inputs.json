@@ -602,6 +602,10 @@
         {
           "name": "placesApi.ts",
           "kind": "regular"
+        },
+        {
+          "name": "population.ts",
+          "kind": "regular"
         }
       ]
     },
@@ -1037,6 +1041,10 @@
         },
         {
           "name": "pointerKeys.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "population.test.ts",
           "kind": "regular"
         },
         {
@@ -6244,6 +6252,10 @@
         },
         {
           "name": "loginMusic.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "mapEventCounts.test.tsx",
           "kind": "regular"
         },
         {
@@ -13711,7 +13723,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bevy-api.ts",
-      "sha256": "6f1d3abadb59856bb7f94ecc1abe516c8f1e3336b5d3f694ca5b975269ddb359"
+      "sha256": "157e8a54e0aeec9155a3b1d839a0cb74e00d7cddaf6c18aef4d6179d1e1f2715"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bridge.ts",
@@ -13759,7 +13771,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/communities.ts",
-      "sha256": "39475b2e6b53636cb5526e4e4549a5a887e6fdf8703d66f94f70a997be530059"
+      "sha256": "c7b812a1dbf1a54d74694bb2667cd92ef485dc0ca0471342db809d89902ca92d"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/connectivity.ts",
@@ -13835,7 +13847,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/places.ts",
-      "sha256": "d280e0bf5fd6fec2d5f9440d84600aad455c7d63ca40557ea85062c66213096f"
+      "sha256": "5d3d9601e09a18572b9184e1129811ea740c22088fc8ac54905dc0648d34dc6a"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/pointer.ts",
@@ -13919,7 +13931,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/http.ts",
-      "sha256": "9b2aeda3925c6839fff753d7983214626d42533f65fd5628e439a44d81a7da2c"
+      "sha256": "4f8bd6058a4fb44bb13332a40b3bf28a5951665fafe1c912ad441fbb4a2f1133"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/identity.ts",
@@ -14099,7 +14111,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCommunities.test.ts",
-      "sha256": "641ff0cc0e3f7dddb94cb6f48f2fa50a962a77a5ac7296bc8e4e27905c7091c3"
+      "sha256": "3e50b9165dbdd78cb34ad46cc26689437f615c374fc2654df5753929ce6b4141"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeConnectivity.test.tsx",
@@ -14171,11 +14183,15 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePlaces.test.ts",
-      "sha256": "5b6206d2f815a52a02054dd682e877e4853b27c2a61049d3f37980942a7b3d0e"
+      "sha256": "b28e87810125ce09c7910805bdb668a894fdba86e52cb1cc44d9e7e1aefb93ca"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePointerPrompts.test.ts",
       "sha256": "f98c7691c5aa0a744e29408387ea56d873552f1ec83968fe737ca9df2100eed6"
+    },
+    {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePopulation.test.ts",
+      "sha256": "2b6db774f244a934fd818f1a10cbc7d7ab4425571163e35471c78f1f1968db10"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePreviewView.test.ts",
@@ -14411,7 +14427,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "sha256": "427d7e0ac2083b337fb4aba9befba6d2597460002ddf037acf0d03ad663dbc33"
+      "sha256": "54e5f592ff72133eb64a13b00dadc340933c81c6485c783857bd543b23e3886c"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vite.config.ts",
@@ -14483,6 +14499,7 @@
     "rendering/bevy-explorer/source/react-web/src/test/bridgePermissionsInForce.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgePlaces.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgePointerPrompts.test.ts",
+    "rendering/bevy-explorer/source/react-web/src/test/bridgePopulation.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgePreviewView.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeProfileReads.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeRandomizer.test.ts",
@@ -14817,7 +14834,7 @@
     },
     {
       "path": "library/explorer-core/features/lobby/lobbyApi.ts",
-      "sha256": "ba8fff2ecaf7360e80f062bd789ad11553d8a34a01bf51d8a9f845d3a06c38d6"
+      "sha256": "c975ad9140f22834adaba1743fe401cee6e4f895f1b9cdae85577bea60216d3d"
     },
     {
       "path": "library/explorer-core/features/lobby/lobbyEvents.ts",
@@ -14925,7 +14942,11 @@
     },
     {
       "path": "library/explorer-core/features/places/placesApi.ts",
-      "sha256": "7f8acb885e1715cba45ca8873851591dc3931f932aafa10fa55286e6eb8251ed"
+      "sha256": "d5e0eb2d6a6aa2d99a99c3679e5a332c37a0cc62b2515e77897bd90cfa4b67cc"
+    },
+    {
+      "path": "library/explorer-core/features/places/population.ts",
+      "sha256": "f61388a2dd161f1c7167f87558ad4d34c4cae02185d7e7c3d1cfa40ecb72f6d2"
     },
     {
       "path": "library/explorer-core/features/pointer/cursorStore.ts",
@@ -15317,7 +15338,7 @@
     },
     {
       "path": "library/explorer-core/test/places.test.ts",
-      "sha256": "eaaff31fec114062a5d94105559f893dbef786f091f578876e1c5a43e204ae59"
+      "sha256": "019996f0f73258b07966daea1afb74982ae68d6f7266ae9c0d55aa24eea5c95c"
     },
     {
       "path": "library/explorer-core/test/placesSigning.test.ts",
@@ -15326,6 +15347,10 @@
     {
       "path": "library/explorer-core/test/pointerKeys.test.ts",
       "sha256": "89e9e9a003e5e05216a8b59d21756e4715a460d57765cfdef0914eb41339b2b8"
+    },
+    {
+      "path": "library/explorer-core/test/population.test.ts",
+      "sha256": "41a49f349139fd9ab60fc1da30b7a79b2eb17f09363986b5109da14697f897d2"
     },
     {
       "path": "library/explorer-core/test/satelliteTiles.test.ts",
@@ -18045,7 +18070,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/lobby/useLobbyData.ts",
-      "sha256": "a5a93aca160920c51c5a1944b216c639975b9cdf52a87c6d7dca7d0c833a554d"
+      "sha256": "ab0fa85215ebe7868bb8b5018efbc8819b9bd5c099fd7dd87f359b5411d8e839"
     },
     {
       "path": "library/ui/apps/hud/features/login/useStoredProfile.ts",
@@ -18109,7 +18134,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/EventInfo.tsx",
-      "sha256": "4827e4a41b829acc86a3323d30d05ab7b9121dcc0ce289cf8e37aa24012550e7"
+      "sha256": "efb18644cf3495960121eb4f83b926a6b84cb456d09fab75b5b09187aa07b0d9"
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/MapPanel.module.css",
@@ -18117,7 +18142,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
-      "sha256": "205db296e290e20948952d94df354f7fea38e73cea41bc8829fed1ba58c49790"
+      "sha256": "05b0ed6aa72fe8d14f9d67d4182361af7ad6c854db70a0dfc2f13e654bc9557e"
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/RightPanel.tsx",
@@ -18129,7 +18154,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/SearchResults.tsx",
-      "sha256": "d415d5ef20836bdfcffee2a8d3eb718ba0758fb742eacc86840aa53662155acd"
+      "sha256": "c2c67c5b81a17acab2fab54a481e54144cdc161d2ca95b50ee333a178b1f9dd0"
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/ShareMenu.tsx",
@@ -18281,7 +18306,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceCard.tsx",
-      "sha256": "3f8d22d94901093e9157c38cfa1f54419c5e878a59e4f6144c3916156b5bb8bf"
+      "sha256": "4ba8843ad0a082cb8cad3da41753e740fa04247eca9aa0d32325bbaea2b5f14c"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceDetail.module.css",
@@ -18289,7 +18314,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceDetail.tsx",
-      "sha256": "088bf763735b832a1c1df6e8fc3666f946c3b4893eeddb69c1f0d34b80242799"
+      "sha256": "8ad9a5322480900880e73a649ade3d61de2113f12d106dcac0d733fa7c6c6c0b"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
@@ -19301,7 +19326,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",
-      "sha256": "25042f5d1eeabc3ecf34759b3d85ab6679141fd9374336bc6508d59dd81700b2"
+      "sha256": "979b81b509831afe8e8d8bb015d2af29400192457853da72556a2592b8c3062a"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyFriendLocations.test.tsx",
@@ -19417,7 +19442,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/placeDetail.test.tsx",
-      "sha256": "704e06ef1cd405d19753a8b5044d196e39cf444ea8b6c293c4a41808a10e1aeb"
+      "sha256": "632b848d9671886731df8f08b690c64cf76027a282de155033e830bff394fc86"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/placesBrowser.signedIn.test.tsx",
@@ -19582,6 +19607,10 @@
     {
       "path": "library/ui/apps/hud/test/loginMusic.test.tsx",
       "sha256": "09d0a44450c9f5765d4247b991b5863eaec4c3a19591a50ca659a321d5d361b4"
+    },
+    {
+      "path": "library/ui/apps/hud/test/mapEventCounts.test.tsx",
+      "sha256": "b2ca044522ed6f99d6e2dd33476694cc796ebca19128ab1ee8825b2f612b4471"
     },
     {
       "path": "library/ui/apps/hud/test/mapEventInfo.test.tsx",
@@ -21537,7 +21566,7 @@
     },
     {
       "path": "library/ui/apps/sites/jump/JumpCard.tsx",
-      "sha256": "b88131f2932754d1ddad72b79591027e5876c82f39f52aa2bd1b19c26aeda62d"
+      "sha256": "6ffde74f056277b588cd2a628b175cd920ba0d865eda5922c8153288446f344b"
     },
     {
       "path": "library/ui/apps/sites/jump/JumpEventActions.module.css",
@@ -24191,6 +24220,21 @@
     },
     {
       "from": "library/explorer-core/features/lobby/lobbyApi.ts",
+      "to": "library/explorer-core/features/places/population.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/lobby/lobbyApi.ts",
+      "to": "library/explorer-core/features/places/population.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/lobby/lobbyApi.ts",
+      "to": "library/explorer-core/features/places/population.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/lobby/lobbyApi.ts",
       "to": "library/explorer-core/lib/prefs.ts",
       "kind": "native:runtime"
     },
@@ -24641,6 +24685,21 @@
     },
     {
       "from": "library/explorer-core/features/places/placesApi.ts",
+      "to": "library/explorer-core/features/places/population.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/places/placesApi.ts",
+      "to": "library/explorer-core/features/places/population.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/places/placesApi.ts",
+      "to": "library/explorer-core/features/places/population.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/places/placesApi.ts",
       "to": "library/explorer-core/lib/shell.ts",
       "kind": "native:runtime"
     },
@@ -26470,6 +26529,51 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/explorer-core/test/population.test.ts",
+      "to": "library/explorer-core/features/lobby/lobbyApi.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/population.test.ts",
+      "to": "library/explorer-core/features/lobby/lobbyApi.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/population.test.ts",
+      "to": "library/explorer-core/features/lobby/lobbyApi.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/population.test.ts",
+      "to": "library/explorer-core/features/places/placesApi.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/population.test.ts",
+      "to": "library/explorer-core/features/places/placesApi.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/population.test.ts",
+      "to": "library/explorer-core/features/places/placesApi.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/population.test.ts",
+      "to": "library/explorer-core/features/places/population.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/population.test.ts",
+      "to": "library/explorer-core/features/places/population.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/population.test.ts",
+      "to": "library/explorer-core/features/places/population.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/explorer-core/test/satelliteTiles.test.ts",
       "to": "library/explorer-core/features/map/atlas.ts",
       "kind": "native:runtime"
@@ -66922,6 +67026,51 @@
     {
       "from": "library/ui/apps/hud/test/loginMusic.test.tsx",
       "to": "library/ui/apps/hud/features/startup/useLoginMusic.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/mapEventCounts.test.tsx",
+      "to": "library/explorer-core/test/mapFixtures.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/mapEventCounts.test.tsx",
+      "to": "library/explorer-core/test/mapFixtures.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/mapEventCounts.test.tsx",
+      "to": "library/explorer-core/test/mapFixtures.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/mapEventCounts.test.tsx",
+      "to": "library/ui/apps/hud/features/map/panel/EventInfo.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/mapEventCounts.test.tsx",
+      "to": "library/ui/apps/hud/features/map/panel/EventInfo.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/mapEventCounts.test.tsx",
+      "to": "library/ui/apps/hud/features/map/panel/EventInfo.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/mapEventCounts.test.tsx",
+      "to": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/mapEventCounts.test.tsx",
+      "to": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/mapEventCounts.test.tsx",
+      "to": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
       "kind": "test:runtime"
     },
     {
@@ -93845,6 +93994,11 @@
       "kind": "test:runtime"
     },
     {
+      "from": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/communities.ts",
+      "to": "library/explorer-core/features/places/population.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/emotes.ts",
       "to": "library/explorer-core/engine/paging.ts",
       "kind": "test:runtime"
@@ -93862,6 +94016,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/passportPreview.tsx",
       "to": "library/explorer-core/engine/protocol.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/places.ts",
+      "to": "library/explorer-core/features/places/population.ts",
       "kind": "test:runtime"
     },
     {
@@ -93892,6 +94051,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/wearables.ts",
       "to": "library/explorer-core/engine/bodyShape.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/bridge-scene/src/http.ts",
+      "to": "library/explorer-core/features/places/population.ts",
       "kind": "test:runtime"
     },
     {
@@ -95291,6 +95455,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/features/places/population.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/features/pointer/cursorStore.ts",
       "kind": "type"
     },
@@ -95787,6 +95956,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/pointerKeys.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/population.test.ts",
       "kind": "type"
     },
     {
@@ -98422,6 +98596,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/loginMusic.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/mapEventCounts.test.tsx",
       "kind": "type"
     },
     {

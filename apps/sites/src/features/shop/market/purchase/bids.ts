@@ -7,11 +7,13 @@
 // contract, accepted by sending the token to it and cancelled there. No credit, top-up or credits+MANA
 // option exists anywhere in this module.
 
+import { sameAddress } from "@shop/model/address";
 import type { ReviewToken } from "@shop/model/review";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import { parseManaWei, type ManaWei } from "@shop/model/money";
 import { LEGACY_ACCEPT_BID_ABI, LEGACY_BID, LEGACY_BID_ABI, latestOffChainMarketplace, manaToken, marketplaceForTrade } from "@shop/market/lib/contracts";
+import { ZERO_ADDRESS } from "@shop/market/lib/intentParts";
 import type { Bid } from "@shop/market/lib/api";
 import { ensureManaAllowance } from "../lib/mana";
 import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, postTrade, TRADE_ASSET, type CancelMode, type Trade } from "../lib/trades";
@@ -26,8 +28,6 @@ export type BidPhase = "approving" | "signing" | "publishing";
 export const DEFAULT_BID_DAYS = 30;
 /** On Ethereum ending an offer before its date costs a network fee, so it lasts less unless the buyer says otherwise. */
 export const DEFAULT_ETHEREUM_BID_DAYS = 7;
-
-const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 
 /** marketplace `isBidTrade`: an off-chain bid carries its trade id. */
 export function isBidTrade(bid: Bid): boolean {
@@ -98,11 +98,6 @@ export async function placeBid(opts: {
   });
 }
 
-/**
- * ACCEPT_BID: the owner sends the token and receives the bid's MANA. An off-chain bid needs the marketplace
- * approved for the collection first (once); a legacy bid is accepted by transferring the token to the Bid
- * contract with the bid id as data.
- */
 /** The offer to send isn't the one its owner confirmed. Nothing was asked of the wallet. */
 export class OfferMismatchError extends Error {
   override name = "OfferMismatchError";
@@ -116,30 +111,35 @@ export class OfferMismatchError extends Error {
  * token. The two are read apart, and the marketplace takes whatever the trade says.
  */
 function isBidsTrade(trade: Trade, bid: Bid): boolean {
-  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
   const [paid, ...morePaid] = trade.sent;
   const [given, ...moreGiven] = trade.received;
+  const price = acceptablePrice(bid);
   return (
     trade.id === bid.tradeId &&
     trade.type === "bid" &&
     trade.chainId === bid.chainId &&
-    same(trade.signer, bid.bidder) &&
+    sameAddress(trade.signer, bid.bidder) &&
     !!paid &&
     morePaid.length === 0 &&
     paid.assetType === TRADE_ASSET.ERC20 &&
-    same(paid.contractAddress, manaToken(bid.chainId).address) &&
-    parseManaWei(paid.amount) !== null &&
-    parseManaWei(paid.amount) === acceptablePrice(bid) &&
+    sameAddress(paid.contractAddress, manaToken(bid.chainId).address) &&
+    price !== null &&
+    parseManaWei(paid.amount) === price &&
     !!given &&
     moreGiven.length === 0 &&
     given.assetType === TRADE_ASSET.ERC721 &&
-    same(given.contractAddress, bid.contractAddress) &&
+    sameAddress(given.contractAddress, bid.contractAddress) &&
     given.tokenId === bid.tokenId &&
     // Without one the marketplace gives it to the signer.
-    (!given.beneficiary || same(given.beneficiary, ZERO_ADDRESS) || same(given.beneficiary, bid.bidder))
+    (!given.beneficiary || sameAddress(given.beneficiary, ZERO_ADDRESS) || sameAddress(given.beneficiary, bid.bidder))
   );
 }
 
+/**
+ * ACCEPT_BID: the owner sends the token and receives the bid's MANA. An off-chain bid needs the marketplace
+ * approved for the collection first (once); a legacy bid is accepted by transferring the token to the Bid
+ * contract with the bid id as data.
+ */
 export async function acceptBid(opts: {
   provider: Eip1193Provider;
   /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
@@ -151,14 +151,14 @@ export async function acceptBid(opts: {
   wait?: WaitOptions;
 }): Promise<string> {
   const { bid, token } = opts;
-  if (bid.contractAddress.toLowerCase() !== token.contractAddress.toLowerCase() || bid.tokenId !== token.tokenId || bid.chainId !== token.chainId) throw new OfferMismatchError();
+  if (!sameAddress(bid.contractAddress, token.contractAddress) || bid.tokenId !== token.tokenId || bid.chainId !== token.chainId) throw new OfferMismatchError();
   // Nobody can have confirmed a price that can't be read.
   if (acceptablePrice(bid) === null) throw new Error("This offer's price can't be read, so it can't be accepted. Nothing was sent.");
   if (isBidTrade(bid)) {
     const trade = await fetchTrade(bid.tradeId!);
     // Offers signed for an older marketplace are still open: that one takes the token, so that one is approved.
     const marketplace = marketplaceForTrade({ contract: trade.contract, chainId: trade.chainId });
-    if (!marketplace || marketplace.address !== bid.tradeContractAddress?.toLowerCase() || !isBidsTrade(trade, bid)) throw new OfferMismatchError();
+    if (!marketplace || !sameAddress(marketplace.address, bid.tradeContractAddress) || !isBidsTrade(trade, bid)) throw new OfferMismatchError();
     await ensureApproval({ provider: opts.provider, review: opts.review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace.address, wait: opts.wait });
     return acceptTrade({ provider: opts.provider, review: opts.review, trade, onSubmitted: opts.onSubmitted, wait: opts.wait });
   }

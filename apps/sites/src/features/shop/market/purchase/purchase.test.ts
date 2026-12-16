@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { decodeFunctionData, encodeFunctionData, type Hex } from "viem";
+import { decodeFunctionData, encodeFunctionData, getAddress, type Hex } from "viem";
 import { reviewAttempt } from "@shop/model/review";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -15,6 +15,7 @@ import { COLLECTION_V2_ABI, deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI,
 import { createBidTrade, createManaListing, createUsdPeggedListing, type Trade } from "../lib/trades";
 import { fakeChain, fakeWallet, noWait, STALL, type FakeWallet } from "../testing";
 import { archiveBid, archivedBidIds, resetArchivedBidsForTests, unarchiveBid } from "../store/archivedBids";
+import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
 import { acceptBid, cancelBid, isBidTrade, OfferMismatchError, placeBid } from "./bids";
 import { approvingOnly, offerTotal, OfferLockUnavailableError, OfferTermsChangedError, OfferUnderWayError, readOfferTerms, readOpenOffers } from "./offerAllowance";
 import { buyTradeWithMana, executeLegacyOrder, manaAllowanceFor } from "./executeOrder";
@@ -316,6 +317,22 @@ describe("bids are MANA only", () => {
     nothingSent(placed);
   });
 
+  it("leaves out the ones cancelled on the chain while the server still lists them", async () => {
+    const wallet = fakeWallet().address.toLowerCase();
+    const bids = [mine("a", 5)(wallet), mine("b", 7)(wallet)];
+    const { setShopClient } = await import("@play/shop/api");
+    setShopClient({ market: { bids: async () => ({ ok: true, data: { results: bids, total: 2 } }) } } as never);
+    const open = () => readOpenOffers({ account: wallet, chainId: CHAIN.POLYGON, spender: MARKET });
+    try {
+      expect(await open()).toBe(manaFromWhole(12));
+      markOfferCancelled(bids[0]!.tradeId!);
+      expect(await open()).toBe(manaFromWhole(7));
+    } finally {
+      resetCancelledOffersForTests();
+      setShopClient(null);
+    }
+  });
+
   it("stops asking for pages once it is out of time", async () => {
     let answer!: () => void;
     const wallet = fakeWallet().address.toLowerCase();
@@ -534,7 +551,18 @@ describe("bids are MANA only", () => {
     it("sends the offer its owner confirmed", async () => {
       const done = await accept((t) => t);
       expect(done).not.toHaveProperty("error");
-      expect(done.sends).toBe(1);
+      expect([done.sends, done.acceptedOn]).toEqual([1, [NEWEST]]);
+    });
+
+    it.each<[string, (t: Trade) => unknown]>([
+      ["names nobody to give the token to", (t) => received(t, { beneficiary: undefined })],
+      ["leaves who gets the token empty", (t) => received(t, { beneficiary: "0x0000000000000000000000000000000000000000" })],
+      ["writes its addresses with their checksum", (t) => ({ ...received(t, { contractAddress: getAddress(BOOK.collection) }), contract: getAddress(NEWEST) })],
+      ["carries the fingerprint of an Estate", (t) => received(t, { extra: `0x${"ab".repeat(32)}` })],
+    ])("sends it when the trade %s", async (_, over) => {
+      const done = await accept(over);
+      expect(done).not.toHaveProperty("error");
+      expect(done.acceptedOn).toEqual([NEWEST]);
     });
 
     it("asks about, approves and accepts on the marketplace an older offer was signed for", async () => {
