@@ -61,8 +61,8 @@ export type BuyManaPending = {
  * reads it. Across tabs and windows, the notice reads only while it holds the browser's lease on the order
  * (`claimManaFollow`), which a dialog always takes.
  * - A record whose window had already passed when the notice first saw it is read once, and again each time the tab
- *   comes back: an end shows that end, and an order that is only slow stays on its way, so nobody pays twice. After a
- *   day it is dropped quietly.
+ *   comes back: an end shows that end, and a paid order that is only slow stays on its way, so nobody pays twice. One
+ *   nobody paid, and any after a day, is dropped quietly.
  * - A hidden tab reads nothing. Coming back, it reads once even past the window (the order has most likely ended by
  *   then): an end shows that end, anything else says it stopped checking.
  * - Another tab ending the record returns the notice to its default with no dialog, and refreshes both networks'
@@ -116,7 +116,8 @@ export function useBuyManaPending(
       mayRead: () => claimManaFollow(account, order.orderId, "notice", pollMs * 2, { currency }),
       keep: (holdMs) => claimManaFollow(account, order.orderId, "notice", holdMs, { currency }),
       holds: () => holdsManaFollow(account, order.orderId, "notice", { currency }),
-      hint: () => order.hint,
+      // Nobody paid an order that still awaits it past its window: only a paid one is kept on its way.
+      hint: () => order.hint ?? (late ? "closed" : null),
       onRead: (read, outcome) => {
         if (outcome === "pending") return;
         clearPendingManaOrder(account, order.orderId, currency);

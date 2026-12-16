@@ -20,6 +20,7 @@ import { serverOffer } from "@shop/payment/fixtures";
 import { tokenAsset } from "@shop/model/asset";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import { bindBuyNowTopUp, stashBuyNowTopUp, takeBuyNowReturn } from "../credits/returns";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Route, Routes, useNavigate } from "react-router";
 import { decodeFunctionData, type Hex } from "viem";
 import { ERC20_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
@@ -36,6 +37,7 @@ import { formatMana, type ManaWei } from "@shop/model/money";
 import * as catalogFixtures from "../discovery/fixtures";
 import { storeMint, web3 } from "@shop/payment/fixtures";
 import { purchaseKey } from "../market/ethereum/venue";
+import TokenBid from "../market/pages/TokenBid";
 import { liveResolvers, purchaseTargetFor, resolveLine } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
 import type { OfferSource } from "@shop/checkout/offer-source";
 import { offerQuote, offerSettlementKey } from "@shop/model/purchase";
@@ -1524,6 +1526,38 @@ describe("latest sales and owners", () => {
     it("shows the copies on sale of an item on Ethereum where it can pay for one there", async () => {
       const shown = await tabs(1, true);
       await waitFor(() => expect(shown()).toEqual(["Listings", "Owners", "Offers"]));
+    });
+
+    /** The item's page and its offer link, `entry` under it, for an account that can pay on Ethereum. */
+    const offerPages = (chainId: number, entry = "") => {
+      onTestFinished(marketplaceOn());
+      capability.on = true;
+      onTestFinished(() => void (capability.on = false));
+      const row = { ...PRIMARY_WEARABLE, chainId, network: chainId === 1 ? "ETHEREUM" : "MATIC" };
+      const client = catalogClient("ok", { ...answers({ sales: [], owners: [] }), ...item(chainId), "/v3/catalog/items": { data: [row], total: 1 }, "/v3/catalog/unified": { data: [], total: 0 }, "/v1/bids": () => ({ results: [], total: 0 }) });
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <ShopHarness path="/shop/*" entry={`/shop/item/${COLLECTION}/${ITEM_ID}${entry}`} session="web2" client={client}>
+            <Routes>
+              <Route path="item/:contractAddress/:itemId" element={<span data-testid="item-page"><ItemDetailRoute /></span>} />
+              <Route path="item/:contractAddress/:itemId/bid" element={<TokenBid />} />
+            </Routes>
+          </ShopHarness>
+        </QueryClientProvider>,
+      );
+    };
+
+    it("leaves an offer link of an item on Polygon on the item's page", async () => {
+      offerPages(137, "/bid");
+      expect(await screen.findByTestId("item-page")).toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("opens the offer dialog from Make an offer, which says where offers on any copy are taken", async () => {
+      offerPages(1);
+      fireEvent.click(await screen.findByRole("tab", { name: "Offers" }));
+      fireEvent.click(await screen.findByTestId("activity-make-offer"));
+      expect(await screen.findByTestId("shop-item-bid-unsupported")).toBeInTheDocument();
     });
 
     it.each([

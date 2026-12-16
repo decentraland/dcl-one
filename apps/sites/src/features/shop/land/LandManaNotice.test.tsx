@@ -440,6 +440,31 @@ describe("LandManaNotice", () => {
         await waitFor(() => expect(node.reads("o-1")).toBe(2));
       });
 
+      it("keeps it when the buyer looks at its status, so nobody is offered a second purchase", async () => {
+        const node = transakNode();
+        clients.signed = node.client;
+        late();
+        show();
+        await waitFor(() => expect(node.reads("o-1")).toBe(1));
+        fireEvent.click(screen.getByRole("button", { name: "View status" }));
+        await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(1));
+        expect(screen.getByRole("heading", { name: "Your MANA is on its way!" })).toBeInTheDocument();
+        expect(readPendingManaOrder(ACCOUNT)?.orderId).toBe("o-1");
+        fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }));
+        expect(words()).toHaveTextContent("Your MANA is on its way.");
+      });
+
+      it("drops one nobody paid, with no dialog", async () => {
+        const node = transakNode((id) => nodeOrder({ id, status: "AWAITING_PAYMENT_FROM_USER" }));
+        clients.signed = node.client;
+        late();
+        show();
+        await waitFor(() => expect(readPendingManaOrder(ACCOUNT)).toBeNull());
+        expect(node.reads("o-1")).toBe(1);
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(words()).toHaveTextContent("LAND purchases require MANA.");
+      });
+
       it("forgets it without a word when the node refuses to read it", async () => {
         const node = transakNode(() => ({ status: 404, body: { error: "Not Found" } }));
         clients.signed = node.client;

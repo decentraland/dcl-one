@@ -28,6 +28,7 @@ import { invalidateAfterManaDelivered } from "@/data/lib/shop/transak";
 
 import { followTransakOrder, manaLandedOn, mergeRead, type TransakFollowHint, type TransakOrderRead } from "./followTransakOrder";
 import {
+  PENDING_KEEP_MS,
   claimManaFollow,
   clearPendingManaOrder,
   releaseManaFollow,
@@ -306,6 +307,10 @@ export default function BuyManaModal({
     if (startedRef.current?.orderId !== orderId) startedRef.current = { orderId, at: Date.now() };
     return startedRef.current.at;
   };
+  // Opened from the page on an order already past its window: only slow. It is read while the buyer watches, and its
+  // record stays, so closing this offers no second purchase.
+  const [lateOrder] = useState(() => (resume && !resume.end && Date.now() >= resume.startedAt + followMs ? resume.orderId : null));
+  const late = following !== null && following === lateOrder;
   // The order is kept from the moment it is followed, not only on close, so a reload while this dialog follows still
   // finds it; with the widget's hint, so whoever reads it next ends it the same way.
   const followNetwork = phase.kind === "status" ? phase.network : network;
@@ -321,7 +326,7 @@ export default function BuyManaModal({
       setPhase((now) => (now.kind === "status" && now.order?.id === following ? change(now) : now));
     const stop = followTransakOrder({
       orderId: following,
-      until: startedAt(following) + followMs,
+      until: startedAt(following) + (late ? PENDING_KEEP_MS : followMs),
       pollMs,
       // The buyer is watching this dialog: it always reads, and other tabs' notices hold off while it does. A read has
       // no bound here and the node's can run near a minute when Transak is slow (a timed-out call retried, a token
@@ -333,7 +338,8 @@ export default function BuyManaModal({
       // The buyer watches this dialog, so it acts on the end it read: it takes the lease back first, so a notice that
       // took a lapsed lease meanwhile finds it gone after its own read and leaves the end to this dialog.
       holds: () => claimManaFollow(account, following, "dialog", pollMs * (TRANSAK_MAX_BACKOFF_POLLS + 1), { currency }),
-      hint: () => (phaseRef.current.kind === "status" ? phaseRef.current.hint : null),
+      // Nobody paid an order that still awaits it past its window: no purchase, as for one the buyer closed.
+      hint: () => (phaseRef.current.kind === "status" ? phaseRef.current.hint : null) ?? (late ? "closed" : null),
       onRead: (order, outcome) => {
         // A closed-on order (resumed from the notice) still awaiting payment: no purchase, as when the widget closes.
         if (outcome === "none") {
@@ -365,7 +371,7 @@ export default function BuyManaModal({
       releaseManaFollow(account, following, "dialog", { currency });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `retry` only sets state
-  }, [following, account, currency, network, queryClient, pollMs, followMs]);
+  }, [following, account, currency, network, queryClient, pollMs, followMs, late]);
 
   let step: ShopBuyManaStep;
   if (phase.kind === "intro") {
