@@ -15,7 +15,7 @@ const NO_ACK: &str = "No recorded acknowledgement within 120s of reservation";
 fn destination(kind: &str) -> &'static str {
     if matches!(
         kind,
-        "sale" | "collection" | "daily_summary" | "pack_credited"
+        "sale" | "collection" | "daily_summary" | "pack_credited" | "iap_credited"
     ) {
         "activity"
     } else {

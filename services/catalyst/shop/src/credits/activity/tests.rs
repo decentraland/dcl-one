@@ -4696,7 +4696,7 @@ async fn financial_notices_keep_original_time_across_refusal_restart_and_deadlin
         .fetch_one(pool)
         .await
         .unwrap(),
-        5
+        i64::try_from(FINANCIAL.len()).unwrap()
     );
     let mut refund = event("refund", at - 3600);
     refund.kind = alerts::PACK_REVERSED.into();
@@ -5950,5 +5950,79 @@ async fn interrupted_legacy_post_and_partially_acknowledged_group_reject_handoff
             .unwrap();
     }
     task.abort();
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn apple_notices_use_wallet_time_and_never_promote_sandbox() {
+    let Some(db) = OwnDatabase::create("apple_activity").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let at = Utc::now().timestamp();
+    let live = simulated_live(at - 20);
+    let start = handoff(pool, &live, at).await.unwrap();
+    let shadow = config();
+    ledger::start(pool, false, at - 20, 0).await.unwrap();
+    for (kind, prod, key) in [
+        ("iap_credited", false, "sandbox"),
+        ("iap_credited", true, "grant"),
+        ("iap_refunded", true, "debit"),
+        ("iap_restored", true, "reversal"),
+    ] {
+        sqlx::query(
+            "INSERT INTO credits.alerts(kind,dedupe_key,payload,created_at,status,finished_at)
+            VALUES($1,$2,$3,to_timestamp($4::bigint) AT TIME ZONE 'UTC','skipped',now())",
+        )
+        .bind(kind)
+        .bind(key)
+        .bind(json!({"address":ADDRESS,"production":prod,"credits":"50","shortfall":"0"}))
+        .bind(at - 2)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    for s in [&shadow, &live] {
+        for _ in 0..2 {
+            ledger::intake(pool, s, start, at).await.unwrap();
+        }
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM credits.shop_activity WHERE live=$1 AND occurred=$2",
+        )
+        .bind(s.live)
+        .bind(at - 2)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(count, if s.live { 3 } else { 4 });
+    }
+    // Crash between card admission and acknowledging the source row. The
+    // overdue sweep must find the card by the alert ID used by intake.
+    let interrupted=sqlx::query("UPDATE credits.shop_activity_input SET processed=false WHERE live AND activity_owned AND processed")
+        .execute(pool).await.unwrap();
+    assert_eq!(interrupted.rows_affected(), 3);
+    ledger::intake(pool, &live, start, at + super::FINANCIAL_WINDOW + 1)
+        .await
+        .unwrap();
+    let acknowledged:i64=sqlx::query_scalar("SELECT count(*) FROM credits.shop_activity_input i JOIN credits.alerts a ON i.alert_id=a.id WHERE i.live AND i.processed AND a.status='skipped'")
+        .fetch_one(pool).await.unwrap();
+    assert_eq!(acknowledged, 3);
+    for (kind, destination) in [
+        ("iap_credited", "activity"),
+        ("iap_refunded", "ops"),
+        ("iap_restored", "ops"),
+    ] {
+        let mut e = event("apple", at);
+        e.kind = kind.into();
+        e.data = json!({"address":ADDRESS,"credits":"50","shortfall":"0","profile":"Alice"});
+        let card = cards::render(&live, &[e]);
+        assert_eq!(card["channel"], destination);
+        let blocks = card["blocks"].to_string();
+        assert!(
+            blocks.contains("Apple App Store") && blocks.contains("Alice") && blocks.contains("50"),
+            "{blocks}"
+        );
+        assert!(!blocks.contains("Stripe"));
+    }
     db.drop().await;
 }
