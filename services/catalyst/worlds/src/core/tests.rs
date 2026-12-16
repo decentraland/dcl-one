@@ -9114,16 +9114,18 @@ async fn owner_reconciliation_registers_only_with_a_reader() {
         None,
     ));
     for (state, enabled) in [(without_reader, false), (f.state.clone(), true)] {
-        let jobs = super::Jobs::new().with_fleet_jobs(false);
-        state.spawn_jobs(&jobs);
-        let registered = |name: &str| jobs.report().iter().any(|job| job.name == name);
-        assert_eq!(registered("worlds-owner-reconcile"), enabled);
-        assert!(registered("worlds-scene-eviction"));
-        assert!(
-            jobs.shutdown(std::time::Duration::from_secs(3))
-                .await
-                .is_empty()
-        );
+        for fleet in [false, true] {
+            let jobs = super::Jobs::new().with_fleet_jobs(fleet);
+            state.spawn_jobs(&jobs);
+            let registered = |name: &str| jobs.report().iter().any(|job| job.name == name);
+            assert_eq!(registered("worlds-owner-reconcile"), enabled);
+            assert!(registered("worlds-scene-eviction"));
+            assert!(
+                jobs.shutdown(std::time::Duration::from_secs(3))
+                    .await
+                    .is_empty()
+            );
+        }
     }
 }
 
