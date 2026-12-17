@@ -24,6 +24,9 @@ describe("lookAtName", () => {
   let owner: string | null | "down";
   let allowed: bigint | "down";
   let asked: string[];
+  /** The block each registrar read asked for, and what the node answers for the latest one when it is behind. */
+  let blocks: unknown[];
+  let behind: boolean;
   let restore: () => void;
 
   beforeEach(() => {
@@ -34,6 +37,8 @@ describe("lookAtName", () => {
     owner = null;
     allowed = "down";
     asked = [];
+    blocks = [];
+    behind = false;
     restore = setRpcTransport(async (chainId, method, params) => {
       if (method === "eth_getTransactionReceipt") return receipts[chainId] ? { status: receipts[chainId] } : null;
       if (method === "eth_getTransactionByHash") return { hash: HASH, from: BUYER, nonce: "0x7" };
@@ -42,10 +47,12 @@ describe("lookAtName", () => {
       const { to, data } = params[0] as { to: string; data: string };
       asked.push(`${chainId}:${to.toLowerCase()}`);
       if (data.startsWith(toFunctionSelector("available(string)"))) {
+        blocks.push(params[1]);
         if (owner === "down") throw new Error("the node is down");
-        return encodeFunctionResult({ abi: registrarAbi, functionName: "available", result: owner === null });
+        return encodeFunctionResult({ abi: registrarAbi, functionName: "available", result: owner === null || (behind && params[1] === "latest") });
       }
       if (data.startsWith(toFunctionSelector("ownerOf(uint256)"))) {
+        blocks.push(params[1]);
         if (owner === null || owner === "down") throw new Error("execution reverted");
         return encodeFunctionResult({ abi: registrarAbi, functionName: "ownerOf", result: owner as `0x${string}` });
       }
@@ -115,6 +122,24 @@ describe("lookAtName", () => {
     expect(await look(waits)).toBe("dropped");
     receipts = { [CHAIN.ETHEREUM]: "0x1", [CHAIN.POLYGON]: "0x1" };
     expect(await look(waits)).toBe("confirmed");
+  });
+
+  it("reads the registrar at the block the registration's nonce was counted at, so a node far behind can't make it look cancelled", async () => {
+    owner = BUYER;
+    behind = true;
+    expect(await look("registration")).toBe("waiting");
+    expect(blocks).toEqual(["latest"]);
+    blocks = [];
+    mined = 8n;
+    expect(await look("registration")).toBe("confirmed");
+    expect(blocks).toEqual(["0xf", "0xf"]);
+  });
+
+  it("reads the registrar as it is now for a payment, whose block is another chain's", async () => {
+    owner = BUYER;
+    mined = 8n;
+    expect(await look("payment")).toBe("confirmed");
+    expect(blocks).toEqual(["latest", "latest"]);
   });
 
   it("never says dropped while it can't read what it did, nor for a payment relayed for the buyer", async () => {

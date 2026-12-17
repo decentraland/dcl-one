@@ -28,17 +28,17 @@ export type NameWaitLook = {
 };
 
 /**
- * Whether the registrar names `buyer` as the NAME's owner; throws when it can't be read. A NAME nobody has is asked for
- * first: the registrar answers who owns it with a revert, as a read that failed.
+ * Whether the registrar names `buyer` as the NAME's owner, as of `block` or the latest without one; throws when it can't be
+ * read. A NAME nobody has is asked for first: the registrar answers who owns it with a revert, as a read that failed.
  */
-async function isRegisteredTo(chainId: ChainId, name: string, buyer: string): Promise<boolean> {
-  const read = (functionName: "available" | "ownerOf", args: readonly unknown[]) => readContract({ chainId, address: landNetwork(chainId).nameRegistrar, abi: registrarAbi, functionName, args });
+async function isRegisteredTo(chainId: ChainId, name: string, buyer: string, block?: bigint): Promise<boolean> {
+  const read = (functionName: "available" | "ownerOf", args: readonly unknown[]) => readContract({ chainId, address: landNetwork(chainId).nameRegistrar, abi: registrarAbi, functionName, args, block });
   if (await read("available", [name])) return false;
   return sameAddress((await read("ownerOf", [BigInt(nameTokenIdOf(name))])) as string, buyer);
 }
 
 /** How a registration on Ethereum went: the NAME is the buyer's. */
-export const lookAtRegistration = (chainId: ChainId, hash: string, name: string, buyer: string): Promise<TxLook> => lookAt(chainId, hash, () => isRegisteredTo(chainId, name, buyer));
+export const lookAtRegistration = (chainId: ChainId, hash: string, name: string, buyer: string): Promise<TxLook> => lookAt(chainId, hash, (block) => isRegisteredTo(chainId, name, buyer, block));
 
 /** One look at what the purchase waits for (`useTxWatch`), read from the Shop's node, never through the wallet. */
 export async function lookAtName({ waits, hash, name, buyer, ethChain, creditsChain, across }: NameWaitLook): Promise<TxLook> {
@@ -53,6 +53,7 @@ export async function lookAtName({ waits, hash, name, buyer, ethChain, creditsCh
     case "payment-approval":
       return lookAtReceipt(creditsChain, hash);
     case "payment":
+      // The block is the payment's chain's, and the NAME is on the other one.
       return lookAt(creditsChain, hash, () => isRegisteredTo(ethChain, name, buyer));
     case "crossing": {
       const [bridge, registered] = await Promise.all([bounded(across(), READ_TIMEOUT_MS).catch(() => null), bounded(isRegisteredTo(ethChain, name, buyer), READ_TIMEOUT_MS).catch(() => false)]);
