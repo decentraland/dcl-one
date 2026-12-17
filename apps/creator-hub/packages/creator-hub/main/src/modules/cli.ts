@@ -340,7 +340,9 @@ export async function start(path: string, opts: StartOptions): Promise<string> {
   const generation = stopGeneration(path);
 
   // A start is already underway (still booting): ride it instead of racing a
-  // second one — the sdk self-opens the client when it's ready, so there is nothing to fire.
+  // second one — it opens its client when it's ready, so there is nothing to fire.
+  // It opens with its own options and these are dropped, `useDclDevPlay` included: the editor
+  // disables Play while a preview starts, so a changed setting waits for the next press.
   // Riding one that was stopped before this call serves nothing, so start fresh after it.
   for (let pending = inflightStarts.get(path); pending; pending = inflightStarts.get(path)) {
     await pending.promise.catch(() => {});
