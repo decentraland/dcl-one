@@ -107,7 +107,8 @@ export function createServerClosing(bus: ReturnType<typeof BinaryMessageBus>) {
       const remaining = bytes.length === 13 ? view.getUint32(9, true) : deadlineMs - now
       if (remaining <= 0 || remaining > MAX_REMAINING_MS || remaining > deadlineMs) return
       const sentAt = deadlineMs - remaining
-      if (received && sentAt < received.sentAt) return
+      // After expiry a replacement server in the same room may have a slower clock.
+      if (received && active() && sentAt < received.sentAt) return
       received = { reason, deadlineMs, sentAt }
       publish({ reason, deadlineMs: now + remaining })
     },

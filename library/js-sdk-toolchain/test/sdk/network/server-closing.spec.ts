@@ -180,6 +180,21 @@ describe('server closing', () => {
     ])
   })
 
+  it('accepts a slower replacement server after expiry without reviving the previous countdown', async () => {
+    const client = await boot(false)
+    const listener = jest.fn()
+    client.onServerClosing(listener)
+    const original = payload()
+    client.receive(authority, original)
+    await client.tick()
+
+    jest.spyOn(Date, 'now').mockReturnValue(deadlineMs)
+    client.receive(authority, original)
+    client.receive(authority, payload(2, deadlineMs - 120000, 5000))
+    await client.tick()
+    expect(listener.mock.calls).toEqual([[notice], [{ ...notice, deadlineMs: deadlineMs + 5000 }]])
+  })
+
   it('ignores a delayed packet from before a replacement notice', async () => {
     const client = await boot(false)
     const listener = jest.fn()
