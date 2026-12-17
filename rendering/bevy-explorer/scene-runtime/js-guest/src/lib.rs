@@ -69,6 +69,10 @@ mod component_bytes;
 mod copies;
 mod decode;
 mod ecs;
+// how a shape is written, as the rewrite writes it
+#[allow(dead_code)]
+#[path = "../../scene_rewrite/src/grammar.rs"]
+mod grammar;
 mod input;
 mod intl;
 mod jit;

@@ -545,9 +545,6 @@ pub(crate) fn for_the_interpreter(
             (scene_js, false)
         }
     };
-    if let Some(why) = &unsupported {
-        warn!("[{hash}] {title}: the engine cannot read all that its SDK writes: {why}");
-    }
     (scene_js, relined, unsupported)
 }
 

@@ -587,18 +587,18 @@ fn carried_known(tables: &str) -> Result<Vec<carried::Known>, String> {
 /// What is put at the start of a bundle for the core to write each component the bundle's own
 /// SDK defines in the shape that SDK has it in (`codecs.rs`): the core `~system/EngineApi`
 /// offers, wrapped so that the protobuf message it is given for such a component is that
-/// message's shape, or nothing for one of `left`, which leaves the component to the bundle's own
-/// codec. Any other component (the transform, those the library itself defines) is given as it
-/// is. Where nothing offers a core, it does nothing.
+/// message's shape, or nothing for one of `left`, found in the bundle or not, which leaves the
+/// component to the bundle's own codec. Any other component (the transform, those the library
+/// itself defines) is given as it is. Where nothing offers a core, it does nothing.
 fn shaped(shapes: &BTreeMap<&str, &str>, left: &[&str]) -> String {
+    let unfound = left.iter().filter(|name| !shapes.contains_key(*name));
     let shapes = shapes
         .iter()
-        .map(|(name, shape)| {
-            if left.contains(name) {
-                format!("\"{name}\":null")
-            } else {
-                format!("\"{name}\":\"{name}:{shape}\"")
-            }
+        .map(|(name, shape)| (*name, Some(shape)))
+        .chain(unfound.map(|name| (*name, None)))
+        .map(|(name, shape)| match shape {
+            Some(shape) if !left.contains(&name) => format!("\"{name}\":\"{name}:{shape}\""),
+            _ => format!("\"{name}\":null"),
         })
         .collect::<Vec<_>>()
         .join(",");
@@ -630,10 +630,19 @@ fn refused(why: impl AsRef<str>) -> String {
 }
 
 /// What of the components a bundle defines the engine has not got, or would read as something
-/// else (`support.rs`). It does not stop the scene: it runs, rewritten or as it is, and the
-/// player is told.
+/// else (`support.rs`), in at most `MAX_UNSUPPORTED_BYTES`: it names what the bundle names. It
+/// does not stop the scene: it runs, rewritten or as it is, and the player is told.
 pub(crate) fn unsupported(shapes: &codecs::Shapes) -> Option<String> {
-    support::supported(&shapes.read, false).err()
+    const MAX_UNSUPPORTED_BYTES: usize = 1024;
+    let mut said = support::supported(&shapes.read, false).err()?;
+    if said.len() > MAX_UNSUPPORTED_BYTES {
+        let end = (0..=MAX_UNSUPPORTED_BYTES)
+            .rev()
+            .find(|&end| said.is_char_boundary(end))
+            .unwrap_or(0);
+        said.truncate(end);
+    }
+    Some(said)
 }
 
 /// The one shape of each component, for the core to write it in: an error where one could not be
@@ -1133,6 +1142,23 @@ pub(crate) fn rewritten(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // the components left to the bundle are left whether or not their codecs were found
+    #[test]
+    fn what_is_left_to_the_bundle_is_left_found_or_not() {
+        let shapes = BTreeMap::from([
+            ("PBUiText", "1:value:default:string"),
+            ("PBThing", "1:x:default:float"),
+        ]);
+        let said = shaped(&shapes, &WRITTEN_BY_THE_BUNDLE);
+        for name in WRITTEN_BY_THE_BUNDLE {
+            assert!(said.contains(&format!("\"{name}\":null")), "{name}: {said}");
+        }
+        assert!(
+            said.contains(r#""PBThing":"PBThing:1:x:default:float""#),
+            "{said}"
+        );
+    }
 
     // the hosts name the places of a profile by the source map of such a bundle
     #[test]

@@ -11,6 +11,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use crate::grammar::{self, How};
+
 /// What the engine reads each component as (`build.rs`).
 const ENGINE: &str = include_str!(concat!(env!("OUT_DIR"), "/engine_shapes.txt"));
 
@@ -33,10 +35,10 @@ const GONE_WITHOUT: [(&str, &str); 3] = [
 #[derive(Clone, Copy)]
 struct Field<'s> {
     text: &'s str,
-    number: &'s str,
+    number: u32,
     /// its name, without that of the oneof it is a member of
     name: &'s str,
-    how: &'s str,
+    how: How,
     kind: &'s str,
 }
 
@@ -55,7 +57,7 @@ impl Field<'_> {
     }
 
     fn is_a_list(&self) -> bool {
-        matches!(self.how, "repeated" | "packed")
+        self.how.is_a_list()
     }
 
     fn said(&self) -> String {
@@ -71,19 +73,18 @@ impl Field<'_> {
 /// The messages of a shape, each as its fields.
 fn messages(shape: &str) -> Vec<Vec<Field<'_>>> {
     shape
-        .split('|')
+        .split(grammar::MESSAGES)
         .map(|message| {
             message
-                .split(',')
+                .split(grammar::FIELDS)
                 .filter_map(|text| {
-                    let mut parts = text.split(':');
-                    let (number, property) = (parts.next()?, parts.next()?);
+                    let field = grammar::Field::of(text)?;
                     Some(Field {
                         text,
-                        number,
-                        name: property.rsplit('.').next()?,
-                        how: parts.next()?,
-                        kind: parts.next()?,
+                        number: field.number,
+                        name: field.property.rsplit('.').next()?,
+                        how: field.how,
+                        kind: field.kind,
                     })
                 })
                 .collect()
@@ -121,7 +122,7 @@ fn mismatch(component: &str, scene: &str, engine: &str, strict: bool) -> Option<
                     "its field {number}, `{name}`, is none of the engine's"
                 ));
             };
-            if other.how == "retired" {
+            if other.how == How::Retired {
                 continue;
             }
             if field.wire() != other.wire() || field.is_a_list() != other.is_a_list() {

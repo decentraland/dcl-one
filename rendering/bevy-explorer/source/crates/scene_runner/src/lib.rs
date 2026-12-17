@@ -1411,9 +1411,17 @@ mod unsupported_scene_tests {
             .collect::<Vec<_>>();
         assert_eq!(lines.len(), 1);
         assert!(
-            lines[0].starts_with("Somewhere may not look or work as it should"),
+            lines[0].starts_with("\"Somewhere\" may not look or work as it should"),
             "{lines:?}"
         );
+    }
+
+    #[test]
+    fn a_title_is_told_quoted_on_one_line_and_short() {
+        assert_eq!(as_told("Somewhere"), "\"Somewhere\"");
+        assert_eq!(as_told(" Some\nwhere\u{7}\t"), "\"Some where\"");
+        let long = "x".repeat(100);
+        assert_eq!(as_told(&long), format!("\"{}…\"", "x".repeat(40)));
     }
 }
 
@@ -2186,6 +2194,23 @@ fn send_scene_updates(
     updates.eligible_jobs -= 1;
 }
 
+/// A scene's title as a line of the engine's own in the chat has it: quoted, on one line, and
+/// at most `TOLD_TITLE` characters of it.
+fn as_told(title: &str) -> String {
+    const TOLD_TITLE: usize = 40;
+    let title = title
+        .split(char::is_control)
+        .filter(|part| !part.trim().is_empty())
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut told = title.chars().take(TOLD_TITLE).collect::<String>();
+    if told.len() < title.len() {
+        told.push('…');
+    }
+    format!("\"{told}\"")
+}
+
 // system to run the current active script
 fn receive_scene_updates(
     mut commands: Commands,
@@ -2288,7 +2313,7 @@ fn receive_scene_updates(
                         let timestamp = context.total_runtime;
                         context.log(SceneLogMessage {
                             timestamp,
-                            level: SceneLogLevel::SystemError,
+                            level: SceneLogLevel::SceneError,
                             message: format!(
                                 "the engine cannot read all that this scene's SDK writes: {why}"
                             ),
@@ -2296,7 +2321,7 @@ fn receive_scene_updates(
                         if told.insert(context.hash.clone()) {
                             console_lines.write(PrintConsoleLine::new(format!(
                                 "{} may not look or work as it should: this version of Decentraland doesn't support everything in the SDK it was built with.",
-                                context.title
+                                as_told(&context.title)
                             )));
                         }
                     }

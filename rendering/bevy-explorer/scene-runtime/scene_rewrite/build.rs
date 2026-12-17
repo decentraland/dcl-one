@@ -4,11 +4,17 @@
 
 use std::{collections::HashMap, env, path::PathBuf, process::Command};
 
+use grammar::How;
+
 use prost::Message;
 use prost_types::{
     field_descriptor_proto::{Label, Type},
     DescriptorProto, FieldDescriptorProto, FileDescriptorSet,
 };
+
+#[allow(dead_code)]
+#[path = "src/grammar.rs"]
+mod grammar;
 
 const COMPONENTS: &str = "decentraland.sdk.components";
 
@@ -79,11 +85,19 @@ fn shape_of(name: &str, messages: &HashMap<String, &DescriptorProto>) -> String 
             .field
             .iter()
             .map(|field| said(field, message, &mut order))
-            .chain(retired.map(|number| format!("{number}::retired:")))
+            .chain(retired.map(|number| {
+                let retired = grammar::Field {
+                    number: number as u32,
+                    property: "",
+                    how: How::Retired,
+                    kind: "",
+                };
+                retired.to_string()
+            }))
             .collect::<Vec<_>>();
-        shape.push(fields.join(","));
+        shape.push(fields.join(&grammar::FIELDS.to_string()));
     }
-    shape.join("|")
+    shape.join(&grammar::MESSAGES.to_string())
 }
 
 /// A field as a shape has it, `number:property:how:type`.
@@ -113,13 +127,25 @@ fn said(
         .oneof_index
         .filter(|_| !field.proto3_optional())
         .map(|at| message.oneof_decl[at as usize].name());
+    // proto3 packs a list of numbers unless told not to
+    let packed = !matches!(
+        field.r#type(),
+        Type::Message | Type::String | Type::Bytes | Type::Group
+    ) && field.options.as_ref().and_then(|options| options.packed) != Some(false);
     let (property, how) = match (field.label(), union) {
-        (Label::Repeated, _) => (property.to_owned(), "repeated"),
-        (_, Some(union)) => (format!("{union}.{property}"), "oneof"),
+        (Label::Repeated, _) if packed => (property.to_owned(), How::Packed),
+        (Label::Repeated, _) => (property.to_owned(), How::Repeated),
+        (_, Some(union)) => (format!("{union}.{property}"), How::Oneof),
         _ if field.proto3_optional() || field.r#type() == Type::Message => {
-            (property.to_owned(), "present")
+            (property.to_owned(), How::Present)
         }
-        _ => (property.to_owned(), "default"),
+        _ => (property.to_owned(), How::Default),
     };
-    format!("{}:{property}:{how}:{kind}", field.number())
+    let field = grammar::Field {
+        number: field.number() as u32,
+        property: &property,
+        how,
+        kind: &kind,
+    };
+    field.to_string()
 }

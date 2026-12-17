@@ -29,37 +29,10 @@ use oxc::{
 };
 
 use crate::{
+    grammar::{self, How},
     read::{Bound, Form, Found, Name},
     seams::Script,
 };
-
-/// When a field is written.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum How {
-    /// when it is not its type's default
-    Default,
-    /// when it is not `undefined`: an `optional` field, or a message
-    Present,
-    /// always: a member of a `oneof`, when it is the one the value has
-    Oneof,
-    /// once for each item of a list
-    Repeated,
-    /// a list, as one packed field, empty or not
-    Packed,
-}
-
-impl How {
-    /// As a shape has it.
-    fn said(self) -> &'static str {
-        match self {
-            How::Default => "default",
-            How::Present => "present",
-            How::Oneof => "oneof",
-            How::Repeated => "repeated",
-            How::Packed => "packed",
-        }
-    }
-}
 
 /// What a field is written as.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -540,7 +513,7 @@ impl<'a> Visit<'a> for Fields<'_> {
 /// where the core could not write it: a list of numbers one by one, which it writes packed, or
 /// a message inside itself.
 fn shape_of(codecs: &[Vec<Field>]) -> Result<String, String> {
-    if within_itself(codecs, 0, &mut vec![false; codecs.len()]) {
+    if within_itself(codecs, 0, &mut vec![Walked::Not; codecs.len()]) {
         return Err("it writes a message inside itself".to_owned());
     }
     let mut messages = Vec::new();
@@ -560,22 +533,37 @@ fn shape_of(codecs: &[Vec<Field>]) -> Result<String, String> {
                 Kind::Scalar(method) => method.clone(),
                 Kind::Message(at) => format!("#{at}"),
             };
-            said.push(format!(
-                "{}:{}:{}:{kind}",
-                field.number,
-                field.path.join("."),
-                field.how.said()
-            ));
+            let property = field.path.join(".");
+            let field = grammar::Field {
+                number: field.number,
+                property: &property,
+                how: field.how,
+                kind: &kind,
+            };
+            said.push(field.to_string());
         }
-        messages.push(said.join(","));
+        messages.push(said.join(&grammar::FIELDS.to_string()));
     }
-    Ok(messages.join("|"))
+    Ok(messages.join(&grammar::MESSAGES.to_string()))
 }
 
-/// Whether a codec calls itself, however far down; `around` says which it is called from.
-fn within_itself(codecs: &[Vec<Field>], at: usize, around: &mut Vec<bool>) -> bool {
-    if std::mem::replace(&mut around[at], true) {
-        return true;
+/// Where the walk of `within_itself` has been.
+#[derive(Clone, Copy, PartialEq)]
+enum Walked {
+    Not,
+    /// a codec the one walked is called from, however far up
+    Around,
+    /// a codec with nothing inside itself under it
+    Through,
+}
+
+/// Whether a codec calls itself, however far down. Each codec is walked through once, however
+/// many call it.
+fn within_itself(codecs: &[Vec<Field>], at: usize, walked: &mut Vec<Walked>) -> bool {
+    match walked[at] {
+        Walked::Around => return true,
+        Walked::Through => return false,
+        Walked::Not => walked[at] = Walked::Around,
     }
     let calls = codecs[at].iter().filter_map(|field| match field.kind {
         Kind::Message(called) => Some(called),
@@ -583,8 +571,10 @@ fn within_itself(codecs: &[Vec<Field>], at: usize, around: &mut Vec<bool>) -> bo
     });
     let within = calls
         .into_iter()
-        .any(|called| within_itself(codecs, called, around));
-    around[at] = false;
+        .any(|called| within_itself(codecs, called, walked));
+    if !within {
+        walked[at] = Walked::Through;
+    }
     within
 }
 
@@ -976,6 +966,26 @@ mod tests {
             let said = shape(writes).unwrap_err();
             assert!(said.starts_with("PBThing: ") && said.contains(why), "{said}");
         }
+    }
+
+    // codecs that each call the next twice, a walk of every way down would take 2^60 steps
+    #[test]
+    fn a_codec_called_many_ways_is_walked_once() {
+        let calls = |next: usize| Field {
+            number: 1,
+            path: vec!["a".to_owned()],
+            how: How::Present,
+            kind: Kind::Message(next),
+        };
+        let mut codecs = (1..60)
+            .map(|next| vec![calls(next), calls(next)])
+            .collect::<Vec<_>>();
+        codecs.push(Vec::new());
+        let walk =
+            |codecs: &[Vec<Field>]| within_itself(codecs, 0, &mut vec![Walked::Not; codecs.len()]);
+        assert!(!walk(&codecs));
+        codecs[59].push(calls(30));
+        assert!(walk(&codecs));
     }
 
     #[test]

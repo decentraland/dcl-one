@@ -11,7 +11,8 @@
 //! the order the codec writes them, `,` between; a field is `number:property:how:type`, where
 //! the property is `oneof.member` for a member of a oneof, `how` is when it is written
 //! (`default`, `present`, `oneof`, `repeated`, `packed`) and the type is the writer's method
-//! (`float`, `string` ...) or `#<message>`.
+//! (`float`, `string` ...) or `#<message>`. The rewrite's `scene_rewrite/src/grammar.rs`, which
+//! this reads shapes by, writes them so.
 
 use std::{cell::RefCell, collections::HashMap};
 
@@ -23,6 +24,8 @@ use prost_reflect::{
     },
     DescriptorPool, MessageDescriptor,
 };
+
+use crate::grammar::{self, How};
 
 const PACKAGE: &str = "shape";
 
@@ -86,12 +89,18 @@ fn message(fields: &str, count: usize, package: &str) -> Option<DescriptorProto>
     let mut made = DescriptorProto::default();
     let mut unions: Vec<String> = Vec::new();
     let mut optionals: Vec<String> = Vec::new();
-    for field in fields.split(',').filter(|field| !field.is_empty()) {
-        let [number, property, how, kind] = field.split(':').collect::<Vec<_>>()[..] else {
-            return None;
-        };
+    for field in fields
+        .split(grammar::FIELDS)
+        .filter(|field| !field.is_empty())
+    {
+        let grammar::Field {
+            number,
+            property,
+            how,
+            kind,
+        } = grammar::Field::of(field)?;
         let mut proto = FieldDescriptorProto {
-            number: Some(number.parse().ok()?),
+            number: Some(i32::try_from(number).ok()?),
             label: Some(Label::Optional as i32),
             ..FieldDescriptorProto::default()
         };
@@ -105,7 +114,7 @@ fn message(fields: &str, count: usize, package: &str) -> Option<DescriptorProto>
             None => proto.set_type(scalar(kind)?),
         }
         let name = match how {
-            "oneof" => {
+            How::Oneof => {
                 let (union, member) = property.split_once('.')?;
                 let at = match unions.iter().position(|of| of == union) {
                     Some(at) => at,
@@ -117,23 +126,23 @@ fn message(fields: &str, count: usize, package: &str) -> Option<DescriptorProto>
                 proto.oneof_index = Some(at as i32);
                 member
             }
-            "present" if !matches!(proto.r#type(), Type::Message) => {
+            How::Present if !matches!(proto.r#type(), Type::Message) => {
                 // an `optional` field: a oneof of its own, after the real ones
                 optionals.push(property.to_owned());
                 proto.proto3_optional = Some(true);
                 property
             }
-            "present" | "default" => property,
-            "repeated" | "packed" => {
+            How::Present | How::Default => property,
+            How::Repeated | How::Packed => {
                 proto.set_label(Label::Repeated);
                 // the writer packs every list of numbers, and no other
                 let numbers = !matches!(proto.r#type(), Type::Message | Type::String | Type::Bytes);
-                if numbers != (how == "packed") {
+                if numbers != (how == How::Packed) {
                     return None;
                 }
                 property
             }
-            _ => return None,
+            How::Retired => return None,
         };
         if name.is_empty() || name.contains('.') {
             return None;
@@ -197,7 +206,7 @@ fn circular(messages: &[DescriptorProto]) -> bool {
 }
 
 fn made_of(shape: &str, package: &str) -> Option<MessageDescriptor> {
-    let messages = shape.split('|').collect::<Vec<_>>();
+    let messages = shape.split(grammar::MESSAGES).collect::<Vec<_>>();
     let mut file = FileDescriptorProto {
         name: Some("shape.proto".to_owned()),
         package: Some(package.to_owned()),

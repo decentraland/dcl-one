@@ -8,6 +8,7 @@ pub mod census;
 mod codecs;
 pub mod core;
 pub mod fit;
+mod grammar;
 mod print;
 mod read;
 pub mod seams;
