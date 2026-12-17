@@ -315,10 +315,11 @@ pub async fn invalidate(conn: &mut PgConnection, net: ChainNet) -> sqlx::Result<
     Ok(())
 }
 
-/// Whether a stored collection carries another chain's URN. An earlier fold
-/// named Amoy's rows as mainnet's, and a resume renames only the collections
-/// its events touch. Mainnet's rows were never misnamed, so only a testnet
-/// pays the scan.
+/// Whether a stored collection of a testnet carries another chain's URN. A
+/// resume writes only the collections its events touch, so such rows need a
+/// rebuild. Checked on every publication rather than by clearing
+/// `projected_through` once: readers refuse a catalogue without it, and an
+/// older binary still indexing could write the rows again.
 async fn misnamed(
     conn: &mut PgConnection,
     net: ChainNet,
@@ -1342,9 +1343,9 @@ mod tests {
         ]
     }
 
-    /// Amoy rows an earlier fold named as mainnet's are rebuilt under their
-    /// own URNs by the next publication, with no event to touch them, and the
-    /// one after resumes.
+    /// Amoy rows named as mainnet's are rebuilt under their own URNs by the
+    /// next publication, with no event to touch them, and the one after
+    /// resumes.
     #[tokio::test]
     async fn an_amoy_projection_renames_rows_written_as_mainnets() {
         let Some((pool, owner)) = setup(true).await else {
@@ -1374,7 +1375,7 @@ mod tests {
     /// Mainnet's rows keep their URNs, and its projection never rebuilds
     /// over one.
     #[tokio::test]
-    async fn a_mainnet_projection_names_rows_as_before_and_resumes() {
+    async fn a_mainnet_projection_names_rows_as_mainnets_and_resumes() {
         let Some((pool, owner)) = setup(true).await else {
             return;
         };
