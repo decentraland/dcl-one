@@ -5361,10 +5361,13 @@ limit. Failure rolls back all SQL changes, including the owner's image slot.
 Unreferenced bytes are subject to normal store collection. Camera upload, review
 and deletion take transaction advisory locks in sorted key order on up to two
 distinct blob hashes. A concurrent delete checks for other references in a fresh
-statement after any wait. A rejection still withholds shared bytes.
+statement after any wait. A moderator restoring one photo cannot release a
+hash still named by a rejected photo. Drain older upload, delete and moderation
+writers before routing uploads to replicas using these locks.
 
 At startup a three-second probe of `images_ranking_pending_idx` checks for
-committed rows with `NOT ranking_published`. On a pending row, probe error or
+committed rows with `NOT ranking_published`. A transaction-local SQL timeout
+also bounds the probe on the server if the caller stops waiting. On a pending row, probe error or
 timeout, `camera-photo-ranking` retains its fleet lease and two UUID cursors.
 Each query fetches 100 pending keys before age
 classification. Recent and cold sweeps alternate while due, with a frozen
@@ -8603,7 +8606,9 @@ outbox.
 With `CREDITS_TRIAL_MODE=true`, both upload finalisation and legacy ranking repair
 also commit a terminal Credits receipt on the same connection. Shop reads
 the season at the event's `created_at` and inserts one receipt for the
-normalised owner. The outcome is `disabled` during a season and `no-season`
+normalised owner. For `photo-taken`, PostgreSQL sets this time at event
+insertion with `statement_timestamp()`, after the upload lock and storage waits.
+The payload timestamp still records the image's creation time. The outcome is `disabled` during a season and `no-season`
 otherwise. These two SQL statements run once per published photo. They
 never advance a goal or sign a grant. Failure rolls back the upload or keeps a legacy
 row pending for repair. A visibility change creates no receipt.

@@ -519,6 +519,49 @@ async fn upload_rolls_back_the_photo_and_ranking_on_receipt_failure_then_retries
 }
 
 #[tokio::test]
+async fn photo_receipt_uses_publication_time_after_upload_work() {
+    let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
+        return;
+    };
+    let owner = s.owner(&random_address());
+    let bytes = bytes::Bytes::from_static(b"photo");
+    let hash = s.hash(&hash_bytes_v1(&bytes));
+    let photo = image(&owner, &hash, &hash, true, "");
+    let mut db = s.db().clone();
+    db.attach_photo_receipt(|conn, _, event, _, created| {
+        Box::pin(async move {
+            let published: bool = sqlx::query_scalar(
+                "SELECT created_at = $2 AND created_at > transaction_timestamp()
+             FROM camera_reel.photo_events WHERE id = $1",
+            )
+            .bind(event)
+            .bind(created.and_utc())
+            .fetch_one(conn)
+            .await?;
+            assert!(published, "Credits received the publication timestamp");
+            Ok(())
+        })
+    });
+    let mut tx = db.pool().begin().await.unwrap();
+    Database::insert_image_within_limit_on(&mut tx, &photo, 500, None, None)
+        .await
+        .unwrap()
+        .unwrap();
+    s.state.storage.store(&hash, bytes).await.unwrap();
+    let after_storage: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    db.finish_upload_on(&mut tx, &photo).await.unwrap();
+    tx.commit().await.unwrap();
+    let events = events_of(&s, &owner).await;
+    assert_eq!(events.len(), 1);
+    assert!(events[0].created_at >= after_storage);
+    s.done().await;
+}
+
+#[tokio::test]
 async fn deletion_of_another_photo_waits_for_an_upload_using_the_same_hash() {
     let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
         return;

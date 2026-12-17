@@ -115,7 +115,8 @@ pub fn photo_privacy_changed(
     })
 }
 
-/// Records one event; the caller's executor is its transaction.
+/// Use publication time for Credits eligibility. The upload transaction can
+/// start before lock waits and blob storage, even in a different season.
 pub(crate) async fn record<'e>(
     executor: impl PgExecutor<'e>,
     kind: &str,
@@ -124,8 +125,8 @@ pub(crate) async fn record<'e>(
     payload: &Value,
 ) -> Result<(i64, chrono::DateTime<chrono::Utc>, String), sqlx::Error> {
     sqlx::query_as(
-        "INSERT INTO camera_reel.photo_events (kind, photo_id, user_address, payload) \
-         VALUES ($1, $2, $3, $4) RETURNING id, created_at, user_address",
+        "INSERT INTO camera_reel.photo_events (kind, photo_id, user_address, payload, created_at) \
+         VALUES ($1, $2, $3, $4, statement_timestamp()) RETURNING id, created_at, user_address",
     )
     .bind(kind)
     .bind(photo_id)

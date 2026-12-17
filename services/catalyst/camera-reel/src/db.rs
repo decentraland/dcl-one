@@ -136,6 +136,19 @@ fn hashes_of(image_hash: &str, thumbnail_hash: &str) -> Vec<String> {
     hashes
 }
 
+/// Bound publication and the startup check on the server, including when
+/// a caller times out and its query continues on the pooled connection.
+async fn cap_ranking_statement_timeout(conn: &mut sqlx::PgConnection) -> sqlx::Result<()> {
+    sqlx::query(
+        "SELECT set_config('statement_timeout','3s',true) \
+             WHERE current_setting('statement_timeout')::interval = interval '0' \
+                OR current_setting('statement_timeout')::interval > interval '3 seconds'",
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// A delete and a concurrent upload can name the same bytes through different
 /// rows. Serialize the verdict for each hash across replicas, even when there
 /// is no withheld row to lock. The following statement reads a fresh snapshot.
@@ -185,15 +198,19 @@ async fn withhold(
     .await
 }
 
-/// Inside the write's transaction, after a row is set back to ok/flagged: a
-/// non-rejected row names `hashes` again, so nothing withholds them.
+/// A moderator can clear a historical hold on a hash only when no live
+/// rejection of that image or thumbnail remains.
 async fn release(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     hashes: &[String],
 ) -> Result<Vec<String>, sqlx::Error> {
     lock_verdict(tx, hashes).await?;
     sqlx::query_scalar::<_, String>(
-        "DELETE FROM camera_reel.withheld_blobs WHERE hash = ANY($1) RETURNING hash",
+        "DELETE FROM camera_reel.withheld_blobs w \
+         WHERE w.hash = ANY($1) \
+           AND NOT EXISTS (SELECT 1 FROM camera_reel.images i \
+                           WHERE (i.image_hash=w.hash OR i.thumbnail_hash=w.hash) AND i.review_status = 'rejected') \
+         RETURNING w.hash",
     )
     .bind(hashes)
     .fetch_all(&mut **tx)
@@ -583,13 +600,7 @@ impl Database {
     ) -> Result<BlobVerdict, sqlx::Error> {
         // Upload still holds the store's shared GC lock. Bound each final
         // statement on the server even if the client disconnects.
-        sqlx::query(
-            "SELECT set_config('statement_timeout','3s',true) \
-             WHERE current_setting('statement_timeout')::interval = interval '0' \
-                OR current_setting('statement_timeout')::interval > interval '3 seconds'",
-        )
-        .execute(&mut *conn)
-        .await?;
+        cap_ranking_statement_timeout(conn).await?;
         if !self.publish_ranking_on(conn, image.id).await? {
             return Err(sqlx::Error::RowNotFound);
         }
@@ -609,11 +620,15 @@ impl Database {
     }
 
     pub(crate) async fn has_pending_rankings(&self) -> sqlx::Result<bool> {
-        sqlx::query_scalar(
+        let mut tx = self.pool.begin().await?;
+        cap_ranking_statement_timeout(&mut tx).await?;
+        let pending = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM camera_reel.images WHERE NOT ranking_published)",
         )
-        .fetch_one(&self.pool)
-        .await
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(pending)
     }
 
     /// Blob I/O finishes before this transaction. The marker, local receipt,
@@ -863,7 +878,8 @@ impl Database {
 
     /// One transaction: the moderator's verdict on the row, then its blobs'
     /// (`withheld_blobs`): `rejected` withholds them whatever else names
-    /// them, any other status releases them. `None` is "no such image".
+    /// them. A restore releases only hashes without a live rejection.
+    /// `None` is "no such image".
     pub async fn update_image_review_status(
         &self,
         id: &str,
