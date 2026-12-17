@@ -5654,14 +5654,16 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
     node.state.register_file_maintenance(&mut files);
     files.spawn(&jobs);
     flag_plan(&node.state).spawn(&node.state, &jobs);
-    assert_eq!(jobs.expiry_names(), ["opensea-cache-expiry"]);
+    assert_eq!(
+        jobs.expiry_names(),
+        ["auth-api-identity-sweep", "opensea-cache-expiry"]
+    );
     jobs.start_expiry_dispatcher();
     let names: BTreeSet<String> = jobs.report().into_iter().map(|r| r.name).collect();
     assert_eq!(
         names,
         [
             "file-maintenance",
-            "auth-api-identity-sweep",
             "auth-api-socket-push",
             "feature-flags-publish",
             "explorer-denylist-mirror",

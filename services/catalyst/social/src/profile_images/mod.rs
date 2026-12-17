@@ -323,7 +323,7 @@ impl ProfileImagesState {
     /// next.
     pub fn spawn_jobs(&self, jobs: &crate::jobs::Jobs) {
         let pool = self.pool.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_expiry(
             "profile-image-jobs-retention",
             crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(3600))
                 .with_jitter(std::time::Duration::from_secs(60)),

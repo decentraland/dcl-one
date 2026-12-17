@@ -107,9 +107,9 @@ async fn record_request_telemetry(req: Request, next: Next) -> Response {
 /// Prunes expired requests and identities and aged tombstones on an
 /// interval under the fleet lease. Every eligible owner can clean all shared
 /// rows, including deletion attempts created by a Magic-enabled API replica.
-pub fn spawn_identity_sweeper(state: &AppState, jobs: &crate::jobs::Jobs) {
+pub fn register_identity_sweeper(state: &AppState, jobs: &crate::jobs::Jobs) {
     let state = std::sync::Arc::downgrade(state);
-    jobs.spawn_periodic_leased(
+    jobs.register_expiry(
         "auth-api-identity-sweep",
         crate::jobs::PeriodicCfg::every(IDENTITY_SWEEP_INTERVAL).after_first_interval(),
         move |_ctx| {
@@ -2286,7 +2286,7 @@ mod tests {
         use std::time::Duration;
 
         let sweep_report = |jobs: &Jobs| {
-            jobs.report()
+            jobs.expiry_reports()
                 .into_iter()
                 .find(|job| job.name == "auth-api-identity-sweep")
                 .expect("registered Auth sweeper")
@@ -2306,7 +2306,8 @@ mod tests {
         let api_jobs = Jobs::with_leases(api.pool.clone(), LeaseSettings::default())
             .with_fleet_jobs(false)
             .with_first_pass_now(true);
-        spawn_identity_sweeper(&api, &api_jobs);
+        register_identity_sweeper(&api, &api_jobs);
+        api_jobs.start_expiry_dispatcher();
         tokio::time::timeout(Duration::from_secs(5), async {
             while sweep_report(&api_jobs).state != JobState::StoodDown {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -2316,7 +2317,8 @@ mod tests {
         .unwrap();
         let owner_jobs = Jobs::with_leases(owner.pool.clone(), LeaseSettings::default())
             .with_first_pass_now(true);
-        spawn_identity_sweeper(&owner, &owner_jobs);
+        register_identity_sweeper(&owner, &owner_jobs);
+        owner_jobs.start_expiry_dispatcher();
         tokio::time::timeout(Duration::from_secs(10), async {
             while sweep_report(&owner_jobs).passes == 0 {
                 tokio::time::sleep(Duration::from_millis(10)).await;

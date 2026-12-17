@@ -73,6 +73,7 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
         &land.settings,
         config.shop.shop_rentals_index_enabled,
     );
+    jobs.start_expiry_dispatcher();
     jobs.verify_lease_names().await?;
     let shutdown = crate::serve::shutdown_signal();
     tracing::info!(jobs = ?jobs.report().iter().map(|j| &j.name).collect::<Vec<_>>(), "index worker started");

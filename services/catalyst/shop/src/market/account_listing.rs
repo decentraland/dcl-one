@@ -1894,7 +1894,7 @@ pub(super) fn spawn_prune(
     jobs: &crate::jobs::Jobs,
 ) {
     let pool = state.pool.clone();
-    jobs.spawn_periodic_leased(
+    jobs.register_expiry(
         "account-listings-missing",
         crate::jobs::PeriodicCfg::every(MISSING_INTERVAL)
             .with_error_backoff(Duration::from_secs(600)),
@@ -1904,7 +1904,7 @@ pub(super) fn spawn_prune(
         },
     );
     let pool = state.pool.clone();
-    jobs.spawn_periodic_leased(
+    jobs.register_expiry(
         "account-listings-prune",
         crate::jobs::PeriodicCfg::every(PRUNE_INTERVAL)
             .with_jitter(Duration::from_secs(60))
@@ -1918,7 +1918,8 @@ pub(super) fn spawn_prune(
                 .fetch_one(&pool)
                 .await?;
                 if capturing {
-                    prune(&pool, Utc::now().naive_utc() - PRUNE_MARGIN).await?;
+                    // The separate minute handler already owns missing-set cleanup.
+                    prune_expired(&pool, Utc::now().naive_utc() - PRUNE_MARGIN).await?;
                 }
                 Ok(())
             }
@@ -1930,6 +1931,12 @@ pub(super) fn spawn_prune(
 /// it, batch by batch, each batch's keys recomputed under their identities.
 /// Also recomputes the catalogue keys of unreferenced missing entries.
 pub async fn prune(pool: &PgPool, before: NaiveDateTime) -> Result<u64> {
+    let pruned = prune_expired(pool, before).await?;
+    recompute_missing(pool).await?;
+    Ok(pruned)
+}
+
+async fn prune_expired(pool: &PgPool, before: NaiveDateTime) -> Result<u64> {
     let (mut pruned, mut batches) = (0u64, 0usize);
     loop {
         let mut tx = pool.begin().await?;
@@ -1961,7 +1968,6 @@ pub async fn prune(pool: &PgPool, before: NaiveDateTime) -> Result<u64> {
             break;
         }
     }
-    recompute_missing(pool).await?;
     Ok(pruned)
 }
 

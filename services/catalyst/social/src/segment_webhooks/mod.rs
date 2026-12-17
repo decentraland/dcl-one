@@ -71,7 +71,7 @@ impl State {
     /// rows a pass, so the table keeps up with some 280 inserts a second.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_expiry(
             "client-events-purge",
             PeriodicCfg::every(Duration::from_secs(3600))
                 .with_jitter(Duration::from_secs(60))
