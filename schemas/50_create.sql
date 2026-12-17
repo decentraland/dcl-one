@@ -609,9 +609,9 @@ CREATE INDEX images_wearable_items_idx ON camera_reel.images
 -- writes follow the upload rate. Reads: each consumer pages `id > $cursor
 -- ORDER BY id LIMIT n` (the primary key) and keeps its cursor in its own
 -- schema; the outbox holds no consumer state and rows are never updated.
--- Retention: the fleet-wide `camera-photo-events-retention` job deletes rows
--- older than 30 days in bounded batches by `created_at` (the second index),
--- so the table holds about 30 days of events. `payload` is the upstream
+-- The hourly `camera-photo-events-retention` handler deletes rows older
+-- than 30 days by `created_at` (the second index), skipping locked rows.
+-- Each pass deletes up to 100 batches of 1,000. `payload` is the upstream
 -- event body `{type, subType, key, timestamp, metadata}`; `photo_id` names
 -- an images row as a fact (no FK: the photo may be deleted later).
 CREATE TABLE camera_reel.photo_events (

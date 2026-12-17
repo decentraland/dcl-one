@@ -1,17 +1,19 @@
-// explorer-automation `PlacesTests` (5): the Places page's tabs, search, category filter and
-// dropdown. The page as these scenarios drive it: the tabs are Explore, Recent, Favorites and My
-// Places; no results counter; the search clear button shows while the field has text; the categories are chips, named
-// in lowercase and pressed while chosen; Filter & Sort opens the sort list. A card opens the
-// place's detail. Cards are buttons named by their whole text, which carries the rating ("97%");
-// the scenarios compare their names without the people count, and none clicks a card. The page
-// forgets its state when it closes, so each scenario starts from Explore, all and Most active.
+// explorer-automation `PlacesTests` (5): the Places page's sections, search, category filter and
+// dropdown. The page as these scenarios drive it: the sections are the title bar's Explore, Recent,
+// Favorites and My Places buttons; a search heads its results "Results for '<query>' (N)"; the search
+// clear button shows while the field has text; the categories are chips, named in lowercase and
+// pressed while chosen; Filter & Sort opens a menu of Trending and Most Active and a Compatible Only
+// box. A card opens the place's detail. Cards are buttons named by their whole text, which carries
+// the rating ("97%"); the scenarios compare their names without the people count, and none clicks a
+// card. The page forgets its state when it closes, so each scenario starts from Explore, all,
+// Trending and Compatible Only.
 //
 // | explorer-automation test      | Here                                                                  | Class   |
 // | TestSwitchPlacesTabs          | Explore, Favorites, My Places: the cards change instead of a "(N)" counter | Partial |
 // | TestSearchPlaces              | the query is a word of the first card read, not "Genesis Plaza". Added: Clear search and the cancel key (Escape) empty the field; a second cancel blurs it | Partial |
 // | TestOpenPlaceDetail           | not written yet: a card opens the place's detail                      | Gap     |
-// | TestFilterPlacesByCategory    | the art chip, not chip 3; the card list differs, not the first card. Added: the featured chip lists Featured cards only and turns Filter & Sort off | Partial |
-// | TestOpenPlacesFilterDropdown  | the Filter & Sort list (Most active, Most liked, Newest, Name), not Trending, Most Active and Compatible Only | Partial |
+// | TestFilterPlacesByCategory    | the art chip, not chip 3; the card list differs, not the first card   | Partial |
+// | TestOpenPlacesFilterDropdown  | the Filter & Sort menu: Trending (chosen), Most Active and Compatible Only (on) | Same    |
 import assert from 'node:assert/strict'
 import { spec, type Explorer } from '../driver/index.ts'
 import { PAGES, closePage, openWithKey } from './pages.ts'
@@ -30,10 +32,11 @@ const CLEAR = { name: 'Clear search', role: 'button' } as const
 const RESULTS = { name: 'Places results', role: 'region' } as const
 const CATEGORY = 'art'
 const ANY_CATEGORY = 'all'
-/** The chip of the curated places, each of whose cards carries the Featured ribbon. */
-const FEATURED = 'featured'
 const SORT = { name: 'Filter & Sort', role: 'button' } as const
-const SORT_OPTIONS = ['Most active', 'Most liked', 'Newest', 'Name'] as const
+/** The sort options, the first chosen as the page opens. */
+const SORT_OPTIONS = ['Trending', 'Most Active'] as const
+/** The view box, on as the page opens. */
+const COMPATIBLE = { name: 'Compatible Only', role: 'menuitemcheckbox' } as const
 
 /** A card without its people count. Its name is `[n] [Featured] <title> [<creator>] <rating>%
  *  [<coordinates>]`, and the count changes while nothing is reloading. */
@@ -76,12 +79,12 @@ scenario('the Explore, Favorites and My Places tabs switch the results', async (
   const explore = await waitForCards(explorer, 'the Explore places to load')
 
   for (const tab of ['Favorites', 'My Places']) {
-    await explorer.hud.click({ name: tab, role: 'tab' })
+    await explorer.hud.click({ name: tab, role: 'button' })
     const cards = await loadedCards(explorer)
     assert.ok(!sameList(cards, explore), `${tab} should list other places than Explore`)
   }
 
-  await explorer.hud.click({ name: 'Explore', role: 'tab' })
+  await explorer.hud.click({ name: 'Explore', role: 'button' })
   await waitForCards(explorer, 'the Explore places to return')
   await closePage(explorer, 'places')
 })
@@ -156,30 +159,26 @@ scenario('choosing a category reloads the cards and all restores them', async ({
   await explorer.hud.click({ name: ANY_CATEGORY, role: 'button' })
   const restored = await waitForCards(explorer, 'the places after the all chip was chosen')
   assert.ok(!sameList(restored, category), 'The all chip should bring the places back')
-
-  // the curated places come in their own order, so sorting is off while their chip is chosen
-  await explorer.hud.click({ name: FEATURED, role: 'button' })
-  const featured = await loadedCards(explorer)
-  const others = featured.filter((card) => !card.startsWith('Featured '))
-  assert.deepEqual(others, [], 'The featured chip should list only places that carry the Featured ribbon')
-  assert.equal((await explorer.hud.get(SORT)).disabled, true, 'Filter & Sort should be off while the featured chip is chosen')
-  await explorer.hud.click({ name: ANY_CATEGORY, role: 'button' })
-  await waitForCards(explorer, 'the places after the featured chip was left')
-  assert.equal((await explorer.hud.get(SORT)).disabled, false, 'Filter & Sort should be back with the all chip')
   await closePage(explorer, 'places')
 })
 
-scenario('Filter & Sort lists the sort options and Escape closes the list', async ({ explorer }) => {
+scenario('Filter & Sort lists the sort options and Compatible Only, and Escape closes the menu', async ({ explorer }) => {
   await openWithKey(explorer, 'places')
   await explorer.hud.click(SORT)
-  for (const option of SORT_OPTIONS) {
-    await explorer.hud.wait({ name: option, role: 'option' }, { timeoutMs: TEXT_TIMEOUT_MS })
+  for (const [index, option] of SORT_OPTIONS.entries()) {
+    await explorer.hud.wait({ name: option, role: 'menuitemradio' }, { timeoutMs: TEXT_TIMEOUT_MS })
+    const shown = await explorer.hud.get({ name: option, role: 'menuitemradio' })
+    assert.equal(shown.checked, index === 0, `${option} should ${index === 0 ? '' : 'not '}be the chosen sort as the page opens`)
   }
+  await explorer.hud.wait(COMPATIBLE, { timeoutMs: TEXT_TIMEOUT_MS })
+  const compatible = await explorer.hud.get(COMPATIBLE)
+  assert.equal(compatible.checked, true, 'Compatible Only should be on as the page opens')
 
   await explorer.escape()
   for (const option of SORT_OPTIONS) {
-    await explorer.hud.waitHidden({ name: option, role: 'option' }, TEXT_TIMEOUT_MS)
+    await explorer.hud.waitHidden({ name: option, role: 'menuitemradio' }, TEXT_TIMEOUT_MS)
   }
+  await explorer.hud.waitHidden(COMPATIBLE, TEXT_TIMEOUT_MS)
   assert.ok(await explorer.hud.isVisible(SORT), 'Escape should close the list and keep Filter & Sort')
   assert.ok(await explorer.hud.isVisible(PAGES.places.marker), 'Escape should close only the dropdown, not the page')
   await closePage(explorer, 'places')

@@ -58,6 +58,24 @@ describe('Table', () => {
     })
   })
 
+  describe('when a row has more to show', () => {
+    it('should draw it across every column right under that row, and nothing under the others', () => {
+      render(
+        <Table
+          label="Sellers"
+          columns={columns}
+          rows={people}
+          rowKey={(row) => row.id}
+          rowDetail={(row) => (row.id === 'a' ? <p>Ada sold 3 hats</p> : null)}
+          empty="None"
+        />
+      )
+      const rows = screen.getAllByRole('row').slice(1)
+      expect(rows.map((row) => row.textContent)).toEqual(['Ada3', 'Ada sold 3 hats', 'Bo7'])
+      expect(within(rows[1]!).getByRole('cell')).toHaveAttribute('colspan', '2')
+    })
+  })
+
   describe('when it has no rows', () => {
     it('should show the empty content in one cell across every column', () => {
       render(<Table label="Sellers" columns={columns} rows={[]} rowKey={(row) => row.id} empty="No sellers yet" />)

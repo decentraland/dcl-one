@@ -16,7 +16,7 @@ import { CENTS_PER_CREDIT, formatMana, formatUsd, parseManaWei, usdCents } from 
 import { shopPath } from "@shop/route-pages";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { ChainId } from "@shop/model/chain";
-import { primaryListingUses, usdCentsToUsdWei } from "../../market/lib/trades";
+import { primaryListingUses, randomSalt, usdCentsToUsdWei } from "../../market/lib/trades";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { LoadFailure, Loading, useShopProvider, useWalletBlock, writeFailureText } from "../../market/components/kit";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
@@ -83,7 +83,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
     for (const item of chosen) {
       const price = priceOf(item)!;
       const moving = { id: item.oldTradeId, name: item.name, contractAddress: item.contractAddress, itemId: item.itemId ?? "" };
-      const attempt = crypto.randomUUID();
+      const attempt = randomSalt();
       setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "working", phase: "Starting" } }));
       try {
         // One listing per item, as confirmed here: every unit left, at this price, paid to this account.

@@ -11,7 +11,7 @@ import { fetchShopTopCreators } from "@shop/discovery/api";
 import { t } from "@shop/discovery/intl";
 import { railGeometry, railPageFromGeometry, scrollRailToPage } from "@web-core/pagedRail";
 import { avatarBackgroundColor, selectTopCreators, type CreatorProfile, type TopCreator } from "../lib/topCreators";
-import { NavArrow, PaginationDots, useShopQuery } from "@dcl/one-ui";
+import { NavArrow, PaginationDots, Skeleton, useShopQuery } from "@dcl/one-ui";
 import "./rail.css";
 import "./topcreators.css";
 import { shopReads } from "@/data/lib/shop/reads";
@@ -83,14 +83,14 @@ function CreatorCard({ creator }: { creator: TopCreator }) {
 function SkeletonCard() {
   return (
     <span className="shop-creator-card shop-creator-card--skeleton" aria-hidden data-testid="top-creator-skeleton">
-      <span className="shop-creator-card__avatar skeleton" />
+      <Skeleton tone="neutral" className="shop-creator-card__avatar" />
       <span className="shop-creator-card__panel" data-skeleton>
-        <span className="shop-creator-card__sk-name skeleton" />
+        <Skeleton tone="neutral" className="shop-creator-card__sk-name" />
         <span className="shop-creator-card__sk-desc">
-          <span className="skeleton" />
-          <span className="skeleton" data-short />
+          <Skeleton tone="neutral" />
+          <Skeleton tone="neutral" data-short />
         </span>
-        <span className="shop-creator-card__sk-cta skeleton" />
+        <Skeleton tone="neutral" className="shop-creator-card__sk-cta" />
       </span>
     </span>
   );
