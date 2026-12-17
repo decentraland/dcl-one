@@ -28,6 +28,11 @@ export type MarkAsFavoriteProps = Omit<
    */
   blocked?: boolean
   /**
+   * The heart can't be pressed for now, while a purchase runs, say: it keeps the focus and the state it shows, and a press
+   * does nothing. For an item that can never be favorited, use `blocked`.
+   */
+  'aria-disabled'?: ButtonHTMLAttributes<HTMLButtonElement>['aria-disabled']
+  /**
    * A request is running: `aria-busy` and `aria-disabled`, a press does nothing, and it keeps the focus and the state it
    * shows, so a keyboard user hears the new state when the caller updates `selected`.
    */
@@ -43,13 +48,14 @@ export function MarkAsFavorite({
   viewport = 'desktop',
   blocked = false,
   busy = false,
+  'aria-disabled': ariaDisabled,
   className,
   type = 'button',
   onClick,
   ...rest
 }: MarkAsFavoriteProps) {
   const px = glyphSize[size]
-  const inert = blocked || busy
+  const inert = blocked || busy || ariaDisabled === true || ariaDisabled === 'true'
   return (
     <button
       {...rest}

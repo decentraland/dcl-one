@@ -18,7 +18,9 @@
       "under_review": "Under review ({count})",
       "rejected": "Needs fixes ({count})",
       "disabled": "Paused ({count})",
-      "linked": "Linked ({count})"
+      "linked": "Linked ({count})",
+      "all_uncounted": "All",
+      "linked_uncounted": "Linked"
     },
     "view_mode": "View mode",
     "view_grid": "Grid view",
@@ -57,6 +59,10 @@
       "retry": "Try again"
     },
     "new_linked_collection": "New linked collection",
+    "linked_unavailable": {
+      "title": "Linked collections can't be loaded right now",
+      "description": "Please try again in a few minutes."
+    },
     "linked_empty": {
       "title": "Link your first NFT collection",
       "description": "Linked collections turn the tokens of an NFT contract you manage into wearables their holders can use in Decentraland.",

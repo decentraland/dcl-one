@@ -52,6 +52,9 @@ const CONFIRMATION_POINTS: Record<string, { binds: string }> = {
   [`${SHOP}/seller/components/PrimaryListModal.tsx`]: { binds: `${SHOP}/seller/components/PrimaryListModal.tsx` },
   [`${SHOP}/seller/components/ImportListings.tsx`]: { binds: `${SHOP}/seller/components/ImportListings.tsx` },
   [`${SHOP}/market/components/OfferDialog.tsx`]: { binds: `${SHOP}/market/components/OfferDialog.tsx` },
+  // An email account's offer on Ethereum: the token, the MANA and the date of the form it was sent from, which can't change
+  // while it goes out, and an Estate's fingerprint as just read for the parcels on the page.
+  [`${SHOP}/market/components/EthereumOffer.tsx`]: { binds: `${SHOP}/market/components/EthereumOffer.tsx` },
   [`${SHOP}/market/pages/TokenTransfer.tsx`]: { binds: `${SHOP}/market/pages/TokenTransfer.tsx` },
   [`${SITES}/data/lib/creators/sales.ts`]: { binds: `${SITES}/features/creators/hooks/useSales.ts` },
   ["apps/bevy-explorer/src/play/shell/gift/guard.ts"]: { binds: "apps/bevy-explorer/src/play/shell/gift/guard.ts" },
@@ -80,16 +83,26 @@ const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[]
     users: [`${SHOP}/seller/components/PrimaryListModal.tsx`, `${SHOP}/seller/lib/import.ts`],
   },
   { name: "importListing", definedIn: `${SHOP}/seller/lib/import.ts`, users: [`${SHOP}/seller/components/ImportListings.tsx`] },
-  { name: "createBidTrade", definedIn: `${SHOP}/market/lib/trades.ts`, users: [`${SHOP}/market/purchase/bids.ts`] },
+  { name: "createBidTrade", definedIn: `${SHOP}/market/lib/trades.ts`, users: [`${SHOP}/market/components/EthereumOffer.tsx`, `${SHOP}/market/purchase/bids.ts`] },
   { name: "placeBid", definedIn: `${SHOP}/market/purchase/bids.ts`, users: [`${SHOP}/market/components/OfferDialog.tsx`] },
   { name: "transferItem", definedIn: `${SHOP}/market/purchase/transfer.ts`, users: [`${SHOP}/market/pages/TokenTransfer.tsx`] },
   { name: "tradeSigner", definedIn: `${SITES}/data/lib/creators/trades.ts`, users: [`${SITES}/features/creators/hooks/useSales.ts`] },
   { name: "sellItem", definedIn: `${SITES}/data/lib/creators/sales.ts`, users: [`${SITES}/features/creators/hooks/useSales.ts`] },
   { name: "updatePrice", definedIn: `${SITES}/data/lib/creators/sales.ts`, users: [`${SITES}/features/creators/hooks/useSales.ts`] },
   { name: "guardedGiftProvider", definedIn: "apps/bevy-explorer/src/play/shell/gift/guard.ts", users: ["apps/bevy-explorer/src/play/shell/gift/gifting.ts"] },
-  // Its `confirm` and `confirmFee` send an email account's purchase with no wallet window: only the dialog that shows the
-  // review may call them.
-  { name: "useEthereumPurchase", definedIn: `${SHOP}/market/ethereum/useEthereumPurchase.ts`, users: [`${SHOP}/detail/components/EthereumPay.tsx`] },
+  // Its `confirm` and `confirmFee` send from an email account with no wallet window: only the dialog that shows what is sent
+  // and its fee may call them. They are a purchase's, an offer's (its approval), an offer's cancel, and the approval of the
+  // open offers again.
+  {
+    name: "useEthereumPurchase",
+    definedIn: `${SHOP}/market/ethereum/useEthereumPurchase.ts`,
+    users: [
+      `${SHOP}/detail/components/EthereumPay.tsx`,
+      `${SHOP}/market/components/CancelEthereumOffer.tsx`,
+      `${SHOP}/market/components/EthereumOffer.tsx`,
+      `${SHOP}/market/components/OffersApproval.tsx`,
+    ],
+  },
   // The calls that buy, and the useCredits around them. `encodeUseCredits` is the cart's (encoding.ts) and the NAME's
   // (names.ts); the checkout's fakes decode what the demo relays.
   { name: "wrapInUseCredits", definedIn: `${RAILS}/encoding.ts`, users: [] },
@@ -146,6 +159,10 @@ describe("signing intents", () => {
     expect(users("createEthereumSender", `${SHOP}/market/ethereum/sender.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
     // Only the web Shop's host hands the in-app wallet a sender: the in-world Shop, /play and the creators' pages don't.
     expect(users("defaultEthereumSend", `${SHOP}/market/ethereum/defaultSender.ts`)).toEqual([`${SITES}/routes/shop/host.tsx`]);
+    // The same for the one thing that wallet signs on Ethereum, an offer.
+    expect(users("createOfferSigner", `${SHOP}/market/ethereum/offerSigner.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
+    expect(users("defaultEthereumOffer", `${SHOP}/market/ethereum/defaultSender.ts`)).toEqual([`${SITES}/routes/shop/host.tsx`]);
+    expect(users("signWithInAppSession", `${SITES}/data/lib/auth/typed-data.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
     expect(users("thirdwebSigner", `${SHOP}/market/ethereum/thirdweb.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
   });
 

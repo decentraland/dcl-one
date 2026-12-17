@@ -45,7 +45,7 @@ describe("tradeFault", () => {
 
 describe("readsAgainOnOpen", () => {
   const read = { mana: { needed: 1n, balance: 1n }, eth: null };
-  const review = { spender: "the Marketplace", price: 1n, approve: null, fee: { likely: 1n, max: 1n }, steps: ["buy"] as const };
+  const review = { allowanceLeft: null, spender: "the Marketplace", price: 1n, approve: null, fee: { likely: 1n, max: 1n }, steps: ["buy"] as const };
   const view = { funds: "checking" as const, review: null, send: null, tryAgain: null };
   const send = (kind: ShopEthereumSendState["kind"]) => ({ kind }) as ShopEthereumSendState;
 

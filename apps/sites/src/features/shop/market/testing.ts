@@ -6,8 +6,11 @@ import { decodeFunctionData, encodeFunctionResult, type Abi, type Hex } from "vi
 import { privateKeyToAccount } from "viem/accounts";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
+import { noteSent } from "@shop/market/lib/sent";
 import { createShopClient, type ShopClient } from "@shop/api/shop";
 import type { ChainId } from "@shop/model/chain";
+import type { Bid } from "@shop/market/lib/api";
+import { LEGACY_BID, LEGACY_BID_ABI } from "@shop/market/lib/contracts";
 import { setRpcTransport } from "./lib/rpc";
 
 export const TEST_KEY: Hex = "0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318";
@@ -78,6 +81,22 @@ export const STALL = Symbol("stall");
 
 export type ContractStub = { abi: Abi; answer: (functionName: string, args: readonly unknown[]) => unknown };
 
+/** The Bid contract holding a legacy `bid` as its row says, or as `held` changes it. */
+export function legacyBidStub(bid: Bid, held: { id?: string; bidder?: string; price?: bigint; expiresAt?: bigint } = {}): Record<string, ContractStub> {
+  return {
+    [LEGACY_BID[bid.chainId]!.address]: {
+      abi: LEGACY_BID_ABI,
+      answer: (fn, args) => {
+        const asked = args.map((a) => String(a).toLowerCase()).join();
+        if (fn === "bidIndexByBidId" && asked === bid.blockchainId) return 3n;
+        // Only the bid's own token, at the index its id has.
+        if (fn !== "getBidByToken" || asked !== `${bid.contractAddress.toLowerCase()},${bid.tokenId},3`) throw new Error(`the Bid contract holds nothing for ${fn}(${asked})`);
+        return [held.id ?? bid.blockchainId, held.bidder ?? bid.bidder, held.price ?? BigInt(bid.price), held.expiresAt ?? BigInt(Math.floor(bid.expiresAt / 1000))];
+      },
+    },
+  };
+}
+
 /**
  * Installs an in-memory JSON-RPC: `eth_call` is decoded against the stubbed contract's ABI and answered
  * by `answer`; receipts are successful unless listed in `reverted` or `pending`. Returns the restore.
@@ -88,9 +107,15 @@ export function fakeChain(opts: {
   pending?: Set<string>;
   /** Receipts whose read never answers (a stalled RPC). */
   stalled?: Set<string>;
+  /** The nonce of each transaction the page sent, by hash, and how many its sender has mined as of a block (the newest is 100). */
+  nonces?: Map<string, number>;
+  sender?: string;
+  mined?: (block: number) => number;
   calls?: { chainId: ChainId; method: string; params: unknown[] }[];
 }): () => void {
   const contracts = Object.fromEntries(Object.entries(opts.contracts ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
+  const sender = opts.sender ?? "0x00000000000000000000000000000000000000aa";
+  for (const hash of opts.nonces?.keys() ?? []) noteSent(hash, sender);
   return setRpcTransport(async (chainId, method, params) => {
     opts.calls?.push({ chainId, method, params });
     if (method === "eth_call") {
@@ -108,6 +133,13 @@ export function fakeChain(opts: {
       if (opts.pending?.has(hash)) return null;
       return { status: opts.reverted?.has(hash) ? "0x0" : "0x1", transactionHash: hash };
     }
+    if (method === "eth_getTransactionByHash" && opts.nonces) {
+      const [hash] = params as [string];
+      const nonce = opts.nonces.get(hash);
+      return nonce === undefined ? null : { hash, from: sender, nonce: `0x${nonce.toString(16)}` };
+    }
+    if (method === "eth_blockNumber") return "0x64";
+    if (method === "eth_getTransactionCount" && opts.mined) return `0x${opts.mined(Number((params as [string, string])[1])).toString(16)}`;
     throw new Error(`unsupported ${method}`);
   });
 }

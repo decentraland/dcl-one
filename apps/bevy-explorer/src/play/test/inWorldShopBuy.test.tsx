@@ -25,6 +25,8 @@ vi.mock('@explorer-core/lib/shell', () => ({
 import InWorldShop, { type InWorldShopProps } from '@dcl/one-ui/apps/shop/InWorldShop'
 import shopStyles from '@dcl/one-ui/apps/shop/InWorldShop.module.css'
 import { primeRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
+import { ManaPill } from '@dcl/one-ui/apps/shop/ui'
+import type { ManaWei } from '@shop/model/money'
 import { LEGACY_SHOP_BUSY_MESSAGE, SHOP_EVENT, shopBusy } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { openItemPurchase, type SceneShell } from '@dcl/one-ui/apps/shop/scenePurchase'
 import type { Wearable } from '@explorer-core/engine/protocol'
@@ -315,6 +317,17 @@ describe('buying in the in-world Shop', () => {
     const lands = await screen.findByRole('status', { name: 'Ethereum MANA balance: 1,234.56' })
     expect(lands.querySelector('[data-network]')?.getAttribute('data-network')).toBe('ethereum')
     expect(screen.queryByRole('status', { name: /^MANA balance/ })).toBeNull()
+  })
+
+  it('draws a long MANA balance short over the lobby, with the whole of it on hover and for a reader', () => {
+    const mana = (cents: bigint): ManaWei => (cents * 10n ** 16n) as ManaWei
+    const view = render(<ManaPill mana={mana(12_345_667n)} short />)
+    const pill = screen.getByRole('status', { name: 'MANA balance: 123,456.67' })
+    expect(pill).toHaveTextContent(/^123.45K$/)
+    expect(pill).toHaveAttribute('title', '123,456.67 MANA')
+    view.rerender(<ManaPill mana={mana(12_345_667n)} />)
+    expect(pill).toHaveTextContent(/^123,456.67$/)
+    expect(pill).not.toHaveAttribute('title')
   })
 
   it('keeps the Polygon MANA beside the NAMEs and the Lands while no Ethereum MANA is read (a self-custody wallet whose Ethereum read failed)', async () => {

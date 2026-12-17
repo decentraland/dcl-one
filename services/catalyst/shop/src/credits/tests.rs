@@ -6844,6 +6844,26 @@ async fn a_wallet_flags_listener_that_lost_its_lease_applies_nothing() {
 }
 
 #[tokio::test]
+async fn wallet_flags_listener_registers_only_for_writers_accepting_notifications() {
+    let pool = PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+    for (writes_enabled, api_only) in [(true, false), (true, true), (false, false), (false, true)] {
+        let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
+        let mut state = webhook_state(&pool);
+        let settings = &mut Arc::get_mut(&mut state).unwrap().settings;
+        settings.writes_enabled = writes_enabled;
+        settings.wallet_flags_api_only = api_only;
+        state.spawn_jobs(&jobs).await;
+        assert_eq!(
+            jobs.report()
+                .iter()
+                .any(|job| job.name == "credits-wallet-flags"),
+            writes_enabled && !api_only
+        );
+        jobs.shutdown(std::time::Duration::from_secs(1)).await;
+    }
+}
+
+#[tokio::test]
 async fn a_wallet_flags_listener_returns_to_standby_and_resumes_after_a_refused_write() {
     use crate::db::scratch::{OwnedDatabase, Schema};
     use crate::jobs::{JobState, Jobs, LeaseSettings, Leases};
@@ -6860,7 +6880,7 @@ async fn a_wallet_flags_listener_returns_to_standby_and_resumes_after_a_refused_
         ..Default::default()
     };
     let jobs = Jobs::with_leases(db.pool.clone(), settings.clone());
-    super::wallet_flags::spawn(&jobs, Credits::new(db.pool.clone()), true);
+    super::wallet_flags::spawn(&jobs, Credits::new(db.pool.clone()), true, false);
 
     let addr = scratch_wallet().address;
     let flag = json!({"action": "flag", "addresses": [addr], "source": "test"}).to_string();

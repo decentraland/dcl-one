@@ -42,15 +42,23 @@ pub(super) async fn resolve<'e>(
     write: PosterWrite<'_>,
 ) -> Result<String, ApiError> {
     let invalid = || ApiError::bad_request("Upload the image through the poster endpoint");
-    let input =
-        node_assets::event_poster_input(image, settings, expected_kind).ok_or_else(invalid)?;
-    // Retain the legacy policy for another spelling of an existing local poster.
-    if let PosterWrite::Replace(Some(stored)) = write
-        && matches!(input, PosterInput::Local(_) | PosterInput::Default)
-        && node_assets::event_poster_input(stored, settings, expected_kind) == Some(input)
-    {
-        return Ok(stored.to_owned());
+    let input = node_assets::event_poster_input(image, settings, expected_kind);
+    if let PosterWrite::Replace(Some(stored)) = write {
+        // A retired URL is equivalent to the bundle only for an existing default.
+        let previous = if node_assets::is_legacy_event_default(stored.trim()) {
+            Some(PosterInput::Default)
+        } else {
+            node_assets::event_poster_input(stored, settings, expected_kind)
+        };
+        if (matches!(input, Some(PosterInput::Local(_) | PosterInput::Default))
+            && previous == input)
+            || (previous == Some(PosterInput::Default)
+                && node_assets::is_legacy_event_default(image.trim()))
+        {
+            return Ok(stored.to_owned());
+        }
     }
+    let input = input.ok_or_else(invalid)?;
     let path = match input {
         PosterInput::Default => return Ok(DEFAULT_EVENT_IMAGE.into()),
         PosterInput::Upstream(_) if matches!(write, PosterWrite::Replace(_)) => {
@@ -79,15 +87,6 @@ pub(super) async fn resolve<'e>(
         return Ok(path.to_owned());
     }
     Err(ApiError::bad_request("Poster upload not found"))
-}
-
-#[cfg(test)]
-pub(super) fn default_image_url(settings: &Settings) -> String {
-    format!(
-        "{}{}",
-        settings.events_asset_base_url.trim_end_matches('/'),
-        DEFAULT_EVENT_IMAGE
-    )
 }
 
 /// Bundled first-party fallback, independent of the optional upstream mirror.

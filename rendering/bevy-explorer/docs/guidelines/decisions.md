@@ -2480,6 +2480,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 
 ## Deliberate choices that look like mistakes
 
+- **Blended emote props cast no shadow.** Shadow maps have no partial coverage, so translucent
+  flames would cast a solid shadow. Blended scene models and wearables can still cast shadows.
 - **The imposter debug tint wraps boimp's shaders at runtime.** Explorer owns the requested
   tile identity and sets the per-mesh color tag. Session-only forward wrappers delegate
   sampling, lighting and depth to boimp, keeping its render and bake shaders general-purpose.

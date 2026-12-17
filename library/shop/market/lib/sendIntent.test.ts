@@ -4,12 +4,13 @@ import { describe, expect, it } from "vitest";
 import { CHAIN } from "../../model/chain";
 import { landNetwork } from "../../land/contracts";
 import { NAME_PRICE_WEI } from "../../names/name";
-import { deployedOffChainMarketplaces, ERC20_ABI, LEGACY_MARKETPLACE, manaToken } from "./contracts";
+import { deployedOffChainMarketplaces, ERC20_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, manaToken, MARKETPLACE_ABI } from "./contracts";
 import { IntentMismatchError, type MismatchReason } from "./intentParts";
 import {
   approveCallData,
   checkEthereumPurchaseIntent,
   checkSendIntent,
+  OFFERS_CEILING,
   resetCallData,
   stepsOf,
   readSendRequest,
@@ -75,6 +76,7 @@ function intent(venue: EthereumVenue, overrides: Partial<EthereumPurchaseIntent>
     venue,
     approve: { token: MANA, spender, amount, reset: false },
     fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n, gas: { approve: 60_000n, buy: 300_000n } },
+    clock: venue.kind === "trade" ? { chain: BigInt(NOW / 1000), device: NOW } : null,
     ...overrides,
   };
 }
@@ -270,6 +272,40 @@ describe("checkEthereumPurchaseIntent", () => {
   });
 });
 
+describe("a trade's dates", () => {
+  const HOUR = 3_600_000;
+  const seconds = (ms: number) => BigInt(ms / 1000);
+  const dated = (checks: Partial<OnChainTrade["checks"]>) => ({ ...VENUES.trade, trade: trade({ checks: { ...trade().checks, ...checks } }) }) as EthereumVenue;
+  /** Checked when this device says `now`, after a review at the block of `NOW` while it said `device`. */
+  const check = (venue: EthereumVenue, device: number, now = device) => reason(() => checkEthereumPurchaseIntent(intent(venue, { clock: { chain: seconds(NOW), device } }), CHAIN_ID, now));
+
+  it.each([
+    ["a year ahead", NOW + 365 * 24 * HOUR],
+    ["a year behind", NOW - 365 * 24 * HOUR],
+  ])("should go by the chain's clock when this device's is %s", (_, device) => {
+    expect(check(dated({ expiration: seconds(NOW + HOUR), effective: seconds(NOW) }), device)).toBe("passed");
+    expect(check(dated({ expiration: seconds(NOW) }), device)).toBe("expiration");
+    expect(check(dated({ effective: seconds(NOW) + 1n }), device)).toBe("checks");
+  });
+
+  it("should count the time since the review", () => {
+    const device = NOW + 365 * 24 * HOUR;
+    const venue = dated({ expiration: seconds(NOW + HOUR) });
+    expect(check(venue, device, device + HOUR - 1)).toBe("passed");
+    expect(check(venue, device, device + HOUR)).toBe("expiration");
+    expect(check(dated({ effective: seconds(NOW + HOUR - 1000) }), device, device + HOUR - 1000)).toBe("passed");
+  });
+
+  it("should never go back before the review's block when this device's clock is set back", () => {
+    expect(check(dated({ expiration: seconds(NOW) }), NOW, NOW - HOUR)).toBe("expiration");
+  });
+
+  it("should refuse a trade without the chain's clock, and one for anything else", () => {
+    expect(reason(() => checkEthereumPurchaseIntent(intent(VENUES.trade, { clock: null }), CHAIN_ID, NOW))).toBe("intent");
+    expect(reason(() => checkEthereumPurchaseIntent(intent(VENUES.legacy, { clock: { chain: seconds(NOW), device: NOW } }), CHAIN_ID, NOW))).toBe("intent");
+  });
+});
+
 describe("checkSendIntent", () => {
   const i = intent(VENUES.trade);
   const none = new Set<SendStep>();
@@ -370,6 +406,129 @@ describe("an allowance that is set but short", () => {
 
   it("should refuse an approve whose reset is not a yes or no", () => {
     expect(reason(() => checkEthereumPurchaseIntent({ ...base, approve: { ...base.approve!, reset: "yes" as never } }, CHAIN_ID, NOW))).toBe("approve");
+  });
+});
+
+describe("the approval offers share", () => {
+  const LATEST = latestOffChainMarketplace(CHAIN_ID).address.toLowerCase();
+  const offer = (over: Partial<Extract<EthereumVenue, { kind: "offer" }>> = {}, intentOver: Partial<EthereumPurchaseIntent> = {}): EthereumPurchaseIntent => {
+    const venue = { kind: "offer" as const, marketplace: LATEST, open: 2n * PRICE, price: PRICE, ...over };
+    return intent(venue, {
+      approve: { token: MANA, spender: venue.marketplace, amount: venue.open + venue.price, reset: false },
+      fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n, gas: { approve: 60_000n, buy: 0n } },
+      ...intentOver,
+    });
+  };
+  const check = (i: EthereumPurchaseIntent) => reason(() => checkEthereumPurchaseIntent(i, CHAIN_ID, NOW));
+
+  it("should approve the open offers and the new one, and take no step after it", () => {
+    const i = offer();
+    expect(check(i)).toBe("passed");
+    expect(stepsOf(i)).toEqual(["approve"]);
+    expect(approveCallData(i)).toBe(encodeFunctionData({ abi: ERC20_ABI, functionName: "approve", args: [LATEST as Hex, 3n * PRICE] }));
+    expect(checkSendIntent(i, request(i, "approve"), new Set(), CHAIN_ID, NOW)).toBe("approve");
+  });
+
+  it("should approve the open ones alone when there is no new one", () => {
+    expect(check(offer({ price: 0n }))).toBe("passed");
+  });
+
+  it("should reset first when an allowance is set", () => {
+    const i = offer();
+    const withReset = { ...i, approve: { ...i.approve!, reset: true } };
+    expect(stepsOf(withReset)).toEqual(["reset", "approve"]);
+    expect(checkSendIntent(withReset, { ...request(withReset, "approve"), data: resetCallData(withReset)! }, new Set(), CHAIN_ID, NOW)).toBe("reset");
+  });
+
+  it.each<[string, string]>([
+    ["an accept", encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [[trade()]] } as never)],
+    ["a cancel", encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args: [[trade()]] } as never)],
+    ["no call", "0x00000000"],
+  ])("should never reach the marketplace, with %s", (_, data) => {
+    const i = offer();
+    for (const spent of [new Set<SendStep>(), new Set<SendStep>(["approve"])]) {
+      expect(reason(() => checkSendIntent(i, { ...request(i, "approve"), to: LATEST, data: data as Hex, gas: 1n }, spent, CHAIN_ID, NOW))).toBe("to");
+    }
+    expect(reason(() => venueCallData(i))).toBe("step");
+  });
+
+  it.each<[string, EthereumPurchaseIntent, MismatchReason]>([
+    ["an older marketplace", offer({ marketplace: deployedOffChainMarketplaces(CHAIN_ID)[1]!.address.toLowerCase() }), "venue"],
+    ["the legacy marketplace", offer({ marketplace: LEGACY }), "venue"],
+    ["another amount than the sum", offer({}, { approve: { token: MANA, spender: LATEST, amount: 3n * PRICE + 1n, reset: false } }), "approve"],
+    ["nothing to cover", offer({ open: 0n, price: 0n }), "intent"],
+    ["a price below zero, under the open ones", offer({ price: -1n }), "intent"],
+    ["open offers below zero", offer({ open: -1n }), "intent"],
+    ["more than the ceiling", offer({ open: OFFERS_CEILING }), "intent"],
+    ["no approve", offer({}, { approve: null, fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1n, gas: { approve: null, buy: 0n } } }), "approve"],
+    ["gas for a call it doesn't make", offer({}, { fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1n, gas: { approve: 60_000n, buy: 1n } } }), "fee"],
+  ])("should refuse %s", (_, i, expected) => {
+    expect(check(i)).toBe(expected);
+  });
+
+  it("should take the ceiling itself", () => {
+    expect(check(offer({ open: OFFERS_CEILING - PRICE }))).toBe("passed");
+  });
+});
+
+describe("an offer's cancel", () => {
+  const signed = (over: Partial<OnChainTrade> = {}): OnChainTrade =>
+    trade({
+      signer: ACCOUNT as Hex,
+      sent: [{ assetType: 1n, contractAddress: MANA as Hex, value: PRICE, beneficiary: ACCOUNT as Hex, extra: "0x" }],
+      received: [{ assetType: 3n, contractAddress: LAND as Hex, value: 7n, beneficiary: ACCOUNT as Hex, extra: "0x" }],
+      ...over,
+    });
+  const cancel = (over: Partial<Extract<EthereumVenue, { kind: "cancel" }>> = {}, intentOver: Partial<EthereumPurchaseIntent> = {}): EthereumPurchaseIntent =>
+    intent(
+      { kind: "cancel", marketplace: TRADES, trade: signed(), ...over },
+      { approve: null, fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n, gas: { approve: null, buy: 90_000n } }, ...intentOver },
+    );
+  const check = (i: EthereumPurchaseIntent) => reason(() => checkEthereumPurchaseIntent(i, CHAIN_ID, NOW));
+
+  it("should be one call, to the marketplace it was signed for, with that trade alone", () => {
+    for (const { address } of deployedOffChainMarketplaces(CHAIN_ID)) {
+      const i = cancel({ marketplace: address.toLowerCase() });
+      expect(check(i)).toBe("passed");
+      expect(stepsOf(i)).toEqual(["buy"]);
+      expect(venueCallData(i)).toBe(encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args: [[signed()]] } as never));
+      expect(checkSendIntent(i, request(i, "buy"), new Set(), CHAIN_ID, NOW)).toBe("buy");
+    }
+  });
+
+  it.each<[string, unknown]>([
+    ["accepts it", encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [[signed()]] } as never)],
+    ["cancels two", encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args: [[signed(), signed({ signature: "0x2222" })]] } as never)],
+    ["cancels another", encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args: [[signed({ signature: "0x2222" })]] } as never)],
+  ])("should refuse a call that %s", (_, data) => {
+    const i = cancel();
+    expect(reason(() => checkSendIntent(i, request(i, "buy", { data: data as Hex }), new Set(), CHAIN_ID, NOW))).toBe("call");
+  });
+
+  it("should cancel one on a used NAME, though none is made from here now", () => {
+    const onName = signed({ received: [{ ...signed().received[0]!, contractAddress: landNetwork(CHAIN_ID).nameRegistrar as Hex }] });
+    expect(check(cancel({ trade: onName }))).toBe("passed");
+  });
+
+  it("should take one that ran out: cancelling it does no harm", () => {
+    expect(check(cancel({ trade: signed({ checks: { ...trade().checks, expiration: 1n } }) }))).toBe("passed");
+  });
+
+  it.each<[string, EthereumPurchaseIntent, MismatchReason]>([
+    ["another contract", cancel({ marketplace: OTHER }), "venue"],
+    ["the legacy marketplace", cancel({ marketplace: LEGACY }), "venue"],
+    ["someone else's offer", cancel({ trade: signed({ signer: SELLER }) }), "from"],
+    ["one with no signature", cancel({ trade: signed({ signature: "0x" }) }), "message"],
+    ["a listing of the account's", cancel({ trade: trade({ signer: ACCOUNT as Hex }) }), "sent"],
+    ["one that gives another token", cancel({ trade: signed({ sent: [{ ...signed().sent[0]!, contractAddress: OTHER }] }) }), "sent"],
+    ["one that gives MANA priced in USD, which no offer does", cancel({ trade: signed({ sent: [{ ...signed().sent[0]!, assetType: 2n }] }) }), "sent"],
+    ["one that gives two things", cancel({ trade: signed({ sent: [signed().sent[0]!, signed().sent[0]!] }) }), "sent"],
+    ["one that takes nothing", cancel({ trade: signed({ received: [] }) }), "received"],
+    ["one that takes no token", cancel({ trade: signed({ received: [{ ...signed().received[0]!, assetType: 4n }] }) }), "received"],
+    ["an approve", cancel({}, { approve: { token: MANA, spender: TRADES, amount: 0n, reset: false }, fee: { maxFeePerGas: 2n, maxPriorityFeePerGas: 1n, gas: { approve: 1n, buy: 1n } } }), "approve"],
+    ["no gas for its call", cancel({}, { fee: { maxFeePerGas: 2n, maxPriorityFeePerGas: 1n, gas: { approve: null, buy: 0n } } }), "fee"],
+  ])("should refuse %s", (_, i, expected) => {
+    expect(check(i)).toBe(expected);
   });
 });
 

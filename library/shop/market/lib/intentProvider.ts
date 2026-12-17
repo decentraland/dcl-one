@@ -16,6 +16,7 @@
 // the in-app wallet refuses `eth_sendTransaction` on its own `request` and sends only through the entry it registers
 // here (`registerBoundSender`), which the wrapper calls for a confirmed `ethereumPurchase` intent, a step at a time: the
 // MANA approve first when it takes one, then the purchase, each once, each exactly its one call within the confirmed fee.
+// The approval the account's offers share and an offer's cancel go the same way.
 // No browser wallet sends through an intent yet, so a wallet without that entry is refused.
 
 import { ReviewEndedError } from "../../model/review";

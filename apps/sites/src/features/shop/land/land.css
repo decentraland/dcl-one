@@ -436,19 +436,3 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
-
-.shop-land-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-.shop-land-table th,
-.shop-land-table td {
-  padding: 8px 6px;
-  border-bottom: 1px solid rgba(255,255,255,.08);
-  text-align: left;
-}
-.shop-land-table th {
-  color: var(--dcl-transparencies-white-60);
-  font-weight: 500;
-}

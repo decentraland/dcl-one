@@ -9,6 +9,7 @@ import { createPortal } from "react-dom";
 
 import { rarityMedia } from "@shop/discovery/lib/rarity";
 import { isPolygon } from "@shop/model/chain";
+import { parseTypedMana, typedManaProblem } from "@shop/model/money";
 import SignInGate from "../../land/SignInGate";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import "./tokenactions.css";
@@ -51,6 +52,7 @@ export function ConfirmValueModal({
 }: {
   title?: string;
   content: ReactNode;
+  /** The MANA to type again, as an exact amount ("2.5"); null asks for nothing. */
   value: string | null;
   label?: string;
   mana?: "polygon" | "ethereum";
@@ -62,8 +64,7 @@ export function ConfirmValueModal({
 }) {
   const [typed, setTyped] = useState("");
   const priceInputRef = useRef<HTMLInputElement>(null);
-  const expected = value === null ? null : String(parseFloat(value));
-  const matches = expected === null || (typed.trim() !== "" && String(parseFloat(typed)) === expected);
+  const matches = value === null || (parseTypedMana(typed) !== null && parseTypedMana(typed) === parseTypedMana(value));
   if (typeof document === "undefined") return null;
   // Keep the price input outside the bid form so Enter cannot submit that form again.
   return createPortal(
@@ -83,17 +84,18 @@ export function ConfirmValueModal({
         </>
       }
     >
-      {expected !== null ? (
+      {value !== null ? (
         <InputWebCreatorTools
           ref={priceInputRef}
           label={label}
           aria-label={`Confirm the ${label.toLowerCase()}`}
           inputMode="decimal"
           value={typed}
-          placeholder={expected}
+          placeholder={value}
+          error={typedManaProblem(typed)}
           leadingIcon={mana ? <ShopManaMark size={16} network={mana} tip={false} /> : undefined}
           disabled={busy}
-          onChange={(e) => setTyped(e.target.value.replace(/[^\d.]/g, ""))}
+          onChange={(e) => setTyped(e.target.value)}
         />
       ) : null}
       {footer}

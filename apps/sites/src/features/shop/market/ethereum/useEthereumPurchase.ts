@@ -6,15 +6,15 @@
 // or a sign-out, ends the previous account's stores: nothing more is sent from them, and their balances aren't kept.
 import { useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 
-import type { ShopEthereumFunds, ShopEthereumSendState, ShopEthereumStep, ShopEthereumUsd } from "@dcl/one-ui";
+import type { ShopEthereumFunds, ShopEthereumSendState, ShopEthereumUsd } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { getIdentity, subscribe as subscribeIdentity } from "@/data/lib/auth/session";
 import { landChainId } from "@/data/lib/shop/land-chain";
 import { useEthereumByEmail } from "./capability";
-import { webSendLock } from "./lock";
-import { EthereumPurchaseStore, IDLE, type PurchaseDeps } from "./purchase";
+import { oneAtATime, webSendLock } from "./lock";
+import { EthereumPurchaseStore, IDLE, type Done, type PurchaseDeps, type Review } from "./purchase";
 import { pageRecords } from "./records";
 import { forgetWalletsExcept } from "./thirdweb";
 import { useEthereumUsd } from "./usd";
@@ -22,12 +22,15 @@ import { purchaseKey, type EthereumPurchase } from "./venue";
 
 export type EthereumPurchaseView = {
   funds: ShopEthereumFunds | "checking";
-  refresh(): void;
-  review: { spender: string; price: bigint; approve: bigint | null; fee: { likely: bigint; max: bigint }; steps: readonly ShopEthereumStep[] } | null;
+  /** Reads again. Answers whether it is `done`, as the two confirmations do once they end. */
+  refresh(): Promise<boolean>;
+  review: Review | null;
   usd: ShopEthereumUsd;
-  confirm(): void;
+  confirm(): Promise<boolean>;
   send: ShopEthereumSendState | null;
-  confirmFee(): void;
+  /** For an offer's approval and a cancel: nothing is left to send. `send` is null meanwhile. */
+  done: Done | null;
+  confirmFee(): Promise<boolean>;
   /**
    * While the purchase is `unconfirmed`, and only once the network turns out not to know it: makes a new review, whose
    * purchase takes the place of that one (at most one of the two can go through). Null otherwise, and for a purchase known
@@ -51,8 +54,8 @@ export type EthereumPurchaseView = {
    */
   historyBlocked: boolean;
   /**
-   * Another purchase of this account is on its way (its transaction, on the block explorer), so this one can't be reviewed
-   * or sent until that one ends. `refresh` looks again. Set with no review, or once a send was refused for it.
+   * Another purchase of this account is on its way (its transaction, on the block explorer, when this browser has it: not
+   * while another tab is about to send it), so this one can't be reviewed or sent until that one ends. `refresh` looks again. Set with no review, or once a send was refused for it.
    */
   waitsForAnother: { txUrl: string | null } | null;
   txUrl: string | null;
@@ -62,6 +65,7 @@ export type EthereumPurchaseView = {
 
 const stores = new Map<string, EthereumPurchaseStore>();
 const noop = () => {};
+const nothing = () => Promise.resolve(false);
 const idleSubscribe = () => noop;
 const idleSnapshot = () => IDLE;
 
@@ -72,7 +76,7 @@ export type EthereumPurchaseEnv = Omit<PurchaseDeps, "account" | "provider" | "c
   signedInAs: () => string | null;
 };
 
-const siteEnv = (): EthereumPurchaseEnv => ({ signedInAs: () => getIdentity()?.signer ?? null, records: pageRecords, lock: webSendLock, now: Date.now, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) });
+const siteEnv = (): EthereumPurchaseEnv => ({ signedInAs: () => getIdentity()?.signer ?? null, records: pageRecords, lock: webSendLock, turn: oneAtATime, now: Date.now, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) });
 
 /** Ends and drops the stores of every account but `account`, and forgets their in-app wallets. */
 function keepStoresOf(account: string | null): void {
@@ -135,17 +139,18 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
   const usd = useEthereumUsd(active);
   return {
     funds: view.funds,
-    refresh: store ? () => void store.refresh() : noop,
+    refresh: store ? store.refresh : nothing,
     review: view.review,
     usd,
-    confirm: store ? () => void store.confirm() : noop,
+    confirm: store ? store.confirm : nothing,
     send: view.send,
-    confirmFee: store ? () => void store.confirmFee() : noop,
+    done: view.done,
+    confirmFee: store ? store.confirmFee : nothing,
     tryAgain: store && view.replaceable && purchase?.kind !== "kept" ? () => void store.refresh() : null,
     lost: view.replaceable,
     dismiss: store && view.replaceable ? store.dismiss : null,
     historyBlocked: view.historyBlocked,
-    waitsForAnother: view.waitsForAnother && chainId !== null ? { txUrl: explorerTxUrl(chainId, view.waitsForAnother) } : null,
+    waitsForAnother: view.waitsForAnother && chainId !== null ? { txUrl: view.waitsForAnother.hash && explorerTxUrl(chainId, view.waitsForAnother.hash) } : null,
     txUrl: view.txUrlHash && chainId !== null ? explorerTxUrl(chainId, view.txUrlHash) : null,
     mustStayOpen: view.mustStayOpen,
     busy: view.busy,

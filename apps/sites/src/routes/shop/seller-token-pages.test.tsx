@@ -61,9 +61,18 @@ describe("List a token for sale: a resale, MANA only", () => {
       ],
     });
     expect(await screen.findByText(/Buyers cannot pay for a resale with Credits/)).toBeInTheDocument();
+    // A price with a comma stays as it was typed and can't be listed: it never becomes 725, or 1.0005.
+    for (const typed of ["7,25", "1.000,50"]) {
+      fireEvent.change(screen.getByPlaceholderText("1000"), { target: { value: typed } });
+      expect(screen.getByPlaceholderText("1000")).toHaveValue(typed);
+      expect(screen.getByText(/with a point for decimals, such as 2\.5/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "List for sale" })).toBeDisabled();
+    }
     fireEvent.change(screen.getByPlaceholderText("1000"), { target: { value: "7.25" } });
     fireEvent.click(screen.getByRole("button", { name: "List for sale" }));
     const proceed = await screen.findByRole("button", { name: "Proceed" });
+    expect(proceed).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Confirm the price"), { target: { value: "7,25" } });
     expect(proceed).toBeDisabled();
     fireEvent.change(screen.getByLabelText("Confirm the price"), { target: { value: "7.25" } });
     fireEvent.click(proceed);

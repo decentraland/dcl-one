@@ -357,7 +357,7 @@ pub async fn get_world_scene_places(
         }
     };
     let viewer = state.viewer(&headers, method.as_str(), uri.path()).await;
-    let (places, total) = state
+    let (mut places, total) = state
         .places
         .world_scene_places(
             &world,
@@ -366,6 +366,9 @@ pub async fn get_world_scene_places(
             get("offset", 0)?,
         )
         .await?;
+    // Each scene answers the players on its parcels inside its world, `null`
+    // while the population is unknown.
+    super::live::fill_user_counts_or_null(&mut places, &state.live.headcount());
     Ok(Json(ApiDataTotal::ok(places, total)))
 }
 
@@ -528,6 +531,16 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{page}");
         assert_eq!(page["total"], 2);
         assert_eq!(page["data"].as_array().unwrap().len(), 1);
+        // No population is attached: the headcount is unknown, `null` and never 0.
+        assert!(page["data"][0]["user_count"].is_null(), "{page}");
+        // Attached and empty: the scenes are known to hold nobody.
+        state
+            .live
+            .set_population(Arc::new(crate::places::live::tests::Fixed(
+                crate::places::live::Headcount::known(Arc::default()),
+            )));
+        let (_, empty) = get(&app, &format!("/api/worlds/{world}/scenes?limit=1")).await;
+        assert_eq!(empty["data"][0]["user_count"], 0, "{empty}");
         for spelling in [world.to_uppercase(), world.replacen('p', "%70", 1)] {
             assert_eq!(
                 get(&app, &format!("/api/worlds/{spelling}/scenes")).await.0,

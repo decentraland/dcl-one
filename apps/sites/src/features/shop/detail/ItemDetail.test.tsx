@@ -949,14 +949,14 @@ describe("the token route (one existing copy)", () => {
       await waitFor(() => expect(ethereumPay.props).toMatchObject({ open: true, listing: null, kept: { key: purchase } }));
     });
 
-    it("says what an offer on Ethereum needs, as to a holder of Polygon MANA, and takes none", async () => {
+    it("takes an offer on a token on Ethereum, for 7 days unless another date is picked", async () => {
       await visit();
       fireEvent.click(await screen.findByRole("tab", { name: /Offers/ }));
       fireEvent.click(await screen.findByTestId("activity-make-offer"));
-      await screen.findByText("The MANA you offer, held on Ethereum.");
+      // The dialog that says it is loading gives way to the one with the form.
+      await screen.findByLabelText("Price");
       const dialog = screen.getByRole("dialog", { name: "Make an offer" });
-      expect(within(dialog).queryByLabelText("Price")).toBeNull();
-      expect(within(dialog).queryByRole("button", { name: /^(Send offer|Offer )/ })).toBeNull();
+      expect(within(dialog).getByText(/Offers last 7 days unless you pick another date/)).toBeInTheDocument();
     });
 
     it("offers a token sold by a signed trade, which no resale list names", async () => {

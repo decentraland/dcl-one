@@ -207,7 +207,6 @@
   gap: 8px;
 }
 .shop-studio__swatch { width: 80px; }
-.shop-studio__swatch input { cursor: pointer; }
 .shop-studio__hex { width: 120px; }
 .shop-studio__thumb {
   width: 240px;

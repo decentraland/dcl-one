@@ -1,7 +1,8 @@
 // What an email account's in-app wallet will sign. Nothing asks the account before that wallet signs, so the page decides
 // for it: EIP-712 data whose domain binds one of Decentraland's contracts on Polygon (Amoy on the test network), and
-// nothing else. A Shop purchase, a resale, a bid and a creator's collection all sign for one of those, and only there can
-// the account act, since it holds no gas anywhere.
+// nothing else. A Shop purchase, a resale, a bid and a creator's collection all sign for one of those. An offer on a token on
+// Ethereum is the one thing signed elsewhere: it never comes here, and has a signer and a check of its own
+// (`features/shop/market/ethereum/offerSigner.ts`).
 //
 // It also reads the call a meta-transaction signs where that call alone could hand the account's assets to someone else.
 // MANA is only approved, and only to a contract that spends it for a purchase, a bid or a creator's fee, up to a bound

@@ -520,8 +520,7 @@ async fn accept_announces_online_friends_on_every_replica() {
         for side in [&left, &right] {
             side.ctx
                 .topology()
-                .receive(&pulse_frame(wallets.clone()))
-                .unwrap();
+                .set_members_for_tests(pulse_members(wallets.clone()).iter().map(String::as_str));
         }
         let upsert = |me: &str, action| {
             let ctx = left.ctx.clone();
