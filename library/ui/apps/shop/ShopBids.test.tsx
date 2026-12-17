@@ -67,8 +67,13 @@ describe('ShopBidItem', () => {
     expect(within(screen.getByTestId('bid')).getAllByRole('cell')[3]).toHaveTextContent(/^Expired$/)
   })
 
-  it('should show how a cancellation is going under the row', () => {
+  it('should show how a cancellation is going in a row of its own, across every column', () => {
     list({ status: 'Cancelling your bid…' })
-    expect(within(screen.getByTestId('bid')).getAllByRole('cell')[5]).toHaveTextContent('Cancelling your bid…')
+    const [bid, status, ...others] = within(screen.getByTestId('bid')).getAllByRole('row')
+    expect(others).toEqual([])
+    expect(within(bid!).getAllByRole('cell')).toHaveLength(5)
+    const cell = within(status!).getByRole('cell')
+    expect(cell).toHaveTextContent('Cancelling your bid…')
+    expect(cell).toHaveAttribute('aria-colspan', '5')
   })
 })

@@ -44,7 +44,7 @@
   list-style: none;
 }
 
-.row {
+.bid {
   box-sizing: border-box;
   padding: var(--dcl-space-8) var(--dcl-space-16) var(--dcl-space-8) var(--dcl-space-8);
   border-radius: var(--dcl-radius-md);
@@ -149,7 +149,6 @@
 }
 
 .status {
-  grid-column: 1 / -1;
   padding: var(--dcl-space-8) 0 0 var(--dcl-space-8);
   font-weight: 400;
 }
@@ -168,6 +167,10 @@
     clip-path: inset(50%);
   }
 
+  .bid {
+    padding: var(--dcl-space-12);
+  }
+
   .row {
     grid-template-areas:
       'item item price'
@@ -175,7 +178,6 @@
       'actions actions actions';
     grid-template-columns: minmax(0, 1fr) auto fit-content(50%);
     row-gap: var(--dcl-space-12);
-    padding: var(--dcl-space-12);
   }
 
   .item {
@@ -201,7 +203,7 @@
   }
 
   .status {
-    padding: 0;
+    padding: var(--dcl-space-12) 0 0;
   }
 
   .cardOnly {

@@ -56,7 +56,7 @@ export type ShopBidItemProps = {
   /** How long it has left ("in 5 days"), or null once it expired. */
   expires: string | null
   actions: ReactNode
-  /** Under the row: how a cancellation is going. */
+  /** In a row of its own under the bid's: how a cancellation is going. */
   status?: ReactNode
   testId?: string
 }
@@ -79,7 +79,8 @@ export function ShopBidItem({
   testId
 }: ShopBidItemProps) {
   return (
-    <li className={styles.row} role="row" data-testid={testId}>
+    <li className={styles.bid} role="presentation" data-testid={testId}>
+      <div className={styles.row} role="row">
       <span className={styles.item} role="cell">
         <span
           className={styles.thumb}
@@ -123,10 +124,13 @@ export function ShopBidItem({
       <span className={styles.actions} role="cell">
         {actions}
       </span>
+      </div>
       {status ? (
-        <span className={styles.status} role="cell">
-          {status}
-        </span>
+        <div role="row">
+          <div className={styles.status} role="cell" aria-colspan={5}>
+            {status}
+          </div>
+        </div>
       ) : null}
     </li>
   )

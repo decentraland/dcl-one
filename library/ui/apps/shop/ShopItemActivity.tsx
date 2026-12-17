@@ -18,7 +18,7 @@ import { ShopOffer, ShopSale } from '../../foundations/icons/shop'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { pdpText } from '../../../shop/detail/lib/copy'
 import { t } from '../../../shop/discovery/intl'
-import { shortAddress } from '../../../shop/model/address'
+import { accountName, shortAddress } from '../../../shop/model/address'
 import type { ManaWei } from '../../../shop/model/money'
 import { ShopCatalogueManaAmount } from './ShopCataloguePrice'
 import { ShopManaMark } from './ShopManaMark'
@@ -63,7 +63,8 @@ export type ShopSaleRow = {
 }
 
 /** An account's name and picture, as the caller read them; an account without one shows its short address. */
-export type ShopActivityProfile = { name?: string | null; picture?: string | null }
+/** `claimed`: the name is a NAME the account owns. Any other is followed by the end of its address. */
+export type ShopActivityProfile = { name?: string | null; picture?: string | null; claimed?: boolean | null }
 
 /** The caller's router (its link, the page of an account) and the profiles it read, by lowercase address. */
 type Routing = {
@@ -116,8 +117,9 @@ export function ShopActivityFooter({
 }
 
 /**
- * Figma user-cell, how a table shows an account: the 24px profile picture and the name as a link to it. Without a name it
- * shows the short address, and without a picture the blockie. `label` stands in the name's place ("You").
+ * Figma user-cell, how a table shows an account: the 24px profile picture and what it is called (`accountName`) as a link
+ * to it. Without a picture it draws the name's initial, or the blockie of an account with no name. `label` stands in the
+ * name's place ("You").
  */
 export function ShopUserCell({
   address,
@@ -134,7 +136,7 @@ export function ShopUserCell({
   Link: ComponentType<ShopCardLinkProps>
   testId?: string
 }) {
-  const name = profile?.name || shortAddress(address)
+  const { name, tag } = accountName(address, profile)
   return (
     <Link className={styles.user} href={href} title={address} data-testid={testId}>
       <ProfilePic
@@ -142,10 +144,13 @@ export function ShopUserCell({
         name={name}
         src={profile?.picture || undefined}
         alt=""
-        fallback={profile?.name ? 'initial' : 'blockie'}
+        fallback={name === shortAddress(address) ? 'blockie' : 'initial'}
         seed={address}
       />
-      <span className={styles.userName}>{label ?? name}</span>
+      <span className={styles.userText}>
+        <span className={styles.userName}>{label ?? name}</span>
+        {tag && !label ? <span className={styles.userTag}>{tag}</span> : null}
+      </span>
     </Link>
   )
 }

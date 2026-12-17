@@ -8,6 +8,8 @@ import { AccountName, HoveredAccountName } from "./AccountName";
 
 const ADA = `0x${"ad".repeat(20)}`;
 const NOBODY = `0x${"be".repeat(20)}`;
+/** Calls itself Ada too, without the NAME. */
+const OTHER_ADA = `0x${"cd".repeat(20)}`;
 let asked: string[][];
 
 beforeEach(() => {
@@ -19,7 +21,7 @@ beforeEach(() => {
     vi.fn(async (_url: string, init?: RequestInit) => {
       const { ids } = JSON.parse(String(init?.body)) as { ids: string[] };
       asked.push(ids);
-      return new Response(JSON.stringify(ids.filter((id) => id === ADA).map((id) => ({ avatars: [{ ethAddress: id, userId: id, name: "Ada", hasClaimedName: true, avatar: {} }] }))), { status: 200 });
+      return new Response(JSON.stringify(ids.filter((id) => id !== NOBODY).map((id) => ({ avatars: [{ ethAddress: id, userId: id, name: "Ada", hasClaimedName: id === ADA, avatar: {} }] }))), { status: 200 });
     }),
   );
 });
@@ -41,6 +43,17 @@ describe("AccountName", () => {
     expect(screen.getByText("0xbebe…bebe")).toHaveAttribute("title", NOBODY);
     // Both in one request.
     expect(asked.map((ids) => ids.length)).toEqual([2]);
+  });
+
+  it("tells an account that only calls itself Ada from the one that owns the NAME", async () => {
+    render(
+      <>
+        <AccountName address={ADA} />
+        <AccountName address={OTHER_ADA} />
+      </>,
+    );
+    expect(await screen.findByText("Ada")).toHaveAttribute("title", ADA);
+    expect(screen.getByText("Ada#cdcd")).toHaveAttribute("title", OTHER_ADA);
   });
 });
 

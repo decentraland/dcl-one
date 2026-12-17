@@ -221,6 +221,59 @@ describe("owned assets and sales", () => {
       expect(assets[bidAssetKey(on(ethereum))]?.name).toBe("On Ethereum");
     });
 
+    it("asks for room for both chains' rows, and finds an item listed after the other chain's", async () => {
+      const item = { chainId: CHAIN.POLYGON, contractAddress: BOOK.collection, itemId: "7" };
+      const polygon = nftRow({ tokenId: "123", name: "On Polygon", chainId: CHAIN.POLYGON });
+      const ethereum = nftRow({ tokenId: "123", name: "On Ethereum", chainId: CHAIN.ETHEREUM });
+      const page = <T,>(rows: T[], url: URL) => rows.slice(0, Number(url.searchParams.get("first")));
+      const shop = fakeShop([
+        nftsAnswering((url) => page([ethereum, polygon], url)),
+        { method: "GET", path: /^\/v3\/catalog\/items$/, reply: ({ url }) => ({ body: { data: page([{ ...ITEM, name: "Other chain", chainId: CHAIN.ETHEREUM }, { ...ITEM, chainId: CHAIN.POLYGON }], url), total: 2 } }) },
+      ]);
+      const assets = await fetchBidAssets(shop.client, [on(polygon), item]);
+      expect(assets[bidAssetKey(on(polygon))]?.name).toBe("On Polygon");
+      expect(assets[bidAssetKey(item)]?.name).toBe("Glow Visor");
+    });
+
+    it("asks once more when a read fails, and then goes without that read's assets only", async () => {
+      const jacket = nftRow({ tokenId: "1", name: "Neon Jacket" });
+      const land = nftRow({ tokenId: "9", name: "Corner", category: "parcel" });
+      const item = { chainId: CHAIN.POLYGON, contractAddress: BOOK.collection, itemId: "7" };
+      let itemReads = 0;
+      const shop = fakeShop([
+        {
+          method: "GET",
+          path: /^\/v1\/nfts$/,
+          reply: ({ url }) => (url.searchParams.get("contractAddress") === land.nft.contractAddress.toLowerCase() ? { status: 503, body: { error: "down" } } : { body: { data: [jacket], total: 1 } }),
+        },
+        { method: "GET", path: /^\/v3\/catalog\/items$/, reply: () => (++itemReads === 1 ? { status: 503, body: { error: "down" } } : { body: { data: [{ ...ITEM, chainId: CHAIN.POLYGON }], total: 1 } }) },
+      ]);
+      const assets = await fetchBidAssets(shop.client, [on(jacket), on(land), item]);
+      expect(Object.values(assets).map((asset) => asset.name).sort()).toEqual(["Glow Visor", "Neon Jacket"]);
+      await expect(fetchBidAssets(shop.client, [on(land)])).rejects.toThrow();
+    });
+
+    it.each([
+      ["every name once it passes", 1, 51],
+      ["the names of the other reads if it doesn't", 2, 50],
+    ])("asks again only for the page of items that failed, and has %s", async (_what, failures, named) => {
+      const bids = Array.from({ length: 51 }, (_, i) => ({ chainId: CHAIN.POLYGON, contractAddress: BOOK.collection, itemId: String(i) }));
+      let down = failures;
+      const shop = fakeShop([
+        {
+          method: "GET",
+          path: /^\/v3\/catalog\/items$/,
+          reply: ({ url }) => {
+            const ids = url.searchParams.getAll("id");
+            if (ids.length === 1 && down-- > 0) return { status: 503, body: { error: "down" } };
+            return { body: { data: ids.map((id) => ({ ...ITEM, itemId: id.split("-")[1], chainId: CHAIN.POLYGON })), total: ids.length } };
+          },
+        },
+      ]);
+      expect(Object.keys(await fetchBidAssets(shop.client, bids))).toHaveLength(named);
+      expect(shop.requests.map((r) => r.url.searchParams.getAll("id").length)).toEqual([50, 1, 1]);
+    });
+
     it("leaves out an asset answered for another chain, or for none", async () => {
       const asked = nftRow({ tokenId: "123", name: "asked", chainId: CHAIN.ETHEREUM });
       const other = nftRow({ tokenId: "123", name: "Other chain", chainId: CHAIN.POLYGON });
