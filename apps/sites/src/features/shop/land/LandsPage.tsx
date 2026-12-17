@@ -13,7 +13,9 @@ import type { ShopClient } from "@shop/api/shop";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { chainLabel, gasTokenSymbol } from "@shop/model/chain";
 import { reasonText } from "@shop/payment/copy";
+import { REMOTE_FLAG, useRemoteFlag } from "@dcl/one-ui/apps/shop/remote-flags";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { useEthereumByEmail } from "../market/ethereum/capability";
 import {
   fetchLandNfts,
   fetchOwnedLand,
@@ -50,7 +52,10 @@ export type LandsPageProps = {
 
 export function LandWalletNotice() {
   const { session, host } = useShopWallet();
-  if (session.kind === "web3") return null;
+  // An email account that may pay on Ethereum buys LAND too, and a visitor may sign in as one: the purchase says what it takes.
+  const byEmail = useEthereumByEmail();
+  const switchedOn = useRemoteFlag(REMOTE_FLAG.ethereumByEmail);
+  if (session.kind === "web3" || byEmail || (switchedOn && session.kind === "signedOut")) return null;
   const chainId = landChainId();
   return (
     <div className="shop-land-note shop-land-note--warn shop-lb-note" role="note">
