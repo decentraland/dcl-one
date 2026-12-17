@@ -614,6 +614,8 @@ def runtime_env(config, refuse_exposed_relayer=True):
         'LAND_AUTHZ_INDEX_ENABLED': 'false', 'CREDITS_USAGE_INDEX_ENABLED': 'false',
         'SHOP_RENTALS_INDEX_ENABLED': 'false', 'PRICE_POLL_ENABLED': 'false',
         'COMMUNITIES_MIRROR_UPSTREAM': 'false', 'SCENE_HOST_ENABLED': 'false',
+        'PLACES_MIRROR_UPSTREAM': 'false', 'WORLDS_MIRROR_UPSTREAM': 'false',
+        'EVENTS_MIRROR_UPSTREAM': 'false',
         'PRESENCE_COLLECTOR_ENABLED': 'false', 'JOBS_FIRST_PASS_NOW': 'true',
         'CONTENT_FORWARD_UPSTREAM_URL': '', 'WORLDS_FORWARD_UPSTREAM_URL': '',
         'STORAGE_ROOT_FOLDER': str(STATE / 'content'),
@@ -678,7 +680,6 @@ def runtime_env(config, refuse_exposed_relayer=True):
             'WORLDS_CONTENT_MIRROR_SOURCE': 'https://worlds-content-server.decentraland.org',
             # A scene signed by a deployer the owner granted upstream: on the upstream's word.
             'WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS': 'true',
-            'EVENTS_MIRROR_UPSTREAM': 'true', 'EVENTS_UPSTREAM_URL': 'https://events.decentraland.org',
             'EVENTS_POSTER_UPSTREAM_URL': 'https://events-assets-099ac00.decentraland.org',
             'EXPLORER_MIRRORS_ENABLED': 'true',
             'EXPLORER_LISTS_SOURCE_URL': 'https://dcl-lists.decentraland.org',

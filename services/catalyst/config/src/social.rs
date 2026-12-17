@@ -249,8 +249,7 @@ pub struct SocialConfig {
     #[arg(long, env = "COMMUNITIES_PLACES_OWNERSHIP_CHECK", default_value_t = true, action = clap::ArgAction::Set)]
     pub communities_places_ownership_check: bool,
 
-    /// Mirror the public community listing from `COMMUNITIES_UPSTREAM_URL`
-    /// (`social::communities::mirror`): read-only copies, no local roles.
+    /// Legacy option. Scheduled community imports are disabled.
     #[arg(long, env = "COMMUNITIES_MIRROR_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
     pub communities_mirror_upstream: bool,
 

@@ -5687,6 +5687,25 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
 /// With the mirrors on but no source named (no posture, or an island), no
 /// mirror job runs and nothing reaches an upstream: a blank source is none,
 /// never a built-in decentraland.org endpoint.
+#[test]
+fn historical_posters_can_be_fetched_without_a_catalogue_importer() {
+    let config = crate::config::Config::parse_for_tests(&[
+        "x",
+        "--database-url",
+        "postgres:///catalyst",
+        "--events-mirror-upstream",
+        "false",
+        "--events-poster-upstream-url",
+        "https://images.example.org",
+    ])
+    .unwrap();
+    let settings = Settings::from_config(&config, Sources::from_config(&config));
+    assert_eq!(
+        settings.poster_upstream.as_deref(),
+        Some("https://images.example.org")
+    );
+}
+
 #[tokio::test]
 async fn blank_sources_spawn_no_mirror_and_read_no_builtin_upstream() {
     let config = crate::config::Config::parse_for_tests(&[

@@ -1032,7 +1032,8 @@ class DevTest(unittest.TestCase):
         self.assertEqual(env['WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS'], 'true')
         self.assertNotIn('WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS', dev.runtime_env(self.config))
         for key in ('SYNC_ENABLED', 'WORLDS_CONTENT_MIRROR_ENABLED', 'SCENE_HOST_ENABLED',
-                    'CREDITS_USAGE_INDEX_ENABLED'):
+                    'PLACES_MIRROR_UPSTREAM', 'WORLDS_MIRROR_UPSTREAM', 'EVENTS_MIRROR_UPSTREAM',
+                    'COMMUNITIES_MIRROR_UPSTREAM', 'CREDITS_USAGE_INDEX_ENABLED'):
             self.assertEqual(env[key], 'false', key)
         # The Shop's catalogue follows the public subgraphs and chain, as `posture show mirror` does; its
         # listings wait for the trade-events index, which walks mainnet over the tagged endpoints.

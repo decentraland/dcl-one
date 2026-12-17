@@ -415,24 +415,11 @@ a read. The `catalyst-jobs` crate is its only writer.
   A LAND fold takes
   `pg_advisory_xact_lock(hashtextextended('land-authz-fold:' || network, 0))`:
   one fold of a network at a time.
-- Explore's catalogue mirrors make it in every write of a pass.
-  `places-mirror`, `worlds-mirror` and `events-mirror` check it in each page
-  upsert, detail refresh, hidden row, retirement and sweep, and in each write
-  of their `explore.mirror_state` cursor and pass markers; a refused write
-  ends the pass, where any other failure costs it one page or row. So a
-  world's `disabled` flag read before another process took the lease never
-  follows that process's newer read, and starts no removal of a listed
-  place. An events page upsert also reads `explore.mirror_state.adopted_at`
-  with the mirror's row locked `FOR SHARE`: once the catalogue is adopted
-  the page inserts nothing, and an adoption that claims while a page is
-  being written waits for it and adopts its rows. `explorer-denylist-mirror`
-  checks it in the transaction that replaces `explore_api.denylist_users`.
-- The scheduled `communities-mirror` checks its generation before each write
-  transaction commits. This covers the page and its cursor, pass initialization,
-  error and completion records, and the deactivation sweep. Each transaction
-  adds one keyed `FOR SHARE` read. The mirror fetches upstream pages outside
-  those transactions. A stale generation stops the pass. A failed page
-  checkpoint leaves the last committed cursor available for the next runner.
+- Startup can explicitly adopt historical events. It takes the legacy
+  `events-mirror` lease when leasing is configured. The adoption transaction
+  records ownership on the mirror row and serializes with older writers
+  that lock that row before importing a page. The Explorer denylist
+  still checks its generation while replacing `explore_api.denylist_users`.
 - `explorer-map-grid`, `explorer-world-manifest` and `content-snapshots`
   write in transactions of the pool that make the check, not on the lease
   session: the grid's stored body and its `checked_at`, the computed world
@@ -566,18 +553,8 @@ Presence and place maintenance:
 
 Worlds jobs and the fence:
 
-- `worlds-content-mirror` checks it in every transaction of a pass: the
-  catalogue replacement, the retirement of unlisted worlds, each world's
-  commit, each world's record (`worlds.remote_worlds.mirrored_at`,
-  `last_error`) and the pass records in `worlds.mirror_passes` (start, cursor,
-  completion, error). A pass that lost its lease read an older index and older
-  listings; committed, its catalogue would unlist a world listed since and the
-  next walk would retire that world's scenes, and its world commits would
-  delete the scenes its successor stored and retire their storage identities.
-  A refused pass ends there and writes nothing more. The scenes cursor
-  (`worlds.mirror_passes.cursor`) also moves, and the walk completes, only
-  from the value the pass last left; a pass that finds another value ends the
-  same way, without an error on the record.
+- Worlds retains historical pass records. Request-driven fills still verify
+  a missing world against the configured source and local authority.
 - `worlds-forward` checks it in each claim's transaction, so a worker that
   lost its lease claims no row, and again just before each deploy POST, where
   a refused worker gives its claim back and ends the pass. The POST is outside
@@ -5481,47 +5458,10 @@ and rebuild it before running migrate.
 
 ## Place catalogue mirror starts and derived-row reads
 
-**When a mirror passes.** `places-mirror`, `worlds-mirror` and
-`events-mirror` take their lease at every start. Each reads its
-`explore.mirror_state` row first (`mirror_state::scheduled`) and runs no pass
-when all of these hold:
-
-- no pass is in flight (`next_offset IS NULL`);
-- the last pass came from the configured source (`source_url`);
-- the last pass was complete (`last_pass_complete`);
-- it ended less than an interval ago, on the database clock
-  (`timezone('UTC', now()) - last_pass_at`).
-
-The job then waits out the rest of the interval. Otherwise it passes at
-once: no pass yet, a cursor to resume, another source, an incomplete last
-pass, or one an interval old. A fail-open leg (worlds, events) that skipped
-a page or row records `last_pass_at` with `last_pass_complete = false`, so a
-restart after it retries at once. A last pass past the database clock (the
-clock stepped back at a failover) is due too, so deferrals never chain. That
-costs at most one extra pass, whose end writes `last_pass_at` from the
-current clock.
-
-A deferred run reads no upstream page and writes nothing: no row, no pass
-marker, no `RECLAIM_LOCAL`. Its job report reads `deferred: a complete pass
-ran within the interval; next run in N s`, and it counts as a successful pass
-(METRICS.md). The catalogue is as fresh as on a process that never restarted,
-and `/api/status` reports the lag of the last complete pass.
-
-**Forcing a pass.** A restart does not re-run a mirror whose last complete
-pass is younger than its interval. To make the next start pass at once (a
-deploy that changes `extract_place` or the upsert, or an upstream fix to pick
-up), clear the row's `last_pass_at`, then restart:
-
-```sql
-UPDATE explore.mirror_state SET last_pass_at = NULL WHERE mirror = 'places';
-```
-
-The deferral needs `last_pass_at`, and only `/api/status` shows it besides;
-the pass writes it again at its end. The statement needs a role that may
-write `explore.mirror_state`. Do not set `last_pass_complete = false`
-for this: the credits stay goals read the `events` row's publication window
-only while it is true, so every upstream event would leave their evidence
-until the next complete pass.
+**Historical catalogues.** The server no longer schedules imports of places,
+world listings, events, public communities or world content. Historical
+markers remain available for inspection. Changing a marker cannot trigger
+a refresh. Existing records keep their origin. See the [cutover checks](docs/adr/2026-12-17-retire-catalogue-jobs.md).
 
 **The derived rows' indexes.**
 

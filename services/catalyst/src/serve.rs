@@ -441,7 +441,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     .into_iter()
     .flatten()
     .collect();
-    let local: Vec<&str> = local_urls.iter().map(String::as_str).collect();
 
     // ONE EIP-1654 validator (contract-wallet signatures): explore, the
     // social routes and the social socket share it. Each check that reaches
@@ -517,14 +516,16 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     if let Some(read_through) = &read_through {
         content.attach_read_through(read_through.clone());
     }
-    let source =
-        |enabled: bool, url: &str, var: &str| -> anyhow::Result<Option<explore::MirrorSource>> {
-            Ok(if enabled {
-                Some(explore::MirrorSource::checked(url, &local).context(var.to_string())?)
-            } else {
-                None
-            })
-        };
+    if config.explore.places_mirror_upstream
+        || config.explore.worlds_mirror_upstream
+        || config.explore.events_mirror_upstream
+        || config.social.communities_mirror_upstream
+        || config.worlds_content.worlds_content_mirror_enabled
+    {
+        tracing::warn!(
+            "Scheduled imports of places, worlds, events, communities and world content have been retired. Legacy switches are ignored."
+        );
+    }
     if config.explore.events_mirror_adopt && config.explore.events_mirror_upstream {
         anyhow::bail!(
             "EVENTS_MIRROR_ADOPT adopts the mirrored events once the mirror is off: set EVENTS_MIRROR_UPSTREAM=false first"
@@ -563,28 +564,16 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         events_admin_token: config.explore.catalyrst_events_admin_token.clone(),
         events_slack_webhook: config.explore.events_slack_webhook.clone(),
         events_upcoming_summaries_enabled: config.explore.events_upcoming_summaries_enabled,
-        places_upstream: source(
-            config.explore.places_mirror_upstream,
-            &config.explore.places_upstream_url,
-            "PLACES_UPSTREAM_URL",
-        )?,
+        places_upstream: None,
         places_interval: Duration::from_secs(config.explore.places_mirror_interval_secs.max(1)),
-        worlds_upstream: source(
-            config.explore.worlds_mirror_upstream,
-            &config.explore.worlds_upstream_url,
-            "WORLDS_UPSTREAM_URL",
-        )?,
+        worlds_upstream: None,
         worlds_interval: Duration::from_secs(config.explore.worlds_mirror_interval_secs.max(1)),
-        events_upstream: source(
-            config.explore.events_mirror_upstream,
-            &config.explore.events_upstream_url,
-            "EVENTS_UPSTREAM_URL",
-        )?,
+        events_upstream: None,
         events_interval: Duration::from_secs(config.explore.events_mirror_interval_secs.max(1)),
         events_adopt: config.explore.events_mirror_adopt,
         places_derive: Some(explore::places::derive::DeriveScope::resolve(
             config.explore.places_derive_from_content,
-            config.explore.places_mirror_upstream,
+            false,
         )),
         places_derive_interval: Duration::from_secs(
             config.explore.places_derive_interval_secs.max(5),
@@ -1645,28 +1634,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         );
     }
     communities::fed::spawn_job(&social.communities, &jobs);
-    // Copies of the upstream public communities; not local authority, so
-    // not behind SOCIAL_WRITES_ENABLED (the explore mirrors' rule). A join or
-    // leave is a local membership; every other write on them answers 409
-    // naming the upstream (communities::mirror::refuse_mirrored_writes).
-    if let Some(upstream) = source(
-        config.social.communities_mirror_upstream,
-        &config.social.communities_upstream_url,
-        "COMMUNITIES_UPSTREAM_URL",
-    )? {
-        social.communities.set_mirror_source(upstream.base());
-        communities::mirror::spawn_job(
-            social.communities.clone(),
-            http_client.clone(),
-            communities::mirror::MirrorConfig {
-                source: upstream,
-                interval: Duration::from_secs(
-                    config.social.communities_mirror_interval_secs.max(1),
-                ),
-            },
-            &jobs,
-        );
-    }
     if config.writes.social_writes_enabled {
         tracing::warn!("SOCIAL_WRITES_ENABLED=true: this node is the authority for social writes");
     } else {
