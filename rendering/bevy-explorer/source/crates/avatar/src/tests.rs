@@ -2538,7 +2538,12 @@ fn silent_sound() -> bevy_kira_audio::AudioSource {
 /// The play systems in their frame order, and the player with a body animation player and no
 /// emote yet.
 fn app_with_emote_player() -> (App, Entity, Entity) {
-    let mut app = app_with_avatar_scenes();
+    app_with_emote_player_and(|_| ())
+}
+
+/// `app_with_emote_player`, with `extend` run on the app before it is finished.
+fn app_with_emote_player_and(extend: impl FnOnce(&mut App)) -> (App, Entity, Entity) {
+    let mut app = app_with_avatar_scenes_and(extend);
     app.init_asset::<AnimationClip>()
         .init_asset::<bevy_kira_audio::AudioSource>()
         .init_resource::<common::structs::SceneDrivenAnimationFeedback>()
@@ -3081,6 +3086,77 @@ fn a_sound_fired_again_plays_from_the_top() {
         (sound, Some(0.0)),
         "fired again, the sound restarts from the top"
     );
+}
+
+/// a looping emote fires its sound again at the start of each loop, while the play from the loop
+/// before may still be running, and asks for it from the top every time
+#[test]
+fn a_looping_emote_restarts_its_sound_every_loop() {
+    // clips advance, 0.3 s a frame, so the 1 s clip wraps
+    let (mut app, player, body) = app_with_emote_player_and(|app| {
+        app.add_plugins(bevy::animation::AnimationPlugin)
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(300),
+            ));
+    });
+    let dance = EmoteUrn::new("urn:decentraland:matic:collections-v2:0xabc:3").unwrap();
+    let world = app.world_mut();
+    let gltf = plain_emote_gltf(world);
+    let gltf = world.resource_mut::<Assets<Gltf>>().add(gltf);
+    let sound = world
+        .resource_mut::<Assets<bevy_kira_audio::AudioSource>>()
+        .add(silent_sound());
+    let emote = Emote {
+        gltf,
+        default_repeat: true,
+        sound: vec![(0.0, vec![sound.clone()])],
+    };
+    register_test_emote_repr(world, dance.as_str(), emote);
+
+    let mut request = crate::animate::ActiveEmote::default();
+    request.urn = dance.clone();
+    request.restart = true;
+    request.repeat = true;
+    app.world_mut().entity_mut(player).insert(request);
+
+    // each write of the emitter, told apart by its change tick
+    let mut fired = Vec::new();
+    let mut last_write = None;
+    for _ in 0..12 {
+        app.update();
+        let world = app.world_mut();
+        let mut emitters = world.query::<(Ref<common::structs::AudioEmitter>, &ChildOf)>();
+        for (emitter, parent) in emitters.iter(world) {
+            if parent.parent() != body || last_write == Some(emitter.last_changed()) {
+                continue;
+            }
+            last_write = Some(emitter.last_changed());
+            fired.push((
+                emitter.handle.clone(),
+                emitter.seek_time.filter(|_| emitter.seek),
+            ));
+        }
+    }
+    assert!(
+        body_plays(app.world(), body, &dance),
+        "the emote still loops"
+    );
+    assert!(
+        fired.len() >= 3,
+        "the sound fires on the first play and on each loop after: {fired:?}"
+    );
+    assert_eq!(
+        fired[0],
+        (sound.clone(), None),
+        "the first play starts the sound"
+    );
+    for again in &fired[1..] {
+        assert_eq!(
+            *again,
+            (sound.clone(), Some(0.0)),
+            "each loop restarts the sound from the top"
+        );
+    }
 }
 
 /// A switch, while a prop waits for its clip's sound, to `next`, itself waiting for its own sound

@@ -79,9 +79,12 @@ fn manage_audio_sources(
             continue;
         }
 
+        // a write that asks to play from `seek_time` replaces the play rather than seeking it: a
+        // seek that reaches a play in its last audio block is dropped, as the play ends there
+        let restart = emitter.is_changed() && emitter.seek;
         let existing = match prev_instances.remove(&ent) {
             Some((id, h_instance)) => {
-                if id == emitter.handle.id() {
+                if id == emitter.handle.id() && !restart {
                     let Some(instance) = instance_assets.get_mut(h_instance.id()) else {
                         commands.entity(ent).try_insert(RetryEmitter);
                         instances.insert(ent, (id, h_instance));
@@ -145,9 +148,6 @@ fn manage_audio_sources(
                     instance
                         .set_playback_rate(emitter.playback_speed as f64, AudioTween::default());
                     instance.set_loop(emitter.r#loop);
-                    if let Some(time) = emitter.seek_time.filter(|_| emitter.seek) {
-                        instance.seek_to(time as f64);
-                    }
                 }
 
                 instance.set_volume(

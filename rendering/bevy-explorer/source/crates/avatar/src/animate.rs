@@ -1963,9 +1963,8 @@ fn fire_slot_sound(
         .as_ref()
         .and_then(|(e, _)| params.emitters.get_mut(*e).ok())
     {
-        // A sound fired again is played again from the top, even while the last one is still
-        // playing: otherwise the same clip a few milliseconds from its end is kept, then ends,
-        // and the repeat of a looping emote whose sound runs as long as its clip stays silent.
+        // Restart from 0 even over a play still running: a play kept a few ms from its end ends
+        // right after and leaves that loop silent.
         *existing_emitter = AudioEmitter {
             handle: sound,
             ty: AudioType::Avatar,
