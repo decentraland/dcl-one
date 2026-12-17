@@ -2,6 +2,8 @@ import type { IEngine, Transport } from '@dcl/ecs'
 import { RealmInfo } from '@dcl/ecs'
 import type { SendBinaryRequest, SendBinaryResponse } from '~system/CommunicationsController'
 
+import type { ClosingSignal } from './server-closing'
+import { createServerClosing } from './server-closing'
 import { syncFilter } from './filter'
 import { engineToCrdt } from './state'
 import { BinaryMessageBus, CommsMessage } from './binary-message-bus'
@@ -39,7 +41,7 @@ const isTestEnvironment = (): boolean => {
  */
 export function addSyncTransport(
   engine: IEngine,
-  sendBinary: (msg: SendBinaryRequest) => Promise<SendBinaryResponse>,
+  sendBinary: (msg: SendBinaryRequest) => Promise<SendBinaryResponse & { serverClosing?: ClosingSignal }>,
   getUserData: (value: GetUserDataRequest) => Promise<GetUserDataResponse>,
   isServerFn: (request: IsServerRequest) => Promise<IsServerResponse>,
   name: string
@@ -70,6 +72,26 @@ export function addSyncTransport(
     pendingMessageBusMessagesToSend.length = 0
     return messages
   }
+
+  const closing = createServerClosing(binaryMessageBus)
+  binaryMessageBus.on(CommsMessage.SERVER_CLOSING, (bytes, sender) => {
+    if (sender !== AUTH_SERVER_PEER_ID || isServerAtom.getOrNull() !== false) return
+    if (RealmInfo.getOrNull(engine.RootEntity)?.isConnectedSceneRoom) closing.receive(bytes)
+  })
+
+  async function exchange(peerData = getMessagesToSend()) {
+    const response = await sendBinary({ data: [], peerData })
+    // Hand the notice directly to the runtime before any scene callbacks can block this tick.
+    const broadcast =
+      response.serverClosing && (await isServerAtom.deref())
+        ? closing.broadcast(response.serverClosing, (data) =>
+            sendBinary({ data: [], peerData: [{ data: [data], address: [] }] })
+          )
+        : undefined
+    binaryMessageBus.__processMessages(response.data)
+    if (broadcast) binaryMessageBus.__processMessages((await broadcast).data)
+  }
+
   const players = definePlayerHelper(engine)
 
   let stateIsSyncronized = false
@@ -86,6 +108,9 @@ export function addSyncTransport(
   const transport: Transport = {
     filter: syncFilter(engine),
     send: async (messages) => {
+      // Reserve the first send of the tick for a retry before bulk sync can exhaust the budget.
+      const retry = closing.retry()
+      if (retry) await exchange([{ data: [retry], address: [] }])
       if (tick <= TRANSPORT_INITIALIZED_NUMBER) tick++
       for (const message of tick > TRANSPORT_INITIALIZED_NUMBER ? [messages].flat() : []) {
         if (message.byteLength) {
@@ -98,15 +123,9 @@ export function addSyncTransport(
           }
         }
       }
-      const peerMessages = getMessagesToSend()
-      const response = await sendBinary({ data: [], peerData: peerMessages })
-      binaryMessageBus.__processMessages(response.data)
-      // Replies the handlers above emitted go out this tick instead of waiting for the next one
-      const replies = getMessagesToSend()
-      if (replies.length) {
-        const next = await sendBinary({ data: [], peerData: replies })
-        binaryMessageBus.__processMessages(next.data)
-      }
+      await exchange()
+      // Flush handler replies this tick.
+      if (pendingMessageBusMessagesToSend.length) await exchange()
     },
     type: name
   }
@@ -132,6 +151,7 @@ export function addSyncTransport(
     if (!isServerAtom.getOrNull()) return
 
     DEBUG_NETWORK_MESSAGES() && console.log('[REQ_CRDT_STATE]', sender, Date.now())
+    closing.reply(sender)
     const chunks = engineToCrdt(engine)
     if (chunks.length === 0) {
       DEBUG_NETWORK_MESSAGES() && console.log('[Emiting empty state:]', sender, Date.now())
@@ -208,8 +228,19 @@ export function addSyncTransport(
   })
 
   // Asks for the REQ_CRDT_STATE when its connected to comms
+  let previousRealm = RealmInfo.getOrNull(engine.RootEntity)
   RealmInfo.onChange(engine.RootEntity, (value) => {
     const isServer = isServerAtom.getOrNull()
+    if (
+      !isServer &&
+      (!value?.isConnectedSceneRoom ||
+        value.room !== previousRealm?.room ||
+        value.baseUrl !== previousRealm?.baseUrl ||
+        value.realmName !== previousRealm?.realmName)
+    ) {
+      closing.reset()
+    }
+    previousRealm = value ?? null
 
     if (!value?.isConnectedSceneRoom) {
       // Only react when actually transitioning from ready to not ready
@@ -280,6 +311,7 @@ export function addSyncTransport(
 
   return {
     ...entityDefinitions,
+    onServerClosing: closing.onServerClosing,
     myProfile,
     isStateSyncronized,
     binaryMessageBus,

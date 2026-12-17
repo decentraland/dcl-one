@@ -120,3 +120,32 @@ Solution 1:
 I think this will work but there are some developer experience issues, like using the `parentEntity(child, parent)` function instead of the transform.parent.
 This could end up with a lot of unexepcted issues/bugs. Maybe we can have a system that iterates over every syncronized entity and when the transform.parent changes, add the parentEntity function automatically.
 First I wanna try to implement all of this and then came up with this approach to avoid inconsistencies
+
+## Scene server closing
+
+Subscribe in server or client scene code to stop starting new rounds or show a countdown.
+
+```ts
+import { onServerClosing } from '@dcl/sdk/network'
+
+const unsubscribe = onServerClosing(({ reason, deadlineMs }) => {
+  const seconds = Math.ceil((deadlineMs - Date.now()) / 1000)
+  console.log(`Scene server closing for ${reason} in ${seconds} seconds`)
+})
+
+// Call unsubscribe() when the scene no longer needs the listener.
+```
+
+The reason is `shutdown` or `redeploy`. The deadline is an absolute Unix timestamp in milliseconds.
+A new listener receives the current notice synchronously while the deadline is in the future.
+Repeated copies of the same notice are ignored. Disconnecting or changing rooms or realms clears the client copy.
+If a replacement server uses the same room and identity without a visible disconnect,
+the client can replay the previous notice until its deadline or a new notice arrives.
+To recover from dropped packets the server retries before regular sync traffic on ticks
+one and five seconds after the initial broadcast, while the deadline is still in the future.
+A delayed tick combines any missed retries into a single send. Delivery is best effort. The callback cannot delay shutdown, and a crash can occur without warning.
+
+The server reads the optional `serverClosing` field of the local `sendBinary` response.
+It hands the broadcast to the runtime before invoking scene listeners and includes a targeted copy when a peer requests state.
+Clients accept message type 10 only from `authoritative-server`. The nine payload bytes contain
+a reason byte (1 for shutdown, 2 for redeploy) and the deadline as a little-endian Float64.
