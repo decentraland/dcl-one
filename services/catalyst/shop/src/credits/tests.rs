@@ -6999,6 +6999,8 @@ async fn a_flag_notified_on_the_wallet_flags_channel_is_applied_and_its_unflag_r
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
         return;
     };
+    let (recorder, handle) = super::metrics_tests::recorder();
+    let _local = dcl_metrics::set_default_local_recorder(&recorder);
     // Sequence increments survive rollback, so only the first flag write aborts.
     sqlx::raw_sql(
         "CREATE SEQUENCE credits.flag_test_attempt;
@@ -7036,6 +7038,7 @@ async fn a_flag_notified_on_the_wallet_flags_channel_is_applied_and_its_unflag_r
                 .unwrap();
         }
     };
+    notify(json!({"action": "malformed"})).await;
     notify(json!({
         "action": "flag",
         "addresses": [addr, other.to_uppercase().replace("0X", "0x")],
@@ -7047,6 +7050,11 @@ async fn a_flag_notified_on_the_wallet_flags_channel_is_applied_and_its_unflag_r
         flag_count(&pool, &addr).await == 1 && flag_count(&pool, &other).await == 1
     })
     .await;
+    // Malformed input counts once and retrying the valid message adds no extra count.
+    assert_eq!(
+        super::metrics_tests::value(&handle, "credits_wallet_flags_received_total"),
+        2.0
+    );
     let (source, ip, linked): (String, Option<String>, Vec<String>) = sqlx::query_as(
         "SELECT source, ip, linked_addresses FROM credits.wallet_flags WHERE address = $1",
     )
