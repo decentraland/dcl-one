@@ -3,9 +3,9 @@
 //! The driver knows nothing about protobuf, identity, the decoder, or the parcel grid. Its whole
 //! contract is: connect to `host:port`, then move bytes between two channels — outbound
 //! [`PulseFrame`]s (with a reliability tag the driver maps to ENet channel flags / WebTransport
-//! stream-vs-datagram, and a [`FrameKind`] it reads only to collapse queued inputs) and inbound raw
-//! `ServerMessage` bytes, stamped with the time it read them ([`PulseInbound`]) — and report
-//! [`PulseStatus`]. Because the seam is bytes, everything above
+//! stream-vs-datagram, and a [`FrameKind`] it reads only to supersede queued inputs and to hold
+//! frames back) and inbound raw `ServerMessage` bytes, stamped with the time it read them
+//! ([`PulseInbound`]) — and report [`PulseStatus`]. Because the seam is bytes, everything above
 //! it (handshake, decode, state, glue) is shared and written once, regardless of whether the driver
 //! is the native ENet thread or the wasm WebTransport task.
 
@@ -33,8 +33,10 @@ pub enum PulseReliability {
 /// and pacing (teleports, emotes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameKind {
-    /// A `PlayerStateInput`. A newer one supersedes the input queued right before it; an input
-    /// with another frame between them is kept.
+    /// A `PlayerStateInput`, carrying the player's whole state, so a newer one can supersede one
+    /// still queued. The native driver drops an input queued right before a newer one and keeps one
+    /// with another frame between them; the web driver keeps only the newest. A teleport that goes
+    /// drops an input queued before it in both.
     Input,
     /// A `TeleportRequest`.
     Teleport,

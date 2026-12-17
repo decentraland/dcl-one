@@ -22,7 +22,7 @@ use bevy::log::{debug, warn};
 use bevy::platform::time::Instant;
 use futures_util::future::{select, Either};
 use gloo_timers::future::TimeoutFuture;
-use js_sys::{Function, Promise, Reflect, Uint8Array};
+use js_sys::{Promise, Reflect, Uint8Array};
 use tokio::sync::mpsc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{spawn_local, JsFuture};
@@ -53,28 +53,23 @@ const CONNECT_TIMEOUT_MS: u32 = 10_000;
 /// capacity.
 const INCOMING_DATAGRAM_QUEUE: f64 = 1024.0;
 
-#[wasm_bindgen]
-extern "C" {
-    /// The promise of a write. Its `catch` takes a plain function: js-sys's `Promise::catch` takes
-    /// a `Closure`, which a write still in flight can outlive.
-    type PendingWrite;
-
-    #[wasm_bindgen(method, js_name = catch)]
-    fn catch_with(this: &PendingWrite, on_rejected: &Function) -> Promise;
-}
+/// The most reliable frames queued behind the network before the session counts as dead and closes,
+/// so the client reconnects. A server that keeps the connection alive but stops reading the stream
+/// never lets QUIC's idle timeout end it, and what is written meanwhile would pile up without end.
+/// A hitch on this side queues tens of frames at most; this is the outbound channel's capacity, the
+/// bound the pump kept when it waited on writes.
+const MAX_QUEUED_RELIABLE: f64 = 1024.0;
 
 thread_local! {
     /// Settles a reliable write that failed: the stream's failure is what counts, and
-    /// [`watch_reliable_stream`] acts on it.
-    static IGNORE_FAILURE: Function =
-        Closure::<dyn FnMut(JsValue)>::new(|_| {}).into_js_value().unchecked_into();
+    /// [`watch_reliable_stream`] acts on it. Never dropped while the worker runs, so no write
+    /// in flight outlives it.
+    static IGNORE_FAILURE: Closure<dyn FnMut(JsValue)> = Closure::new(|_| {});
     /// Reports a datagram that could not be sent: a dropped datagram is tolerable and expected, so
     /// the session stays. Closing the session fails the one in flight, so this is not a warning.
-    static REPORT_DATAGRAM_FAILURE: Function = Closure::<dyn FnMut(JsValue)>::new(|err: JsValue| {
+    static REPORT_DATAGRAM_FAILURE: Closure<dyn FnMut(JsValue)> = Closure::new(|err: JsValue| {
         debug!("pulse: webtransport datagram send failed (dropped): {err:?}");
-    })
-    .into_js_value()
-    .unchecked_into();
+    });
 }
 
 #[wasm_bindgen(module = "/src/pulse/datagram_reader.js")]
@@ -235,12 +230,13 @@ enum Wake {
 /// Drain outbound frames onto the QUIC session without waiting on any write: reliable → the
 /// length-framed bidi stream, unreliable → a {channelId, seq} datagram. Each wake takes every
 /// queued frame. Reliable frames are all written at once, in order: the stream queues what the
-/// network has not taken yet, and [`watch_reliable_stream`] notices a failed write. Of the
-/// unreliable frames (inputs, each carrying the player's whole state) only the newest is kept, and
-/// it is written once the datagram writer is empty; until then a newer one replaces it. A waiting
-/// input goes out before a reliable frame queued after it, or not at all, so it is never sent after
-/// a frame newer than it. The two channels are not ordered against each other on the wire, so this
-/// keeps only the order they are sent in.
+/// network has not taken yet, [`watch_reliable_stream`] notices a failed write, and more than
+/// [`MAX_QUEUED_RELIABLE`] queued closes the session. Of the inputs, each carrying the player's
+/// whole state, only the newest is kept, and it is written once the datagram writer is empty;
+/// until then a newer one replaces it. A teleport that goes drops an input queued before it unless
+/// the writer can take the input first: sent after it, that pose would put the player back. Other
+/// frames leave the input waiting. The two channels are not ordered against each other on the
+/// wire, so this keeps only the order they are sent in.
 ///
 /// The pump waits only for the next frame, for room to write a waiting input or for the stop poll,
 /// so a stop is noticed within [`STOP_POLL_MS`] even while the network holds writes back. Returns
@@ -254,7 +250,7 @@ async fn pump_outbound(
     transport: Rc<WebTransport>,
 ) {
     let mut sequences = DatagramSequences::default();
-    // The newest unreliable frame, waiting for the datagram writer to be empty.
+    // The newest input, waiting for the datagram writer to be empty.
     let mut waiting: Option<PulseFrame> = None;
 
     while !stop.load(Ordering::Relaxed) {
@@ -293,21 +289,43 @@ async fn pump_outbound(
             Wake::Room(true) | Wake::Poll => {}
         }
 
+        let writers = Writers {
+            stream: &stream_writer,
+            datagram: &datagram_writer,
+        };
         for frame in batch {
-            match frame.reliability {
+            match frame.kind {
                 // Nothing held back here to withdraw.
-                _ if frame.kind == FrameKind::WithdrawTeleport => {}
-                PulseReliability::Reliable => {
-                    send_input(&datagram_writer, &mut waiting, &mut sequences, false);
-                    send(&stream_writer, &frame_stream(&frame.bytes), &IGNORE_FAILURE);
-                }
-                PulseReliability::UnreliableSequenced | PulseReliability::UnreliableUnsequenced => {
-                    waiting = Some(frame);
+                FrameKind::WithdrawTeleport => {}
+                FrameKind::Input => waiting = Some(frame),
+                kind => {
+                    if kind == FrameKind::Teleport {
+                        if let Some(input) = waiting.take() {
+                            if has_room(&datagram_writer) {
+                                writers.write(&input, &mut sequences);
+                            } else {
+                                debug!("pulse: a teleport dropped the input queued before it");
+                            }
+                        }
+                    }
+                    writers.write(&frame, &mut sequences);
                 }
             }
         }
+        if queued_past_cap(&stream_writer) {
+            warn!(
+                "pulse: over {MAX_QUEUED_RELIABLE} reliable messages queued behind the network; \
+                 reconnecting"
+            );
+            teardown(&stop, &transport);
+            return;
+        }
 
-        send_input(&datagram_writer, &mut waiting, &mut sequences, true);
+        if has_room(&datagram_writer) {
+            if let Some(input) = waiting.take() {
+                writers.write(&input, &mut sequences);
+            }
+        }
     }
 
     teardown_graceful(&stop, &transport);
@@ -320,35 +338,45 @@ struct DatagramSequences {
     unsequenced: u32,
 }
 
-/// Writes the `waiting` input if the datagram writer is empty. Otherwise it stays waiting if `keep`
-/// is set, and is dropped if not.
-fn send_input(
-    writer: &WritableStreamDefaultWriter,
-    waiting: &mut Option<PulseFrame>,
-    sequences: &mut DatagramSequences,
-    keep: bool,
-) {
-    let empty = matches!(writer.desired_size(), Ok(Some(size)) if size > 0.0);
-    if !empty {
-        if !keep {
-            *waiting = None;
-        }
-        return;
+/// The session's two outbound writers.
+struct Writers<'a> {
+    stream: &'a WritableStreamDefaultWriter,
+    datagram: &'a WritableStreamDefaultWriter,
+}
+
+impl Writers<'_> {
+    /// Writes `frame` to the writer its reliability names, without waiting for it.
+    fn write(&self, frame: &PulseFrame, sequences: &mut DatagramSequences) {
+        let (channel, seq) = match frame.reliability {
+            PulseReliability::Reliable => {
+                send(self.stream, &frame_stream(&frame.bytes), &IGNORE_FAILURE);
+                return;
+            }
+            PulseReliability::UnreliableSequenced => {
+                (CHANNEL_SEQUENCED, next_seq(&mut sequences.sequenced))
+            }
+            PulseReliability::UnreliableUnsequenced => {
+                (CHANNEL_UNSEQUENCED, next_seq(&mut sequences.unsequenced))
+            }
+        };
+        send(
+            self.datagram,
+            &frame_datagram(channel, seq, &frame.bytes),
+            &REPORT_DATAGRAM_FAILURE,
+        );
     }
-    let Some(frame) = waiting.take() else {
-        return;
-    };
-    let (channel, seq) = match frame.reliability {
-        PulseReliability::UnreliableSequenced => {
-            (CHANNEL_SEQUENCED, next_seq(&mut sequences.sequenced))
-        }
-        _ => (CHANNEL_UNSEQUENCED, next_seq(&mut sequences.unsequenced)),
-    };
-    send(
-        writer,
-        &frame_datagram(channel, seq, &frame.bytes),
-        &REPORT_DATAGRAM_FAILURE,
-    );
+}
+
+/// Whether `writer` can take a write without queueing it: at the default high-water mark of one,
+/// that it holds none.
+fn has_room(writer: &WritableStreamDefaultWriter) -> bool {
+    matches!(writer.desired_size(), Ok(Some(size)) if size > 0.0)
+}
+
+/// Whether more than [`MAX_QUEUED_RELIABLE`] writes are queued on the reliable stream. Its
+/// high-water mark is one write, so `desiredSize` is one less the writes queued.
+fn queued_past_cap(writer: &WritableStreamDefaultWriter) -> bool {
+    matches!(writer.desired_size(), Ok(Some(size)) if 1.0 - size > MAX_QUEUED_RELIABLE)
 }
 
 /// Close the session when the reliable stream fails. The pump never waits on a write, so this is
@@ -362,9 +390,11 @@ async fn watch_reliable_stream(
     stop: Arc<AtomicBool>,
     transport: Rc<WebTransport>,
 ) {
-    if JsFuture::from(closed).await.is_err() && !stop.load(Ordering::Relaxed) {
-        debug!("pulse: webtransport reliable stream failed");
-        teardown(&stop, &transport);
+    if let Err(err) = JsFuture::from(closed).await {
+        if !stop.load(Ordering::Relaxed) {
+            debug!("pulse: webtransport reliable stream failed: {err:?}");
+            teardown(&stop, &transport);
+        }
     }
 }
 
@@ -474,15 +504,12 @@ async fn read_chunk(reader: &ReadableStreamDefaultReader) -> Result<Option<Vec<u
 fn send(
     writer: &WritableStreamDefaultWriter,
     framed: &[u8],
-    on_failure: &'static std::thread::LocalKey<Function>,
+    on_failure: &'static std::thread::LocalKey<Closure<dyn FnMut(JsValue)>>,
 ) {
     let chunk = Uint8Array::new_with_length(framed.len() as u32);
     chunk.copy_from(framed);
     on_failure.with(|on_failure| {
-        let _ = writer
-            .write_with_chunk(&chunk)
-            .unchecked_into::<PendingWrite>()
-            .catch_with(on_failure);
+        let _ = writer.write_with_chunk(&chunk).catch(on_failure);
     });
 }
 
