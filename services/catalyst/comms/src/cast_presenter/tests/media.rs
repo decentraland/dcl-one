@@ -99,7 +99,10 @@ async fn embedded_pptx_clip_tracks_commands_completion_errors_and_navigation() {
     assert_eq!(failed["videoErrorCode"], "video-playback-failed");
     assert!(failed["playingVideoIndex"].is_null());
     let messages = data_messages(&bot);
-    let error = &messages.last().unwrap().0;
+    let failure = &messages[before..];
+    assert_eq!(failure.len(), 2);
+    assert_eq!(failure[1].0["type"], "presentation:state");
+    let error = &failure[0].0;
     assert_eq!(error["type"], "presentation:error");
     assert_eq!(error["videoIndex"], 0);
     assert_eq!(error["code"], failed["videoErrorCode"]);
