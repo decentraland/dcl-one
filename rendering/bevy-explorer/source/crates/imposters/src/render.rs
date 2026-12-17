@@ -22,6 +22,7 @@ use common::{
     util::{TaskCompat, TaskExt, TryPushChildrenEx},
 };
 use ipfs::IpfsAssetServer;
+use scene_material::imposter_light::{add_lit_imposter_plugin, ImposterLight, LitImposter};
 
 use scene_runner::{
     initialize_scene::{
@@ -44,16 +45,20 @@ pub struct DclImposterRenderPlugin;
 
 impl Plugin for DclImposterRenderPlugin {
     fn build(&self, app: &mut App) {
+        add_lit_imposter_plugin(app);
         app.add_plugins((
             MaterialPlugin::<FloorImposter>::default(),
             ImposterBakeMaterialPlugin::<FloorImposter>::default(),
+            ImposterBakeMaterialPlugin::<LitImposter>::default(),
         ))
         .init_resource::<BakingIngredients>()
+        .init_resource::<LitImposters>()
         .insert_resource(ImposterTiling::Pending)
         .init_resource::<ImposterFocus>()
         .init_resource::<ImposterManagerData>()
         .init_asset_loader::<FloorImposterLoader>()
         .add_systems(Startup, setup)
+        .add_systems(PostUpdate, forget_lit_imposters)
         .add_systems(
             Update,
             (|mut manager: ImposterSpecManager| manager.start_tick()).in_set(SceneSets::Init),
@@ -71,6 +76,49 @@ impl Plugin for DclImposterRenderPlugin {
         );
     }
 }
+
+/// The material each loaded imposter is drawn with, shared by every mesh drawing it.
+#[derive(Resource, Default)]
+struct LitImposters(HashMap<AssetId<Imposter>, AssetId<LitImposter>>);
+
+impl LitImposters {
+    fn get(
+        &mut self,
+        imposter: &Handle<Imposter>,
+        imposters: &Assets<Imposter>,
+        lit: &mut Assets<LitImposter>,
+    ) -> Option<Handle<LitImposter>> {
+        if let Some(handle) = self
+            .0
+            .get(&imposter.id())
+            .and_then(|id| lit.get_strong_handle(*id))
+        {
+            return Some(handle);
+        }
+        let handle = lit.add(ImposterLight::material(imposters.get(imposter)?.clone()));
+        self.0.insert(imposter.id(), handle.id());
+        Some(handle)
+    }
+}
+
+fn forget_lit_imposters(
+    mut events: EventReader<AssetEvent<Imposter>>,
+    mut lit: ResMut<LitImposters>,
+) {
+    for event in events.read() {
+        if let AssetEvent::Removed { id } = event {
+            lit.0.remove(id);
+        }
+    }
+}
+
+/// The imposter a mesh draws, held so it stays loaded while it is drawn: its lit material holds
+/// a copy of it, not the asset, which would otherwise be loaded again from disk each time the
+/// tile is asked for.
+#[derive(Component)]
+pub(crate) struct DrawnImposter(
+    #[allow(dead_code, reason = "held, never read")] pub(crate) Handle<Imposter>,
+);
 
 #[derive(Resource)]
 struct ImposterMeshes {
@@ -1090,6 +1138,11 @@ fn load_imposters(
     mut meshes: ResMut<Assets<Mesh>>,
     tick: Res<FrameCount>,
     _children: Query<&Children>,
+    (imposters, mut lit, mut lit_imposters): (
+        Res<Assets<Imposter>>,
+        ResMut<Assets<LitImposter>>,
+        ResMut<LitImposters>,
+    ),
 ) {
     for (entity, base_imposter, maybe_substitute, maybe_error) in pending_imposters.iter() {
         let state = manager.get_imposter(base_imposter, maybe_error.map(|e| e.0));
@@ -1167,9 +1220,10 @@ fn load_imposters(
                 let volume = maybe_imposter.and_then(|(imposter, spec)| {
                     let (transform, proxy) =
                         ImposterMesh::render_proxy(&spec, scene_imposter.level, base_imposter)?;
-                    Some((imposter, transform, proxy))
+                    let material = lit_imposters.get(&imposter, &imposters, &mut lit)?;
+                    Some((imposter, material, transform, proxy))
                 });
-                if let Some((imposter, transform, proxy)) = volume {
+                if let Some((imposter, material, transform, proxy)) = volume {
                     let (mesh, aabb) = match proxy {
                         ImposterProxy::SharedCube => {
                             (imposter_meshes.cube.clone(), imposter_meshes.aabb)
@@ -1182,12 +1236,12 @@ fn load_imposters(
 
                     c.spawn((
                         Mesh3d(mesh),
-                        MeshMaterial3d(imposter),
+                        MeshMaterial3d(material),
+                        DrawnImposter(imposter),
                         transform,
                         // ShowAabbGizmo { color },
                         aabb,
                         NotShadowCaster,
-                        NotShadowReceiver,
                         layer.clone(),
                     ));
                 }
