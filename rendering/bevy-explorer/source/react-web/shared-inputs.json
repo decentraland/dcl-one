@@ -8009,6 +8009,10 @@
           "kind": "regular"
         },
         {
+          "name": "polygon-mana-color.svg",
+          "kind": "regular"
+        },
+        {
           "name": "price-credit.svg",
           "kind": "regular"
         },
@@ -20557,11 +20561,11 @@
     },
     {
       "path": "library/ui/apps/shop/ui/ShopModal.module.css",
-      "sha256": "03ae99e705eaebed5fff8569ad10c1cf688ad192796017a9662b2e1d11dc9c91"
+      "sha256": "4f03a506eb085c4f9d30c3fea17a4635dde9e9f4f594f75cda66eb2c0b3accd7"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopModal.tsx",
-      "sha256": "a23cca78a581820af8e15973367eb2238ba34ab584526fefdbe387f0e852d603"
+      "sha256": "88cb2513a97a41f98599fa59d780c602d83ca650509175420d7c4ea57270ee0e"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopNameArt.module.css",

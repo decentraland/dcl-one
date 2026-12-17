@@ -24,6 +24,7 @@ vi.mock('@explorer-core/lib/shell', () => ({
 
 import InWorldShop, { type InWorldShopProps } from '@dcl/one-ui/apps/shop/InWorldShop'
 import shopStyles from '@dcl/one-ui/apps/shop/InWorldShop.module.css'
+import confirmStyles from '@dcl/one-ui/apps/shop/ui/ShopConfirm.module.css'
 import { primeRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
 import { ManaPill } from '@dcl/one-ui/apps/shop/ui'
 import type { ManaWei } from '@shop/model/money'
@@ -135,10 +136,9 @@ function renderShop(): InWorldShopProps {
 
 /** The page's own stylesheet in the document, under the class names the module gives it. The path is this file's
  *  (Vite rewrites a `new URL(…, import.meta.url)` in tests), so it holds wherever vitest starts. */
-function withShopStyles(): HTMLStyleElement {
+function withShopStyles(file = 'InWorldShop.module.css', names: Record<string, string> = shopStyles as Record<string, string>): HTMLStyleElement {
   const sheet = document.createElement('style')
-  const names = shopStyles as Record<string, string>
-  sheet.textContent = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../library/ui/apps/shop/InWorldShop.module.css'), 'utf8').replace(/\.([a-zA-Z]\w*)/g, (selector, name: string) => (names[name] ? `.${names[name]}` : selector))
+  sheet.textContent = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../library/ui/apps/shop', file), 'utf8').replace(/\.([a-zA-Z]\w*)/g, (selector, name: string) => (names[name] ? `.${names[name]}` : selector))
   document.head.append(sheet)
   return sheet
 }
@@ -496,7 +496,8 @@ describe('buying in the in-world Shop', () => {
   })
 
   it('names the web Shop’s page in the confirmation, broken anywhere so a url stays inside the dialog', async () => {
-    const sheet = withShopStyles()
+    // The redirect is the Shop's confirm (ui/ShopConfirm): the address on its own line, in its stylesheet.
+    const sheet = withShopStyles('ui/ShopConfirm.module.css', confirmStyles as Record<string, string>)
     try {
       const refusal = Promise.reject(new Error('this item is not sold here'))
       refusal.catch(() => {})
@@ -508,7 +509,7 @@ describe('buying in the in-world Shop', () => {
       const card = (await screen.findByText('Golden Armor', {}, { timeout: 5000 })).closest('[data-rarity]') as HTMLElement
       await userEvent.click(within(card).getByRole('button', { name: 'BUY' }))
       const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 })
-      const page = dialog.querySelector<HTMLElement>(`.${shopStyles.link}`)
+      const page = dialog.querySelector<HTMLElement>(`.${confirmStyles.link}`)
       expect(page?.textContent).toContain(`/shop/item/${CONTRACT}/1`)
       expect(getComputedStyle(page!).overflowWrap).toBe('anywhere')
     } finally {

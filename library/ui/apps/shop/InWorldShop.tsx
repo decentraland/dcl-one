@@ -139,7 +139,12 @@ export interface InWorldShopProps {
  * Asks in the design system's Explorer modal (ui/ShopConfirm), on the HUD's popup layer: its scrim, focus trap and the
  * Cancel key. Resolves the choice's id, or null when dismissed (a click outside it, the Cancel key).
  */
-function askShop(title: string, body: React.ReactNode, choices: readonly ShopConfirmChoice[]): Promise<string | null> {
+function askShop(
+  title: string,
+  body: React.ReactNode,
+  choices: readonly ShopConfirmChoice[],
+  redirect?: { link: string; onRemember: () => void }
+): Promise<string | null> {
   return new Promise((resolve) => {
     let settled = false
     const settle = (value: string | null): void => {
@@ -152,7 +157,10 @@ function askShop(title: string, body: React.ReactNode, choices: readonly ShopCon
         <ShopConfirm
           title={title}
           choices={choices}
-          onChoose={(id) => {
+          link={redirect?.link}
+          remember={redirect ? "Don't show this again" : undefined}
+          onChoose={(id, remembered) => {
+            if (redirect && remembered && id !== 'cancel') redirect.onRemember()
             settle(id)
             close()
           }}
@@ -166,6 +174,23 @@ function askShop(title: string, body: React.ReactNode, choices: readonly ShopCon
 }
 
 const NO_FORCE_RENDER: readonly string[] = []
+
+/** Where the player's "Don't show this again" on the web Shop's redirect is kept: set, the Shop leaves without asking. */
+const SKIP_WEB_REDIRECT = 'dcl-shop-skip-web-redirect'
+const skipsWebRedirect = (): boolean => {
+  try {
+    return localStorage.getItem(SKIP_WEB_REDIRECT) === '1'
+  } catch {
+    return false
+  }
+}
+const skipWebRedirect = (): void => {
+  try {
+    localStorage.setItem(SKIP_WEB_REDIRECT, '1')
+  } catch {
+    // A browser that keeps nothing asks again next time.
+  }
+}
 
 /** Asks first, then opens the item on the web Shop in the browser. */
 async function openOnWeb(item: CatalogItem): Promise<void> {
@@ -181,21 +206,18 @@ async function openWebShop(
   copy?: { title: string; body: React.ReactNode }
 ): Promise<void> {
   if (url == null) return
-  const go =
-    (await askShop(
-      copy?.title ?? `You will be redirected to the web ${where}`,
-      copy?.body ?? (
-        <>
-          Continuing will open the link in your browser.
-          <br />
-          <span className={styles.link}>{url.split('?')[0]}</span>
-        </>
-      ),
-      [
-        { id: 'cancel', label: 'CANCEL' },
-        { id: 'confirm', label: 'CONTINUE' }
-      ]
-    )) === 'confirm'
+  const choices = [
+    { id: 'cancel', label: 'CANCEL' },
+    { id: 'confirm', label: 'CONTINUE' }
+  ]
+  // A purchase that says why it leaves (its own words) always asks; the plain redirect may be told not to.
+  const go = copy
+    ? (await askShop(copy.title, copy.body, choices)) === 'confirm'
+    : skipsWebRedirect() ||
+      (await askShop(`You will be redirected to the web ${where}`, 'Continuing will open the link in your browser.', choices, {
+        link: url.split('?')[0],
+        onRemember: skipWebRedirect
+      })) === 'confirm'
   if (go && (!beforeLeaving || await beforeLeaving())) window.open(url, '_blank', 'noopener')
 }
 
