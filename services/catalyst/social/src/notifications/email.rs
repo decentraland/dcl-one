@@ -381,7 +381,7 @@ impl EmailSender {
                 && (signaled || failure.is_none_or(|at| at.elapsed() >= DISPOSABLE_RETRY))
             {
                 let sender = self.clone();
-                tokio::spawn(async move {
+                crate::shared::task::spawn(async move {
                     let result = crate::jobs::shared_cache::measured_refresh(
                         TOPIC,
                         Duration::from_secs(40),
