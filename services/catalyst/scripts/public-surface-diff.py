@@ -79,6 +79,8 @@ FIRST_BEACON_USERS, BEACON_USERS = 3, 5
 # total) and the Genesis members. Neither occurs in the first phase (7 members, 3 Genesis members), so
 # seeing either one means the first phase has been applied.
 FINAL_COUNTS = sorted({len(MEMBERS), sum(1 for m in MEMBERS if m[1] == GENESIS)})
+# The population gauge the `/metrics` scrape waits for: it differs between the phases.
+FINAL_GENESIS_GAUGE = f'comms_population_members{{realm_class="genesis"}} {sum(1 for m in MEMBERS if m[1] == GENESIS)}\n'
 # The second phase, for the Genesis members (what the statistics routes list): changes sent during a
 # gap move them far away and must not show; the snapshot that ends the gap displaces one; a change
 # after it moves it back.
@@ -945,10 +947,11 @@ def capture_side(label, binary, services, args, out):
                 body, _, code = got.stdout.rpartition(b"\n")
                 return {"status": int(code or 0), "headers": [], "body": body}
             return request(metrics, "GET", "/metrics", {}, timeout=8)
-        # The connector gauges are refreshed on a tick: scrape once the island gauge shows the fed stream.
+        # The gauges are refreshed on a tick: scrape once the population's Genesis members show the
+        # final state (3 in the first phase, 4 at the end; both revisions export the series).
         end = time.time() + 60
         scrape = scrape_once()
-        while scrape["status"] == 200 and f"dcl_connector_islands {len(ISLANDS)}\n".encode() not in scrape["body"] \
+        while scrape["status"] == 200 and FINAL_GENESIS_GAUGE.encode() not in scrape["body"] \
                 and time.time() < end:
             time.sleep(2)
             scrape = scrape_once()

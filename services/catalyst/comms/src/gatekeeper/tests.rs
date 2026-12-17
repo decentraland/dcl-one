@@ -4406,6 +4406,140 @@ async fn server_adapter_missing_signed_context_preserves_error_precedence() {
 }
 
 #[tokio::test]
+async fn participant_resolution_preserves_raw_lookup_misses_and_route_statuses() {
+    use handlers::ParticipantsQuery;
+    let mut state = comms_state(lazy_pool(), Settings::for_tests());
+    state.scenes = Arc::new(StubScenes {
+        room: Ok(crate::rooms::ResolvedRoom {
+            realm: crate::world_identity::RealmId::Shared("main".to_string()),
+            scene_id: Some(crate::world_identity::SceneId::parse("SignedScene").unwrap()),
+            deployment: None,
+            room: "unused-worlds-contract".to_string(),
+        }),
+        scene: Ok(None),
+    });
+    for (realm, pointer) in [
+        (None, Some("0,0")),
+        (Some("LocalPreview"), Some("0,0")),
+        (Some("Foo.dcl.eth"), Some("0,0")),
+        (Some("Foo.dcl.eth"), None),
+    ] {
+        assert!(
+            handlers::participants(
+                &state,
+                ParticipantsQuery {
+                    realm_name: realm.map(str::to_string),
+                    pointer: pointer.map(str::to_string),
+                    room: None,
+                }
+            )
+            .await
+            .unwrap()
+            .is_empty()
+        );
+    }
+    for (realm, pointer, code) in [
+        (None, None, 400),
+        (Some("main"), None, 400),
+        (None, Some(""), 400),
+        (None, Some("bad"), 404),
+        (None, Some("00,0"), 404),
+        (None, Some(" 0,0"), 404),
+        (Some(" foo.eth"), Some("0,0"), 404),
+        (Some("foo/bar.eth"), Some("0,0"), 404),
+    ] {
+        let error = handlers::participants(
+            &state,
+            ParticipantsQuery {
+                realm_name: realm.map(str::to_string),
+                pointer: pointer.map(str::to_string),
+                room: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, code, "{realm:?} {pointer:?}");
+    }
+    state.scenes = Arc::new(StubScenes {
+        room: Err(crate::rooms::ResolveError::NoSceneAtParcel {
+            realm: "main".to_string(),
+            parcel: "0,0".to_string(),
+        }),
+        scene: Ok(None),
+    });
+    assert_eq!(
+        handlers::participants(
+            &state,
+            ParticipantsQuery {
+                realm_name: None,
+                pointer: Some("0,0".to_string()),
+                room: None
+            }
+        )
+        .await
+        .unwrap_err()
+        .code,
+        404
+    );
+    // A store validation failure is an unavailable answer, never an empty room.
+    state.scenes = Arc::new(StubScenes {
+        room: Err(crate::rooms::ResolveError::NoParcels {
+            scene: "broken".to_string(),
+        }),
+        scene: Ok(None),
+    });
+    assert_eq!(
+        handlers::participants(
+            &state,
+            ParticipantsQuery {
+                realm_name: None,
+                pointer: Some("0,0".to_string()),
+                room: None
+            }
+        )
+        .await
+        .unwrap_err()
+        .code,
+        500
+    );
+    for world in ["missing.eth", " foo.eth", "foo/bar.eth"] {
+        let error = scene::resolve_listing_place_id(
+            &state,
+            Some(world.to_string()),
+            &serde_json::json!({}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, 400);
+        assert_eq!(
+            error.message,
+            format!("Failed to resolve scene ID for world {world}")
+        );
+    }
+    state.scenes = Arc::new(StubScenes {
+        room: Err(crate::rooms::ResolveError::SceneNotInWorld {
+            world: "missing.eth".into(),
+            scene: "explicit".into(),
+        }),
+        scene: Ok(None),
+    });
+    assert_eq!(
+        scene::resolve_world_scene_id(&state, "missing.eth", "explicit")
+            .await
+            .unwrap_err()
+            .code,
+        404
+    );
+    assert_eq!(
+        scene::resolve_world_scene_id(&state, "foo/bar.eth", "explicit")
+            .await
+            .unwrap_err()
+            .code,
+        400
+    );
+}
+
+#[tokio::test]
 async fn participant_consumers_share_room_spelling_addresses_and_livekit_failure() {
     let livekit = Arc::new(crate::shared::livekit::test_support::FakeLivekit::default());
     for room in [

@@ -268,6 +268,8 @@ class Comparison(unittest.TestCase):
         genesis = [m for m in first["members"] if m["realm"] == psd.GENESIS]
         for count in (len(first["members"]), len(genesis)):
             self.assertNotIn(count, psd.FINAL_COUNTS)
+        # The `/metrics` wait reads the Genesis gauge: the first phase cannot satisfy it.
+        self.assertFalse(psd.FINAL_GENESIS_GAUGE.endswith(f" {len(genesis)}\n"))
 
     def test_every_gap_stage_moves_a_listed_genesis_member(self):
         # What the statistics routes list: Genesis members with a parcel.

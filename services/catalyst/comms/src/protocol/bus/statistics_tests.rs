@@ -347,6 +347,7 @@ fn a_snapshot_without_a_member_table_is_refused() {
         "{rendered}"
     );
 }
+
 /// One complete transfer of `payload` from `producer`.
 fn raw_frame(producer: uuid::Uuid, sequence: u64, payload: &[u8]) -> Vec<u8> {
     let mut frame = Vec::new();
@@ -358,6 +359,7 @@ fn raw_frame(producer: uuid::Uuid, sequence: u64, payload: &[u8]) -> Vec<u8> {
     frame.extend_from_slice(payload);
     frame
 }
+
 /// Runs `f` on a fresh assembler and renders what the comms families recorded.
 fn refused_count<T>(f: impl FnOnce(&mut Assembler) -> T) -> (String, T) {
     let recorder = dcl_metrics::Registry::new(&[crate::metrics::FAMILIES])
@@ -424,6 +426,8 @@ fn an_old_producer_snapshot_is_accepted_and_its_peer_changes_are_refused_and_cou
         "{rendered}"
     );
 }
+
+/// Sanitize a copy and return what is left of its members and how many were dropped.
 fn sanitized(update: &Update) -> (Update, usize) {
     let mut copy = update.clone();
     let dropped = copy.sanitize();

@@ -608,21 +608,26 @@ mod tests {
         assert!(state.restart.is_cancelled(), "no term opens after shutdown");
     }
 
+    /// Shutdown cancels the term at once, then waits for every running handler and then every
+    /// socket writer before it returns.
     #[tokio::test]
     async fn shutdown_waits_for_a_running_handler() {
         let bus = Arc::new(InProcessBus::new());
         let jobs = crate::jobs::Jobs::new();
         let state = super::test_support::state_on(Settings::for_tests(), bus.clone(), &jobs).await;
         let handler = state.handlers.clone().acquire_owned().await.unwrap();
-        let shutting_down = state.clone();
-        let done = tokio::spawn(async move {
-            super::shutdown(&shutting_down).await;
-        });
-        state.restart.cancelled().await;
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        assert!(!done.is_finished());
+        let writer = state.sockets.clone().acquire_owned().await.unwrap();
+        let shutdown = super::shutdown(&state);
+        tokio::pin!(shutdown);
+        assert!(futures::poll!(&mut shutdown).is_pending());
+        assert!(state.restart.is_cancelled());
         drop(handler);
-        done.await.unwrap();
+        assert!(
+            futures::poll!(&mut shutdown).is_pending(),
+            "a socket writer is still running"
+        );
+        drop(writer);
+        assert!(futures::poll!(&mut shutdown).is_ready());
         assert!(
             jobs.shutdown(std::time::Duration::from_secs(1))
                 .await

@@ -382,14 +382,14 @@ async fn supervise(shared: Arc<Shared>, options: NatsFeedOptions) {
                 tracing::info!("cluster feed connected");
                 let connected = Instant::now();
                 if options.statistics_only {
-                    serve_statistics(&shared, &client).await;
+                    publish_statistics(&shared, &client).await;
                 } else {
                     tokio::select! {
                         _ = drain(&shared, &options, &client) => {}
                         _ = serve_lookups(&shared, &client) => {}
                         _ = serve_completions(&shared, &client) => {}
                         _ = serve_control_positions(&shared, &client) => {}
-                        _ = serve_statistics(&shared, &client) => {}
+                        _ = publish_statistics(&shared, &client) => {}
                     }
                 }
                 // A socket the server accepts and drops at once is a failure
@@ -411,10 +411,6 @@ async fn supervise(shared: Arc<Shared>, options: NatsFeedOptions) {
 
 /// Publishes the statistics stream on Pulse's connection: changes as they arrive, a full
 /// checkpoint every few seconds, and a recovery snapshot after a reconnect.
-async fn serve_statistics(shared: &Shared, client: &async_nats::Client) {
-    publish_statistics(shared, client).await;
-}
-
 async fn publish_statistics(shared: &Shared, client: &async_nats::Client) {
     use crate::protocol::bus::statistics::SNAPSHOTS_SUBJECT;
     publish_statistics_with(
