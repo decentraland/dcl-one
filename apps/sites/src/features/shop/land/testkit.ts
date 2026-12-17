@@ -1,6 +1,7 @@
 import { decodeFunctionData, encodeFunctionResult, toFunctionSelector, type Abi, type Hex } from "viem";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
+import { erc721Abi } from "@dcl/one-ui/apps/shop/land/evm";
 import { createShopClient, type ShopClient } from "@shop/api/shop";
 import type { ShopSigner, TransportRequest } from "@shop/api/signer";
 
@@ -121,6 +122,12 @@ export function fakeWallet(opts: {
     },
   };
   return wallet;
+}
+
+/** The reads of a LAND its lessor owns and lets the Rentals contract move, or as `held` changes them. */
+export function rentableReads(lessor: string, held: { owner?: string; approved?: string; every?: boolean } = {}): { abi: Abi; name: string; answer: CallAnswer }[] {
+  const read = (name: string, value: unknown) => ({ abi: erc721Abi as Abi, name, answer: () => value });
+  return [read("ownerOf", held.owner ?? lessor), read("getApproved", held.approved ?? `0x${"0".repeat(40)}`), read("isApprovedForAll", held.every ?? true)];
 }
 
 type Answered = { status?: number; body: unknown };

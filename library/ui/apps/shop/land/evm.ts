@@ -6,6 +6,7 @@
 // node's read-only JSON-RPC relay (`/rpc/{network}`); writes always go through the buyer's wallet,
 // only on the chain the caller names, and never switch it (the buyer does, from a click).
 
+import { AllowanceClearedError, clearsFirst } from "@shop/market/lib/allowance";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { encodeFunctionData, erc20Abi, parseAbi, type Abi, type Hex } from "viem";
 
@@ -19,6 +20,7 @@ export type { ChainReader };
 
 export const erc721Abi = parseAbi([
   "function ownerOf(uint256 tokenId) view returns (address)",
+  "function getApproved(uint256 tokenId) view returns (address)",
   "function isApprovedForAll(address owner, address operator) view returns (bool)",
   "function setApprovalForAll(address operator, bool approved)",
   "function transferFrom(address from, address to, uint256 tokenId)",
@@ -170,11 +172,13 @@ export async function waitForReceipt(
   }
 }
 
-export type ApprovalStage = "checking" | "awaiting-approval" | "approving";
+/** `clearing`: the wallet is asked to take an earlier allowance to zero, and it is waited for. */
+export type ApprovalStage = "checking" | "clearing" | "awaiting-approval" | "approving";
 
 /**
  * Makes sure `spender` may pull `required` of `token` from `owner`: skips a sufficient allowance, else
- * asks the wallet for one approval of exactly `required` and waits for it.
+ * asks the wallet for one approval of exactly `required` and waits for it. On Ethereum one that is set but short is
+ * cleared first (`@shop/market/lib/allowance`), and what stops it after that throws `AllowanceClearedError`.
  */
 export async function ensureAllowance(
   provider: Eip1193Provider,
@@ -195,17 +199,23 @@ export async function ensureAllowance(
   opts.onStage?.("checking");
   const allowance = await readContract<bigint>(reader, opts.token, erc20Abi, "allowance", [opts.owner, opts.spender]);
   if (allowance >= opts.required) return null;
-  opts.onStage?.("awaiting-approval");
-  const hash = await sendTransaction(provider, {
-    chainId: opts.chainId,
-    from: opts.owner,
-    to: opts.token,
-    data: encodeCall(erc20Abi, "approve", [opts.spender, opts.required]),
-    review: opts.review,
-  });
-  opts.onStage?.("approving");
-  await waitForReceipt(provider, hash, opts.wait);
-  return hash;
+  const approve = (amount: bigint) =>
+    sendTransaction(provider, { chainId: opts.chainId, from: opts.owner, to: opts.token, data: encodeCall(erc20Abi, "approve", [opts.spender, amount]), review: opts.review });
+  const clears = clearsFirst(opts.chainId, allowance);
+  if (clears) {
+    opts.onStage?.("clearing");
+    await waitForReceipt(provider, await approve(0n), opts.wait);
+  }
+  try {
+    opts.onStage?.("awaiting-approval");
+    const hash = await approve(opts.required);
+    opts.onStage?.("approving");
+    await waitForReceipt(provider, hash, opts.wait);
+    return hash;
+  } catch (e) {
+    // One still confirming says so with its own hash.
+    throw clears && !(e instanceof TxPendingError) ? new AllowanceClearedError(e) : e;
+  }
 }
 
 /** Makes sure `operator` may move every token of `registry` the owner holds (ERC-721 setApprovalForAll). */
