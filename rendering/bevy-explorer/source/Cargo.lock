@@ -7620,7 +7620,6 @@ dependencies = [
  "system_bridge",
  "thiserror 2.0.18",
  "tokio",
- "url",
  "urlencoding",
  "urn",
  "wasm-bindgen",

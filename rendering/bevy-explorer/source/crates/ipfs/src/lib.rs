@@ -41,7 +41,6 @@ use std::{
 #[cfg(feature = "ipfs_debug")]
 use common::structs::SceneJsFile;
 use common::util::ReportErr;
-use common::util::UrlLoopbackExt;
 use futures_io::{AsyncRead, AsyncSeek};
 use web_time::{Duration, Instant};
 
@@ -1745,14 +1744,15 @@ impl IpfsIo {
         moved
     }
 
-    /// The key a read of `remote` is cached and shared under. Loopback content is local already,
-    /// and a preview server's is mutable; a private file is one account's, so it stays out of
-    /// every cache and out of any download another read could join.
+    /// Whether `remote` stays out of every cache. Loopback content is local already, and a preview
+    /// server's is mutable; a private file is one account's.
+    pub fn never_cached(&self, remote: &str) -> bool {
+        self.private.is_private(remote) || common::util::is_loopback_url(remote)
+    }
+
+    /// The key a read of `remote` is cached under, and shared with another read that joins it.
     fn cache_key_for(&self, key: Option<CacheKey>, remote: &str) -> Option<CacheKey> {
-        key.filter(|_| {
-            !self.private.is_private(remote)
-                && !url::Url::parse(remote).is_ok_and(|url| url.is_loopback())
-        })
+        key.filter(|_| !self.never_cached(remote))
     }
 
     /// True if bytes for `hash` are already in the on-disk content cache.

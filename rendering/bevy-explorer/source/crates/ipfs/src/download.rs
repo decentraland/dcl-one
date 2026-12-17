@@ -247,6 +247,9 @@ impl IpfsIo {
             ))
             .await
             .map_err(|e| {
+                if let platform::FetchError::Status(status, _) = &e {
+                    self.private.record(remote, Some(status.as_u16()));
+                }
                 let detail = match e {
                     platform::FetchError::Headers => "timed out awaiting headers".to_owned(),
                     platform::FetchError::Stalled => "stalled".to_owned(),
@@ -260,6 +263,7 @@ impl IpfsIo {
                     credentials(&format!("first bytes of `{remote}`: {detail}")).into_owned(),
                 )))
             })?;
+        self.private.record(remote, None);
         Ok(fetched.body)
     }
 

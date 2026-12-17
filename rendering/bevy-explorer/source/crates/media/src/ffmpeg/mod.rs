@@ -52,6 +52,27 @@ fn open(
     }
 }
 
+/// Downloads `url` into the cache and returns the copy's path. A private file is refused: it may
+/// not reach the disk.
+fn local_copy(ipfas: &IpfsIo, url: &str) -> Result<String, anyhow::Error> {
+    if ipfas.is_private_url(url) {
+        anyhow::bail!("a private file does not play: it would be written to disk");
+    }
+    let local_folder = ipfas.cache_path().unwrap().join("video_downloads");
+    let local_path = local_folder.join(Path::new(urlencoding::encode(url).as_ref()));
+
+    if std::fs::File::open(&local_path).is_err() {
+        debug!("downloading {url} ...");
+        // A blocking download on the decoder thread; the shared builder makes async clients.
+        #[allow(clippy::disallowed_methods)]
+        let resp = reqwest::blocking::get(url)?;
+        let data = resp.bytes()?;
+        std::fs::create_dir_all(&local_folder)?;
+        std::fs::write(&local_path, data)?;
+    }
+    Ok(local_path.to_string_lossy().to_string())
+}
+
 pub fn ffmpeg_worker(
     ipfas: &IpfsIo,
     commands: tokio::sync::mpsc::UnboundedReceiver<AVCommand>,
@@ -72,18 +93,7 @@ pub fn ffmpeg_worker(
         if disposed.strong_count() == 0 {
             return Ok(None);
         }
-        let local_folder = ipfas.cache_path().unwrap().join("video_downloads");
-        let local_path = local_folder.join(Path::new(urlencoding::encode(url).as_ref()));
-
-        if std::fs::File::open(&local_path).is_err() {
-            // A blocking download on the decoder thread; the shared builder makes async clients.
-            #[allow(clippy::disallowed_methods)]
-            let resp = reqwest::blocking::get(url)?;
-            let data = resp.bytes()?;
-            std::fs::create_dir_all(&local_folder)?;
-            std::fs::write(&local_path, data)?;
-        }
-        Ok(Some(local_path.to_string_lossy().to_string()))
+        local_copy(ipfas, url).map(Some)
     };
 
     // source might be a content map file or a url
@@ -93,10 +103,7 @@ pub fn ffmpeg_worker(
         // if it is a raw url we don't want to download initially as some servers reject http get requests on videos.
         if content_url != path {
             // for content paths we download
-            debug!(
-                "content map file {} -> {}, downloading ...",
-                path, content_url
-            );
+            debug!("content map file {path}");
             let Some(downloaded) = download(&content_url)? else {
                 return Ok(());
             };
@@ -192,5 +199,35 @@ pub fn ffmpeg_worker(
                 state_sender,
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_private_file_is_never_downloaded_to_the_cache() {
+        use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+        let root = std::env::temp_dir().join(format!("media-private-{}", std::process::id()));
+        let ipfs = IpfsIo::new(
+            false,
+            Box::new(MemoryAssetReader {
+                root: Dir::default(),
+            }),
+            Some(root.clone()),
+            Default::default(),
+            1,
+            tokio::sync::mpsc::unbounded_channel().0,
+        );
+        // refused before any request, so the unreachable host is never asked
+        ipfs.add_private_prefix("http://127.0.0.1:1/v1/storage/");
+        let url = "http://127.0.0.1:1/v1/storage/preview/AQBb/contents/bafyvideo";
+        let error = local_copy(&ipfs, url).unwrap_err().to_string();
+        assert!(
+            error.contains("private") && !error.contains("AQBb"),
+            "{error}"
+        );
+        assert!(!root.exists());
     }
 }

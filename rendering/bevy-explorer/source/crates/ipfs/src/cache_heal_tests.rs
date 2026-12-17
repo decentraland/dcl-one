@@ -355,19 +355,28 @@ async fn a_url_with_nothing_cached_drops_nothing() {
 }
 
 #[tokio::test]
-async fn a_loopback_remote_is_never_looked_up_in_the_web_cache() {
+async fn a_loopback_or_private_remote_is_never_looked_up_in_the_web_cache() {
     let (io, dir) = io_with_cache("loopback");
     let hash = raw_cid(b"original");
     scene_with(&io, "http://127.0.0.1:9", "tex.png", &hash).await;
     let ipfs_path = IpfsPath::new_from_path(&content_path("tex.png"))
         .unwrap()
         .unwrap();
-    assert_eq!(web_lookup_url(&ipfs_path, &*io.context.read().await), None);
+    assert_eq!(
+        io.web_lookup_url(&ipfs_path, &*io.context.read().await),
+        None
+    );
 
     scene_with(&io, "https://content.invalid", "tex.png", &hash).await;
     assert_eq!(
-        web_lookup_url(&ipfs_path, &*io.context.read().await),
+        io.web_lookup_url(&ipfs_path, &*io.context.read().await),
         Some(format!("https://content.invalid/contents/{hash}"))
+    );
+
+    io.add_private_prefix("https://content.invalid/contents/");
+    assert_eq!(
+        io.web_lookup_url(&ipfs_path, &*io.context.read().await),
+        None
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
