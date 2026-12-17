@@ -92,16 +92,21 @@ path = "src/bin/cef_render_process.rs"
 required-features = ["react-hud-cef"]
 
 [profile.release]
-codegen-units = 1
+codegen-units = 16
+lto = "thin"
 
 # Test Suite builds: release settings (no debug assertions or overflow checks), workspace crates unoptimized while dependencies keep opt-level 3.
 [profile.ci-test]
 inherits = "release"
 codegen-units = 16
+lto = false
 opt-level = 0
 
 [profile.ci-test.package."*"]
 opt-level = 3
+
+[profile.ci-test.build-override]
+opt-level = 0
 
 [profile.dev]
 # opt-level = 3
@@ -110,6 +115,9 @@ opt-level = 3
 
 [profile.dev.package."*"]
 opt-level = 3
+
+[profile.dev.build-override]
+opt-level = 0
 
 [workspace.lints.rust]
 dead_code = "deny"
