@@ -49,12 +49,13 @@ struct Fixture {
 impl Fixture {
     fn new(jobs: u64, batch: u64) -> Self {
         let root = std::env::temp_dir().join(format!("render test {}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&root).expect("create renderer fixture");
         let bin = root.join("avatar_render");
-        fs::write(&bin, RENDERER).unwrap();
-        fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::write(root.join("mode"), "ok").unwrap();
-        fs::write(root.join("runs"), "").unwrap();
+        fs::write(&bin, RENDERER).expect("write fake renderer");
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o700))
+            .expect("make fake renderer executable");
+        fs::write(root.join("mode"), "ok").expect("set initial mode");
+        fs::write(root.join("runs"), "").expect("create run log");
         let cfg = RenderSettings::parse(&RawSettings {
             avatar_render_bin: bin.to_string_lossy().into_owned(),
             render_batch: batch,
@@ -63,7 +64,7 @@ impl Fixture {
             render_timeout_seconds: 5,
             ..Default::default()
         })
-        .unwrap();
+        .expect("parse renderer settings");
         Self {
             renderer: AvatarRenderer::new(cfg, "https://peer.test/content".into()),
             root: Scratch(root),
@@ -71,11 +72,11 @@ impl Fixture {
     }
 
     fn runs(&self) -> String {
-        fs::read_to_string(self.root.0.join("runs")).unwrap()
+        fs::read_to_string(self.root.0.join("runs")).expect("read run log")
     }
 
     async fn draw(&self, mode: &str) -> Run {
-        fs::write(self.root.0.join("mode"), mode).unwrap();
+        fs::write(self.root.0.join("mode"), mode).expect("set renderer mode");
         self.renderer
             .draw(vec![Entry {
                 entity: mode.into(),
@@ -85,9 +86,9 @@ impl Fixture {
     }
 
     fn scratch_is_clean(&self) {
-        for dir in fs::read_dir(&self.root.0).unwrap() {
+        for dir in fs::read_dir(&self.root.0).expect("list scratch directory") {
             assert!(
-                !dir.unwrap()
+                !dir.expect("read scratch entry")
                     .file_name()
                     .to_string_lossy()
                     .starts_with(WORKDIR_PREFIX)

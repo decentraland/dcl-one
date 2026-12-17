@@ -132,7 +132,7 @@ const DEFAULT_FACE_ZOOM: f32 = 0.55;
 
 use common::sync::MutexExt;
 use std::{
-    io::{self, BufRead, Read, Write},
+    io::{self, BufRead, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
