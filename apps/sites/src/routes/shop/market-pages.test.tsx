@@ -1474,7 +1474,8 @@ describe("Accept a bid", () => {
   it.each([
     ["by name", "Ada", "Ada"],
     // A right-to-left override and a piece of another address: it stays inside its own element.
-    ["by a name that turns the text around", "\u202eAda 0xbad", "\u202eAda 0xbad"],
+    ["by a name written from right to left", "\u05e2\u05d3\u05d4 0xbad", "\u05e2\u05d3\u05d4 0xbad"],
+    ["by a name that turns the text around, without what turns it", "\u202eAda 0xbad", "Ada 0xbad"],
     ["by address without a name", null, "0x5a5a…5a5a"],
   ])("says who gets the token %s, and their whole address apart from it", async (_, name, shown) => {
     const bidder = `0x${"5a".repeat(20)}`;

@@ -1645,6 +1645,10 @@
       "path": "library/shop/model",
       "entries": [
         {
+          "name": "address.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "address.ts",
           "kind": "regular"
         },
@@ -15505,7 +15509,7 @@
     },
     {
       "path": "library/shop/model/address.ts",
-      "sha256": "065ffd8249f16ce623d77c6e6793fdd5ccd7c90eca5b20ba2f078474b6abca51"
+      "sha256": "c93fc27b9c8b5b9bdf57a5aeb7354382bdd2b48bfea29aa40ba747e6dccb2f28"
     },
     {
       "path": "library/shop/model/chain.ts",
@@ -20045,7 +20049,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopItemActivity.tsx",
-      "sha256": "0335ff8e31a2d5234b49ba97856f02d20612489b7fe37c1afb562331b57c3095"
+      "sha256": "fa88634c9537d09609a3a74a8ef0bfecfbf941a2b583657edfce5a54ef85b779"
     },
     {
       "path": "library/ui/apps/shop/ShopLandAerial.module.css",
