@@ -1887,7 +1887,7 @@ async fn registry_profiles_are_composed_from_the_shared_profile_service() {
 }
 
 #[tokio::test]
-async fn map_district_documents_are_served_from_the_embedded_upstream_data() {
+async fn map_district_routes_keep_their_empty_catalogue_contract() {
     let node = node_without_db(Settings::for_tests(sources_at(
         "127.0.0.1:1".parse().unwrap(),
     )))
@@ -1896,53 +1896,30 @@ async fn map_district_documents_are_served_from_the_embedded_upstream_data() {
 
     let (status, all) = call_json(&app, "GET", "/api/v2/districts", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(all["ok"], true);
-    assert_eq!(all["data"].as_array().unwrap().len(), 42);
+    assert_eq!(all, json!({"ok": true, "data": []}));
 
-    let (status, one) = call_json(
-        &app,
-        "GET",
-        "/api/v2/districts/ea2c3a3e-bbd6-49d9-814c-3b64b37b057a",
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(one["data"]["name"], "SciArt Lab");
-    assert_eq!(one["data"]["totalParcels"], 208);
-    assert_eq!(
-        key_set(&one["data"]),
-        ["description", "id", "name", "parcels", "totalParcels"]
-            .into_iter()
-            .map(String::from)
-            .collect()
-    );
+    for id in ["ea2c3a3e-bbd6-49d9-814c-3b64b37b057a", "no-such-district"] {
+        let (status, headers, body) =
+            call(&app, "GET", &format!("/api/v2/districts/{id}"), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
+        assert_eq!(body, b"Not found");
+    }
 
-    let (status, headers, body) =
-        call(&app, "GET", "/api/v2/districts/no-such-district", None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
-    assert_eq!(body, b"Not found");
-
-    let (status, rows) = call_json(
-        &app,
-        "GET",
-        "/api/v2/addresses/0x004398361d0fad60d7fcf5533d94398ee9fc8ddc/contributions",
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        rows["data"][0]["districtId"],
-        "219ac351-e6ce-4e17-8b84-eb008afddf69"
-    );
-    let (_, none) = call_json(
-        &app,
-        "GET",
-        "/api/v2/addresses/0x8d6f63e382d73cf53858864f673f39e9ff915a1e/contributions",
-        None,
-    )
-    .await;
-    assert_eq!(none, json!({"ok": true, "data": []}));
+    for address in [
+        "0x004398361d0fad60d7fcf5533d94398ee9fc8ddc",
+        "0x8d6f63e382d73cf53858864f673f39e9ff915a1e",
+    ] {
+        let (status, rows) = call_json(
+            &app,
+            "GET",
+            &format!("/api/v2/addresses/{address}/contributions"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(rows, json!({"ok": true, "data": []}));
+    }
 }
 
 #[tokio::test]
@@ -2046,34 +2023,48 @@ async fn lists_mirror_only_fetches_policy_and_pois_use_local_rows() {
     assert_eq!(lists_row["complete"], true);
     assert!(lists_row["lastError"].is_null());
 
-    mock.banned.lock().clear();
-    let err = lists::run_pass(&node.state, &ctx)
+    lists::set_local(&db.pool, "banned-names", "localban", true)
         .await
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("empty list"), "{err}");
-    let (_, banned) = call_json(&app, "POST", "/dcl-lists/banned-names", None).await;
-    assert_eq!(banned, json!({"data": ["anotherbadname"]}));
-    assert_eq!(mock.hits("pois"), 1);
-    let (_, report) = call_json(&app, "GET", "/mirrors", None).await;
-    let lists_row = report["mirrors"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|m| m["mirror"] == "lists")
-        .unwrap()
-        .clone();
-    assert_eq!(
-        lists_row["complete"], false,
-        "started after the last completion"
-    );
-    assert_eq!(lists_row["passes"], 2);
-    assert!(
-        lists_row["lastError"]
-            .as_str()
+        .unwrap();
+    for names in [
+        vec![],
+        vec![""],
+        vec!["  \t"],
+        vec!["newname", " "],
+        vec![" padded"],
+        vec!["padded\u{a0}"],
+        vec!["\u{200b}"],
+        vec!["\u{2060}"],
+        vec!["\u{feff}"],
+        vec!["newname", "a\u{200b}b"],
+        vec!["a\u{0007}b"],
+        vec!["a\u{fe0f}b"],
+    ] {
+        let reason = if names.is_empty() {
+            "empty list"
+        } else {
+            "blank or malformed name"
+        };
+        *mock.banned.lock() = names.into_iter().map(String::from).collect();
+        let err = lists::run_pass(&node.state, &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(reason), "{err}");
+        let (_, banned) = call_json(&app, "POST", "/dcl-lists/banned-names", None).await;
+        assert_eq!(banned, json!({"data": ["anotherbadname", "localban"]}));
+        let (_, report) = call_json(&app, "GET", "/mirrors", None).await;
+        let row = report["mirrors"]
+            .as_array()
             .unwrap()
-            .contains("empty list")
-    );
+            .iter()
+            .find(|m| m["mirror"] == "lists")
+            .unwrap();
+        assert_eq!(row["complete"], false);
+        assert_eq!(row["passes"], 2);
+        assert_eq!(row["lastError"], err);
+    }
+    assert_eq!(mock.hits("pois"), 1);
 
     let mut offline = Settings::for_tests(sources_at("127.0.0.1:1".parse().unwrap()));
     offline.sources.lists.clear();
@@ -5673,6 +5664,25 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
 /// With the mirrors on but no source named (no posture, or an island), no
 /// mirror job runs and nothing reaches an upstream: a blank source is none,
 /// never a built-in decentraland.org endpoint.
+#[test]
+fn historical_posters_can_be_fetched_without_a_catalogue_importer() {
+    let config = crate::config::Config::parse_for_tests(&[
+        "x",
+        "--database-url",
+        "postgres:///catalyst",
+        "--events-mirror-upstream",
+        "false",
+        "--events-poster-upstream-url",
+        "https://images.example.org",
+    ])
+    .unwrap();
+    let settings = Settings::from_config(&config, Sources::from_config(&config));
+    assert_eq!(
+        settings.poster_upstream.as_deref(),
+        Some("https://images.example.org")
+    );
+}
+
 #[tokio::test]
 async fn blank_sources_spawn_no_mirror_and_read_no_builtin_upstream() {
     let config = crate::config::Config::parse_for_tests(&[
@@ -6739,6 +6749,8 @@ async fn retired_onboarding_routes_are_not_mounted() {
     for (method, path) in [
         ("POST", "/onboarding/checkpoint"),
         ("GET", "/onboarding/pending-nudges?sequence=1"),
+        ("POST", "/auth-api/onboarding/checkpoint"),
+        ("GET", "/auth-api/onboarding/pending-nudges"),
     ] {
         let (status, _, _) = call(&app, method, path, Some(json!({}))).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");

@@ -3,9 +3,9 @@
 //! A claim takes the oldest open request with claims left whose lease is not
 //! held and whose collection's lock doesn't hold, skipping one another claim
 //! holds (`FOR UPDATE SKIP LOCKED`). It answers builder-server's validation
-//! manifest built from the items as saved now (a request whose items are all
-//! gone settles `superseded` and the next is taken) with a new claim id and
-//! a lease of [`LEASE`]. Only the current claim of an open request may
+//! manifest built from the items as saved now, leaving out one changed since
+//! and not sent to review (a request left with none settles `superseded` and
+//! the next is taken), with a new claim id and a lease of [`LEASE`]. Only the current claim of an open request may
 //! extend its lease, up to [`LEASE_LIMIT`] after the claim, or post the
 //! verdict that settles it; a verdict from any other claim settles nothing.
 
@@ -58,10 +58,11 @@ pub async fn claim(
         let Some((validation_id, collection_id, item_ids, contract)) = claimable else {
             return Ok(None);
         };
-        let items = match &contract {
+        let mut items = match &contract {
             Some(_) => saved_items(tx, collection_id, Some(&item_ids)).await?,
             None => Vec::new(),
         };
+        items.retain(|item| !item.unsent);
         let Some(contract) = contract.filter(|_| !items.is_empty()) else {
             sqlx::query(
                 "UPDATE builder.validation_requests SET settled_at = $2, outcome = 'superseded' WHERE id = $1",
@@ -70,7 +71,7 @@ pub async fn claim(
             .bind(now.naive_utc())
             .execute(&mut **tx)
             .await?;
-            tracing::info!(validation = %validation_id, collection = %collection_id, "builder validation: its items are gone");
+            tracing::info!(validation = %validation_id, collection = %collection_id, "builder validation: its items are gone or changed and not sent");
             continue;
         };
         let mut hashes = Map::new();

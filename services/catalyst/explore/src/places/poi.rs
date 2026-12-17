@@ -11,19 +11,24 @@
 //! removes it. Each derive pass checks additions against the current merged list.
 //! Removal checks use previously tagged scene IDs after successful reconciliation.
 //! Unrestricted repair runs on lease acquisition, after failure and once a day
-//! ([`JOB_NAME`], first a day after boot).
+//! within the derive loop. The daily pass also takes [`JOB_NAME`] for mixed fleets.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use tokio::sync::Mutex;
 
 use crate::api::lists::POIS;
-use crate::jobs::{Jobs, PeriodicCfg};
+use crate::jobs::Leases;
 
-pub const JOB_NAME: &str = "places-poi-category";
-pub const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+pub(super) const JOB_NAME: &str = "places-poi-category";
+pub(super) const BUSY_RETRY: Duration = Duration::from_secs(60);
+pub(super) const ERROR_RETRY: Duration = Duration::from_secs(3600);
+pub(super) const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const REPAIR_TIMEOUT: Duration = Duration::from_secs(30);
 pub const CATEGORY: &str = "poi";
 
 /// What one sync changed.
@@ -49,19 +54,31 @@ const REMOVE: &str = "UPDATE explore.place SET categories = array_remove(categor
 static REMOVE_DERIVED: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| format!("{REMOVE} AND id = ANY($3::text[])"));
 
-/// Adds `poi` to the owned rows whose parcels are listed and removes it from
-/// the owned rows whose parcels are absent, in one transaction. A successful
-/// empty read removes the category from owned rows. A failed read aborts the
-/// pass before either update.
-pub async fn sync(pool: &PgPool) -> Result<SyncSummary> {
-    sync_after_derive(pool, None).await
-}
-
 pub(super) async fn sync_after_derive(
     pool: &PgPool,
     tagged: Option<&[String]>,
 ) -> Result<SyncSummary> {
+    sync_categories(pool, tagged, None).await
+}
+
+/// Adds `poi` to the owned rows whose parcels are listed and removes it from
+/// the owned rows whose parcels are absent, in one transaction. A successful
+/// empty read removes the category from owned rows. A failed read aborts the
+/// pass before either update.
+async fn sync_categories(
+    pool: &PgPool,
+    tagged: Option<&[String]>,
+    statement_timeout: Option<Duration>,
+) -> Result<SyncSummary> {
     let mut tx = pool.begin().await?;
+    if let Some(limit) = statement_timeout {
+        // Dropping the client future cannot stop a statement already running
+        // on the server. Scope the limit to this transaction like SET LOCAL.
+        sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+            .bind(format!("{}ms", limit.as_millis()))
+            .execute(&mut *tx)
+            .await?;
+    }
     let pois = crate::api::lists::values(&mut *tx, POIS).await?;
     let probes: Vec<Value> = pois.iter().map(|p| json!([p])).collect();
     let added = sqlx::query(ADD)
@@ -94,25 +111,53 @@ pub(super) async fn sync_after_derive(
     Ok(SyncSummary { added, removed })
 }
 
-/// Registers the daily sync (`places-poi-category`). Its first run waits a
-/// day: the derive job's first full pass already syncs at boot, and running
-/// beside that pass's upserts could deadlock one of them.
-pub fn spawn_job(jobs: &Jobs, pool: PgPool) {
-    let cfg = PeriodicCfg::every(INTERVAL)
-        .after_first_interval()
-        .with_jitter(Duration::from_secs(300))
-        .with_error_backoff(INTERVAL);
-    jobs.spawn_periodic_leased(JOB_NAME, cfg, move |ctx| {
-        let pool = pool.clone();
-        async move {
-            let out = sync(&pool).await?;
-            ctx.progress(format!(
-                "poi category: {} added, {} removed",
-                out.added, out.removed
-            ));
-            Ok(())
-        }
-    });
+// Bound pool acquisition and all SQL while holding the shared POI writer.
+async fn sync(pool: &PgPool) -> Result<SyncSummary> {
+    tokio::time::timeout(
+        REPAIR_TIMEOUT,
+        sync_categories(pool, None, Some(REPAIR_TIMEOUT)),
+    )
+    .await?
+}
+
+// Keep lease acquisition and release outside the local critical section.
+async fn repair_with_writer(pool: &PgPool, writer: &Mutex<()>) -> Result<Option<SyncSummary>> {
+    let Ok(_writer) = writer.try_lock() else {
+        return Ok(None);
+    };
+    crate::jobs::measure_pass(JOB_NAME, sync(pool))
+        .await
+        .map(Some)
+}
+
+/// An older process may still be running the independent daily job. Keep
+/// its lease key until it drains. A busy lease leaves the repair due.
+pub(super) async fn daily_repair(
+    pool: &PgPool,
+    leases: Option<&Arc<Leases>>,
+    writer: &Mutex<()>,
+) -> Result<Option<SyncSummary>> {
+    let Some(leases) = leases else {
+        return repair_with_writer(pool, writer).await;
+    };
+    let Some(guard) = leases.try_acquire(JOB_NAME).await? else {
+        return Ok(None);
+    };
+    let result = repair_while_owned(pool, writer, guard.lost()).await;
+    guard.release().await;
+    result
+}
+
+async fn repair_while_owned(
+    pool: &PgPool,
+    writer: &Mutex<()>,
+    lost: &tokio_util::sync::CancellationToken,
+) -> Result<Option<SyncSummary>> {
+    tokio::select! {
+        biased;
+        _ = lost.cancelled() => Ok(None),
+        result = repair_with_writer(pool, writer) => result,
+    }
 }
 
 #[cfg(test)]
@@ -155,6 +200,178 @@ mod tests {
         crate::api::lists::replace(pool, POIS, &values)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn lease_acquisition_leaves_the_post_derive_writer_free() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let jobs =
+            crate::jobs::Jobs::with_leases(pool.clone(), crate::jobs::LeaseSettings::default());
+        let writer = Mutex::new(());
+        // The lease session needs a connection. Poll once while the pool is
+        // exhausted, then simulate a derive pass finishing first.
+        let connection = pool.acquire().await.unwrap();
+        let pending = daily_repair(&pool, jobs.leases(), &writer);
+        tokio::pin!(pending);
+        tokio::select! {
+            biased;
+            result = &mut pending => panic!("expected lease acquisition to wait, got {result:?}"),
+            _ = std::future::ready(()) => {}
+        }
+        let _derive = writer
+            .try_lock()
+            .expect("lease acquisition blocked derivation");
+        drop(connection);
+        assert!(pending.await.unwrap().is_none());
+        assert!(jobs.leases().unwrap().observations().is_empty());
+    }
+
+    async fn seed_addition_and_removal(pool: &PgPool) {
+        store_base(pool, &["11,11"]).await;
+        place(pool, "added", &["11,11"], json!({})).await;
+        place(pool, "stale", &["12,12"], json!({})).await;
+        sqlx::query("UPDATE explore.place SET categories = ARRAY['poi'] WHERE id = 'stale'")
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn losing_the_lease_mid_removal_rolls_back_before_the_connection_is_reused() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        seed_addition_and_removal(&pool).await;
+        // Keep this connection checked out after unlocking the row so the
+        // next pool query must use the connection that ran the repair.
+        let mut connection = pool.acquire().await.unwrap();
+        let mut blocker = sqlx::Connection::begin(&mut *connection).await.unwrap();
+        sqlx::query("SELECT id FROM explore.place WHERE id = 'stale' FOR UPDATE")
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap();
+        let backend = || sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()").fetch_one(&pool);
+        let worker = backend().await.unwrap();
+        let lost = tokio_util::sync::CancellationToken::new();
+        let writer = Mutex::new(());
+        let revoke = async {
+            // The first UPDATE has already added the tag when the second
+            // UPDATE reaches the locked row. Cancel only at that point.
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))",
+            )
+            .bind(worker)
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            lost.cancel();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(repair_while_owned(&pool, &writer, &lost), revoke)
+        })
+        .await
+        .expect("the repair should stand down while its removal is blocked");
+        assert!(result.unwrap().is_none());
+        assert!(writer.try_lock().is_ok());
+        blocker.rollback().await.unwrap();
+
+        // Reusing the worker could flush a pending rollback. First check
+        // from the other session that the initial UPDATE released its lock
+        // without another query on the worker connection.
+        let tags = tokio::time::timeout(
+            Duration::from_secs(5),
+            sqlx::query_scalar::<_, Vec<String>>(
+                "SELECT categories FROM explore.place WHERE id = 'added' FOR UPDATE",
+            )
+            .fetch_one(&mut *connection),
+        )
+        .await
+        .expect("the idle repair connection retained the row lock")
+        .unwrap();
+        assert_eq!(tags, ["art"]);
+        assert_eq!(backend().await.unwrap(), worker);
+        assert_eq!(categories(&pool, "added").await, ["art"]);
+        assert_eq!(categories(&pool, "stale").await, ["poi"]);
+    }
+
+    #[tokio::test]
+    async fn a_blocked_removal_times_out_on_the_server_and_rolls_back_additions() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        seed_addition_and_removal(&pool).await;
+        let mut blocker = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM explore.place WHERE id = 'stale' FOR UPDATE")
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap();
+        let setting = || sqlx::query_scalar::<_, String>("SHOW statement_timeout").fetch_one(&pool);
+        let previous = setting().await.unwrap();
+        let error = tokio::time::timeout(
+            Duration::from_secs(5),
+            sync_categories(&pool, None, Some(Duration::from_millis(250))),
+        )
+        .await
+        .expect("PostgreSQL should cancel the blocked statement")
+        .unwrap_err();
+        let database = error
+            .downcast_ref::<sqlx::Error>()
+            .and_then(sqlx::Error::as_database_error)
+            .unwrap();
+        assert_eq!(database.code().as_deref(), Some("57014"));
+        assert_eq!(setting().await.unwrap(), previous);
+        blocker.rollback().await.unwrap();
+
+        assert_eq!(categories(&pool, "added").await, ["art"]);
+        assert_eq!(categories(&pool, "stale").await, ["poi"]);
+        assert_eq!(
+            sync_after_derive(&pool, None).await.unwrap(),
+            SyncSummary {
+                added: 1,
+                removed: 1
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lost_repair_stands_down_and_an_unleased_server_still_repairs() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        store_base(&pool, &["11,11"]).await;
+        place(&pool, "derived", &["11,11"], json!({})).await;
+        let lost = tokio_util::sync::CancellationToken::new();
+        lost.cancel();
+        let writer = Mutex::new(());
+        assert!(
+            repair_while_owned(&pool, &writer, &lost)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(categories(&pool, "derived").await, ["art"]);
+        let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        assert_eq!(
+            daily_repair(&pool, None, &writer)
+                .await
+                .unwrap()
+                .unwrap()
+                .added,
+            1
+        );
+        assert_eq!(categories(&pool, "derived").await, ["art", "poi"]);
+        assert!(
+            handle.render().contains(
+                r#"dcl_job_runs_total{worker="places-poi-category",outcome="success"} 1"#
+            )
+        );
     }
 
     #[tokio::test]
@@ -294,7 +511,34 @@ mod tests {
         );
         assert!(categories(&pool, "visited").await.is_empty());
         assert_eq!(categories(&pool, "outside").await, ["poi"]);
-        assert_eq!(sync(&pool).await.unwrap().removed, 1);
+        let registry =
+            || crate::jobs::Jobs::with_leases(pool.clone(), crate::jobs::LeaseSettings::default());
+        let old = registry();
+        let new = registry();
+        let writer = Mutex::new(());
+        let held = old
+            .leases()
+            .unwrap()
+            .try_acquire(JOB_NAME)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            daily_repair(&pool, new.leases(), &writer)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(categories(&pool, "outside").await, ["poi"]);
+        held.release().await;
+        assert_eq!(
+            daily_repair(&pool, new.leases(), &writer)
+                .await
+                .unwrap()
+                .unwrap()
+                .removed,
+            1
+        );
         assert!(categories(&pool, "outside").await.is_empty());
 
         // The plan as on a node that derives every scene, where the targeted

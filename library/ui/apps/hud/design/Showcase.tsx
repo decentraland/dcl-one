@@ -23,6 +23,7 @@ import {
   ContextMenu,
   ControlButton,
   Dropdown,
+  ExplorerDialog,
   GetNameButton,
   HeaderButton,
   HintsButton,
@@ -43,8 +44,10 @@ import {
   SearchField,
   Select,
   showConfirm,
+  openPopup,
   showDialog,
   showToast,
+  Slot,
   Submenu,
   Tabs,
   TextArea,
@@ -72,6 +75,9 @@ import sampleEmote from '../assets/backpack/silhouette-1.webp'
 import { ChatBubble, DaySeparator, MemberRow } from '../features/chat/Chat'
 import { seedProfiles } from '../features/session/profileStore'
 import { EmoteSlot } from '../features/emotes/EmoteSlot'
+import { CategoryIcon } from '../features/backpack/categoryIcons'
+import slotHiddenIcon from '../assets/backpack/icon-hidden.webp'
+import slotShownIcon from '../assets/backpack/icon-visible.webp'
 import streamBadge from '../assets/voice/stream-badge.png'
 
 // A chat bubble resolves its sender through the profile store, so the demo line's author is seeded.
@@ -280,11 +286,18 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
       <Button appearance="hud"
         variant="secondary"
         onClick={() => {
-          void showDialog({
-            title: 'Report submitted',
-            body: 'Thanks — our moderators will review this report.',
-            actions: [{ id: 'ok', label: 'OK', variant: 'primary' }]
-          })
+          openPopup((close) => (
+            <ExplorerDialog
+              title="Report submitted"
+              actions={
+                <Button appearance="hud" variant="primary" size="dialog" onClick={close}>
+                  OK
+                </Button>
+              }
+            >
+              Thanks for your report. Our moderators will review it.
+            </ExplorerDialog>
+          ))
         }}
       >
         Alert
@@ -625,6 +638,18 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
       <WearableCard pick rarity="epic" count={3} />
       <WearableCard pick rarity="rare" selected />
       <WearableCard pick rarity="common" coverNote="Equipped" />
+    </div>
+  ),
+
+  Slot: () => (
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, 138px)', gap: 12, padding: 12, background: 'var(--lava-1)', borderRadius: 14 }}>
+      <Slot label="Hat (empty)" icon={<CategoryIcon category="hat" size={39} />} />
+      {(['base', 'common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic', 'unique', 'exotic'] as Rarity[]).map((r) => (
+        <Slot key={r} label={`Hat (${r})`} icon={<CategoryIcon category="hat" size={39} />} thumbnail={sampleEmote} rarity={r} onUnequip={() => undefined} />
+      ))}
+      <Slot label="Hat (selected)" icon={<CategoryIcon category="hat" size={39} />} thumbnail={sampleEmote} rarity="epic" selected />
+      <Slot label="Hair (hidden)" icon={<CategoryIcon category="hair" size={39} />} thumbnail={sampleEmote} rarity="rare" hidden onToggleHidden={() => undefined} hiddenIcon={<MaskIcon src={slotHiddenIcon} size={20} />} shownIcon={<MaskIcon src={slotShownIcon} size={20} />} />
+      <Slot label="Hair (shown anyway)" icon={<CategoryIcon category="hair" size={39} />} thumbnail={sampleEmote} rarity="rare" hidden forced onToggleHidden={() => undefined} hiddenIcon={<MaskIcon src={slotHiddenIcon} size={20} />} shownIcon={<MaskIcon src={slotShownIcon} size={20} />} />
     </div>
   ),
 

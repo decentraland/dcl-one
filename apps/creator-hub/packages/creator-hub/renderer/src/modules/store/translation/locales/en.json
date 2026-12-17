@@ -959,6 +959,12 @@
       "updating_sdk_skills": "Installing the latest AI skills...",
       "sdk_skills_updated": "AI skills are up to date",
       "sdk_skills_update_failed": "Could not install the AI skills",
+      "updating_smart_items": "Updating smart items...",
+      "smart_items_updated": "{count, plural, one {# smart item was} other {# smart items were}} updated",
+      "smart_items_partly_updated": "{count, plural, one {# smart item was} other {# smart items were}} updated, and {failed, plural, one {# could not be downloaded. It is still on its old version} other {# could not be downloaded. They are still on their old version}}.",
+      "smart_items_up_to_date": "The smart items in this scene are already up to date.",
+      "smart_items_update_failed": "Could not update the smart items. Nothing in your scene changed.",
+      "smart_items_half_updated": "The smart item update failed partway, and some of their files may have changed. Use Undo, or delete those items and add them again.",
       "installing_dependencies": "Installing dependencies...",
       "installing_dependencies_failed": "Failed installing dependencies",
       "invalid_scenes_folder": "Invalid Scenes Folder. Please configure a valid Scenes Folder in Settings before creating a scene.",
@@ -1006,6 +1012,12 @@
     },
     "new_dependency_version": {
       "title": "New dependencies version detected",
+      "actions": {
+        "update": "Update"
+      }
+    },
+    "outdated_smart_items": {
+      "title": "{count, plural, one {# smart item in this scene is} other {# smart items in this scene are}} outdated.",
       "actions": {
         "update": "Update"
       }

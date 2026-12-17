@@ -89,6 +89,12 @@ roles from the shop's Polygon collections copy on the same node, reads the
 curation committee from the shop's committee index on that node, and lists
 the curation queue from that copy and the collections index's curations.
 
+- Which source serves the Polygon catalogue sets how soon the builder sees
+  a chain change: the collections index (`MARKETPLACE_COLLECTIONS_INDEX_OWNS`
+  names `matic`, the `mirror` posture's default) within seconds of the
+  block plus up to the posture's 30-second pause between passes, the collections mirror up to 15 minutes later plus the subgraph's
+  lag. A node that serves the builder hands `matic` to the index
+  ([ADR](../../../docs/adr/2026-12-13-builder-chain-state-from-the-collections-index.md)).
 - `MARKETPLACE_MIRRORS_ENABLED` with `MATIC_COLLECTIONS_SUBGRAPH_URL`: the
   collections mirror. Until its first complete pass, listings and bodies
   answer 503; once a pass is more than 30 minutes old, saves, deletes, a
@@ -163,8 +169,10 @@ the curation queue from that copy and the collections index's curations.
 ## Writes, files and flags
 
 - `CREATE_WRITES_ENABLED=true` opens the writes; off, each answers 503, and
-  the builder's jobs (the terms forward to the warehouse and the
-  validation-request sweep) change no row and call no outside service.
+  the warehouse retry handler and validation-request sweep stay disabled.
+  With writes and a warehouse enabled, the terms API commits the acceptance
+  before sending it. The [shared dispatcher](../../../docs/adr/2026-12-15-notification-wakes.md)
+  retries under the existing `builder-terms-forward` lease.
 - `STORAGE_ROOT_FOLDER/item-files` (or `STORAGE_ITEM_FILES_DIR`, [storage](storage.md)) holds item files and videos, and the validator's pictures of a review, apart from
   the content tree, so no content or worlds route serves them. The next
   section bounds what each wallet, source address and the whole node may
@@ -182,8 +190,8 @@ the curation queue from that copy and the collections index's curations.
   login delegation and a grant of one collection signed by its ephemeral key,
   for at most 10 minutes, which the node verifies with no secret or stored
   state. `GET`/`HEAD /v1/storage/preview/{grant}/contents/{hash}` serves that
-  collection's files by the signer's role on it, and a published item's to
-  any signer. A
+  collection's files by the signer's role on it, and a published item's
+  public ones to any signer. A
   signed `GET /v1/collections/{id}/preview-access` answers
   `{"ok":true,"data":{"collectionId"}}` when such a grant would open files;
   it grants nothing. A grant issued more than 60 seconds ahead of the node's
@@ -208,7 +216,9 @@ bound counts and what a request past it gets.
   reads or writes a minute, and a verified signer from its wallet's, before
   the body is read; past either, 429 with `Retry-After`.
 - **Unpublished uploads.** A wallet's unpublished uploads are its upload
-  records whose file no published item names. Before an upload's body is
+  records whose file is not public: no published item names it, or only as a
+  change not sent to review
+  ([ADR](../../../docs/adr/2026-12-16-builder-unsent-files-stay-private.md)). Before an upload's body is
   read, its declared length, else the route's largest body, counts as
   stored; a declared length past the route's body answers 413 at once,
   before the upload takes a place: past the wallet's bound the upload answers 413 with `maxBytes`
@@ -350,6 +360,8 @@ step, or a bound of the review, validator or outside-service areas).
 | Characters of one of those tags | 64 | `collections::listing::TAG_MAX` |
 | Rows a curation list answers | 20,000 | `curation::rows::MAX_ROWS` |
 | Items one third-party publication names | 20,000 | `collections::publish_third_party::MAX_ITEMS` |
+| Warehouse check interval with outstanding acceptances | 1 minute | `terms::ACTIVE_INTERVAL` |
+| Warehouse check interval with no outstanding acceptances | 5 minutes | `terms::IDLE_INTERVAL` |
 | Timeout for one warehouse terms delivery | 30 seconds | `terms::SEND_TIMEOUT` |
 | Reservation for one warehouse terms delivery | 1 minute | `terms::CLAIM_SECONDS` |
 | Hashes a terms acceptance names | 40,000 | `terms::MAX_HASHES` |

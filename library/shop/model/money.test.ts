@@ -13,6 +13,7 @@ import {
   discountedMana,
   formatMana,
   formatManaPrice,
+  formatManaShort,
   formatUsd,
   manaForRemainder,
   manaFromUsdCents,
@@ -209,6 +210,17 @@ describe("bounds and formatting", () => {
     expect(formatMana(manaFromWhole(4000), { group: true })).toBe("4,000");
     expect(formatMana(manaWei(6_799_999_999_999_999_999n))).toBe("6.799999999999999999");
     expect(formatUsd(c(12_345))).toBe("$123.45");
+  });
+
+  it("shortens a long MANA balance from 10,000, never rounding it up", () => {
+    const short = (cents: bigint) => formatManaShort(manaWei(cents * 10n ** 16n));
+    expect(short(7_121n)).toBe("71.21");
+    expect(short(999_999n)).toBe("9,999.99");
+    expect(short(1_000_000n)).toBe("10K");
+    expect(short(1_234_567n)).toBe("12.34K");
+    expect(short(99_999_999n)).toBe("999.99K");
+    expect(short(123_456_767n)).toBe("1.23M");
+    expect(short(219_999_999_999n)).toBe("2.19B");
   });
 
   it("a MANA price shows two decimals at most, rounded up", () => {

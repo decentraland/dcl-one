@@ -1429,6 +1429,11 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
             "collections::publish_third_party::MAX_ITEMS",
             count(publish_third_party::MAX_ITEMS as u64),
         ),
+        (
+            "terms::ACTIVE_INTERVAL",
+            span(crate::terms::ACTIVE_INTERVAL),
+        ),
+        ("terms::IDLE_INTERVAL", span(crate::terms::IDLE_INTERVAL)),
         ("terms::SEND_TIMEOUT", span(crate::terms::SEND_TIMEOUT)),
         (
             "terms::CLAIM_SECONDS",

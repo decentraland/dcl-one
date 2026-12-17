@@ -46,7 +46,10 @@ const wrapper = ({ children }: { children: ReactNode }) => (
   </TranslationProvider>
 )
 
-function renderBar(selectedId: string | null, onReviewedChange?: (ids: ReadonlySet<string>) => void) {
+function renderBar(
+  selectedId: string | null,
+  onReviewedChange?: (ids: ReadonlySet<string>) => void
+) {
   return (
     <LinkedReviewBar
       session={{ address: '0xcurator' } as unknown as Session}

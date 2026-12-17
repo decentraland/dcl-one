@@ -211,7 +211,7 @@ export function registerWorld(ctx: Ctx): void {
         // Every scene is replaced, but the player can land on the parcel they were already on
         // (a World spawns at 0,0), so the parcel guard alone would keep the old title forever.
         sceneLookup.reset()
-        ctx.send({ kind: 'realmInfo', realm: realmName || baseUrl, satelliteView, preview })
+        ctx.send({ kind: 'realmInfo', realm: realmName || baseUrl, baseUrl, satelliteView, preview })
         // after the send, so a failed one is made again on the next poll
         lastRealm = key
         realmPrefix = `${baseUrl}|${realmName}`

@@ -16,6 +16,7 @@ const HEARTBEAT_MAX_AGE_MS: i64 = 300_000;
 /// with `SYNC_FROM_DAO`, from the DAO list), and 0 before the first one, as
 /// upstream's `timeOfLastSync` starts.
 pub async fn get_status(State(state): State<SharedState>) -> impl IntoResponse {
+    state.sync.refresh().await;
     let sync_state = state.sync.state_name().to_string();
     let now_ms = chrono::Utc::now().timestamp_millis();
     let heartbeat = state.sync.heartbeat_ms();

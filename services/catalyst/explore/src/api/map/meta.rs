@@ -1,4 +1,4 @@
-// from: atlas-server@b20adc5dbeb7555e80bacb0b2a84ecf599247c33:src/modules/district/data/{districts,contributions}.json (districts.json, contributions.json, byte for byte)
+// from: atlas-server@ef787df3a099a660238ff424df3653fada6bcd71:src/modules/district/data/{districts,contributions}.json (districts.json, contributions.json, byte for byte)
 //! The atlas API's JSON routes: the OpenSea-shaped LAND and Estate metadata
 //! (`/v2/parcels/{x}/{y}`, `/v2/estates/{id}`, `/v2/contracts/{address}/
 //! tokens/{id}`), the district documents (`/v2/districts[/{id}]`,
@@ -17,11 +17,8 @@
 //! minted and holding no LAND (a dissolved estate, size 0), named by its
 //! latest Estate data document; that answer, and the 404 of an estate
 //! neither source holds, is not validated on the grid stamp. The district
-//! and contribution documents are upstream's vendored data at the revision
-//! production still serves (42 districts, 1,695 contributing addresses; the
-//! old crate and atlas-server `8b2c3620`, #142, ship them as `[]`/`{}` while
-//! `api.decentraland.org` kept answering the earlier data, which the
-//! conformance fixtures `explore/api/district*` captured).
+//! and contribution routes keep their response shapes with empty datasets.
+//! Tile types and proximity attributes are independent of these documents.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -734,37 +731,10 @@ mod tests {
         );
     }
 
-    /// The embedded district data is upstream's, not the empty files the old
-    /// crate shipped: the SciArt Lab document of the conformance capture
-    /// (`tests/fixtures/conformance/explore/api/district-by-id.json`).
     #[test]
-    fn the_district_documents_are_upstreams_vendored_data() {
-        let all = districts();
-        assert_eq!(all.len(), 42);
-        let plaza = district("55327350-d9f0-4cae-b0f3-8745a0431099").expect("Genesis Plaza");
-        assert_eq!(
-            (
-                plaza["totalParcels"].clone(),
-                plaza["parcels"].as_array().unwrap().len()
-            ),
-            (Value::Null, 3588),
-            "served as upstream vendored it, null and all"
-        );
-        let sciart = district("ea2c3a3e-bbd6-49d9-814c-3b64b37b057a").expect("SciArt Lab");
-        assert_eq!(sciart["name"], "SciArt Lab");
-        assert_eq!(sciart["totalParcels"], 208);
-        assert_eq!(sciart["parcels"][0], "12,61");
-        assert!(district("no-such-district").is_none());
-        let rows = contributions_for("0x004398361D0FAD60D7FCF5533D94398EE9FC8DDC");
-        assert_eq!(
-            rows,
-            json!([{"address": "0x004398361d0fad60d7fcf5533d94398ee9fc8ddc", "districtId": "219ac351-e6ce-4e17-8b84-eb008afddf69", "totalParcels": 6}])
-        );
-        assert_eq!(
-            contributions_for("0x8d6f63e382d73cf53858864f673f39e9ff915a1e"),
-            json!([]),
-            "the contributions capture's address has no rows"
-        );
+    fn the_district_and_contribution_catalogues_are_empty() {
+        assert!(districts().is_empty());
+        assert!(contributions().is_empty());
     }
 
     fn grid_with_estate(id: &str) -> Grid {
