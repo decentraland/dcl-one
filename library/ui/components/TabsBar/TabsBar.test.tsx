@@ -101,6 +101,32 @@ describe('TabsBar', () => {
       expect(rule('../Tabs/Tabs.module.css', '.underline:focus-visible')).toContain('outline-offset: -2px')
     })
   })
+  describe('when it is ruled', () => {
+    it('takes the ruled look for its row of plain tabs', () => {
+      render(
+        <TabsBar variant="ruled" label="Sections">
+          <Tabs variant="plain" label="One" selected />
+          <Tabs variant="plain" label="Two" />
+        </TabsBar>
+      )
+      const list = screen.getByRole('tablist', { name: 'Sections' })
+      expect(list.className).toMatch(/ruled/)
+      expect(list.className).not.toMatch(/underline|plain/)
+      expect(screen.getByRole('tab', { name: 'One', selected: true }).className).toMatch(/plain/)
+    })
+
+    it('falls back to the pill look in the hud appearance, which does not draw it', () => {
+      render(
+        <TabsBar appearance="hud" variant="ruled" label="Sections">
+          <Tabs appearance="hud" label="One" selected />
+        </TabsBar>
+      )
+      const list = screen.getByRole('tablist')
+      expect(list.className).toMatch(/hudPill/)
+      expect(list.className).not.toMatch(/ruled/)
+    })
+  })
+
   describe('when it takes the hud appearance', () => {
     function Strip({ onPick }: { onPick?: (id: string) => void }) {
       const [value, setValue] = useState('wearables')

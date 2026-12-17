@@ -6,33 +6,24 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Avatar, KebabMenu, Plus, Tabs, VerifiedBadge, openPopup, showConfirmation, showToast, type ContextMenuItem, type TabItem } from '../../design'
-import joinStreamIcon from '../../assets/voice/join-stream.png'
 import streamIcon from '../../assets/voice/stream-small.png'
 import endStreamIcon from '../../assets/voice/end-stream.png'
 import deleteImage from '../../assets/confirmation/delete.png'
 import kickIcon from '../../assets/confirmation/kick-icon.png'
 import banIcon from '../../assets/confirmation/ban-icon.png'
 import transferIcon from '../../assets/confirmation/transfer-icon.png'
-import listeningIcon from '../../assets/voice/stream-listening.png'
-import chatIcon from '../../assets/communities/chat-icn.png'
 import menuIcon from '../../assets/communities/menu-vertical-icn.png'
 import leaveIcon from '../../assets/communities/leave-icon.png'
 import notificationIcon from '../../assets/communities/notification-icn.png'
 import deleteIcon from '../../assets/communities/delete-icn.png'
 import linkIcon from '../../assets/events/link-icn.png'
-import editIcon from '../../assets/lobby/edit-icn.png'
 import checkIcon from '../../assets/lobby/checkmark-icn-thin.png'
-import publicIcon from '../../assets/lobby/public-icn.png'
-import privateIcon from '../../assets/lobby/private-icn.png'
 import defaultThumbnail from '../../assets/lobby/thumbnail-default.png'
 import invitesRequestImage from '../../assets/communities/invites-request-img.png'
 import bannedImage from '../../assets/communities/banned-img.png'
 import placesEmptyImage from '../../assets/communities/places-empty-img.png'
-import privateImage from '../../assets/communities/private-community-img.png'
 import photosEmptyImage from '../../assets/communities/photos-empty-img.png'
 import addPlaceIcon from '../../assets/events/add-icn-gradient.png'
-import eventsEmptyImage from '../../assets/events/empty-events-img.png'
-import playersIcon from '../../assets/events/players-icn.png'
 import { splitName } from '@explorer-core/lib/identity'
 import { relationshipOf, type Relationship } from '@explorer-core/lib/relationship'
 import { knownUserColor } from '../session/profileStore'
@@ -74,7 +65,7 @@ import styles from './CommunityModal.module.css'
 import { getHudScale } from '@explorer-core/lib/hudScale'
 import { siteUrl } from '@hud-host'
 import { utmSource } from '@explorer-core/lib/utm'
-import { Button, EmptyState, MaskIcon, MenusAdd, MenusBanMember, MenusBlock, MenusGrantOp, MenusPending, MenusRemoveMember, MenusRevokeOp, MenusTransferCommunity, MenusUnfriend, PlaceCard as SharedPlaceCard, ScrollThumb, Skeleton, Spinner } from '@dcl/one-ui'
+import { Button, CloseButton, EmptyState, GeneralAdd, GeneralCalendar, GeneralChat, GeneralEdit, GeneralListen, GeneralLive, GeneralLocked, GeneralPlayers, GeneralPrivate, GeneralPublic, GeneralUser, MaskIcon, MenusAdd, MenusBanMember, MenusBlock, MenusGrantOp, MenusPending, MenusRemoveMember, MenusRevokeOp, MenusTransferCommunity, MenusUnfriend, PlaceCard as SharedPlaceCard, ScrollThumb, Skeleton, Spinner, Tag } from '@dcl/one-ui'
 
 type Tab = 'announcements' | 'members' | 'places' | 'photos'
 const TABS: TabItem<Tab>[] = [
@@ -85,7 +76,7 @@ const TABS: TabItem<Tab>[] = [
 ]
 function compact(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
-  if (n >= 1000) return `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k`
+  if (n >= 1000) return `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}K`
   return String(n)
 }
 
@@ -386,18 +377,79 @@ function EventRowFace({ event, actions, onOpen }: { event: EventData; actions?: 
   )
 }
 
+/** A live event's two tags: LIVE, and how many are there now. */
 function LiveMark({ online }: { online: number }): React.JSX.Element {
   return (
     <span className={styles.eventLive}>
-      <span>LIVE</span>
+      <span className={styles.liveTag}>
+        <GeneralLive size={16} aria-hidden="true" />
+        LIVE
+      </span>
       {online > 0 && (
-        <span className={styles.eventLiveCount} aria-label={`${online} here now`}>
-          <MaskIcon src={playersIcon} size={14} />
+        <span className={styles.onlineTag} aria-label={`${online} here now`}>
+          <span className={styles.onlineDot} />
+          <GeneralPlayers size={16} aria-hidden="true" />
           {online}
         </span>
       )}
     </span>
   )
+}
+
+/** Placeholder rows while the events load, shaped like the rows they stand for. */
+function EventsSkeleton(): React.JSX.Element {
+  return (
+    <div className={styles.loadingList} role="status" aria-label="Loading" aria-busy="true">
+      {Array.from({ length: 3 }, (_, i) => (
+        <div key={i} className={styles.event}>
+          <Skeleton className={styles.loadingEventThumb} />
+          <span className={styles.eventInfo}>
+            <Skeleton className={styles.loadingEventName} />
+            <Skeleton className={styles.loadingEventDate} />
+          </span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** The mark of a stream the user is listening to: three bars, in the stream's green. */
+function ListeningBars(): React.JSX.Element {
+  return (
+    <svg className={styles.streamBars} width={22} height={22} viewBox="0 0 22 22" fill="none" aria-hidden="true" focusable="false">
+      <path stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" d="M5.5 8.5v5M11 4.5v13M16.5 7v8" />
+    </svg>
+  )
+}
+
+/** Who listens to a live stream: the count and, when the session knows them, up to three faces and how many more. */
+const LISTENER_FACES = 3
+function Listeners({ count, listeners }: { count: number; listeners: readonly StreamListener[] }): React.JSX.Element {
+  const faces = listeners.slice(0, LISTENER_FACES)
+  const more = Math.max(count, listeners.length) - faces.length
+  return (
+    <div className={styles.streamListeners}>
+      <span className={styles.streamCount}>
+        <GeneralUser size={16} aria-hidden="true" />
+        <span><b>{count}</b> Listening</span>
+      </span>
+      {faces.length > 0 && (
+        <span className={styles.streamFaces} aria-hidden="true">
+          {faces.map((l) => (
+            <Avatar key={l.address} src={l.picture} name={splitName(l.name).base} alt="" color={knownUserColor(l.address, l.name)} size={24} framed className={styles.streamFace} />
+          ))}
+          {more > 0 && <span className={styles.streamMore}>+{more}</span>}
+        </span>
+      )}
+    </div>
+  )
+}
+
+/** Someone in a community's voice stream, for the card's faces. */
+export interface StreamListener {
+  address: string
+  name: string
+  picture?: string
 }
 
 function ActionableEventRow({ event, onTravelled }: { event: EventData; onTravelled: () => void }): React.JSX.Element {
@@ -582,7 +634,7 @@ export function CommunityModal({
   onOpenChat: () => void
   /** The community's voice stream: live, whether the local user is in it, and whether they may
    *  open one (owner or moderator). `onListening` is the press on the stream the user is in. */
-  stream?: { live: boolean; inStream: boolean; canStart: boolean; pending: boolean; participants: number; onStart: () => void; onJoin: () => void; onListening: () => void; onLeave: () => void }
+  stream?: { live: boolean; inStream: boolean; canStart: boolean; pending: boolean; participants: number; listeners?: readonly StreamListener[]; onStart: () => void; onJoin: () => void; onListening: () => void; onLeave: () => void }
   /** Open the Edit Community form (owners and moderators). */
   onEdit?: () => void
   /** Delete the community (owner only; asked first). */
@@ -800,8 +852,7 @@ export function CommunityModal({
           checked: notifications?.subscribed !== false,
           disabled: notifications == null || notifications.subscribed == null || notifications.busy,
           onChange: onNotifications
-        },
-        { kind: 'separator' }
+        }
       )
     }
     items.push({ label: 'Copy Link', icon: <MaskIcon src={linkIcon} size={18} />, onClick: then(copyLink) })
@@ -826,8 +877,9 @@ export function CommunityModal({
           <div className={styles.headInfo}>
             <h2 className={styles.name} title={community.name}>{community.name}</h2>
             <div className={styles.meta}>
-              {isPrivate ? <MaskIcon src={privateIcon} width={10.54} height={13.84} /> : <MaskIcon src={publicIcon} size={13.18} />}
-              <span>{isPrivate ? 'Private' : 'Public'}</span>
+              <Tag variant="label" size="sm" container="none" emphasis="secondary" className={styles.privacy} icon={isPrivate ? <GeneralPrivate /> : <GeneralPublic />}>
+                {isPrivate ? 'Private' : 'Public'}
+              </Tag>
               <span className={styles.bar} />
               {community.visibility === 'unlisted' && (
                 <>
@@ -835,7 +887,7 @@ export function CommunityModal({
                   <span className={styles.bar} />
                 </>
               )}
-              <Button variant="inline" className={styles.membersCount} onClick={() => setTab('members')}><b>{compact(community.membersCount)}</b> Members</Button>
+              <Button variant="inline" className={styles.membersCount} onClick={() => setTab('members')}>{compact(community.membersCount)} Members</Button>
             </div>
             {community.description && <Description text={community.description} />}
             {error && <p className={styles.error} role="alert">{error}</p>}
@@ -843,13 +895,13 @@ export function CommunityModal({
           <div className={styles.headActions}>
             {/* chat, edit, the membership button, the invite's answers, the menu */}
             {member && inWorld && (
-              <Button appearance="hud" size="bare" variant="clear" className={styles.squareBtn} aria-label="Open chat" onClick={onOpenChat}>
-                <MaskIcon src={chatIcon} size={24} />
+              <Button square="md" iconOnly variant="translucent" aria-label="Open chat" onClick={onOpenChat}>
+                <GeneralChat />
               </Button>
             )}
             {(community.role === 'owner' || community.role === 'moderator') && onEdit != null && (
-              <Button appearance="hud" size="bare" variant="clear" className={styles.squareBtn} aria-label="Edit Community" onClick={onEdit}>
-                <MaskIcon src={editIcon} size={18} />
+              <Button square="md" iconOnly variant="translucent" aria-label="Edit Community" onClick={onEdit}>
+                <GeneralEdit />
               </Button>
             )}
             {inviteId != null ? null : community.role === 'member' ? (
@@ -858,11 +910,11 @@ export function CommunityModal({
                 <span className={styles.joinedHover}><MaskIcon src={leaveIcon} size={24} /> Leave</span>
               </Button>
             ) : member ? null : isPrivate && community.pendingRequestId != null ? (
-              <Button appearance="hud" size="bare" variant="clear" className={`${styles.wideBtn} ${styles.requestBtn} ${styles.faintBtn}`} aria-label="Cancel join request" onClick={() => onCancelRequest(community.id, community.pendingRequestId!)}>
+              <Button appearance="hud" size="bare" variant="clear" className={`${styles.wideBtn} ${styles.hugBtn} ${styles.faintBtn}`} aria-label="Cancel join request" onClick={() => onCancelRequest(community.id, community.pendingRequestId!)}>
                 Cancel Request
               </Button>
             ) : isPrivate ? (
-              <Button appearance="hud" size="bare" variant="clear" className={`${styles.wideBtn} ${styles.requestBtn} ${styles.outlinedBtn}`} onClick={() => onRequestToJoin(community.id)}>Request to Join</Button>
+              <Button appearance="hud" size="bare" variant="clear" className={`${styles.wideBtn} ${styles.hugBtn} ${styles.outlinedBtn}`} onClick={() => onRequestToJoin(community.id)}>Request to Join</Button>
             ) : (
               <Button appearance="hud" size="bare" variant="clear" className={`${styles.wideBtn} ${styles.outlinedBtn} ${styles.joinBtn}`} onClick={() => onJoin(community.id)}>Join</Button>
             )}
@@ -872,7 +924,7 @@ export function CommunityModal({
                   appearance="hud"
                   size="bare"
                   variant="clear"
-                  className={`${styles.wideBtn} ${styles.faintBtn}`}
+                  className={`${styles.wideBtn} ${styles.inviteBtn} ${styles.faintBtn}`}
                   onClick={() =>
                     void confirmRejectInvite(community, 'card').then((yes) => {
                       if (!yes) return
@@ -884,14 +936,14 @@ export function CommunityModal({
                 >
                   REJECT INVITE
                 </Button>
-                <Button appearance="hud" size="bare" variant="clear" className={`${styles.wideBtn} ${styles.acceptBtn}`} onClick={() => onAcceptInvite?.(community.id, inviteId)}>ACCEPT INVITE</Button>
+                <Button appearance="hud" size="bare" variant="clear" className={`${styles.wideBtn} ${styles.inviteBtn} ${styles.acceptBtn}`} onClick={() => onAcceptInvite?.(community.id, inviteId)}>ACCEPT INVITE</Button>
               </>
             )}
             <KebabMenu
               label="More"
               items={menuItems}
               trigger={(props) => (
-                <Button {...props} appearance="hud" size="bare" variant="clear" className={styles.squareBtn} data-ui-sound="menu">
+                <Button {...props} square="md" iconOnly variant="translucent" forceState={props['aria-expanded'] ? 'hover' : undefined} data-ui-sound="menu">
                   <MaskIcon src={menuIcon} width={6} height={24} />
                 </Button>
               )}
@@ -902,7 +954,7 @@ export function CommunityModal({
         {!allowed && <div className={styles.privateDivider} />}
         {allowed && (
           <div ref={tabsRow} className={styles.tabsRow}>
-            <Tabs variant="underline" className={styles.tabs} items={tabItems} value={tab} onChange={setTab} aria-label="Community sections" />
+            <Tabs variant="ruled" className={styles.tabs} items={tabItems} value={tab} onChange={setTab} aria-label="Community sections" />
             {showPlacesPlus && (
               <Button
                 appearance="hud"
@@ -925,7 +977,7 @@ export function CommunityModal({
         <div ref={scroller} className={styles.tabBody}>
           {!allowed ? (
             <div className={styles.sectionEmpty}>
-              <EmptyState icon={<img src={privateImage} alt="" className={styles.sectionEmptyImage} />} title={PRIVATE_TITLE} subtitle={PRIVATE_TEXT} />
+              <EmptyState size="lg" iconWash className={styles.privateEmpty} icon={<GeneralLocked size={48} />} title={PRIVATE_TITLE} subtitle={PRIVATE_TEXT} />
             </div>
           ) : tab === 'announcements' ? (
             <Announcements
@@ -1045,82 +1097,131 @@ export function CommunityModal({
             <Photos photos={photos} manager={canModify} onOpen={onOpenPhoto} onLoadMore={onLoadMorePhotos} onRetry={onRetryPhotos} onEdit={onEdit} />
           )}
         </div>
-        <ScrollThumb target={scroller} className={styles.tabThumb} />
+        <ScrollThumb target={scroller} tone="dark" size="md" className={styles.tabThumb} />
         </div>
       </div>
 
       <aside className={styles.events}>
         {showStream && stream != null && (
-          <section className={styles.stream} aria-label="Voice Stream">
-            <div className={styles.eventsHead}>Voice Stream</div>
+          <section className={`${styles.stream} ${stream.live || stream.inStream ? styles.streamOn : ''}`.trim()} aria-label="Voice Stream">
             {stream.live || stream.inStream ? (
-              <div className={styles.streamLive}>
-                <span className={styles.streamCount}><b>{stream.participants}</b> Listening</span>
+              <>
+                <div className={styles.streamTitle}>
+                  <span className={styles.streamIcon}>
+                    <MaskIcon src={streamIcon} size={24} />
+                  </span>
+                  Live Voice Stream
+                </div>
+                <Listeners count={stream.participants} listeners={stream.listeners ?? []} />
                 {stream.inStream ? (
-                  <>
-                    <Button appearance="hud" size="sm" variant="secondary" onClick={stream.onListening}><MaskIcon src={listeningIcon} size={14} /> LISTENING</Button>
-                    <Button appearance="hud" size="sm" variant="secondary" onClick={stream.onLeave}><MaskIcon src={endStreamIcon} size={14} /> Leave stream</Button>
-                  </>
+                  <div className={styles.streamActions}>
+                    <Button appearance="hud" size="bare" variant="clear" className={`${styles.streamBtn} ${styles.streamListening}`} onClick={stream.onListening}>
+                      <ListeningBars /> LISTENING
+                    </Button>
+                    <Button appearance="hud" size="bare" variant="clear" className={`${styles.streamBtn} ${styles.streamLeave}`} onClick={stream.onLeave}>
+                      <MaskIcon src={endStreamIcon} size={22} /> Leave stream
+                    </Button>
+                  </div>
                 ) : (
-                  <Button appearance="hud" size="sm" variant="accent" aria-label="Join stream" disabled={stream.pending} onClick={stream.onJoin}><MaskIcon src={joinStreamIcon} size={14} /> JOIN STREAM</Button>
+                  <Button appearance="hud" size="bare" variant="clear" className={`${styles.streamBtn} ${styles.streamJoin}`} aria-label="Join stream" disabled={stream.pending} onClick={stream.onJoin}>
+                    <GeneralListen size={22} aria-hidden="true" /> JOIN STREAM
+                  </Button>
                 )}
-              </div>
+              </>
             ) : (
-              <Button appearance="hud" size="bare" variant="clear" className={styles.streamStart} aria-label="Start stream" disabled={stream.pending} onClick={stream.onStart}>
-                <MaskIcon src={streamIcon} size={24} /> START COMMUNITY VOICE STREAM
-              </Button>
+              <>
+                <div className={styles.eventsHead}>Voice Stream</div>
+                <Button appearance="hud" size="bare" variant="clear" className={styles.streamStart} aria-label="Start stream" disabled={stream.pending} onClick={stream.onStart}>
+                  <MaskIcon src={streamIcon} size={24} /> START COMMUNITY VOICE STREAM
+                </Button>
+              </>
             )}
           </section>
         )}
-        <div className={styles.eventsTitle}>
-          <div className={styles.eventsHead}>Upcoming Events</div>
-          {canModify && onCreateEvent != null && (
-            <Button appearance="hud" size="bare" variant="clear" className={styles.eventsPlus} aria-label="Create event" onClick={onCreateEvent}>
-              <img src={addPlaceIcon} alt="" className={styles.eventsPlusIcon} />
-            </Button>
-          )}
-        </div>
-        <div className={styles.eventsScroll}>
-        <div ref={eventsScroller} className={styles.eventsList}>
-          {!allowed ? (
-            <EmptyState className={`${styles.eventsEmpty} ${styles.eventsPrivate}`} icon={<img src={eventsEmptyImage} alt="" className={styles.sectionEmptyImage} />} subtitle={PRIVATE_EVENTS_TEXT} />
-          ) : events == null || events.loading ? (
-            <Loading count={3} className={styles.loadingEvent} />
-          ) : events.failed === true ? (
-            <EmptyState variant="inline" tone="error" title={SECTION_LOAD_ERROR} actions={[{ label: 'RETRY', variant: 'outline', onClick: () => onLoadEvents?.() }]} />
-          ) : events.events.length > 0 ? (
-            <>
-              {events.events.map((e) => (
-                <EventRow key={e.id} event={e} onTravelled={onClose} />
-              ))}
-              {events.events.length < events.total && <LoadMore count={events.events.length} onVisible={() => onLoadMoreEvents?.()} />}
-              {events.loadingMore && (
-                <div className={styles.eventsMore}>
-                  <Spinner variant="thin" size={20} />
-                </div>
+        <div className={styles.eventsBody}>
+          <div className={styles.eventsTitle}>
+            <div className={styles.eventsHead}>Upcoming Events</div>
+            {canModify && onCreateEvent != null && (
+              <Button variant="outline" size="md" leadingIcon={<GeneralAdd />} aria-label="Create event" onClick={onCreateEvent}>
+                CREATE
+              </Button>
+            )}
+          </div>
+          <div className={styles.eventsScroll}>
+            <div ref={eventsScroller} className={styles.eventsList}>
+              {!allowed ? (
+                <EmptyState size="lg" iconWash className={styles.eventsEmpty} icon={<GeneralCalendar size={48} />} title={PRIVATE_EVENTS_TEXT} />
+              ) : events == null || events.loading ? (
+                <EventsSkeleton />
+              ) : events.failed === true ? (
+                <EmptyState variant="inline" tone="error" title={SECTION_LOAD_ERROR} actions={[{ label: 'RETRY', variant: 'outline', onClick: () => onLoadEvents?.() }]} />
+              ) : events.events.length > 0 ? (
+                <>
+                  {events.events.map((e) => (
+                    <EventRow key={e.id} event={e} onTravelled={onClose} />
+                  ))}
+                  {events.events.length < events.total && <LoadMore count={events.events.length} onVisible={() => onLoadMoreEvents?.()} />}
+                  {events.loadingMore && (
+                    <div className={styles.eventsMore}>
+                      <Spinner variant="thin" size={20} />
+                    </div>
+                  )}
+                </>
+              ) : (
+                <EmptyState
+                  size="lg"
+                  iconWash
+                  className={styles.eventsEmpty}
+                  icon={<GeneralCalendar size={48} />}
+                  title={NO_EVENTS}
+                  subtitle={
+                    // events are linked on the site's form; the Edit form is where a community's links are kept
+                    canModify && onEdit != null ? (
+                      <Button variant="inline" onClick={onEdit}>
+                        {LINK_EVENT_HINT}
+                      </Button>
+                    ) : undefined
+                  }
+                />
               )}
-            </>
-          ) : (
-            <EmptyState
-              className={styles.eventsEmpty}
-              icon={<img src={eventsEmptyImage} alt="" className={styles.eventsEmptyImage} />}
-              title={NO_EVENTS}
-              subtitle={
-                // events are linked on the site's form; the Edit form is where a community's links are kept
-                canModify && onEdit != null ? (
-                  <Button variant="inline" onClick={onEdit}>
-                    {LINK_EVENT_HINT}
-                  </Button>
-                ) : undefined
-              }
-            />
-          )}
-        </div>
-        <ScrollThumb target={eventsScroller} className={styles.eventsThumb} />
+            </div>
+            <ScrollThumb target={eventsScroller} tone="dark" size="md" className={styles.eventsThumb} />
+          </div>
         </div>
       </aside>
 
-      <button type="button" className={styles.close} aria-label="Close" onClick={onClose}>×</button>
+      <CloseButton variant="filled" appearance="cover" className={styles.close} onClick={onClose} />
+    </div>
+  )
+}
+
+/** The card while its community is not known yet: the header's shapes, the tabs and the events' rows. */
+export function CommunityModalSkeleton({ onClose }: { onClose: () => void }): React.JSX.Element {
+  return (
+    <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
+      <div className={styles.main} role="status" aria-label="Loading community" aria-busy="true">
+        <div className={styles.header}>
+          <Skeleton className={styles.loadingThumb} />
+          <div className={styles.loadingHead}>
+            <Skeleton className={styles.loadingName} />
+            <Skeleton className={styles.loadingLine} />
+            <Skeleton className={styles.loadingLineShort} />
+          </div>
+        </div>
+        {/* shown, not offered: there is nothing to switch between yet */}
+        <div className={styles.tabsRow} aria-hidden="true" inert>
+          <Tabs variant="ruled" className={styles.tabs} items={TABS} value="announcements" onChange={() => undefined} />
+        </div>
+      </div>
+      <aside className={styles.events} aria-hidden="true">
+        <div className={styles.eventsBody}>
+          <div className={styles.loadingTitleRow}>
+            <Skeleton className={styles.loadingTitle} />
+          </div>
+          <EventsSkeleton />
+        </div>
+      </aside>
+      <CloseButton variant="filled" appearance="cover" className={styles.close} onClick={onClose} />
     </div>
   )
 }
@@ -1219,13 +1320,16 @@ function CommunityModalContainer({ communityId, onClose }: { communityId: string
   useEffect(() => {
     if (gone) onClose()
   }, [gone, onClose])
+  // a community that was shown and is gone from the lists has nothing more to load
+  const wasKnown = useRef(false)
+  if (community != null) wasKnown.current = true
   if (!community) {
-    // not fetched yet, or gone from the list while open; a failed fetch says so instead of nothing
-    if (error == null) return null
+    // not fetched yet: the card's skeleton; gone from the list while open: nothing; a failed fetch says so
+    if (error == null) return wasKnown.current ? null : <CommunityModalSkeleton onClose={onClose} />
     return (
       <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
         <p className={styles.error} role="alert">{error}</p>
-        <button type="button" className={styles.close} aria-label="Close" onClick={onClose}>×</button>
+        <CloseButton variant="filled" appearance="cover" className={styles.close} onClick={onClose} />
       </div>
     )
   }
@@ -1243,6 +1347,8 @@ function CommunityModalContainer({ communityId, onClose }: { communityId: string
     canStart: community.role === 'owner' || community.role === 'moderator',
     pending: streamPending(voiceChat.state),
     participants: live?.participantCount ?? community.voiceChatStatus?.participantCount ?? 0,
+    // the session knows who is in a stream only while the user is in it
+    listeners: voiceChat.state != null && inCommunityStream(voiceChat.state, communityId) ? voiceChat.state.participants.map((p) => ({ address: p.address, name: p.name, picture: p.profilePictureUrl })) : [],
     onStart: () => openStream({ op: 'startCommunityCall', communityId }),
     onJoin: () => openStream({ op: 'joinCommunityCall', communityId }),
     onListening: onClose,

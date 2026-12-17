@@ -148,6 +148,7 @@ describe('community card events', () => {
 
   it.each(['owner', 'moderator'])('offers Create event to the %s', async (role) => {
     const { onCreateEvent } = renderCard({ events: listOf([soon]), role })
+    expect(screen.getByRole('button', { name: 'Create event' })).toHaveTextContent('CREATE')
     await userEvent.click(screen.getByRole('button', { name: 'Create event' }))
     expect(onCreateEvent).toHaveBeenCalledTimes(1)
   })

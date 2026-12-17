@@ -86,8 +86,12 @@ export type TagProps = TagCommon &
         emphasis?: 'primary' | 'secondary'
         /** Figma's icon on: a decorative mark before the text, 18px (16px below 1024px), in the text's colour. */
         icon?: ReactNode
+        /**
+         * `sm` is Figma's size=sm at every width: 24px high with a 16px icon, for a surface that scales with its
+         * window instead of reflowing. Without it the tag is 24px, and 26px with an 18px icon from 1024px.
+         */
+        size?: 'sm'
         tone?: never
-        size?: never
         viewport?: never
       }
     | {
@@ -246,6 +250,7 @@ export function Tag({
       {...(variant === 'label' ? { 'data-container': container ?? 'light', 'data-emphasis': emphasis ?? 'primary' } : null)}
       {...(variant === 'item' ? { 'data-viewport': viewport ?? 'desktop' } : null)}
       {...((variant === 'public' || variant === 'private') && size === 'lg' ? { 'data-size': 'lg' } : null)}
+      {...(variant === 'label' && size === 'sm' ? { 'data-size': 'sm' } : null)}
     >
       {variant === 'item' || variant === 'label' ? (icon != null ? <span className={styles.itemIcon} aria-hidden="true">{icon}</span> : null) : mark(variant, size === 'lg')}
       {variant === 'role' ? text : text != null && <span className={styles.text}>{text}</span>}

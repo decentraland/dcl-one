@@ -1,5 +1,7 @@
 // Tabs — the HUD's tab strip, drawn by the shared TabsBar and Tabs (`appearance="hud"`). Two families of
-// looks: pills (`pill`, `section`, `shop`) and labels on a rule (`underline`, `subtab`). Controlled: `value`
+// looks: pills (`pill`, `section`, `shop`) and labels on a rule (`underline`, `subtab`). `ruled` is the design
+// system's own row (tabs-container-horizontal with tab-horizontal), drawn by the shared pair's default appearance
+// at its desktop size, whatever the window's width: the HUD scales with its window. Controlled: `value`
 // + `onChange`. WAI-ARIA tablist/tab with a roving tabindex — Left/Right/Home/End move focus AND select, so a
 // strip is keyboard-operable (the panels it heads are not `tabpanel`s; the strip only owns selection).
 
@@ -25,7 +27,7 @@ export interface TabsProps<T extends string> {
   items: readonly TabItem<T>[]
   value: T
   onChange: (id: T) => void
-  variant?: 'pill' | 'underline' | 'section' | 'shop' | 'subtab'
+  variant?: 'pill' | 'underline' | 'section' | 'shop' | 'subtab' | 'ruled'
   /** Equal-width tabs filling the strip, labels centred (the friends panel header). */
   fill?: boolean
   /** Positional overrides only (margins, padding, gap); the look stays the variant's. */
@@ -42,12 +44,13 @@ export function Tabs<T extends string>({
   className,
   'aria-label': ariaLabel
 }: TabsProps<T>): React.JSX.Element {
+  const ruled = variant === 'ruled'
   return (
-    <TabsBar appearance="hud" variant={variant} fill={fill} className={className} label={ariaLabel ?? ''}>
+    <TabsBar appearance={ruled ? 'default' : 'hud'} variant={variant} fill={fill} className={className} label={ariaLabel ?? ''}>
       {items.map((it) => (
         <SharedTab
           key={it.id}
-          appearance="hud"
+          {...(ruled ? { variant: 'plain' as const, device: 'desktop' as const } : { appearance: 'hud' as const })}
           selected={it.id === value}
           disabled={it.disabled}
           onClick={(event) => {

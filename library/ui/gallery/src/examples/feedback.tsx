@@ -2,6 +2,7 @@ import { useContext, useRef, useState, type ComponentProps, type ReactNode } fro
 import {
   GeneralCheck,
   GeneralEthereum,
+  GeneralPublic,
   GeneralVerified,
   Alert,
   type AlertTone,
@@ -1608,7 +1609,8 @@ export const feedbackEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'label',
-        title: 'Label: the generic tag on the light, dark and no surface',
+        title:
+          'Label: the generic tag on the light, dark and no surface, and at its small size with an icon',
         render: () => (
           <div className={layout.row}>
             <Tag variant="label">Processing</Tag>
@@ -1617,6 +1619,15 @@ export const feedbackEntries: GalleryEntry[] = [
             </Tag>
             <Tag variant="label" container="none" emphasis="secondary">
               Pending
+            </Tag>
+            <Tag
+              variant="label"
+              size="sm"
+              container="none"
+              emphasis="secondary"
+              icon={<GeneralPublic />}
+            >
+              Public
             </Tag>
           </div>
         )

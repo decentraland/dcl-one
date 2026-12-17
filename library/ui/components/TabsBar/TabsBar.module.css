@@ -35,6 +35,17 @@
     }
   }
 
+  /* Figma's tabs-container-horizontal: the row of `plain` tabs (tab-horizontal) on a 1px Transparencies/White 20 rule,
+     46px high, the tabs space/48 apart. The selected tab's bar lies over the rule. */
+  .ruled {
+    gap: var(--dcl-space-48);
+    box-shadow: inset 0 -1px 0 0 var(--dcl-transparencies-white-20);
+  }
+
+  .ruled > [role='tab'] {
+    height: 46px;
+  }
+
   /* A row of the design system's pill-icon-text pills, space/8 apart. */
   .pillIcon {
     flex-wrap: wrap;

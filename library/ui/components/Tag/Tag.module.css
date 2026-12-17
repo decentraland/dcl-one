@@ -351,6 +351,16 @@
     }
   }
 
+  /* Figma's size=sm, kept from 1024px too. After the width query, so it wins there. */
+  .root[data-variant='label'][data-size='sm'] {
+    min-height: var(--dcl-space-24);
+  }
+
+  .root[data-variant='label'][data-size='sm'] .itemIcon {
+    width: 16px;
+    height: 16px;
+  }
+
   .root[data-container='light'] {
     background: var(--dcl-transparencies-white-10);
   }

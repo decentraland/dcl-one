@@ -832,6 +832,17 @@ function TabsShowcase(): React.JSX.Element {
         ]}
       />
       <Tabs
+        variant="ruled"
+        aria-label="Ruled example"
+        value={lineTab}
+        onChange={setLineTab}
+        items={[
+          { id: 'friends', label: 'Friends' },
+          { id: 'requests', label: 'Requests' },
+          { id: 'blocked', label: 'Blocked' }
+        ]}
+      />
+      <Tabs
         variant="shop"
         aria-label="Shop example"
         value={pillTab}

@@ -6,7 +6,7 @@
   position: relative;
   display: flex;
   width: min(1650px, 96%);
-  height: min(928px, 92%);
+  height: min(930px, 92%);
   border-radius: 24px;
   font-family: var(--font-family);
   background: var(--community-card-bg);
@@ -20,7 +20,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  padding: 40px 40px 0;
+  padding: 40px 42px 0 40px;
 }
 
 .header {
@@ -32,8 +32,9 @@
   flex: none;
   width: 200px;
   height: 200px;
-  border-radius: 19px;
+  border-radius: var(--r-lg);
   overflow: hidden;
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -46,17 +47,26 @@
   height: 100%;
   object-fit: cover;
 }
+/* the picture's hairline, drawn over it */
+.thumb::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--white-10);
+  border-radius: inherit;
+  pointer-events: none;
+}
 .headInfo {
   flex: 1;
   min-width: 0;
-  padding-top: 8px;
+  padding-top: 5px;
 }
 .name {
   margin: 0;
   height: 40px;
   font-size: 32px;
   line-height: 40px;
-  font-weight: 600;
+  font-weight: 700;
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;
@@ -69,32 +79,35 @@
 .meta {
   display: flex;
   align-items: center;
-  gap: 5px;
-  height: 20px;
+  gap: 4px;
+  height: 24px;
   margin-top: 2px;
-  font-size: 16px;
+  font-size: var(--type-16);
   font-weight: 400;
-  color: var(--ink-50);
+  color: var(--dcl-text-secondary);
+}
+/* the tag has no surface here: it gives up its side padding, so its mark starts at the name's edge */
+.privacy {
+  margin-inline: -8px;
 }
 .bar {
   width: 1px;
   height: 13px;
   background: var(--lobby-white-40);
 }
-.membersCount {
+.meta .membersCount {
   color: var(--text);
-}
-.membersCount b {
-  font-weight: 700;
+  font-weight: 600;
+  line-height: 1.25;
 }
 /* shrunk to fit this box by the card (Description); line breaks are the community's own */
 .desc {
-  max-width: 867px;
-  height: 110px;
-  margin: 20px 0 0;
+  max-width: 870px;
+  height: 100px;
+  margin: 19px 0 0;
   overflow: hidden;
   font-size: 16px;
-  line-height: 1.25;
+  line-height: 1.5;
   color: var(--text);
   white-space: pre-line;
 }
@@ -108,47 +121,41 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-top: 7px;
 }
-/* The header's buttons: the shared Button at its caller-sized `bare` size, drawn here. A dark plate
-   that clears to a faint wash on hover and darkens when pressed. */
-.headActions .squareBtn,
+/* The header's text buttons: the shared Button at its caller-sized `bare` size, drawn here. A dark plate that
+   clears to a faint wash on hover and darkens when pressed. The square ones beside them are the shared Button's. */
 .headActions .wideBtn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 6px;
+  width: 130px;
   height: 40px;
-  border-radius: 11px;
+  border-radius: var(--r-md);
   background: var(--black-40);
   color: var(--text);
+  font-size: var(--type-14);
+  font-weight: 600;
+  text-transform: uppercase;
   transition: none;
 }
-.headActions .squareBtn:hover:not(:disabled),
 .headActions .wideBtn:hover:not(:disabled),
-.headActions .squareBtn:focus-visible,
 .headActions .wideBtn:focus-visible {
   background: var(--white-10);
 }
-.headActions .squareBtn:active:not(:disabled),
 .headActions .wideBtn:active:not(:disabled) {
   background: var(--black-80);
 }
-.headActions .squareBtn {
-  width: 40px;
+.headActions .joinBtn {
+  width: 110px;
 }
-.headActions .wideBtn {
-  gap: 6px;
-  width: 130px;
-  font-size: 14px;
-  font-weight: 600;
-  text-transform: uppercase;
+/* Request to Join and Cancel Request: as wide as their words */
+.headActions .hugBtn {
+  width: auto;
+  padding: 10px 16px;
 }
-.headActions .requestBtn {
-  width: 160px;
-}
-.headActions .joinBtn,
-.headActions .joined {
-  font-size: 16px;
+.headActions .inviteBtn {
+  width: 150px;
 }
 /* Join and Request to Join: the plate with a white edge */
 .headActions .outlinedBtn {
@@ -200,14 +207,11 @@
   display: flex;
   align-items: center;
   gap: 16px;
-  margin-top: 33px;
+  margin-top: 24px;
 }
 .tabs {
   flex: 1;
   min-width: 0;
-  gap: 57px;
-  --tab-ink: var(--text);
-  --tab-bar-height: 3px;
 }
 .placesSlot {
   flex: none;
@@ -244,24 +248,23 @@
   flex: 1;
   min-height: 0;
   display: flex;
-  /* the scroll thumb sits in the column's right padding, beside the 1100px content */
-  margin-right: -36px;
+  /* the scroll thumb sits in the column's right padding, 20px from the 1100px content */
+  margin-right: -32px;
 }
 .tabBody {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 18px 36px 18px 0;
+  padding: 24px 32px 18px 0;
   scrollbar-width: none;
 }
 .tabBody::-webkit-scrollbar {
   display: none;
 }
 .tabThumb {
-  --scroll-thumb-w: 12px;
-  top: 5px;
-  right: 6px;
-  bottom: 5px;
+  top: 24px;
+  right: 0;
+  bottom: 17px;
 }
 .empty {
   margin: 40px auto;
@@ -282,10 +285,72 @@
 .loadingPhoto {
   block-size: 201px;
 }
-.loadingEvent {
-  width: 100%;
+/* the events' placeholder rows: a row's own thumbnail, and its two lines */
+.loadingEventThumb {
+  flex: none;
+  width: 180px;
   height: 122px;
-  border-radius: var(--r-sm);
+  border-radius: var(--r-md);
+}
+.loadingEventName {
+  width: 200px;
+  height: 22px;
+  border-radius: var(--dcl-radius-full);
+}
+.loadingEventDate {
+  width: 140px;
+  height: 16px;
+  margin-top: 5px;
+  border-radius: var(--dcl-radius-full);
+}
+/* the whole card's placeholder: the picture, the name and two lines of description */
+.loadingHead {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 200px;
+}
+.loadingThumb {
+  flex: none;
+  width: 200px;
+  height: 200px;
+  border-radius: var(--r-lg);
+}
+.loadingName,
+.loadingLine,
+.loadingLineShort {
+  position: absolute;
+  left: 0;
+  max-width: 100%;
+  border-radius: var(--dcl-radius-full);
+}
+.loadingName {
+  top: 1px;
+  width: 450px;
+  height: 46px;
+}
+.loadingLine,
+.loadingLineShort {
+  height: 22px;
+}
+.loadingLine {
+  top: 109px;
+  width: 690px;
+}
+.loadingLineShort {
+  top: 144px;
+  width: 290px;
+}
+.loadingTitle {
+  width: 300px;
+  height: 22px;
+  border-radius: var(--dcl-radius-full);
+}
+.loadingTitleRow {
+  display: flex;
+  align-items: center;
+  height: 22px;
+  margin-bottom: 24px;
 }
 
 /* Members — two columns. */
@@ -380,21 +445,164 @@
   opacity: 1;
 }
 
-/* Upcoming Events sidebar. */
+/* Upcoming Events sidebar: the voice stream's band, when there is one, over the events. */
 .events {
   flex: none;
-  width: 470px;
+  width: 468px;
   display: flex;
   flex-direction: column;
-  padding: 46px 20px 0;
   background: rgba(0, 0, 0, 0.18);
-  border-left: 1px solid var(--white-10);
 }
-/* Voice Stream, above the events */
+/* Voice Stream, above the events. The card's close button lies over its top right corner. */
 .stream {
+  position: relative;
+  flex: none;
   display: flex;
   flex-direction: column;
-  margin-bottom: 28px;
+  gap: 32px;
+  padding: 24px 20px;
+  overflow: hidden;
+}
+.stream .eventsHead {
+  line-height: 26px;
+}
+/* a live stream: its rows closer, over a blurred purple light */
+.streamOn {
+  gap: 16px;
+}
+.streamOn::before {
+  content: '';
+  position: absolute;
+  left: 12px;
+  top: 48px;
+  width: 443px;
+  height: 77px;
+  border-radius: 50%;
+  background: var(--dcl-rarities-legendary);
+  filter: blur(100px);
+  pointer-events: none;
+}
+.streamOn > * {
+  position: relative;
+}
+.streamTitle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding-right: 52px;
+  font-size: var(--type-20);
+  font-weight: var(--fw-semibold);
+  line-height: 1.25;
+  color: var(--green);
+}
+/* the stream's mark in its 24px frame, on a halo that breathes */
+.streamIcon {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+}
+.streamIcon::before {
+  content: '';
+  position: absolute;
+  inset: -5px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--green) 10%, transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .streamIcon::before {
+    animation: stream-halo 1.6s ease-in-out infinite;
+  }
+}
+@keyframes stream-halo {
+  50% {
+    transform: scale(0.7);
+    opacity: 0.4;
+  }
+}
+.streamListeners {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 26px;
+}
+.streamCount {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: var(--type-14);
+  line-height: 1.5;
+  color: var(--dcl-text-secondary);
+}
+.streamCount b {
+  font-weight: 600;
+}
+.streamFaces {
+  display: inline-flex;
+  align-items: center;
+}
+.streamFaces > * + * {
+  margin-left: -8px;
+}
+.streamFace {
+  --avatar-ring: var(--dcl-transparencies-white-60);
+  flex: none;
+}
+.streamMore {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 4px;
+  border-radius: var(--dcl-radius-full);
+  background: var(--dcl-neutrals-shadow);
+  color: var(--text);
+  font-size: var(--dcl-font-size-label-tag);
+  font-weight: 600;
+}
+/* the stream's buttons: one across the band; while listening, Leave stream beside it */
+.streamActions {
+  display: flex;
+  gap: 10px;
+}
+.stream .streamBtn {
+  flex: none;
+  display: inline-flex;
+  width: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  height: 40px;
+  padding: 0 14px;
+  border-radius: var(--r-control);
+  color: var(--text);
+  font-size: var(--type-14);
+  font-weight: 700;
+  text-transform: uppercase;
+  background: var(--white-10);
+}
+.stream .streamBtn:hover:not(:disabled),
+.stream .streamBtn:focus-visible {
+  background: var(--white-15);
+}
+.streamActions .streamListening {
+  flex: 1;
+  width: auto;
+}
+.streamActions .streamLeave {
+  width: auto;
+}
+.streamBars {
+  color: var(--green);
+}
+.streamActions .streamListening {
+  gap: 10px;
+}
+.stream .streamJoin:disabled {
+  opacity: 0.5;
 }
 .streamStart {
   width: 100%;
@@ -408,87 +616,59 @@
 .streamStart:hover:not(:disabled) {
   background: var(--green);
 }
-.streamLive {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.streamCount {
+.eventsBody {
   flex: 1;
-  font-size: var(--fs-sm);
-  color: var(--ink-7);
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 20px 20px 0;
 }
-.streamCount b {
-  color: var(--text);
+.stream + .eventsBody {
+  padding-top: 24px;
 }
 .eventsHead {
   font-size: var(--type-20);
   font-weight: var(--fw-semibold);
   color: var(--text);
-  margin-bottom: 20px;
+}
+/* the title's row; as the panel's first row it leaves the card's close button its corner */
+.eventsTitle {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 40px;
+  margin-bottom: 24px;
+}
+.events > .eventsBody:first-child .eventsTitle {
+  padding-right: 54px;
 }
 .eventsScroll {
   position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
-  /* the scroll thumb sits in the column's right padding, beside the 430px rows */
+  /* the scroll thumb sits in the column's right padding, beside the 428px rows */
   margin-right: -20px;
 }
 .eventsList {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 0 20px 22px 0;
+  padding: 0 20px 20px 0;
   scrollbar-width: none;
 }
 .eventsList::-webkit-scrollbar {
   display: none;
 }
 .eventsThumb {
-  --scroll-thumb-w: 12px;
   top: 0;
-  right: 8px;
+  right: 4px;
   bottom: 10px;
 }
-.eventsTitle {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  margin-bottom: 16px;
-}
-.eventsPlus {
-  inline-size: 34px;
-  block-size: 34px;
-  border-radius: var(--r-control);
-  background: var(--white-10);
-  box-shadow: inset 0 0 0 2px var(--white-10);
-}
-.eventsPlus[data-variant]:hover {
-  background: var(--white-15);
-}
-.eventsPlusIcon {
-  inline-size: 16px;
-  block-size: 16px;
-}
-.eventsTitle .eventsHead {
-  margin-bottom: 0;
-}
 .eventsEmpty {
-  height: 100%;
-  --es-pad: 0 0 22px;
-}
-.eventsPrivate p {
-  max-width: 400px;
-  font-size: var(--type-16);
-}
-.eventsEmptyImage {
-  width: 80px;
-  height: 80px;
-}
-.eventsEmpty p {
-  max-width: 310px;
-  color: var(--text);
+  --es-pad: 0 0 96px;
 }
 /* the owner's hint is a link-styled button, which keeps to one line, flush left, unless told otherwise */
 .eventsEmpty p button[data-variant] {
@@ -506,9 +686,15 @@
 .event {
   position: relative;
   display: flex;
-  gap: 10px;
+  gap: 16px;
   align-items: center;
-  padding: 7px 0;
+}
+.event + .event {
+  margin-top: 12px;
+}
+/* the placeholder rows' list already keeps them 12px apart */
+.loadingList > .event + .event {
+  margin-top: 0;
 }
 .eventActionable {
   cursor: pointer;
@@ -521,30 +707,48 @@
   flex: none;
   width: 180px;
   height: 122px;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   overflow: hidden;
 }
 .eventImage {
   inset: 0;
 }
+/* a live event's tags, on its picture: LIVE on red, and who is there on the dark plate */
 .eventLive {
   position: absolute;
   top: 10px;
   left: 10px;
   display: flex;
   align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 10px;
+  gap: 8px;
+}
+.liveTag,
+.onlineTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
   border-radius: var(--r-sm);
-  background: var(--red);
   color: var(--text);
   font-size: var(--type-14);
+  font-weight: 600;
+  line-height: 1.5;
 }
-.eventLiveCount {
-  display: flex;
-  align-items: center;
-  gap: 5px;
+.liveTag {
+  background: var(--red);
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+.onlineTag {
+  background: var(--dcl-neutrals-shadow);
+}
+.onlineDot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--green);
 }
 .eventActions {
   z-index: 2;
@@ -561,43 +765,31 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
 .eventDate {
-  font-size: 14px;
-  font-weight: 700;
-  letter-spacing: 0.03em;
+  font-size: var(--type-14);
+  font-weight: 600;
+  line-height: 1.5;
   color: var(--ink-6);
 }
 .eventName {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   font-size: var(--type-18);
   font-weight: var(--fw-semibold);
+  line-height: 1.25;
   color: var(--text);
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
+/* the shared close button, at the card's corner */
 .close {
   position: absolute;
-  top: 18px;
+  top: 20px;
   right: 22px;
-  width: 36px;
-  height: 36px;
-  border: none;
-  border-radius: 9px;
-  font-weight: 700;
-  background: rgba(0, 0, 0, 0.4);
-  color: #fff;
-  font-size: 20px;
-  cursor: pointer;
-  transition:
-    background-color var(--dur-fast) ease,
-    transform 0.16s var(--ease-spring, ease);
-}
-.close:hover {
-  background: rgba(0, 0, 0, 0.65);
-  transform: scale(1.08);
 }
 
 .loadingMore {
@@ -807,9 +999,13 @@
   gap: 10px;
   margin: 10px 0 0;
 }
+/* the private card's text keeps to one line */
+.privateEmpty p {
+  max-width: 581px;
+}
 .privateDivider {
-  height: 2px;
-  margin-top: 33px;
+  height: 1px;
+  margin-top: 24px;
   background: var(--white-5);
 }
 .sectionEmpty {

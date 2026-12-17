@@ -494,7 +494,24 @@ describe('community modal clicks', () => {
     expect(screen.getByRole('tab', { name: 'MEMBERS' })).toHaveAttribute('aria-selected', 'true')
   })
 
-  it('offers the chat only in the world', () => {
+  it('says who can see the community and how many are in it, the thousands as K', () => {
+    renderModal(community({ privacy: 'private', role: 'member', membersCount: 1242 }))
+    expect(screen.getByText('Private')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '1.2K Members' })).toBeInTheDocument()
+    cleanup()
+    renderModal(community({ membersCount: 12 }))
+    expect(screen.getByText('Public')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '12 Members' })).toBeInTheDocument()
+  })
+
+  it('draws no separator between Notifications and Copy Link in the menu', async () => {
+    renderModal(community({ role: 'moderator' }), { onNotifications: vi.fn(), notifications: { subscribed: true, busy: false } })
+    await userEvent.click(screen.getByRole('button', { name: 'More' }))
+    const rows = [...screen.getByRole('menu', { name: 'More' }).querySelectorAll('[role^="menuitem"], [role="separator"]')]
+    expect(rows.map((row) => row.getAttribute('role'))).toEqual(['menuitemcheckbox', 'menuitem', 'separator', 'menuitem'])
+  })
+
+    it('offers the chat only in the world', () => {
     renderModal(community({ role: 'member' }), { inWorld: false })
     expect(screen.queryByRole('button', { name: 'Open chat' })).toBeNull()
   })
@@ -538,7 +555,18 @@ describe('community modal clicks', () => {
       await userEvent.click(screen.getByRole('button', { name: /Leave stream/ }))
       expect(inIt.onLeave).toHaveBeenCalledTimes(1)
     })
-    it('is not shown outside the world, nor on a private community the user is not in', () => {
+    it('shows up to three faces of those in a stream the session knows, and how many more', () => {
+      const listeners = ['Ana', 'Bo', 'Cy', 'Di'].map((name, i) => ({ address: `0x${i}`, name }))
+      renderModal(community({ role: 'member' }), { stream: streamOf({ live: true, inStream: true, participants: 9, listeners }) })
+      const block = screen.getByRole('region', { name: 'Voice Stream' })
+      expect(block).toHaveTextContent('Live Voice Stream')
+      expect(block).toHaveTextContent('9 Listening')
+      expect(block).toHaveTextContent('+6')
+      cleanup()
+      renderModal(community({ role: 'member' }), { stream: streamOf({ live: true, participants: 9 }) })
+      expect(screen.getByRole('region', { name: 'Voice Stream' })).not.toHaveTextContent('+')
+    })
+        it('is not shown outside the world, nor on a private community the user is not in', () => {
       const s = renderModal(community({ role: 'member' }), { stream: streamOf({ live: true }), inWorld: false })
       expect(screen.queryByRole('region', { name: 'Voice Stream' })).toBeNull()
       cleanup()
@@ -1424,6 +1452,48 @@ describe('community delete', () => {
     expect(screen.getByRole('heading', { name: 'Builders', level: 2 })).toBeInTheDocument()
     rerender(view('c7'))
     expect(screen.queryByRole('heading', { name: 'Builders' })).toBeNull()
+    expect(onClosed).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the card\'s skeleton, with no tabs to press, until the community is known', () => {
+    const session = fakeSession()
+    const view = (list: Community[]): React.JSX.Element => {
+      session.communities = { ...session.communities, list, loadDetail: vi.fn() }
+      return (
+        <SessionProvider value={{ ...session }}>
+          <PopupHost />
+        </SessionProvider>
+      )
+    }
+    const { rerender } = render(view([]))
+    const onClosed = vi.fn()
+    act(() => {
+      openCommunityModal('c7', onClosed)
+    })
+    expect(screen.getByRole('status', { name: 'Loading community' })).toBeInTheDocument()
+    expect(screen.queryByRole('tablist', { name: 'Community sections' })).toBeNull()
+    rerender(view([community({ id: 'c7' })]))
+    expect(screen.queryByRole('status', { name: 'Loading community' })).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Builders', level: 2 })).toBeInTheDocument()
+    expect(screen.getByRole('tablist', { name: 'Community sections' })).toBeInTheDocument()
+    // gone from the lists while open: nothing more to load, so no skeleton again
+    rerender(view([]))
+    expect(screen.queryByRole('status', { name: 'Loading community' })).toBeNull()
+  })
+
+  it('closes from the skeleton', async () => {
+    const session = fakeSession()
+    session.communities = { ...session.communities, list: [], loadDetail: vi.fn() }
+    render(
+      <SessionProvider value={{ ...session }}>
+        <PopupHost />
+      </SessionProvider>
+    )
+    const onClosed = vi.fn()
+    act(() => {
+      openCommunityModal('c7', onClosed)
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(onClosed).toHaveBeenCalledTimes(1)
   })
 })
