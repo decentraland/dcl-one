@@ -15,32 +15,37 @@ export class OutcomeUnknownError extends Error {
 
 export const noFundsForFee = (e: unknown): boolean => /insufficient funds/i.test((e as { message?: string } | null)?.message ?? "");
 
-/** A wallet's answer that says nothing went out: the owner's no, a request it doesn't take (EIP-1193), no funds for the fee. */
+/**
+ * A wallet's answer to a send that says nothing went out: the owner's no, a request or an account it doesn't take (EIP-1193's
+ * 4100 and 4200), no funds for the fee. Not a wallet that disconnected meanwhile (4900, 4901), which may have sent it.
+ */
 function walletRefused(e: unknown): boolean {
   const code = (e as { code?: unknown } | null)?.code;
-  return declined(e) || (typeof code === "number" && code >= 4000 && code < 5000) || noFundsForFee(e);
+  return declined(e) || code === 4100 || code === 4200 || noFundsForFee(e);
 }
 
-/** The relay's answer that it didn't take the write, not a gateway's or a lost one. */
+/** The relay's word that it broadcast nothing. A refusal without it, or any other answer, may have sent the write. */
 export function relayRefused(e: unknown): boolean {
-  return e instanceof MetaTransactionError && (!!e.refused || (e.status !== undefined && e.status >= 400 && e.status < 500));
+  return e instanceof MetaTransactionError && e.notSent;
 }
 
 /**
  * `provider`, watched for a transaction it is asked to send: `outcome` reads what its send threw, as `OutcomeUnknownError`
- * when the wallet was asked and didn't say that nothing went out. `onAnswered`: the wallet signed or sent what it was asked.
+ * when the wallet was asked and didn't say that nothing went out, or answered and something failed later. `onAnswered`: the wallet signed or sent what it was asked.
  */
 export function watchSends(provider: Eip1193Provider, onAnswered?: () => void): { provider: Eip1193Provider; outcome: (e: unknown) => unknown } {
   let asked = false;
+  let answered = false;
   return {
     provider: {
       request: async (request) => {
         if (request.method === "eth_sendTransaction") asked = true;
         const answer = await provider.request(request);
+        if (request.method === "eth_sendTransaction") answered = true;
         if (request.method === "eth_sendTransaction" || request.method === "eth_signTypedData_v4") onAnswered?.();
         return answer;
       },
     },
-    outcome: (e) => (asked && !walletRefused(e) ? new OutcomeUnknownError() : e),
+    outcome: (e) => (asked && (answered || !walletRefused(e)) ? new OutcomeUnknownError() : e),
   };
 }

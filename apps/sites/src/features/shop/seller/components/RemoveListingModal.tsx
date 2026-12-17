@@ -42,7 +42,7 @@ import { markListingCancelled } from "../../market/lib/dead-listings";
 import { cancelTrade, fetchTrade, GaslessCancelFailedError, type CancelMode } from "../../market/lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
 import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
-import { noFundsForFee, OutcomeUnknownError, watchSends } from "../../market/purchase/outcome";
+import { noFundsForFee, OutcomeUnknownError, relayRefused, watchSends } from "../../market/purchase/outcome";
 import { patchManageCaches } from "../lib/manage-cache";
 
 /** The order is gone from the Marketplace's contract: somebody bought it, or it was removed elsewhere. */
@@ -61,7 +61,8 @@ type Phase =
   | { kind: "error"; message: ReactNode; retry: boolean }
   | { kind: "done"; txHash: string };
 
-function cancelFailure(thrown: unknown, token: TokenRecord): Phase {
+/** `posted`: the relay was handed the cancellation. Only its word that it sent nothing, or a revert, opens the paid one. */
+function cancelFailure(thrown: unknown, posted: boolean, token: TokenRecord): Phase {
   const error = thrown instanceof GaslessCancelFailedError ? thrown.original : thrown;
   const stillOnSale = (
     <>
@@ -71,7 +72,7 @@ function cancelFailure(thrown: unknown, token: TokenRecord): Phase {
   if (isTxPending(error)) return { kind: "pending", txHash: error.txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown" };
   if (declined(error)) return { kind: "error", retry: true, message: <>You cancelled the request in your wallet. {stillOnSale}</> };
-  if (thrown instanceof GaslessCancelFailedError) return { kind: "pays" };
+  if (thrown instanceof GaslessCancelFailedError) return posted && !relayRefused(error) && !isTxReverted(error) ? { kind: "unknown" } : { kind: "pays" };
   if (isTxReverted(error)) return { kind: "error", retry: true, message: <>The network rejected it, so {stillOnSale}</> };
   if (error instanceof ListingGoneError) return { kind: "error", retry: false, message: "This listing is already gone." };
   if (noFundsForFee(error)) return { kind: "error", retry: true, message: <>You don&apos;t have enough {gasTokenSymbol(token.chainId)} for the network fee. {stillOnSale}</> };
@@ -110,12 +111,13 @@ function RemoveListing({ token, onClose, wait }: { token: TokenRecord; onClose: 
     if (!provider || block || busy) return;
     setPhase({ kind: "working", answered: false });
     const review = attempts.begin();
+    let posted = false;
     const watched = watchSends(provider, () => setPhase({ kind: "working", answered: true }));
     try {
       let txHash: string;
       if (tradeId) {
         const trade = await fetchTrade(tradeId);
-        txHash = await cancelTrade({ provider: watched.provider, review, trade, mode, wait });
+        txHash = await cancelTrade({ provider: watched.provider, review, trade, mode, wait, onPosted: () => void (posted = true) });
         markListingCancelled(qc, tradeId);
       } else {
         const [order] = await fetchLegacyOrders(shopClient(), { contractAddress: token.contractAddress, tokenId: token.tokenId, owner: token.owner });
@@ -127,7 +129,7 @@ function RemoveListing({ token, onClose, wait }: { token: TokenRecord; onClose: 
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
     } catch (error) {
       const settled = isTxPending(error) || isTxReverted(error) || error instanceof GaslessCancelFailedError;
-      setPhase(cancelFailure(settled ? error : watched.outcome(error), token));
+      setPhase(cancelFailure(settled ? error : watched.outcome(error), posted, token));
     }
   }
 

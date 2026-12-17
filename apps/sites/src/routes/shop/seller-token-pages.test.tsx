@@ -18,15 +18,18 @@ const MARKET = latestOffChainMarketplace(CHAIN.POLYGON).address;
 let restoreChain: (() => void) | null = null;
 const originalFetch = globalThis.fetch;
 let relayOk = true;
+/** What the relay answers while `relayOk` is off: it sent nothing, unless a test says otherwise. */
+let refusal: () => Response | Promise<Response>;
 let relayed: Hex[] = [];
 
 beforeEach(() => {
   relayOk = true;
+  refusal = () => new Response(JSON.stringify({ ok: false, message: "relay down", error: "relay_disabled", not_sent: true }), { status: 503 });
   relayed = [];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     if (String(url).endsWith("/transactions")) {
       relayed.push((JSON.parse(String(init?.body)) as { transactionData: { params: [string, Hex] } }).transactionData.params[1]);
-      return relayOk ? new Response(JSON.stringify({ ok: true, txHash: `0x${"e".repeat(64)}` })) : new Response(JSON.stringify({ ok: false, message: "relay down", code: "UNKNOWN" }), { status: 503 });
+      return relayOk ? new Response(JSON.stringify({ ok: true, txHash: `0x${"e".repeat(64)}` })) : refusal();
     }
     throw new Error(`unexpected fetch ${String(url)}`);
   }) as typeof fetch;
@@ -184,6 +187,21 @@ describe("Remove from sale", () => {
     expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: wallet.sent[0]!.data }).functionName).toBe("cancelSignature");
   });
 
+  it.each<[string, () => Response | Promise<Response>]>([
+    ["no answer", () => Promise.reject(new TypeError("Failed to fetch"))],
+    ["a refusal that doesn't say that nothing was sent", () => new Response(JSON.stringify({ ok: false, message: "relay down", error: "relay_unknown" }), { status: 503 })],
+  ])("after %s from the relay it can't tell whether the cancellation went out: nothing more to press than Close", async (_what, answer) => {
+    const wallet = fakeWallet();
+    const routes = await listing(wallet);
+    relayOk = false;
+    refusal = answer;
+    mountShop({ path: page("105312"), who: "web3", wallet, routes });
+    await remove();
+    const unknown = await screen.findByTestId("shop-remove-unknown");
+    expect(within(unknown).getAllByRole("button").map((button) => button.textContent)).toEqual(["Close"]);
+    expect(wallet.sent).toHaveLength(0);
+  });
+
   it("a wallet that declines leaves the item for sale, and can be asked again", async () => {
     const wallet = fakeWallet();
     const routes = await listing(wallet);
@@ -213,10 +231,13 @@ describe("Remove from sale", () => {
     expect(wallet.sent).toHaveLength(0);
   });
 
-  it("a wallet whose answer is lost may have sent it: no retry", async () => {
+  it.each([
+    ["is lost", new Error("The message port closed before a response was received.")],
+    ["is that it disconnected", Object.assign(new Error("Disconnected"), { code: 4900 })],
+  ])("a wallet whose answer %s may have sent it: no retry", async (_what, answer) => {
     const wallet = fakeWallet();
     mountShop({ path: page("105313"), who: "web3", wallet, routes: [nfts(legacy(wallet)), { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [order(wallet)], total: 1 } }) }] });
-    wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
+    wallet.failNext("eth_sendTransaction", answer);
     await remove();
     expect(await screen.findByTestId("shop-remove-unknown")).toHaveTextContent("We couldn't tell whether the cancellation of Cyber Boots went out.");
     expect(dialog().queryByRole("button", { name: /try again|remove/i })).toBeNull();

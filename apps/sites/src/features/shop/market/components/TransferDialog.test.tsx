@@ -96,6 +96,7 @@ describe("TransferDialog", () => {
 
   it.each<[string, (wallet: ReturnType<typeof fakeWallet>) => void]>([
     ["its answer is lost", (wallet) => wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."))],
+    ["it disconnects meanwhile", (wallet) => wallet.failNext("eth_sendTransaction", Object.assign(new Error("Disconnected"), { code: 4900 }))],
     [
       "it gives no hash",
       (wallet) => {
