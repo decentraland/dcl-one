@@ -232,6 +232,7 @@ class CiLocalTest(unittest.TestCase):
         changed = {'infra/packages/multiplayer.nix'}
         self.assertTrue(ci.triggered('multiplayer-images.yml', changed))
         self.assertTrue(ci.triggered('multiplayer-images.yml', {'services/catalyst/comms/src/lib.rs'}))
+        self.assertFalse(ci.triggered('multiplayer-images.yml', {'services/catalyst/shop/src/lib.rs'}))
         self.assertIn('multiplayer image', [step.name for step in ci.pre_push_steps(changed)])
         self.assertNotIn('multiplayer image',
                          [step.name for step in ci.pre_push_steps({'services/catalyst/comms/src/lib.rs'})])
@@ -240,6 +241,8 @@ class CiLocalTest(unittest.TestCase):
         changed = {'infra/packages/scene-insights.nix'}
         self.assertTrue(ci.triggered('scene-insights-images.yml', changed))
         self.assertTrue(ci.triggered('scene-insights-images.yml', {'services/catalyst/scene-insights/src/lib.rs'}))
+        self.assertFalse(ci.triggered('scene-insights-images.yml', {'services/catalyst/shop/src/lib.rs'}))
+        self.assertFalse(ci.triggered('scene-insights-images.yml', {'services/catalyst/comms/src/lib.rs'}))
         self.assertIn('scene-insights image', [step.name for step in ci.pre_push_steps(changed)])
         self.assertNotIn('scene-insights image',
                          [step.name for step in ci.pre_push_steps({'services/catalyst/comms/src/lib.rs'})])
