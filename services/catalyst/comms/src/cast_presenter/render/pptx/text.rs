@@ -11,15 +11,15 @@ use super::{
 
 static REGULAR: LazyLock<FontRef<'static>> = LazyLock::new(|| {
     FontRef::try_from_slice(include_bytes!(concat!(
-        env!("DCL_ONE_ROOT"),
-        "/rendering/bevy-explorer/source/crates/ui_core/src/fonts/NotoSans-Regular.ttf"
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/fonts/NotoSans-Regular.ttf"
     )))
     .expect("Noto Sans")
 });
 static BOLD: LazyLock<FontRef<'static>> = LazyLock::new(|| {
     FontRef::try_from_slice(include_bytes!(concat!(
-        env!("DCL_ONE_ROOT"),
-        "/rendering/bevy-explorer/source/crates/ui_core/src/fonts/NotoSans-Bold.ttf"
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/fonts/NotoSans-Bold.ttf"
     )))
     .expect("Noto Sans Bold")
 });

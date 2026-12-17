@@ -20,9 +20,6 @@ on:
       - 'tooling/tests/**'
       - 'tooling/migration/**'
       - 'services/catalyst/**'
-      - 'rendering/bevy-explorer/source/crates/ui_core/src/fonts/NotoSans-Regular.ttf'
-      - 'rendering/bevy-explorer/source/crates/ui_core/src/fonts/NotoSans-Bold.ttf'
-      - 'rendering/bevy-explorer/source/crates/ui_core/src/fonts/OFL.txt'
       # the node never links the scene CLI, but the workspace reads its manifest; sdk.yml lints its sources
       - 'apps/dcl-scene-cli/Cargo.toml'
       - 'library/**'

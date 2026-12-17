@@ -19,10 +19,6 @@ let
       (root + /schemas)
       # Embedded by the events fallback-image route.
       (root + /apps/sites/public/assets/event-default.webp)
-      # Cast PPTX text rendering uses the same faces as the UI.
-      (root + /rendering/bevy-explorer/source/crates/ui_core/src/fonts/NotoSans-Regular.ttf)
-      (root + /rendering/bevy-explorer/source/crates/ui_core/src/fonts/NotoSans-Bold.ttf)
-      (root + /rendering/bevy-explorer/source/crates/ui_core/src/fonts/OFL.txt)
       (root + /apps/dcl-scene-cli/Cargo.toml)
       (root + /apps/dcl-scene-cli/src/main.rs)
       # All that the build reads under library/, beside the crates. A change to any other library
@@ -80,7 +76,7 @@ in craneLib.buildPackage (common // {
     workspace = { inherit (common) src version cargoToml cargoLock postUnpack; };
   };
   postInstall = ''
-    install -Dm444 ${src}/rendering/bevy-explorer/source/crates/ui_core/src/fonts/OFL.txt "$out/share/licenses/catalyst/NotoSans-OFL.txt"
+    install -Dm444 ${src}/services/catalyst/comms/assets/fonts/OFL.txt "$out/share/licenses/catalyst/NotoSans-OFL.txt"
   '';
   meta.mainProgram = "catalyst";
 })

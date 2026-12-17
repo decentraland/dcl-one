@@ -9,9 +9,6 @@ on:
     branches: [main]
     paths:
       - 'services/catalyst/comms/src/cast_presenter/**'
-      - 'rendering/bevy-explorer/source/crates/ui_core/src/fonts/NotoSans-Regular.ttf'
-      - 'rendering/bevy-explorer/source/crates/ui_core/src/fonts/NotoSans-Bold.ttf'
-      - 'rendering/bevy-explorer/source/crates/ui_core/src/fonts/OFL.txt'
       - 'services/catalyst/cast-bot/**'
       - 'infra/packages/cast-bot.nix'
       - 'infra/packages/patched-source.nix'
@@ -22,9 +19,6 @@ on:
   pull_request:
     paths:
       - 'services/catalyst/comms/src/cast_presenter/**'
-      - 'rendering/bevy-explorer/source/crates/ui_core/src/fonts/NotoSans-Regular.ttf'
-      - 'rendering/bevy-explorer/source/crates/ui_core/src/fonts/NotoSans-Bold.ttf'
-      - 'rendering/bevy-explorer/source/crates/ui_core/src/fonts/OFL.txt'
       - 'services/catalyst/cast-bot/**'
       - 'infra/packages/cast-bot.nix'
       - 'infra/packages/patched-source.nix'
