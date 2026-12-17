@@ -125,14 +125,14 @@ impl RttBoard {
         self.0.lock().get(&peer).copied().map(Duration::from_micros)
     }
 
-    /// Reads every session's round-trip time from `quic`.
+    /// Reads every session's round-trip time from `quic`, then takes the lock once to store them,
+    /// so the server's reads never wait on QUIC.
     fn refresh(&self, quic: &QuicHost, quic_by_peer: &HashMap<u32, u64>) {
-        let mut board = self.0.lock();
-        for (&peer, &connection) in quic_by_peer {
-            if let Some(micros) = quic.rtt_us(connection) {
-                board.insert(peer, micros);
-            }
-        }
+        let readings: Vec<(u32, u64)> = quic_by_peer
+            .iter()
+            .filter_map(|(&peer, &connection)| Some((peer, quic.rtt_us(connection)?)))
+            .collect();
+        self.0.lock().extend(readings);
     }
 }
 
