@@ -97,6 +97,7 @@ async fn an_allowed_file_still_requires_an_available_stream_slot() {
         presenter: None,
         allowed: HashSet::from(["abc_123-".to_owned()]),
         streams: Arc::new(Semaphore::new(0)),
+        clients: Mutex::default(),
     };
     let response = video(
         State(Arc::new(access)),
@@ -113,9 +114,13 @@ async fn an_allowed_file_still_requires_an_available_stream_slot() {
 fn only_single_forward_ranges_reach_drive() {
     let mut headers = HeaderMap::new();
     assert_eq!(byte_range(&headers), None);
-    for value in ["bytes=0-1", "bytes=444-", "bytes=21-21"] {
+    for value in ["bytes=0-1", "bytes=21-21"] {
         headers.insert(header::RANGE, HeaderValue::from_static(value));
         assert_eq!(byte_range(&headers).unwrap(), value);
+    }
+    for value in ["bytes=444-", "bytes=444-99999999"] {
+        headers.insert(header::RANGE, HeaderValue::from_static(value));
+        assert_eq!(byte_range(&headers).unwrap(), "bytes=444-8389051");
     }
     for value in [
         "bytes=3-1",
@@ -164,7 +169,12 @@ async fn partial_stream_keeps_only_video_headers_and_holds_the_permit_until_drop
         .header(header::SET_COOKIE, "dummy=1")
         .body("abc")
         .unwrap();
-    let response = stream(upstream.into(), slots.clone().try_acquire_owned().unwrap());
+    let response = stream(
+        upstream.into(),
+        slots.clone().try_acquire_owned().unwrap(),
+        true,
+        || true,
+    );
     assert_eq!(slots.available_permits(), 0);
     assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes 1-3/100");
@@ -194,10 +204,81 @@ fn unavailable_and_non_video_responses_never_relay_the_drive_body() {
             .header(header::CONTENT_TYPE, "text/html")
             .body("interstitial")
             .unwrap();
+        let response = stream(upstream.into(), (), false, || true);
+        assert_eq!(response.status(), expected);
+    }
+}
+
+#[test]
+fn a_source_cannot_take_every_stream_slot() {
+    let access = Access {
+        presenter: None,
+        allowed: HashSet::new(),
+        streams: Arc::new(Semaphore::new(MAX_STREAMS)),
+        clients: Mutex::default(),
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert("x-real-ip", HeaderValue::from_static("2001:db8::1"));
+    let leases: Vec<_> = (0..PER_SOURCE)
+        .map(|_| access.reserve(&headers).unwrap())
+        .collect();
+    headers.insert("x-real-ip", HeaderValue::from_static("2001:db8::2"));
+    assert!(access.reserve(&headers).is_none());
+    headers.insert("x-real-ip", HeaderValue::from_static("192.0.2.1"));
+    assert!(access.reserve(&headers).is_some());
+    drop(leases);
+    assert_eq!(access.streams.available_permits(), MAX_STREAMS);
+}
+
+#[test]
+fn generic_downloads_and_oversized_range_responses_are_refused() {
+    for (mime, size) in [
+        ("application/octet-stream", 1),
+        ("video/mp4", RANGE_WINDOW + 1),
+    ] {
+        let upstream = Response::builder()
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::CONTENT_LENGTH, size)
+            .body("x")
+            .unwrap();
+        assert_eq!(
+            stream(upstream.into(), (), true, || true).status(),
+            StatusCode::BAD_GATEWAY
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn revocation_and_idle_timeout_release_slots_without_body_polls() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for revoke in [true, false] {
+        let slots = Arc::new(Semaphore::new(1));
+        let active = Arc::new(AtomicBool::new(true));
+        let allowed = active.clone();
+        let upstream = Response::builder()
+            .header(header::CONTENT_TYPE, "video/mp4")
+            .body(reqwest::Body::wrap_stream(futures::stream::pending::<
+                Result<bytes::Bytes, std::io::Error>,
+            >()))
+            .unwrap();
         let response = stream(
             upstream.into(),
-            Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
+            slots.clone().try_acquire_owned().unwrap(),
+            false,
+            move || allowed.load(Ordering::Relaxed),
         );
-        assert_eq!(response.status(), expected);
+        tokio::task::yield_now().await;
+        if revoke {
+            active.store(false, Ordering::Relaxed);
+        }
+        tokio::time::advance(if revoke {
+            Duration::from_secs(2)
+        } else {
+            IDLE_TIMEOUT + Duration::from_secs(1)
+        })
+        .await;
+        tokio::task::yield_now().await;
+        assert_eq!(slots.available_permits(), 1);
+        assert!(to_bytes(response.into_body(), 10).await.is_err());
     }
 }

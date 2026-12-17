@@ -977,18 +977,26 @@ impl Presenter {
         }
     }
 
-    /// The range proxy can serve only the active Drive video. Paused
-    /// playback keeps access so a client can buffer before resuming.
-    pub fn is_drive_file_playing(&self, id: &str) -> bool {
-        self.sessions.lock().values().any(|session| {
-            let video = session.playback.lock();
-            matches!(video.state, VideoState::Playing | VideoState::Paused)
-                && video
-                    .client
-                    .as_ref()
-                    .and_then(|client| client.drive_id.as_deref())
-                    == Some(id)
-        })
+    /// The range proxy binds each stream to the presentation that granted
+    /// access. A second room playing the same video cannot extend that grant.
+    pub(super) fn drive_session(&self, id: &str) -> Option<String> {
+        self.sessions
+            .lock()
+            .values()
+            .find(|session| session.allows_drive(id))
+            .map(|session| session.id.clone())
+    }
+
+    pub(super) fn drive_session_active(&self, session: &str, id: &str) -> bool {
+        self.sessions
+            .lock()
+            .get(session)
+            .is_some_and(|session| session.allows_drive(id))
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_drive_file_playing(&self, id: &str) -> bool {
+        self.drive_session(id).is_some()
     }
 
     fn is_live(&self, id: &str) -> bool {
@@ -1084,7 +1092,40 @@ impl Presenter {
     }
 }
 
+// A paused browser has one minute to finish buffering. Its playback clock
+// is anchored to the instant of the pause.
+fn drive_active(state: VideoState, anchor_ms: i64, now_ms: i64) -> bool {
+    match state {
+        VideoState::Playing => true,
+        VideoState::Paused => (0..60_000).contains(&now_ms.saturating_sub(anchor_ms)),
+        _ => false,
+    }
+}
+
+#[test]
+fn drive_buffering_expires_after_a_minute_paused() {
+    assert!(drive_active(VideoState::Paused, 1000, 60999));
+    assert!(!drive_active(VideoState::Paused, 1000, 61000));
+    assert!(drive_active(VideoState::Playing, 1000, 61000));
+    assert!(!drive_active(VideoState::Idle, 1000, 1000));
+}
+
 impl Session {
+    fn allows_drive(&self, id: &str) -> bool {
+        let video = self.playback.lock();
+        let active = drive_active(
+            video.state,
+            video.anchor_ms,
+            chrono::Utc::now().timestamp_millis(),
+        );
+        active
+            && video
+                .client
+                .as_ref()
+                .and_then(|client| client.drive_id.as_deref())
+                == Some(id)
+    }
+
     fn snapshot(&self, state: &SessionState) -> PresentationState {
         let video = self.playback.lock();
         let timed = video.client.is_some();
