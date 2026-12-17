@@ -1,14 +1,14 @@
 import { ItemThumb, textClasses } from '@dcl/one-ui'
 import { SparklesIcon } from '../Icons'
 import { useItemFileSrc } from '../../hooks/useItemFileSrc'
-import type { Item } from '@/data/lib/creators/items'
+import type { ItemFileAccess } from '@/data/lib/creators/items'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { isRarity } from '@/data/lib/creators/rarities'
 import { cx } from '@/data/lib/creators/cx'
 import styles from './ThumbnailMosaic.module.css'
 
 export type MosaicThumbnail = {
-  item: Pick<Item, 'isPublished'>
+  item: ItemFileAccess
   hash: string
   rarity?: string | null
 }

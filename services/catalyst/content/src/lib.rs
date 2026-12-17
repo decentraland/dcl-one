@@ -475,7 +475,7 @@ pub struct SyncStatus {
     state: RwLock<SyncState>,
     frontier_ms: AtomicI64,
     heartbeat_ms: AtomicI64,
-    authority: AtomicBool,
+    follower: sync::status_mirror::Follower,
     unsynced_copy: AtomicBool,
     /// `SERVE_UNSYNCED_DEPLOY_TYPES`: what an unsynced copy still takes.
     copy_deploy_types: RwLock<Vec<String>>,
@@ -487,7 +487,7 @@ impl Default for SyncStatus {
             state: RwLock::new(SyncState::Bootstrapping),
             frontier_ms: AtomicI64::new(-1),
             heartbeat_ms: AtomicI64::new(-1),
-            authority: AtomicBool::new(false),
+            follower: Default::default(),
             unsynced_copy: AtomicBool::new(false),
             copy_deploy_types: RwLock::new(Vec::new()),
         }
@@ -498,11 +498,11 @@ impl SyncStatus {
     /// True while this process owns the state: it runs the sync orchestrator
     /// or serves unsynced. False: the state is mirrored from the database.
     pub fn is_authority(&self) -> bool {
-        self.authority.load(Ordering::Relaxed)
+        self.follower.is_authority()
     }
 
     pub fn set_authority(&self, authority: bool) {
-        self.authority.store(authority, Ordering::Relaxed);
+        self.follower.set_authority(authority);
     }
 
     pub fn state(&self) -> SyncState {

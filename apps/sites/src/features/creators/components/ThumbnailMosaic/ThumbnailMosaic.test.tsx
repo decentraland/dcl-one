@@ -29,6 +29,14 @@ describe('ThumbnailMosaic', () => {
     expect(plain.firstElementChild).not.toHaveAttribute('data-rarity')
   })
 
+  it('gives the public URL to a published image only, not to one with changes not sent to review', () => {
+    const unsent = { item: { isPublished: true, unsentChanges: 'visible' as const }, hash: 'b' }
+    render(<ThumbnailMosaic thumbnails={[published('a'), unsent]} />)
+    const [sent, held] = screen.getAllByTestId('thumbnail-mosaic-cell')
+    expect(sent.querySelector('img')).toHaveAttribute('src', expect.stringContaining('/storage/contents/a'))
+    expect(held.querySelector('img')).toBeNull()
+  })
+
   it('labels an empty collection, but not one that is still loading or just has no thumbnails', () => {
     const { rerender } = render(<ThumbnailMosaic thumbnails={[]} empty />)
     expect(screen.getByTestId('thumbnail-mosaic-empty')).toHaveTextContent('No items')

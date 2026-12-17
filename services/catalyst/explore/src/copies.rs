@@ -27,7 +27,7 @@ use crate::{Settings, SharedState};
 pub const MARKER_TTL: Duration = Duration::from_secs(10);
 
 /// `explore.mirror_state.last_complete_pass_at` per mirror.
-pub type Markers = TtlMap<&'static str, Option<NaiveDateTime>>;
+pub type Markers = TtlMap<&'static str, Freshness>;
 
 /// Whether a mirror's catalogue holds rows of this node's own ([`origin::any`]).
 pub type LocalRows = TtlMap<&'static str, bool>;
@@ -487,14 +487,23 @@ async fn freshness(
     let mut own_rows_only = OwnRowsOnly::default();
     for &mirror in mirrors {
         let pool = state.pool.clone();
-        let last = state
+        let mut this = state
             .pass_markers
             .get_or_fetch(mirror, || async move {
-                crate::mirror_state::last_complete_pass(&pool, mirror).await
+                // A stopped importer may have written only its first page.
+                let row = sqlx::query_as::<_, (bool, Option<NaiveDateTime>)>(
+                    "SELECT adopted_at IS NULL, last_complete_pass_at FROM explore.mirror_state WHERE mirror = $1"
+                ).bind(mirror).fetch_optional(&pool).await?;
+                let (imported, last) = row.unwrap_or_default();
+                Ok::<_, sqlx::Error>(Freshness::of(imported, last))
             })
             .await?;
         let (on, var, interval) = configured(&state.settings, mirror);
-        if let Some(last) = last {
+        if on && this == Freshness::Live {
+            this = Freshness::NoCopy;
+        }
+        if let Freshness::AsOf(at) = this {
+            let last = at.naive_utc();
             let budget = chrono::Duration::from_std(as_of::stale_after(interval))
                 .unwrap_or(chrono::Duration::MAX);
             let at = last
@@ -502,7 +511,6 @@ async fn freshness(
                 .unwrap_or(NaiveDateTime::MAX);
             stale_at = Some(stale_at.map_or(at, |seen| seen.min(at)));
         }
-        let mut this = Freshness::of(on, last);
         if this == Freshness::NoCopy && object.is_none() {
             let pool = state.pool.clone();
             let local = state

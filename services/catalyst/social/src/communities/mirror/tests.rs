@@ -472,7 +472,7 @@ async fn a_pass_copies_the_listing_read_only_and_resumes_sweeps_and_fuses() {
     assert_eq!(shared.lock().unwrap().offsets, vec![100]);
     assert_eq!(out.failed_pages, 0, "the resumed run itself saw no failure");
     assert!(!out.complete, "a resumed pass never counts as complete");
-    assert!(out.fetched_all && !pass_failed(&out), "{out:?}");
+    assert!(out.fetched_all && !out.cancelled, "{out:?}");
     assert!(!out.sweep_refused && out.deactivated == 0, "{out:?}");
     assert_eq!(last_complete_pass_at(&pool, &cfg).await, before);
     let (pass_complete, error): (Option<bool>, Option<String>) = sqlx::query_as(
@@ -529,7 +529,7 @@ async fn a_pass_copies_the_listing_read_only_and_resumes_sweeps_and_fuses() {
     assert!(shared.lock().unwrap().offsets.is_empty());
     assert_eq!(out.failed_pages, 0);
     assert!(
-        !out.complete && !out.fetched_all && pass_failed(&out),
+        !out.complete && !out.fetched_all && !out.cancelled,
         "{out:?}"
     );
     assert!(!out.sweep_refused && out.deactivated == 0, "{out:?}");
@@ -540,7 +540,7 @@ async fn a_pass_copies_the_listing_read_only_and_resumes_sweeps_and_fuses() {
         .await
         .unwrap();
     assert!(!out.complete && out.failed_pages > 0 && out.deactivated == 0);
-    assert!(!out.fetched_all && pass_failed(&out));
+    assert!(!out.fetched_all && !out.cancelled);
     let error: Option<String> = sqlx::query_scalar(
         "SELECT last_error FROM social.community_mirror_state WHERE source_url = $1",
     )
@@ -759,7 +759,7 @@ async fn check_takeover(failed_listing: bool) {
         .await
         .unwrap()
         .unwrap();
-    assert!(out.fetched_all && !pass_failed(&out), "{out:?}");
+    assert!(out.fetched_all && !out.cancelled, "{out:?}");
     assert_eq!(out.resumed_from, Some(checkpoint));
     assert_eq!(out.upserted, listed);
     current.release().await;

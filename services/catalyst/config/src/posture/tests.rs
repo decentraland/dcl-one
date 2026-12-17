@@ -1633,7 +1633,13 @@ fn mirror_follows_decentraland_and_derives_the_trade_rpcs() {
     c.derive_trade_rpc_urls();
     assert!(c.node.sync_enabled && !c.node.serve_unsynced);
     assert!(c.content.sync_source.contains("peer.decentraland.org"));
-    assert!(c.explore.explorer_mirrors_enabled && c.social.communities_mirror_upstream);
+    assert!(c.explore.explorer_mirrors_enabled);
+    assert!(!c.social.communities_mirror_upstream);
+    assert!(!c.explore.places_mirror_upstream);
+    assert!(!c.explore.events_mirror_upstream);
+    assert!(c.explore.events_poster_upstream_url.is_empty());
+    assert!(!c.explore.worlds_mirror_upstream);
+    assert!(!c.worlds_content.worlds_content_mirror_enabled);
     assert!(c.marketplace.marketplace_nft_index_enabled && c.land_authz.land_authz_index_enabled);
     assert!(c.marketplace.marketplace_collections_index_enabled);
     assert!(c.shop.credits_usage_index_enabled);

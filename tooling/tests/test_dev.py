@@ -635,15 +635,13 @@ class DevTest(unittest.TestCase):
 
         def next_attempt(_delay):
             nonlocal attempts
-            mirrors.assert_not_called()
             attempts += 1
 
         listing = subprocess.CompletedProcess([], 0, stdout='[]')
         with patch.object(dev.urllib.request, 'urlopen', side_effect=response), \
                 patch.object(dev, 'pc', return_value=listing), \
                 patch.object(dev, 'backoff_delays', return_value=iter([0, 0])), \
-                patch.object(dev.time, 'sleep', side_effect=next_attempt), \
-                patch.object(dev, 'wait_first_mirror_pass', return_value=0) as mirrors:
+                patch.object(dev.time, 'sleep', side_effect=next_attempt):
             probe = processes['api']['readiness_probe']['http_get']
             # The real /status route answers 200 after schema/state/listener setup,
             # while /health includes the still-absent Pulse heartbeat.
@@ -653,14 +651,13 @@ class DevTest(unittest.TestCase):
             self.assertEqual(dev.wait_ready(10), 0)
         self.assertEqual(attempts, 2)
         self.assertEqual(observed.count(api_url + '/health'), 3)
-        mirrors.assert_called_once()
+        self.assertNotIn(api_url + '/api/status', observed)
 
     def test_local_mirror_can_start_while_its_map_indexes_catch_up(self):
         config = {**self.config, 'profile': 'mirror'}
         listing = subprocess.CompletedProcess([], 0, stdout='[]')
         with patch.object(dev, 'settings', return_value=config), \
                 patch.object(dev, 'pc', return_value=listing), \
-                patch.object(dev, 'wait_first_mirror_pass', return_value=0), \
                 patch.object(dev, 'warm_base_wearables'), \
                 patch.object(dev.urllib.request, 'urlopen') as request:
             request.return_value.__enter__.return_value.status = 200
@@ -1019,7 +1016,7 @@ class DevTest(unittest.TestCase):
                 os.environ.pop(key, None)
             self.assertFalse(set(dev.PUBLIC_SIGN_IN_IDS) & set(dev.runtime_env(self.config)))
 
-    def test_mirror_fetches_events_shop_and_requested_content_only(self):
+    def test_mirror_fetches_shop_and_requested_content_without_catalogue_imports(self):
         env = dev.runtime_env({**self.config, 'profile': 'mirror'})
         self.assertNotIn('NODE_POSTURE', env)
         self.assertEqual(env['READ_THROUGH_ENABLED'], 'true')
@@ -1030,7 +1027,8 @@ class DevTest(unittest.TestCase):
         self.assertEqual(env['WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS'], 'true')
         self.assertNotIn('WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS', dev.runtime_env(self.config))
         for key in ('SYNC_ENABLED', 'WORLDS_CONTENT_MIRROR_ENABLED', 'SCENE_HOST_ENABLED',
-                    'CREDITS_USAGE_INDEX_ENABLED'):
+                    'EVENTS_MIRROR_UPSTREAM',
+                    'COMMUNITIES_MIRROR_UPSTREAM', 'CREDITS_USAGE_INDEX_ENABLED'):
             self.assertEqual(env[key], 'false', key)
         # The Shop's catalogue follows the public subgraphs and chain, as `posture show mirror` does; its
         # listings wait for the trade-events index, which walks mainnet over the tagged endpoints.
@@ -1075,7 +1073,7 @@ class DevTest(unittest.TestCase):
             catalogue_env = dev.runtime_env({**self.config, 'profile': profile})
             for key in ('PLACES_MIRROR_UPSTREAM', 'PLACES_UPSTREAM_URL',
                         'WORLDS_MIRROR_UPSTREAM', 'WORLDS_UPSTREAM_URL',
-                        'WORLD_MANIFEST_UPSTREAM_URL'):
+                        'WORLD_MANIFEST_UPSTREAM_URL', 'EVENTS_POSTER_UPSTREAM_URL'):
                 self.assertNotIn(key, catalogue_env, (profile, key))
 
     def test_the_testnet_profile_trades_and_relays_on_amoy(self):
@@ -1566,7 +1564,6 @@ class DevTest(unittest.TestCase):
                 patch.object(dev.urllib.request, 'urlopen', side_effect=response), \
                 patch.object(dev, 'backoff_delays', return_value=iter([0])), \
                 patch.object(dev.time, 'sleep'), \
-                patch.object(dev, 'wait_first_mirror_pass', return_value=0), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(dev.wait_ready(10), 0)
         # Ready only on the listing after the restart.
@@ -1644,21 +1641,6 @@ class DevTest(unittest.TestCase):
         env = run.call_args.kwargs['env']
         self.assertTrue(env['XDG_CONFIG_DIRS'].endswith(f":{self.state / 'xdg'}"))
         self.assertTrue((self.state / 'xdg/process-compose').is_dir())
-
-    def test_first_pass_pending_lists_configured_mirrors_without_a_complete_pass(self):
-        status = {'data': {
-            'configured_mirrors': {'places': 'https://p', 'worlds': 'https://p', 'events': None},
-            'mirrors': [
-                {'mirror': 'places', 'last_complete_pass_at': None, 'last_error': None},
-                {'mirror': 'worlds', 'last_complete_pass_at': '2026-10-20T00:00:00Z', 'last_error': None},
-                {'mirror': 'events', 'last_complete_pass_at': None, 'last_error': 'unconfigured'},
-            ],
-        }}
-        self.assertEqual(dev.first_pass_pending(status), (['places'], {}))
-        status['data']['mirrors'][0]['last_error'] = 'HTTP 502'
-        self.assertEqual(dev.first_pass_pending(status), (['places'], {'places': 'HTTP 502'}))
-        status['data']['configured_mirrors'] = {'places': None, 'worlds': None, 'events': None}
-        self.assertEqual(dev.first_pass_pending(status), ([], {}))
 
     def test_down_reports_unavailable_supervisor_with_occupied_port(self):
         with socket.socket() as listener:

@@ -320,11 +320,11 @@ const ROWS: &[Row] = &[
     mirrored("sync", "CONTENT_HISTORY_PRUNE_ENABLED"),
     mirrored("mirrors", "EXPLORER_MIRRORS_ENABLED"),
     same("mirrors", "PLACES_MIRROR_UPSTREAM", "false"),
-    mirrored("mirrors", "EVENTS_MIRROR_UPSTREAM"),
+    same("mirrors", "EVENTS_MIRROR_UPSTREAM", "false"),
     same("mirrors", "WORLDS_MIRROR_UPSTREAM", "false"),
-    mirrored("mirrors", "WORLDS_CONTENT_MIRROR_ENABLED"),
+    same("mirrors", "WORLDS_CONTENT_MIRROR_ENABLED", "false"),
     mirrored("mirrors", "WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS"),
-    mirrored("mirrors", "COMMUNITIES_MIRROR_UPSTREAM"),
+    same("mirrors", "COMMUNITIES_MIRROR_UPSTREAM", "false"),
     same("mirrors", "PLACES_UPSTREAM_URL", ""),
     same("mirrors", "WORLDS_UPSTREAM_URL", ""),
     upstream(
@@ -332,11 +332,7 @@ const ROWS: &[Row] = &[
         "EVENTS_UPSTREAM_URL",
         "https://events.decentraland.org",
     ),
-    upstream(
-        "mirrors",
-        "EVENTS_POSTER_UPSTREAM_URL",
-        "https://events-assets-099ac00.decentraland.org",
-    ),
+    same("mirrors", "EVENTS_POSTER_UPSTREAM_URL", ""),
     upstream(
         "mirrors",
         "WORLDS_CONTENT_MIRROR_SOURCE",
