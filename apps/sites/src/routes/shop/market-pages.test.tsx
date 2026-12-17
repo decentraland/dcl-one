@@ -599,6 +599,22 @@ describe("Transfer", () => {
     expect(wallet.sent).toHaveLength(0);
   });
 
+  it("a web2 owner whose transfer may have gone out is sent to its items, as it has no wallet to look at", async () => {
+    const wallet = fakeWallet();
+    chain();
+    mountShop({ path, who: "web2", wallet, host: { provider: () => wallet }, routes: [nfts([owned(wallet.address)])] });
+    const review = await address(BOOK.reseller);
+    const before = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST" && String(url).includes("/transactions")) throw new TypeError("Failed to fetch");
+      return before(url, init);
+    }) as typeof fetch;
+    onTestFinished(() => void (globalThis.fetch = before));
+    fireEvent.click(within(review).getByRole("button", { name: "Transfer" }));
+    expect(await screen.findByTestId("shop-transfer-unknown")).toHaveTextContent("Check whether it's still in My items before you try again.");
+    expect(screen.getByRole("dialog", { name: /^Check your items/ })).toBeInTheDocument();
+  });
+
   it("a web2 owner of a NAME (on Ethereum, which needs gas) is told it needs a web3 wallet, with no form", async () => {
     const wallet = fakeWallet();
     const name = nftRow({ tokenId: "105312", name: "nacho", category: "ens", owner: wallet.address });
