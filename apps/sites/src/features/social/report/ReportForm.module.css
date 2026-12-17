@@ -14,7 +14,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: var(--dcl-space-96) var(--dcl-space-32) var(--dcl-space-64);
+  padding: var(--dcl-space-96) min(var(--dcl-layout-margin-x), var(--dcl-space-32)) var(--dcl-space-64);
   box-sizing: border-box;
   color: var(--report-text);
   font-family: Inter, Helvetica, Arial, sans-serif;
@@ -32,7 +32,7 @@
 .card {
   background-color: rgba(22, 7, 35, 0.92);
   border-radius: var(--dcl-radius-md);
-  padding: var(--dcl-space-48) var(--dcl-space-32);
+  padding: var(--dcl-space-48) var(--dcl-layout-margin-x);
   max-width: 608px;
   width: 100%;
   box-sizing: border-box;
@@ -318,20 +318,9 @@
   outline-offset: 2px;
 }
 
-@media (max-width: 359px) {
-  .page,
-  .card {
-    padding-inline: var(--dcl-space-16);
-  }
-}
-
 @media (min-width: 1024px) {
   .page {
     padding-top: 128px;
     padding-bottom: var(--dcl-space-96);
-  }
-
-  .card {
-    padding: var(--dcl-space-48) var(--dcl-space-64);
   }
 }

@@ -67,7 +67,7 @@ let
       patchedSource.vendoredCrates craneLib.craneUtils fetched fetched.src crates;
   };
   cargoVendorDir = craneLib.vendorCargoDeps (common // vendorGit);
-  cargoArtifacts = craneLib.buildDepsOnly (common // { inherit cargoVendorDir; });
+  cargoArtifacts = craneLib.buildDepsOnly (common // { inherit cargoVendorDir; cargoCheckCommand = "true"; });
 in craneLib.buildPackage (common // {
   inherit cargoArtifacts cargoVendorDir;
   # `workspace`: what message-router.nix builds its member of this workspace from.

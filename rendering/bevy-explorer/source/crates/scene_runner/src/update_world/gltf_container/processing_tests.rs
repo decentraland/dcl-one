@@ -6,7 +6,7 @@ use bevy::{
     },
     render::mesh::PrimitiveTopology,
     scene::{scene_spawner_system, InstanceId, ScenePlugin, SceneSpawner},
-    transform::components::TransformTreeChanged,
+    transform::components::{TransformTreeChanged, ZeroScaled},
 };
 use common::structs::AppConfig;
 use dcl_component::{proto_components::sdk::components::PbGltfContainer, SceneEntityId};
@@ -35,6 +35,7 @@ fn app() -> App {
         .register_type::<Transform>()
         .register_type::<GlobalTransform>()
         .register_type::<TransformTreeChanged>()
+        .register_type::<ZeroScaled>()
         .register_type::<Visibility>()
         .register_type::<InheritedVisibility>()
         .register_type::<ViewVisibility>()
@@ -1677,4 +1678,148 @@ fn a_stand_ins_part_does_not_follow_its_masks() {
     write_masks(&mut app, root, container, None, Some(512));
 
     assert_loaded_again(&mut app, root, container, Some((PHYSICS | POINTER, 1)));
+}
+
+/// A model whose node `middle` holds `gem`, which holds a mesh node, with a scene entity linked to
+/// `gem` as `GltfNode` links it.
+struct LinkedGem {
+    app: App,
+    container: Entity,
+    root: Entity,
+    middle: Entity,
+    gem: Entity,
+    gem_mesh: Entity,
+    scene_gem: Entity,
+}
+
+impl LinkedGem {
+    fn new(container_scale: f32, middle_scale: f32) -> Self {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TransformPlugin))
+            .add_systems(Update, update_gltf_linked_transforms);
+        let root = scene_root(&mut app);
+        give_context(&mut app, root);
+        let world = app.world_mut();
+        world.entity_mut(root).insert(Transform::default());
+        let scaled = |scale| Transform::from_scale(Vec3::splat(scale));
+        let container = world.spawn((scaled(container_scale), ChildOf(root))).id();
+        let mut node = |transform: Transform, parent| {
+            world
+                .spawn((
+                    transform,
+                    ChildOf(parent),
+                    ContainerEntity {
+                        container,
+                        root,
+                        container_id: SceneEntityId::ROOT,
+                    },
+                ))
+                .id()
+        };
+        let middle = node(scaled(middle_scale), container);
+        let gem = node(Transform::default(), middle);
+        let gem_mesh = node(Transform::default(), gem);
+        let mut this = Self {
+            app,
+            container,
+            root,
+            middle,
+            gem,
+            gem_mesh,
+            scene_gem: Entity::PLACEHOLDER,
+        };
+        this.scene_gem = this.link(gem, 513);
+        this.app.update();
+        this
+    }
+
+    fn link(&mut self, node: Entity, id: u16) -> Entity {
+        let (container, root) = (self.container, self.root);
+        let world = self.app.world_mut();
+        let linked = world
+            .spawn((
+                SceneEntity {
+                    root,
+                    scene_id: SceneId(root),
+                    id: SceneEntityId { id, generation: 0 },
+                },
+                Transform::default(),
+                ChildOf(container),
+                SceneNodeLink {
+                    gltf_entity: node,
+                    gltf_parent: container,
+                    scene_parent: (container, SceneEntityId::ROOT),
+                },
+            ))
+            .id();
+        world.entity_mut(node).insert(RendererNodeLink(linked));
+        linked
+    }
+
+    /// The scene writes `transform` to one of its linked entities.
+    fn write(&mut self, linked: Entity, transform: Transform) {
+        self.app.world_mut().entity_mut(linked).insert(transform);
+        self.app.update();
+    }
+
+    /// Whether `entity` is below a scale of zero, and its size.
+    fn size(&self, entity: Entity) -> (bool, f32) {
+        let entity = self.app.world().entity(entity);
+        (
+            entity.get::<ZeroScaled>().unwrap().get(),
+            entity.get::<GlobalTransform>().unwrap().scale().x,
+        )
+    }
+
+    fn assert_shown(&self, entity: Entity) {
+        let (zero, size) = self.size(entity);
+        assert!(!zero && (size - 1.0).abs() < 1.0e-4, "{zero} {size}");
+    }
+
+    fn assert_hidden(&self, entity: Entity) {
+        let (zero, size) = self.size(entity);
+        assert!(zero && size < 1.0e-6, "{zero} {size}");
+    }
+}
+
+#[test]
+fn a_node_the_scene_moves_takes_no_scale_from_the_nodes_above_it() {
+    let mut model = LinkedGem::new(1.0, 0.001);
+    model.write(model.scene_gem, Transform::from_xyz(0.0, 1.0, 0.0));
+    model.assert_shown(model.scene_gem);
+    model.assert_shown(model.gem_mesh);
+}
+
+/// As `gltf_node.proto` says: a zero scale between the model's root and a node the scene moves
+/// hides what stays below it in the model, but not the scene's own entity.
+#[test]
+fn a_zero_scale_inside_the_model_hides_the_children_of_a_moved_node() {
+    let mut model = LinkedGem::new(1.0, 0.0);
+    model.assert_hidden(model.scene_gem);
+    model.assert_hidden(model.gem_mesh);
+
+    model.write(model.scene_gem, Transform::from_xyz(0.0, 1.0, 0.0));
+    model.assert_shown(model.scene_gem);
+    model.assert_hidden(model.gem);
+    model.assert_hidden(model.gem_mesh);
+}
+
+#[test]
+fn linking_the_zero_scaled_node_lets_the_scene_show_the_nodes_below_it() {
+    let mut model = LinkedGem::new(1.0, 0.0);
+    let scene_middle = model.link(model.middle, 514);
+    model.app.update();
+
+    model.write(scene_middle, Transform::default());
+    model.write(model.scene_gem, Transform::from_xyz(0.0, 1.0, 0.0));
+    model.assert_shown(model.scene_gem);
+    model.assert_shown(model.gem_mesh);
+}
+
+#[test]
+fn a_zero_scale_on_the_model_hides_a_moved_node() {
+    let mut model = LinkedGem::new(0.0, 1.0);
+    model.write(model.scene_gem, Transform::from_xyz(0.0, 1.0, 0.0));
+    model.assert_hidden(model.scene_gem);
+    model.assert_hidden(model.gem_mesh);
 }

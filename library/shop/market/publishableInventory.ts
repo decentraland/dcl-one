@@ -31,6 +31,9 @@ type RawItem = {
   /** The node's on-chain rows (`/{address}/items`) send these instead of `created_at` and `thumbnail`. */
   createdAt?: string | null;
   image?: string | null;
+  /** `visible` while these are changes not sent to review, whose files only a signed read gets. */
+  unsent_changes?: "visible" | "approved" | "withheld";
+  approved_thumbnail?: string | null;
   rarity?: string;
   type?: "wearable" | "emote";
   data?: { category?: string; wearable?: { category?: string }; emote?: { category?: string } };
@@ -109,6 +112,15 @@ export async function fetchCreatorCollections(address: string, opts: BuilderInve
     }));
 }
 
+function thumbnailOf(raw: RawItem, base: string): string {
+  if (raw.unsent_changes === "visible") return raw.approved_thumbnail ? contentUrl(raw.approved_thumbnail, base) : "";
+  return (
+    fromContents(raw.thumbnail, raw.contents, base) ||
+    fromContents("thumbnail.png", raw.contents, base) ||
+    fromContents(raw.image ?? undefined, undefined, base)
+  );
+}
+
 function toPublishableItem(raw: RawItem, collection: CreatorCollection, base: string): PublishableItem {
   const rarity = raw.rarity ?? "common";
   const total = Number(raw.total_supply ?? 0) || 0;
@@ -123,7 +135,7 @@ function toPublishableItem(raw: RawItem, collection: CreatorCollection, base: st
     name: raw.name,
     category: categoryOf(raw),
     rarity,
-    thumbnail: fromContents(raw.thumbnail, raw.contents, base) || fromContents("thumbnail.png", raw.contents, base) || fromContents(raw.image ?? undefined, undefined, base),
+    thumbnail: thumbnailOf(raw, base),
     type: raw.type ?? "wearable",
     isPublished: raw.is_published ?? collection.isPublished,
     isApproved: raw.is_approved ?? collection.isApproved,

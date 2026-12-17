@@ -42,6 +42,8 @@ export const oneAtATime: Turn = async (account, chainId, run, signal) => {
   signal?.throwIfAborted();
   return (await locks.request(`dcl:shop:eth-turn:${chainId}:${account.toLowerCase()}`, { mode: "exclusive", ifAvailable: true }, (lock) => {
     if (!lock) throw new TurnTakenError();
+    // The lock is granted later than it is asked for: a dialog closed meanwhile fires no event any more.
+    signal?.throwIfAborted();
     if (!signal) return run();
     const closed = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
     return Promise.race([run(), closed]);

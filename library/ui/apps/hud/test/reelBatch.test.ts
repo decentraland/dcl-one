@@ -506,6 +506,31 @@ describe('downloadReels', () => {
     expect(await zipNames(saves[0].blob)).toEqual(['Shot.jpg', 'shot (2).JPG'])
   })
 
+  it('releases the lock and shows a failure when one photo times out', async () => {
+    vi.useFakeTimers()
+    const failure = new Error('photo timed out')
+    expectConsoleOutput('warn', [['[gallery] download failed', failure]])
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      const controller = new AbortController()
+      setTimeout(() => controller.abort(), ms)
+      return controller.signal
+    })
+    vi.stubGlobal('fetch', (_url: string, { signal }: { signal: AbortSignal }) =>
+      new Promise((_, reject) => signal.addEventListener('abort', () => reject(failure))))
+    const { result } = renderHook(() => useReelBatchBusy())
+    let done!: Promise<void>
+    act(() => { done = downloadOneReel(photo('a')) })
+    act(() => vi.advanceTimersByTime(59_999))
+    expect(result.current).toBe(true)
+    await act(async () => {
+      vi.advanceTimersByTime(1)
+      await done
+    })
+    expect(result.current).toBe(false)
+    expect(lastToast()[0]).toBe(REEL_MESSAGES.failure)
+    expect(saves).toHaveLength(0)
+  })
+
   it('holds the batch lock while one photo saves, and counts it once', async () => {
     const { result } = renderHook(() => useReelBatchBusy())
     const gate = deferred<ReturnType<typeof okBody>>()
@@ -516,6 +541,7 @@ describe('downloadReels', () => {
     })
     await act(async () => {})
     expect(result.current).toBe(true)
+    expect(fetch).toHaveBeenCalledWith(expect.any(String), { signal: expect.any(AbortSignal) })
     gate.resolve(okBody())
     await act(async () => {
       await done
