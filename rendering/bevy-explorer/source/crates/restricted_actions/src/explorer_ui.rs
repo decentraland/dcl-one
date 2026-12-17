@@ -54,17 +54,17 @@ impl Plugin for ExplorerUiPlugin {
             )
             .add_console_command::<ExplorerUiStateCommand, _>(explorer_ui_state)
             .add_debug_section(DebugSection {
-                title: "Scene-opened menu pages",
+                title: "Requested menu pages",
                 query: "/explorer_ui_state",
                 fields: &[
                     ("Open page", "open"),
                     ("Key action listeners", "keyListeners"),
                     ("Shop request listeners", "shopListeners"),
                     ("Waiting for the HUD", "pending.ui"),
-                    ("Waiting scene", "pending.scene"),
+                    ("Waiting requester", "pending.scene"),
                     ("Waiting request id", "pending.requestId"),
-                    ("Scene-opened page", "tracked.ui"),
-                    ("Its scene", "tracked.scene"),
+                    ("Requested page showing", "tracked.ui"),
+                    ("Its requester", "tracked.scene"),
                     ("Its request id", "tracked.requestId"),
                     ("Last request", "last.ui"),
                     ("Last verdict", "last.verdict"),
@@ -129,6 +129,7 @@ pub(crate) fn spend_user_gesture(context: &mut RendererSceneContext) {
     context.last_action_event = None;
 }
 
+/// A menu page asked for, by a scene or by the engine (`--force-open-backpack`).
 pub struct SceneOpen {
     /// None: the engine asked
     scene: Option<Entity>,
@@ -155,7 +156,8 @@ pub struct ExplorerUiState {
     /// the menu page the HUD last reported open
     open: Option<HudPanel>,
     pending: Option<PendingOpen>,
-    /// the scene-opened page currently showing; its `closed` event goes to that scene
+    /// the requested page currently showing; its `closed` event goes to the scene that asked, if
+    /// one did
     tracked: Option<SceneOpen>,
     /// the HUDs listening for Shop requests
     shop_streams: HudStreams<ShopRequest>,
@@ -196,27 +198,61 @@ impl ExplorerUiState {
         self.open.is_some() || self.pending.is_some()
     }
 
+    /// Asks the HUD for a page, or answers why it can't; once asked, `track_explorer_ui` answers
+    /// when the HUD reports the page (or not).
+    fn request(
+        &mut self,
+        open: SceneOpen,
+        response: RpcResultSender<OpenExplorerUiResult>,
+        streams: &SystemActionStreams,
+        now: f32,
+    ) {
+        if self.busy() {
+            self.answer(&response, open.ui, OpenExplorerUiResult::WasAlreadyOpen);
+            return;
+        }
+        let shop_id = match open.ask {
+            Ask::Key(action) => {
+                streams.send_edge(action);
+                None
+            }
+            Ask::Shop(section) => {
+                // the HUD may have gone while the permission prompt was up
+                if !self.has_shop_hud() {
+                    self.answer(
+                        &response,
+                        open.ui,
+                        OpenExplorerUiResult::RejectedFeatureDisabled,
+                    );
+                    return;
+                }
+                Some(self.send_shop_request(section))
+            }
+        };
+        self.pending = Some(PendingOpen {
+            open,
+            response,
+            deadline: now + PENDING_TIMEOUT_SECS,
+            shop_id,
+        });
+    }
+
     /// Asks the HUD for the Backpack on the engine's own behalf. False when the request was not
     /// sent: no HUD listens, or it is busy.
     pub(crate) fn open_backpack(&mut self, streams: &SystemActionStreams, now: f32) -> bool {
-        if self.busy() || streams.is_empty() {
+        let ui = ExplorerUi::EuBackpack;
+        let Some((panel, ask)) = target(ui).filter(|_| !self.busy() && !streams.is_empty()) else {
             return false;
-        }
-        let action = SystemAction::Backpack;
-        streams.send_edge(action);
-        self.pending = Some(PendingOpen {
-            open: SceneOpen {
-                scene: None,
-                ui: ExplorerUi::EuBackpack as i32,
-                request_id: 0,
-                panel: HudPanel::Backpack,
-                ask: Ask::Key(action),
-            },
-            // nobody waits for the verdict
-            response: RpcResultSender::default(),
-            deadline: now + PENDING_TIMEOUT_SECS,
-            shop_id: None,
-        });
+        };
+        let open = SceneOpen {
+            scene: None,
+            ui: ui as i32,
+            request_id: 0,
+            panel,
+            ask,
+        };
+        // nobody waits for the verdict
+        self.request(open, RpcResultSender::default(), streams, now);
         true
     }
 
@@ -232,7 +268,7 @@ impl ExplorerUiState {
         if open == self.open {
             return;
         }
-        // the scene-opened page went away (closed, or replaced by another page)
+        // the requested page went away (closed, or replaced by another page)
         if let Some(closed) = self.tracked.take_if(|tracked| open != Some(tracked.panel)) {
             closed.closed(scenes);
         }
@@ -289,7 +325,7 @@ impl ExplorerUiState {
         let tracked = or_reason(
             "tracked",
             self.tracked.as_ref().map(request),
-            "No page a scene opened is showing",
+            "No requested page is showing",
         );
         let last = or_reason(
             "last",
@@ -390,35 +426,7 @@ pub fn open_explorer_ui(
     }
 
     for (open, response) in perms.drain_success(PermissionType::OpenExplorerUi) {
-        if state.busy() {
-            state.answer(&response, open.ui, OpenExplorerUiResult::WasAlreadyOpen);
-            continue;
-        }
-        // answered by track_explorer_ui once the HUD reports the page (or not)
-        let shop_id = match open.ask {
-            Ask::Key(action) => {
-                streams.send_edge(action);
-                None
-            }
-            Ask::Shop(section) => {
-                // the HUD may have gone while the permission prompt was up
-                if !state.has_shop_hud() {
-                    state.answer(
-                        &response,
-                        open.ui,
-                        OpenExplorerUiResult::RejectedFeatureDisabled,
-                    );
-                    continue;
-                }
-                Some(state.send_shop_request(section))
-            }
-        };
-        state.pending = Some(PendingOpen {
-            open,
-            response,
-            deadline: time.elapsed_secs() + PENDING_TIMEOUT_SECS,
-            shop_id,
-        });
+        state.request(open, response, &streams, time.elapsed_secs());
     }
 
     for (open, response) in perms.drain_fail(PermissionType::OpenExplorerUi) {
@@ -526,7 +534,7 @@ pub(crate) fn write_event(
     );
 }
 
-/// The menu page the HUD reports, the request waiting for it and the page a scene opened, as
+/// The menu page the HUD reports, the request waiting for it and the requested page showing, as
 /// JSON.
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/explorer_ui_state")]
