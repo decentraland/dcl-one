@@ -618,7 +618,8 @@ pub async fn admin_revoke_identity(state: &AppState, id: &str) -> (StatusCode, V
     )
 }
 
-/// Both probes check that the relay can answer HTTP requests.
+/// Readiness and startup deliberately check HTTP responsiveness only.
+/// The node's root `/health` checks database readiness.
 async fn health_ok() -> &'static str {
     "OK"
 }
