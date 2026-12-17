@@ -634,7 +634,7 @@ mod tests {
     }
 
     #[test]
-    fn the_ban_sweep_is_the_servers_unless_the_stack_file_says_otherwise() {
+    fn ban_recovery_uses_the_server_default_unless_overridden() {
         let default = stack_at("http://127.0.0.1:1");
         assert_eq!(
             default.limits.ban_sweep_interval_ms,

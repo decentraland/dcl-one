@@ -95,13 +95,15 @@ export class TxRevertedError extends Error {
 
 /**
  * The transaction was handed to the network but has not confirmed within the wait: it may still land. `clears`: it is the
- * clearing of an earlier allowance, so the new one is still to be approved.
+ * clearing of an earlier allowance, so the new one is still to be approved. `allows`: what an approval would allow, which is
+ * another amount than the one asked for now when it was sent for an earlier purchase.
  */
 export class TxPendingError extends Error {
   override name = "TxPendingError";
   constructor(
     readonly txHash: string,
     readonly clears = false,
+    readonly allows: bigint | null = null,
   ) {
     super("The transaction is still pending.");
   }
@@ -196,7 +198,7 @@ export type ApprovalStage = "checking" | "clearing" | "awaiting-approval" | "app
  * The approval each owner sent for each spender whose end this page hasn't seen. While it may still mine, another one isn't
  * asked for: behind it, it would change one allowance into another and revert on Ethereum. It lives in this page's memory.
  */
-const unconfirmedApprovals = new Map<string, { hash: string; clears: boolean }>();
+const unconfirmedApprovals = new Map<string, { hash: string; clears: boolean; allows: bigint }>();
 
 export function resetUnconfirmedAllowancesForTests(): void {
   unconfirmedApprovals.clear();
@@ -237,12 +239,13 @@ export async function ensureAllowance(
   const key = [opts.chainId, opts.token, opts.owner, opts.spender].join(":").toLowerCase();
   const earlier = unconfirmedApprovals.get(key);
   const ended = !earlier || (await hasEnded(provider, earlier.hash));
-  const settled = async (hash: string, clears: boolean) => {
-    unconfirmedApprovals.set(key, { hash, clears });
+  const settled = async (hash: string, allows: bigint) => {
+    const clears = allows === 0n;
+    unconfirmedApprovals.set(key, { hash, clears, allows });
     try {
       await waitForReceipt(provider, hash, opts.wait);
     } catch (e) {
-      if (e instanceof TxPendingError) throw new TxPendingError(hash, clears);
+      if (e instanceof TxPendingError) throw new TxPendingError(hash, clears, allows);
       unconfirmedApprovals.delete(key);
       throw e;
     }
@@ -252,7 +255,7 @@ export async function ensureAllowance(
   if (earlier && !ended && !tookEffect(opts.chainId, earlier.clears, allowance)) {
     // What an unfinished clearing is about to take away covers nothing.
     if (!earlier.clears && allowance >= opts.required) return null;
-    throw new TxPendingError(earlier.hash, earlier.clears);
+    throw new TxPendingError(earlier.hash, earlier.clears, earlier.allows);
   }
   unconfirmedApprovals.delete(key);
   if (allowance >= opts.required) return null;
@@ -261,13 +264,13 @@ export async function ensureAllowance(
   const clears = clearsFirst(opts.chainId, allowance);
   if (clears) {
     opts.onStage?.("clearing");
-    await settled(await approve(0n), true);
+    await settled(await approve(0n), 0n);
   }
   try {
     opts.onStage?.("awaiting-approval");
     const hash = await approve(opts.required);
     opts.onStage?.("approving");
-    await settled(hash, false);
+    await settled(hash, opts.required);
     return hash;
   } catch (e) {
     // One still confirming says so with its own hash.

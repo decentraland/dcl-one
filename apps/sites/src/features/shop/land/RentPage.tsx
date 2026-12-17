@@ -450,14 +450,14 @@ export default function RentPage(props: RentPageProps) {
                           }
                           const outcome = txOutcome(e);
                           if (outcome.kind !== "pending") return setPhase({ kind: "outcome", outcome, txHash: hash });
-                          const { txHash, clears } = outcome;
+                          const { txHash, clears, allows } = outcome;
                           const { rentals } = landNetwork(chainId);
                           const look = () =>
                             hash
                               ? lookAtRental(rental, txHash, tenant, period.maxDays)
                               : clears
                                 ? lookAtClearing(chainId as ChainId, txHash, tenant, rentals)
-                                : lookAtApproval(chainId as ChainId, txHash, tenant, rentals, pricePerRent(period));
+                                : lookAtApproval(chainId as ChainId, txHash, tenant, rentals, allows ?? pricePerRent(period));
                           setPhase({ kind: "pending", txHash, rented: hash ? rental : null, clears, look });
                         }
                       }}

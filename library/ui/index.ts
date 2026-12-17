@@ -199,7 +199,7 @@ export { ColorPicker } from './components/ColorPicker/ColorPicker'
 export type { ColorPickerProps } from './components/ColorPicker/ColorPicker'
 export { AnchoredMenu, anchoredMenuPosition } from './components/ContextMenu/AnchoredMenu'
 export type { AnchoredMenuProps } from './components/ContextMenu/AnchoredMenu'
-export { ContextMenu, Submenu } from './components/ContextMenu/ContextMenu'
+export { ContextMenu, Submenu, focusMenu } from './components/ContextMenu/ContextMenu'
 export type {
   ContextMenuItem,
   ContextMenuProps,

@@ -69,6 +69,7 @@ function buildWearableData(data: ItemData, content: EntityContent) {
     representations: stripRepresentations(data.representations, content),
     ...('blockVrmExport' in data ? { blockVrmExport: data.blockVrmExport } : {}),
     ...('outlineCompatible' in data ? { outlineCompatible: data.outlineCompatible } : {}),
+    ...('useVertexColor' in data ? { useVertexColor: data.useVertexColor } : {}),
     ...(data.springBones ? { springBones: data.springBones } : {})
   }
 }

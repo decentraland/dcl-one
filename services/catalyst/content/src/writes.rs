@@ -64,9 +64,8 @@ pub fn bootstrapping_response() -> Response {
     response
 }
 
-/// The switch alone, for a content write that is not a deploy (the
-/// forwarding lane's requeue): `None` lets it through.
-pub fn refuse_switch(state: &super::ContentState) -> Option<Response> {
+/// Return the disabled response when the write switch is off.
+fn refuse_switch(state: &super::ContentState) -> Option<Response> {
     (!state.writes_enabled()).then(disabled_response)
 }
 

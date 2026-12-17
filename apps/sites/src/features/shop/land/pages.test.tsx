@@ -12,6 +12,8 @@ const byCard = vi.hoisted(() => ({ value: "off" as "pending" | "on" | "off" }));
 const readEstateAsShown = vi.hoisted(() => vi.fn());
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<object>()), readEstateAsShown }));
 vi.mock("../market/components/useTxWatch", async (original) => ({ ...(await original<object>()), lookAtReceipt: vi.fn(async () => "waiting") }));
+const capability = vi.hoisted(() => ({ on: false }));
+vi.mock("../market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on, ethereumByEmailNow: () => capability.on }));
 vi.mock("../market/purchase/lookAtPurchase", () => ({ lookAt: vi.fn(async () => "waiting"), lookAtApproval: vi.fn(async () => "waiting"), lookAtClearing: vi.fn(async () => "waiting") }));
 vi.mock("../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => byCard.value }));
 // The card dialog itself is tested in its own file; here only what the notice opens it with matters.
@@ -699,10 +701,15 @@ describe("/shop/lands", () => {
     await screen.findByRole("region", { name: "LAND results" });
   });
 
-  it("tells a session without a web3 wallet what LAND needs, without mentioning credits", async () => {
-    renderLands("web2", "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": nfts([]) });
-    await waitFor(() => expect(walletNote()).not.toBeNull());
-    expect(walletNote()).toHaveTextContent("LAND, estates and rentals are sold in MANA. Buying or renting LAND needs a web3 wallet holding MANA on Ethereum, and some ETH there to pay the network fee.");
+  it.each([
+    ["an email account", "web2", "/shop/lands?isMap=false"],
+    ["an email account looking at rentals", "web2", "/shop/lands?isMap=false&onlyOnRent=true"],
+    ["an email account on the map", "web2", "/shop/lands?isMap=true"],
+    ["a visitor", "signedOut", "/shop/lands?isMap=false"],
+  ] as const)("shows %s no notice asking for a web3 wallet", async (_who, session, path) => {
+    renderLands(session, path, { "GET /shop-api/v1/nfts": nfts([]) }, () => new Promise(() => {}));
+    await screen.findByText("LAND purchases require MANA.");
+    expect(walletNote()).toBeNull();
     noCredits();
   });
 

@@ -310,7 +310,7 @@ jobs:
       FOUNDATION_DEV_STARTUP_TIMEOUT: '5400'
       FOUNDATION_PLAY_WAIT_SECONDS: '5400'
       # PRs with unchanged engine inputs reuse main and have no dedicated build to wait for.
-      FOUNDATION_PLAY_REUSE_WAIT_SECONDS: '900'
+      FOUNDATION_PLAY_REUSE_WAIT_SECONDS: '1200'
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Reserve disk space for the Rust test build

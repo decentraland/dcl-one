@@ -1297,6 +1297,10 @@
           "kind": "regular"
         },
         {
+          "name": "frameRenderer.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "frameRenderer.ts",
           "kind": "regular"
         },
@@ -15125,7 +15129,7 @@
     },
     {
       "path": "library/explorer-core/lib/hudAutomation.ts",
-      "sha256": "1f0f3c9ae9d617e3d47aa5396adc18eb8ddcc9dbc69ad59534dbb22fa8e3429c"
+      "sha256": "11beccbd9dead856723c4c81b5ba2f49425d533a4e651dca8be69a21b0752592"
     },
     {
       "path": "library/explorer-core/lib/hudLogRing.ts",
@@ -15361,7 +15365,7 @@
     },
     {
       "path": "library/explorer-core/test/hudAutomation.test.ts",
-      "sha256": "53db5148642a685e03dbc6f537e61e991630e3ed837e830f8d42ce325d4981c5"
+      "sha256": "3f41e31b1246afbdb9d9d96b3291bb6d573dbadbb6b235846114cc173fb5501c"
     },
     {
       "path": "library/explorer-core/test/hudLogRing.test.ts",
@@ -17433,7 +17437,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/ConversationMenu.tsx",
-      "sha256": "e4c3bd36be7bbfe2b0d3eeff08deec1b98b7cd85e8e402e21f5e0c26ee60c743"
+      "sha256": "ddc9964939779be1b836dd14bc0eca0466b46332c9e910559ab45089b040ec4e"
     },
     {
       "path": "library/ui/apps/hud/features/chat/ConversationRail.tsx",
@@ -18277,7 +18281,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapSettings.tsx",
-      "sha256": "35bb89268f27709b5defbb1f2e3f350bb261a053bf9fc127ca00c24ee328fbb9"
+      "sha256": "072b279a0c8871f8a6434988d71c1ea54499e35ad64d955edee1e7cb57c839fa"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapTiles.tsx",
@@ -19437,7 +19441,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/minimap.render.test.tsx",
-      "sha256": "517e640da4fc36ad0a68f6ed7a57f226781ce16bc71fe07b5ff77d191a4bfa39"
+      "sha256": "3b62cdccde4342b46a33fb13250b5fd6f04ed5bfbcd0cd9f30e36634887b187c"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/minimapCamera.session.test.tsx",
@@ -20257,7 +20261,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopSellForm.tsx",
-      "sha256": "b516e00e8707ce26714cadb11cd27b134256cd6fe8e1c7b73826800e097743db"
+      "sha256": "0509453d76527b2b604a8d6a930aaa01d1df5a9a8e59e2a478ae737b7359cdc2"
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.module.css",
@@ -20321,7 +20325,7 @@
     },
     {
       "path": "library/ui/apps/shop/assets/modal/illustration-success.png",
-      "sha256": "5403c2b15738a02dca50c385e4b72c6b3a6e9abdb65113c2d608b7d4825d3e40"
+      "sha256": "01a5d2356c303cea4e598bfcb5bc9478aa8a93946440d851a6ca11544be227c6"
     },
     {
       "path": "library/ui/apps/shop/assets/names/card/flap-shadow.svg",
@@ -20493,7 +20497,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "2c80aee5061da09436f5017822d4ba6d85b58fa90aaa7b9a38f3f88e06a03fc6"
+      "sha256": "266f951822e4e55587e3777fb9778571fddc8d145ab37f375bf4509ce0b79743"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -21257,11 +21261,11 @@
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.module.css",
-      "sha256": "f5ab90ffdc7335471784c5bb84010f91b2d045d9dfce3532228828aea4619953"
+      "sha256": "38fb807030b3be1fa14b667bb31dcbdeb3459680df236c49ee49354c5871a110"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
-      "sha256": "46443fafae06e2455b40f89bc22a6dee6da698efcab48085b34a42816c4f8a84"
+      "sha256": "c770ab801b2f182a3d852a755e9010f7f470fda321a51d46b69e9de6392aebb3"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesSectionNavigation.module.css",
@@ -22085,7 +22089,7 @@
     },
     {
       "path": "library/ui/components/AppChrome/chrome-auth.ts",
-      "sha256": "392691f4b9ba731d4e5e4f4c53c9edab8eea58e153d550b3b14754389c30a24f"
+      "sha256": "1383ccfe5665a9d7c3695722fed6278fc316266ac72b8adfbb983c54839b2b3d"
     },
     {
       "path": "library/ui/components/AppChrome/chrome-nav.ts",
@@ -22281,15 +22285,15 @@
     },
     {
       "path": "library/ui/components/ContextMenu/AnchoredMenu.tsx",
-      "sha256": "0529d912e8ccd4669d568319e38fd71682c7d1614d84b7f87f9d49391af83884"
+      "sha256": "9fcff055cc776e39470ed5e649b075fbe10fe898527aa506a3c940db0777b317"
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.module.css",
-      "sha256": "127d9e5e25706aa042c950c8bef7c62bdf6d6bbc04ebc60018edf52e1a02ccfd"
+      "sha256": "ba19dd2ef562844f7f5e3af4b9515fdc5b3b37b5b8191a8ca378c6e5f0de43ec"
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.tsx",
-      "sha256": "f223edc312cba15bbf6c9b88091ef4dc145057f97ab50896e432cdbf5e4c04b6"
+      "sha256": "3d119c669bf9cf1cbd210910d2387c1eeec8326d089b3721c5f0e785ee4eff36"
     },
     {
       "path": "library/ui/components/ContextMenu/KebabMenu.tsx",
@@ -22305,7 +22309,7 @@
     },
     {
       "path": "library/ui/components/ContextMenu/pressedWith.ts",
-      "sha256": "f00c0b64be635cee30f9c02ce7e75d6acd5bccbaf0c736c0c632d3564746db26"
+      "sha256": "f9a09a4e02d19c52b6e6d47f06e770082bbda3ce9ba32e1ea8cfc6f8bf58cfc1"
     },
     {
       "path": "library/ui/components/CopyFeedback/CopyFeedback.module.css",
@@ -23265,7 +23269,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "6affe52ec5f69feedd744076b2e191ff2e8bba4edf5d90a46bc1b886805537c0"
+      "sha256": "f3bdcd84b53fddd2ccdd6eed95fb38e39122fbe970cff1890d2b0a2b5ad77dfd"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -75061,6 +75065,21 @@
     },
     {
       "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/assets/modal/illustration-success.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/assets/modal/illustration-success.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/assets/modal/illustration-success.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/cardRarity.ts",
       "kind": "native:runtime"
     },
@@ -77851,6 +77870,21 @@
     },
     {
       "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
       "to": "library/ui/components/CloseButton/CloseButton.tsx",
       "kind": "native:runtime"
     },
@@ -77907,6 +77941,21 @@
     {
       "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
       "to": "library/ui/components/NotificationsPanel/NotificationsPanel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
       "kind": "test:runtime"
     },
     {

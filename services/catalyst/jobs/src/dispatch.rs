@@ -124,7 +124,25 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
-        let pass = fixed_periodic_body(cfg.interval, move |ctx| {
+        let interval = cfg.interval;
+        self.register_expiry_with_delay(name, cfg, move |ctx| {
+            let run = body(ctx);
+            async move { run.await.map(|()| interval) }
+        });
+    }
+
+    /// Like `register_expiry`, but successful passes choose their next delay.
+    /// Errors still use the configured retry interval.
+    pub fn register_expiry_with_delay<F, Fut>(
+        &self,
+        name: impl Into<String>,
+        cfg: PeriodicCfg,
+        mut body: F,
+    ) where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
+    {
+        let pass = boxed_body(move |ctx| {
             let cancel = ctx.cancel.clone();
             let run = body(ctx);
             async move {
@@ -694,6 +712,33 @@ mod tests {
             ctx.trace.lock().last_error.as_deref(),
             Some("shared: new failure")
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn adaptive_expiry_keeps_idle_delay_and_retries_on_the_configured_interval() {
+        let jobs = Jobs::new();
+        let (tx, mut rx) = unbounded_channel();
+        let start = Instant::now();
+        let active = Duration::from_secs(5);
+        let mut attempt = 0;
+        jobs.register_expiry_with_delay("adaptive", PeriodicCfg::every(active), move |_| {
+            tx.send(start.elapsed().as_secs()).unwrap();
+            attempt += 1;
+            std::future::ready(match attempt {
+                1 => Ok(Duration::from_secs(30)),
+                2 => Err(anyhow::anyhow!("transient error")),
+                _ => Ok(active),
+            })
+        });
+        jobs.start_expiry_dispatcher();
+        for due in [0, 30, 35, 40] {
+            assert_eq!(rx.recv().await, Some(due));
+        }
+        assert_eq!(jobs.report().len(), 1);
+        assert_eq!(jobs.report()[0].name, EXPIRY);
+        assert_eq!(jobs.expiry_reports()[0].passes, 4);
+        assert!(jobs.expiry_reports()[0].last_error.is_none());
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
