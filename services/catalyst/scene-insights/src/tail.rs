@@ -37,6 +37,7 @@ use crate::api::{Admitted, Params, Shared, log_entry, log_filters, now_ms, param
 use crate::auth::Caller;
 use crate::cursor::TailPosition;
 use crate::error::ApiError;
+use crate::metrics;
 use crate::queries::{self, LogFilters, LogRow, StartRow};
 use crate::range::retention_start_ms;
 use crate::scene::SceneTarget;
@@ -198,11 +199,10 @@ impl Tails {
 
     /// A slot for `address`'s tail from `source` (`None` when the peer names no client).
     pub fn open(&self, address: &str, source: Option<&str>) -> Result<TailGuard, ApiError> {
-        let slot = self
-            .slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ApiError::unavailable("Too many open tails; try again shortly", 5))?;
+        let slot = self.slots.clone().try_acquire_owned().map_err(|_| {
+            metrics::STREAM_REJECTED.handle(["global"]).increment(1);
+            ApiError::unavailable("Too many open tails; try again shortly", 5)
+        })?;
         let mut keys = vec![format!("address:{address}")];
         let mut caps = vec![MAX_TAILS_PER_ADDRESS];
         if let Some(source) = source {
@@ -210,11 +210,13 @@ impl Tails {
             caps.push(MAX_TAILS_PER_SOURCE);
         }
         let mut counts = self.open.lock();
-        if keys
+        if let Some(index) = keys
             .iter()
             .zip(&caps)
-            .any(|(key, cap)| counts.get(key).is_some_and(|n| n >= cap))
+            .position(|(key, cap)| counts.get(key).is_some_and(|n| n >= cap))
         {
+            let cap = if index == 0 { "address" } else { "source" };
+            metrics::STREAM_REJECTED.handle([cap]).increment(1);
             return Err(ApiError::too_many(
                 "Too many open tails for this address",
                 30,
@@ -231,11 +233,59 @@ impl Tails {
     }
 }
 
-fn log_event(row: &LogRow, id: &TailPosition) -> Event {
-    Event::default()
-        .event("log")
-        .id(id.encode())
-        .data(log_entry(row).to_string())
+/// Count log frames only when Axum polls them, excluding keep-alives and control events.
+struct Frame {
+    event: Event,
+    bytes: usize,
+    inserted_ms: Option<i64>,
+}
+
+impl Frame {
+    fn control(event: Event) -> Self {
+        Self {
+            event,
+            bytes: 0,
+            inserted_ms: None,
+        }
+    }
+
+    fn log(row: &LogRow, id: &TailPosition, live: bool) -> Self {
+        let id = id.encode();
+        let data = log_entry(row).to_string();
+        // The compact JSON payload and base64 id occupy one SSE line each.
+        let bytes = "event: log\nid: \ndata: \n\n".len() + id.len() + data.len();
+        let event = Event::default().event("log").id(id).data(data);
+        Self {
+            event,
+            bytes,
+            inserted_ms: (live && row.inserted_ms > 0).then_some(row.inserted_ms),
+        }
+    }
+
+    fn deliver(self) -> Result<Event, Infallible> {
+        if self.bytes > 0 {
+            metrics::EVENTS.handle([]).increment(1);
+            metrics::BYTES.handle([]).increment(self.bytes as u64);
+        }
+        if let Some(inserted) = self.inserted_ms {
+            let age = u64::try_from(now_ms().saturating_sub(inserted)).unwrap_or(0);
+            metrics::FRESHNESS
+                .handle([])
+                .record(Duration::from_millis(age).as_secs_f64());
+        }
+        Ok(self.event)
+    }
+}
+
+struct OpenStream {
+    reason: &'static str,
+}
+
+impl Drop for OpenStream {
+    fn drop(&mut self) {
+        metrics::ACTIVE.handle([]).decrement(1.);
+        metrics::CLOSED.handle([self.reason]).increment(1);
+    }
 }
 
 fn error_event(message: &str) -> Event {
@@ -333,7 +383,7 @@ pub async fn tail(
     // The stream does not count as a running request once it follows.
     drop(in_flight);
 
-    let (tx, mut rx) = mpsc::channel::<Event>(64);
+    let (tx, mut rx) = mpsc::channel::<Frame>(64);
     tokio::spawn(follow(
         state.clone(),
         Stream {
@@ -349,7 +399,7 @@ pub async fn tail(
         guard,
     ));
     let stream =
-        futures::stream::poll_fn(move |cx| rx.poll_recv(cx).map(|e| e.map(Ok::<_, Infallible>)));
+        futures::stream::poll_fn(move |cx| rx.poll_recv(cx).map(|e| e.map(Frame::deliver)));
     let mut response = Sse::new(stream)
         .keep_alive(KeepAlive::new().interval(settings.keep_alive).text("ping"))
         .into_response();
@@ -402,22 +452,27 @@ async fn follow(
     stream: Stream,
     start: TailPosition,
     replay: Vec<LogRow>,
-    tx: mpsc::Sender<Event>,
+    tx: mpsc::Sender<Frame>,
     _guard: TailGuard,
 ) {
     let settings = state.tail;
     let mut stopping = state.stopping();
     let scope = stream.grant.scope(&stream.key);
-    let send = |event: Event| {
+    metrics::ACTIVE.handle([]).increment(1.);
+    let mut observed = OpenStream { reason: "client" };
+    let send = |event: Frame| {
+        if tx.capacity() == 0 {
+            metrics::PAUSES.handle(["client_buffer"]).increment(1);
+        }
         let tx = tx.clone();
         async move { tx.send(event).await.is_ok() }
     };
-    if !send(Event::default().retry(settings.retry)).await {
+    if !send(Frame::control(Event::default().retry(settings.retry))).await {
         return;
     }
     // Consumed, so the replay is not held for the life of the stream.
     for row in replay.into_iter().rev() {
-        if !send(log_event(&row, &start)).await {
+        if !send(Frame::log(&row, &start, false)).await {
             return;
         }
     }
@@ -428,10 +483,16 @@ async fn follow(
     let mut polls = Polls::default();
     loop {
         let now = Instant::now();
-        if *stopping.borrow()
-            || now.duration_since(opened) >= settings.max_duration
-            || now_ms() >= stream.caller.expires_ms
-        {
+        if *stopping.borrow() {
+            observed.reason = "shutdown";
+            return;
+        }
+        if now.duration_since(opened) >= settings.max_duration {
+            observed.reason = "max_duration";
+            return;
+        }
+        if now_ms() >= stream.caller.expires_ms {
+            observed.reason = "expired";
             return;
         }
         if now >= next_recheck {
@@ -444,15 +505,23 @@ async fn follow(
                     failing_since = None;
                     next_recheck = now + settings.recheck;
                 }
-                Recheck::Moved => return,
+                Recheck::Moved => {
+                    observed.reason = "moved";
+                    return;
+                }
                 Recheck::Refused(message) => {
-                    send(error_event(&message)).await;
+                    observed.reason = "revoked";
+                    send(Frame::control(error_event(&message))).await;
                     return;
                 }
                 Recheck::Failed => {
                     let since = *failing_since.get_or_insert(now);
                     if now.duration_since(since) >= settings.recheck_grace {
-                        send(error_event("Access to the scene could not be rechecked")).await;
+                        observed.reason = "reauth_failed";
+                        send(Frame::control(error_event(
+                            "Access to the scene could not be rechecked",
+                        )))
+                        .await;
                         return;
                     }
                     next_recheck = now + RECHECK_RETRY.min(settings.recheck);
@@ -477,7 +546,7 @@ async fn follow(
                 full = rows.len() >= settings.batch as usize;
                 for row in &rows {
                     position = row.tail_position();
-                    if !send(log_event(row, &position)).await {
+                    if !send(Frame::log(row, &position, true)).await {
                         return;
                     }
                 }
@@ -485,9 +554,15 @@ async fn follow(
             Err(error) => {
                 tracing::debug!(%error, "tail poll failed");
                 match polls.failed(&error, settings.poll) {
-                    Some(next) if error == StoreError::Busy => wait = jittered(next),
+                    Some(next) if error == StoreError::Busy => {
+                        metrics::PAUSES.handle(["store_capacity"]).increment(1);
+                        wait = jittered(next);
+                    }
                     Some(next) => wait = next,
-                    None => return,
+                    None => {
+                        observed.reason = "store_failed";
+                        return;
+                    }
                 }
             }
         }
@@ -503,7 +578,7 @@ async fn follow(
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
                 () = tx.closed() => return,
-                _ = stopping.changed() => return,
+                _ = stopping.changed() => {observed.reason = "shutdown"; return;},
             }
         }
     }

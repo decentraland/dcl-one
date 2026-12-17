@@ -3728,6 +3728,10 @@ async fn an_advanced_nft_cursor_repairs_estate_creations_after_publication_and_r
         "SELECT folded_at FROM shop.chain_cursor WHERE indexer='nft' AND network='ethereum' AND folded_block=last_block"
     ).fetch_one(&db.pool)
     };
+    // A fresh standing publication is reusable. Make renewal due so this
+    // assertion still proves it commits before the archive starts.
+    sqlx::query("UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) - interval '61 seconds' WHERE indexer='nft' AND network='ethereum'")
+        .execute(&db.pool).await.unwrap();
     let before = published_at().await.unwrap();
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
     *chain.gate_at.lock() = Some((first + 1, gate.clone()));
@@ -5063,6 +5067,16 @@ async fn the_object_pass_installs_nft_order_proof_for_an_existing_cursor() {
         !proof().await,
         "the old publication cannot certify order rows"
     );
+    // Even a fresh same-height cursor needs a write if upgrade proof is missing.
+    assert!(
+        chain_walk::mark_folded(pool, &index, &owner, block)
+            .await
+            .unwrap()
+    );
+    assert!(proof().await);
+    sqlx::query("DELETE FROM shop.projection_write WHERE indexer='nft' AND network='matic' AND projection='nft_order'")
+        .execute(pool).await.unwrap();
+    assert!(!proof().await);
     // An older binary's same-height publication establishes proof for the
     // empty order projection. No application code writes the proof row.
     sqlx::query(
@@ -5916,6 +5930,20 @@ async fn a_rewind_fails_profile_ownership_until_the_refill_publishes() {
             ),
             "pass {refill_passes}: a profile read fails, never an empty inventory"
         );
+        let (source, why) = nft_refusal(&db.pool).await;
+        assert_eq!(source, super::Source::NftIndex, "nothing is owed: {why}");
+        assert!(why.contains("rewound after a reorg"), "{why}");
+        if refill_passes == 0 {
+            let (code, body) = get_json(
+                &super::router(st.clone()),
+                &format!("/lambdas/users/{ALICE}/emotes"),
+            )
+            .await;
+            assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(body["source"], "nft-index");
+            assert_eq!(body["message"], why);
+            assert_eq!(body["configure"], "MARKETPLACE_NFT_INDEX_ENABLED");
+        }
         let outcome = pass(&st, &url, &NftIndex::new(ChainNet::Matic)).await;
         refill_passes += 1;
         if outcome.published {
@@ -6070,6 +6098,42 @@ impl LateAdmission {
     }
 }
 
+/// The source and message of the matic nft index's refusal of a profile read.
+async fn nft_refusal(pool: &PgPool) -> (super::Source, String) {
+    let mut conn = pool.acquire().await.unwrap();
+    match super::owned_items::check(
+        &mut conn,
+        nft_index::Catalogue::Mainnet,
+        &[ChainNet::Matic],
+        super::owned_items::Rule::Complete,
+        super::owned_items::Naming::Ownership,
+        chrono::Utc::now(),
+    )
+    .await
+    {
+        Err(super::owned_items::ReadError::NotReady(source, why)) => (source, why),
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+const OWED_BACKFILL: &str = "the matic nft index is not published: a late collection's backfill is owed (it publishes when the backfill folds)";
+
+async fn assert_backfill_503(st: &SharedState) {
+    let (code, body) = get_json(
+        &super::router(st.clone()),
+        &format!("/lambdas/users/{ALICE}/emotes"),
+    )
+    .await;
+    assert_eq!(
+        (code, body),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({ "error": "Service Unavailable", "message": OWED_BACKFILL, "source": "nft-index" })
+        ),
+        "backfill refusal omits the configure hint"
+    );
+}
+
 /// The pass that takes in a late collection holds its fold: the standing
 /// publication, which never held that collection, keeps serving, and the
 /// next pass backfills, folds both passes and publishes.
@@ -6186,6 +6250,11 @@ async fn a_held_fold_is_withdrawn_once_its_publication_is_past_the_ready_window(
         t.read(super::owned_items::Rule::Complete).await,
         Err(super::owned_items::ReadError::NotReady(..))
     ));
+    assert_eq!(
+        nft_refusal(&t.db.pool).await,
+        (super::Source::NftIndexBackfill, OWED_BACKFILL.to_string())
+    );
+    assert_backfill_503(&t.st).await;
 
     assert!(pass(&t.st, &t.url, &t.ix).await.published);
     t.assert_all_owned().await;
@@ -6551,6 +6620,24 @@ async fn a_backfill_lane_that_writes_rows_withdraws_the_publication() {
     );
     lanes(filled).await;
     assert_eq!(marker().await, (None, None), "a window with rows clears it");
+    assert_eq!(
+        nft_refusal(&db.pool).await,
+        (super::Source::NftIndexBackfill, OWED_BACKFILL.to_string()),
+        "the refold the lane owes is named"
+    );
+
+    assert_backfill_503(&st).await;
+
+    // Leave a single refold on a watch without a backfill range.
+    sqlx::query(
+        "UPDATE shop.nft_contract SET refold_owed = (contract_address = $1 AND backfill_from_block IS NULL)
+         WHERE network = 'matic'",
+    )
+    .bind(c1)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_backfill_503(&st).await;
     db.drop().await;
 }
 
@@ -8156,7 +8243,7 @@ async fn the_coupon_routes_read_the_store_and_refuse_writes_while_disabled() {
 }
 
 struct FakeManager {
-    uses: i64,
+    uses: Option<i64>,
     reads: AtomicUsize,
 }
 
@@ -8189,7 +8276,9 @@ impl crate::coupons::CouponChainReader for FakeManager {
     ) -> Result<crate::coupons::types::CouponChainState, crate::coupons::ChainReadError> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         Ok(crate::coupons::types::CouponChainState {
-            uses: self.uses,
+            uses: self
+                .uses
+                .ok_or_else(|| crate::coupons::ChainReadError::Rpc("state unavailable".into()))?,
             cancelled: false,
         })
     }
@@ -8212,7 +8301,7 @@ async fn a_coupon_is_stored_once_for_its_collections_creator_and_its_state_refre
     .await
     .unwrap();
     let manager = Arc::new(FakeManager {
-        uses: 0,
+        uses: Some(0),
         reads: AtomicUsize::new(0),
     });
     let component = crate::coupons::CouponsComponent::new(db.pool.clone(), manager.clone());
@@ -8234,7 +8323,7 @@ async fn a_coupon_is_stored_once_for_its_collections_creator_and_its_state_refre
     assert_eq!(listed.len(), 1);
     // The state reader: a used-up coupon reads exhausted after a refresh.
     let exhausted = Arc::new(FakeManager {
-        uses: 10,
+        uses: Some(10),
         reads: AtomicUsize::new(0),
     });
     sqlx::query("UPDATE shop.coupons SET effective_since = timezone('UTC', now()) - interval '1 hour', expires_at = timezone('UTC', now()) + interval '1 day'").execute(&db.pool).await.unwrap();
@@ -8264,6 +8353,97 @@ async fn a_coupon_is_stored_once_for_its_collections_creator_and_its_state_refre
         .await
         .unwrap();
     assert_eq!(kept, (11, false), "the newer state is kept");
+
+    // A full batch of older, unreadable coupons must not starve this one.
+    // None of the failed rows has a state observation.
+    sqlx::query("INSERT INTO shop.coupons
+            (network,chain_id,signer,signature,hashed_signature,state_key,coupon_manager,
+             coupon_address,checks,discount_type,discount_ppm,root,collections,effective_since,expires_at)
+         SELECT network,chain_id,signer,'bad-'||n,'hash-'||n,'key-'||n,'unknown',
+             coupon_address,checks,discount_type,discount_ppm,root,collections,effective_since,expires_at
+         FROM shop.coupons CROSS JOIN generate_series(1,200) n")
+        .execute(&db.pool).await.unwrap();
+    assert_eq!(component.refresh_state().await.unwrap(), 0);
+    let failed: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.coupon_refresh_failure")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(failed, 200);
+    assert_eq!(component.refresh_state().await.unwrap(), 1);
+    let states: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.coupon_state")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(states, 1);
+    sqlx::query(
+        "UPDATE shop.coupon_refresh_failure SET attempted_at=attempted_at - interval '2 minutes'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(component.refresh_state().await.unwrap(), 0);
+    let retried: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.coupon_refresh_failure WHERE attempted_at > timezone('UTC', now()) - interval '1 minute'")
+        .fetch_one(&db.pool).await.unwrap();
+    assert_eq!(retried, 200);
+
+    // A successful observation supersedes an older failure even inside
+    // the one-minute retry delay. The other 200 rows are still deferred.
+    sqlx::query(
+        "INSERT INTO shop.coupon_refresh_failure (coupon_id, attempted_at)
+                 SELECT coupon_id, checked_at - interval '1 second' FROM shop.coupon_state",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let deferred_attempts = || async {
+        sqlx::query_as::<_, (uuid::Uuid, chrono::NaiveDateTime)>(
+            "SELECT f.coupon_id, f.attempted_at FROM shop.coupon_refresh_failure f
+             WHERE NOT EXISTS (SELECT 1 FROM shop.coupon_state s WHERE s.coupon_id = f.coupon_id)
+             ORDER BY f.coupon_id",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap()
+    };
+    let before = deferred_attempts().await;
+    assert_eq!(before.len(), 200);
+    assert_eq!(component.refresh_state().await.unwrap(), 1);
+    assert_eq!(deferred_attempts().await, before);
+
+    // On a tie the successful observation wins, so this coupon stays eligible.
+    // Put that millisecond in the past to make the next failure strictly newer
+    // even when both refreshes run within one clock tick.
+    let tied = sqlx::query(
+        "WITH observed AS (
+             UPDATE shop.coupon_state SET checked_at = timezone('UTC', now()) - interval '1 second'
+             RETURNING coupon_id, checked_at
+         )
+         UPDATE shop.coupon_refresh_failure f SET attempted_at = s.checked_at
+         FROM observed s WHERE f.coupon_id = s.coupon_id",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(tied.rows_affected(), 1);
+
+    // A recognised manager can also fail after its indexes have been read.
+    let unavailable = Arc::new(FakeManager {
+        uses: None,
+        reads: AtomicUsize::new(0),
+    });
+    let offline = crate::coupons::CouponsComponent::new(db.pool.clone(), unavailable.clone());
+    assert_eq!(offline.refresh_state().await.unwrap(), 0);
+    assert_eq!(unavailable.reads.load(Ordering::SeqCst), 1);
+    let deferred: bool = sqlx::query_scalar(
+        "SELECT f.attempted_at > s.checked_at FROM shop.coupon_refresh_failure f
+         JOIN shop.coupon_state s USING (coupon_id)",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(deferred);
+    assert_eq!(component.refresh_state().await.unwrap(), 0);
+    assert_eq!(deferred_attempts().await, before);
     db.drop().await;
 }
 
@@ -9748,6 +9928,8 @@ async fn a_backfill_stops_between_narrowed_windows_on_cancel_or_budget() {
 
 /// A source recording every window the walk accepts.
 struct Recording<'a> {
+    bad_header: Option<u64>,
+    bad_prefix: bool,
     inner: chain_walk::RpcSource<'a>,
     offers: Mutex<Vec<(u64, u64, String)>>,
 }
@@ -9775,7 +9957,11 @@ impl chain_walk::LogSource for Recording<'_> {
         chain_walk::Read<crate::chain_index::rpc::BlockHeader>,
         crate::chain_index::rpc::RpcError,
     > {
-        self.inner.header(number).await
+        let mut read = self.inner.header(number).await?;
+        if self.bad_header == Some(number) {
+            read.value.number += 1;
+        }
+        Ok(read)
     }
     async fn window(
         &self,
@@ -9784,7 +9970,11 @@ impl chain_walk::LogSource for Recording<'_> {
         groups: &[chain_walk::LogGroup],
         chunk: &mut usize,
     ) -> Result<chain_walk::Window, crate::chain_index::rpc::RpcError> {
-        self.inner.window(from, to, groups, chunk).await
+        let mut window = self.inner.window(from, to, groups, chunk).await?;
+        if self.bad_prefix {
+            window.reached = to + 1;
+        }
+        Ok(window)
     }
     async fn block_times(
         &self,
@@ -9797,6 +9987,56 @@ impl chain_walk::LogSource for Recording<'_> {
             .lock()
             .push((read.from, read.reached, read.reached_hash.to_string()));
     }
+}
+
+/// The first request covers 0..=29. The provider narrows it to 0..=9.
+/// Corrupt the source's answer after RPC decoding to exercise the walker's
+/// guards even when a transport would reject the same response earlier.
+#[tokio::test]
+async fn invalid_window_evidence_never_advances_the_cursor() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let chain = FakeChain::new(100, vec![], 10, 1000);
+    let url = serve(chain).await;
+    let settings = index_settings(100, 30);
+    let st = state_over(db.pool.clone(), &url, settings.clone(), false);
+    let ix = super::mana_transfers::ManaTransfersIndex {
+        net: ChainNet::Matic,
+    };
+    let owner = chain_walk::test_owner(&db.pool, &ix, &settings).await;
+    for (bad_header, bad_prefix, reason) in [
+        (Some(29), false, "window opening header mismatch"),
+        (Some(9), false, "window end header mismatch"),
+        (None, true, "outside requested range"),
+    ] {
+        let source = Recording {
+            bad_header,
+            bad_prefix,
+            inner: chain_walk::RpcSource::new(Rpc::at(&st.http, &url)),
+            offers: Mutex::new(Vec::new()),
+        };
+        let err = chain_walk::run_pass(&db.pool, &source, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains(reason), "{err:#}");
+        assert!(source.offers.lock().is_empty());
+        let cur = chain_walk::cursor(&db.pool, ix.indexer(), ix.net())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cur.last_block, -1);
+        assert!(cur.last_block_hash.is_none());
+        assert!(cur.folded_block.is_none());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM shop.chain_checkpoint")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap(),
+            0
+        );
+    }
+    db.drop().await;
 }
 
 /// Only a window whose bracket held is offered: a fork while its logs are
@@ -9814,6 +10054,8 @@ async fn only_a_window_whose_bracket_held_is_offered() {
         net: ChainNet::Matic,
     };
     let source = Recording {
+        bad_header: None,
+        bad_prefix: false,
         inner: chain_walk::RpcSource::new(Rpc::at(&st.http, &url)),
         offers: Mutex::new(Vec::new()),
     };
@@ -11582,6 +11824,11 @@ mod supervisor {
     /// `groups` that panics, and an `abandon` that panics too.
     #[derive(Default)]
     struct Hooked {
+        /// Interleave successful folds and publications with physical RPCs.
+        fold_trace: Option<Arc<FakeChain>>,
+        // Synchronize publication of the pair before their next scheduled pass.
+        published_pair: Option<Arc<tokio::sync::Barrier>>,
+        pending_repair: Option<Arc<std::sync::atomic::AtomicBool>>,
         inner: Option<Arc<dyn ChainIndex>>,
         fold_gate: Option<Arc<tokio::sync::Semaphore>>,
         entered: Arc<AtomicUsize>,
@@ -11712,7 +11959,14 @@ mod supervisor {
                 self.entered.fetch_add(1, Ordering::SeqCst);
                 gate.acquire().await.unwrap().forget();
             }
-            self.inner().fold(pool, since, upto, owner).await
+            let result = self.inner().fold(pool, since, upto, owner).await?;
+            if let Some(trace) = &self.fold_trace {
+                trace
+                    .calls
+                    .lock()
+                    .push(format!("folded {}", self.indexer()));
+            }
+            Ok(result)
         }
         async fn publish(
             &self,
@@ -11722,7 +11976,33 @@ mod supervisor {
             self.inner().publish(conn, upto).await
         }
         async fn published(&self, pool: &PgPool, upto: i64) {
-            self.inner().published(pool, upto).await
+            self.inner().published(pool, upto).await;
+            if let Some(trace) = &self.fold_trace {
+                trace
+                    .calls
+                    .lock()
+                    .push(format!("published {}", self.indexer()));
+            }
+        }
+        async fn after_publish(
+            &self,
+            _pool: &PgPool,
+            source: &dyn chain_walk::LogSource,
+            _owner: &chain_walk::Owner,
+            _window_blocks: u64,
+            _remaining: usize,
+        ) -> anyhow::Result<usize> {
+            let requests = if let Some(pending) = &self.pending_repair
+                && pending.swap(false, Ordering::SeqCst)
+            {
+                source.header(42).await?.requests
+            } else {
+                0
+            };
+            if let Some(pair) = &self.published_pair {
+                pair.wait().await;
+            }
+            Ok(requests)
         }
         fn abandon(&self) {
             assert!(!self.abandon_panics, "a hooked index's cleanup panicked");
@@ -11781,6 +12061,7 @@ mod supervisor {
             settings: st.settings.market.indexes.clone(),
             projections,
             member_deadline: Duration::from_secs(60),
+            post_fold_wait: Duration::from_millis(1),
             stats: Arc::default(),
             shadow: None,
             portal: test_portal(),
@@ -11858,6 +12139,359 @@ mod supervisor {
         .fetch_one(pool)
         .await
         .unwrap()
+    }
+
+    /// Hold only at admission. Both folds, their owner checks and their
+    /// publication transactions run independently after a real shared walk.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "measures idle post-fold RPC traffic on scratch PostgreSQL"]
+    async fn benchmark_shared_idle_heads() {
+        let db = ScratchDb::create()
+            .await
+            .expect("set CATALYST_TEST_DATABASE_URL");
+        run_idle_heads(db, 50, false).await;
+    }
+
+    #[tokio::test]
+    async fn shared_idle_heads_follow_both_folds_and_keep_repairs_and_failures_independent() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        run_idle_heads(db, 1, true).await;
+    }
+
+    async fn run_idle_heads(db: ScratchDb, passes: usize, check_repair_and_failure: bool) {
+        use tokio::sync::Semaphore;
+
+        let pair = check_repair_and_failure.then(|| Arc::new(tokio::sync::Barrier::new(2)));
+        let pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let net = ChainNet::Matic;
+        let chain = FakeChain::new(100, vec![], 1000, 1000);
+        chain.finalized_lag.store(2, Ordering::SeqCst);
+        let url = serve(chain.clone()).await;
+        let st = state_over(db.pool.clone(), &url, walk_settings(), false);
+        let ready = Arc::new(Semaphore::new(0));
+        let admit = Arc::new(Semaphore::new(0));
+        let traced = |name: &str, make: MakeIndex| {
+            let trace = chain.clone();
+            let published_pair = pair.clone();
+            let pending_repair = (name == "mana-transfers-index").then(|| pending.clone());
+            let mut job = projection(
+                name,
+                net,
+                &url,
+                Arc::new(move || {
+                    Arc::new(Hooked {
+                        inner: Some(make()),
+                        fold_trace: Some(trace.clone()),
+                        published_pair: published_pair.clone(),
+                        pending_repair: pending_repair.clone(),
+                        ..Hooked::default()
+                    })
+                }),
+            );
+            let (ready, admit) = (ready.clone(), admit.clone());
+            job.gate = Some(Arc::new(move || {
+                ready.add_permits(1);
+                let admit = admit.clone();
+                Box::pin(async move {
+                    admit.acquire().await.unwrap().forget();
+                    Ok(None)
+                })
+            }));
+            job
+        };
+        let projections = vec![
+            traced("mana-transfers-index", mana(net)),
+            traced(
+                "trade-events-index",
+                Arc::new(move || Arc::new(TradeEventsIndex { net, chain_id: 137 })),
+            ),
+        ];
+        let mut sup = supervisor(&st, net, projections);
+        if check_repair_and_failure {
+            // Give the database time to schedule both owner checks even on busy CI.
+            // The benchmark keeps the production one-millisecond window.
+            sup.post_fold_wait = Duration::from_secs(5);
+        }
+        let stats = sup.stats.clone();
+        let jobs = Jobs::new().with_first_pass_now(true);
+        chain_jobs::spawn(&jobs, sup);
+        let await_admission = || async {
+            tokio::time::timeout(Duration::from_secs(20), ready.acquire_many(2))
+                .await
+                .expect("supervisor stalled")
+                .unwrap()
+                .forget();
+        };
+        // The first two solo passes establish the common checkpoint.
+        await_admission().await;
+        admit.add_permits(2);
+        await_admission().await;
+        let indexes = [chain_walk::INDEXER_MANA, INDEXER_TRADE_EVENTS];
+        let mut previous = HashMap::new();
+        for index in indexes {
+            previous.insert(
+                index,
+                cursor(&db.pool, index, net)
+                    .await
+                    .unwrap()
+                    .folded_at
+                    .unwrap(),
+            );
+        }
+
+        pending.store(check_repair_and_failure, Ordering::SeqCst);
+        let mut post_fold = 0;
+        let mut shared = 0;
+        for _ in 0..passes {
+            chain.calls.lock().clear();
+            let before = stats.walks.load(Ordering::SeqCst);
+            admit.add_permits(2);
+            await_admission().await;
+            let calls = std::mem::take(&mut *chain.calls.lock());
+            let count = |tag: &str| calls.iter().filter(|call| call.as_str() == tag).count();
+            let openings = count("chain id");
+            let grouped = stats.walks.load(Ordering::SeqCst) > before;
+            assert_eq!(openings, if grouped { 1 } else { 2 }, "{calls:?}");
+            shared += usize::from(grouped);
+            assert!(
+                !calls.iter().any(|tag| tag.starts_with("logs")),
+                "{calls:?}"
+            );
+            assert_eq!(count("head"), count("finalized"), "{calls:?}");
+            // Each opening reads one pair, leaving only post-fold traffic.
+            let pairs = count("head").checked_sub(openings).unwrap();
+            assert!((openings..=indexes.len()).contains(&pairs), "{calls:?}");
+            if check_repair_and_failure {
+                assert!(grouped, "{calls:?}");
+                assert_eq!(pairs, 1, "{calls:?}");
+                let repair = calls.iter().position(|tag| tag == "header 42").unwrap();
+                let publication = calls
+                    .iter()
+                    .position(|tag| tag == &format!("published {}", chain_walk::INDEXER_MANA))
+                    .unwrap();
+                assert!(repair > publication, "{calls:?}");
+            }
+            post_fold += 2 * pairs;
+            for index in indexes {
+                let folded = calls
+                    .iter()
+                    .position(|tag| tag == &format!("folded {index}"))
+                    .unwrap();
+                let published = calls
+                    .iter()
+                    .position(|tag| tag == &format!("published {index}"))
+                    .unwrap();
+                let between = &calls[folded + 1..published];
+                for required in ["head", "finalized"] {
+                    assert!(
+                        between.iter().any(|tag| tag == required),
+                        "{index} missing fresh {required}: {calls:?}"
+                    );
+                }
+                let cur = cursor(&db.pool, index, net).await.unwrap();
+                assert_eq!(cur.folded_block, Some(98));
+                let stamp = cur.folded_at.unwrap();
+                assert!(stamp > previous[&index], "{index} did not republish");
+                previous.insert(index, stamp);
+            }
+        }
+        if check_repair_and_failure {
+            // The opening succeeds, then the shared closing head fails.
+            // Both publications must retain their previous timestamps.
+            chain.calls.lock().clear();
+            chain.head_reads_left.store(1, Ordering::SeqCst);
+            pending.store(true, Ordering::SeqCst);
+            admit.add_permits(2);
+            await_admission().await;
+            let calls = std::mem::take(&mut *chain.calls.lock());
+            assert_eq!(
+                calls.iter().filter(|tag| *tag == "head").count(),
+                2,
+                "{calls:?}"
+            );
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|tag| tag.starts_with("folded "))
+                    .count(),
+                2,
+                "{calls:?}"
+            );
+            assert!(
+                !calls.iter().any(|tag| tag.starts_with("published ")),
+                "{calls:?}"
+            );
+            assert!(pending.load(Ordering::SeqCst));
+            for index in indexes {
+                assert_eq!(
+                    cursor(&db.pool, index, net).await.unwrap().folded_at,
+                    Some(previous[index])
+                );
+            }
+        }
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        db.drop().await;
+        assert!(shared > 0, "no shared walks measured");
+        let baseline = passes * indexes.len() * 2;
+        println!(
+            "idle_passes={passes} shared_passes={shared} post_fold_requests={post_fold} independent_requests={baseline} saved={}",
+            baseline - post_fold
+        );
+    }
+
+    /// Measure from admission through settlement and dispatch of the next
+    /// attempt. The gate holds that attempt until we finish checking this
+    /// publication and staging the next range. Lease acquisition is separate.
+    #[tokio::test]
+    #[ignore = "requires a quiet scratch PostgreSQL cluster with pg_stat_statements preloaded and a superuser to install it"]
+    async fn benchmark_committee_supervisor() {
+        for dense in [true, false] {
+            measure_committee_supervisor(dense).await;
+        }
+    }
+
+    async fn measure_committee_supervisor(dense: bool) {
+        use super::replay::{STRIDE, WIDTH, dense_logs, sql_cost};
+        use crate::chain_index::committee_index::members;
+        use crate::market::committee_index::POLYGON;
+        use tokio::sync::Notify;
+
+        let db = ScratchDb::create()
+            .await
+            .expect("set CATALYST_TEST_DATABASE_URL");
+        sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements WITH SCHEMA public")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let net = POLYGON.net();
+        let mut from = POLYGON.start_block();
+        let chain = FakeChain::new(from, vec![], 10_000, 1000);
+        chain
+            .finalized_lag
+            .store(net.confirmations(), Ordering::SeqCst);
+        let url = serve(chain.clone()).await;
+        const WINDOWS: u64 = 4;
+        let st = state_over(
+            db.pool.clone(),
+            &url,
+            index_settings(100, WIDTH / WINDOWS),
+            false,
+        );
+        let ready = Arc::new(Notify::new());
+        let admit = Arc::new(Notify::new());
+        let mut job = projection("committee-index", net, &url, Arc::new(|| Arc::new(POLYGON)));
+        job.cfg = PeriodicCfg::every(Duration::ZERO);
+        job.gate = Some({
+            let (ready, admit) = (ready.clone(), admit.clone());
+            Arc::new(move || {
+                let admit = admit.clone();
+                ready.notify_one();
+                Box::pin(async move {
+                    admit.notified().await;
+                    Ok(None)
+                })
+            })
+        });
+        let jobs = Jobs::with_leases(
+            db.pool.clone(),
+            LeaseSettings {
+                // Keep periodic SQL probes outside the short measurement run.
+                keepalive: Duration::from_secs(30),
+                ..lease_settings("committee-benchmark", Duration::from_millis(100))
+            },
+        )
+        .with_first_pass_now(true);
+        let start = std::time::Instant::now();
+        chain_jobs::spawn(&jobs, supervisor(&st, net, vec![job]));
+        tokio::time::timeout(Duration::from_secs(30), ready.notified())
+            .await
+            .expect("no lease acquired");
+        let startup_us = start.elapsed().as_micros();
+        assert_eq!(advisory_locks(&db.pool).await, 1);
+        let per_pass = if dense { WIDTH as usize / STRIDE } else { 0 };
+        let mut publication = None;
+        // Four windows per advance. Fill the checkpoint history before
+        // measuring 40 passes with active retention. Emit the warmup too
+        // so startup and the transition to pruning remain observable.
+        let warmup = u64::try_from(chain_walk::CHECKPOINTS_KEPT)
+            .unwrap()
+            .div_ceil(WINDOWS);
+        let warmup = usize::try_from(warmup).unwrap();
+        for sample in 0..warmup + 40 {
+            let through = from + WIDTH - 1;
+            *chain.head.lock() = through + net.confirmations();
+            if dense {
+                *chain.logs.lock() = dense_logs(from, through);
+            }
+            for advancing in [true, false] {
+                let workload = match (dense, advancing) {
+                    (true, true) => "advance",
+                    (true, false) => "idle",
+                    (false, true) => "empty_advance",
+                    (false, false) => "empty_idle",
+                };
+                let (calls, wal) = sql_cost(&db.pool).await;
+                let requests = chain.requests.load(Ordering::SeqCst);
+                let start = std::time::Instant::now();
+                admit.notify_one();
+                tokio::time::timeout(Duration::from_secs(30), ready.notified())
+                    .await
+                    .expect("supervisor stalled");
+                let elapsed = start.elapsed();
+                let requests = chain.requests.load(Ordering::SeqCst) - requests;
+                let (after_calls, after_wal) = sql_cost(&db.pool).await;
+                assert!(requests > 0 && after_calls > calls && after_wal >= wal);
+                let c = cursor(&db.pool, POLYGON.indexer(), net).await.unwrap();
+                assert_eq!(c.owner_generation, 1);
+                assert_eq!(c.chain_id, Some(POLYGON.chain_id()));
+                assert_eq!(c.last_block, through as i64);
+                assert_eq!(c.last_block_hash, Some(chain.hash_of(through)));
+                assert_eq!(c.fold_through, Some(c.last_block));
+                assert_eq!(c.folded_block, Some(c.last_block));
+                assert!(
+                    c.full_history
+                        && c.folded_at.is_some()
+                        && (if advancing {
+                            c.folded_at > publication
+                        } else {
+                            c.folded_at >= publication
+                        }),
+                    "{workload} failed to keep or renew the publication"
+                );
+                publication = c.folded_at;
+                println!(
+                    "{}",
+                    json!({
+                        "indexer": POLYGON.indexer(), "chain": POLYGON.chain_id(),
+                        "sample": sample, "workload": workload, "startup_us": startup_us,
+                        "warmup": sample < warmup,
+                        "blocks": if advancing { WIDTH } else { 0 },
+                        "logs": if advancing { per_pass } else { 0 },
+                        "elapsed_us": elapsed.as_micros(), "http_requests": requests,
+                        "sql_calls": after_calls - calls, "sql_wal_bytes": after_wal - wal,
+                    })
+                );
+            }
+            let expected = if dense {
+                vec![ALICE.to_owned()]
+            } else {
+                vec![]
+            };
+            assert_eq!(
+                members(&db.pool, POLYGON.chain_id()).await.unwrap(),
+                Some(expected)
+            );
+            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.committee_event")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+            assert_eq!(count, ((sample + 1) * per_pass) as i64);
+            from = through + 1;
+        }
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        db.drop().await;
     }
 
     /// A projection keeps walking on its own cadence while, on the same
@@ -13417,14 +14051,14 @@ mod supervisor {
             "Pirates",
         )
         .await;
-        let chain = FakeChain::new(s + 500, vec![], 1_000_000, 100);
+        let chain = FakeChain::new(s + 500, vec![], 500, 100);
         chain.finalized_lag.store(2, Ordering::SeqCst);
         let url = serve(chain.clone()).await;
         let settings = index_settings(100, 1_000_000);
         let st = state_over(db.pool.clone(), &url, settings.clone(), false);
         let shared: Vec<(Arc<dyn ChainIndex>, Arc<chain_walk::Holdings>)> = vec![
-            (Arc::new(NftIndex::new(ChainNet::Matic)), Arc::default()),
             (Arc::new(POLYGON_SALES), Arc::default()),
+            (Arc::new(NftIndex::new(ChainNet::Matic)), Arc::default()),
         ];
         assert!(
             publish(&st, &url, &NftIndex::new(ChainNet::Matic))
@@ -13491,16 +14125,20 @@ mod supervisor {
         for (slot, end) in ends {
             match end {
                 chain_group::MemberEnd::Failed { error, tainted } => {
-                    assert_eq!(slot, 1, "the sales member: {error:#}");
+                    assert_eq!(slot, 0, "the sales member: {error:#}");
                     assert!(!tainted, "{error:#}");
                     assert!(chain_walk::admission_fence_held(&error), "{error:#}");
                     failed += 1;
                 }
-                chain_group::MemberEnd::Walked { .. } => assert_eq!(slot, 0),
+                chain_group::MemberEnd::Walked { .. } => assert_eq!(slot, 1),
                 _ => panic!("member {slot} neither walked nor met the fence"),
             }
         }
         assert_eq!(failed, 1);
+        // Guard range selection when the leader loses ownership mid-walk.
+        // The provider caps the 1,000-block request at 500. After the first
+        // member fails, NFT must lead the second window from its own commit.
+        assert_eq!(last_block(&db.pool, INDEXER_NFT).await, (s + 1_498) as i64);
         assert_eq!(lines().await, 0, "the failed window rolled back");
         held.commit().await.unwrap();
         // Out of step with the NFT walk now, the sales projection walks
@@ -14013,20 +14651,8 @@ mod supervisor {
         assert_eq!(
             budgets,
             vec![
-                (
-                    0,
-                    chain_walk::Budget {
-                        remaining: 0,
-                        first_window_used: true
-                    }
-                ),
-                (
-                    1,
-                    chain_walk::Budget {
-                        remaining: 3,
-                        first_window_used: true
-                    }
-                ),
+                (0, chain_walk::Budget::strict(0, 0)),
+                (1, chain_walk::Budget::strict(3, 0)),
             ],
             "three windows paid at two and one requests each"
         );
@@ -14047,10 +14673,7 @@ mod supervisor {
             &settings,
             &holdings[0],
             None,
-            chain_walk::Budget {
-                remaining: 0,
-                first_window_used: true,
-            },
+            chain_walk::Budget::strict(0, 0),
             None,
             &|_| {},
         )
@@ -14071,10 +14694,7 @@ mod supervisor {
             &settings,
             &holdings[1],
             None,
-            chain_walk::Budget {
-                remaining: 0,
-                first_window_used: true,
-            },
+            chain_walk::Budget::strict(0, 0),
             None,
             &|_| {},
         )
@@ -14094,10 +14714,7 @@ mod supervisor {
             &settings,
             &holdings[1],
             None,
-            chain_walk::Budget {
-                remaining: 3,
-                first_window_used: true,
-            },
+            chain_walk::Budget::strict(3, 0),
             None,
             &|_| {},
         )
@@ -14581,15 +15198,15 @@ mod supervisor {
             published(&db.pool, chain_walk::INDEXER_MANA, ChainNet::Matic)
         })
         .await;
-        let folded_at = || async {
-            cursor(&db.pool, chain_walk::INDEXER_MANA, ChainNet::Matic)
-                .await
-                .and_then(|c| c.folded_at)
-        };
-        let first = folded_at().await;
-        eventually("a second mana pass", || async { folded_at().await > first }).await;
-        let second = folded_at().await;
-        eventually("a third mana pass", || async { folded_at().await > second }).await;
+        for head in [101, 102] {
+            *mana_chain.head.lock() = head;
+            eventually("mana published the new head", || async {
+                cursor(&db.pool, chain_walk::INDEXER_MANA, ChainNet::Matic)
+                    .await
+                    .is_some_and(|c| c.folded_block == Some(head as i64 - 2))
+            })
+            .await;
+        }
         assert_eq!(
             trades_chain.requests.load(Ordering::SeqCst),
             0,
@@ -17753,10 +18370,7 @@ mod compare_sources_tests {
                 &settings,
                 &Arc::default(),
                 None,
-                chain_walk::Budget {
-                    remaining: 0,
-                    first_window_used: true,
-                },
+                chain_walk::Budget::strict(0, 0),
                 None,
                 &|_| {},
             )

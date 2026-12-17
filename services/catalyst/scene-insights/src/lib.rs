@@ -5,6 +5,7 @@
 //! - [`api`]: the signed routes under `/v1/realms/{realm}/scenes/{parcel}` (`logs` as a page or
 //!   an event stream, `executions`, `metrics`, `metrics/{metric}/series`), answering errors as
 //!   `{"error": reason}`, and `/health/*` on a listener of their own.
+//! - [`metrics`]: service telemetry exposed at `/metrics` on the probe listener.
 //! - [`auth`]: signed fetch with the `insights` scoped login only; the scene comes from the
 //!   signed path ([`scene::SceneTarget`]).
 //! - [`access`]: who may read a scene and how far (owners the retention, everyone else the
@@ -21,6 +22,7 @@ pub mod auth;
 pub mod config;
 pub mod cursor;
 pub mod error;
+pub mod metrics;
 pub mod queries;
 pub mod range;
 pub mod scene;

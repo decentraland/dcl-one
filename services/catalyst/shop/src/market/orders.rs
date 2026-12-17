@@ -1298,13 +1298,8 @@ fn legacy_where(f: &OrderFilters, now_ms: i64) -> Value {
     if let Some(v) = &f.token_id {
         w["tokenId"] = json!(v);
     }
-    match f.status.as_deref() {
-        Some("open") => {
-            w["status"] = json!("open");
-            w["and"] = readers::graph_unexpired("expiresAt", now_ms);
-        }
-        Some(s) => w["status"] = json!(s),
-        None => w["and"] = readers::graph_unexpired("expiresAt", now_ms),
+    if let Some(s) = &f.status {
+        w["status"] = json!(s);
     }
     if let Some(v) = &f.item_id {
         let composite = if v.contains('-') {
@@ -1317,7 +1312,10 @@ fn legacy_where(f: &OrderFilters, now_ms: i64) -> Value {
         };
         w["item"] = json!(composite);
     }
-    w
+    match f.status.as_deref() {
+        Some("open") | None => readers::graph_unexpired(w, "expiresAt", now_ms),
+        Some(_) => w,
+    }
 }
 
 fn legacy_order_by(sort_by: Option<OrderSortBy>) -> (&'static str, &'static str) {
@@ -2091,14 +2089,21 @@ mod tests {
         let w = legacy_where(&f, 61_500);
         assert_eq!(w, legacy_where(&f, 89_999));
         assert_ne!(w, legacy_where(&f, 90_000));
-        assert_eq!(w["nftAddress"], "0xabc");
-        assert_eq!(w["item"], "0xabc-12");
         assert_eq!(
-            w["and"][0]["or"],
-            json!([
-                {"expiresAt_gt":"60","expiresAt_lt":"100000000000"},
-                {"expiresAt_gt":"60000","expiresAt_gte":"100000000000"}
-            ])
+            w,
+            json!({ "and": [
+                { "nftAddress": "0xabc", "status": "open", "item": "0xabc-12" },
+                { "or": [
+                    { "expiresAt_gt": "60", "expiresAt_lt": "100000000000" },
+                    { "expiresAt_gt": "60000", "expiresAt_gte": "100000000000" },
+                ] },
+            ] })
+        );
+        let sold = parse_filters(&pairs(&[("status", "sold")])).unwrap();
+        assert_eq!(
+            legacy_where(&sold, 61_500),
+            json!({ "status": "sold" }),
+            "only an open or unfiltered status carries the expiry"
         );
         assert_eq!(legacy_order_by(f.sort_by), ("price", "asc"));
         let sql = trades_leg_sql(" AND u.signer = $3", None);

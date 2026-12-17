@@ -236,6 +236,7 @@
         "/library/ui/",
         "/library/web-core/",
         "/tooling/creators-e2e/",
+        "/tooling/ui-control-ceiling.json",
         "/tooling/ui-kit-ceiling.json",
         "/tooling/ui-token-floor.json"
       ]
@@ -288,6 +289,16 @@
         "/.github/actions/creator-hub-*/",
         "/tooling/creator-hub-ci.py",
         "/tooling/tests/test_creator_hub_ci.py"
+      ]
+    },
+    {
+      "id": "wearable-validator",
+      "description": "Wearable and emote rule book and its review job",
+      "owners": ["@decentraland/web-applications"],
+      "paths": [
+        "/library/wearable-validator/",
+        "/services/wearable-validator/",
+        "/.github/workflows/wearable-validator.yml"
       ]
     },
     {

@@ -214,6 +214,7 @@ export type PageToScene =
   | DmHistoryRequest
   | DmDeleteRequest
   | GetMutualFriendsRequest
+  | GetFriendCountRequest
   | GetSettingsRequest
   | SetSettingRequest
   | GetBindingsRequest
@@ -280,6 +281,7 @@ export type PageToScene =
   | ManageCommunityRequestRequest
   | UnbanCommunityMemberRequest
   | GetCommunityPostsRequest
+  | GetCommunityEventsRequest
   | CreateCommunityPostRequest
   | DeleteCommunityPostRequest
   | LikeCommunityPostRequest
@@ -326,6 +328,7 @@ export type PageToScene =
   | WorldPasswordResolveRequest
   | ItemPurchaseStateRequest
   | ShopRequestRefusedRequest
+  | GetItemCreatorRequest
   | EditorSceneRequest
   | EngineViewportRequest
   | InteractableAreaMessage
@@ -623,6 +626,20 @@ export interface MutualFriendsMessage {
   friends: { address: string; name: string; picture?: string }[]
 }
 
+/** How many friends `address` has (page → scene), answered by FriendCountMessage when the social
+ *  service tells: a service without the count answers nothing. */
+export interface GetFriendCountRequest {
+  kind: 'getFriendCount'
+  address: string
+}
+
+/** The friend count of `address` (scene → page): a whole number, zero or more. */
+export interface FriendCountMessage {
+  kind: 'friendCount'
+  address: string
+  total: number
+}
+
 /** A friend came online after startup (scene → page), for the "is online" toast. */
 export interface FriendOnlineMessage {
   kind: 'friendOnline'
@@ -729,6 +746,8 @@ export interface Badge {
   /** The latest reached tier's name, e.g. 'Bronze' — for the tier ring. */
   tier?: string
   image?: string
+  /** The 3D picture's textures, for an untiered badge (a tiered badge's are on its tiers). */
+  textures3d?: BadgeTextures3d
   /** Unix millis when the badge (or, for tiered badges, its latest tier) was unlocked. */
   unlockedAt?: number
   /** Not earned yet. Only your own passport lists these. */
@@ -737,6 +756,8 @@ export interface Badge {
   progress?: { done: number; target: number }
   /** Every tier in order, for tiered badges. */
   tiers?: BadgeTier[]
+  /** A tiered badge whose tiers come in a later copy of the profile: they are on their way. */
+  tiersPending?: boolean
 }
 
 export interface BadgeTier {
@@ -744,8 +765,17 @@ export interface BadgeTier {
   name: string
   description: string
   image?: string
+  textures3d?: BadgeTextures3d
   /** Unix millis when it was reached; absent while locked. */
   unlockedAt?: number
+}
+
+/** The badges service's `assets.3d`: the textures the passport lights and animates its big badge with. */
+export interface BadgeTextures3d {
+  baseColor: string
+  normal: string
+  /** Height (R), roughness (G) and metallic (B). */
+  hrm: string
 }
 
 /** The about-me field grid on the passport (all optional). */
@@ -811,6 +841,21 @@ export interface GetUserProfileRequest {
   extras?: boolean
   /** Optional for older HUDs. All replies to this read echo the same ID. */
   requestId?: number
+}
+
+/** Ask who created an on-chain wearable or emote, for the Backpack's info card. Answered with `itemCreator`. */
+export interface GetItemCreatorRequest {
+  kind: 'getItemCreator'
+  /** The item's urn, without a token id. */
+  urn: string
+}
+
+/** An item's creator's address, or null when the shop's catalogue has none (base and off-chain items) or the
+ *  lookup failed. */
+export interface ItemCreatorMessage {
+  kind: 'itemCreator'
+  urn: string
+  creator: string | null
 }
 
 /** A fetched user's passport (kept separate from the local `profile` message so it
@@ -925,6 +970,11 @@ export interface Emote {
    *  emotes have neither. */
   firstAcquiredAt?: number
   lastAcquiredAt?: number
+  /** How many copies the player owns, from the owned catalog. Base items have none. */
+  amount?: number
+  /** The issue number of the player's lowest-numbered copy of a Polygon collectible, which counts up to its
+   *  rarity's maximum supply. Base, off-chain and Ethereum items have none. */
+  minted?: number
   /** Marketplace deep link (…/shop/item/<contract>/<itemId>) — set only for on-chain collectibles;
    *  base emotes have no listing. Resolved scene-side (see resolveShopUrls). */
   shopUrl?: string
@@ -1085,6 +1135,8 @@ export interface PlayerPoseMessage {
 export interface RealmInfoMessage {
   kind: 'realmInfo'
   realm: string
+  /** The realm's address, which names a world even where its realm goes by another name. */
+  baseUrl?: string
   satelliteView: SatelliteView | null
   /** A scene preview's realm, which has no place to link to. */
   preview?: boolean
@@ -1223,6 +1275,8 @@ export interface PermissionRequestMessage {
   scene: string
   /** Realm url the request was made under — the value for a Realm-level "Always" grant. */
   realm: string
+  /** A portable experience asks: the engine applies no Realm-level rule to it. */
+  isPortable: boolean
   /** Extra context line (e.g. 'Jump to DCL Kickoff Challenge?'). */
   additional?: string
 }
@@ -2012,12 +2066,26 @@ export interface CommunityPostLikedMessage {
   ok: boolean
 }
 
-/** An upcoming event (right-hand sidebar). */
-export interface CommunityEvent {
+/** Read a page of the events a community holds that have not finished, live ones included (page →
+ *  scene → signed GET {events}/api/events?community_id=…, COMMUNITY_EVENTS_PAGE a page). */
+export interface GetCommunityEventsRequest {
+  kind: 'getCommunityEvents'
   id: string
-  name: string
-  thumbnail?: string
-  startsAt: number
+  /** 1-based. */
+  page: number
+}
+
+/** A page of a community's events (scene → page), each as the Events page holds it: with the
+ *  signed-in user's reminder and who is there now. */
+export interface CommunityEventsMessage {
+  kind: 'communityEvents'
+  id: string
+  page: number
+  events: EventData[]
+  /** Every event the list has. */
+  total: number
+  /** The read failed; `events` is empty. */
+  failed?: boolean
 }
 
 /** A page of the public photos taken at a community's places, newest first (page → scene → signed
@@ -2050,7 +2118,9 @@ export interface CommunityDetailMessage {
   kind: 'communityDetail'
   id: string
   places: CommunityPlace[]
-  events: CommunityEvent[]
+  /** The places could not be read: `places` is empty, and the card offers to read them again
+   *  instead of saying there are none. */
+  failed?: boolean
 }
 
 /** The failures of the card's Notifications toggle, each with its own text: the read of whether the
@@ -2244,7 +2314,7 @@ export interface SignedPlace {
   user_like?: boolean
   user_dislike?: boolean
   user_favorite?: boolean
-  user_count?: number
+  user_count?: number | null
   user_visits?: number
   updated_at?: string | null
   creator_address?: string | null
@@ -2425,6 +2495,11 @@ export interface Wearable {
   isSmart?: boolean
   /** Categories it hides when worn on the current body shape. */
   hides?: string[]
+  /** How many copies the player owns, from the owned catalog. Base items have none. */
+  amount?: number
+  /** The issue number of the player's lowest-numbered copy of a Polygon collectible, which counts up to its
+   *  rarity's maximum supply. Base, off-chain and Ethereum items have none. */
+  minted?: number
 }
 
 /** Currently-equipped wearables, resolved by urn independently of the (paginated) grid so every
@@ -3071,6 +3146,7 @@ export type SceneToPage =
   | FriendActionFailedMessage
   | FriendActionDoneMessage
   | MutualFriendsMessage
+  | FriendCountMessage
   | FriendOnlineMessage
   | DmUserStateMessage
   | DmHistoryMessage
@@ -3100,6 +3176,7 @@ export type SceneToPage =
   | NearbyMutesMessage
   | CommunityActionFailedMessage
   | CommunityPostsMessage
+  | CommunityEventsMessage
   | CommunityPostCreatedMessage
   | CommunityPostLikedMessage
   | CommunitySaveResultMessage
@@ -3162,6 +3239,7 @@ export type SceneToPage =
   | WorldPasswordWithdrawnMessage
   | ItemPurchaseRequestMessage
   | ShopRequestMessage
+  | ItemCreatorMessage
   | PlatformBanMessage
   | AutoGraphicsMessage
   | PlatformBanCheckedMessage
@@ -3287,7 +3365,7 @@ export interface DiscoverPlace {
   favorites?: number
   likes?: number
   dislikes?: number
-  user_count?: number
+  user_count?: number | null
   user_name?: string
   world?: boolean
   world_name?: string

@@ -445,6 +445,7 @@ async fn seed(pool: &PgPool) {
             outfit(2, vec![format!("{hat_urn}:99")]),
             outfit(3, vec![linked(2), format!("urn:decentraland:matic:collections-v2:{COFFEE}:7")]),
             outfit(4, vec![linked(3)]),
+            outfit(5, vec![TP_URN.into()]),
             outfit(6, vec![]),
         ] }),
         &[],
@@ -848,7 +849,7 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
             // upstream quirk: the walk stops at the item not owned and the
             // owned third-party item decides. Slot 4's NFT is not held.
             { "slot": 3, "outfit": { "wearables": [format!("{TP_URN}:matic:{TP_CONTRACT}:2")] } },
-            // A name owner keeps the extra slots.
+            // Slot 5 has no linked NFT. The owner's NAME unlocks slot 6.
             { "slot": 6, "outfit": { "wearables": [] } },
         ]),
         "{body}"
@@ -1097,8 +1098,9 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         json!({ "data": [{ "name": "TP", "description": "A provider", "urn": "urn:decentraland:matic:collections-thirdparty:tp" }] })
     );
 
-    // Profiles keep the v1 third-party items unchecked and the linked items
-    // whose NFT the mapping includes and the owner holds, after the others.
+    // Profiles keep the linked third-party items whose NFT the mapping
+    // includes and the owner holds, after the others; an item without its
+    // NFT is dropped.
     let hat = format!("urn:decentraland:matic:collections-v2:{COFFEE}:1");
     let linked = |token: u32| format!("{TP_URN}:matic:{TP_CONTRACT}:{token}");
     deploy(
@@ -1124,10 +1126,9 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         json!([
             "urn:decentraland:off-chain:base-avatars:eyes_00",
             format!("{hat}:11"),
-            TP_URN,
             linked(2)
         ]),
-        "the newest held token is appended (ENSURE_ERC_721); token 3 is mapped but not held, token 9 is not mapped: {body}"
+        "the newest held token is appended (ENSURE_ERC_721); token 3 is mapped but not held, token 9 is not mapped, the item without its NFT is dropped: {body}"
     );
 
     // An entity a remote list (`DENYLIST_URLS`) names is left out of the
@@ -1350,10 +1351,9 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         body["avatars"][0]["avatar"]["wearables"],
         json!([
             "urn:decentraland:off-chain:base-avatars:eyes_00",
-            format!("{hat}:11"),
-            TP_URN
+            format!("{hat}:11")
         ]),
-        "the v1 item needs no check: {body}"
+        "the profile omits third-party wearables when the ownership check fails: {body}"
     );
 
     let (status, body) = get(&state, &format!("/lambdas/users/{OWNER}/lands")).await;
@@ -1649,9 +1649,7 @@ async fn profile_routes_answer_as_lamb2_when_ownership_is_unavailable() {
 }
 
 async fn assert_lambdas_profile_dependency_failure(state: &SharedState, layer: &str) {
-    let recorder = crate::comms::metrics::prometheus_builder()
-        .unwrap()
-        .build_recorder();
+    let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
     let _recording = dcl_metrics::set_default_local_recorder(&recorder);
     let app = router(state.clone());
     for modified_since in [None, Some("Wed, 21 Oct 2015 07:28:00 GMT")] {
@@ -1703,6 +1701,103 @@ async fn assert_lambdas_profile_dependency_failure(state: &SharedState, layer: &
             "{rendered}"
         );
     }
+}
+
+#[tokio::test]
+async fn filtered_catalogue_pages_resume_across_a_reader_restart_and_first_publication() {
+    use super::catalogue::owning;
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    seed(&db.pool).await;
+    // The old mirror passes have no chain binding. Only Ethereum has published.
+    owning::own(&db.pool, "ethereum", 1, 100, 0).await;
+    let reader = || {
+        let mut settings = Settings::for_tests();
+        settings.market.indexes.collections_enabled = true;
+        settings.market.indexes.collections_owned = super::chain_walk::ChainNet::ALL.to_vec();
+        Arc::new(MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings,
+        ))
+    };
+    let path = "/lambdas/collections/wearables";
+    let filters = format!(
+        "collectionId=urn%3Adecentraland%3Aoff-chain%3Abase-avatars&collectionId=urn%3Adecentraland%3Amatic%3Acollections-v2%3A{COFFEE}&limit=1"
+    );
+    let start = format!("{path}?{filters}");
+    let state = reader();
+    let (status, first) = get(&state, &start).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["wearables"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        first["wearables"][0]["id"],
+        "urn:decentraland:off-chain:base-avatars:BaseFemale"
+    );
+    assert_eq!(
+        first["wearables"][0]["thumbnail"],
+        "http://localhost/content/contents/bafythumb"
+    );
+    assert_eq!(
+        first["pagination"]["next"],
+        format!("?{filters}&lastId=urn%3Adecentraland%3Aoff-chain%3Abase-avatars%3ABaseFemale")
+    );
+    let second_uri = format!("{path}{}", first["pagination"]["next"].as_str().unwrap());
+    let emotes = "/lambdas/collections/emotes?textSearch=Dance&limit=1";
+    drop(state);
+
+    let restarted = reader();
+    assert_eq!(get(&restarted, &start).await, (StatusCode::OK, first));
+    // The last base item alone cannot tell us whether to return a next link.
+    for uri in [second_uri.as_str(), emotes] {
+        let (code, body) = get(&restarted, uri).await;
+        assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {body}");
+        assert_eq!(body["source"], "collections-index", "{uri}: {body}");
+    }
+    owning::own(&db.pool, "matic", 137, 100, 0).await;
+    let (code, second) = get(&restarted, &second_uri).await;
+    assert_eq!(code, StatusCode::OK, "{second}");
+    assert_eq!(
+        second["wearables"][0]["id"],
+        "urn:decentraland:off-chain:base-avatars:eyes_00"
+    );
+    assert_eq!(
+        second["pagination"]["lastId"],
+        "urn:decentraland:off-chain:base-avatars:basefemale"
+    );
+    let third_uri = format!("{path}{}", second["pagination"]["next"].as_str().unwrap());
+    let (code, third) = get(&restarted, &third_uri).await;
+    assert_eq!(code, StatusCode::OK, "{third}");
+    assert_eq!(
+        third["wearables"][0]["id"],
+        format!("urn:decentraland:matic:collections-v2:{COFFEE}:1")
+    );
+    assert!(third["pagination"].get("next").is_none());
+    let (code, dance) = get(&restarted, emotes).await;
+    assert_eq!(code, StatusCode::OK, "{dance}");
+    assert_eq!(
+        dance["emotes"][0]["id"],
+        format!("urn:decentraland:matic:collections-v2:{COFFEE}:2")
+    );
+    assert_eq!(dance["filters"], json!({"textSearch": "dance"}));
+    assert_eq!(dance["pagination"], json!({"limit": 1}));
+
+    // A cached emote page must also respect a withdrawn publication.
+    owning::rewind(&db.pool, "matic").await;
+    assert_eq!(
+        get(&restarted, emotes).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    drop(restarted);
+    let rebuilding = reader();
+    assert_eq!(
+        get(&rebuilding, emotes).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    owning::own(&db.pool, "matic", 137, 101, 0).await;
+    assert_eq!(get(&rebuilding, emotes).await, (StatusCode::OK, dance));
+    db.drop().await;
 }
 
 #[tokio::test]

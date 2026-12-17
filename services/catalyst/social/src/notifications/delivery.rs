@@ -607,7 +607,7 @@ mod tests {
 mod pg_tests {
     use super::*;
     use crate::notifications::store::test_support::*;
-    use crate::notifications::store::{NewNotification, insert_notifications};
+    use crate::notifications::store::{NewNotification, insert_notifications_without_wake};
     use parking_lot::Mutex;
 
     struct Recorder {
@@ -693,7 +693,12 @@ mod pg_tests {
             .await
             .unwrap();
         let batch = vec![NewNotification::now(address.clone(), kind, metadata)];
-        assert_eq!(insert_notifications(pool, &batch).await.unwrap(), 1);
+        assert_eq!(
+            insert_notifications_without_wake(pool, &batch)
+                .await
+                .unwrap(),
+            1
+        );
         batch
     }
 
@@ -1458,7 +1463,12 @@ mod pg_tests {
             "bid_received",
             serde_json::json!({"title": "t"}),
         )];
-        assert_eq!(insert_notifications(&pool, &batch).await.unwrap(), 1);
+        assert_eq!(
+            insert_notifications_without_wake(&pool, &batch)
+                .await
+                .unwrap(),
+            1
+        );
         let in_app: bool =
             sqlx::query_scalar("SELECT in_app FROM social.notifications WHERE id = $1")
                 .bind(batch[0].id)

@@ -1,4 +1,4 @@
-import { getJSON, type QueryParams, type RequestOpts } from "./client";
+import { getJSON, getJSONWithState, type QueryParams, type RequestOpts } from "./client";
 import { noteCopy } from "../freshness/copyAsOf";
 import {
   PLACES_LIMIT,
@@ -25,7 +25,7 @@ export async function fetchPlaces(
   params: QueryParams = {},
   opts: RequestOpts = {},
 ): Promise<PlaceView[]> {
-  const env = await getJSON("/api/places", {
+  const { body: env, population } = await getJSONWithState("/api/places", {
     service: "places",
     ...opts,
     query: { limit: PLACES_LIMIT, ...params, ...(opts.query ?? {}) },
@@ -36,7 +36,7 @@ export async function fetchPlaces(
     parsed.success ? field(parsed.data, "data") : [],
     PlaceSchema,
     isRenderablePlace,
-    (row) => toPlaceView(normalizePlace(row)),
+    (row) => toPlaceView(normalizePlace(row, population)),
   );
 }
 
@@ -45,7 +45,7 @@ export async function fetchPlace(
   opts: RequestOpts = {},
 ): Promise<PlaceView | null> {
   if (!id) return null;
-  const env = await getJSON(`/api/places/${encodeURIComponent(id)}`, {
+  const { body: env, population } = await getJSONWithState(`/api/places/${encodeURIComponent(id)}`, {
     service: "places",
     ...opts,
   });
@@ -55,14 +55,14 @@ export async function fetchPlace(
     PlaceSchema,
     isRenderablePlace,
   );
-  return row ? toPlaceView(normalizePlace(row)) : null;
+  return row ? toPlaceView(normalizePlace(row, population)) : null;
 }
 
 export async function fetchWorlds(
   params: QueryParams = {},
   opts: RequestOpts = {},
 ): Promise<PlaceView[]> {
-  const env = await getJSON("/api/worlds", {
+  const { body: env, population } = await getJSONWithState("/api/worlds", {
     service: "places",
     ...opts,
     query: { limit: PLACES_LIMIT, ...params, ...(opts.query ?? {}) },
@@ -73,7 +73,7 @@ export async function fetchWorlds(
     listOf(parsed.success ? field(parsed.data, "data") : []).map(withParcels),
     PlaceSchema,
     isRenderablePlace,
-    (row) => toPlaceView(normalizePlace(row)),
+    (row) => toPlaceView(normalizePlace(row, population)),
   );
 }
 

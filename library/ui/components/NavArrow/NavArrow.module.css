@@ -51,6 +51,22 @@
     background: var(--dcl-transparencies-white-10);
   }
 
+  /* background=gold: 36px, its chevron 40px, Transparencies/Gold 40 (no token yet) under the pointer and while
+     pressed. These follow the viewport rules so they win over the white fills. */
+  .root[data-appearance='gold'] {
+    --nav-arrow-size: 36px;
+  }
+
+  @media (hover: hover) {
+    .root[data-appearance='gold']:enabled:hover {
+      background: #ffe38066;
+    }
+  }
+
+  .root[data-appearance='gold']:enabled:active {
+    background: #ffe38066;
+  }
+
   /* Figma's `disabled` state: the chevron in text/disabled, the same disabled glyph as CloseButton. */
   .root:disabled {
     color: var(--dcl-text-disabled);

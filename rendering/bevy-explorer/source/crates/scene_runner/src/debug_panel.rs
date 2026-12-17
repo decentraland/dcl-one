@@ -1,6 +1,10 @@
 use std::collections::HashSet;
 
-use bevy::{asset::RenderAssetUsages, prelude::*, render::render_resource::PrimitiveTopology};
+use bevy::{
+    asset::RenderAssetUsages,
+    prelude::*,
+    render::{mesh::ZeroScaleCull, render_resource::PrimitiveTopology},
+};
 use bevy_console::ConsoleCommand;
 use common::structs::PrimaryUser;
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
@@ -104,6 +108,7 @@ impl Plugin for SceneDebugPanelPlugin {
                     ("CRDT bytes from scene", "worker.crdt_bytes"),
                     ("CRDT bytes/s from scene", "bytesPerSecond"),
                     ("IPC responses from scene", "worker.ipc_responses"),
+                    ("Messages dropped", "worker.comms_msgs_dropped"),
                     #[cfg(not(target_arch = "wasm32"))]
                     ("Worker fetches started", "worker.fetch_started"),
                     #[cfg(not(target_arch = "wasm32"))]
@@ -153,6 +158,10 @@ impl Plugin for SceneDebugPanelPlugin {
                     ("Triangles in mesh bodies (all)", "allTriangles"),
                     ("Visible triangles", "triangles"),
                     ("Visible meshes (bodies)", "bodies"),
+                    (
+                        "Visible meshes not drawn: scaled to zero",
+                        "zeroScaleBodies",
+                    ),
                     ("Unique geometries", "geometries"),
                     ("Visible unique geometries", "visibleGeometries"),
                     ("Unique materials", "materials"),
@@ -422,7 +431,9 @@ fn scene_state(
         "world": position.map(|p| p.to_array()), "relative": position.map(|p| (p-base).to_array()), "tick": scene.tick_number,
         "history": history, "engines": engines,
         "bytesPerSecond": scene.crdt_bytes_per_second.map(f64::round),
-        "worker": scene.resource_counters.as_ref().map(|c| json!({"crdt_bytes": c.crdt_bytes, "ipc_responses": c.ipc_responses})),
+        "worker": scene.resource_counters.as_ref().map(|c| json!({
+            "crdt_bytes": c.crdt_bytes, "ipc_responses": c.ipc_responses, "comms_msgs_dropped": c.comms_msgs_dropped,
+        })),
     });
     #[cfg(not(target_arch = "wasm32"))]
     let report = {
@@ -517,6 +528,7 @@ fn scene_content(
         &Mesh3d,
         Option<&MeshMaterial3d<SceneMaterial>>,
         &InheritedVisibility,
+        ZeroScaleCull,
     )>,
     meshes: Res<Assets<Mesh>>,
     materials: Res<Assets<SceneMaterial>>,
@@ -566,12 +578,15 @@ fn scene_content(
     }
     let mut visible_geometry = HashSet::new();
     let mut visible_materials = HashSet::new();
-    let (mut all_bodies, mut visible_bodies) = (0, 0);
+    let (mut all_bodies, mut visible_bodies, mut zero_scale_bodies) = (0, 0, 0);
     let (mut all_triangles, mut visible_triangles) =
         (TriangleTotal::default(), TriangleTotal::default());
-    for (container, mesh, material, visible) in &drawables {
+    for (container, mesh, material, visible, cull) in &drawables {
         if container.root != root {
             continue;
+        }
+        if visible.get() && cull.culled() {
+            zero_scale_bodies += 1;
         }
         all_bodies += 1;
         let loaded = meshes.get(mesh.id());
@@ -610,7 +625,7 @@ fn scene_content(
         }
     }
     input.reply_ok(json!({"entities": scene.live_scene_entities().count(), "bodies": visible_bodies, "triangles": visible_triangles.display(),
-        "allBodies": all_bodies, "allTriangles": all_triangles.display(),
+        "allBodies": all_bodies, "allTriangles": all_triangles.display(), "zeroScaleBodies": zero_scale_bodies,
         "geometries": geometry.len(), "visibleGeometries": visible_geometry.len(), "materials": material_ids.len(),
         "visibleMaterials": visible_materials.len(), "textures": textures.len(),
         "colliders": colliders.map_or(0, SceneColliderData::collider_count),
@@ -822,6 +837,7 @@ mod tests {
         renderer_context::{FROZEN_BLOCK, STARTUP_TICKS},
         update_world::gltf_container::GLTF_LOADING,
     };
+    use bevy::render::mesh::{skinning::SkinnedMesh, RenderZeroScaleMesh};
     use bevy_console::{ConsoleCommandEntered, ConsoleResponder};
     use common::structs::OutOfWorld;
     use common::sync::MutexExt;
@@ -920,6 +936,68 @@ mod tests {
                 urn: None,
             },
         );
+    }
+
+    /// The check that the lists of what each view draws leave a mesh out by.
+    #[test]
+    fn scene_content_counts_the_meshes_left_out_for_a_zero_scale() {
+        let mut app = scene_state_app();
+        app.add_plugins(TransformPlugin)
+            .insert_resource(Assets::<Mesh>::default())
+            .insert_resource(Assets::<SceneMaterial>::default())
+            .add_console_command::<SceneContent, _>(scene_content);
+        app.world_mut()
+            .spawn((PrimaryUser::default(), Transform::default()));
+        let root = loading_scene(&mut app, 1);
+        let world = app.world_mut();
+        world.entity_mut(root).insert(Transform::default());
+        let mesh = |world: &mut World, parent, scale| {
+            world
+                .spawn((
+                    Mesh3d::default(),
+                    InheritedVisibility::VISIBLE,
+                    Transform::from_scale(scale),
+                    ChildOf(parent),
+                    ContainerEntity {
+                        container: root,
+                        root,
+                        container_id: SceneEntityId::ROOT,
+                    },
+                ))
+                .id()
+        };
+        let shown = mesh(world, root, Vec3::ONE);
+        let flat = mesh(world, root, Vec3::new(1.0, 1.0, 0.0));
+        let zero = mesh(world, root, Vec3::ZERO);
+        let below = mesh(world, zero, Vec3::ONE);
+        let marked = mesh(world, root, Vec3::ZERO);
+        world.entity_mut(marked).insert(RenderZeroScaleMesh);
+        let skinned = mesh(world, root, Vec3::ZERO);
+        world.entity_mut(skinned).insert(SkinnedMesh::default());
+        app.update();
+
+        let content = read(&mut app, "/current_scene_content");
+        assert_eq!(
+            (&content["bodies"], &content["zeroScaleBodies"]),
+            (&json!(6), &json!(2))
+        );
+
+        let world = app.world_mut();
+        let mut culls = world.query::<(Entity, ZeroScaleCull)>();
+        let drawn = [shown, flat, zero, below, marked, skinned]
+            .map(|entity| ZeroScaleCull::drawn_entity(culls.get(world, entity)).is_some());
+        assert_eq!(drawn, [true, true, false, false, true, true]);
+
+        // a mesh taken from a pool is drawn, and left out again once it is back
+        for (scale, drawn) in [(Vec3::ONE, true), (Vec3::ZERO, false)] {
+            app.world_mut().get_mut::<Transform>(zero).unwrap().scale = scale;
+            app.update();
+            let world = app.world_mut();
+            for entity in [zero, below] {
+                let found = ZeroScaleCull::drawn_entity(culls.get(world, entity));
+                assert_eq!(found.is_some(), drawn);
+            }
+        }
     }
 
     #[test]
@@ -1221,6 +1299,25 @@ mod tests {
         assert_eq!(scenes_in_reach(Vec3::new(15.8, 0.0, -8.0)), json!(2));
         // above the 20 m a scene of one parcel is drawn to
         assert_eq!(scenes_in_reach(Vec3::new(8.0, 30.0, -8.0)), json!(0));
+    }
+
+    #[test]
+    fn scene_state_reports_the_scenes_dropped_binary_messages() {
+        let mut app = scene_state_app();
+        app.world_mut()
+            .spawn((PrimaryUser::default(), GlobalTransform::IDENTITY));
+        let root = loading_scene(&mut app, 1);
+        app.world_mut()
+            .get_mut::<RendererSceneContext>(root)
+            .unwrap()
+            .resource_counters = Some(dcl_types::SceneResourceCounters {
+            comms_msgs_dropped: 3,
+            ..default()
+        });
+        assert_eq!(
+            read_scene_state(&mut app)["worker"]["comms_msgs_dropped"],
+            json!(3)
+        );
     }
 
     #[test]

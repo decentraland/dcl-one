@@ -432,11 +432,15 @@ export async function hasApproval(opts: { contractAddress: string; chainId: Chai
   })) as boolean;
 }
 
-export async function ensureApproval(opts: { provider: Eip1193Provider; review: ReviewToken; contractAddress: string; chainId: ChainId; wait?: WaitOptions }): Promise<string | null> {
+/**
+ * Lets a marketplace move the owner's tokens of one contract: `operator`, the one an offer was signed for, or the newest,
+ * where a new listing is signed.
+ */
+export async function ensureApproval(opts: { provider: Eip1193Provider; review: ReviewToken; contractAddress: string; chainId: ChainId; operator?: ContractData; wait?: WaitOptions }): Promise<string | null> {
   const owner = await walletAccount(opts.provider);
-  const marketplace = latestOffChainMarketplace(opts.chainId);
-  if (await hasApproval({ contractAddress: opts.contractAddress, chainId: opts.chainId, owner, operator: marketplace.address })) return null;
-  const data = encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [marketplace.address, true] });
+  const operator = (opts.operator ?? latestOffChainMarketplace(opts.chainId)).address;
+  if (await hasApproval({ contractAddress: opts.contractAddress, chainId: opts.chainId, owner, operator })) return null;
+  const data = encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [operator, true] });
   const hash = isPolygon(opts.chainId)
     ? await sendMetaTransaction({ review: opts.review, provider: opts.provider, contract: collectionV2(opts.chainId, opts.contractAddress), kind: "collection", functionData: data })
     : await sendCall(opts.provider, { review: opts.review,
@@ -444,7 +448,7 @@ export async function ensureApproval(opts: { provider: Eip1193Provider; review: 
         to: opts.contractAddress,
         abi: ERC721_ABI,
         functionName: "setApprovalForAll",
-        args: [marketplace.address, true],
+        args: [operator, true],
       });
   return waitForReceipt(opts.chainId, hash, "The approval", opts.wait);
 }
@@ -483,7 +487,8 @@ function tradeMarketplace(trade: Trade): ContractData {
   return found;
 }
 
-export async function cancelTrade(opts: { provider: Eip1193Provider; review: ReviewToken; trade: Trade; mode?: CancelMode; wait?: WaitOptions }): Promise<string> {
+/** `onPosted`: the relay was handed the signed cancellation, which may land whatever it answers. */
+export async function cancelTrade(opts: { provider: Eip1193Provider; review: ReviewToken; trade: Trade; mode?: CancelMode; wait?: WaitOptions; onPosted?: () => void }): Promise<string> {
   const { provider, trade, mode = "auto" } = opts;
   const signer = await walletAccount(provider);
   if (signer !== trade.signer.toLowerCase()) throw new Error("Only the account that signed this can cancel it.");
@@ -492,7 +497,11 @@ export async function cancelTrade(opts: { provider: Eip1193Provider; review: Rev
   if (isPolygon(trade.chainId) && mode !== "direct") {
     try {
       const data = encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args });
-      const hash = await sendMetaTransaction({ review: opts.review, provider, contract: marketplace, kind: "offchain", functionData: data });
+      const fetchImpl: typeof fetch = (...request) => {
+        opts.onPosted?.();
+        return fetch(...request);
+      };
+      const hash = await sendMetaTransaction({ review: opts.review, provider, contract: marketplace, kind: "offchain", functionData: data, fetchImpl });
       return await waitForReceipt(trade.chainId, hash, "The cancellation", opts.wait);
     } catch (e) {
       if (declined(e)) throw e;

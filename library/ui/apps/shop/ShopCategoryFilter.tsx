@@ -115,7 +115,7 @@ export function ShopCategoryFilter({
               aria-pressed={browsing}
               onClick={() => onCategory(browsing ? 'all' : top.key)}
             >
-              {top.key === 'names' ? <MaskIcon src={namesIcon} size={20} /> : null}
+              {top.key === 'names' ? <ShopCategoryNamesIcon /> : null}
               <span className={styles.fs_label}>{t(top.labelKey)}</span>
             </button>
           )
@@ -252,7 +252,6 @@ export function ShopFilterSection(
         title: string
         open: boolean
         onToggle: () => void
-        summary?: string
         testId?: string
         children: ReactNode
       }
@@ -264,7 +263,7 @@ export function ShopFilterSection(
   const id = useId()
   // FilterSection takes the props as they are, leaving `variant` aside.
   if (props.variant === 'filterSection') return <FilterSection {...props} />
-  const { title, open, onToggle, summary, testId, children } = props
+  const { title, open, onToggle, testId, children } = props
   return (
     <section className={styles.filter_section}>
       <button
@@ -286,7 +285,6 @@ export function ShopFilterSection(
           }
         />
       </button>
-      {!open && summary ? <p className={styles.filter_summary}>{summary}</p> : null}
       <div
         id={id}
         inert={!open || undefined}
@@ -335,6 +333,11 @@ export function ShopRarityFilter({
     </div>
   )
 }
+/** The NAMEs row's "@", which also stands for a NAME with no picture. */
+export function ShopCategoryNamesIcon() {
+  return <MaskIcon src={namesIcon} size={20} />
+}
+
 /** The Lands row's 20px navbar/places, for another LAND row (My Items'): its pin inset in the box as the design's. */
 export function ShopCategoryLandsIcon() {
   return (

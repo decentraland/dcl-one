@@ -17430,6 +17430,13 @@ CREATE TABLE shop.coupon_state (
     CONSTRAINT coupon_state_uses_nonneg CHECK (uses >= 0)
 );
 
+-- The last unsuccessful refresh is scheduling data. A failed chain read
+-- must never advance coupon_state.checked_at or create a synthetic state.
+CREATE TABLE shop.coupon_refresh_failure (
+    coupon_id uuid PRIMARY KEY REFERENCES shop.coupons(id) ON DELETE CASCADE,
+    attempted_at timestamp(3) without time zone NOT NULL
+);
+
 -- The favorite-discount producer (shop::coupons::favorites): when it started
 -- (coupons that took effect earlier are never announced) and each coupon's
 -- announcement state. Workload: one row per coupon, written by the one leased
@@ -17526,7 +17533,9 @@ CREATE TABLE shop.fed_seen_nonces (
     expires_at bigint NOT NULL,
     PRIMARY KEY (signer, nonce)
 );
--- The `market-fed-nonce-sweep` job: DELETE ... WHERE expires_at < $1.
+-- The `market-fed-nonce-sweep` handler uses this index every five minutes to
+-- select expires_at < $1 oldest first, skipping locked rows. Each pass
+-- deletes up to 100 batches of 1,000. The primary key serves replay checks.
 CREATE INDEX fed_seen_nonces_expires_idx ON shop.fed_seen_nonces (expires_at);
 
 -- ── checkout: the settlement ledgers (src/shop/checkout; from `economy`) ────
@@ -17589,6 +17598,10 @@ CREATE UNIQUE INDEX broker_purchases_idempotency_key_uidx
 CREATE UNIQUE INDEX broker_purchases_trade_sig_uidx
     ON shop.broker_purchases (trade_hashed_signature)
     WHERE trade_hashed_signature IS NOT NULL AND status NOT IN ('reverted', 'error');
+-- Recognize a broker executor by the buy transaction before attributing a sale.
+CREATE INDEX broker_activity_released_idx ON shop.broker_purchases USING gin(released_tx_hashes)
+    WHERE released_tx_hashes IS NOT NULL;
+CREATE INDEX broker_activity_buy_idx ON shop.broker_purchases(chain_id,tx_hash) WHERE tx_hash IS NOT NULL;
 -- The reconciler's bounded due set: WHERE status IN (...) ORDER BY id LIMIT 100.
 CREATE INDEX broker_purchases_unsettled_idx
     ON shop.broker_purchases (id) WHERE status IN ('sent', 'bought', 'forwarding');

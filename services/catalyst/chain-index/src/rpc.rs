@@ -29,6 +29,12 @@ const REFUSALS: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
 );
 pub const FAMILIES: &[dcl_metrics::Descriptor] = &[SENDS.descriptor, REFUSALS.descriptor];
 
+/// Count rejected log coverage separately from transport failures. The
+/// response reached the caller, which alone knows the accepted range.
+pub fn invalid_land_log_coverage() {
+    REFUSALS.handle(["land_log_coverage"]).increment(1);
+}
+
 /// One supervisor's holds on its configured endpoints. No request sleeps
 /// here. The supervisor delays new passes while current reads finish.
 #[derive(Default)]
@@ -402,6 +408,13 @@ impl<'a> Rpc<'a> {
     }
 
     pub async fn finalized_header(&self) -> Result<BlockHeader, RpcError> {
+        Ok(self.finalized_header_with_parent().await?.0)
+    }
+
+    /// Finalized header and its optional parent link for adjacent-height checks.
+    pub async fn finalized_header_with_parent(
+        &self,
+    ) -> Result<(BlockHeader, Option<String>), RpcError> {
         let v = self
             .call("eth_getBlockByNumber", json!(["finalized", false]))
             .await?;
@@ -425,15 +438,29 @@ impl<'a> Rpc<'a> {
             .and_then(hex_to_i64)
             .filter(|t| *t >= 0)
             .ok_or_else(|| RpcError::Rpc("invalid finalized timestamp".into()))?;
-        Ok(BlockHeader {
-            number,
-            hash,
-            timestamp,
-        })
+        Ok((
+            BlockHeader {
+                number,
+                hash,
+                timestamp,
+            },
+            block
+                .get("parentHash")
+                .map(|v| v.as_str().unwrap_or_default().to_owned()),
+        ))
     }
 
     /// `eth_getBlockByNumber` without transactions: the hash and time of one block.
     pub async fn block_header(&self, number: u64) -> Result<BlockHeader, RpcError> {
+        Ok(self.block_header_with_parent(number).await?.0)
+    }
+
+    /// The numbered header plus its parent link, when supplied. Callers
+    /// consulting adjacent heights can reject contradictory fork evidence.
+    pub async fn block_header_with_parent(
+        &self,
+        number: u64,
+    ) -> Result<(BlockHeader, Option<String>), RpcError> {
         // A numbered header has no log-range hints to recover from an HTTP
         // error. In particular a 503 with a null body must remain retryable.
         let v = self
@@ -484,11 +511,16 @@ impl<'a> Rpc<'a> {
             .and_then(Value::as_str)
             .and_then(hex_to_i64);
         match (hash, timestamp) {
-            (Some(hash), Some(timestamp)) => Ok(BlockHeader {
-                number,
-                hash,
-                timestamp,
-            }),
+            (Some(hash), Some(timestamp)) => Ok((
+                BlockHeader {
+                    number,
+                    hash,
+                    timestamp,
+                },
+                block
+                    .get("parentHash")
+                    .map(|v| v.as_str().unwrap_or_default().to_owned()),
+            )),
             _ => Err(RpcError::Rpc(format!(
                 "eth_getBlockByNumber {number}: no hash or timestamp"
             ))),

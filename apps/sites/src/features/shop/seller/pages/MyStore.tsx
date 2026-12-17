@@ -3,27 +3,28 @@
 //       ui3/src/marketplace/pages/{MkAccountCollectionsSection,MkOnSaleOnRentAccountSections}.tsx
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 import { useQuery } from "@tanstack/react-query";
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 
-import { Button, EmptyState } from "@dcl/one-ui";
+import { Button, Chip, EmptyState, Table } from "@dcl/one-ui";
+import { StoreDelta } from "@dcl/one-ui/apps/shop/store";
 import { formatMana, parseManaWei, type ManaWei } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { EnsureQueryClient, formatDate, LoadFailure, Loading, ManaAmount, shortAddr } from "../../market/components/kit";
+import { EnsureQueryClient, formatDate, LoadFailure, Loading, ManaAmount } from "../../market/components/kit";
 import { useMarketplace, useMarketplaceAccess, useMyStoreAccess, useShopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { fetchOpenOrderById } from "@shop/market/lib/api";
+import { AccountCell } from "../../components/AccountName";
 import CreatorSales from "../components/CreatorSales";
 import ImportListings from "../components/ImportListings";
-import { IssueForm } from "../components/IssueModal";
-import { PrimaryListForm } from "../components/PrimaryListModal";
+import { IssueModal } from "../components/IssueModal";
+import { PrimaryListModal } from "../components/PrimaryListModal";
 import { periodRange, useStore, useStoreStats, type StorePeriod } from "../hooks";
 import { ShopSignInPanel } from "./SellerSignIn";
 import StoreDashboard from "./StoreDashboard";
 import type { PublishableItem } from "@shop/market/collections";
 import { fetchSalesPage } from "@shop/market/sales";
-import type { Delta } from "@shop/market/storeMetrics";
 import type { StoreCollection, StoreItem, StoreStats } from "@shop/market/storeStats";
 
 const PERIODS: { key: StorePeriod; label: string }[] = [
@@ -37,31 +38,20 @@ function mana(wei: bigint) {
   return <ManaAmount wei={wei as ManaWei} />;
 }
 
-function DeltaTag({ delta }: { delta: Delta | null }) {
-  if (!delta) return null;
-  if (delta.pct === null) return delta.current > 0 ? <span className="mk-badge" data-testid="store-delta">new</span> : null;
-  const rounded = Math.round(delta.pct);
-  return (
-    <span className="mk-badge" data-testid="store-delta">
-      {rounded === 0 ? "flat" : `${rounded > 0 ? "+" : ""}${rounded}%`}
-    </span>
-  );
-}
-
-export function StoreTiles({ stats, trend }: { stats: StoreStats; trend: ReturnType<typeof useStoreStats>["trend"] }) {
+export function StoreTiles({ stats, trend, period }: { stats: StoreStats; trend: ReturnType<typeof useStoreStats>["trend"]; period: StorePeriod }) {
   return (
     <div className="mk-stats" aria-label="Store summary">
       <div className="mk-stat" data-testid="store-tile-sold">
         <span className="mk-stat__label">Sold</span>
         <span className="mk-stat__value">
-          {stats.sold.toLocaleString("en-US")} <DeltaTag delta={trend.sold} />
+          {stats.sold.toLocaleString("en-US")} <StoreDelta delta={trend.sold} period={period} />
         </span>
         <span className="mk-stat__foot">{stats.sold === 0 ? "No sales in this period" : `${stats.mints} from your store · ${stats.resales} resales`}</span>
       </div>
       <div className="mk-stat" data-testid="store-tile-earnings">
         <span className="mk-stat__label">Earnings</span>
         <span className="mk-stat__value">
-          {mana(stats.earningsWei)} <DeltaTag delta={trend.earnings} />
+          {mana(stats.earningsWei)} <StoreDelta delta={trend.earnings} period={period} />
         </span>
         <span className="mk-stat__foot">{stats.partial ? "Estimate: the period has more sales than were read" : "Paid to you in MANA"}</span>
       </div>
@@ -103,93 +93,85 @@ function itemState(item: StoreItem) {
   }
 }
 
-function CollectionRows({ collection, catalogue }: { collection: StoreCollection; catalogue: PublishableItem[] }) {
-  const [open, setOpen] = useState(false);
+/** An open collection's items, under its row. */
+function CollectionItems({ collection, catalogue }: { collection: StoreCollection; catalogue: PublishableItem[] }) {
   const [action, setAction] = useState<{ kind: "list" | "issue"; key: string } | null>(null);
   const itemFor = (key: string) => catalogue.find((i) => `${i.contractAddress.toLowerCase()}-${i.blockchainItemId}` === key);
   return (
-    <Fragment>
-      <tr data-testid="store-collection">
-        <td>
-          <button type="button" className="mk-link" aria-expanded={open} onClick={() => setOpen(!open)}>
-            {collection.name}
-          </button>
-          {collection.exhausted ? <span className="mk-badge"> sold out</span> : null}
-        </td>
-        <td className="mk-num">{collection.items.length}</td>
-        <td className="mk-num">{collection.listed}</td>
-        <td className="mk-num">{collection.sold}</td>
-        <td className="mk-num">{mana(collection.earningsWei)}</td>
-        <td className="mk-num">
-          {collection.claimed.toLocaleString("en-US")} / {collection.runTotal.toLocaleString("en-US")}
-        </td>
-      </tr>
-      {open
-        ? collection.items.map((item) => {
-            const publishable = itemFor(item.key);
-            const acting = action?.key === item.key ? action.kind : null;
-            return (
-              <tr key={item.key} data-testid="store-item">
-                <td colSpan={6}>
-                  <div className="mk-row">
-                    <div className="mk-row__main">
-                      <Link className="mk-link" to={shopPath("itemDetail", { contractAddress: collection.contractAddress, itemId: item.itemId })}>
-                        {item.name}
-                      </Link>
-                      <span className="mk-row__sub" data-testid="store-item-state">
-                        {itemState(item)} · {item.sold} sold · {item.left.toLocaleString("en-US")} left
-                      </span>
-                    </div>
-                    <div className="mk-row__actions">
-                      {publishable && item.state === "unlisted" && acting !== "list" ? (
-                        <Button size="sm" onClick={() => setAction({ kind: "list", key: item.key })}>
-                          Put on sale
-                        </Button>
-                      ) : null}
-                      {item.state === "classic" ? (
-                        <a className="mk-link" href="#store-import">
-                          Move into the Shop
-                        </a>
-                      ) : null}
-                      {publishable && item.left > 0 && acting !== "issue" ? (
-                        <Button size="sm" variant="secondary" onClick={() => setAction({ kind: "issue", key: item.key })}>
-                          Issue copies
-                        </Button>
-                      ) : null}
-                    </div>
-                    {publishable && acting === "list" ? <PrimaryListForm item={publishable} onClose={() => setAction(null)} /> : null}
-                    {publishable && acting === "issue" ? <IssueForm item={publishable} onClose={() => setAction(null)} /> : null}
-                  </div>
-                </td>
-              </tr>
-            );
-          })
-        : null}
-    </Fragment>
+    <ul className="mk-store-items" aria-label={collection.name}>
+      {collection.items.map((item) => {
+        const publishable = itemFor(item.key);
+        const acting = action?.key === item.key ? action.kind : null;
+        return (
+          <li key={item.key} className="mk-row" data-testid="store-item">
+            <div className="mk-row__main">
+              <Link className="mk-link" to={shopPath("itemDetail", { contractAddress: collection.contractAddress, itemId: item.itemId })}>
+                {item.name}
+              </Link>
+              <span className="mk-row__sub" data-testid="store-item-state">
+                {itemState(item)} · {item.sold} sold · {item.left.toLocaleString("en-US")} left
+              </span>
+            </div>
+            <div className="mk-row__actions">
+              {publishable && item.state === "unlisted" && acting !== "list" ? (
+                <Button size="sm" onClick={() => setAction({ kind: "list", key: item.key })}>
+                  Put on sale
+                </Button>
+              ) : null}
+              {item.state === "classic" ? (
+                <a className="mk-link" href="#store-import">
+                  Move into the Shop
+                </a>
+              ) : null}
+              {publishable && item.left > 0 && acting !== "issue" ? (
+                <Button size="sm" variant="secondary" onClick={() => setAction({ kind: "issue", key: item.key })}>
+                  Issue copies
+                </Button>
+              ) : null}
+            </div>
+            {publishable && acting === "list" ? <PrimaryListModal item={publishable} onClose={() => setAction(null)} /> : null}
+            {publishable && acting === "issue" ? <IssueModal item={publishable} onClose={() => setAction(null)} /> : null}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
 export function CollectionsTable({ stats, catalogue }: { stats: StoreStats; catalogue: PublishableItem[] }) {
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  const toggle = (address: string) => setOpen((now) => new Set(now.has(address) ? [...now].filter((a) => a !== address) : [...now, address]));
   if (stats.collections.length === 0)
     return <EmptyState appearance="shop" titleAs="h2" variant="inline" title="No collections yet" subtitle="Publish a collection in the Builder to sell it here." data-testid="shop-empty" />;
   return (
-    <table className="mk-table" aria-label="Collections">
-      <thead>
-        <tr>
-          <th>Collection</th>
-          <th className="mk-num">Items</th>
-          <th className="mk-num">Listed</th>
-          <th className="mk-num">Sold</th>
-          <th className="mk-num">Earned</th>
-          <th className="mk-num">Claimed</th>
-        </tr>
-      </thead>
-      <tbody>
-        {stats.collections.map((c) => (
-          <CollectionRows key={c.contractAddress} collection={c} catalogue={catalogue} />
-        ))}
-      </tbody>
-    </table>
+    <Table
+      label="Collections"
+      minWidth={560}
+      columns={[
+        {
+          id: "name",
+          header: "Collection",
+          rowHeader: true,
+          cell: (c) => (
+            <span data-testid="store-collection">
+              <Button variant="inline" aria-expanded={open.has(c.contractAddress)} onClick={() => toggle(c.contractAddress)}>
+                {c.name}
+              </Button>
+              {c.exhausted ? <span className="mk-badge"> sold out</span> : null}
+            </span>
+          ),
+        },
+        { id: "items", header: "Items", align: "end", cell: (c) => c.items.length },
+        { id: "listed", header: "Listed", align: "end", cell: (c) => c.listed },
+        { id: "sold", header: "Sold", align: "end", cell: (c) => c.sold },
+        { id: "earned", header: "Earned", align: "end", cell: (c) => mana(c.earningsWei) },
+        { id: "claimed", header: "Claimed", align: "end", cell: (c) => `${c.claimed.toLocaleString("en-US")} / ${c.runTotal.toLocaleString("en-US")}` },
+      ]}
+      rows={stats.collections}
+      rowKey={(c) => c.contractAddress}
+      rowDetail={(c) => (open.has(c.contractAddress) ? <CollectionItems collection={c} catalogue={catalogue} /> : null)}
+      empty={null}
+    />
   );
 }
 
@@ -209,26 +191,19 @@ export function SalesHistory({ address }: { address: string }) {
         <EmptyState appearance="shop" titleAs="h2" variant="inline" title="No sales in this period yet." data-testid="shop-empty" />
       ) : (
         <>
-          <table className="mk-table">
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Kind</th>
-                <th>Buyer</th>
-                <th className="mk-num">Price</th>
-              </tr>
-            </thead>
-            <tbody>
-              {query.data.rows.map((row) => (
-                <tr key={row.id} data-testid="store-sale-row">
-                  <td>{formatDate(row.timestamp)}</td>
-                  <td>{row.type === "mint" ? "New copy" : row.type === "bid" ? "Accepted bid" : "Resale"}</td>
-                  <td>{shortAddr(row.buyer)}</td>
-                  <td className="mk-num">{mana((parseManaWei(row.price) ?? 0n) as bigint)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <Table
+            label="Recent sales"
+            minWidth={440}
+            columns={[
+              { id: "date", header: "Date", cell: (row) => <span data-testid="store-sale-row">{formatDate(row.timestamp)}</span> },
+              { id: "kind", header: "Kind", cell: (row) => (row.type === "mint" ? "New copy" : row.type === "bid" ? "Accepted bid" : "Resale") },
+              { id: "buyer", header: "Buyer", cell: (row) => <AccountCell address={row.buyer} /> },
+              { id: "price", header: "Price", align: "end", cell: (row) => mana((parseManaWei(row.price) ?? 0n) as bigint) },
+            ]}
+            rows={query.data.rows}
+            rowKey={(row) => row.id}
+            empty={null}
+          />
           <div className="mk-actions">
             <Button size="sm" variant="outline" disabled={page === 0} onClick={() => setPage(page - 1)}>
               Previous
@@ -278,9 +253,7 @@ export function MyStoreView({ address }: { address: string }) {
       </div>
       <div className="mk-tabs" role="group" aria-label="Period">
         {PERIODS.map((p) => (
-          <button key={p.key} type="button" className="mk-tab" aria-pressed={period === p.key} aria-current={period === p.key ? "page" : undefined} onClick={() => setPeriod(p.key)}>
-            {p.label}
-          </button>
+          <Chip key={p.key} variant="filter" labelStyle="plain" label={p.label} selected={period === p.key} onClick={() => setPeriod(p.key)} />
         ))}
       </div>
       {data.needsSigner ? (
@@ -293,7 +266,7 @@ export function MyStoreView({ address }: { address: string }) {
         <LoadFailure error={data.error} what="Your store" onRetry={data.refetch} />
       ) : data.stats ? (
         <>
-          <StoreTiles stats={data.stats} trend={data.trend} />
+          <StoreTiles stats={data.stats} trend={data.trend} period={period} />
           {data.stats.unattributed > 0 ? <p className="mk-hint">{data.stats.unattributed} sales are in collections not listed below (resales of other creators' items, or unpublished collections).</p> : null}
           {/* The rows come from the merged catalogue; writes resolve against the Builder's items alone, on its chain. */}
           <CollectionsTable stats={data.stats} catalogue={data.builderCatalogue ?? []} />

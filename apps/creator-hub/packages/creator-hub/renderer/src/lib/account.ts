@@ -29,9 +29,10 @@ export class Account {
 }
 
 export const getMbsFromAccountHoldings = (accountHoldings: AccountHoldings) => {
-  const manaMbs = Math.trunc(accountHoldings.ownedMana / 2000) * 100;
   const landMbs = accountHoldings.ownedLands * 100;
   const nameMbs = accountHoldings.ownedNames * 100;
+  // The display balance can round up just below a 2,000 MANA threshold.
+  const manaMbs = Math.max(0, accountHoldings.spaceAllowance - landMbs - nameMbs);
 
   return {
     manaMbs,

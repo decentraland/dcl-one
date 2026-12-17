@@ -5,22 +5,35 @@ import '@dcl/one-ui/foundations/colors/colors.css'
 import '@dcl/one-ui/foundations/spacing/spacing.css'
 import '@dcl/one-ui/foundations/layout/layout.css'
 import { SHOP_PREVIEW_INPUT, type ShopPreviewEvent, type ShopPreviewHand, type ShopPreviewInput, type ShopPreviewState } from '@dcl/one-ui/apps/shop/purchasePreview'
+import type { ShopPurchaseStep } from '@dcl/one-ui/apps/shop/ui'
 import { createShopOverlay } from '../../shell/shop/overlay'
 import type { ShopPreviewLink } from '../../shell/shop/purchaseAvatar'
 
 document.documentElement.style.setProperty('--ui-scale', '1')
 document.head.append(Object.assign(document.createElement('style'), { textContent: '*,*::before,*::after{animation:none!important;transition:none!important}' }))
 
-type Probe = { appPresses: number; pressedOn: string | null; playing: boolean | null; hands: ShopPreviewHand[]; wheelKept: boolean | null; closes: number }
+type Probe = {
+  appPresses: number
+  pressedOn: string | null
+  playing: boolean | null
+  /** The window the app was last asked to draw the avatar in. */
+  opened: { x: number; y: number; width: number; height: number } | null
+  hands: ShopPreviewHand[]
+  wheelKept: boolean | null
+  closes: number
+}
 const probe = window as unknown as Probe & {
   renderPurchase: (kind: 'hat' | 'emote') => void
   showMethod: (name?: string) => void
+  /** Any other step, in the same dialog. */
+  showStep: (view: ShopPurchaseStep) => void
   /** The app's answer for the avatar last asked for: a passport taking the stage is `failed`, its avatar back `ready`. */
   answer: (state: 'ready' | 'failed') => void
 }
 probe.appPresses = 0
 probe.pressedOn = null
 probe.playing = null
+probe.opened = null
 probe.hands = []
 probe.wheelKept = null
 probe.closes = 0
@@ -48,6 +61,7 @@ const link: ShopPreviewLink = {
     }
     if (event.open == null) return
     probe.playing = event.open.playing
+    probe.opened = event.open.rect
     const id = event.open.id
     asked = id
     setTimeout(() => listeners.forEach((listener) => listener({ type: 'bevy-app:shop-preview', v: 1, id, state: 'ready' })))
@@ -69,6 +83,7 @@ probe.renderPurchase = (kind) => {
       { step: 'method', items: [{ ...item, name: name ?? item.name }], credits: { price: 13, balance: 82, pays: true }, mana: { price: 25n * 10n ** 18n, balance: 318n * 10n ** 18n, pays: true } },
       { onClose: () => {}, onPay: () => {} }
     )
+  probe.showStep = (view) => ui.show(view, { onClose: () => {} })
   // The page under the dialog, added after it opened so it is not made inert: only the dialog keeps a press off it.
   const app = Object.assign(document.createElement('button'), { id: 'app', textContent: 'app' })
   app.style.cssText = 'position:fixed;inset:0;z-index:0'

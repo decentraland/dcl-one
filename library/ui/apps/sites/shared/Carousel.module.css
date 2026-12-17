@@ -3,8 +3,6 @@
   position: relative;
   width: 100%;
   overflow: hidden;
-  touch-action: pan-y;
-  cursor: grab;
   --carousel-slide-width: calc(100% - var(--dcl-space-32));
   --carousel-gap: var(--dcl-space-32);
 }
@@ -32,6 +30,10 @@
 }
 .track[data-animated='true'] {
   transition: transform 0.4s ease;
+}
+.carousel[data-dragging] {
+  touch-action: pan-y;
+  cursor: grab;
 }
 .carousel[data-dragging='true'] {
   cursor: grabbing;
@@ -151,7 +153,7 @@
   .active {
     opacity: 1;
     transform: scale(1);
-    box-shadow: 0 2px 8px 8px rgba(255, 255, 255, 0.15);
+    box-shadow: var(--carousel-active-shadow, 0 2px 8px 8px rgba(255, 255, 255, 0.15));
   }
 
   .peekStart,

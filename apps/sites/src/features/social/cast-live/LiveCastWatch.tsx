@@ -124,7 +124,9 @@ export default function LiveCastWatch({
   const { identity } = useAuth();
   const [pickedParcel, setPickedParcel] = useState<string>();
   const chosenParcel = parcel ?? (scenes?.length === 1 ? scenes[0].base : pickedParcel);
-  const [session, setSession] = useState<CastSession | null>(null);
+  const [active, setActive] = useState<{ session: CastSession; isolated: boolean } | null>(null);
+  const session = active?.session ?? null;
+  const isolated = active?.isolated ?? false;
   const sessionRef = useRef<CastSession | null>(null);
   const aborter = useRef<AbortController | null>(null);
   // The identities of this page's connections: the people count leaves them out.
@@ -144,7 +146,7 @@ export default function LiveCastWatch({
       setPlaceName(fallbackPlaceName(location));
       setPickedParcel(undefined);
       setJoinedPlace(null);
-      setSession(null);
+      setActive(null);
       own.current.clear();
     }
     codecJoins.current = CODEC_REJOINS;
@@ -193,7 +195,10 @@ export default function LiveCastWatch({
     const earlier = sessionRef.current;
     own.current.add(joined.session.identity());
     sessionRef.current = joined.session;
-    setSession(joined.session);
+    setActive({
+      session: joined.session,
+      isolated: joined.credentials.isolated ?? joined.credentials.roomId.startsWith("cast-view:"),
+    });
     void earlier?.disconnect();
     return { roomId: joined.credentials.roomId };
   }, [identity, location, chosenParcel]);
@@ -203,7 +208,7 @@ export default function LiveCastWatch({
     aborter.current?.abort();
     const s = sessionRef.current;
     sessionRef.current = null;
-    setSession(null);
+    setActive(null);
     void s?.disconnect();
   }, []);
 
@@ -215,7 +220,7 @@ export default function LiveCastWatch({
         if (sessionRef.current !== session) return;
         aborter.current?.abort();
         sessionRef.current = null;
-        setSession(null);
+        setActive(null);
         onLost(reason);
       });
     },
@@ -250,6 +255,7 @@ export default function LiveCastWatch({
   const live = useMemo<WatchLive>(
     () => ({
       join,
+      isolated,
       chooseScene: scenes && scenes.length > 1 && !chosenParcel
         ? { scenes, onChoose: setPickedParcel }
         : undefined,
@@ -261,7 +267,7 @@ export default function LiveCastWatch({
       audioBlocked,
       enableAudio: () => void session?.startAudio(),
     }),
-    [join, leave, bindLost, tracks, stage, session, audioBlocked, signal, scenes, chosenParcel],
+    [join, leave, bindLost, tracks, stage, session, isolated, audioBlocked, signal, scenes, chosenParcel],
   );
 
   const watch: WatchResult = {

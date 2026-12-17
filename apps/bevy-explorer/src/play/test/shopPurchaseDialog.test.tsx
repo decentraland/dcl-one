@@ -2,7 +2,7 @@
 // (shell/shop/overlay): what each step says and offers, and where the keyboard goes.
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
-import { ShopConfirm, ShopPurchaseDialog, type ShopPurchaseStep } from '@dcl/one-ui/apps/shop/ui'
+import { ShopConfirm, ShopPurchaseDialog, shopStepLeave, type ShopPurchaseStep } from '@dcl/one-ui/apps/shop/ui'
 import { ARM_MS } from '@dcl/one-ui/apps/hud/design'
 import { createShopOverlay } from '../shell/shop/overlay'
 import { createTopUpOverlay } from '../shell/credits/overlay'
@@ -359,6 +359,19 @@ describe('the purchase dialog', () => {
     expect(h.onSignIn).toHaveBeenCalled()
   })
 
+  it('draws the design’s illustration above Sign in to buy, Purchase in progress and the Error modal, hidden from screen readers', () => {
+    const drawn = (title: string) =>
+      screen.getByRole('dialog', { name: title }).querySelector<HTMLImageElement>('[aria-hidden="true"] > img')?.getAttribute('src') ?? ''
+    show({ step: 'signIn' })
+    expect(drawn('Sign in to buy')).toMatch(/illustration-sign-in\.png$/)
+    cleanup()
+    show({ step: 'pending' })
+    expect(drawn('Purchase in progress')).toMatch(/illustration-pending\.png$/)
+    cleanup()
+    show({ step: 'failed', message: 'You declined the signature.', retry: true })
+    expect(drawn('Oops! Something went wrong')).toMatch(/illustration-error-cross\.png$/)
+  })
+
   describe('Buy Item with its payment options', () => {
     const MANA = 10n ** 18n
     const credits = { price: 500, balance: 700, pays: true }
@@ -379,7 +392,7 @@ describe('the purchase dialog', () => {
       expect(within(screen.getByRole('group', { name: 'Golden Armor' })).queryByText('Price')).toBeNull()
       expect(screen.getByRole('radiogroup', { name: 'Payment method' })).toBeInTheDocument()
       expect(option(/^Credits/)).toBe('CreditsCredits Balance:700500')
-      expect(option(/^MANA/)).toBe('MANAMANA Balance:7,0005,0001 Credit = 10 MANA')
+      expect(option(/^MANA/)).toBe('MANAMANA Balance:7,0005,000')
       // A single item has no total under its options.
       expect(dialog.textContent).not.toContain('Total:')
       expect(box(/^Credits/).checked).toBe(true)
@@ -454,7 +467,7 @@ describe('the purchase dialog', () => {
         expect(box(/^Credits/).checked).toBe(true)
         expect(box(/^MANA/).checked).toBe(true)
         expect(option(/^Credits/)).toBe('CreditsCredits Balance:2020')
-        expect(option(/^MANA/)).toBe('MANAMANA Balance:3,4003001 Credit = 10 MANA')
+        expect(option(/^MANA/)).toBe('MANAMANA Balance:3,400300')
         arm()
         fireEvent.click(buy())
         expect(h.onPay).toHaveBeenCalledWith('split')
@@ -482,7 +495,7 @@ describe('the purchase dialog', () => {
         fireEvent.click(box(/^MANA/))
         fireEvent.click(box(/^Credits/))
         expect(box(/^MANA/).checked).toBe(true)
-        expect(option(/^MANA/)).toBe('MANAMANA Balance:3,4005001 Credit = 10 MANA')
+        expect(option(/^MANA/)).toBe('MANAMANA Balance:3,400500')
         fireEvent.click(buy())
         expect(h.onPay).toHaveBeenCalledWith('mana')
       })
@@ -565,7 +578,7 @@ describe('the purchase dialog', () => {
       vi.useFakeTimers()
       const h = show({ step: 'method', items: [item], credits, mana: { ...mana, balance: 3n * MANA, pays: false } })
       expect(box(/^MANA/).disabled).toBe(true)
-      expect(option(/^MANA/)).toBe('MANAMANA Balance:35,0001 Credit = 10 MANA')
+      expect(option(/^MANA/)).toBe('MANAMANA Balance:35,000')
       expect(box(/^Credits/).checked).toBe(true)
       arm()
       fireEvent.click(buy())
@@ -739,6 +752,20 @@ describe('the purchase dialog', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
       expect(h.onAuthorize).toHaveBeenCalledTimes(1)
     })
+
+    it('with nothing it could send again (the relay off), says why and offers CLOSE alone', () => {
+      const message = "Fee-free transactions aren't available right now, so nothing was sent and your purchase hasn't been submitted."
+      const h = show({ ...view, state: 'failed', retry: false, message })
+      expect(screen.getByRole('alert').textContent).toBe(message)
+      const buttons = within(screen.getByRole('dialog', { name: 'Authorize MANA' })).getAllByRole('button')
+      expect(buttons.map((b) => b.textContent)).toEqual(['Close'])
+      fireEvent.click(buttons[0]!)
+      expect(h.onClose).toHaveBeenCalledTimes(1)
+      expect(h.onAuthorize).not.toHaveBeenCalled()
+      // The step's way out is named the same where it is read for the wallet's prompt over it.
+      expect(shopStepLeave({ step: 'authorize', retry: false })).toBe('Close')
+      expect(shopStepLeave({ step: 'authorize' })).toBe('Cancel')
+    })
   })
 
   describe('a purchase still being confirmed', () => {
@@ -780,6 +807,12 @@ describe('the purchase dialog', () => {
     })
   })
 })
+
+/** The shell dialog's scrim and stage, the page around the panel a press outside lands on. */
+function shellLayers(): [HTMLElement, HTMLElement] {
+  const scrim = document.querySelector<HTMLElement>('dialog [aria-hidden="true"]')!
+  return [scrim, scrim.nextElementSibling as HTMLElement]
+}
 
 describe('the purchase dialog over the app', () => {
   afterEach(() => {
@@ -846,11 +879,13 @@ describe('the purchase dialog over the app', () => {
     const ui = createShopOverlay(vi.fn())
     const onClose = vi.fn()
     await act(async () => ui.show({ step: 'insufficient', items: [item], balance: 0, need: 20 }, { onClose, onBuyCredits: vi.fn() }))
-    fireEvent.pointerDown(screen.getByRole('dialog'))
-    fireEvent.click(screen.getByRole('dialog'))
+    // Inside the shell's dialog, the panel is a named group
+    const dialog = screen.getByRole('group', { name: 'Insufficient Funds' })
+    fireEvent.pointerDown(dialog)
+    fireEvent.click(dialog)
     expect(onClose).not.toHaveBeenCalled()
-    const dialog = screen.getByRole('dialog')
     const stage = dialog.parentElement as HTMLElement
+    expect(shellLayers()[1]).toBe(stage)
     // A drag between the dialog and the page, either way, clicks their common parent (the stage), but isn't outside
     fireEvent.pointerDown(dialog)
     fireEvent.pointerUp(stage)
@@ -873,9 +908,11 @@ describe('the purchase dialog over the app', () => {
     const ui = createShopOverlay(vi.fn())
     const onClose = vi.fn()
     await act(async () => ui.show({ step: 'processing', balance: 20 }, { onClose }))
-    fireEvent.pointerDown(screen.getByRole('dialog').parentElement as HTMLElement)
-    fireEvent.pointerUp(screen.getByRole('dialog').parentElement as HTMLElement)
-    fireEvent.click(screen.getByRole('dialog').parentElement as HTMLElement)
+    for (const layer of shellLayers()) {
+      fireEvent.pointerDown(layer)
+      fireEvent.pointerUp(layer)
+      fireEvent.click(layer)
+    }
     expect(onClose).not.toHaveBeenCalled()
   })
 
@@ -883,15 +920,14 @@ describe('the purchase dialog over the app', () => {
     const ui = createTopUpOverlay(vi.fn())
     const onClose = vi.fn()
     await act(async () => ui.show({ step: 'creating', pack: { id: 'pack_5', usd: 5.99, credits: 40, artUrl: 'https://img.test/pack5.webp' } }, { onClose }))
-    const overlay = document.querySelector<HTMLElement>('[tabindex="-1"]')!
-    // The scrim and the stage, in the layers a window through the dialog is cut from.
-    for (const layer of overlay.querySelector('[data-shell-dialog-layers]')!.children) {
+    const layers = shellLayers()
+    for (const layer of layers) {
       fireEvent.pointerDown(layer)
       fireEvent.pointerUp(layer)
       fireEvent.click(layer)
     }
     expect(onClose).not.toHaveBeenCalled()
-    fireEvent.keyDown(overlay, { key: 'Escape' })
+    fireEvent.keyDown(layers[1], { key: 'Escape' })
     expect(onClose).toHaveBeenCalledOnce()
   })
 
@@ -959,6 +995,23 @@ describe('the purchase dialog over the app', () => {
     expect(document.activeElement?.textContent).toBe('Cancel')
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('takes Authorize MANA to CLOSE alone when nothing could go again, the focus on CLOSE, and Escape there closes it', async () => {
+    const ui = createShopOverlay(vi.fn())
+    const onClose = vi.fn()
+    const onAuthorize = vi.fn()
+    const step = { step: 'authorize' as const, venue: 'the Marketplace', network: 'Polygon', required: 10n ** 18n }
+    await act(async () => ui.show({ ...step, state: 'waiting' }, { onClose, onAuthorize }))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancel' }))
+    const message = "Fee-free transactions aren't available right now, so nothing was sent and your purchase hasn't been submitted."
+    await act(async () => ui.show({ ...step, state: 'failed', retry: false, message }, { onClose, onAuthorize }))
+    const close = screen.getByRole('button', { name: 'Close' })
+    expect(within(screen.getByRole('dialog')).getAllByRole('button')).toEqual([close])
+    expect(document.activeElement).toBe(close)
+    fireEvent.keyDown(close, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(onAuthorize).not.toHaveBeenCalled()
   })
 
   it('keeps Tab within the dialog', async () => {

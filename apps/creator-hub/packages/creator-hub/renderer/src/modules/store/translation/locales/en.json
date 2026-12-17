@@ -115,11 +115,24 @@
       "open": "AI Assistant",
       "detached_message": "The assistant is open in a separate window.",
       "detached_dock": "Bring it back here",
-      "new_chat": "New chat",
+      "new_chat": "New Chat",
       "placeholder": "Ask Assistant",
+      "quick_actions": {
+        "title": "Quick actions",
+        "turn_on": "Turn on the AI assistant in Settings → AI to plan your game or write social media posts.",
+        "plan_game": {
+          "label": "Plan Game",
+          "prompt": "Help me plan my game and write its design doc (GDD). Don't build anything yet. Ask me any missing info, one question at a time.\n- The idea, in my own words:\n- What the player does most of the time:\n- Goal, and how you win or lose:\n- Solo or with others:\n- The feeling I want:\n- Who it's for:\n- Games like it:"
+        },
+        "social_posts": {
+          "label": "Promote Game",
+          "prompt": "Make social media posts for my scene using the promote-scene skill. Write the posts first, and ask me before making images or video.\n- Who it's for, and where they hang out online:\n- Games or films it's like (say if posts can name them):\n- Already published or coming soon? (date):\n- Event to promote? (day and time, UTC):\n- Keep secret (ending, twist, solution):"
+        }
+      },
       "send": "Send",
       "stop": "Stop",
       "thinking": "Thinking…",
+      "open_file_failed": "Couldn't open this file. It may not be in the scene.",
       "empty": "Hi there! I'm here to help. Ask questions about your scene, get help with scripting, or tell me what you'd like to build or change. I can inspect your scene and write the code needed to bring your ideas to life.",
       "billing_title": "About AI usage",
       "billing": "Using the AI Assistant consumes tokens from your connected account. Keep an eye on your account usage.",
@@ -661,7 +674,7 @@
       "current": "Current"
     },
     "app_settings": {
-      "title": "App Preferences",
+      "title": "Settings",
       "tabs": {
         "scenes": {
           "label": "SCENES"
@@ -829,7 +842,7 @@
         "applying": "Applying updates.",
         "dont_close": "Please don't close the app.",
         "auto_restart": "Creator Hub will auto-restart after the update.",
-        "downloading": "Downloading... {progress}%",
+        "downloading_title": "Downloading updates",
         "install": "Install now",
         "installing": "Installing…",
         "update": "Update now",
@@ -946,6 +959,12 @@
       "updating_sdk_skills": "Installing the latest AI skills...",
       "sdk_skills_updated": "AI skills are up to date",
       "sdk_skills_update_failed": "Could not install the AI skills",
+      "updating_smart_items": "Updating smart items...",
+      "smart_items_updated": "{count, plural, one {# smart item was} other {# smart items were}} updated",
+      "smart_items_partly_updated": "{count, plural, one {# smart item was} other {# smart items were}} updated, and {failed, plural, one {# could not be downloaded. It is still on its old version} other {# could not be downloaded. They are still on their old version}}.",
+      "smart_items_up_to_date": "The smart items in this scene are already up to date.",
+      "smart_items_update_failed": "Could not update the smart items. Nothing in your scene changed.",
+      "smart_items_half_updated": "The smart item update failed partway, and some of their files may have changed. Use Undo, or delete those items and add them again.",
       "installing_dependencies": "Installing dependencies...",
       "installing_dependencies_failed": "Failed installing dependencies",
       "invalid_scenes_folder": "Invalid Scenes Folder. Please configure a valid Scenes Folder in Settings before creating a scene.",
@@ -993,6 +1012,12 @@
     },
     "new_dependency_version": {
       "title": "New dependencies version detected",
+      "actions": {
+        "update": "Update"
+      }
+    },
+    "outdated_smart_items": {
+      "title": "{count, plural, one {# smart item in this scene is} other {# smart items in this scene are}} outdated.",
       "actions": {
         "update": "Update"
       }

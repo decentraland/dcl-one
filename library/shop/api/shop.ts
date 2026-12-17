@@ -140,7 +140,6 @@ export function createShopClient(options: ShopApiOptions | ShopApi) {
       removePick: <T = unknown>(id: string, itemId: string, o?: Opts) => get<T>(E.deleteListPick, { params: { id, itemId }, ...o }),
       grantAccess: <T = unknown>(id: string, body: unknown, o?: Opts) => get<T>(E.grantListAccess, { params: { id }, body, ...o }),
       revokeAccess: <T = unknown>(id: string, body: unknown, o?: Opts) => get<T>(E.revokeListAccess, { params: { id }, body, ...o }),
-      itemPicks: <T = unknown>(itemId: string, query?: Q, o?: Opts) => get<T>(E.itemPicks, { params: { itemId }, query, ...o }),
       itemPickStats: <T = unknown>(itemId: string, query?: Q, o?: Opts) => get<T>(E.itemPickStats, { params: { itemId }, query, ...o }),
       picksStats: <T = PicksStatsEnvelope>(query?: Q, o?: Opts) => get<T>(E.picksStats, { query, ...o }),
       pickUnpick: <T = PickUnpickEnvelope>(itemId: string, body: unknown, o?: Opts) => get<T>(E.pickUnpick, { params: { itemId }, body, ...o }),

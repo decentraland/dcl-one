@@ -102,20 +102,31 @@
   align-items: center;
   gap: var(--dcl-space-8);
   min-width: 0;
+  max-width: 100%;
   color: var(--dcl-system-blue-light-1);
   text-decoration: none;
 }
 
-.userName {
-  overflow: hidden;
+.userText {
+  display: inline-flex;
+  min-width: 0;
   font-size: var(--dcl-font-size-body-md-strong);
   font-weight: 600;
   line-height: 1.5;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.user:hover .userName {
+.userName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* What tells an unclaimed name from another account's: a long name is cut before it. */
+.userTag {
+  flex: none;
+}
+
+.user:hover .userText {
   text-decoration: underline;
 }
 
@@ -174,6 +185,27 @@
 .header[data-sales],
 .row[data-kind="sale"] {
   grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+/* A LAND's rentals, inside a panel that is already the block. */
+.rentals {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--dcl-space-12);
+}
+
+/* A price and what it is for, kept together. */
+.priceFor {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.per {
+  color: var(--dcl-text-secondary);
+  font-size: var(--dcl-font-size-body-sm);
+  font-weight: 400;
 }
 
 /* The sale's accounts: the seller on desktop, "seller → buyer" on a phone. */
@@ -301,6 +333,12 @@
     min-width: 0;
   }
 
+  /* Two long names give way together, so neither is left as its first letter. */
+  .row[data-kind="sale"] .parties > .mobileOnly:last-child {
+    display: flex;
+    min-width: 0;
+  }
+
   /* Figma's general/arrow-right sits in a 16px slot but draws its 24px glyph unscaled, so the glyph keeps its 24px
      size and overhangs the slot by 4px a side. */
   .row[data-kind="sale"] .parties > svg {
@@ -311,8 +349,10 @@
     color: var(--dcl-text-primary);
   }
 
-  /* The offers tab keeps the listings' phone height (Figma 689px), its empty state centred in it across the full width. */
-  .activity[data-tab="offers"] {
+  /* The offers tab, and an empty listings or owners tab, keep the listings' phone height (Figma 689px), the empty state
+     centred in it across the full width. */
+  .activity[data-tab="offers"],
+  .activity:has(.empty) {
     min-height: 689px;
   }
 

@@ -502,6 +502,7 @@ impl Credits {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+        crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
         Ok(StudioGrant {
             credit_id: ledger_id.to_string(),
             studio_name,

@@ -10,7 +10,7 @@ use bevy::{
         graph::{AnimationMask, AnimationNodeType},
         RepeatAnimation,
     },
-    app::PropagateStop,
+    app::{Propagate, PropagateSet, PropagateStop},
     asset::LoadState,
     ecs::{
         schedule::ScheduleConfigs,
@@ -18,11 +18,12 @@ use bevy::{
     },
     gltf::Gltf,
     math::Vec3Swizzles,
+    pbr::NotShadowCaster,
     platform::collections::{HashMap, HashSet},
     prelude::*,
     render::{
         mesh::{skinning::SkinnedMesh, MeshTag},
-        view::DynamicSkinnedMeshBounds,
+        view::{DynamicSkinnedMeshBounds, RenderLayers},
     },
     scene::InstanceId,
 };
@@ -43,7 +44,7 @@ use common::{
         EmoteLifecycle, EmoteLifecycleEvent, EmoteLifecycleSource, EmoteMask, ForeignAvatar,
         MoveKind, OneShotAudio, PlayerEmoteTriggered, PlayerModifiers, PrimaryUser, Rolloff,
         SceneDrivenAnim, SceneDrivenAnimationFeedback, SceneDrivenAnimationFeedbackState,
-        EMOTE_TRANSITION_SECONDS,
+        EMOTE_TRANSITION_SECONDS, PRIMARY_AVATAR_LIGHT_LAYER, PRIMARY_AVATAR_LIGHT_LAYER_INDEX,
     },
     util::TryPushChildrenEx,
 };
@@ -63,6 +64,8 @@ use scene_runner::{
     permissions::Permission,
 };
 
+#[cfg(feature = "explorer")]
+use crate::foreign_dynamics::RemoteGait;
 use crate::{
     material_cache::{bounds_bits, PropMatKey},
     process_avatar, upload_cpu_mesh, AvatarDefinition, AvatarRenderDefinition, AvatarShape,
@@ -316,6 +319,7 @@ impl Plugin for AvatarAnimationPlugin {
             )
                 .in_set(SceneSets::PostLoop),
         );
+        app.add_systems(Update, local_prop_layer_system());
         #[cfg(feature = "explorer")]
         {
             app.add_systems(
@@ -565,11 +569,21 @@ fn handle_trigger_emotes(
 // one-shot can carry its resolved duration and a loop is known. A start goes out on first appearance
 // (or a switch to a different urn); a looping emote also sends an explicit stop when it ends —
 // one-shots end on the receiver's own timer (and the Pulse server's), so they need no stop.
+//
+// A scene emote from a scene served by a local dev server names its scene and file by their paths
+// on this machine: its start goes out only once `SendLocalFilePaths` allows it, asked for each
+// start, and its stop only if its start went out. While it waits, the emote it replaced is
+// stopped.
 #[cfg(feature = "explorer")]
 fn broadcast_emote(
-    q: Query<(&ActiveEmote, &MaskedEmote), With<PrimaryUser>>,
+    mut commands: Commands,
+    q: Query<(Entity, &ActiveEmote, &MaskedEmote, Option<&LocalSceneEmote>), With<PrimaryUser>>,
     emotes: CollectibleManager<Emote>,
     transports: Query<&Transport>,
+    live_scenes: Res<scene_runner::initialize_scene::LiveScenes>,
+    scenes: Query<&scene_runner::renderer_context::RendererSceneContext>,
+    // a start, and when it was asked for
+    mut perms: Permission<(comms::Emote, f64)>,
     // the emote we last announced a start for
     mut last: Local<Option<EmotePlayback>>,
     mut count: Local<u32>,
@@ -577,6 +591,7 @@ fn broadcast_emote(
     mut senders: Local<Vec<RpcEventSender>>,
     mut subscribe_events: EventReader<RpcCallEvent>,
 ) {
+    const TY: common::structs::PermissionType = common::structs::PermissionType::SendLocalFilePaths;
     // gather any event receivers
     for sender in subscribe_events.read().filter_map(|ev| match &ev.call {
         RpcCall::SubscribePlayerExpression { sender } => Some(sender),
@@ -592,18 +607,52 @@ fn broadcast_emote(
     // clip loads, which is also where `repeat` gets `default_repeat` folded in). Gating on it means
     // we never announce a start with a stale `repeat`/`duration` — an emote that never resolves is
     // simply never sent. A finished one-shot has ended.
-    let current = q.single().ok().and_then(|(active, masked)| {
+    let player = q.single().ok();
+    let current = player.and_then(|(_, active, masked, _)| {
         playing(active, masked)
             .filter(|playback| !playback.finished && playback.duration_ms.is_some())
             .cloned()
     });
 
+    let asked = player.and_then(|(_, _, _, local_emote)| local_emote);
+    let mut local_emote = asked.cloned();
     let prev = last.take();
+    // whether the start of `prev` went out
+    let prev_sent = local_emote
+        .as_ref()
+        .is_none_or(|local_emote| local_emote.sent);
+    // the start of an emote that has ended does not go out when it is allowed
+    if current.is_none() {
+        local_emote = None;
+    }
+    // a question whose scene has gone is withdrawn: its emote has ended with it
+    perms.withdraw_gone_scenes(TY);
     match (&prev, &current) {
         // New emote, or a switch to a different urn or mask: announce the start.
         (p, Some(emote))
             if p.as_ref().map(|p| (&p.urn, p.mask)) != Some((&emote.urn, emote.mask)) =>
         {
+            let local = local_scene_of(&emote.urn);
+            let ask = local
+                .map(|scene| live_scenes.scenes.get(scene).copied())
+                .filter(|scene| {
+                    scene
+                        .and_then(|scene| scenes.get(scene).ok())
+                        .is_none_or(|ctx| ctx.asks_to_send_local_file_paths())
+                });
+            if ask.is_some() {
+                // nothing replaces the emote on the wire while the start waits: stop it
+                if let Some(p) = p.as_ref().filter(|_| prev_sent) {
+                    *count += 1;
+                    announce_stop(
+                        &transports,
+                        emotes.source_urn(&p.urn),
+                        *count,
+                        &time,
+                        p.mask,
+                    );
+                }
+            }
             *count += 1;
             let urn = emotes.source_urn(&emote.urn);
             debug!("sending emote start: {urn} {} {:?}", *count, emote.mask);
@@ -614,52 +663,143 @@ fn broadcast_emote(
             } else {
                 emote.duration_ms
             };
-            broadcast(
-                transports.iter(),
-                BroadcastTarget::PULSE,
-                false,
-                comms::Emote {
-                    urn: urn.to_owned(),
-                    incremental_id: *count,
-                    timestamp: time.elapsed_secs_f64(),
-                    duration_ms,
-                    stopping: false,
-                    mask: emote.mask,
-                },
-            );
-            senders.retain(|sender| {
-                let _ = sender.send(format!("{{ \"expressionId\": \"{urn}\" }}"));
-                !sender.is_closed()
+            let start = comms::Emote {
+                urn: urn.to_owned(),
+                incremental_id: *count,
+                timestamp: time.elapsed_secs_f64(),
+                duration_ms,
+                stopping: false,
+                mask: emote.mask,
+            };
+            local_emote = local.map(|_| LocalSceneEmote {
+                urn: emote.urn.as_str().to_owned(),
+                id: *count,
+                sent: ask.is_none(),
             });
+            match ask {
+                // asked before draining, so that an answer the stored rules give at once sends it
+                // this frame; one whose scene is not live is not asked, and does not go out
+                Some(scene) => {
+                    if let Some(scene) = scene {
+                        let asked_at = time.elapsed_secs_f64();
+                        perms.check(TY, scene, (start, asked_at), None, true);
+                    }
+                }
+                None => announce_start(&transports, &mut senders, start),
+            }
         }
         // A looping emote ended: send an explicit stop. One-shots end on the receiver's own timer
         // (and the Pulse server's), so they need no stop and fall through to the `_` arm, except
         // one too long for Pulse, which goes out durationless like a loop.
-        (Some(emote), None) if ends_with_stop(emote) => {
+        (Some(emote), None) if ends_with_stop(emote) && prev_sent => {
             *count += 1;
             let urn = emotes.source_urn(&emote.urn);
             debug!("sending emote stop: {urn}");
-            broadcast(
-                transports.iter(),
-                BroadcastTarget::PULSE,
-                false,
-                comms::Emote {
-                    urn: urn.to_owned(),
-                    incremental_id: *count,
-                    timestamp: time.elapsed_secs_f64(),
-                    duration_ms: None,
-                    stopping: true,
-                    mask: emote.mask,
-                },
-            );
+            announce_stop(&transports, urn, *count, &time, emote.mask);
         }
         _ => {}
+    }
+
+    // a start allowed while its emote still plays goes out, at the time it is sent and with what
+    // is left of a one-shot; one for an emote since replaced or ended, or a one-shot with nothing
+    // left, does not
+    for (mut start, asked_at) in perms.drain_success(TY) {
+        if let Some(local_emote) = local_emote
+            .as_mut()
+            .filter(|local_emote| !local_emote.sent && local_emote.id == start.incremental_id)
+        {
+            let now = time.elapsed_secs_f64();
+            let waited_ms = ((now - asked_at) * 1000.0) as u32;
+            start.duration_ms = start
+                .duration_ms
+                .map(|duration| duration.saturating_sub(waited_ms));
+            if start.duration_ms == Some(0) {
+                continue;
+            }
+            local_emote.sent = true;
+            start.timestamp = now;
+            announce_start(&transports, &mut senders, start);
+        }
+    }
+    for _ in perms.drain_fail(TY) {}
+
+    if let Some((player, ..)) = player {
+        match local_emote {
+            Some(local_emote) if asked != Some(&local_emote) => {
+                commands.entity(player).try_insert(local_emote);
+            }
+            None if asked.is_some() => {
+                commands.entity(player).try_remove::<LocalSceneEmote>();
+            }
+            _ => (),
+        }
     }
 
     // Track the current emote so the next frame can detect a change; `None` when nothing is
     // playing. Set in one place so the unchanged `_` case can't drop the state and re-fire the
     // start.
     *last = current;
+}
+
+/// On the local player while it plays a scene emote of a scene served by a local dev server
+/// ([`local_scene_of`]): its urn, the id of its start, and whether that start went out to other
+/// players, which a portable's does once `SendLocalFilePaths` allows it. Until it has,
+/// `emote_report` tells only the scene it came from.
+#[cfg(feature = "explorer")]
+#[derive(Component, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LocalSceneEmote {
+    pub(crate) urn: String,
+    pub(crate) id: u32,
+    pub(crate) sent: bool,
+}
+
+/// The scene a scene emote came from, when a local dev server serves it: its urn names the scene's
+/// files by their paths on this machine.
+#[cfg(feature = "explorer")]
+pub(crate) fn local_scene_of(urn: &EmoteUrn) -> Option<&str> {
+    urn.scene_emote_hashes()
+        .map(|(scene, _)| scene)
+        .filter(|scene| common::structs::names_local_file_paths(scene))
+}
+
+/// Sends an emote's start to the other players and to the scenes subscribed to the player's
+/// expressions.
+#[cfg(feature = "explorer")]
+fn announce_start(
+    transports: &Query<&Transport>,
+    senders: &mut Vec<RpcEventSender>,
+    start: comms::Emote,
+) {
+    let urn = start.urn.clone();
+    broadcast(transports.iter(), BroadcastTarget::PULSE, false, start);
+    senders.retain(|sender| {
+        let _ = sender.send(format!("{{ \"expressionId\": \"{urn}\" }}"));
+        !sender.is_closed()
+    });
+}
+
+/// Sends an emote's stop to the other players.
+#[cfg(feature = "explorer")]
+fn announce_stop(
+    transports: &Query<&Transport>,
+    urn: &str,
+    incremental_id: u32,
+    time: &Time,
+    mask: EmoteMask,
+) {
+    broadcast(
+        transports.iter(),
+        BroadcastTarget::PULSE,
+        false,
+        comms::Emote {
+            urn: urn.to_owned(),
+            incremental_id,
+            timestamp: time.elapsed_secs_f64(),
+            duration_ms: None,
+            stopping: true,
+            mask,
+        },
+    );
 }
 
 /// Whether an emote that stops playing needs an explicit stop on the wire: a loop, or a one-shot
@@ -832,6 +972,16 @@ fn identity(playback: &EmotePlayback) -> (&EmoteUrn, EmoteMask, i64) {
     (&playback.urn, playback.mask, playback.generation)
 }
 
+/// The clip of a moving gait and the speed it is drawn for, m/s; `None` for standing still. The
+/// engine has one clip for both jogging and running.
+pub(crate) fn gait_clip(gait: MoveKind) -> Option<(&'static EmoteUrn, f32)> {
+    match gait {
+        MoveKind::Walk => Some((&URN_WALK, WALK_CLIP_SPEED)),
+        MoveKind::Jog | MoveKind::Run => Some((&URN_RUN, RUN_CLIP_SPEED)),
+        _ => None,
+    }
+}
+
 // TODO this function is a POS
 // lots of magic numbers that don't even deserve to be constants, needs reworking
 pub fn animate(
@@ -850,6 +1000,7 @@ pub fn animate(
         ),
         Without<FrozenPose>,
     >,
+    #[cfg(feature = "explorer")] remote_gaits: Query<&RemoteGait>,
     time: Res<Time>,
     player: Query<(&PrimaryUser, Option<&PlayerModifiers>)>,
     mut lifecycle: EventWriter<EmoteLifecycleEvent>,
@@ -1058,7 +1209,8 @@ pub fn animate(
             > (time.elapsed_secs_f64() - time_to_peak as f64 / 2.0).max(0.0);
         let (velocity_emote, velocity_move_kind) =
             if dynamic_state.move_kind == MoveKind::DoubleJump {
-                // Set on foreign avatars from rfc4::Movement.jump_count >= 2 (see foreign_dynamics).
+                // Set on foreign avatars while the state at their playhead has jump_count >= 2
+                // in the air (see foreign_dynamics).
                 (
                     ActiveEmote {
                         playback: EmotePlayback {
@@ -1072,8 +1224,8 @@ pub fn animate(
                     MoveKind::DoubleJump,
                 )
             } else if dynamic_state.move_kind == MoveKind::Glide {
-                // Set on foreign avatars from rfc4::Movement.glide_state ∈ {OPENING_PROP, GLIDING},
-                // or CLOSING_PROP in the air.
+                // Set on foreign avatars while the state at their playhead has glide_state
+                // OPENING_PROP or GLIDING, or CLOSING_PROP in the air (see foreign_dynamics).
                 // Frozen at the neutral (straight) pose since we have no tilt input available.
                 (
                     ActiveEmote {
@@ -1130,11 +1282,19 @@ pub fn animate(
             } else {
                 let directional_velocity_len =
                     (damped_velocity * (Vec3::X + Vec3::Z)).dot(gt.forward().as_vec3());
+                // A remote avatar shows the gait its sender sends; every other avatar, and a
+                // remote one on the far tier, the gait of its speed.
+                #[cfg(feature = "explorer")]
+                let gait = remote_gaits
+                    .get(avatar_ent)
+                    .ok()
+                    .and_then(|gait| gait.move_kind())
+                    .unwrap_or_else(|| fallback_gait(damped_velocity_len));
+                #[cfg(not(feature = "explorer"))]
                 let gait = fallback_gait(damped_velocity_len);
-                let (urn, speed) = match gait {
-                    MoveKind::Walk => (&*URN_WALK, directional_velocity_len / WALK_CLIP_SPEED),
-                    MoveKind::Jog => (&*URN_RUN, directional_velocity_len / RUN_CLIP_SPEED),
-                    _ => (&*URN_IDLE, 1.0),
+                let (urn, speed) = match gait_clip(gait) {
+                    Some((urn, clip_speed)) => (urn, directional_velocity_len / clip_speed),
+                    None => (&*URN_IDLE, 1.0),
                 };
                 (
                     ActiveEmote {
@@ -1378,38 +1538,20 @@ fn resolve_playback<'a>(
     let urn = &playback.urn;
     if let Some(scene_emote) = urn.scene_emote() {
         debug!("got {scene_emote:?}");
-        let mut split = scene_emote.split('-').peekable();
-        // take_hash reads a hash, recombining "b64-<payload>" back into one
-        // token because we used '-' as the separator and b64 hashes also
-        // contain '-'. for non-b64 hashes it just takes the next token.
-        let take_hash =
-            |split: &mut std::iter::Peekable<std::str::Split<'_, char>>| -> Option<String> {
-                let first = split.next()?;
-                if first == "b64" {
-                    let tail = split.next()?;
-                    Some(format!("b64-{tail}"))
-                } else {
-                    Some(first.to_owned())
-                }
-            };
-        let Some(scene_hash) = take_hash(&mut split) else {
-            debug!("failed to split scene emote {scene_emote:?}");
-            return Err(Hold::Failed);
-        };
-        let Some(hash) = take_hash(&mut split) else {
+        let Some((scene_hash, hash)) = urn.scene_emote_hashes() else {
             debug!("failed to split scene emote {scene_emote:?}");
             return Err(Hold::Failed);
         };
 
         if emote_loader.get_representation(urn, bodyshape).is_err() {
             #[cfg(feature = "explorer")]
-            let preloaded = scene_clips::find_preload(preloaded_gltfs.iter(), &scene_hash, &hash);
+            let preloaded = scene_clips::find_preload(preloaded_gltfs.iter(), scene_hash, hash);
             #[cfg(not(feature = "explorer"))]
             let preloaded: Option<Handle<Gltf>> = None;
             let now = bevy::platform::time::Instant::now();
             // The scene's modifier resolves b64 preview paths against their own origin.
             let handle = scene_clip.request(playback, now, preloaded, || {
-                ipfas.load_scene_content_hash::<Gltf>(&scene_hash, &hash)
+                ipfas.load_scene_content_hash::<Gltf>(scene_hash, hash)
             });
             let Some(gltf) = gltfs.get_mut(handle.id()) else {
                 return Err(scene_clip.unavailable(ipfas.load_state(handle.id()), now));
@@ -1486,6 +1628,44 @@ fn resolve_playback<'a>(
 /// of the avatar's armature.
 #[derive(Component)]
 pub(crate) struct EmoteProp;
+
+fn local_prop_layer_system() -> ScheduleConfigs<ScheduleSystem> {
+    // Both camera systems write the avatar layers in PostLoop.
+    sync_local_prop_layers
+        .in_set(SceneSets::RestrictedActions)
+        .before(PropagateSet::<RenderLayers>::default())
+}
+
+/// Keep local props on the main camera's layer in first person and retain their scene camera layers.
+fn sync_local_prop_layers(
+    mut commands: Commands,
+    player: Query<(&Propagate<RenderLayers>, &Children), (With<PrimaryUser>, Without<EmoteProp>)>,
+    mut props: Query<Option<&mut Propagate<RenderLayers>>, With<EmoteProp>>,
+) {
+    let Ok((player_layers, children)) = player.single() else {
+        return;
+    };
+    let first_person = player_layers.0.intersects(&PRIMARY_AVATAR_LIGHT_LAYER);
+
+    for child in children.iter() {
+        let Ok(own_layers) = props.get_mut(child) else {
+            continue;
+        };
+        if !first_person && own_layers.is_none() {
+            continue;
+        }
+        let mut layers = player_layers.0.clone();
+        if first_person {
+            layers = layers.without(PRIMARY_AVATAR_LIGHT_LAYER_INDEX).with(0);
+        }
+        if let Some(mut own_layers) = own_layers {
+            // Removing this source would clear the wrapper's layers until inheritance is reapplied.
+            own_layers.set_if_neq(Propagate(layers));
+        } else {
+            commands.entity(child).try_insert(Propagate(layers));
+        }
+    }
+}
 
 enum PropState {
     /// No prop, or not known yet.
@@ -1630,6 +1810,7 @@ fn show_prop(
                 mesh.try_insert(DynamicSkinnedMeshBounds);
             }
             if let (Some(material), Some(base)) = (material, base) {
+                let blended = !crate::drawn_opaque(base.alpha_mode);
                 let scene_material = params.prop_materials.get_or_add(
                     PropMatKey::new(material.id(), bounds.clone(), oob),
                     &mut params.scene_materials,
@@ -1639,6 +1820,11 @@ fn show_prop(
                 // before the material, so the scene material's own tag bits add to it
                 mesh.try_insert(MeshTag(tag));
                 insert_gltf_scene_material(&mut mesh, scene_material, &params.scene_materials);
+                // Shadow maps have no partial coverage, so translucent flames and smoke
+                // would cast solid shadows.
+                if blended {
+                    mesh.try_insert(NotShadowCaster);
+                }
             }
         }
         if let Ok((maybe_name, transform, parent)) = params.prop_details.get(spawned_ent) {
@@ -2886,6 +3072,433 @@ mod stop_tests {
 }
 
 #[cfg(all(test, feature = "explorer"))]
+mod local_file_paths_tests {
+    use std::time::Duration;
+
+    use bevy::{
+        asset::io::memory::{Dir, MemoryAssetReader},
+        time::TimeUpdateStrategy,
+    };
+    use common::{
+        rpc::{RpcStreamReceiver, RpcStreamSender},
+        structs::{
+            CurrentRealm, PermissionType, PermissionUsed, PermissionValue, PrimaryPlayerRes,
+        },
+    };
+    use comms::{NetworkMessage, TransportType};
+    use dcl_component::{
+        proto_components::sdk::components::{EmoteState, PbAvatarEmoteCommand},
+        DclReader, FromDclReader, SceneComponentId, SceneEntityId,
+    };
+    use ipfs::{IpfsIo, IpfsResource};
+    use scene_runner::{
+        initialize_scene::{LiveScenes, PortableScenes, PortableSource, ScenePointers},
+        permissions::PermissionManager,
+        renderer_context::RendererSceneContext,
+    };
+    use tokio::sync::mpsc;
+
+    use super::*;
+
+    /// A scene served by a local dev server: its hash holds its path on this machine.
+    const LOCAL_SCENE: &str = "b64-L2hvbWUvZGV2L3NjZW5lLW1hY2hpbmU=";
+    const WAVE: &str = "urn:decentraland:off-chain:base-emotes:wave";
+
+    /// The local scene's looping emote.
+    fn local_emote() -> String {
+        format!("urn:decentraland:off-chain:scene-emote:{LOCAL_SCENE}-b64-d2F2ZQ==-true")
+    }
+
+    /// Another looping emote of the local scene.
+    fn other_local_emote() -> String {
+        format!("urn:decentraland:off-chain:scene-emote:{LOCAL_SCENE}-b64-anVtcA==-true")
+    }
+
+    /// The emote broadcast for a player, with the local scene live, `rule` stored for it, a Pulse
+    /// transport and a scene subscribed to the player's expressions.
+    struct Harness {
+        app: App,
+        player: Entity,
+        wire: mpsc::Receiver<NetworkMessage>,
+        expressions: RpcStreamReceiver<String>,
+    }
+
+    /// Adds a live portable to `app`.
+    fn add_portable(app: &mut App, hash: &str) -> Entity {
+        let scene = app.world_mut().spawn_empty().id();
+        let context = RendererSceneContext::new(
+            dcl_types::SceneId(scene),
+            hash.to_owned(),
+            String::new(),
+            true,
+            0,
+            String::new(),
+            IVec2::ZERO,
+            default(),
+            Vec::new(),
+            default(),
+            Vec::new(),
+            scene,
+            0.0,
+            false,
+            "",
+            false,
+            false,
+        );
+        app.world_mut().entity_mut(scene).insert(context);
+        app.world_mut()
+            .resource_mut::<LiveScenes>()
+            .scenes
+            .insert(hash.to_owned(), scene);
+        app.world_mut().resource_mut::<PortableScenes>().insert(
+            hash.to_owned(),
+            PortableSource::new(hash.to_owned(), None, None, false),
+        );
+        scene
+    }
+
+    fn harness(rule: Option<PermissionValue>) -> Harness {
+        let mut config = AppConfig::default();
+        if let Some(rule) = rule {
+            config.scene_permissions.insert(
+                LOCAL_SCENE.to_owned(),
+                [(PermissionType::SendLocalFilePaths, rule)].into(),
+            );
+        }
+        let ipfs = IpfsIo::new(
+            false,
+            Box::new(MemoryAssetReader {
+                root: Dir::default(),
+            }),
+            None,
+            Default::default(),
+            1,
+            tokio::sync::mpsc::unbounded_channel().0,
+        );
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .insert_resource(IpfsResource {
+                inner: std::sync::Arc::new(ipfs),
+            })
+            .init_resource::<collectibles::Collectibles<Emote>>()
+            .init_asset::<collectibles::Collectible<Emote>>()
+            .init_asset::<collectibles::CollectibleData<Emote>>()
+            .insert_resource(config)
+            .init_resource::<CurrentRealm>()
+            .init_resource::<ScenePointers>()
+            .init_resource::<LiveScenes>()
+            .init_resource::<PortableScenes>()
+            .init_resource::<PermissionManager>()
+            .add_event::<PermissionUsed>()
+            .add_event::<RpcCallEvent>()
+            .add_systems(Update, broadcast_emote.before(SceneSets::RestrictedActions));
+
+        add_portable(&mut app, LOCAL_SCENE);
+
+        let player = app
+            .world_mut()
+            .spawn((
+                PrimaryUser::default(),
+                ActiveEmote::default(),
+                MaskedEmote::default(),
+                GlobalTransform::default(),
+            ))
+            .id();
+        app.insert_resource(PrimaryPlayerRes(player));
+
+        let (sender, wire) = mpsc::channel(64);
+        app.world_mut().spawn(Transport {
+            transport_type: TransportType::Pulse,
+            sender,
+            control: None,
+            context: Entity::PLACEHOLDER,
+        });
+        let (subscriber, expressions) = RpcStreamSender::channel();
+        app.world_mut().send_event(RpcCallEvent {
+            origin: RpcOrigin::Engine,
+            call: RpcCall::SubscribePlayerExpression { sender: subscriber },
+        });
+        Harness {
+            app,
+            player,
+            wire,
+            expressions,
+        }
+    }
+
+    impl Harness {
+        /// Plays `urn` as a looping triggered emote, or nothing, for a frame.
+        fn play(&mut self, urn: Option<&str>) {
+            self.play_as(urn, true, 2_000);
+        }
+
+        /// Plays `urn` as a one-shot of `duration_ms` for a frame.
+        fn play_once(&mut self, urn: &str, duration_ms: u32) {
+            self.play_as(Some(urn), false, duration_ms);
+        }
+
+        fn play_as(&mut self, urn: Option<&str>, repeat: bool, duration_ms: u32) {
+            let mut active = self
+                .app
+                .world_mut()
+                .get_mut::<ActiveEmote>(self.player)
+                .unwrap();
+            match urn {
+                Some(urn) => {
+                    active.source = ActiveEmoteSource::TriggeredEmote;
+                    active.playback = EmotePlayback {
+                        urn: EmoteUrn::new(urn).unwrap(),
+                        repeat,
+                        duration_ms: Some(duration_ms),
+                        ..default()
+                    };
+                }
+                None => active.source = ActiveEmoteSource::VelocitySelected,
+            }
+            self.app.update();
+        }
+
+        /// How many emote messages went out since the last call, and the emotes the subscribed
+        /// scene was told of: every start goes out through `announce_start`, which tells it.
+        fn sent(&mut self) -> (usize, Vec<String>) {
+            let messages = std::iter::from_fn(|| self.wire.try_recv().ok()).count();
+            let told = std::iter::from_fn(|| self.expressions.try_recv().ok())
+                .map(|event| {
+                    let event: serde_json::Value = serde_json::from_str(&event).unwrap();
+                    event["expressionId"].as_str().unwrap().to_owned()
+                })
+                .collect();
+            (messages, told)
+        }
+
+        /// The local scene emote the player is marked as playing, for `emote_report`: its urn,
+        /// and whether its start went out.
+        fn marked(&self) -> Option<(String, bool)> {
+            self.app
+                .world()
+                .get::<LocalSceneEmote>(self.player)
+                .map(|local_emote| (local_emote.urn.clone(), local_emote.sent))
+        }
+
+        /// Raises what playback reports of the player's emote, for the next frame.
+        fn report(&mut self, event: EmoteLifecycle) {
+            self.app.world_mut().send_event(EmoteLifecycleEvent {
+                avatar: self.player,
+                event,
+                source: EmoteLifecycleSource::Playback,
+            });
+        }
+
+        /// The states `scene` was told of the player's emotes, in order.
+        fn heard(&self, scene: Entity) -> Vec<EmoteState> {
+            let scene = self.app.world().get::<RendererSceneContext>(scene).unwrap();
+            let Some(told) = scene
+                .crdt_store
+                .go
+                .get(&SceneComponentId::AVATAR_EMOTE_COMMAND)
+                .and_then(|told| told.0.get(&SceneEntityId::PLAYER))
+            else {
+                return Vec::new();
+            };
+            told.iter()
+                .map(|entry| {
+                    PbAvatarEmoteCommand::from_reader(&mut DclReader::new(&entry.data))
+                        .unwrap()
+                        .state()
+                })
+                .collect()
+        }
+
+        /// Answers the open `SendLocalFilePaths` prompt.
+        fn answer(&mut self, allow: bool) {
+            let mut manager = self.app.world_mut().resource_mut::<PermissionManager>();
+            let request = manager.pending.pop_front().expect("a prompt");
+            assert_eq!(request.ty, PermissionType::SendLocalFilePaths);
+            request.sender.send(allow);
+        }
+    }
+
+    /// a stored allow sends the local scene's emote at once, and its stop
+    #[test]
+    fn a_local_dev_servers_emote_goes_out_when_a_rule_allows_it() {
+        let mut harness = harness(Some(PermissionValue::Allow));
+        harness.play(Some(&local_emote()));
+        assert_eq!(harness.sent(), (1, vec![local_emote()]));
+        harness.play(None);
+        assert_eq!(harness.sent(), (1, vec![]));
+    }
+
+    /// the emote of the local realm's own scene goes out with no question: the realm's players have
+    /// that scene from the same server
+    #[test]
+    fn the_local_realms_own_emote_goes_out_unasked() {
+        let mut harness = harness(None);
+        let scene = harness.app.world().resource::<LiveScenes>().scenes[LOCAL_SCENE];
+        harness
+            .app
+            .world_mut()
+            .get_mut::<RendererSceneContext>(scene)
+            .unwrap()
+            .is_portable = false;
+        harness.play(Some(&local_emote()));
+        assert_eq!(harness.sent(), (1, vec![local_emote()]));
+        assert_eq!(harness.marked(), Some((local_emote(), true)));
+        let manager = harness.app.world().resource::<PermissionManager>();
+        assert!(manager.pending.is_empty());
+    }
+
+    /// what `emote_report` tells the emote's own scene and another one as it plays and runs out:
+    /// both hear it start and finish when it went out, the other one nothing when it was refused
+    #[test]
+    fn other_scenes_hear_a_local_emote_finish_only_if_its_start_went_out() {
+        let played = [EmoteState::EsStarted, EmoteState::EsFinished];
+        for (rule, other_hears) in [
+            (PermissionValue::Allow, played.as_slice()),
+            (PermissionValue::Deny, &[]),
+        ] {
+            let mut harness = harness(Some(rule));
+            let own = harness.app.world().resource::<LiveScenes>().scenes[LOCAL_SCENE];
+            let other = add_portable(&mut harness.app, "bafyother");
+            harness
+                .app
+                .init_resource::<comms::global_crdt::CrdtContexts>()
+                .add_plugins(crate::emote_report::EmoteReportPlugin);
+
+            harness.report(EmoteLifecycle::Started {
+                urn: local_emote(),
+                r#loop: true,
+                mask: EmoteMask::FullBody,
+            });
+            harness.play(Some(&local_emote()));
+            harness.play(Some(&local_emote()));
+            harness.report(EmoteLifecycle::Finished);
+            harness.play(None);
+            harness.play(None);
+            assert_eq!(harness.heard(own), played, "{rule:?}");
+            assert_eq!(harness.heard(other), other_hears, "{rule:?}");
+        }
+    }
+
+    /// a refused start does not go out, and nor does its stop; the loop it replaced is stopped
+    #[test]
+    fn a_refused_start_stops_the_emote_it_replaced_and_sends_nothing_of_its_own() {
+        let mut harness = harness(Some(PermissionValue::Deny));
+        harness.play(Some(WAVE));
+        assert_eq!(harness.sent(), (1, vec![WAVE.to_owned()]));
+        harness.play(Some(&local_emote()));
+        assert_eq!(harness.sent(), (1, vec![]));
+        assert_eq!(harness.marked(), Some((local_emote(), false)));
+        harness.play(None);
+        assert_eq!(harness.sent(), (0, vec![]));
+        assert_eq!(harness.marked(), None);
+    }
+
+    /// a one-shot the player replaces with a held start is stopped too, though its own end needs no
+    /// stop: nothing else ends it for other players before its time
+    #[test]
+    fn a_held_start_stops_the_one_shot_it_replaced() {
+        let mut harness = harness(None);
+        harness.play_once(WAVE, 2_000);
+        assert_eq!(harness.sent(), (1, vec![WAVE.to_owned()]));
+        harness.play(Some(&local_emote()));
+        assert_eq!(harness.sent(), (1, vec![]));
+    }
+
+    /// a one-shot allowed partway through goes out, and needs no stop; one allowed with none of it
+    /// left does not go out
+    #[test]
+    fn a_one_shot_goes_out_late_only_with_some_of_it_left() {
+        for (duration_ms, out) in [(2_000, true), (50, false)] {
+            let mut harness = harness(None);
+            harness
+                .app
+                .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                    100,
+                )));
+            harness.play_once(&local_emote(), duration_ms);
+            assert_eq!(harness.sent(), (0, vec![]));
+            harness.answer(true);
+            harness.play_once(&local_emote(), duration_ms);
+            let expected = if out {
+                (1, vec![local_emote()])
+            } else {
+                (0, vec![])
+            };
+            assert_eq!(harness.sent(), expected, "{duration_ms} ms");
+            assert_eq!(harness.marked(), Some((local_emote(), out)));
+            harness.play(None);
+            assert_eq!(harness.sent(), (0, vec![]), "{duration_ms} ms");
+        }
+    }
+
+    /// a start waits for the player's answer, and goes out on a yes while its emote plays; the
+    /// player is marked for `emote_report` with whether it went out while it plays
+    #[test]
+    fn a_start_goes_out_when_the_player_allows_it_while_it_plays() {
+        let mut harness = harness(None);
+        harness.play(Some(&local_emote()));
+        assert_eq!(harness.sent(), (0, vec![]));
+        assert_eq!(harness.marked(), Some((local_emote(), false)));
+        harness.answer(true);
+        harness.play(Some(&local_emote()));
+        assert_eq!(harness.sent(), (1, vec![local_emote()]));
+        assert_eq!(harness.marked(), Some((local_emote(), true)));
+        harness.play(None);
+        assert_eq!(harness.sent(), (1, vec![]));
+        assert_eq!(harness.marked(), None);
+    }
+
+    /// a yes that lands as the emote ends sends nothing: no start with no stop after it
+    #[test]
+    fn a_yes_for_an_emote_that_has_ended_sends_nothing() {
+        let mut harness = harness(None);
+        harness.play(Some(&local_emote()));
+        harness.answer(true);
+        harness.play(None);
+        harness.play(None);
+        assert_eq!(harness.sent(), (0, vec![]));
+    }
+
+    /// a yes for a start the player has since replaced with another local emote sends nothing;
+    /// the start that replaced it goes out on its own yes
+    #[test]
+    fn a_yes_for_a_replaced_local_emote_sends_nothing() {
+        let mut harness = harness(None);
+        harness.play(Some(&local_emote()));
+        harness.play(Some(&other_local_emote()));
+        harness.answer(true);
+        harness.play(Some(&other_local_emote()));
+        assert_eq!(harness.sent(), (0, vec![]));
+        assert_eq!(harness.marked(), Some((other_local_emote(), false)));
+
+        harness.answer(true);
+        harness.play(Some(&other_local_emote()));
+        assert_eq!(harness.sent(), (1, vec![other_local_emote()]));
+    }
+
+    /// the question for a start is withdrawn when its scene goes, closing its prompt
+    #[test]
+    fn a_question_is_withdrawn_when_its_scene_goes() {
+        let mut harness = harness(None);
+        harness.play(Some(&local_emote()));
+        let withdrawn = |harness: &Harness| {
+            let manager = harness.app.world().resource::<PermissionManager>();
+            let [request] = manager.pending.iter().collect::<Vec<_>>()[..] else {
+                panic!("one question");
+            };
+            request.sender.is_cancelled()
+        };
+        assert!(!withdrawn(&harness), "open while the scene is there");
+
+        let scene = harness.app.world().resource::<LiveScenes>().scenes[LOCAL_SCENE];
+        harness.app.world_mut().despawn(scene);
+        harness.play(Some(&local_emote()));
+        assert!(withdrawn(&harness));
+        assert_eq!(harness.sent(), (0, vec![]));
+    }
+}
+
+#[cfg(all(test, feature = "explorer"))]
 mod scene_sound_tests {
     use std::sync::Arc;
     use std::time::Duration;
@@ -3369,7 +3982,7 @@ mod prop_tests {
             .register_type::<Mesh3d>()
             .register_type::<MeshMaterial3d<StandardMaterial>>()
             .register_type::<VisibilityClass>()
-            .add_systems(Update, play_systems());
+            .add_systems(Update, play_systems().in_set(SceneSets::PostLoop));
         let world = app.world_mut();
 
         let mesh = world.resource_mut::<Assets<Mesh>>().add(
@@ -3509,6 +4122,24 @@ mod prop_tests {
         // the glb's rule for scene models: an unlit material casts no shadow
         assert!(prop_material(&app, unlit).base.unlit);
         assert!(world.get::<NotShadowCaster>(unlit).is_some());
+    }
+
+    #[test]
+    fn a_blended_emote_prop_mesh_casts_no_shadow() {
+        use bevy::pbr::NotShadowCaster;
+
+        let (mut app, lit) = prop_app(SceneBounds::unbounded(), false);
+        app.world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .get_mut(lit)
+            .unwrap()
+            .alpha_mode = AlphaMode::Blend;
+        // the prop is spawned, then set up once its scene is in
+        app.update();
+        app.update();
+
+        let flame = named(&mut app, "Glider");
+        assert!(app.world().get::<NotShadowCaster>(flame).is_some());
     }
 
     #[test]
@@ -3838,7 +4469,6 @@ mod prop_tests {
 
     #[test]
     fn an_emote_prop_takes_no_hover_glow() {
-        use bevy::app::Propagate;
         use scene_material::highlight::{Highlight, HighlightPlugin};
 
         // the glow's propagation, as the scene material plugin installs it
@@ -3878,6 +4508,142 @@ mod prop_tests {
         let lit = named(&mut app, "Glider");
         prop_material(&app, lit);
         assert_eq!(app.world().get::<Highlight>(lit), None);
+    }
+
+    /// The player's own avatar playing the prop emote from `source`, on the upper body when
+    /// `upper_body`, in first person: its layers propagated as `TextureCameraPlugin` does, and set
+    /// as `manage_player_visibility` sets them to hide the body, off the primary camera's layer
+    /// and on the light-only one. Returns the app once the prop is set up, and the avatar.
+    fn first_person_prop_app(upper_body: bool, source: ActiveEmoteSource) -> (App, Entity) {
+        use bevy::app::HierarchyPropagatePlugin;
+
+        let (mut app, _) = prop_app_with(SceneBounds::unbounded(), true, upper_body, |app| {
+            app.add_plugins(HierarchyPropagatePlugin::<RenderLayers>::default())
+                .configure_sets(
+                    Update,
+                    (SceneSets::PostLoop, SceneSets::RestrictedActions).chain(),
+                )
+                .add_systems(Update, local_prop_layer_system());
+        });
+        let world = app.world_mut();
+        let avatar = world
+            .query_filtered::<Entity, With<AvatarAnimPlayer>>()
+            .single(world)
+            .expect("the fixture has one avatar");
+        world.entity_mut(avatar).insert((
+            PrimaryUser::default(),
+            Propagate(PRIMARY_AVATAR_LIGHT_LAYER),
+        ));
+        if let Some(mut active) = world.get_mut::<ActiveEmote>(avatar) {
+            active.source = source;
+        }
+        app.update();
+        app.update();
+        app.update();
+        (app, avatar)
+    }
+
+    /// the render layers of the prop's two meshes
+    fn prop_layers(app: &mut App) -> Vec<Option<RenderLayers>> {
+        ["Glider", "Trim"]
+            .into_iter()
+            .map(|name| {
+                let mesh = named(app, name);
+                app.world().get::<RenderLayers>(mesh).cloned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_movement_prop_stays_in_view_in_first_person() {
+        let (mut app, avatar) = first_person_prop_app(false, ActiveEmoteSource::SceneMovementAnim);
+        assert_eq!(
+            prop_layers(&mut app),
+            vec![Some(RenderLayers::layer(0)); 2],
+            "on the primary camera's layer while the body is hidden"
+        );
+
+        // out of first person, with a scene's texture camera showing avatars: the prop takes the
+        // player's layers
+        let third_person = RenderLayers::layer(0).with(9);
+        app.world_mut()
+            .entity_mut(avatar)
+            .insert(Propagate(third_person.clone()));
+        app.update();
+        assert_eq!(prop_layers(&mut app), vec![Some(third_person.clone()); 2]);
+
+        // A texture camera still sees the prop and body when the player returns to first person.
+        let first_person = PRIMARY_AVATAR_LIGHT_LAYER.with(9);
+        app.world_mut()
+            .entity_mut(avatar)
+            .insert(Propagate(first_person.clone()));
+        app.update();
+        assert_eq!(prop_layers(&mut app), vec![Some(third_person.clone()); 2]);
+        assert_eq!(app.world().get::<RenderLayers>(avatar), Some(&first_person));
+
+        // The same prop keeps its layers when an ordinary emote reuses it.
+        app.world_mut()
+            .get_mut::<ActiveEmote>(avatar)
+            .unwrap()
+            .source = ActiveEmoteSource::TriggeredEmote;
+        app.update();
+        assert_eq!(prop_layers(&mut app), vec![Some(third_person); 2]);
+    }
+
+    #[test]
+    fn a_retiring_movement_prop_tracks_camera_layers_until_its_replacement_is_ready() {
+        use crate::tests::register_test_emote_gltf;
+
+        let (mut app, avatar) = first_person_prop_app(false, ActiveEmoteSource::SceneMovementAnim);
+        let old_glider = named(&mut app, "Glider");
+        let mut gltfs = app.world_mut().resource_mut::<Assets<Gltf>>();
+        let (gltf, _) = gltfs
+            .iter()
+            .find(|(_, gltf)| gltf.named_animations.contains_key("Glide_Avatar"))
+            .unwrap();
+        let gltf = gltfs.get_strong_handle(gltf).unwrap();
+        let replacement = "replacement-glide";
+        register_test_emote_gltf(app.world_mut(), replacement, gltf);
+
+        // A camera's layers change on the frame the next prop spawns.
+        let first_person = PRIMARY_AVATAR_LIGHT_LAYER.with(9);
+        app.world_mut()
+            .entity_mut(avatar)
+            .insert(Propagate(first_person));
+        app.world_mut().get_mut::<ActiveEmote>(avatar).unwrap().urn =
+            EmoteUrn::new(replacement).unwrap();
+        app.update();
+        assert!(drawn(&app, old_glider));
+        assert_eq!(
+            app.world().get::<RenderLayers>(old_glider),
+            Some(&RenderLayers::layer(0).with(9))
+        );
+
+        app.update();
+        assert!(app.world().get_entity(old_glider).is_err());
+        let new_glider = named(&mut app, "Glider");
+        assert!(drawn(&app, new_glider));
+        assert_eq!(
+            app.world().get::<RenderLayers>(new_glider),
+            Some(&RenderLayers::layer(0).with(9))
+        );
+    }
+
+    #[test]
+    fn full_and_upper_body_emote_props_stay_visible_in_first_person() {
+        for upper_body in [false, true] {
+            let (mut app, avatar) =
+                first_person_prop_app(upper_body, ActiveEmoteSource::TriggeredEmote);
+            assert_eq!(
+                prop_layers(&mut app),
+                vec![Some(RenderLayers::layer(0)); 2],
+                "upper body: {upper_body}"
+            );
+            assert_eq!(
+                app.world().get::<RenderLayers>(avatar),
+                Some(&PRIMARY_AVATAR_LIGHT_LAYER)
+            );
+        }
     }
 
     #[test]

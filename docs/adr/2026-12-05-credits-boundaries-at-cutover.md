@@ -1,6 +1,6 @@
 # ADR: Credits boundaries at cutover
 
-- Status: Accepted (in-app purchases: open, see below)
+- Status: Accepted
 - Date: 2026-12-05
 
 ## Context
@@ -11,7 +11,7 @@ credits and shop data the node imports at cutover is listed step by step in
 [`tooling/migration/sources/credits-server/MAPPING.md`](../../tooling/migration/sources/credits-server/MAPPING.md)
 and
 [`tooling/migration/sources/shop-server/MAPPING.md`](../../tooling/migration/sources/shop-server/MAPPING.md).
-Apple in-app purchase records and treasury-routed seller proceeds have no
+Treasury-routed seller proceeds have no
 matching workflow in the node. Past seasons, goals and progress are excluded
 from import even though seasonal runtime exists. Without a recorded decision, "not
 migrated" in a mapping reads the same for an approved exclusion, a missing
@@ -19,34 +19,28 @@ integration and money that still needs an owner. This record separates them.
 
 ## Decision
 
-### In-app purchases are unsupported, not out of scope
+### Apple consumables use one USD ledger
 
-The node has no App Store integration. Any request to
-`/shop-api/v1/iap/quote`, `/shop-api/v1/iap/register` or
-`/shop-api/v1/iap/verify` answers `503` with `Retry-After: 60` and
-`source: shop-credits-iap` (`shop::pending_router`), the envelope every
-unwritten Shop route uses. The credits report accepts `iap` as a source filter
-and matches no row.
+Shop owns the App Store quote, account registration and receipt verification
+routes under `/shop-api/v1/iap` and the signed notification endpoint
+`/shop-api/v1/apple/webhook`. Without Apple configuration they return 503.
+The server verifies the Apple chain, app identity, environment and product.
+Production also requires current signed certificate status from Apple
+before granting, refunding or restoring an Apple transaction. Unavailable
+evidence leaves the ledger unchanged. Historical refunds without signed
+decision ordering require individual reconciliation before restoration.
+A device receipt also needs the signed wallet matching the account token.
+The server catalogue fixes the credit value. Both delivery paths take the
+same transaction lock and grant once. Refunds record the amount recovered
+so a reversal restores only that amount.
 
-At cutover, USD credits an Apple purchase granted import as ordinary ledger
-grants and report as source `migrated`. Apple purchase records and account
-tokens are not imported, so an Apple refund issued after cutover does not
-reverse the credits it funded. MANA-denominated credits, including in-app
-ones, stay outside the node as every MANA credit does: holders spend them on
-chain until they expire.
-
-This is the current state, not an accepted permanent scope. Whether the node
-offers in-app purchases is undecided. Either outcome needs an owner in the
-`shop` area of `ownership.json`:
-
-- to restore them: quote, register and verify against the App Store, and a
-  refund and revocation path that reverses the ledger grant;
-- to retire them: the decision recorded here, the three routes removed from
-  `shop::pending_router` with their clients, and a decision on Apple refunds
-  of credits already imported.
-
-Until one is recorded, the routes keep answering `503` and the absence is not
-cited as approved scope.
+Stop the former issuer and notification intake before the final import.
+Import the USD ledger, transaction IDs, account tokens and refund evidence
+together. Keep MANA transaction IDs as permanent replay guards. Existing
+MANA credits remain spendable on chain until expiry. Verify balances and
+reconcile refunds before routing clients and Apple notifications to Shop.
+Sandbox requires an isolated test ledger on Amoy. Production requires
+Polygon. Never promote a sandbox database into production.
 
 ### New secondary sales pay the seller in MANA
 
@@ -99,8 +93,7 @@ Money is kept apart from that history:
 
 ## Consequences
 
-- A client that calls the in-app routes gets `503`, and Apple refunds after
-  cutover need manual handling until an owner decides the integration.
+- Apple activation requires a single issuer and a reconciled import.
 - Retiring the previous treasury or credits service waits for the proceeds
   reconciliation and for the last held proceeds to be imported.
 - `/shop-api/v1/credit-program/seasons` lists only seasons the node holds;

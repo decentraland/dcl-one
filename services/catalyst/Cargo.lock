@@ -3,6 +3,16 @@
 version = 4
 
 [[package]]
+name = "ab_glyph"
+version = "0.2.33"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b197ad61b81eb8cd7e6feaab2e6c3bbca6c3a6f0ab37555c193658a7ff2bffe9"
+dependencies = [
+ "ab_glyph_rasterizer",
+ "owned_ttf_parser",
+]
+
+[[package]]
 name = "ab_glyph_rasterizer"
 version = "0.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1761,6 +1771,7 @@ dependencies = [
  "alloy-sol-types",
  "anyhow",
  "axum",
+ "base64 0.23.1",
  "bytes",
  "catalyst-chain-index",
  "catalyst-content",
@@ -1851,6 +1862,7 @@ dependencies = [
 name = "catalyst-comms"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "alloy",
  "alloy-primitives",
  "anyhow",
@@ -1878,6 +1890,7 @@ dependencies = [
  "hex",
  "hmac 0.13.0",
  "icu_properties",
+ "image 0.25.10",
  "ipnet",
  "multer",
  "parking_lot",
@@ -1891,6 +1904,7 @@ dependencies = [
  "rcgen",
  "regex",
  "reqwest 0.13.5",
+ "roxmltree",
  "rustls",
  "rustls-native-certs",
  "rustls-pemfile",
@@ -1915,6 +1929,7 @@ dependencies = [
  "urlencoding",
  "uuid",
  "web-transport-quinn",
+ "zip",
 ]
 
 [[package]]
@@ -1948,6 +1963,7 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "toml",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -2120,6 +2136,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
@@ -2248,6 +2265,7 @@ dependencies = [
  "clap",
  "dcl-auth",
  "dcl-http",
+ "dcl-metrics",
  "futures",
  "http-body-util",
  "ipnet",
@@ -2347,7 +2365,6 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "catalyst-chain-index",
- "catalyst-comms",
  "catalyst-config",
  "catalyst-content",
  "catalyst-db",
@@ -2371,10 +2388,13 @@ dependencies = [
  "http-body-util",
  "ipnet",
  "k256 0.13.4",
+ "openssl",
  "parking_lot",
  "rand 0.10.4",
+ "rcgen",
  "regex",
  "reqwest 0.13.5",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -2390,6 +2410,7 @@ dependencies = [
  "url",
  "urlencoding",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]
@@ -4508,6 +4529,21 @@ checksum = "835ae9d781464a79026cde387f9cbc650c9a4909d7cf7e658b127e3c35d2f35d"
 dependencies = [
  "bytemuck",
 ]
+
+[[package]]
+name = "foreign-types"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6f339eb8adc052cd2ca78910fda869aefa38d22d5cb648e6485e4d3fc06f3b1"
+dependencies = [
+ "foreign-types-shared",
+]
+
+[[package]]
+name = "foreign-types-shared"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00b0228411908ca8685dba7fc2cdd70ec9990a6e753e89b6ac91a84c40fbaf4b"
 
 [[package]]
 name = "form_urlencoded"
@@ -7888,10 +7924,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "openssl"
+version = "0.10.81"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77823a27f0babb03091cb9ed9ef80af3b39dbc82f97e8fa530374b7dafd87a45"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "foreign-types",
+ "libc",
+ "openssl-macros",
+ "openssl-sys",
+]
+
+[[package]]
+name = "openssl-macros"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a948666b637a0f465e8564c73e89d4dde00d72d4d473cc972f390fc3dcee7d9c"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "openssl-probe"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
+
+[[package]]
+name = "openssl-sys"
+version = "0.9.117"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b47e7e6bb2c38cd930d25a23b40fa52e068c10e85f3e03a7f5ba5aaca5713695"
+dependencies = [
+ "cc",
+ "libc",
+ "pkg-config",
+ "vcpkg",
+]
 
 [[package]]
 name = "ordered-float"
@@ -7923,6 +7996,15 @@ name = "outref"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
+
+[[package]]
+name = "owned_ttf_parser"
+version = "0.25.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9940e65afd456f5d960fb31337ddc19f3ab0d29683527145bde9b68d6a1cf17f"
+dependencies = [
+ "ttf-parser",
+]
 
 [[package]]
 name = "oxc"
@@ -10279,6 +10361,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxmltree"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
+
+[[package]]
 name = "rrule"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12366,6 +12454,12 @@ dependencies = [
  "syn 2.0.119",
  "termcolor",
 ]
+
+[[package]]
+name = "ttf-parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
 name = "tungstenite"

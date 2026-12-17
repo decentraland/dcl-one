@@ -70,7 +70,8 @@ class AuthStressTests(unittest.TestCase):
                     guard.validate_auth_stress_workflow(changed)
 
     def test_auth_stress_compiles_same_graph_and_runs_exact_ignored_body_once(self):
-        with mock.patch.object(guard, 'compiled_targets', return_value={'dcl_auth': 'fixture'}) as compile, \
+        with mock.patch.dict(guard.os.environ, {}, clear=True), \
+                mock.patch.object(guard, 'compiled_targets', return_value={'dcl_auth': 'fixture'}) as compile, \
                 mock.patch.object(guard, 'run_external') as execute:
             guard.check_auth_stress()
         compile.assert_called_once_with(guard.SELECTION.split(), ROOT / 'services/catalyst',
@@ -92,7 +93,8 @@ class AuthStressTests(unittest.TestCase):
                 mock.patch.object(guard.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, output)) as execute:
             guard.run_external('fixture', name, show_output=True)
         self.assertIn('--show-output', execute.call_args.args[0])
-        with mock.patch.object(guard, 'compiled_targets', return_value={}), \
+        with mock.patch.dict(guard.os.environ, {}, clear=True), \
+                mock.patch.object(guard, 'compiled_targets', return_value={}), \
                 mock.patch.object(guard, 'run_external') as execute, \
                 self.assertRaisesRegex(ValueError, 'auth stress library target missing'):
             guard.check_auth_stress()
@@ -221,32 +223,12 @@ class InventoryTests(unittest.TestCase):
     def test_bot_review_bodies_are_bound_to_their_existing_targets(self):
         bodies = {
             ("catalyst_comms", "lib"): [
-                "archipelago::observations::tests::saturated_heartbeats_cannot_drop_or_overtake_a_waiting_disconnect",
-                "archipelago::observations::tests::disconnect_waiters_retain_admission_credit_across_repeated_churn",
-                "archipelago::observations::tests::disconnect_admission_ignores_link_readiness_but_counts_bus_and_shutdown_loss",
-                "archipelago::observations::tests::refused_observations_count_every_loss_without_logging_on_the_socket_path",
                 "pulse::statistics::tests::draining_changes_releases_bytes_while_the_backlog_stays_nonempty",
-                "stats::tests::indexed_changes_preserve_order_and_rebuild_after_removal_and_recovery",
+                "stats::tests::members::changes_apply_in_order_by_wallet_and_leave_retained_snapshots_alone",
                 "stats::tests::content_tests::thumbnail_only_sql_matches_full_projection_for_metadata_and_selection_variants",
-                "gatekeeper::bus::broker::tests::terminal_submission_waits_for_capacity_without_admission_readiness",
-                "gatekeeper::bus::broker::tests::cancelled_terminal_heads_cannot_publish_after_a_link_rebuild",
-                "gatekeeper::bus::broker::tests::retained_head_is_bounded_and_cancellation_before_sdk_start_prevents_publication",
-                "gatekeeper::bus::broker::tests::retained_capability_rejects_every_non_disconnect_payload",
-                "archipelago::observations::tests::shutdown_deadline_cancels_unsubmitted_disconnect_and_counts_all_forced_loss_once",
-                "gatekeeper::bus::broker::tests::retained_sdk_deadline_and_link_changes_leave_submission_unconfirmed",
-                "archipelago::observations::tests::producer_registration_is_lazy_and_recovers_restart_without_replaying_events",
-                "pulse::statistics::tests::invalid_observations_are_counted_without_changing_population",
-                "pulse::statistics::tests::capacity_refuses_registration_without_forgetting_any_cursor",
-                "pulse::statistics::tests::capacity_metrics_report_retention_and_only_refused_registration_attempts",
-                "pulse::statistics::tests::candidate_confirmation_and_restart_preserve_exact_fences",
-                "pulse::statistics::tests::repeated_handovers_keep_every_outgoing_connectors_events_and_cursors",
-                "pulse::statistics::tests::backlog_recovery_retains_complete_state_across_handovers",
             ],
             ("catalyst_content", "lib"): [
                 "write_path_tests::a_profile_with_nul_metadata_preserves_the_write_error_and_active_profile",
-            ],
-            ("sockets_2", "test"): [
-                "pulse_nats_live::cancelled_terminal_disconnect_is_not_replayed_after_real_broker_reconnect",
             ],
         }
         for target, names in bodies.items():
@@ -394,7 +376,7 @@ class InventoryTests(unittest.TestCase):
              mock.patch.object(guard, "check_executable") as mandatory, \
              mock.patch.object(guard, "run_external") as execute:
             guard.check_external()
-        self.assertEqual([call.args[0] for call in execute.call_args_list], ["unit", "socket", "socket"])
+        self.assertEqual([call.args[0] for call in execute.call_args_list], ["unit", "socket"])
         self.assertEqual([call.args[1] for call in execute.call_args_list], [entry[2] for entry in guard.EXTERNAL])
         self.assertEqual([call.args[0] for call in mandatory.call_args_list], list(required.values()))
         self.assertEqual([call.args[1] for call in mandatory.call_args_list], ["unit", "socket", "config", "auth", "owner", "content", "root", "retry"])
@@ -452,6 +434,7 @@ class InventoryTests(unittest.TestCase):
         def check(environment, listed):
             with mock.patch.object(guard, "MANDATORY_ARCHIPELAGO", {("catalyst_comms", "lib"): ["required"]}), \
                  mock.patch.dict(guard.os.environ, environment, clear=True), \
+                 mock.patch.object(guard, "provisioned_selection", return_value=guard.SELECTION.split()), \
                  mock.patch.object(guard, "external_prerequisites", return_value="nats"), \
                  mock.patch.object(guard.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "nats fixture")) as process, \
                  mock.patch.object(guard, "run", side_effect=lambda command, *rest: output if command[0] == "cargo" else listed) as called, \
@@ -469,9 +452,9 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(mandatory.call_count, 1)
             self.assertEqual([call.args[0] for call in called.call_args_list[1:]],
                              [[executable, "--list", *ignored, "--format", "terse"]
-                              for executable in ("unit", "socket", "socket") for ignored in ([], ["--ignored"])])
+                              for executable in ("unit", "socket") for ignored in ([], ["--ignored"])])
         called, mandatory, execute, _ = check({"CATALYST_TEST_SHARD": "2/3", guard.EXTERNAL_SHARD: "2"}, listed)
-        self.assertEqual([call.args for call in execute.call_args_list], list(zip(("unit", "socket", "socket"), names)))
+        self.assertEqual([call.args for call in execute.call_args_list], list(zip(("unit", "socket"), names)))
         self.assertEqual(mandatory.call_count, 1)
         # A shard that does not run the tests still fails when one is renamed or no longer ignored.
         with self.assertRaisesRegex(ValueError, "absent/renamed or annotation changed"):
@@ -1086,6 +1069,29 @@ class InventoryTests(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 1)
             self.assertIn("catalyst-test: hang_slice[2/2] ran past the 1s deadline; unfinished tests: b::hang", res.stdout)
+
+    def test_zero_second_binaries_share_the_link_work(self):
+        rows = [(f"tests/{i}.rs", "test", f"test/{i}") for i in range(30)]
+        table = "".join(f"{source}\ttest\t0\n" for source, _, _ in rows)
+        shards = [cut_shard(rows, f"{i}/3", table)[1] for i in (1, 2, 3)]
+        self.assertEqual([len(shard) for shard in shards], [10, 10, 10])
+
+    def test_empty_shard_uses_unsharded_builds(self):
+        with mock.patch.dict(os.environ, {"CATALYST_TEST_SHARD": ""}), \
+                mock.patch.object(guard, "run") as planner, mock.patch.object(guard, "compiled_targets") as build:
+            self.assertEqual(guard.provisioned_selection(), guard.SELECTION.split())
+            planner.assert_not_called()
+            self.assertIs(guard.regression_targets({"required"}), build.return_value)
+            build.assert_called_once_with(guard.SELECTION.split(), ROOT / "services/catalyst",
+                                          selected={"required"}, kind="test")
+
+    def test_provisioned_build_keeps_every_required_target(self):
+        with mock.patch.dict(os.environ, {"CATALYST_TEST_SHARD": "2/3"}), \
+                mock.patch.object(guard, "run", return_value="--exclude\ncatalyst-social\n") as planner:
+            self.assertEqual(guard.provisioned_selection(), [*guard.SELECTION.split(), "--exclude", "catalyst-social"])
+        command = planner.call_args.args[0]
+        self.assertEqual(set(command[command.index("--") + 1:]),
+                         {f"{kind}/{name}" for name, kind in guard.external_targets()} | {"lib/dcl_auth"})
 
     def test_actual_test_script_rejects_filters_skipped_binaries_and_early_exit(self):
         script = (ROOT / "tooling/catalyst-test.sh").read_text()

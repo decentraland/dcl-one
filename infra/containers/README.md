@@ -10,6 +10,7 @@ are external. Explorer images: pipeline.
 | `image-sites-polygon-credits` (`foundation-sites-polygon-credits:nix`) | `sites-server`, its Shop settling credits on Polygon through dcl-one's own CreditsManager | `/data` |
 | `image-gateway` (`foundation-gateway:nix`) | `gateway` (8080) | `/tmp` |
 | `image-profile-images` (`foundation-profile-images:nix`, in `legacyPackages`) | `catalyst profile-images`; `avatar_render` under lavapipe | `/data` (`serve`'s blobs), `/tmp`; PostgreSQL |
+| `image-wearable-validator` (`foundation-wearable-validator:nix`, in `legacyPackages`) | the wearable validator job and `item_render` under lavapipe | `/tmp`; the node's builder API and root |
 | `image-multiplayer` (`foundation-multiplayer:nix`) | `catalyst-multiplayer`: the scene pod controller and its mint endpoint (5213, `/metrics` on 5009) | none |
 | `services/catalyst/scene-supervisor/Dockerfile` | `catalyst-scene-supervisor` (9090), the scene pod's sidecar | `/run/scene-control`, `/run/scene-supervisor` |
 | `image-scene-insights` (`foundation-scene-insights:nix`) | `catalyst-scene-insights`: the creator read API over the scene telemetry store (5000; `/health/live`, `/health/ready` on 5001) | none |
@@ -17,7 +18,7 @@ are external. Explorer images: pipeline.
 - Set the same `NATS_URL` on every API replica. A deployment running one brokerless `catalyst serve` must explicitly set `SERVE_STANDALONE=true` before starting the image. This setting accepts lowercase `true` or `false` and defaults to `false` when omitted.
 
 - Stop the old primary before starting its replacement. Once the new primary is running, an API replica can take over four cleanup jobs with `COMMS_CLEANUP_STANDBY=true`. All serving replicas are eligible for the separate SQL-only `comms-webhook-compaction` lease. It requires a session-affine PostgreSQL connection even on a plain API replica. With leases disabled, compaction runs locally on each replica. Disable the standby before rolling back the primary. See [standby requirements and rollout](../../docs/adr/2026-12-02-comms-cleanup-standby.md).
-- An API replica with `FLEET_JOBS_STANDBY=true` contends for every fleet job lease, so the jobs keep running while the primary is down. It serves no `/ws` and is not a second primary. Give it the primary's settings, key files and storage mounts, and run both on one build: stop the standby, replace the primary, start the standby. See [fleet-jobs standby](../../docs/adr/2026-12-11-fleet-jobs-standby.md).
+- An API replica with `FLEET_JOBS_STANDBY=true` contends for eligible fleet job leases, so the jobs keep running while the primary is down. It serves no `/ws` and is not a second primary. Use the same [`FLEET_JOBS_REQUIRE` list](../../docs/adr/2026-12-11-fleet-jobs-standby.md#checking-fleet-capabilities) on every contender. Give it the primary's settings, key files and storage mounts, and run both on one build: stop the standby, replace the primary, start the standby. See [fleet-jobs standby](../../docs/adr/2026-12-11-fleet-jobs-standby.md).
 - `CONNECTOR_ROLE_LEASED=true` (default false) puts the primary's connector role under a job lease: a lost lease session closes every `/ws` socket until the primary has the lease again. It does not allow a second primary. See [the connector role under a lease](../../docs/adr/2026-12-11-connector-role-lease.md).
 - Probe each API replica at `GET /health` for readiness. HTTP 503 means a required replica check failed. The JSON body also reports shared dependencies for alerting. See [Catalyst API readiness](../../docs/adr/2026-11-24-serve-readiness.md).
 - Run API, indexer, Pulse and migrations from one `apis` digest; domain crates are not separate services.
@@ -155,6 +156,19 @@ are external. Explorer images: pipeline.
   On a stop signal the worker lets its renderer finish for 20 s and then gives its jobs back, so
   allow it at least 30 s before it is killed (scaling in included): a killed worker's jobs wait for their
   leases, the renderer's time limit plus a minute.
+- The wearable validator runs from its own image (`.#image-wearable-validator`,
+  `infra/containers/wearable-validator.nix`): the job (`infra/packages/wearable-validator.nix`, Node 24 with the job,
+  its rule book and their production dependencies) and the Explorer's `item_render` from the same renderer build as
+  the profile-images image (its `item` output, so neither image carries the other's renderer), under lavapipe. Its entrypoint is `tini` and its command `wearable-validator-job`;
+  `/bin/wearable-validator-self-test` checks a deployed container (services/wearable-validator/docs/deployment.md).
+  The job runs as root so it can start `item_render` as the image's unprivileged account (`ITEM_RENDER_USER`,
+  1000:1000), which parses creators' files and cannot read the job's secrets; its home, downloads and Mesa shader
+  cache are under `/tmp`, so it runs with a read-only root and a writable `/tmp`. Set `LP_NUM_THREADS` (4 by default)
+  to the container's CPU limit as for the profile-images image. `profile-images-images.yml` builds it in a job of its own
+  after that image, for linux/arm64, runs the self-test's render part in it (a fixture hat drawn on its own for both
+  body shapes, no secrets) and publishes it to `QUAY_WEARABLE_VALIDATOR_REPOSITORY` when that variable is set; its
+  failure neither holds nor fails the profile-images image. Pair it
+  with the APIs image of the same commit: the job speaks the builder's validator routes.
 - The APIs image carries `cast-bot` (`.#cast-bot`, `infra/packages/cast-bot.nix`), the LiveKit
   participant `serve` starts once per Cast presentation, and sets `CAST_BOT_BIN` to it, so
   `POST /cast-presenter-service/presentations` does not answer 503
@@ -169,6 +183,32 @@ are external. Explorer images: pipeline.
   corresponding source is Chromium's `third_party/ffmpeg` at the revision the `DEPS` of WebRTC
   commit `a545de4` pins (the archive's tag, `webrtc-a545de4-prefixed-2`). `cast-bot` itself is
   built from this tree, so it can be relinked against a modified libwebrtc.
+- Cast media uses the image's `CAST_FFMPEG_BIN` and `CAST_FFPROBE_BIN` for
+  clips embedded in PPTX. The headless FFmpeg executables come from the
+  locked nixpkgs input. They provide container probing and local audio and
+  video decoding in a separate process. The statically linked WebRTC codecs
+  do not provide these executables. The standalone FFmpeg 9.0.2 bin closure
+  measured 218 MiB on arm64 Darwin with `nix path-info -Sh`. Shared runtime
+  dependencies and platform differences affect the Linux image size.
+  The bot needs writable temporary storage for one
+  anonymous clip per playing session (up to 100 MiB each). Allow room for the
+  decoder and its audio and video tracks when setting `MAX_CONCURRENT_PRESENTATIONS`.
+  The presenter renders slides on demand. Complex Office effects can differ.
+  The primary answers `GET /cast-presenter-service/ping` with plain text `/ping`
+  even if all slots are occupied. Use an actual presentation to check media readiness.
+- The Drive endpoint `/cast-presenter-service/api/drive-video?fileId=…` accepts
+  a single forward byte range for a public video active in a presentation.
+  An operator can authorize additional public file IDs with the comma-separated
+  `DRIVE_VIDEO_ALLOWED_FILE_IDS` or `DRIVE_VIDEO_ALLOWED_FILE_IDS_FILE`.
+  Leave this empty to require playback. Session grants expire after 60 seconds
+  of pause and are checked throughout a transfer. The URL contains no room
+  token. Anyone with the ID can request the video during that window.
+  Only video MIME types are accepted. Forward ranges are capped at 8 MiB.
+  The node allows 64 concurrent transfers with up to eight per IPv4 address
+  or IPv6 /64. Preserve trusted client IP information through the proxy.
+  Transfers close after 30 seconds without progress.
+  `DRIVE_VIDEO_CORS_ORIGIN` optionally restricts browser reads to one origin.
+  Preserve Range and Content-Range through the edge and bypass shared caches.
 - Cast client composition: `CAST_PRESENTER_PUBLIC_URL=https://cast-presenter-service.<base domain>`
   on the APIs lets a client that composes the slides fetch the slide pictures (the Unity
   Explorer fetches them only from that host); unset or blank, clients show the bot's slide
@@ -284,20 +324,20 @@ holds at once:
 
 | Process | Connections |
 | --- | --- |
-| `catalyst serve`, primary (`FLEET_JOBS_ENABLED=true`) | `PG_POOL_SIZE` (60) + 4, plus the sync pool with `SYNC_ENABLED=true`: `SYNC_PG_POOL_SIZE`, or a third of `PG_POOL_SIZE` between 2 and 16 |
-| `catalyst serve`, API replica (`FLEET_JOBS_ENABLED=false`) | `PG_POOL_SIZE` + 4; it never holds the `sync` lease, so it opens no sync pool |
-| `catalyst serve`, fleet-jobs standby (`FLEET_JOBS_STANDBY=true`) | As the primary: it can hold the `sync` lease |
+| `catalyst serve`, primary (`FLEET_JOBS_ENABLED=true`) | `PG_POOL_SIZE` (60) + 5, plus the sync pool with `SYNC_ENABLED=true`: `SYNC_PG_POOL_SIZE`, or a third of `PG_POOL_SIZE` between 2 and 16 |
+| `catalyst serve`, API replica (`FLEET_JOBS_ENABLED=false`) | `PG_POOL_SIZE` + 5; it never holds the `sync` lease, so it opens no sync pool |
+| `catalyst serve`, fleet-jobs standby (`FLEET_JOBS_STANDBY=true`, same `FLEET_JOBS_REQUIRE` as primary) | As the primary: it can hold the `sync` lease |
 | `catalyst index` | `PG_POOL_SIZE` + 4 |
 | `catalyst pulse` with a deployment audience | 2 |
 | `catalyst-message-router`, each replica | `MESSAGE_ROUTER_DB_MAX_CONNECTIONS` (4) |
 
-The 4 are the connections a process holds beside its pool: the job lease session, the credits
-balance listener (two while a stalled one closes) and the lock session of an index build. A pool
-opens connections as requests need them and closes one idle for 60 s, so the table is a ceiling,
-not what an idle node holds.
+The budget beside the pools covers the job lease session, the credits balance listener
+(two while a stalled one closes) and the lock session of an index build. Each `serve` can
+also open one shared listener for periodic jobs. A pool opens connections as requests need
+them and closes one idle for 60 s. These figures are ceilings.
 
 With the defaults, one primary that syncs, three API replicas and an indexer can hold
-80 + 3 × 64 + 64 = 336 connections, beside Pulse and the message router. A PostgreSQL left at
+81 + 3 × 65 + 64 = 340 connections, beside Pulse and the message router. A PostgreSQL left at
 `max_connections = 100` admits 97 of them. Set `PG_POOL_SIZE` on each process and
 `max_connections` on the server so the sum fits, with room for migrations, `psql` and monitoring.
 `PG_POOL_SIZE` has no measured value for a replica yet; the pool's use under production load is
@@ -305,7 +345,7 @@ what to size it from.
 
 At startup `serve` logs what it can open and what the server admits to its role (the server's
 `max_connections` less its reserved slots, lowered by the role's or the database's
-`CONNECTION LIMIT`). It warns when its own ceiling plus `PG_POOL_SIZE` + 4 for each of the other
+`CONNECTION LIMIT`). It warns when its own ceiling plus `PG_POOL_SIZE` + 5 for each of the other
 `FLEET_API_PROCESSES` is more than that; `catalyst index` warns about its own ceiling. Neither
 refuses to start: the check cannot see the other processes' settings, or the limit of a pooler in
 front of the server.
@@ -313,6 +353,59 @@ front of the server.
 Past the server's limit PostgreSQL refuses the new connection. The pool keeps trying for its
 acquire timeout, 10 s, and the request then fails as it does while the database is unreachable.
 A request also waits those 10 s when every connection of its own pool is in use.
+
+## Switching wallet flags to the admin API
+
+1. Inventory all producers, including manual scripts. Keep detection policy,
+   exemptions and enrollment checks upstream. A raw `addressesLinked`
+   report may require no action. Send only a final decision through an
+   authorized admin service. Keep `CATALYRST_CREDITS_ADMIN_TOKEN` inside that
+   trusted service and send it as the bearer to a writer.
+2. Run `catalyst schema migrate` and upgrade every writer before relying on
+   retries. An older writer ignores the header and can apply a command again.
+   Verify that proxies forward `Idempotency-Key` on POST and DELETE. Test a
+   duplicate on a second replica in staging and check the audit history.
+3. Send `POST /credits/admin/flags` with `{"addresses":["<wallet>"],"source":"<source>"}`
+   and an optional `ip`, or `DELETE /credits/admin/flags/{address}`. POST
+   flags every listed wallet, up to 100. The same handlers also serve
+   `/shop-api/admin/flags`. Persist a unique operation ID before dispatch
+   and send it as a single `Idempotency-Key` header (1–200 ASCII letters,
+   digits or `._:-`). Use a UUID or prefix a stable event ID with its
+   producer name. Reuse that key only for retries of the same decision.
+   Wallet handlers do not trim the header and reject empty, repeated or
+   invalid values with HTTP 400. Omit the header for an unkeyed operation.
+   Credits grants take `idempotencyKey` in the JSON body instead. The grant
+   handler trims surrounding whitespace, treats an empty result as unkeyed
+   and accepts up to 200 printable, non-space ASCII characters. Grants
+   reserve the case-insensitive `mana-topup:` prefix for recovery. It
+   requires a valid transaction hash and records a purchase.
+4. Serialize decisions for each affected wallet, including linked wallets.
+   Expect HTTP 200 with `replayed: false` on first commit or `replayed: true`
+   and the original result on a duplicate. Replay never restores an old
+   flag or deletes a newer one. A key cannot order different decisions.
+   Resolve a lost response by retrying the identical keyed request before
+   sending a later decision. Stop and reconcile a conflict (409), a missing
+   `replayed` field or an unresolved delivery against the current flag list
+   and audit rows. Unkeyed operator requests retain their original behavior
+   and can write another audit entry on retry.
+5. Stop channel sends and drain outstanding writes before switching each
+   producer. Never submit the same decision by both transports. Compare the
+   intended wallet set with `GET /credits/admin/flags`. Once every producer
+   uses HTTP, set `CREDITS_WALLET_FLAGS_API_ONLY=true` on every serving
+   replica. Writers require the admin bearer. Verify that no replica can
+   acquire the `credits-wallet-flags` job.
+
+For rollback, pause producers and reconcile unconfirmed decisions first.
+Keep the receipt table. Restore the leased writer and verify its subscription
+before resuming notifications. Messages sent without a subscribed writer
+cannot be replayed. Disable automated HTTP retries before restoring an
+older binary.
+
+In API-only mode the shared `job-wakes` listener warns once per process and
+increments `credits_wallet_flags_ignored_total` for each message it receives.
+Check for increases on any serving replica. Each subscribed replica sees
+the same notifications. A quiet counter during a disconnect is inconclusive.
+The observer never applies a command or logs wallet details.
 
 ## Magic account deletion
 
@@ -459,12 +552,31 @@ describes cache scope, trust boundaries, stale-entry replacement and retention.
 - Sites' `/download` takes two addresses from the deployment: `EXPLORER_INSTALLERS_URL` is the host of the Explorer launcher installers (unset, the page offers no installer, the home page's download call leads to `/download` and `/download_success` answers 404: the node serves none), and `DOWNLOAD_COUNTS_URL` is the JSON of the download counts per platform (unset or unreachable, the page shows no total and the home page shows "+400K").
 - Sites' `/shop/cart` can send one document that a shared cache (a CDN) may keep: with `SHOP_CART_SHARED_CACHE=true` (off when unset) and `PUBLIC_CATALYST_URL` set (the document's links must not come from a request), a top-level navigation gets `Cache-Control: public, max-age=0, s-maxage=60`, `CDN-Cache-Control: max-age=60, stale-while-revalidate=300` and `Vary: Sec-Fetch-Dest`, without the visitor's session, wallet or language (`apps/sites/src/routes/shop/shared-cart.ts`). Browsers keep no copy. Turn it on only behind a cache that keys on `Sec-Fetch-Dest` and that a deploy purges.
 - Behind the gateway, `/play` dials Pulse on the page's host. Pulse is UDP, which an HTTP-only front (a CDN proxy, a load balancer) cannot carry, so a deployment whose Pulse sits elsewhere sets `PUBLIC_PULSE_SERVER` (`host[:port]`, port 7743 when omitted) on Sites, which hands it to `/play` as `window.__DCL_PUBLIC__.pulseServer`. Where `/play` composes services from a base domain instead (a `decentraland.*` subdomain, or a `?baseDomain=` other than the page host), it ignores it. The engine writes the Pulse host into every link it syncs, so changing or removing `PUBLIC_PULSE_SERVER` later sends links that still carry the old host through the untrusted-link gate.
+- Behind the gateway, `/play` reads the asset-bundle generator's output (Bevy variants, near and far LODs) from `https://abgen-cdn.decentraland.org`, where the production pipeline publishes. A deployment whose own converter publishes elsewhere, such as a sub-path of that bucket, sets `PUBLIC_ABGEN_CDN` on Sites to that base (a full `http(s)` URL, no query), which Sites hands to `/play` as `window.__DCL_PUBLIC__.abgenCdn`. As with `PUBLIC_PULSE_SERVER`, `/play` ignores it where it composes services from a base domain, an entry `?abgenCdn=` wins over it, and an invalid value is ignored with a console warning. Native launches against that deployment pass `--abgen-cdn`.
 - Sites' blog (`/blog`) reads cms-server, the Contentful cache decentraland/sites reads: `BLOG_CMS_URL` is its full `<origin>/spaces/<space>/environments/<environment>` base. Unset, or with the CMS unreachable, the blog pages answer 503. TODO(cms-migration): point `BLOG_CMS_URL` at the in-tree catalyst CMS area once cms-server is migrated into dcl-one; today it is the external cms-server.
 - Sites' sign-in (`/auth/login`) offers each option only when its public identifier is set, the same ones decentraland.org ships: `THIRDWEB_CLIENT_ID` (email codes), `MAGIC_API_KEY` (Magic's publishable key: Google, Apple, Discord, X) and `WALLETCONNECT_PROJECT_ID`. A different identifier signs the same account into a different wallet. Magic must allow the site's origin and `<origin>/auth/callback`. `FEATURE_FLAGS_ORIGIN` names the site whose `dapps-sign-in-primary-option` rollout lays it out (decentraland.org when unset). Locally, `tooling/dev.py` takes the three identifiers, and nothing else of the shell's, from the environment it is started in.
 - `/play`'s PLAY AS GUEST uses a thirdweb guest wallet on `decentraland.*` hosts. Elsewhere the browser makes the guest's key and keeps only the sign-in it signs, so the guest gets a new wallet once that sign-in is within a day of expiring. On a deployment whose origin the thirdweb project allows, `/play?guestWallet=thirdweb` asks for the thirdweb guest instead; the browser keeps that guest's session, so later visits use it without the parameter. That choice stays with the browser until its site data is cleared, so an origin later dropped from the thirdweb project's allowlist needs that to go back to a local guest.
 - Sites serves the email confirmation links under `/account` (`confirm-email-challenge`, `confirm-email`, `credits-email-confirmed`), so the node's `ACCOUNT_BASE_URL` is `<origin>/account`; a request on `account.<domain>` redirects there. `TURNSTILE_SITE_KEY` (Cloudflare Turnstile's public site key) shows the challenge and must pair with the node's `TURNSTILE_SECRET_KEY`; unset, the links confirm without one.
 - Scene streaming keys (`/scene-stream-access`, the Admin Toolkit's "Live stream") are LiveKit Ingress RTMP endpoints: the APIs ask the external LiveKit's Ingress service for one and hand out the `url` and `stream_key` it answers. The deployment runs [LiveKit Ingress](https://github.com/livekit/ingress) beside its LiveKit server, both on one Redis: the server's config sets `redis` and `ingress.rtmp_base_url` (the public `rtmp://<host>:<port>/x` a streaming app pushes to), and the ingress config sets the same `api_key`/`api_secret` and `redis`, `ws_url` (the server's signaling URL), `rtmp_port` (public TCP) and `whip_port: -1` (the APIs create RTMP ingresses only). Without Redis, `/scene-stream-access` answers 500 (`ingress not connected (redis required)`); with Redis but no ingress process, it hands out keys that nothing listens for. The ingress refuses a stream with `server capacity exceeded` unless `cpu_cost.min_idle_ratio` of the machine's CPU (default 30%) stays idle after the stream's `rtmp_cpu_cost`. `tooling/dev.py` runs the same pair locally.
 - Run `schema apply` (empty) or `schema migrate` as a job before the new API. Never reset an existing database.
+
+**Fleet job upgrade.** A primary running with `FLEET_API_PROCESSES=1`
+keeps its configured providers, including when `NODE_POSTURE` is unset.
+Count plain API replicas as well as the primary. If the count is already
+greater than one, set the same
+[`FLEET_JOBS_REQUIRE` list](../../docs/adr/2026-12-11-fleet-jobs-standby.md#checking-fleet-capabilities)
+on every fleet job contender **before upgrading**. Also set the list before
+adding a standby, increasing the count or overlapping two versions.
+
+With job leases enabled, the following requirements apply to standbys and
+to primaries running with `FLEET_API_PROCESSES > 1`. Plain API replicas
+do not contend for these jobs.
+
+- If only one world owner source is available, declare `world-names` or
+  `world-ens`. Use `world-names` for a NAME reader without ENS, such as one
+  configured through `MARKETPLACE_NFT_INDEX_ENABLED` or `MARKETPLACE_SUBGRAPH_URL`.
+- For a collection-only Credits index with `CREDITS_USAGE_INDEX_ENABLED=true`
+  and `OPS_WRITES_ENABLED=false`, declare `credits-usage-collect`.
 
 Event poster upgrade: run `catalyst schema migrate` before deploying the API. Step `0050_explore_poster_avif` allows mirrored AVIF posters to be stored with their detected media type and preserves existing poster rows.
 
@@ -549,9 +661,10 @@ Without them, the routes answer 503 naming them. A partial set fails startup.
 Run `catalyst schema migrate` before deploying: it creates
 `shop.transak_access_token`, the one access token the replicas share.
 
-The Sites ask whether a node sells MANA by card with an unsigned
+The Sites ask whether a node sells MANA and ETH by card with an unsigned
 `GET /shop-api/v1/transak/orders/availability`, once per tab every 10 minutes,
-from the wallets page and the LAND MANA notice. That request expects 503 on an
+from the wallets page, the LAND MANA notice and the dialog that buys a token on
+Ethereum from an email account. That request expects 503 on an
 unconfigured node and 401 on a configured one, before any Transak call. So a
 steady trickle of 503s or 401s on `/v1/transak/orders/{id}` in
 `dcl_http_requests_total` is that check, not a failure.
@@ -806,19 +919,20 @@ the [bundled PNGs](../../services/catalyst/social/src/notifications/assets/) eve
 
 | Images | Default base | Override |
 | --- | --- | --- |
-| Credits, referral and streaming icons | `PUBLIC_URL/notifications/assets` | `NOTIFICATIONS_CDN_URL` |
+| Referral and streaming icons | `PUBLIC_URL/notifications/assets` | `NOTIFICATIONS_CDN_URL` |
 | Credits grants and purchase receipts | `PUBLIC_URL/notifications/assets/email` | `SHOP_EMAIL_ASSETS_URL` |
 
 A blank override uses the default. A custom base must serve the corresponding files
 at the same relative paths, including `seasonal-banner.png` and `seasonal-icon.png`
 for seasonal grants. Keep previous bases reachable for already delivered mail.
 By default, notices store relative icon paths. Inbox reads and pending delivery
-resolve those paths and the three known legacy CDN icons against the current
-base without changing stored metadata. Explicit custom icon URLs and navigation
-links stay intact.
+resolve those paths and the two known legacy CDN icons (referral and streaming)
+against the current base, and leave out the retired Credits icon, without changing
+stored metadata. Explicit custom icon URLs and navigation links stay intact.
 
 - `NOTIFICATIONS_BROADCAST_HORIZON_DAYS` now defaults to 0: producer broadcasts are kept and listed forever, as upstream. Set it to 90 to keep the previous hide-and-prune behaviour.
 - Without `SENDGRID_API_KEY`, a sender, a template or `SENDGRID_API_URL`, notification emails stay pending (expiring after `NOTIFICATION_DELIVERY_MAX_AGE_SECS`) instead of ending skipped. `SENDGRID_EMAIL_FROM` and `SENDGRID_EMAIL_TEMPLATE_ID` are accepted as fallbacks.
+- `SENDGRID_ACCOUNT_API_KEY` overrides the shared key for Account confirmation only. To send just those confirmations, set this key, `SENDGRID_FROM_EMAIL`, `SENDGRID_VALIDATE_EMAIL_TEMPLATE_ID` and the local account page URL in `ACCOUNT_BASE_URL`. Leave `SENDGRID_API_KEY` unset to keep Credits, receipts, referrals and other notification mail disabled.
 - confirm-email runs Turnstile only while `TURNSTILE_SECRET_KEY` is set and the `dapps-turnstile-verification` flag is on (`FF_URL` or a local flag override); the node warns at start when the secret is set and the flag is off.
 - set-email and confirm-email refuse the domains of `DISPOSABLE_EMAIL_DOMAINS_URL` and the `dapps-credits-blacklisted-domains` flag variant. Only `NODE_POSTURE=mirror` sets the URL; under island, journey or no posture it is empty and no disposable domain is refused unless the URL is set. A download with fewer than `DISPOSABLE_EMAIL_DOMAINS_MIN` (1000) domains keeps the previous list; lower it for a shorter list of your own.
 

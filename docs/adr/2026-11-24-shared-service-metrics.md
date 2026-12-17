@@ -28,6 +28,13 @@ A scrape reports observations made by one running process. For example, a Builde
 | `catalyst-message-router` | `MESSAGE_ROUTER_METRICS_BIND` | `127.0.0.1:5007/metrics` |
 | `catalyst index` | `INDEX_METRICS_BIND` | `127.0.0.1:5008/metrics` |
 | `catalyst profile-images` | `PROFILE_IMAGES_METRICS_BIND` | `127.0.0.1:5009/metrics` |
+| `catalyst-scene-insights` | `SCENE_INSIGHTS_HEALTH_BIND` | `0.0.0.0:5001/metrics` |
+
+Scene Insights reuses `SCENE_INSIGHTS_HEALTH_BIND` because Kubernetes probes and Prometheus
+both connect to the pod IP. The default bind covers all interfaces. The loopback example below
+assumes a collector in the same network namespace. Restrict its probe listener to monitoring
+and health checks. It serves `/health/live`, `/health/ready` and `/metrics`. The signed creator
+routes stay on the API listener.
 
 Serve and index enforce a loopback bind. Pulse, the message router and profile-images default to loopback and also accept other bind addresses. For those roles, restrict access to the configured socket at deployment. The message router also serves its health checks on that listener (`/health/live`, `/health/ready`), and profile-images its readiness on `/health`. Every listener made by `Registry::listen` answers `/health` with `OK`; one made by `Registry::listen_with` answers the `/health` the process gives it.
 
@@ -50,6 +57,9 @@ scrape_configs:
   - job_name: catalyst-profile-images
     static_configs:
       - targets: ["127.0.0.1:5009"]
+  - job_name: catalyst-scene-insights
+    static_configs:
+      - targets: ["127.0.0.1:5001"]
 ```
 
 ## Collector and dashboard migration
@@ -200,7 +210,7 @@ Declare a service counter, gauge or histogram in its owning crate and export its
 
 The HTTP layer records completed requests at response headers and labels an interrupted handler `status_code="cancelled"`. The request-size histogram uses a valid Content-Length header. For request rate by component and route, use `sum by (component, route) (rate(dcl_http_requests_total{job="catalyst-serve"}[5m]))`.
 
-Each serve replica samples the same NATS snapshot for `dcl_connector_peers` and `dcl_connector_islands`. For one deployment, use `max(dcl_connector_peers{job="catalyst-serve"})` to report the largest observed replica value. Use the same aggregation for islands. When querying several independent fleets, group by the discovery labels that identify each fleet.
+Each serve replica samples the same NATS snapshot for `dcl_connector_islands`. For one deployment, use `max(dcl_connector_islands{job="catalyst-serve"})` to report the largest observed replica value. The online count is the population view's (`comms_population_*`); `dcl_connector_peers` was retired with the heartbeat population ([Pulse is the online authority](2026-12-10-pulse-is-the-online-authority.md)). When querying several independent fleets, group by the discovery labels that identify each fleet.
 
 The WebSocket wrapper counts application text and binary payloads on read and successful outbound flush. A successful flush measures progress at the local transport. Outbound message and byte counts begin when the sink receives a payload in `start_send`. An earlier readiness failure increments `dcl_ws_transport_errors_total{operation="ready"}`. Any previously buffered application payloads then count as failed. Application-level delivery acknowledgements and queue drops have their own semantics. Explore Auth exposes Socket.IO namespace sessions and handled inbound events at the boundary provided by its Socket.IO library. Sessions can also use polling.
 
@@ -219,6 +229,7 @@ Periodic workers report completed runs by outcome, duration, active passes and t
 | Gatekeeper, presence, Archipelago connector and its cached diagnostics | `services/catalyst/comms/src/{gatekeeper,presence,archipelago}` | Serve |
 | Portal chain reads and supervised jobs | `services/catalyst/chain-index/src/portal`, `services/catalyst/jobs/src/instrumentation.rs` | The serve or index process executing the work |
 | Index cursor lag, publication, mirror progress and freshness | `services/catalyst/src/index/metrics.rs` | Index |
+| Scene Insights HTTP requests, store reads, access checks, signature RPC calls and live tails | `services/catalyst/scene-insights/src/metrics.rs` and the [service metric guide](../../services/catalyst/scene-insights/README.md#service-metrics) | Scene Insights |
 | Profile image jobs and renderer runs | `services/catalyst/social/src/profile_images/worker.rs` | Profile-images |
 | Pulse handshakes, simulation and clustering | `services/catalyst/comms/src/pulse/metrics.rs` | Pulse |
 | Message delivery, latency, batch failures and connectivity | `services/catalyst/message-router/src/metrics.rs` | Message router |

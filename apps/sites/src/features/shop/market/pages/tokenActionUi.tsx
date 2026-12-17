@@ -1,17 +1,15 @@
 // from: marketplace@3bf3662f:webapp/src/components/AssetAction (AssetAction.css), ManaField, ConfirmInputValueModal,
-//       Wallet (the signed-out redirect of ProtectedRoute), lib/date (formatDistanceToNow);
-//       decentraland-ui Field / Button (dark theme)
-// Copyright 2020 Metaverse Holdings Ltd. (marketplace, decentraland-ui), Apache-2.0.
+//       lib/date (formatDistanceToNow)
+// Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
-import { Button, Modal, ShopManaMark } from "@dcl/one-ui";
-import type { ButtonHTMLAttributes, CSSProperties, ReactNode } from "react";
+import { Button, InputWebCreatorTools, Modal, ShopManaMark } from "@dcl/one-ui";
+import type { CSSProperties, ReactNode } from "react";
 import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { rarityMedia } from "@shop/discovery/lib/rarity";
 import { isPolygon } from "@shop/model/chain";
-import SignInGate from "../../land/SignInGate";
-import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { parseTypedMana, typedManaProblem } from "@shop/model/money";
 import "./tokenactions.css";
 
 export function TokenActionRoot({ children, rarity }: { children: ReactNode; rarity?: string | null }) {
@@ -23,52 +21,8 @@ export function TokenActionRoot({ children, rarity }: { children: ReactNode; rar
   );
 }
 
-export function RequireSignIn({ children }: { children: ReactNode }) {
-  const { account, host } = useShopWallet();
-  if (!account)
-    return (
-      <div className="shop-ta-signin">
-        <SignInGate onSignIn={host?.onSignIn} />
-      </div>
-    );
-  return <>{children}</>;
-}
-
 export function manaNetwork(chainId: number): "polygon" | "ethereum" {
   return isPolygon(chainId) ? "polygon" : "ethereum";
-}
-
-export function TaField({
-  label,
-  htmlFor,
-  invalid,
-  message,
-  mana,
-  children,
-}: {
-  label: ReactNode;
-  htmlFor?: string;
-  invalid?: boolean;
-  message?: ReactNode;
-  mana?: "polygon" | "ethereum";
-  children: ReactNode;
-}) {
-  return (
-    <div className="shop-ta-field">
-      <label className="shop-ta-field__label" htmlFor={htmlFor}>
-        {label}
-      </label>
-      <span className="shop-ta-field__control" data-invalid={invalid ? "" : undefined}>
-        {mana ? <ShopManaMark size={16} network={mana} /> : null}
-        {children}
-      </span>
-      {message ? <p className={invalid ? "shop-ta-field__error" : "shop-ta-field__help"}>{message}</p> : null}
-    </div>
-  );
-}
-
-export function TaButton({ primary, className = "", ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean }) {
-  return <button type="button" className={"shop-ta-btn" + (primary ? " shop-ta-btn--primary" : "") + (className ? " " + className : "")} {...rest} />;
 }
 
 export function ConfirmValueModal({
@@ -85,6 +39,7 @@ export function ConfirmValueModal({
 }: {
   title?: string;
   content: ReactNode;
+  /** The MANA to type again, as an exact amount ("2.5"); null asks for nothing. */
   value: string | null;
   label?: string;
   mana?: "polygon" | "ethereum";
@@ -96,8 +51,7 @@ export function ConfirmValueModal({
 }) {
   const [typed, setTyped] = useState("");
   const priceInputRef = useRef<HTMLInputElement>(null);
-  const expected = value === null ? null : String(parseFloat(value));
-  const matches = expected === null || (typed.trim() !== "" && String(parseFloat(typed)) === expected);
+  const matches = value === null || (parseTypedMana(typed) !== null && parseTypedMana(typed) === parseTypedMana(value));
   if (typeof document === "undefined") return null;
   // Keep the price input outside the bid form so Enter cannot submit that form again.
   return createPortal(
@@ -117,14 +71,19 @@ export function ConfirmValueModal({
         </>
       }
     >
-      {expected !== null ? (
-        <label className="shop-ta-confirm__field">
-          <span className="shop-ta-confirm__label">{label}</span>
-          <span className="shop-ta-confirm__control">
-            {mana ? <ShopManaMark size={16} network={mana} /> : null}
-            <input ref={priceInputRef} inputMode="decimal" value={typed} placeholder={expected} aria-label={`Confirm the ${label.toLowerCase()}`} disabled={busy} onChange={(e) => setTyped(e.target.value.replace(/[^\d.]/g, ""))} />
-          </span>
-        </label>
+      {value !== null ? (
+        <InputWebCreatorTools
+          ref={priceInputRef}
+          label={label}
+          aria-label={`Confirm the ${label.toLowerCase()}`}
+          inputMode="decimal"
+          value={typed}
+          placeholder={value}
+          error={typedManaProblem(typed)}
+          leadingIcon={mana ? <ShopManaMark size={16} network={mana} tip={false} /> : undefined}
+          disabled={busy}
+          onChange={(e) => setTyped(e.target.value)}
+        />
       ) : null}
       {footer}
     </Modal>,
@@ -153,23 +112,6 @@ export function distanceToNow(ms: number, { addSuffix = false, now = Date.now() 
   }
   if (!addSuffix) return text;
   return diff < 0 ? `${text} ago` : `in ${text}`;
-}
-
-export function categoryLabel(category: string): string {
-  switch (category) {
-    case "wearable":
-      return "Wearable";
-    case "emote":
-      return "Emote";
-    case "ens":
-      return "Name";
-    case "parcel":
-      return "Parcel";
-    case "estate":
-      return "Estate";
-    default:
-      return "Item";
-  }
 }
 
 export function dateInputValue(ms: number): string {

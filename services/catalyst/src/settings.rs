@@ -157,7 +157,21 @@ pub(crate) fn jobs_from_config(
     let jobs = if config.node.job_leases_enabled {
         jobs::Jobs::with_leases(pool.clone(), lease_settings(config)?)
     } else {
-        jobs::Jobs::new()
+        jobs::Jobs::new().with_wake_pool(pool.clone())
+    };
+    // Only fleet handlers subscribe to the deployment and client-event channels.
+    use crate::shared::notifications::wake::{DEPLOYMENT, PROFILE};
+    use crate::social::segment_webhooks::store::CLIENT_EVENTS_CHANNEL;
+    let jobs = if !fleet_jobs {
+        jobs
+    } else if config.social.badges_processor_enabled {
+        jobs.with_wake_channels(&[
+            (DEPLOYMENT, "", DEPLOYMENT),
+            (DEPLOYMENT, "profile:", PROFILE),
+            (CLIENT_EVENTS_CHANNEL, "", CLIENT_EVENTS_CHANNEL),
+        ])
+    } else {
+        jobs.with_wake_channels(&[(DEPLOYMENT, "profile:", PROFILE)])
     };
     Ok(jobs
         .with_fleet_jobs(fleet_jobs)

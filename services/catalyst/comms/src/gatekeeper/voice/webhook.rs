@@ -457,10 +457,7 @@ pub(in crate::gatekeeper) async fn apply_webhook_plan(
         .bind(&receipt.event.id).bind(plan.id.to_string()).bind(!applies).execute(&mut *tx).await?;
     tx.commit().await?;
     if applies && plan.community && plan.delete_rows {
-        state
-            .social
-            .community_voice_room_closed(CommunityId::from_uuid(plan.target))
-            .await;
+        state.social.community_voice_rooms_closed().await;
     }
     Ok(())
 }

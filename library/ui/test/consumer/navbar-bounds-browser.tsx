@@ -47,7 +47,15 @@ const navbar = (
     {...authentication}
     accountMenuAppearance={params.has('profile') ? 'profile' : undefined}
     accountMenuBalancesPending={profileBalances}
-    sections={publicNavigation.desktop}
+    density={example.compact ? 'compact' : undefined}
+    brand={example.compact ? <a href="#overview">Creator Fund</a> : undefined}
+    sections={
+      example.compact
+        ? ['How it works', 'Payouts', 'Eligibility', 'Dates', 'FAQ', 'Rules', 'Terms'].map(
+            (label) => ({ label, href: '#' + label.toLowerCase().replaceAll(' ', '-') })
+          )
+        : publicNavigation.desktop
+    }
     mobileSections={params.has('public') ? publicNavigation.mobile : undefined}
     balances={example.balances}
     surface={example.surface}
@@ -62,7 +70,11 @@ const navbar = (
       ) : undefined
     }
     accountControl={
-      example.composition ? (
+      example.compact ? (
+        <Button href="/download/creator-hub" size="md">
+          Join from Creator Hub
+        </Button>
+      ) : example.composition ? (
         <Button id="account-slot" variant="secondary" size="sm">
           Wallet
         </Button>

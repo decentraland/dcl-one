@@ -1,3 +1,4 @@
+import type { Entity } from '@dcl/ecs';
 import * as components from '@dcl/ecs/dist/components';
 
 import type { EngineWindow } from './console';
@@ -47,6 +48,7 @@ describe('createForwardEditBridge', () => {
         parent: ctx.engine.RootEntity,
       });
       await ctx.engine.update(1);
+      await new Promise(r => setTimeout(r, 0));
 
       const write = sent.find(s => s.cmd === 'set_component');
       expect(write).toBeDefined();
@@ -175,6 +177,457 @@ describe('createForwardEditBridge', () => {
     });
   });
 
+  describe('when a deleted entity is restored at its id (undo of a delete, redo of an add)', () => {
+    let entity: ReturnType<typeof ctx.engine.addEntity>;
+    let GltfContainer: ReturnType<typeof components.GltfContainer>;
+    let requestReload: ReturnType<typeof vi.fn>;
+    let onError: ReturnType<typeof vi.fn>;
+    // What the engine answers `new_entity` and `delete_entity` with; null for success.
+    let newEntityError: Error | null;
+    let deleteEntityError: Error | null;
+
+    const drain = async () => {
+      await new Promise(r => setTimeout(r, 0));
+      await new Promise(r => setTimeout(r, 0));
+    };
+    const createLamp = () => {
+      ctx.Transform.create(entity, {
+        ...IDENTITY,
+        position: { x: 4, y: 0, z: 4 },
+        parent: ctx.engine.RootEntity,
+      });
+      GltfContainer.create(entity, { src: 'assets/lamp.glb', visibleMeshesCollisionMask: 3 });
+      ctx.Name.create(entity, { value: 'Modern Street Lamp_3' });
+    };
+    // What removeEntity does: delete every component, never the entity.
+    const removeLamp = () => {
+      ctx.Transform.deleteFrom(entity);
+      GltfContainer.deleteFrom(entity);
+      ctx.Name.deleteFrom(entity);
+    };
+
+    const newEntitiesFor = (target: Entity) =>
+      sent.filter(s => s.cmd === 'new_entity' && s.args.includes(String(target)));
+    let lastReloadId = 0;
+    const reload = async () => {
+      const id = ++lastReloadId;
+      bridge.noteReloadStarted(id);
+      bridge.reconcileAfterReload(id);
+      await drain();
+    };
+
+    beforeEach(async () => {
+      requestReload = vi.fn();
+      onError = vi.fn();
+      newEntityError = null;
+      deleteEntityError = null;
+      bridge.disconnect();
+      bridge = createForwardEditBridge({
+        context: ctx,
+        engineWindow,
+        shouldForward: () => true,
+        requestReload,
+        onError,
+        send: async (cmd, args) => {
+          sent.push({ cmd, args });
+          if (cmd === 'new_entity' && newEntityError) throw newEntityError;
+          if (cmd === 'delete_entity' && deleteEntityError) throw deleteEntityError;
+          return '';
+        },
+      });
+      GltfContainer = components.GltfContainer(ctx.engine);
+      entity = ctx.engine.addEntity();
+      createLamp();
+      await ctx.engine.update(1);
+      await drain();
+      removeLamp();
+      await ctx.engine.update(1);
+      await drain();
+      sent.length = 0;
+    });
+
+    it('should ask for a scene reload instead of writing to the deleted engine entity', async () => {
+      createLamp();
+      await ctx.engine.update(1);
+      await drain();
+
+      expect(requestReload).toHaveBeenCalledTimes(1);
+      expect(sent).toEqual([]);
+    });
+
+    describe('and the scene has reloaded', () => {
+      beforeEach(async () => {
+        createLamp();
+        await ctx.engine.update(1);
+        await drain();
+        sent.length = 0;
+
+        bridge.reconcileAfterReload();
+        await drain();
+      });
+
+      it('should instantiate it at its id, then forward its model', () => {
+        const newEntityIdx = sent.findIndex(s => s.cmd === 'new_entity');
+        const gltfIdx = sent.findIndex(
+          s => s.cmd === 'set_component' && s.args[1] === 'GltfContainer',
+        );
+        expect(newEntityIdx).toBeGreaterThanOrEqual(0);
+        expect(sent[newEntityIdx].args).toEqual(expect.arrayContaining(['--ids', String(entity)]));
+        expect(gltfIdx).toBeGreaterThan(newEntityIdx);
+        expect(JSON.parse(sent[gltfIdx].args[2]).src).toBe('assets/lamp.glb');
+      });
+
+      it('should forward later edits to it without instantiating it again', async () => {
+        sent.length = 0;
+        ctx.Transform.getMutable(entity).position = { x: 8, y: 0, z: 8 };
+        await ctx.engine.update(1);
+        await drain();
+
+        expect(sent.some(s => s.cmd === 'new_entity')).toBe(false);
+        expect(sent.some(s => s.cmd === 'set_component' && s.args[1] === 'Transform')).toBe(true);
+      });
+    });
+
+    describe('and the bundle the scene reloaded already holds it', () => {
+      it('should still forward its model', async () => {
+        bridge.disconnect();
+        bridge = createForwardEditBridge({
+          context: ctx,
+          engineWindow,
+          shouldForward: () => true,
+          requestReload,
+          send: async (cmd, args) => {
+            sent.push({ cmd, args });
+            if (cmd === 'new_entity') throw new Error('could not allocate: [Collision]');
+            return '';
+          },
+        });
+        createLamp();
+        await ctx.engine.update(1);
+        removeLamp();
+        await ctx.engine.update(1);
+        createLamp();
+        await ctx.engine.update(1);
+        await drain();
+        sent.length = 0;
+
+        bridge.reconcileAfterReload();
+        await drain();
+
+        expect(sent.filter(s => s.cmd === 'new_entity')).toHaveLength(1);
+        expect(sent.some(s => s.cmd === 'set_component' && s.args[1] === 'GltfContainer')).toBe(
+          true,
+        );
+      });
+    });
+
+    describe('and it is deleted again before the scene reloads', () => {
+      beforeEach(async () => {
+        createLamp();
+        await ctx.engine.update(1);
+        removeLamp();
+        await ctx.engine.update(1);
+        await drain();
+        sent.length = 0;
+      });
+
+      it('should delete it from the reloaded scene and not instantiate it', async () => {
+        bridge.reconcileAfterReload();
+        await drain();
+
+        expect(sent).toContainEqual({ cmd: 'delete_entity', args: [String(entity)] });
+        expect(sent.some(s => s.cmd === 'new_entity')).toBe(false);
+      });
+
+      it('should report a delete the reloaded scene refuses', async () => {
+        deleteEntityError = new Error('no scene pinned');
+        bridge.reconcileAfterReload();
+        await drain();
+
+        expect(onError).toHaveBeenCalledWith(`delete_entity ${entity}`, deleteEntityError);
+      });
+    });
+
+    describe('and another reload follows before a reloaded bundle holds it', () => {
+      beforeEach(async () => {
+        createLamp();
+        await ctx.engine.update(1);
+        await drain();
+        await reload();
+        sent.length = 0;
+      });
+
+      it('should instantiate it again in the next reloaded scene', async () => {
+        await reload();
+
+        expect(newEntitiesFor(entity)).toHaveLength(1);
+        expect(sent.some(s => s.cmd === 'set_component' && s.args[1] === 'GltfContainer')).toBe(
+          true,
+        );
+      });
+
+      it('should stop once a reloaded bundle holds it', async () => {
+        newEntityError = new Error('could not allocate: [Collision(SceneEntityId)]');
+        await reload();
+        sent.length = 0;
+
+        await reload();
+
+        expect(newEntitiesFor(entity)).toEqual([]);
+      });
+    });
+
+    describe('and a second entity is restored while the first reload runs', () => {
+      let other: Entity;
+
+      beforeEach(async () => {
+        other = ctx.engine.addEntity();
+        ctx.Name.create(other, { value: 'Bench' });
+        await ctx.engine.update(1);
+        ctx.Name.deleteFrom(other);
+        await ctx.engine.update(1);
+        createLamp();
+        await ctx.engine.update(1);
+        await drain();
+        bridge.noteReloadStarted(++lastReloadId);
+        ctx.Name.create(other, { value: 'Bench' });
+        await ctx.engine.update(1);
+        await drain();
+        sent.length = 0;
+      });
+
+      it('should ask for another reload', () => {
+        expect(requestReload).toHaveBeenCalledTimes(2);
+      });
+
+      it('should instantiate both in the first reloaded scene and the second entity again in the next', async () => {
+        bridge.reconcileAfterReload(lastReloadId);
+        await drain();
+        expect(newEntitiesFor(entity)).toHaveLength(1);
+        expect(newEntitiesFor(other)).toHaveLength(1);
+        sent.length = 0;
+
+        await reload();
+
+        expect(newEntitiesFor(other)).toHaveLength(1);
+      });
+    });
+
+    describe('and the reloaded scene refuses it for another reason than a collision', () => {
+      beforeEach(async () => {
+        newEntityError = new Error('no scene pinned');
+        createLamp();
+        await ctx.engine.update(1);
+        await drain();
+        bridge.reconcileAfterReload();
+        await drain();
+      });
+
+      it('should report the failure once', () => {
+        expect(onError).toHaveBeenCalledTimes(1);
+        expect(onError).toHaveBeenCalledWith(`new_entity ${entity}`, newEntityError);
+      });
+
+      it('should instantiate it on its next edit', async () => {
+        newEntityError = null;
+        sent.length = 0;
+        ctx.Transform.getMutable(entity).position = { x: 8, y: 0, z: 8 };
+        await ctx.engine.update(1);
+        await drain();
+
+        expect(newEntitiesFor(entity)).toHaveLength(1);
+      });
+    });
+
+    describe('and the bundle the scene reloaded holds it', () => {
+      it('should not report the collision', async () => {
+        newEntityError = new Error('could not allocate: [Collision(SceneEntityId)]');
+        createLamp();
+        await ctx.engine.update(1);
+        await drain();
+        bridge.reconcileAfterReload();
+        await drain();
+
+        expect(onError).not.toHaveBeenCalled();
+      });
+    });
+  });
+
+  describe('when an entity is deleted while a reload runs', () => {
+    let entity: Entity;
+    let requestReload: ReturnType<typeof vi.fn>;
+
+    const drain = async () => {
+      await new Promise(r => setTimeout(r, 0));
+      await new Promise(r => setTimeout(r, 0));
+    };
+    const newEntitiesFor = (target: Entity) =>
+      sent.filter(s => s.cmd === 'new_entity' && s.args.includes(String(target)));
+
+    beforeEach(async () => {
+      requestReload = vi.fn();
+      bridge.disconnect();
+      bridge = createForwardEditBridge({
+        context: ctx,
+        engineWindow,
+        shouldForward: () => true,
+        requestReload,
+        send: async (cmd, args) => {
+          sent.push({ cmd, args });
+          return '';
+        },
+      });
+      entity = ctx.engine.addEntity();
+      ctx.Name.create(entity, { value: 'Crate' });
+      await ctx.engine.update(1);
+      await drain();
+      bridge.noteReloadStarted(1);
+      ctx.Name.deleteFrom(entity);
+      await ctx.engine.update(1);
+      await drain();
+    });
+
+    describe('and restored after that reload', () => {
+      beforeEach(async () => {
+        bridge.reconcileAfterReload(1);
+        await drain();
+        sent.length = 0;
+        ctx.Name.create(entity, { value: 'Crate' });
+        await ctx.engine.update(1);
+        await drain();
+      });
+
+      it('should ask for another reload instead of writing to it', () => {
+        expect(requestReload).toHaveBeenCalledTimes(1);
+        expect(sent).toEqual([]);
+      });
+
+      it('should instantiate it once the next reload lands', async () => {
+        bridge.noteReloadStarted(2);
+        bridge.reconcileAfterReload(2);
+        await drain();
+
+        expect(newEntitiesFor(entity)).toHaveLength(1);
+      });
+    });
+
+    describe('and restored before that reload lands', () => {
+      beforeEach(async () => {
+        ctx.Name.create(entity, { value: 'Crate' });
+        await ctx.engine.update(1);
+        await drain();
+        sent.length = 0;
+      });
+
+      it('should leave it to the next reload', async () => {
+        bridge.reconcileAfterReload(1);
+        await drain();
+        expect(newEntitiesFor(entity)).toEqual([]);
+
+        bridge.noteReloadStarted(2);
+        bridge.reconcileAfterReload(2);
+        await drain();
+        expect(newEntitiesFor(entity)).toHaveLength(1);
+      });
+
+      describe('and no other reload has started when that reload lands', () => {
+        beforeEach(async () => {
+          requestReload.mockClear();
+          bridge.reconcileAfterReload(1);
+          await drain();
+        });
+
+        it('should ask for another reload', () => {
+          expect(requestReload).toHaveBeenCalledTimes(1);
+        });
+      });
+
+      describe('and another reload has started when that reload lands', () => {
+        beforeEach(async () => {
+          requestReload.mockClear();
+          bridge.noteReloadStarted(2);
+          bridge.reconcileAfterReload(1);
+          await drain();
+        });
+
+        it('should not ask for another reload', () => {
+          expect(requestReload).not.toHaveBeenCalled();
+        });
+      });
+    });
+
+    describe('and that reload ends without reloading the scene', () => {
+      beforeEach(async () => {
+        bridge.noteReloadAborted(1);
+        bridge.noteReloadStarted(2);
+        ctx.Name.create(entity, { value: 'Crate' });
+        await ctx.engine.update(1);
+        await drain();
+        sent.length = 0;
+      });
+
+      it('should instantiate it when the next reload lands', async () => {
+        bridge.reconcileAfterReload(2);
+        await drain();
+
+        expect(newEntitiesFor(entity)).toHaveLength(1);
+      });
+    });
+  });
+
+  describe('when a new entity is added at an id the engine already holds (a Stop before the rebuild, then an undo of the delete)', () => {
+    let entity: Entity;
+    let onError: ReturnType<typeof vi.fn>;
+
+    const drain = async () => {
+      await new Promise(r => setTimeout(r, 0));
+      await new Promise(r => setTimeout(r, 0));
+    };
+
+    beforeEach(async () => {
+      onError = vi.fn();
+      bridge.disconnect();
+      bridge = createForwardEditBridge({
+        context: ctx,
+        engineWindow,
+        shouldForward: () => true,
+        onError,
+        send: async (cmd, args) => {
+          sent.push({ cmd, args });
+          if (cmd === 'new_entity')
+            throw new Error('could not allocate: [Collision(SceneEntityId)]');
+          return '';
+        },
+      });
+      entity = ctx.engine.addEntity();
+      ctx.Transform.create(entity, {
+        ...IDENTITY,
+        position: { x: 2, y: 0, z: 2 },
+        parent: ctx.engine.RootEntity,
+      });
+      ctx.Name.create(entity, { value: 'Crate' });
+      await ctx.engine.update(1);
+      await drain();
+    });
+
+    it('should not report the collision', () => {
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    it('should forward its components', () => {
+      expect(sent.some(s => s.cmd === 'set_component' && s.args[1] === 'Transform')).toBe(true);
+    });
+
+    it('should not instantiate it again on its next edit', async () => {
+      sent.length = 0;
+      ctx.Transform.getMutable(entity).position = { x: 6, y: 0, z: 6 };
+      await ctx.engine.update(1);
+      await drain();
+
+      expect(sent.some(s => s.cmd === 'new_entity')).toBe(false);
+    });
+  });
+
   describe('when an unsupported (custom/schema) component changes', () => {
     it('should not send anything (deferred, not mis-addressed)', async () => {
       // PlayerIdentityData etc. aren't in the engine-name map; use a component
@@ -184,7 +637,10 @@ describe('createForwardEditBridge', () => {
       // writes are Transform ones (no stray sends for internal editor components).
       ctx.Transform.create(entity, { ...IDENTITY, position: { x: 0, y: 0, z: 0 } });
       await ctx.engine.update(1);
-      expect(sent.every(s => s.args[1] === 'Transform' || s.cmd === 'delete_entity')).toBe(true);
+      await new Promise(r => setTimeout(r, 0));
+      const writes = sent.filter(s => s.cmd !== 'scene_stats');
+      expect(writes.length).toBeGreaterThan(0);
+      expect(writes.every(s => s.args[1] === 'Transform' || s.cmd === 'delete_entity')).toBe(true);
     });
   });
 
@@ -1598,7 +2054,7 @@ describe('createForwardEditBridge', () => {
           await ctx.engine.update(1);
           await drain();
 
-          bridge.noteReloadStarted();
+          bridge.noteReloadStarted(1);
           LightSource.getMutable(ctx.engine.RootEntity).intensity = 5;
           await ctx.engine.update(1);
           await drain();
@@ -1647,6 +2103,160 @@ describe('createForwardEditBridge', () => {
       expect(armSent.some(s => s.cmd === 'time' && s.args.join(' ') === '12 0 --force')).toBe(true);
       armed.disconnect();
     });
+
+    describe('and the engine has no settled scene yet', () => {
+      const FROZEN = 'tick: 3\nstatus: blocked({"frozen", "gltfs loading"})\nbroken: false';
+      const STARTING = 'tick: 1\nstatus: running\nbroken: false';
+      let sceneStats: string | null;
+      let statsAsked: number;
+      let accepted: Array<{ cmd: string; args: string[] }>;
+      let errors: string[];
+      let armed: ReturnType<typeof createForwardEditBridge>;
+      let hiddenModel: Entity;
+
+      const visibilityWrites = () =>
+        accepted
+          .filter(s => s.cmd === 'set_component' && s.args[1] === 'VisibilityComponent')
+          .map(s => [s.args[0], JSON.parse(s.args[2])]);
+
+      beforeEach(async () => {
+        vi.useFakeTimers();
+        sceneStats = null;
+        statsAsked = 0;
+        vi.spyOn(console, 'debug').mockImplementation(() => {});
+        accepted = [];
+        errors = [];
+        hiddenModel = ctx.engine.addEntity();
+        ctx.Name.create(hiddenModel, { value: 'Admin Tools' });
+        components.VisibilityComponent(ctx.engine).create(hiddenModel, { visible: false });
+        await ctx.engine.update(1);
+        armed = createForwardEditBridge({
+          context: ctx,
+          engineWindow,
+          send: async (cmd, args) => {
+            if (cmd === 'scene_stats') statsAsked++;
+            if (sceneStats === null) throw new Error('player is not in any scene');
+            if (cmd === 'scene_stats') return sceneStats;
+            accepted.push({ cmd, args });
+            return cmd === 'crdt_snapshot' ? '{}' : '';
+          },
+          onError: label => errors.push(label),
+        });
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+
+      afterEach(() => {
+        armed.disconnect();
+        vi.restoreAllMocks();
+      });
+
+      it('should show a model authored invisible once the scene loads', async () => {
+        sceneStats = FROZEN;
+        await vi.advanceTimersByTimeAsync(1000);
+
+        expect(visibilityWrites()).toEqual([[String(hiddenModel), { visible: true }]]);
+        expect(errors).toEqual([]);
+      });
+
+      it('should send nothing while the scene is still starting', async () => {
+        sceneStats = STARTING;
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(accepted).toEqual([]);
+
+        sceneStats = FROZEN;
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(visibilityWrites()).toHaveLength(1);
+      });
+
+      it('should keep an edit made meanwhile and send it after the overrides', async () => {
+        ctx.Transform.create(hiddenModel, { ...IDENTITY, position: { x: 5, y: 0, z: 5 } });
+        await ctx.engine.update(1);
+        sceneStats = FROZEN;
+        await vi.advanceTimersByTimeAsync(1000);
+
+        const written = accepted.filter(s => s.cmd === 'set_component').map(s => s.args[1]);
+        expect(written).toEqual(['VisibilityComponent', 'Transform']);
+      });
+
+      it('should send once a scene that keeps running is past its start', async () => {
+        sceneStats = 'tick: 9\nstatus: running\nbroken: false';
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(accepted).toEqual([]);
+
+        sceneStats = 'tick: 10\nstatus: running\nbroken: false';
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(visibilityWrites()).toEqual([[String(hiddenModel), { visible: true }]]);
+      });
+
+      it('should hold the overrides replayed by a Stop meanwhile, then send them', async () => {
+        sceneStats = STARTING;
+        armed.noteReloadStarted(1);
+        armed.reconcileAfterReload(1);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(accepted).toEqual([]);
+
+        sceneStats = FROZEN;
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(visibilityWrites().at(-1)).toEqual([String(hiddenModel), { visible: true }]);
+        expect(errors).toEqual([]);
+      });
+
+      it('should stop asking for the scene once disconnected', async () => {
+        expect(statsAsked).toBeGreaterThan(1);
+
+        armed.disconnect();
+        await vi.advanceTimersByTimeAsync(1000);
+        const askedBefore = statsAsked;
+        sceneStats = FROZEN;
+        await vi.advanceTimersByTimeAsync(5000);
+
+        expect(statsAsked).toBe(askedBefore);
+        expect(accepted).toEqual([]);
+        expect(vi.getTimerCount()).toBe(0);
+      });
+
+      it('should log once that edits are held', async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+
+        expect(console.debug).toHaveBeenCalledTimes(1);
+      });
+
+      describe('and the scene never finishes starting', () => {
+        it('should report it once and send the held edits anyway', async () => {
+          sceneStats = STARTING;
+          await vi.advanceTimersByTimeAsync(59_000);
+          expect(accepted).toEqual([]);
+          expect(errors).toEqual([]);
+
+          await vi.advanceTimersByTimeAsync(2000);
+          expect(errors).toEqual(['scene_stats']);
+          expect(visibilityWrites()).toEqual([[String(hiddenModel), { visible: true }]]);
+
+          await vi.advanceTimersByTimeAsync(120_000);
+          expect(errors).toEqual(['scene_stats']);
+        });
+      });
+
+      describe('and no scene loads in time', () => {
+        beforeEach(async () => {
+          await vi.advanceTimersByTimeAsync(180_000);
+        });
+
+        it('should report it once, and not for every held edit', () => {
+          expect(errors).toEqual(['scene_stats']);
+        });
+
+        it('should still show the model when the scene loads late', async () => {
+          sceneStats = STARTING;
+          await vi.advanceTimersByTimeAsync(1000);
+          expect(accepted).toEqual([]);
+
+          sceneStats = FROZEN;
+          await vi.advanceTimersByTimeAsync(1000);
+          expect(visibilityWrites()).toEqual([[String(hiddenModel), { visible: true }]]);
+        });
+      });
+    });
   });
 
   describe('when a console command fails', () => {
@@ -1657,6 +2267,7 @@ describe('createForwardEditBridge', () => {
         context: failCtx,
         engineWindow,
         shouldForward: () => true,
+        waitForScene: async () => {},
         send: async () => {
           throw new Error('engine console gone');
         },
@@ -1667,8 +2278,7 @@ describe('createForwardEditBridge', () => {
       failCtx.Transform.create(entity, { ...IDENTITY, position: { x: 1, y: 1, z: 1 } });
       await failCtx.engine.update(1);
       // let the fire-and-forget rejection settle
-      await Promise.resolve();
-      await Promise.resolve();
+      await new Promise(r => setTimeout(r, 0));
 
       expect(errors.length).toBeGreaterThanOrEqual(1);
       off.disconnect();

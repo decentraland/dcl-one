@@ -71,17 +71,6 @@
   flex: none;
   cursor: pointer;
 }
-.pickTile::after {
-  position: absolute;
-  inset: 0;
-  border: var(--dcl-space-4) solid var(--dcl-brand-orange);
-  opacity: 0;
-  pointer-events: none;
-  content: '';
-}
-.picked::after {
-  opacity: 1;
-}
 .pick {
   position: absolute;
   top: 12px;

@@ -355,6 +355,7 @@ describe('the shell purchase', () => {
     await t.until('success')
     expect(t.run).toHaveBeenCalledTimes(1)
     const [deps] = t.run.mock.calls[0]
+    expect(deps.creditSurface).toBe('in_world')
     expect(deps.ctx).toMatchObject({ buyer: BUYER, walletKind: 'managed' })
     const [provider, intent] = t.guard.mock.calls[0]
     // The login's wallet, bound to the purchase confirmed (innermost: the guard asks about what it will sign).

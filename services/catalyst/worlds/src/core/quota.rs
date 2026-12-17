@@ -50,6 +50,15 @@ fn counts_against_allowance(world: &WorldName) -> bool {
     world.is_dcl_world_name() && world.personal_owner().is_none()
 }
 
+/// Exact quota plus the balances used for display. LAND includes estate parcels.
+#[derive(Clone, Debug)]
+pub struct AccountHoldings {
+    pub names: u64,
+    pub lands: u64,
+    pub mana: f64,
+    pub allowance_bytes: i64,
+}
+
 /// A wallet's storage allowance in bytes.
 #[async_trait::async_trait]
 pub trait SpaceAllowance: Send + Sync {
@@ -59,6 +68,12 @@ pub trait SpaceAllowance: Send + Sync {
     /// than waiting behind other lookups.
     async fn allowance_bytes_if_idle(&self, wallet: &Address) -> Result<i64, String> {
         self.allowance_bytes(wallet).await
+    }
+
+    /// Only a balance source can report the breakdown. An unlimited or
+    /// fixed byte cap contains no information about the wallet's assets.
+    async fn account_holdings_if_idle(&self, _: &Address) -> Result<AccountHoldings, String> {
+        Err("account holdings unavailable".to_owned())
     }
 
     /// Whether a source is configured (else every allowance is unlimited).
@@ -418,6 +433,7 @@ impl CoreState {
                 .send(&mut tx, std::slice::from_ref(&notice))
                 .await?;
             tx.commit().await?;
+            crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
             Ok::<_, sqlx::Error>(Some(created_at))
         };
         let Some(created_at) = write.await.map_err(|e| e.to_string())? else {
@@ -466,6 +482,7 @@ impl CoreState {
                 .await
                 .map_err(|e| e.to_string())?;
             tx.commit().await.map_err(|e| e.to_string())?;
+            crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
             Ok::<_, String>(true)
         }
         .await;
@@ -510,18 +527,29 @@ impl CoreState {
             .collect();
         self.notices.send(&mut tx, &notices).await?;
         tx.commit().await?;
+        if !notices.is_empty() {
+            crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
+        }
         if !rows.is_empty() {
             tracing::info!(lifted = rows.len(), "stale quota blocks lifted");
         }
         Ok(rows.len() as u64)
     }
 
-    /// The 12-hourly quota pass (the old update-owner job's second step):
-    /// every stored owner and live holder of a local DCL world with a scene is blocked when over
-    /// its allowance; blocks this pass did not refresh are lifted, except
-    /// those of owners it failed to evaluate.
+    /// With unlimited allowances and no existing blocks, the twelve-hourly pass
+    /// ends after one existence check. Otherwise it checks stored owners and live
+    /// holders of local DCL worlds with scenes, blocking those over their allowance.
+    /// It lifts stale blocks except for owners it could not evaluate.
     pub async fn quota_pass(&self) -> anyhow::Result<()> {
         let started = chrono::Utc::now().naive_utc();
+        if !self.allowance.is_limited()
+            && !sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM worlds.quota_blocks)")
+                .fetch_one(&self.pool)
+                .await?
+        {
+            tracing::debug!("skipping quota scan with unlimited allowances and no blocks");
+            return Ok(());
+        }
         let rows: Vec<(String, Option<String>)> = sqlx::query_as(
             "SELECT w.name, w.owner FROM worlds.worlds w \
               WHERE w.mirror_source IS NULL \

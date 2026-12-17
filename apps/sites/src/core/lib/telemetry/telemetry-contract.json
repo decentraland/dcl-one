@@ -224,7 +224,6 @@
           "kind": "enum-string",
           "values": [
             "approve",
-            "changed",
             "deploy",
             "prepare",
             "rescue"
@@ -1269,7 +1268,8 @@
           "values": [
             "error",
             "ok",
-            "timeout"
+            "timeout",
+            "unavailable"
           ],
           "optional": false
         },
@@ -2029,21 +2029,22 @@
         "reason": {
           "kind": "enum-string",
           "values": [
+            "bevy-default",
             "connection-ok",
             "flag-off",
             "gpu-capability",
             "low-device-memory",
             "optimistic-default",
             "save-data",
-            "slow-connection",
-            "url-override"
+            "slow-connection"
           ],
           "optional": false
         },
         "renderer": {
           "kind": "enum-string",
           "values": [
-            "babylon",
+            "bevy",
+            "none",
             "unity"
           ],
           "optional": false
@@ -3722,6 +3723,7 @@
           "kind": "enum-string",
           "values": [
             "bid",
+            "ethereumPurchase",
             "listing",
             "name",
             "purchase",
@@ -3735,13 +3737,17 @@
           "values": [
             "account",
             "allowedRoot",
+            "approve",
             "call",
+            "chain",
             "checks",
             "contract",
             "credits",
             "domain",
             "expiration",
             "externalChecks",
+            "fee",
+            "fields",
             "from",
             "intent",
             "kind",
@@ -3749,10 +3755,14 @@
             "received",
             "sent",
             "spent",
+            "step",
+            "to",
             "types",
             "unconfirmed",
             "units",
-            "uses"
+            "uses",
+            "value",
+            "venue"
           ],
           "optional": false
         },
@@ -3761,6 +3771,7 @@
           "values": [
             "legacy",
             "purchase",
+            "send",
             "trade",
             "transfer"
           ],

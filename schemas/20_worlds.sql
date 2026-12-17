@@ -621,23 +621,8 @@ CREATE TABLE worlds.federation_peer_status (
 -- ==== end section: worlds-federation ====
 
 -- ==== section: forwarding ====
--- The worlds lane of the upstream forwarding outbox (content's
--- src/content/forward.rs; content.forward_outbox is the content lane): one
--- row per local world publish this node sends on, unchanged, to
--- WORLDS_FORWARD_UPSTREAM_URL. `store::deploy_scene` upserts it in the
--- publish transaction, so a committed scene has its row and a refused publish
--- never does; a re-publish of the same entity replaces its row. The leased
--- `worlds-forward` worker claims one due row at a time, sends after the claim
--- committed and records the outcome; `attempts` fences a late finish.
--- `world_name` is the scene's world and the worker's join key. No FK to
--- worlds.world_scenes: a replaced or undeployed scene deletes its row there
--- while this row stays the forwarding record, and the worker reads the scene
--- missing (or turned into a mirror row) as superseded and never sends it,
--- since a worlds upstream applies the last publish it receives and an old
--- scene sent late would roll the world back. Another target's open rows are
--- closed `failed` after 20 minutes (the upstream's 5-minute age window plus
--- the 15 minutes a timestamp may lead). Terminal rows are deleted 30 days
--- after their last update.
+-- Historical forwarding records retained for authenticated admin reads.
+-- Current servers no longer enqueue, send, retry or prune these rows.
 CREATE TABLE worlds.forward_outbox (
     id bigint GENERATED ALWAYS AS IDENTITY,
     entity_id text NOT NULL,

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
@@ -81,6 +83,29 @@ describe('Photo', () => {
     expect(onMenu).toHaveBeenCalledOnce()
     await user.click(open)
     expect(onOpen).toHaveBeenCalledOnce()
+  })
+
+  it("draws the HUD tile's outline in the Cerise gradient and its options trigger on the shared dark square", () => {
+    const sheet = readFileSync(join(process.cwd(), 'components/Photo/Photo.module.css'), 'utf8')
+    const rule = (selector: string): string => {
+      const start = sheet.indexOf(`${selector} {`)
+      return start < 0 ? '' : sheet.slice(start, sheet.indexOf('}', start))
+    }
+    // The base frame's Cerise border image, 3px wide on the HUD tile.
+    expect(rule('.root::after')).toMatch(/border-image: var\(--dcl-gradient-cerise\) 1;/)
+    const outline = rule(".root[data-appearance='hud']::after")
+    expect(outline).toMatch(/border-width: 3px;/)
+    expect(outline).not.toMatch(/border-image|border-color/)
+    const trigger = rule(".root[data-appearance='hud'] .menu")
+    expect(trigger).toMatch(/background: var\(--dcl-transparencies-black-60\);/)
+    expect(trigger).not.toMatch(/\b(width|height|top|right):/)
+  })
+
+  it('marks a photo picked in a selection, loaded or not', () => {
+    const { container, rerender } = render(<Photo appearance="hud" src="/thumbnail.jpg" label="Photo" selected />)
+    expect(container.firstElementChild).toHaveClass('selected')
+    rerender(<Photo appearance="hud" src="/thumbnail.jpg" label="Photo" selected={false} />)
+    expect(container.firstElementChild).not.toHaveClass('selected')
   })
 
   it('waits for the new thumbnail if the previous source was already ready', () => {

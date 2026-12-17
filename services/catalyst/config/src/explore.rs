@@ -5,25 +5,21 @@ use std::path::PathBuf;
 use clap::Args;
 
 /// Explore: the places, world-catalogue and events mirrors and the explorer boot surface.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct ExploreConfig {
-    // explore: the places, world-catalogue and events mirrors (the old
-    // catalyrst-places / catalyrst-events names).
-    /// Mirror the place catalogue from `PLACES_UPSTREAM_URL`.
+    /// Legacy option. Scheduled place imports are disabled.
     #[arg(long, env = "PLACES_MIRROR_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
     pub places_mirror_upstream: bool,
 
-    /// Explicit upstream places API (the mirror posture's: Decentraland's);
-    /// refused if private, loopback or this node, and empty with the mirror on.
+    /// Explicit upstream places API. An enabled mirror requires a public URL
+    /// on another node.
     #[arg(long, env = "PLACES_UPSTREAM_URL", default_value = "")]
     pub places_upstream_url: String,
 
     #[arg(long, env = "PLACES_MIRROR_INTERVAL_SECS", default_value_t = 3600)]
     pub places_mirror_interval_secs: u64,
 
-    /// Derive the whole place catalogue from this node's active scene
-    /// deployments (the old production mode); without `PLACES_MIRROR_UPSTREAM`
-    /// only. Every node derives its own local scenes either way.
+    /// Derive places from all active scenes instead of only locally published scenes.
     #[arg(long, env = "PLACES_DERIVE_FROM_CONTENT", default_value_t = false, action = clap::ArgAction::Set)]
     pub places_derive_from_content: bool,
 
@@ -31,18 +27,18 @@ pub struct ExploreConfig {
     #[arg(long, env = "PLACES_DERIVE_INTERVAL_SECS", default_value_t = 300)]
     pub places_derive_interval_secs: u64,
 
-    /// Mirror the world catalogue (the places API's `/api/worlds` list) from `WORLDS_UPSTREAM_URL`.
+    /// Legacy option. Scheduled world listing imports are disabled.
     #[arg(long, env = "WORLDS_MIRROR_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
     pub worlds_mirror_upstream: bool,
 
-    /// The places API the world list mirrors from (the mirror posture's).
+    /// Explicit places API the world list mirrors from.
     #[arg(long, env = "WORLDS_UPSTREAM_URL", default_value = "")]
     pub worlds_upstream_url: String,
 
     #[arg(long, env = "WORLDS_MIRROR_INTERVAL_SECS", default_value_t = 3600)]
     pub worlds_mirror_interval_secs: u64,
 
-    /// Mirror the event catalogue from `EVENTS_UPSTREAM_URL`.
+    /// Legacy option. Scheduled event imports are disabled.
     #[arg(long, env = "EVENTS_MIRROR_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
     pub events_mirror_upstream: bool,
 
@@ -67,7 +63,7 @@ pub struct ExploreConfig {
     #[arg(long, env = "EVENTS_MIRROR_ADOPT", default_value_t = false, action = clap::ArgAction::Set)]
     pub events_mirror_adopt: bool,
 
-    /// Legacy website origin for sitemap URLs, world-event default posters and Slack links.
+    /// Website base for sitemap URLs and Slack links. A custom base also supplies the world-event default poster.
     #[arg(
         long,
         env = "EVENTS_BASE_URL",
@@ -75,24 +71,14 @@ pub struct ExploreConfig {
     )]
     pub events_base_url: String,
 
-    /// Public Sites origin for event notification page links.
-    #[arg(
-        long,
-        env = "EVENTS_SITE_URL",
-        default_value = "https://decentraland.org"
-    )]
-    pub events_site_url: String,
+    /// Sites base for event notification pages. Island and journey use their public gateway when unset.
+    #[arg(long, env = "EVENTS_SITE_URL")]
+    pub events_site_url: Option<String>,
 
-    /// The jump-in site the event notifications link to
-    /// (`JUMP_IN_SITE_URL/events?id=&position=&realm=`, the old service's
-    /// `Notifications/index.ts:18,30-39`); also the prefix the Slack
-    /// submission notice recognises as a generated event link.
-    #[arg(
-        long,
-        env = "JUMP_IN_SITE_URL",
-        default_value = "https://decentraland.org/jump"
-    )]
-    pub jump_in_site_url: String,
+    /// Travel link base for event notifications and authored events.
+    /// Island and journey derive it from their public gateway when unset.
+    #[arg(long, env = "JUMP_IN_SITE_URL")]
+    pub jump_in_site_url: Option<String>,
 
     /// Bearer for `GET /api/events/moderation` and the admin-only event
     /// filters; unset refuses them.
@@ -156,7 +142,7 @@ pub struct ExploreConfig {
     /// the `places-derive` job (a new place, an updated place, places
     /// overwritten by a deployment, a scene whose metadata cannot be read,
     /// repeated failed passes). Unset, the default, queues and posts none;
-    /// set, it also runs the `moderation-hook` delivery job without
+    /// set, it also runs the `moderation-hook` delivery handler without
     /// OPS_WRITES_ENABLED. Also accepts PLACES_INGESTION_WEBHOOK_FILE.
     #[arg(long, env = "PLACES_INGESTION_WEBHOOK", hide_env_values = true)]
     pub places_ingestion_webhook: Option<String>,
@@ -235,8 +221,7 @@ pub struct ExploreConfig {
     #[arg(long, env = "AB_CDN_STORE_ON_REQUEST", default_value_t = true, action = clap::ArgAction::Set)]
     pub ab_cdn_store_on_request: bool,
 
-    /// The explorer mirrors' sources (the mirror posture's: Decentraland's);
-    /// an empty one runs no mirror of it.
+    /// Base URL of the banned-name policy. Empty disables its mirror.
     #[arg(long, env = "EXPLORER_LISTS_SOURCE_URL", default_value = "")]
     pub explorer_lists_source_url: String,
 
@@ -277,10 +262,9 @@ pub struct ExploreConfig {
     #[arg(long, env = "SATELLITE_OUTPUT_ENTRIES", default_value_t = 4096)]
     pub satellite_output_entries: usize,
 
-    /// The genesis manifest served at `/world-manifest.json`, mirrored with
-    /// the explorer mirrors (the old worldManifestMirror; the mirror
-    /// posture's); empty runs no manifest mirror, and the node serves the
-    /// manifest it computes from its own active scenes instead. Read through
+    /// Explicit copy source for `/world-manifest.json`, fetched with the
+    /// explorer mirrors. An empty URL selects the manifest computed from this
+    /// node's active scenes. Read through
     /// [`ExploreConfig::world_manifest_upstream`].
     #[arg(long, env = "WORLD_MANIFEST_UPSTREAM_URL", default_value = "")]
     pub world_manifest_upstream_url: String,
@@ -292,9 +276,7 @@ pub struct ExploreConfig {
     )]
     pub world_manifest_mirror_interval_secs: u64,
 
-    /// The event poster bucket `/poster[-vertical]/{file}` reads through
-    /// while `EVENTS_MIRROR_UPSTREAM` is on (the old `@upstream-poster`; the
-    /// mirror posture's); empty reads none.
+    /// Optional poster bucket for missing historical images. Empty disables read-through.
     #[arg(long, env = "EVENTS_POSTER_UPSTREAM_URL", default_value = "")]
     pub events_poster_upstream_url: String,
 

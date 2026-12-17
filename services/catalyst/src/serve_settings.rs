@@ -40,19 +40,41 @@ pub(super) fn write_switches(config: &Config) -> shared::writes::Switches {
 /// at start, so the credits configuration and its key files belong to `serve`'s environment only.
 pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits::Settings> {
     let non_empty = Config::non_empty;
+    if config.shop.shop_slack_mode == "live" {
+        anyhow::ensure!(
+            config.node.eth_network.eq_ignore_ascii_case("mainnet")
+                && config.economy.collections_chain_id == 137
+                && config.economy.names_chain_id == 1,
+            "live Shop alerts require mainnet"
+        );
+    }
     shop::credits::Settings::parse(shop::credits::RawSettings {
         goal_flags_source: shop::credits::goals::flags::Source {
-            url: config.shop.credits_feature_flags_url.clone(),
-            origin: config.shop.credits_server_url.clone(),
+            enabled: !config.shop.credits_feature_flags_url.trim().is_empty(),
             refresh: Duration::from_secs(config.shop.credits_feature_flags_refresh_secs),
         },
         writes_enabled: config.ops.ops_writes_enabled,
         admin_token: non_empty(&config.shop.catalyrst_credits_admin_token),
+        wallet_flags_api_only: config.shop.credits_wallet_flags_api_only,
         read_admin_addresses: config.shop.credits_read_admin_addresses.clone(),
         write_admin_addresses: config.shop.credits_write_admin_addresses.clone(),
         admin_writes_require_bound_body: config.shop.credits_admin_writes_require_bound_body,
         captcha_secret: non_empty(&config.shop.credits_captcha_secret),
         captcha_verify_url: config.shop.credits_captcha_verify_url.clone(),
+        activity: shop::credits::activity::Settings::load(
+            &config.shop.shop_slack_mode,
+            config.shop.shop_slack_activated_at,
+            config.shop.shop_slack_window_secs,
+            non_empty(&config.shop.shop_slack_sites_origin),
+            non_empty(&config.shop.shop_slack_activity_channel_id),
+            non_empty(&config.shop.shop_slack_ops_channel_id),
+            config.shop.shop_slack_bot_token.as_deref(),
+            [
+                non_empty(&config.content.eth_rpc_url),
+                non_empty(&config.economy.rpc_endpoint_polygon),
+            ],
+            non_empty(&config.shop.credits_manager_contract),
+        )?,
         alerts_slack_webhook: non_empty(&config.shop.credits_alerts_slack_webhook),
         stripe_secret_key: non_empty(&config.shop.stripe_secret_key),
         stripe_webhook_secret: non_empty(&config.shop.stripe_webhook_secret),
@@ -107,12 +129,30 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         credit_buffer_bps: config.shop.credits_oracle_buffer_bps,
         credits_revoker_key: non_empty(&config.shop.credits_revoker_key),
         credits_external_call_signer_key: non_empty(&config.shop.credits_external_call_signer_key),
+        name_route_recovery: non_empty(&config.shop.credits_name_route_recovery),
+        name_route_across_api_url: config.shop.credits_name_route_across_api_url.clone(),
+        name_route_across_integrator_id: config
+            .shop
+            .credits_name_route_across_integrator_id
+            .clone(),
+        name_route_max_overhead_mana: config.shop.credits_name_route_max_overhead_mana,
+        name_route_rate_tolerance_bps: config.shop.credits_name_route_rate_tolerance_bps,
         trial_mode: config.shop.credits_trial_mode,
         trial_buyers: non_empty(&config.shop.credits_trial_buyers),
+        trial_all_buyers: config.shop.credits_trial_all_buyers,
         shop_base_url: config.shop.shop_base_url.clone(),
-        notifications_cdn_url: config.stored_notification_icon_base().into(),
+        iap: shop::credits::iap::RawSettings {
+            bundle_id: non_empty(&config.shop.apple_bundle_id),
+            app_apple_id: config.shop.apple_app_apple_id,
+            environment: non_empty(&config.shop.apple_environment),
+            root_certs_dir: non_empty(&config.shop.apple_root_certs_dir),
+            catalog: non_empty(&config.shop.iap_product_catalog_usd),
+            wallet_total_limit_cents: config.shop.iap_wallet_total_limit_cents,
+            wallet_daily_limit_cents: config.shop.iap_wallet_daily_limit_cents,
+            daily_limit_cents: config.shop.iap_daily_limit_cents,
+        },
     })
-    .context("CREDITS_* / STRIPE_* / CHECKOUT_* configuration")
+    .context("CREDITS_* / STRIPE_* / CHECKOUT_* / APPLE_* / IAP_* configuration")
 }
 
 pub(super) fn comms_settings(config: &Config) -> anyhow::Result<comms::gatekeeper::Settings> {
@@ -330,12 +370,6 @@ mod tests {
             ("PUBLIC_URL", "https://node.example.org"),
         ])
         .unwrap();
-        assert_eq!(
-            super::credits_settings(&config)
-                .unwrap()
-                .notifications_cdn_url,
-            DEFAULT_CDN_URL
-        );
         assert_eq!(super::referral_settings(&config).cdn_url, DEFAULT_CDN_URL);
     }
 

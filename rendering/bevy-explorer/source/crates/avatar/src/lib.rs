@@ -36,7 +36,7 @@ use collectibles::{
 };
 #[cfg(feature = "explorer")]
 use console::DoAddConsoleCommand;
-use hover_glow::{can_glow, set_hover_glows};
+use hover_glow::set_hover_glows;
 use scene_material::{
     SceneBound, SceneBounds, SceneMaterial, SCENE_MATERIAL_FACIAL_FEATURE_MESH_TAG,
     SCENE_MATERIAL_NO_DITHERING_MESH_TAG, SCENE_MATERIAL_OUTLINE_MESH_TAG,
@@ -72,6 +72,8 @@ mod hover_glow;
 mod ik_debug;
 #[cfg(feature = "explorer")]
 pub mod jump_marker;
+#[cfg(feature = "explorer")]
+pub(crate) mod link_sim;
 pub mod mask_material;
 pub mod material_cache;
 #[cfg(feature = "explorer")]
@@ -87,6 +89,8 @@ pub mod point_at_marker;
 mod processing_timing;
 #[cfg(feature = "explorer")]
 mod reaction;
+#[cfg(feature = "explorer")]
+pub(crate) mod remote_timeline;
 pub mod spring_bones;
 mod two_bone_ik;
 
@@ -94,6 +98,8 @@ mod two_bone_ik;
 mod outline_emission;
 #[cfg(all(test, feature = "explorer"))]
 mod replication_sim;
+#[cfg(feature = "explorer")]
+mod self_replica;
 #[cfg(test)]
 mod tests;
 
@@ -155,12 +161,21 @@ use crate::{
 };
 #[cfg(feature = "explorer")]
 use crate::{
-    attach::AttachPlugin, avatar_texture::AvatarTexturePlugin, colliders::AvatarColliderPlugin,
-    dynamic_nametag::DynamicNametagPlugin, emote_report::EmoteReportPlugin, foot_ik::FootIkPlugin,
-    foreign_dynamics::PlayerMovementPlugin, ghost::GhostAvatarPlugin, head_ik::HeadIkPlugin,
-    npc_dynamics::NpcMovementPlugin, point_at_ik::PointAtIkPlugin,
+    attach::{AttachCorePlugin, AttachPlugin},
+    avatar_texture::AvatarTexturePlugin,
+    colliders::AvatarColliderPlugin,
+    dynamic_nametag::DynamicNametagPlugin,
+    emote_report::EmoteReportPlugin,
+    foot_ik::FootIkPlugin,
+    foreign_dynamics::PlayerMovementPlugin,
+    ghost::GhostAvatarPlugin,
+    head_ik::HeadIkPlugin,
+    npc_dynamics::NpcMovementPlugin,
+    point_at_ik::PointAtIkPlugin,
     point_at_marker::PointAtMarkerPlugin,
 };
+#[cfg(feature = "explorer")]
+use colliders::AvatarColliderCorePlugin;
 
 use self::{
     animate::AvatarAnimationPlugin,
@@ -168,8 +183,9 @@ use self::{
 };
 
 /// The render-free part of the avatar stack: what a headless server needs from foreign players
-/// (their bevy transforms, their profile in scene crdt, their emotes reported to scenes) without
-/// spawning an avatar. `AvatarPlugin` builds on it; the headless binary adds it alone.
+/// (their bevy transforms, their colliders for trigger areas, their profile in scene crdt, their
+/// emotes reported to scenes, what scenes attach to them) without spawning an avatar.
+/// `AvatarPlugin` builds on it; the headless binary adds it alone.
 #[cfg(feature = "explorer")]
 pub struct AvatarCorePlugin;
 
@@ -178,6 +194,8 @@ impl Plugin for AvatarCorePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(PlayerMovementPlugin);
         app.add_plugins(EmoteReportPlugin);
+        app.add_plugins(AvatarColliderCorePlugin);
+        app.add_plugins(AttachCorePlugin);
         app.add_systems(Update, update_avatar_info);
     }
 }
@@ -254,6 +272,7 @@ impl Plugin for AvatarPlugin {
         app.add_plugins(PointAtIkPlugin);
         app.add_plugins(PointAtMarkerPlugin);
         app.add_plugins(pause_hidden::PauseHiddenAvatarsPlugin);
+        app.add_plugins(self_replica::SelfReplicaPlugin);
         app.add_plugins(max_avatars::MaxAvatarsPlugin);
         app.add_systems(
             Update,
@@ -779,6 +798,13 @@ pub struct AvatarLoadFailures {
 /// A body or wearable the avatar failed to build from, and whether its failure may pass on a
 /// retry.
 type FailedUrn = (WearableUrn, bool);
+
+fn drawn_opaque(alpha_mode: AlphaMode) -> bool {
+    matches!(
+        alpha_mode,
+        AlphaMode::Opaque | AlphaMode::Mask(_) | AlphaMode::AlphaToCoverage
+    )
+}
 
 /// Whether a mesh of `model` glows while its avatar is hovered: a wearable opts out with
 /// `outlineCompatible: false`, whatever the outline setting.
@@ -1528,10 +1554,8 @@ fn material_and_mirrored(
     std::iter::once(material.clone_weak()).chain(mirrored.map(|handle| handle.clone_weak()))
 }
 
-/// Divides the KHR_materials_emissive_strength out of a loaded wearable glTF's materials: the glTF
-/// loader multiplies the emissive by it, and avatars do not take that extension. The strengths
-/// come from the glTF's source, the document and binary chunk the loader kept for this, which is
-/// then dropped: a glTF already divided has no source left.
+/// Avatars ignore KHR_materials_emissive_strength, so undo the loader's multiplier.
+/// Drop the source document afterward so a shared asset is adjusted only once.
 fn drop_emissive_strengths(
     gltfs: &mut Assets<Gltf>,
     id: AssetId<Gltf>,
@@ -2033,7 +2057,7 @@ fn process_avatar(
                     ));
                     set_hover_glows(
                         &mut mesh,
-                        hover_glows(def.body.model.as_ref()) && can_glow(mat.alpha_mode),
+                        hover_glows(def.body.model.as_ref()) && drawn_opaque(mat.alpha_mode),
                     );
                 }
             }
@@ -2421,7 +2445,7 @@ fn process_avatar(
                         ));
                         set_hover_glows(
                             &mut mesh,
-                            hover_glows(Some(model)) && can_glow(mat.alpha_mode),
+                            hover_glows(Some(model)) && drawn_opaque(mat.alpha_mode),
                         );
                     }
                 }

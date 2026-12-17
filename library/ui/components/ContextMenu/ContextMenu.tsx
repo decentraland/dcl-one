@@ -24,7 +24,7 @@ export type MenuWhileOpen = (close: () => void) => () => void
 
 export type ContextMenuItem =
   | { kind: 'separator' }
-  | { kind: 'title'; label: ReactNode }
+  | { kind: 'title'; label: ReactNode; groupOptions?: boolean }
   | { kind: 'caption'; label: ReactNode; avatar?: ReactNode }
   /** Another player's head (the default `user` type), or with `type: 'profile'` the player's own. */
   | ({ kind: 'header' } & MenuHeaderProps)
@@ -55,6 +55,8 @@ export type ContextMenuItem =
     }
 
 export interface ContextMenuProps {
+  /** Focus the first enabled row on mount or when this becomes true. */
+  focusFirst?: boolean
   items: ContextMenuItem[]
   'aria-label'?: string
   /** Scroll past a long list's maximum height (a submenu's list of names). */
@@ -67,9 +69,10 @@ export interface ContextMenuProps {
   onBack?: () => void
   /**
    * `menu` (the default) is the design system's bold/menu surface. `panel` is the Explorer Annex's me-panel: 16px
-   * padding, no border and no shadow, its separators 8px from what they divide.
+   * padding, no border and no shadow, its separators 8px from what they divide. `user` is the Explorer's menu on
+   * another player: 250px wide, its rows 5px apart with a 22px icon, its separators from edge to edge.
    */
-  surface?: 'menu' | 'panel'
+  surface?: 'menu' | 'panel' | 'user'
   /** Drawn under the rows across the surface's full width, outside the rows the arrow keys move between. */
   footer?: ReactNode
 }
@@ -101,17 +104,53 @@ function rowsOf(menu: HTMLElement): HTMLElement[] {
   )
 }
 
+// A disabled-only menu must receive Escape. Make its surface focusable only for that
+// keyboard interaction, so clicking empty space cannot take the game's movement keys.
+export function focusMenu(layer: HTMLElement | null, options?: FocusOptions): void {
+  const menu = layer?.matches('[role="menu"]') ? layer : layer?.querySelector<HTMLElement>('[role="menu"]')
+  if (!menu) return
+  const first = rowsOf(menu)[0]
+  if (first) first.focus(options)
+  else {
+    if (menu === document.activeElement) return
+    menu.tabIndex = -1
+    menu.addEventListener('blur', () => menu.removeAttribute('tabindex'), { once: true })
+    menu.focus(options)
+  }
+}
+
 /** The first enabled row of a list, where the focus goes as the keyboard opens it. */
 export const FIRST_ROW = '[role^="menuitem"]:not([aria-disabled="true"]):not(:disabled)'
+
+// Keep the original row indices and one arrow-key sequence across labelled radio groups.
+function groupOptions(items: ContextMenuItem[], rows: ReactNode[], prefix: string): ReactNode[] {
+  const result: ReactNode[] = []
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]
+    if (item?.kind !== 'title' || !item.groupOptions) {
+      result.push(rows[i])
+      continue
+    }
+    const start = i
+    while (items[i + 1]?.kind === 'option') i++
+    result.push(
+      <div role="group" aria-labelledby={`${prefix}-group-${start}`} key={start}>
+        {rows.slice(start, i + 1)}
+      </div>
+    )
+  }
+  return result
+}
 
 /**
  * A stacked menu surface: a header, titles, captions, separators, items, switches, exclusive options and rows that open
  * a list. It is one Tab stop: Up and Down move between its enabled rows and wrap, Home and End go to the first and the
  * last, Right opens a row's list and Left closes it. Those keys go no further, their keyups included, even where one
- * does nothing, so the Explorer HUD's engine page never forwards them as camera keys (react-web/review.md, section 7).
+ * does nothing, so a host that forwards the page's keys elsewhere never receives them.
  */
 export function ContextMenu({
   items,
+  focusFirst = false,
   scroll = false,
   width,
   whileSubmenuOpen,
@@ -121,16 +160,21 @@ export function ContextMenu({
   'aria-label': ariaLabel
 }: ContextMenuProps) {
   const closeList = useContext(CloseList)
+  const root = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (focusFirst) focusMenu(root.current, { preventScroll: true })
+  }, [focusFirst])
   const reasonsId = useId()
   // The row that is the menu's Tab stop: the last one focused, else the first enabled one.
   const [current, setCurrent] = useState<number | null>(null)
   const stop = current != null && items[current] != null && isRow(items[current]) ? current : items.findIndex(isRow)
   const tabIndex = (index: number): number => (index === stop ? 0 : -1)
-  const surfaceClass = classes(styles.ctx, surface === 'panel' && styles.panel, scroll && styles.scroll)
+  const surfaceClass = classes(styles.ctx, surface === 'panel' && styles.panel, surface === 'user' && styles.user, scroll && styles.scroll)
   const surfaceStyle = width != null ? ({ '--menu-width': `${width}px` } as CSSProperties) : undefined
   const menu = (
       <div
         {...(footer == null ? { className: surfaceClass, style: surfaceStyle } : {})}
+        ref={root}
         role="menu"
         aria-label={ariaLabel}
         onFocus={(event) => {
@@ -153,12 +197,12 @@ export function ContextMenu({
           if (MENU_KEYS.has(event.key)) event.stopPropagation()
         }}
       >
-        {items.map((item, index) => {
+        {groupOptions(items, items.map((item, index) => {
           if (item.kind === 'separator') return <div className={styles.sep} role="separator" key={index} />
 
           if (item.kind === 'title') {
             return (
-              <div className={styles.title} key={index}>
+              <div className={styles.title} id={item.groupOptions ? `${reasonsId}-group-${index}` : undefined} key={index}>
                 {item.label}
               </div>
             )
@@ -188,6 +232,9 @@ export function ContextMenu({
                 tabIndex={tabIndex(index)}
                 data-menu-row={index}
                 disabled={item.disabled}
+                // A pointer choice leaves the menu open. Keep the browser from focusing
+                // the button on mouse down, so a later Space cannot activate it again.
+                onMouseDown={(event) => event.preventDefault()}
                 onClick={item.onClick}
               >
                 <span className={styles.icon} aria-hidden="true">
@@ -256,7 +303,7 @@ export function ContextMenu({
               {item.kind === 'submenu' && <Chevron />}
             </button>
           )
-        })}
+        }), reasonsId)}
       </div>
   )
   return (
@@ -300,6 +347,7 @@ function ToggleItem({
   }
   // The keys whose keydown the row took, so it takes their keyup and no other.
   const taken = useRef(new Set<string>())
+  const pointerDown = useRef(false)
   const change = (next: boolean): void => {
     if (item.disabled === true) return
     setOn(next)
@@ -319,9 +367,11 @@ function ToggleItem({
       tabIndex={tabIndex}
       data-menu-row={index}
       onClick={(event) => {
-        const label = (event.target as HTMLElement).closest('label')
-        if (!label || !event.currentTarget.contains(label)) change(!on)
-        if (pressedWith(event) === 'pointer') {
+        if (event.target instanceof HTMLInputElement) return
+        change(!on)
+        const source = pressedWith(event, pointerDown.current)
+        pointerDown.current = false
+        if (source === 'pointer') {
           // The row takes the focus on a pointer click: a later key press would ring it, and Space would press it again.
           const row = event.currentTarget
           setTimeout(() => {
@@ -329,6 +379,8 @@ function ToggleItem({
           })
         }
       }}
+      onPointerDown={(event) => { pointerDown.current = event.button === 0 }}
+      onPointerCancel={() => { pointerDown.current = false }}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return
         // A held key toggles once, as a native switch does; its repeats are taken all the same.
@@ -349,7 +401,7 @@ function ToggleItem({
       {/* The row is the control (a menuitemcheckbox, whose children are presentational): the switch only shows its
           state. Inert, it takes no focus or click, which lands on the row, and hidden, it is no second control. */}
       <span className={styles.toggleMark} aria-hidden="true" inert>
-        <Switch appearance="hud" checked={on} onCheckedChange={change} label={name ?? ''} labelHidden tabIndex={-1} disabled={item.disabled} />
+        <Switch appearance="hud" checked={on} label={name ?? ''} labelHidden tabIndex={-1} disabled={item.disabled} />
       </span>
     </div>
   )
@@ -392,7 +444,7 @@ function clipEdges(element: HTMLElement): { right: number; bottom: number } {
 /**
  * A menu row that opens a list beside it, on hover, click or Right. A click from the keyboard or a screen reader, and
  * Right, also move the focus to the list's first item, and Left gives it back to the row as the list closes; a pointer
- * click leaves the focus on neither, so a later key press (in the Explorer HUD, the game's) rings nothing. The list
+ * click leaves the focus on neither, so a later key press rings nothing. The list
  * opens to the right and down, and flips left or up where that side has no room.
  */
 export function Submenu({
@@ -434,7 +486,7 @@ export function Submenu({
   // Once the list is placed, so the focus does not scroll a clipping ancestor towards where it would have been.
   useLayoutEffect(() => {
     if (flip == null || !focusFirst) return
-    flyout.current?.querySelector<HTMLElement>(FIRST_ROW)?.focus()
+    focusMenu(flyout.current)
     setFocusFirst(false)
   }, [flip, focusFirst])
   const close = (): void => {
@@ -466,7 +518,9 @@ export function Submenu({
         if (!open) fromKeyboard.current = false
         setOpen(true)
       }}
-      onMouseLeave={() => setOpen(false)}
+      onMouseLeave={() => {
+        if (!fromKeyboard.current || !flyout.current?.contains(document.activeElement)) setOpen(false)
+      }}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false)
       }}
@@ -486,6 +540,8 @@ export function Submenu({
         onClick={(event) => {
           if (pressedWith(event) === 'keyboard') return openFromKeyboard()
           fromKeyboard.current = false
+          // The blur comes before the open: the wrapper's blur handler closes the list in the same batch, and this
+          // later open is the one that stands.
           event.currentTarget.blur()
           setOpen(true)
         }}
