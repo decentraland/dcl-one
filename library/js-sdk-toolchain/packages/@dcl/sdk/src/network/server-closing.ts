@@ -3,33 +3,41 @@ import { CommsMessage, craftCommsMessage } from './binary-message-bus'
 
 export type ServerClosing = Readonly<{
   reason: 'shutdown' | 'redeploy'
-  /** Absolute UTC deadline in milliseconds since the Unix epoch. */
+  /** Unix milliseconds on the local clock. Clients estimate from the remaining time at send. */
   deadlineMs: number
 }>
 
 export type ClosingSignal = { reason: string; deadlineMs: number }
 
-function isValid(notice: ClosingSignal): notice is ServerClosing {
+// The headless scene server grants a 60-second closing window.
+const MAX_REMAINING_MS = 60_000
+
+function isValid(notice: ClosingSignal, now: number): notice is ServerClosing {
   return (
     (notice.reason === 'shutdown' || notice.reason === 'redeploy') &&
     Number.isSafeInteger(notice.deadlineMs) &&
-    notice.deadlineMs > Date.now()
+    notice.deadlineMs > now &&
+    notice.deadlineMs - now <= MAX_REMAINING_MS
   )
 }
 
 type Listener = (notice: ServerClosing) => void
 
-// One reason byte followed by the Unix deadline as a little-endian double.
-function encode(notice: ServerClosing) {
-  const bytes = new Uint8Array(9)
+// Keep the absolute server deadline as the notice identity across retries.
+function encode(notice: ServerClosing, now: number) {
+  const bytes = new Uint8Array(13)
   bytes[0] = notice.reason === 'shutdown' ? 1 : 2
-  new DataView(bytes.buffer).setFloat64(1, notice.deadlineMs, true)
+  const view = new DataView(bytes.buffer)
+  view.setFloat64(1, notice.deadlineMs, true)
+  view.setUint32(9, notice.deadlineMs - now, true)
   return bytes
 }
 
 export function createServerClosing(bus: ReturnType<typeof BinaryMessageBus>) {
   const listeners = new Set<Listener>()
   let current: ServerClosing | undefined
+  // Keep the last wire identity past expiry so delayed copies cannot restart the countdown.
+  let received: (ServerClosing & { sentAt: number }) | undefined
   let pendingPublication = false
   let retries: number[] = []
 
@@ -52,10 +60,6 @@ export function createServerClosing(bus: ReturnType<typeof BinaryMessageBus>) {
     for (const listener of Array.from(listeners)) void notify(listener, value)
   }
 
-  function isNew(notice: ClosingSignal): notice is ServerClosing {
-    return isValid(notice) && (notice.reason !== current?.reason || notice.deadlineMs !== current.deadlineMs)
-  }
-
   return {
     onServerClosing(listener: Listener): () => void {
       listeners.add(listener)
@@ -66,11 +70,12 @@ export function createServerClosing(bus: ReturnType<typeof BinaryMessageBus>) {
       }
     },
     broadcast<T>(signal: ClosingSignal, send: (message: Uint8Array) => Promise<T>) {
-      if (!isNew(signal)) return
-      const notice = { reason: signal.reason, deadlineMs: signal.deadlineMs }
       const now = Date.now()
+      if (!isValid(signal, now)) return
+      if (signal.reason === current?.reason && signal.deadlineMs === current.deadlineMs) return
+      const notice = { reason: signal.reason, deadlineMs: signal.deadlineMs }
       retries = [now + 1000, now + 5000]
-      const result = send(craftCommsMessage(CommsMessage.SERVER_CLOSING, encode(notice)))
+      const result = send(craftCommsMessage(CommsMessage.SERVER_CLOSING, encode(notice, now)))
       current = notice
       pendingPublication = true
       return result
@@ -88,20 +93,32 @@ export function createServerClosing(bus: ReturnType<typeof BinaryMessageBus>) {
       // Coalesce missed retries after a long frame.
       retries = retries.filter((time) => time > now)
       const notice = active()
-      if (notice) return craftCommsMessage(CommsMessage.SERVER_CLOSING, encode(notice))
+      if (notice) return craftCommsMessage(CommsMessage.SERVER_CLOSING, encode(notice, now))
     },
     receive(bytes: Uint8Array) {
-      if (bytes.length !== 9 || (bytes[0] !== 1 && bytes[0] !== 2)) return
-      const deadlineMs = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getFloat64(1, true)
-      const notice = { reason: bytes[0] === 1 ? 'shutdown' : 'redeploy', deadlineMs }
-      if (isNew(notice)) publish(notice)
+      if ((bytes.length !== 13 && bytes.length !== 9) || (bytes[0] !== 1 && bytes[0] !== 2)) return
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+      const reason = bytes[0] === 1 ? 'shutdown' : 'redeploy'
+      const deadlineMs = view.getFloat64(1, true)
+      if (!Number.isSafeInteger(deadlineMs) || deadlineMs <= 0) return
+      if (received?.deadlineMs === deadlineMs && received.reason === reason) return
+      const now = Date.now()
+      // Older senders only supplied the absolute deadline and require synchronized clocks.
+      const remaining = bytes.length === 13 ? view.getUint32(9, true) : deadlineMs - now
+      if (remaining <= 0 || remaining > MAX_REMAINING_MS || remaining > deadlineMs) return
+      const sentAt = deadlineMs - remaining
+      if (received && sentAt < received.sentAt) return
+      received = { reason, deadlineMs, sentAt }
+      publish({ reason, deadlineMs: now + remaining })
     },
     reply(sender: string) {
+      const now = Date.now()
       const notice = active()
-      if (notice) bus.emit(CommsMessage.SERVER_CLOSING, encode(notice), [sender])
+      if (notice) bus.emit(CommsMessage.SERVER_CLOSING, encode(notice, now), [sender])
     },
     reset() {
       pendingPublication = false
+      received = undefined
       retries = []
       current = undefined
     }

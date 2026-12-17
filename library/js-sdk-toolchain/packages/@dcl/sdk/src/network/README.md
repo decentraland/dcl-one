@@ -136,7 +136,10 @@ const unsubscribe = onServerClosing(({ reason, deadlineMs }) => {
 // Call unsubscribe() when the scene no longer needs the listener.
 ```
 
-The reason is `shutdown` or `redeploy`. The deadline is an absolute Unix timestamp in milliseconds.
+The reason is `shutdown` or `redeploy`. The deadline is a Unix timestamp in milliseconds on the local clock.
+The server reports its shutdown deadline. Clients add the remaining time at send to their local time
+at receipt so clock differences do not distort the countdown. Network delay can make the estimate
+late. Retries preserve the first estimate and cannot restart an expired countdown.
 The server queues the broadcast immediately and calls listeners at the start of the next transport tick,
 after the renderer has had a chance to send the notice. Clients call listeners on receipt.
 Once listeners have been notified, new listeners receive the current notice synchronously until the deadline.
@@ -150,5 +153,7 @@ A delayed tick combines any missed retries into a single send. Delivery is best 
 
 The server reads the optional `serverClosing` field of the local `sendBinary` response.
 It hands the broadcast to the runtime before invoking scene listeners and includes a targeted copy when a peer requests state.
-Clients accept message type 10 only from `authoritative-server`. The nine payload bytes contain
-a reason byte (1 for shutdown, 2 for redeploy) and the deadline as a little-endian Float64.
+Clients accept message type 10 only from `authoritative-server`. The 13-byte payload contains a reason byte
+(1 for shutdown, 2 for redeploy), the server deadline as a little-endian Float64 and the remaining
+milliseconds as a little-endian Uint32. The remaining time must be between 1 and 60,000 milliseconds.
+Clients also accept nine-byte packets without the remaining time, which require synchronized clocks.

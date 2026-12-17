@@ -75,7 +75,7 @@ export function addSyncTransport(
 
   const closing = createServerClosing(binaryMessageBus)
   binaryMessageBus.on(CommsMessage.SERVER_CLOSING, (bytes, sender) => {
-    if (sender !== AUTH_SERVER_PEER_ID || isServerAtom.getOrNull() !== false) return
+    if (sender !== AUTH_SERVER_PEER_ID || isServerAtom.getOrNull()) return
     if (RealmInfo.getOrNull(engine.RootEntity)?.isConnectedSceneRoom) closing.receive(bytes)
   })
 
