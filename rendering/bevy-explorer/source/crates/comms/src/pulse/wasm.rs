@@ -59,8 +59,9 @@ const INCOMING_DATAGRAM_QUEUE: f64 = 1024.0;
 /// never lets QUIC's idle timeout end it, and what is written meanwhile would pile up without end.
 /// Well above the bursts a working session queues (a hitch here, a scene registering many files at
 /// once). Chrome first takes about 1.3 MB of writes off this queue into its own buffer, so a
-/// stalled session reaches the cap only after that and these, many minutes of the few small
-/// reliable frames a second it keeps sending.
+/// stalled session reaches the cap only after that and these: many minutes of the few small
+/// reliable frames a second a small crowd sends, less with many players in view, whose resync
+/// retries add reliable frames. A reconnect is the intended outcome either way.
 const MAX_QUEUED_RELIABLE: f64 = 1024.0;
 
 thread_local! {
@@ -250,7 +251,8 @@ enum Wake {
 /// The pump waits only for the next frame, for room to write a waiting input or for the stop poll,
 /// so a stop is noticed within [`STOP_POLL_MS`] even while the network holds writes back. Returns
 /// when the link closes or stop is set, then closes the session with `GRACEFUL`; if another task
-/// closed it first, that close stands.
+/// closed it first, that close stands. Past [`MAX_QUEUED_RELIABLE`] it closes the session without
+/// `GRACEFUL` instead, so the client reconnects.
 async fn pump_outbound(
     mut outbound: mpsc::Receiver<PulseFrame>,
     mut writers: Writers,
@@ -299,15 +301,13 @@ async fn pump_outbound(
                 // Nothing held back here to withdraw.
                 FrameKind::WithdrawTeleport => {}
                 FrameKind::Input => waiting = Some(frame),
-                kind => {
-                    if kind == FrameKind::Teleport
-                        && !writers.flush_input(&mut waiting)
-                        && waiting.take().is_some()
-                    {
+                FrameKind::Teleport => {
+                    if !writers.flush_input(&mut waiting) && waiting.take().is_some() {
                         debug!("pulse: a teleport dropped the input queued before it");
                     }
                     writers.write(&frame);
                 }
+                _ => writers.write(&frame),
             }
         }
         if writers.queued_reliable() > MAX_QUEUED_RELIABLE {
@@ -332,28 +332,22 @@ async fn pump_outbound(
     teardown_graceful(&stop, &transport);
 }
 
-/// Per-channel outbound sequence, mirroring the server's `DatagramSequencer` (wraps at u32).
-#[derive(Default)]
-struct DatagramSequences {
-    sequenced: u32,
-    unsequenced: u32,
-}
-
 /// The session's two outbound writers, and the sequences of its datagrams.
 struct Writers {
     stream: WritableStreamDefaultWriter,
     datagram: WritableStreamDefaultWriter,
-    sequences: DatagramSequences,
-    /// Each writer's `desiredSize` with nothing queued, read before the first write: the queue's
-    /// length is how far below it the size is.
+    /// Per-channel datagram sequence, mirroring the server's `DatagramSequencer` (wraps at u32).
+    sequenced: u32,
+    unsequenced: u32,
+    /// The stream writer's `desiredSize` with nothing queued, read before the first write: the
+    /// queue's length is how far below it the size is.
     stream_empty: f64,
-    datagram_empty: f64,
 }
 
 impl Writers {
     /// Takes the writers before anything is written to them. Chrome counts each queue in writes,
-    /// with room for one, so both start at 1; another browser's sizes are read here instead of
-    /// assumed, and reported if they differ, since the reliable cap counts writes.
+    /// with room for one, so both start at 1; another start is reported, since the reliable cap
+    /// counts writes and only Chrome is supported.
     fn new(stream: WritableStreamDefaultWriter, datagram: WritableStreamDefaultWriter) -> Self {
         let empty = |writer: &WritableStreamDefaultWriter| writer.desired_size().ok().flatten();
         let (stream_empty, datagram_empty) = (empty(&stream), empty(&datagram));
@@ -366,9 +360,9 @@ impl Writers {
         Self {
             stream,
             datagram,
-            sequences: DatagramSequences::default(),
+            sequenced: 0,
+            unsequenced: 0,
             stream_empty: stream_empty.unwrap_or(1.0),
-            datagram_empty: datagram_empty.unwrap_or(1.0),
         }
     }
 
@@ -380,9 +374,11 @@ impl Writers {
         }
     }
 
-    /// Whether the datagram writer holds nothing, so a write goes out without queueing.
-    fn datagram_empty(&self) -> bool {
-        matches!(self.datagram.desired_size(), Ok(Some(size)) if size >= self.datagram_empty)
+    /// Whether the datagram writer has room, as `ready()` decides it: with Chrome's room for one,
+    /// that it holds nothing. Testing room any other way could leave the pump waking on a resolved
+    /// `ready()` without writing, and never yielding.
+    fn datagram_has_room(&self) -> bool {
+        matches!(self.datagram.desired_size(), Ok(Some(size)) if size > 0.0)
     }
 
     /// Writes `frame` to the writer its reliability names, without waiting for it.
@@ -393,12 +389,11 @@ impl Writers {
                 return;
             }
             PulseReliability::UnreliableSequenced => {
-                (CHANNEL_SEQUENCED, next_seq(&mut self.sequences.sequenced))
+                (CHANNEL_SEQUENCED, next_seq(&mut self.sequenced))
             }
-            PulseReliability::UnreliableUnsequenced => (
-                CHANNEL_UNSEQUENCED,
-                next_seq(&mut self.sequences.unsequenced),
-            ),
+            PulseReliability::UnreliableUnsequenced => {
+                (CHANNEL_UNSEQUENCED, next_seq(&mut self.unsequenced))
+            }
         };
         send(
             &self.datagram,
@@ -410,7 +405,7 @@ impl Writers {
     /// Writes the `waiting` input if the datagram writer is empty; false, leaving it waiting, if
     /// not.
     fn flush_input(&mut self, waiting: &mut Option<PulseFrame>) -> bool {
-        if !self.datagram_empty() {
+        if !self.datagram_has_room() {
             return false;
         }
         if let Some(input) = waiting.take() {

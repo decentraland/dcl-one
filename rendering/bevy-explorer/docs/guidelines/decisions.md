@@ -883,7 +883,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   message, cannot tell apart. A realm change withdraws a held teleport, as it does the pacer's.
   WebTransport exposes no acknowledgements, so the web build has no such gate (`native.rs`). Its
   outbound task never waits on a write: it keeps only the newest input, written once the datagram
-  writer has room, and a teleport drops one still waiting (`wasm.rs`).
+  writer has room, and a teleport drops one still waiting (`wasm.rs`). It closes the session, so
+  the client reconnects, past 1024 reliable writes queued in the stream writer, which only a server
+  that stops reading the stream reaches: Chrome first buffers about 1.3 MB of them, and a working
+  session queues tens. Pausing the outbound drain at the cap instead would hold inputs back too.
 - **The native uplink is probed every 250 ms, and inputs are spaced on a long round trip.**
   ENet's own ping waits 500 ms after the last acknowledgement and only while nothing reliable is
   in flight; probing only then as well keeps one probe out and an acknowledgement once per round

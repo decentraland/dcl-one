@@ -35,8 +35,8 @@ pub enum PulseReliability {
 pub enum FrameKind {
     /// A `PlayerStateInput`, carrying the player's whole state, so a newer one can supersede one
     /// still queued. The native driver drops an input queued right before a newer one and keeps one
-    /// with another frame between them; the web driver keeps only the newest. A teleport that goes
-    /// drops an input queued before it in both.
+    /// with another frame between them, unless its uplink gate holds both; the web driver keeps
+    /// only the newest. A teleport that goes drops an input queued before it in both.
     Input,
     /// A `TeleportRequest`.
     Teleport,
@@ -59,7 +59,8 @@ pub struct PulseFrame {
 
 /// In each run of consecutive `Input` frames only the newest survives, since each carries the
 /// player's whole state; every other frame keeps its place.
-pub fn collapse_inputs(frames: Vec<PulseFrame>) -> Vec<PulseFrame> {
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn collapse_inputs(frames: Vec<PulseFrame>) -> Vec<PulseFrame> {
     let mut collapsed: Vec<PulseFrame> = Vec::with_capacity(frames.len());
     for frame in frames {
         // An input replaces the input right before it, so each run shrinks to its newest.
