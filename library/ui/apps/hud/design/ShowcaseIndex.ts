@@ -25,6 +25,7 @@ export const SHOWCASE_INDEX = [
   { name: 'LogoPattern', title: 'Logo pattern (the loading and sign-in backdrop)', components: ['LogoPattern'] },
   { name: 'Dialogs', title: 'Dialogs (imperative popup layer — showDialog / showConfirm / showConfirmation)', components: ['PopupHost'] },
   { name: 'Modal', title: 'Modal (the dialog card: ModalShell, or Modal with ModalTitle and ModalActions)', components: ['Modal', 'ModalTitle', 'ModalActions', 'ModalShell'] },
+  { name: 'ExplorerDialog', title: 'ExplorerDialog (the message dialog on the Explorer modal: centred title, message, equal full-width buttons, no close button)', components: ['ExplorerDialog'] },
   { name: 'ConfirmationDialog', title: 'ConfirmationDialog (a question with two answers: a picture with a rim and a badge, people with a mark, a line under it, a link)', components: ['ConfirmationDialog'] },
   { name: 'ControlButton', title: 'ControlButton', components: ['ControlButton'] },
   { name: 'Tabs', title: 'Tabs (pill · underline — arrows/Home/End move the selection)', components: ['Tabs'] },

@@ -17,11 +17,13 @@ export interface ExplorerDialogProps {
   role?: 'dialog' | 'alertdialog'
   ariaLabel?: string
   className?: string
+  /** `false` sets `aria-modal="false"`, for a card drawn in place. */
+  modal?: boolean
 }
 
-export function ExplorerDialog({ title, children, actions, width, role = 'dialog', ariaLabel, className = '' }: ExplorerDialogProps) {
+export function ExplorerDialog({ title, children, actions, width, role = 'dialog', ariaLabel, className = '', modal }: ExplorerDialogProps) {
   return (
-    <Modal look="explorer" width={width} className={[dialog.card, actions == null && dialog.noActions, className].filter(Boolean).join(' ')} role={role} ariaLabel={ariaLabel ?? (typeof title === 'string' ? title : undefined)}>
+    <Modal look="explorer" width={width} className={[dialog.card, actions == null && dialog.noActions, className].filter(Boolean).join(' ')} role={role} modal={modal} ariaLabel={ariaLabel ?? (typeof title === 'string' ? title : undefined)}>
       <h2 className={`${dialog.heading} ${dialog.wide}`}>{title}</h2>
       {children != null && children !== false && <div className={dialog.body}>{children}</div>}
       {actions != null && (

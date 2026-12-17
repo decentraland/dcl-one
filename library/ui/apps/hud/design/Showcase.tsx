@@ -28,6 +28,7 @@ import {
   HintsButton,
   Icon,
   IconButton,
+  ExplorerDialog,
   KebabMenu,
   LogoPattern,
   Modal,
@@ -393,6 +394,24 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
           <Button appearance="hud">OK</Button>
         </ModalActions>
       </Modal>
+    </div>
+  ),
+
+  ExplorerDialog: () => (
+    // The card showDialog opens, drawn in place: the chat link prompts and the crash dialog wear it.
+    <div style={{ ...row, alignItems: 'flex-start' }}>
+      <ExplorerDialog
+        modal={false}
+        title="Open this link?"
+        actions={
+          <>
+            <Button appearance="hud" size="dialog" variant="dark">Cancel</Button>
+            <Button appearance="hud" size="dialog">Continue</Button>
+          </>
+        }
+      >
+        <p style={{ margin: 0 }}>You are about to open a link outside Decentraland.</p>
+      </ExplorerDialog>
     </div>
   ),
 

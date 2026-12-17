@@ -17209,7 +17209,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/ExplorerDialog.tsx",
-      "sha256": "41f7a53549715ce33c751b32c49469a0d9892eff1ad14f9f8438d9f6d829202f"
+      "sha256": "6dd05c9755502535f840efa2e6ccca73b8dc3ab0b00a3a0a189fdfdb62ec56f6"
     },
     {
       "path": "library/ui/apps/hud/design/GetNameButton.module.css",
@@ -17277,11 +17277,11 @@
     },
     {
       "path": "library/ui/apps/hud/design/Showcase.tsx",
-      "sha256": "4f877209590cb94bbd583320b193d71a2df5ef3b7d18046f8e8391df7b0d30b3"
+      "sha256": "dbba93bef9c924cc0132100478ad31747b21402b70df7ab8b9e683505205858e"
     },
     {
       "path": "library/ui/apps/hud/design/ShowcaseIndex.ts",
-      "sha256": "fe7451a43c0b361033a28d89e9ae913694ef2fe4ab69a2c8fe2e9e30b5758835"
+      "sha256": "8ed2bf8ce38b7874ae1d0e5b1c3b171d5be66edf5093966af8beff676840a9f8"
     },
     {
       "path": "library/ui/apps/hud/design/Submenu.tsx",
