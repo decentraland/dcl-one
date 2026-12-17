@@ -1405,14 +1405,26 @@ describe("Accept a bid", () => {
     expect([wallet.sent, wallet.signed]).toEqual([[], []]);
   });
 
-  it("names who offers, and says their address too when the token is about to go to them", async () => {
+  it.each([
+    ["by name", "Ada", "Ada"],
+    // A right-to-left override and a piece of another address: it stays inside its own element.
+    ["by a name that turns the text around", "\u202eAda 0xbad", "\u202eAda 0xbad"],
+    ["by address without a name", null, "0x5a5a…5a5a"],
+  ])("says who gets the token %s, and their whole address apart from it", async (_, name, shown) => {
     const bidder = `0x${"5a".repeat(20)}`;
-    profilesNamed({ [bidder]: "Ada" });
+    profilesNamed(name ? { [bidder]: name } : {});
     const { row } = await offersWith({ bidder });
-    expect(await within(row).findByRole("rowheader", { name: "Ada" })).toBeInTheDocument();
+    await waitFor(() => expect(within(row).getByTestId("shop-token-bid").querySelector("bdi")).toHaveTextContent(shown));
     fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByTestId("shop-accept-confirm");
-    await waitFor(() => expect(confirm).toHaveTextContent("Neon Jacket goes to Ada (0x5a5a…5a5a) and you receive the MANA."));
+    const address = within(confirm).getByTestId("shop-accept-bidder");
+    expect(address.textContent).toBe(bidder);
+    expect(address).toHaveAttribute("dir", "ltr");
+    const who = within(confirm).getByTitle(bidder);
+    expect([who.tagName, who.textContent]).toEqual(["BDI", shown]);
+    expect(address).not.toContainElement(who);
+    // The rest of the warning is outside the name's element.
+    expect([who.previousSibling?.textContent, who.nextSibling?.textContent].join("|")).toBe(" goes to | and you receive the MANA. This cannot be undone.");
   });
 
   it("says nothing of an approval for a legacy offer, which needs none", async () => {

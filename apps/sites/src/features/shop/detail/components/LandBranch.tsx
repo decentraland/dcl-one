@@ -45,7 +45,7 @@ import { parseManaWei, type ManaWei } from "@shop/model/money";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { shopPath } from "@shop/route-pages";
-import { useProfile, useProfiles } from "@dcl/one-ui/apps/shop/useShopProfiles";
+import { useCreatorProfile, useProfiles } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useSeo } from "../../discovery/catalogue-document";
 
 import { useManaRate } from "../../credits/hooks";
@@ -586,8 +586,9 @@ function Description({ text }: { text: string | null }) {
   );
 }
 
+/** The face of an account, from the same read as its name (`AccountName`). */
 function Avatar({ address, size }: { address: string; size: number }) {
-  const profile = useProfile(address);
+  const { profile } = useCreatorProfile(address);
   return profile?.picture ? (
     <img className="shop-landtoken__avatar" src={profile.picture} alt="" width={size} height={size} />
   ) : (

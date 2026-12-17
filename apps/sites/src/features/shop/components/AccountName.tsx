@@ -3,10 +3,17 @@ import { useEffect, useState } from "react";
 import { useCreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { shortAddress } from "@shop/model/address";
 
-/** An account by the name of its profile, or by its short address without one. The whole address is its title. */
+/**
+ * An account by the name of its profile, or by its short address without one. The whole address is its title. A name is kept
+ * apart from the text around it (`bdi`): its direction changes nobody else's.
+ */
 export function AccountName({ address }: { address: string }) {
   const { profile } = useCreatorProfile(address);
-  return <span title={address}>{profile?.name.trim() || shortAddress(address)}</span>;
+  return (
+    <bdi dir="auto" title={address}>
+      {profile?.name.trim() || shortAddress(address)}
+    </bdi>
+  );
 }
 
 /** How long the pointer rests on a map before the owner under it is looked up: crossing it asks for nobody. */
