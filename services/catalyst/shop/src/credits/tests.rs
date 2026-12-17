@@ -6618,6 +6618,13 @@ async fn wallet_decision_replay_preserves_later_changes_across_replicas() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(result["replayed"], true);
     assert_eq!(flag_count(pool, &who).await, 0);
+    let absent = flag_headers("detector:absent");
+    let (status, _, result) = send(&a, "DELETE", &one, absent.clone(), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        result,
+        json!({"address": who, "deleted": false, "replayed": false})
+    );
     let linked = format!("{flags}/{other}");
     let (status, _, result) = send(&a, "DELETE", &linked, second.clone(), None).await;
     assert_eq!(status, StatusCode::OK);
@@ -6628,6 +6635,14 @@ async fn wallet_decision_replay_preserves_later_changes_across_replicas() {
     assert_eq!(flag_count(pool, &other).await, 0);
     let (status, _, _) = send(&a, "POST", flags, flag_headers("detector:3"), Some(body)).await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(flag_count(pool, &who).await, 1);
+    let (status, _, result) = send(&b, "DELETE", &format!("{alias}/{who}"), absent, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        result,
+        json!({"address": who, "deleted": false, "replayed": true})
+    );
+    assert_eq!(flag_count(pool, &who).await, 1);
     let (status, _, result) = send(&b, "DELETE", &format!("{alias}/{other}"), second, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
@@ -6638,7 +6653,7 @@ async fn wallet_decision_replay_preserves_later_changes_across_replicas() {
     let audited: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM ops.admin_audit WHERE domain = 'credits' AND action IN ('user.flag', 'user.unflag') AND detail ? 'idempotencyKeyHash'",
     ).fetch_one(pool).await.unwrap();
-    assert_eq!(audited, 5, "two linked pairs and one deletion");
+    assert_eq!(audited, 6, "two linked pairs and two unflag decisions");
     db.drop().await;
 }
 
