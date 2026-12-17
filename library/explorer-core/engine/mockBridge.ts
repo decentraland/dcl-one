@@ -559,7 +559,7 @@ const ownedNamesOf = (o: MockOptions): string[] => (o.hasPreviousLogin ? ['Mojit
 const ownProfile = (o: MockOptions): Profile =>
   ownEdits.reduce<Profile>(
     (p, edit) => applyProfileEdit(p, edit, ownedNamesOf(o)),
-    richProfile(o.userId, o.hasPreviousLogin ? 'Mojito' : 'Guest#beef', !o.hasPreviousLogin)
+    richProfile(o.userId, o.hasPreviousLogin ? (mockNoName() ? 'Mojito#beef' : 'Mojito') : 'Guest#beef', !o.hasPreviousLogin)
   )
 
 interface MockOptions {
@@ -629,6 +629,12 @@ export function mockAlone(): boolean {
 export function mockReelFlaky(): boolean {
   const q = new URLSearchParams(location.search)
   return q.get('mock') === '1' && q.get('mockreel') === 'flaky'
+}
+/** `?mock=1&mocknoname=1`: the signed-in player holds no NAME, so a full Gallery offers one. With `mockphotos=500`
+ *  the Gallery and the camera are full. */
+export function mockNoName(): boolean {
+  const q = new URLSearchParams(location.search)
+  return q.get('mock') === '1' && q.get('mocknoname') === '1'
 }
 /** `?mock=1&mockphotos=<n>`: how many photos the camera reel holds (230 by default, at most 1000). */
 export function mockPhotoCount(): number {
@@ -713,7 +719,8 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     hudHidden: false,
     cursorLocked: true,
     phase: 'idle',
-    storageCurrent: 0,
+    // the reel as the Gallery reads it, so `mockphotos=500` fills the camera too
+    storageCurrent: mockGallery.length,
     storageMax: 500,
     storageLoaded: true,
     event: 'none',

@@ -32,6 +32,7 @@ import { travelToPhoto } from './features/gallery/reelActions'
 import { Sidebar } from './features/sidebar/Sidebar'
 import { Pointer } from './features/pointer/Pointer'
 import { PhotoModeOverlay } from './features/photoMode/PhotoModeOverlay'
+import { nameExtraFor } from './features/gallery/reelActions'
 import { openPassport } from './features/profile/Passport'
 import type { PassportTab } from './features/profile/ProfilePassport'
 import { confirmChangeRealm, confirmOpenLink, confirmTeleport } from './features/chat/chatLinkPrompts'
@@ -490,7 +491,14 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
         <EventsPage events={session.events} profile={session.profile} friends={session.friends} onNavigate={goToMenuPage} />
       </SurfaceBoundary>
       <SurfaceBoundary name="Gallery" open={session.gallery.open} onCrash={session.closeAllPanels}>
-        <GalleryPage gallery={session.gallery} profile={session.profile} onNavigate={goToMenuPage} onJumpIn={(place) => travelToPhoto(place, session.map)} onViewProfile={(u) => openPassport(u.address)} />
+        <GalleryPage
+          gallery={session.gallery}
+          profile={session.profile}
+          onNavigate={goToMenuPage}
+          onJumpIn={(place) => travelToPhoto(place, session.map)}
+          onViewProfile={(u) => openPassport(u.address)}
+          onTakePhoto={() => session.photoMode.set(true, 'button')}
+        />
       </SurfaceBoundary>
     </>
   )
@@ -581,7 +589,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
           {/* The full-screen menu pages own the whole screen; hide the rail + chat so
               they don't show through (the map page's body is transparent). */}
           {session.photoMode.active && !pageOpen && (
-            <PhotoModeOverlay photoMode={session.photoMode} onOpenGallery={session.gallery.toggle} />
+            <PhotoModeOverlay photoMode={session.photoMode} onOpenGallery={session.gallery.toggle} nameExtra={nameExtraFor(session.profile.data)} />
           )}
           {chrome && <Sidebar session={session} onViewProfile={viewMyProfile} />}
           {/* Not gated by `chrome`: mounted while a menu page, photo mode or the editor is open. */}

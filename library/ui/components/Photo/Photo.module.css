@@ -119,6 +119,22 @@
     background: var(--dcl-transparencies-black-60);
   }
 
+  /* Figma photo-entry's checkbox: filled lg, 12px in from the photo's top-left corner. */
+  .pick {
+    position: absolute;
+    /* The box is 24px inside the checkbox's 36px target, so the target sits 6px in. */
+    top: 6px;
+    left: 6px;
+  }
+
+  /* A picked photo sits under 30% black (Figma's selected-overlay). */
+  .pickedPlate {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.3); /* no token */
+    pointer-events: none;
+  }
+
   .menuOpen::after,
   .selected::after,
   .ready:has(:focus-visible)::after {
@@ -151,11 +167,17 @@
     --skeleton-band: rgba(255, 255, 255, 0.05);
   }
 
-  /* The trigger keeps the default tile's 32px square, 10px in from the photo's corner, on Figma's darker
-     button-icon fill (Squared Dark: 60% black, 80% under the pointer). */
+  /* The trigger keeps the default tile's 32px square, 10px in from the photo's corner, on Figma's button-icon fill
+     (Squared Dark: 40% black, 60% under the pointer). */
   .root[data-appearance='hud'] .menu {
-    background: var(--dcl-transparencies-black-60);
+    background: var(--dcl-transparencies-black-40);
     transition: background-color 100ms linear;
+  }
+
+  /* A photo picked from its checkbox: the outline in solid ruby (Figma photo-entry, selection=selected). */
+  .root[data-appearance='hud'].picked::after {
+    border-image: none;
+    border-color: var(--dcl-brand-ruby);
   }
 
   /* The frame is the hover's too: the keyboard's focus adds a ring inside it, drawn over the photo. */
@@ -165,7 +187,7 @@
   }
 
   .root[data-appearance='hud'] .menu:hover {
-    background: rgba(0, 0, 0, 0.8); /* no token */
+    background: var(--dcl-transparencies-black-60);
   }
 
   .root[data-appearance='hud'] .menu:active {
@@ -188,6 +210,19 @@
       opacity: 1;
       pointer-events: auto;
     }
+
+    /* The pick box shows with the outline; in select mode, and once picked, it stays. */
+    .pick {
+      opacity: 0;
+      transition: opacity var(--photo-motion);
+    }
+
+    .root:hover .pick,
+    .root:has(:focus-visible) .pick,
+    .picking .pick,
+    .selected .pick {
+      opacity: 1;
+    }
   }
 
   @media (pointer: coarse) {
@@ -201,6 +236,7 @@
   @media (prefers-reduced-motion: reduce) {
     .root::after,
     .menu,
+    .pick,
     .root[data-appearance='hud'] .menu {
       transition: none;
     }

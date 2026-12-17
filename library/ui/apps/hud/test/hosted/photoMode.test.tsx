@@ -95,6 +95,19 @@ describe('photo mode domain', () => {
     expect(h.session().gallery.open).toBe(true)
   })
 
+  it('closing the gallery the camera opened leaves the camera off', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    await open(h)
+    h.driver.emit(action('Gallery'))
+    h.driver.emit({ kind: 'photoMode', state: snapshot({ active: false }) })
+    expect(h.session().gallery.open).toBe(true)
+    act(() => h.session().gallery.toggle())
+    expect(h.session().gallery.open).toBe(false)
+    expect(h.driver.last('setPhotoMode')).toEqual({ kind: 'setPhotoMode', enable: false, source: 'shortcut' })
+    expect(h.session().photoMode.active).toBe(false)
+  })
+
   it('a popup opening closes photo mode', async () => {
     const h = renderSession()
     await enterAsGuest(h)

@@ -11,7 +11,7 @@ import { useProfile } from '../session/profileStore'
 import { CategoryIcon } from '../backpack/categoryIcons'
 import type { ChatUser } from '../chat/ProfileCardPresentation'
 import { useShopLinks } from '../shop/whereShopOpens'
-import type { OpenExternalUrl } from './reelActions'
+import { REEL_MESSAGES, reelToast, type OpenExternalUrl } from './reelActions'
 import arrowDown from '../../assets/events/arrow-down.png'
 import styles from './PhotoDetail.module.css'
 
@@ -46,7 +46,9 @@ export function PhotoPersonRow({
     }
     let live = true
     void loadWearables(urns).then((list) => {
-      if (live) setWearables(list)
+      if (!live) return
+      setWearables(list)
+      if (list == null) reelToast(REEL_MESSAGES.wearablesFailed, 'error')
     })
     return () => {
       live = false

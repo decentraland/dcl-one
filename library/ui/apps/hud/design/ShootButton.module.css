@@ -1,0 +1,62 @@
+/* Figma shoot-button: 220x46, action/primary (hover and pressed its own shades), radius/md; the label in button/md over
+   the shortcut in body/xs-caps at 70%. Disabled is the button at 40%. */
+.root {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  inline-size: 220px;
+  block-size: 46px;
+  padding: 6px 0;
+  border: 0;
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-action-primary);
+  color: var(--dcl-text-primary);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) ease,
+    transform var(--dur-mid) cubic-bezier(0.34, 1.56, 0.64, 1); /* springs back past its size on release; no token */
+}
+.root:hover:not([aria-disabled='true']) {
+  background: var(--dcl-action-primary-hover);
+  transform: scale(1.04);
+}
+.root:active:not([aria-disabled='true']) {
+  background: var(--dcl-action-primary-pressed);
+  transform: scale(0.94);
+}
+.root[aria-disabled='true'] {
+  opacity: 0.4;
+  cursor: default;
+}
+.root:focus-visible {
+  outline: 2px solid var(--dcl-neutrals-snow);
+  outline-offset: 2px;
+}
+.label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--dcl-font-size-button-md);
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+.shortcut {
+  font-size: 12px; /* body/xs-caps; no token */
+  line-height: 1.5;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  opacity: 0.7;
+}
+@media (prefers-reduced-motion: reduce) {
+  .root {
+    transition: none;
+  }
+  .root:hover:not([aria-disabled='true']),
+  .root:active:not([aria-disabled='true']) {
+    transform: none;
+  }
+}

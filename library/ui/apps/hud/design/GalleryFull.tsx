@@ -1,0 +1,69 @@
+// The Gallery's "full" notices (Figma gallery-full-card and gallery-full-message): the card opens from the storage
+// warning in the Gallery's header, the message takes the Shoot button's place in camera mode. A player who can still
+// claim a NAME is offered the extra photos a NAME unlocks; one who holds a NAME is only told to clear space.
+
+import galleryFullArt from '../assets/camera-reel/gallery-full.png'
+import { GetNameButton } from './GetNameButton'
+import styles from './GalleryFull.module.css'
+
+export interface GalleryFullProps {
+  /** The photos a NAME adds to the Gallery; unset for a player who holds a NAME already. */
+  nameExtra?: number
+  /** Opens the page where a NAME is claimed. */
+  onGetName?: () => void
+}
+
+const CLEAR_SPACE = 'Clear space from your Gallery to keep capturing moments.'
+
+/** The card beside the storage warning, its arrow pointing left at it. */
+export function GalleryFullCard({ nameExtra, onGetName, id, className }: GalleryFullProps & { id?: string; className?: string }): React.JSX.Element {
+  const offer = nameExtra != null
+  return (
+    <div id={id} className={className ? `${styles.card} ${className}` : styles.card} role="note" aria-labelledby={id != null ? `${id}-title` : undefined}>
+      <img className={styles.art} src={galleryFullArt} alt="" width={228} height={140} />
+      <div className={styles.content}>
+        <p className={styles.cardTitle} id={id != null ? `${id}-title` : undefined}>
+          Your Gallery is full
+        </p>
+        <p className={styles.cardText}>
+          {offer ? (
+            <>
+              <span className={styles.brand}>GET A NAME</span> to <strong className={styles.strong}>unlock {nameExtra}</strong> extra photos or clear space
+              from your Gallery to keep capturing moments.
+            </>
+          ) : (
+            CLEAR_SPACE
+          )}
+        </p>
+        {offer && <GetNameButton onClick={onGetName} />}
+      </div>
+    </div>
+  )
+}
+
+/** The centred lines in Shoot's place while the Gallery is full. */
+export function GalleryFullMessage({
+  nameExtra,
+  onGetName,
+  className,
+  role = 'status'
+}: GalleryFullProps & { className?: string; /** `alert` where it appears in answer to a photo the player just took. */ role?: 'status' | 'alert' }): React.JSX.Element {
+  const offer = nameExtra != null
+  return (
+    <div className={className ? `${styles.message} ${className}` : styles.message} role={role}>
+      <p className={styles.messageTitle}>Your Gallery is full</p>
+      <p className={styles.messageText}>
+        {offer ? (
+          <>
+            <button type="button" className={styles.link} onClick={onGetName}>
+              GET A NAME
+            </button>{' '}
+            to <strong className={styles.light}>unlock {nameExtra}</strong> extra photos or clear space from your Gallery to keep capturing moments.
+          </>
+        ) : (
+          CLEAR_SPACE
+        )}
+      </p>
+    </div>
+  )
+}

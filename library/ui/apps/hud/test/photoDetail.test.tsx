@@ -235,6 +235,25 @@ describe('PhotoDetail', () => {
     expect(loadWearables).not.toHaveBeenCalled()
   })
 
+  it("says so when the photo's details or a person's wearables fail to load", async () => {
+    const loadWearables = vi.fn(async () => null)
+    const view = render(
+      <>
+        <PhotoDetail {...viewer({ loadWearables })} />
+        <ToastHost />
+      </>
+    )
+    await userEvent.click(screen.getByRole('button', { name: "Show Alice's wearables" }))
+    expect(await screen.findByText("Couldn't load the wearables. Please try again!")).toBeInTheDocument()
+    view.rerender(
+      <>
+        <PhotoDetail {...viewer({ loadWearables, meta: null })} />
+        <ToastHost />
+      </>
+    )
+    expect(await screen.findByText("Couldn't load this photo's details. Please try again!")).toBeInTheDocument()
+  })
+
   it('a guest has no passport to open and no wearables to list', () => {
     render(<PhotoDetail {...viewer({ meta: { ...meta, people: [{ address: BOB, name: 'Guest', isGuest: true }] } })} />)
     expect(screen.getByRole('button', { name: 'Guest' })).toBeDisabled()

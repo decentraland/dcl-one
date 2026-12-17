@@ -1,38 +1,40 @@
-import { Button, EmptyState, MaskIcon, ProgressBar, Spinner, Tooltip } from '@dcl/one-ui'
-import { useEffect, useRef, useState } from 'react'
+import { CloseButton, EmptyState, GeneralCamera, GeneralGallery, MaskIcon, MenusDelete, MenusDownload, ProgressBar, Spinner, Switch, Toast } from '@dcl/one-ui'
+import { useEffect, useId, useRef, useState } from 'react'
 import { track } from '@explorer-core/lib/analytics'
+import { PREF, getPref, setPref } from '@explorer-core/lib/prefs'
 import type { GalleryPhoto } from '@explorer-core/engine/protocol'
-import { showConfirm } from '../../design'
-import emptyPicture from '../../assets/camera-reel/empty.png'
+import { ControlButton, GalleryFullCard, showConfirm } from '../../design'
 import warningIcon from '../../assets/startup/warning.png'
+import { useShopLinks } from '../shop/whereShopOpens'
 import { MainMenuShell } from '../menu/MainMenuShell'
 import { MenuBackdrop } from '../menu/MenuBackdrop'
 import { usePhotoViewer, type PhotoViewerProps } from './usePhotoViewer'
-import { ReelGrid, type ReelGridLayout, type ReelGridMenu } from './ReelGrid'
+import { ReelGrid, reelMonthLabel, type ReelGridLayout, type ReelGridMenu } from './ReelGrid'
 import { useReelList } from './useReelList'
 import { useOwnReelActions } from './useOwnReelActions'
 import { ZIP_WARN_OVER, deleteReels, dismissDeleteRetry, downloadOneReel, followReelBatches, downloadReels, useReelBatchBusy } from './reelBatch'
 import type { GalleryState, ProfileState, TravelOutcome } from '../session/useEngineSession'
-import { GALLERY_TOAST_PLACE, REEL_MESSAGES, confirmReelDelete, placeReelToasts, reelToast, type PhotoPlace } from './reelActions'
+import { GALLERY_TOAST_PLACE, REEL_MESSAGES, confirmReelDelete, nameExtraFor, placeReelToasts, reelToast, type PhotoPlace } from './reelActions'
 import type { ChatUser } from '../chat/ProfileCardPresentation'
 import styles from './GalleryPage.module.css'
 
-// Six columns of 306x230 fill the 1920 canvas with its 30 px padding.
+// Five columns of 368x207 (16:9) fill the 1920 canvas with its 32 px padding.
 const GALLERY_LAYOUT: ReelGridLayout = {
-  columns: 6,
-  tileWidth: 306,
-  tileHeight: 230,
+  columns: 5,
+  tileWidth: 368,
+  tileHeight: 207,
   groupByMonth: true,
-  paddingTop: 30,
-  paddingBottom: 30,
-  paddingLeft: 30,
+  paddingTop: 32,
+  paddingBottom: 32,
+  paddingLeft: 32,
   monthSpacing: 20,
   edgeFade: 50,
   scrollThumb: true
 }
-const COMPACT_GALLERY_LAYOUT: ReelGridLayout = { ...GALLERY_LAYOUT, columns: 5, tileWidth: 292, tileHeight: 219 }
+const COMPACT_GALLERY_LAYOUT: ReelGridLayout = { ...GALLERY_LAYOUT, tileWidth: 292, tileHeight: 219, paddingTop: 30, paddingBottom: 30, paddingLeft: 30 }
 
-const storageFullText = (total: number, max: number): string => `Your Gallery is full: ${total}/${max}. Please download/delete some photos to restore Camera access.`
+/** The photos a NAME adds to the Gallery, offered to a player who has none when it is full. */
+const NONE: ReadonlySet<string> = new Set()
 
 export function GalleryPage({
   gallery,
@@ -40,7 +42,8 @@ export function GalleryPage({
   onNavigate,
   onJumpIn,
   onViewProfile,
-  compact
+  compact,
+  onTakePhoto
 }: {
   gallery: GalleryState
   profile: ProfileState
@@ -51,6 +54,8 @@ export function GalleryPage({
   onViewProfile?: (user: ChatUser) => void
   /** Hosted in the lobby's section modal. */
   compact?: { onTravel: () => void }
+  /** Opens the camera, from the empty Gallery; unset where the camera can't open. */
+  onTakePhoto?: () => void
 }): React.JSX.Element | null {
   const active = gallery.open || compact != null
   const reportedOpen = useRef(false)
@@ -68,8 +73,12 @@ export function GalleryPage({
   const [wasOpen, setWasOpen] = useState(active)
   // null: not selecting. Ids, so the selection survives scrolling (rows unmount) and new pages.
   const [picked, setPicked] = useState<ReadonlySet<string> | null>(null)
-  const selectAllRequest = useRef(0)
-  const [selectingAll, setSelectingAll] = useState(false)
+  // A month picked before all of it was read: the rest is picked once the reel is read to its end.
+  const monthRequest = useRef(0)
+  const [pendingMonth, setPendingMonth] = useState<string | null>(null)
+  const [fullCardOpen, setFullCardOpen] = useState(false)
+  const [hintDismissed, setHintDismissed] = useState(() => getPref(PREF.galleryPublicHintDismissed) === '1')
+  const shopLinks = useShopLinks()
   const busy = useReelBatchBusy()
   // A batch outlives a visit: it only touches the selection while it is still the visit that began it.
   const openedRef = useRef(opened)
@@ -88,7 +97,9 @@ export function GalleryPage({
   if (active !== wasOpen) {
     setWasOpen(active)
     setPicked(null)
-    setSelectingAll(false)
+    setPendingMonth(null)
+    monthRequest.current++
+    setFullCardOpen(false)
     if (active) {
       setOpened((n) => n + 1)
       setIndex(null)
@@ -102,41 +113,78 @@ export function GalleryPage({
     if (active) followReelBatches({ removeMany, settleOne, settleRemoved, setStorage })
   }, [active, opened, removeMany, settleOne, settleRemoved, setStorage])
   const actions = useOwnReelActions(gallery, list)
-  const menu: ReelGridMenu = { showDelete: true, onSetPublic: actions.setPublic, onDelete: (photo) => void actions.remove(photo) }
-
-  const toggle = (photo: GalleryPhoto): void =>
+  // Selecting starts with the first photo picked and ends when none is left picked.
+  const pick = (ids: Iterable<string>, select: boolean): void =>
     setPicked((cur) => {
-      if (cur == null) return cur
-      const next = new Set(cur)
-      if (!next.delete(photo.id)) next.add(photo.id)
-      return next
+      const next = new Set(cur ?? [])
+      for (const id of ids) {
+        if (select) next.add(id)
+        else next.delete(id)
+      }
+      return next.size === 0 ? null : next
     })
 
-  const changeSelectionMode = (active: boolean): void => {
-    selectAllRequest.current++
-    setSelectingAll(false)
-    setPicked(active ? new Set() : null)
+  // A photo deleted from its own menu leaves the selection with it.
+  const menu: ReelGridMenu = {
+    showDelete: true,
+    onSetPublic: actions.setPublic,
+    onDelete: (photo) =>
+      void actions.remove(photo).then((removed) => {
+        if (removed) pick([photo.id], false)
+      })
   }
 
-  const selectAll = async (): Promise<void> => {
-    const at = openedRef.current
-    const request = ++selectAllRequest.current
-    setSelectingAll(true)
-    try {
-      const result = await list.loadAll()
-      // A reset is the Gallery being left or read again, not a failure: nothing to say.
-      if (selectAllRequest.current !== request || result === 'reset' || openedRef.current !== at || !onScreen.current) return
-      if (result === 'failed') reelToast(REEL_MESSAGES.loadAllFailed, 'error')
-      else setPicked((cur) => (cur == null ? null : new Set(result.ids)))
-    } finally {
-      if (selectAllRequest.current === request) setSelectingAll(false)
-    }
+  const toggle = (photo: GalleryPhoto): void => pick([photo.id], picked?.has(photo.id) !== true)
+
+  const clearSelection = (): void => {
+    monthRequest.current++
+    setPendingMonth(null)
+    setPicked(null)
   }
+
+  // A month whose end may be unread: what is loaded is picked now, the rest once the reel is read to its end.
+  const toggleMonth = async (label: string, photos: GalleryPhoto[], select: boolean, partial: boolean): Promise<void> => {
+    const request = ++monthRequest.current
+    setPendingMonth(null)
+    pick(
+      photos.map((p) => p.id),
+      select
+    )
+    if (!select || !partial) return
+    const at = openedRef.current
+    const result = await list.loadAll()
+    // A reset is the Gallery being left or read again, not a failure: nothing to say.
+    if (monthRequest.current !== request || result === 'reset' || openedRef.current !== at || !onScreen.current) return
+    if (result === 'failed') reelToast(REEL_MESSAGES.loadAllFailed, 'error')
+    else setPendingMonth(label)
+  }
+
+  // The reel has been read to its end: pick the rest of the month asked for.
+  useEffect(() => {
+    if (pendingMonth == null || !list.done) return
+    setPendingMonth(null)
+    pick(
+      list.photos.filter((p) => reelMonthLabel(p.dateTime) === pendingMonth).map((p) => p.id),
+      true
+    )
+  }, [pendingMonth, list.done, list.photos])
 
   const chosen = (): GalleryPhoto[] => (picked == null ? [] : list.photos.filter((p) => picked.has(p.id)))
+  const chosenPhotos = chosen()
+  // The selection is public when every photo in it is.
+  const chosenPublic = chosenPhotos.length > 0 && chosenPhotos.every((p) => p.isPublic === true)
+  const [publicChoice, setPublicChoice] = useState<boolean | null>(null)
 
-  // Every photo the reel holds is picked and none is left to load: the button then undoes the pick.
-  const allPicked = picked != null && list.done && list.photos.length > 0 && list.photos.every((p) => picked.has(p.id))
+  const setChosenPublic = async (next: boolean): Promise<void> => {
+    const photos = chosen().filter((p) => (p.isPublic === true) !== next)
+    if (photos.length === 0) return
+    setPublicChoice(next)
+    try {
+      await actions.setPublicMany(photos, next)
+    } finally {
+      setPublicChoice(null)
+    }
+  }
 
   // Also the toast's Try again, with no second question.
   const runDelete = async (photos: GalleryPhoto[]): Promise<void> => {
@@ -145,7 +193,7 @@ export function GalleryPage({
       if (cur == null) return cur
       const next = new Set(cur)
       for (const p of photos) next.delete(p.id)
-      return next
+      return next.size === 0 ? null : next
     })
     const failed = await deleteReels(photos, {
       del: gallery.remove,
@@ -157,9 +205,8 @@ export function GalleryPage({
     // The photos that stayed come back selected. Selecting ends once everything is gone, unless
     // something else was picked meanwhile; a Cancel pressed during the batch stays cancelled.
     setPicked((cur) => {
-      if (cur == null) return null
-      if (failed.length > 0) return new Set([...cur, ...failed.map((p) => p.id)])
-      return cur.size === 0 ? null : cur
+      if (failed.length > 0) return new Set([...(cur ?? []), ...failed.map((p) => p.id)])
+      return cur == null || cur.size === 0 ? null : cur
     })
   }
 
@@ -228,66 +275,77 @@ export function GalleryPage({
   const p = profile.data
   // Until the service has answered with a limit, the meter reads -/- over an empty bar.
   const counted = list.loaded && list.max > 0
+  const full = counted && list.total >= list.max
+  const selecting = picked != null
+  const busyPublic = publicChoice != null
+  const showHint = ownsToasts && !hintDismissed && !selecting && !fullCardOpen && list.loaded && list.photos.length > 0
+  const dismissHint = (): void => {
+    setHintDismissed(true)
+    setPref(PREF.galleryPublicHintDismissed, '1')
+  }
 
   const body = (
     <>
-      <div className={styles.head}>
-        <h1 className={styles.title}>Gallery</h1>
-        <div className={styles.storage}>
-          <span className={styles.storageText}>
-            Storage {counted ? list.total : '-'}/{counted ? list.max : '-'} photos taken
-          </span>
-          <ProgressBar
-            className={styles.storageBar}
-            aria-label="Storage"
-            aria-valuetext={counted ? `${list.total} of ${list.max} photos` : 'Unknown'}
-            value={counted ? list.total : 0}
-            max={counted ? list.max : 1}
-          />
-        </div>
-        {counted && list.total >= list.max && (
-          // The mark's name is the sentence; the tip repeats it for the eye only.
-          <Tooltip
-            appearance="hud"
-            side="right"
-            multiline
-            content={<span aria-hidden="true">{storageFullText(list.total, list.max)}</span>}
-            className={styles.full}
-            tipClassName={styles.fullTip}
-          >
-            <span className={styles.fullMark} role="img" aria-label={storageFullText(list.total, list.max)}>
-              <MaskIcon src={warningIcon} size={18} />
+      {selecting ? (
+        <div className={`${styles.head} ${styles.selectHead}`}>
+          <div className={styles.selectInfo}>
+            <CloseButton variant="filled" aria-label="Clear selection" onClick={clearSelection} />
+            <span className={styles.selected} role="status">
+              {picked.size === 1 ? '1 photo selected' : `${picked.size} photos selected`}
             </span>
-          </Tooltip>
-        )}
-        {((list.loaded && list.photos.length > 0) || picked != null) && (
-          <div className={styles.actions}>
-            {picked == null ? (
-              <Button appearance="hud" variant="secondary" size="sm" onClick={() => changeSelectionMode(true)}>
-                SELECT
-              </Button>
-            ) : (
-              <>
-                <span className={styles.selected} role="status">
-                  {picked.size} selected
-                </span>
-                <Button appearance="hud" variant="secondary" size="sm" disabled={selectingAll || (busy && !allPicked)} onClick={() => (allPicked ? setPicked(new Set()) : void selectAll())}>
-                  {allPicked ? 'DESELECT ALL' : 'SELECT ALL'}
-                </Button>
-                <Button appearance="hud" variant="secondary" size="sm" disabled={picked.size === 0 || busy} onClick={() => void downloadChosen()}>
-                  DOWNLOAD
-                </Button>
-                <Button appearance="hud" variant="primary" size="sm" disabled={picked.size === 0 || busy} onClick={() => void deleteChosen()}>
-                  DELETE
-                </Button>
-                <Button appearance="hud" variant="ghost" size="sm" onClick={() => changeSelectionMode(false)}>
-                  CANCEL
-                </Button>
-              </>
-            )}
           </div>
-        )}
-      </div>
+          <div className={styles.selectActions}>
+            <Switch
+              appearance="hud"
+              className={styles.selectPublic}
+              label="Set as Public"
+              checked={publicChoice ?? chosenPublic}
+              disabled={busyPublic || chosenPhotos.length === 0}
+              onCheckedChange={(next) => void setChosenPublic(next)}
+            />
+            <span className={styles.divider} aria-hidden="true" />
+            <ControlButton size="lg" variant="ghost" aria-pressed={undefined} aria-label="Download selected photos" disabled={busy} onClick={() => void downloadChosen()}>
+              <MenusDownload size={20} aria-hidden="true" />
+            </ControlButton>
+            <ControlButton size="lg" variant="ghost" aria-pressed={undefined} aria-label="Delete selected photos" disabled={busy} onClick={() => void deleteChosen()}>
+              <MenusDelete size={20} aria-hidden="true" />
+            </ControlButton>
+          </div>
+        </div>
+      ) : (
+        <div className={styles.head}>
+          <h1 className={styles.title}>Gallery</h1>
+          <div className={styles.storage}>
+            <span className={styles.storageText}>
+              Storage {counted ? list.total : '-'}/{counted ? list.max : '-'} photos taken
+            </span>
+            <ProgressBar
+              className={styles.storageBar}
+              size="sm"
+              aria-label="Storage"
+              aria-valuetext={counted ? `${list.total} of ${list.max} photos` : 'Unknown'}
+              value={counted ? list.total : 0}
+              max={counted ? list.max : 1}
+            />
+          </div>
+          {full && (
+            <GalleryFullNotice
+              open={fullCardOpen}
+              onOpenChange={setFullCardOpen}
+              nameExtra={nameExtraFor(p)}
+              onGetName={() => {
+                setFullCardOpen(false)
+                shopLinks.names()
+              }}
+            />
+          )}
+          {showHint && (
+            <Toast placement="inline" className={styles.hint} duration={0} closeButton closeLabel="Dismiss" onClose={dismissHint}>
+              {REEL_MESSAGES.publicHint}
+            </Toast>
+          )}
+        </div>
+      )}
 
       {!list.loaded ? (
         <div className={styles.center}>
@@ -303,15 +361,13 @@ export function GalleryPage({
         />
       ) : list.photos.length === 0 ? (
         <EmptyState
-          variant="screen"
+          size="lg"
           className={styles.empty}
-          icon={<img src={emptyPicture} alt="" width={100} height={100} />}
-          title="There are no photos yet"
-          subtitle={
-            <span className={styles.emptyBody}>
-              Use the <span className={styles.emptyCamera}>camera</span> to save incredible memories with your friends!
-            </span>
-          }
+          iconWash
+          icon={<GeneralGallery size={48} />}
+          title="You Haven't Taken Any Photos Yet"
+          subtitle="Use the Camera to capture moments with your friends!"
+          actions={onTakePhoto != null ? [{ label: 'TAKE A PHOTO', icon: <GeneralCamera size={24} />, onClick: onTakePhoto }] : undefined}
         />
       ) : (
         <ReelGrid
@@ -321,7 +377,14 @@ export function GalleryPage({
           onOpen={setIndex}
           onVisibleIndex={list.loadMore}
           onRetry={list.error ? list.retry : undefined}
-          selection={picked != null ? { picked, onToggle: toggle } : undefined}
+          selection={{
+            picked: picked ?? NONE,
+            active: selecting,
+            onToggle: toggle,
+            onToggleMonth: (label, photos, select, partial) => void toggleMonth(label, photos, select, partial),
+            done: list.done,
+            busy
+          }}
           aria-label="Photos"
         />
       )}
@@ -344,5 +407,49 @@ export function GalleryPage({
         {body}
       </div>
     </MainMenuShell>
+  )
+}
+
+/**
+ * The storage warning right of the meter while the Gallery is full: pressing it opens the card that says why, beside
+ * it, and a press anywhere else closes the card.
+ */
+function GalleryFullNotice({
+  open,
+  onOpenChange,
+  nameExtra,
+  onGetName
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  nameExtra?: number
+  onGetName: () => void
+}): React.JSX.Element {
+  const id = useId()
+  const root = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const away = (event: PointerEvent): void => {
+      if (!root.current?.contains(event.target as Node)) onOpenChange(false)
+    }
+    document.addEventListener('pointerdown', away, true)
+    return () => document.removeEventListener('pointerdown', away, true)
+  }, [open, onOpenChange])
+  return (
+    <div ref={root} className={styles.full}>
+      <ControlButton
+        size="lg"
+        variant="ghost"
+        className={styles.fullMark}
+        aria-label="Your Gallery is full"
+        aria-pressed={undefined}
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        onClick={() => onOpenChange(!open)}
+      >
+        <MaskIcon src={warningIcon} size={20} />
+      </ControlButton>
+      {open && <GalleryFullCard id={id} className={styles.fullCard} nameExtra={nameExtra} onGetName={onGetName} />}
+    </div>
   )
 }

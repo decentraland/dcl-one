@@ -2006,10 +2006,6 @@
           "kind": "directory"
         },
         {
-          "name": "photo-mode",
-          "kind": "directory"
-        },
-        {
           "name": "places",
           "kind": "directory"
         },
@@ -2273,6 +2269,10 @@
         },
         {
           "name": "empty.png",
+          "kind": "regular"
+        },
+        {
+          "name": "gallery-full.png",
           "kind": "regular"
         },
         {
@@ -3394,23 +3394,6 @@
       ]
     },
     {
-      "path": "library/ui/apps/hud/assets/photo-mode",
-      "entries": [
-        {
-          "name": "gallery.png",
-          "kind": "regular"
-        },
-        {
-          "name": "keyboard.png",
-          "kind": "regular"
-        },
-        {
-          "name": "shoot.png",
-          "kind": "regular"
-        }
-      ]
-    },
-    {
       "path": "library/ui/apps/hud/assets/places",
       "entries": [
         {
@@ -4030,6 +4013,14 @@
           "kind": "regular"
         },
         {
+          "name": "GalleryFull.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "GalleryFull.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "GetNameButton.module.css",
           "kind": "regular"
         },
@@ -4091,6 +4082,14 @@
         },
         {
           "name": "Select.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ShootButton.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShootButton.tsx",
           "kind": "regular"
         },
         {
@@ -14709,7 +14708,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "e782d445b043e7e68d132f9a9b7255e11749e005697d075a1db677620b163037"
+      "sha256": "5f85dbb6b2eef481c833fa8ebdb5c8836c186d37993ff9632552ec7661248c29"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -14721,7 +14720,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockSwitches.ts",
-      "sha256": "d8c651e63fbd264659b510082c0471459a68550dca77c061db9eaa946bd2c38e"
+      "sha256": "f2894500d927736450f8f938235d99155da6097802ac897d6c2ed303af059cfd"
     },
     {
       "path": "library/explorer-core/engine/nameColor.test.ts",
@@ -15185,7 +15184,7 @@
     },
     {
       "path": "library/explorer-core/lib/prefs.ts",
-      "sha256": "4c17c96eef8678d369fc8131912b5196c754aa430cc89042d8f4a7f9897462bb"
+      "sha256": "5296cff33e2c5702f446f0698c4bba6fbd24c050d4207309045c221d601dc463"
     },
     {
       "path": "library/explorer-core/lib/queryString.test.ts",
@@ -15561,7 +15560,7 @@
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
-      "sha256": "bdf92a200dbe93275f3eb7f3656422bf8c25ff3d20fe3f8d4a5777ed4dbbda4e"
+      "sha256": "6327f2e8d7828ee2a702e9a6041ee186338af35800c01a8588d724ed39525cb8"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
@@ -15784,8 +15783,8 @@
       "sha256": "473c78dd4e392b061c4c0996d9f3ad2b6f05bf3c954ebf024aa5df7b65ce44c8"
     },
     {
-      "path": "library/ui/apps/hud/assets/camera-reel/empty.png",
-      "sha256": "0872ace6df0f5410536871907407dba52f3bd838a69662b7e6a9081ed8de0b9f"
+      "path": "library/ui/apps/hud/assets/camera-reel/gallery-full.png",
+      "sha256": "2c46b237252d4c0e6ebd52f33beaaf4aaadc025302079ce1e1f9ad01158d6712"
     },
     {
       "path": "library/ui/apps/hud/assets/camera-reel/hide-show.png",
@@ -16688,18 +16687,6 @@
       "sha256": "a021657cd66e67fa8b3df5a8f40731c09c492fd7579f5f6082687ece8ef5371f"
     },
     {
-      "path": "library/ui/apps/hud/assets/photo-mode/gallery.png",
-      "sha256": "1bd14ac5610d84dddd4e91144a7aedd371ce088c108115754b16301a92f83e8a"
-    },
-    {
-      "path": "library/ui/apps/hud/assets/photo-mode/keyboard.png",
-      "sha256": "61b39c294a5de9fdb6d0c5bc27fefcaf7232a816832eaf2bf7c2735d7b73987d"
-    },
-    {
-      "path": "library/ui/apps/hud/assets/photo-mode/shoot.png",
-      "sha256": "7608fa2c4f358894ea956290c23a82bcda4a909b808d7ebdb5f1ceb3024bc8e0"
-    },
-    {
       "path": "library/ui/apps/hud/assets/places/dislike-solid.png",
       "sha256": "bb8cfbce462c125b747a09e33f63732bc239b5aed11c1f48f2c47265cfbc13d4"
     },
@@ -17252,6 +17239,14 @@
       "sha256": "41f7a53549715ce33c751b32c49469a0d9892eff1ad14f9f8438d9f6d829202f"
     },
     {
+      "path": "library/ui/apps/hud/design/GalleryFull.module.css",
+      "sha256": "e71567a356d8f6031251e353848b030de47ee8ea6baea9c1fe7ba466d3e3e55e"
+    },
+    {
+      "path": "library/ui/apps/hud/design/GalleryFull.tsx",
+      "sha256": "c28fdc422382779a3a67ae7c5bbece314663aa7eedc22bc9a870ec3369b71325"
+    },
+    {
       "path": "library/ui/apps/hud/design/GetNameButton.module.css",
       "sha256": "8cec06ff06448fd83c1d89cb11146160b511f219ddaf59c6c87c1a7a31d1fb95"
     },
@@ -17316,12 +17311,20 @@
       "sha256": "5e752c7cc992a643a9e15392ee53a30976da5b3182cb185b6e7802312a554c11"
     },
     {
+      "path": "library/ui/apps/hud/design/ShootButton.module.css",
+      "sha256": "ac9122ccb21b6d1f2b8509d7d77c1582628d961653bb584f93ce9c1748bd0687"
+    },
+    {
+      "path": "library/ui/apps/hud/design/ShootButton.tsx",
+      "sha256": "6206a50f025969e89bf729a22da118a8c34331c8b244e80845625673ebc8cfef"
+    },
+    {
       "path": "library/ui/apps/hud/design/Showcase.tsx",
-      "sha256": "c8d75eb9e3c116923e42505f52cdc0963d47dab745ee982ffa29c9b4a18117aa"
+      "sha256": "ac144459ae22c542b8587084401e445c43eede373db4a6505b9f4cee95d54ab0"
     },
     {
       "path": "library/ui/apps/hud/design/ShowcaseIndex.ts",
-      "sha256": "ef6883163f81a93a98eb79a68ed9b5d726374a5ae51890604f79b35b604ad93d"
+      "sha256": "40ff87458cefe78a9e539f2feede7e462c06c0594b8de2355813637a95557db2"
     },
     {
       "path": "library/ui/apps/hud/design/Submenu.tsx",
@@ -17361,7 +17364,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/index.ts",
-      "sha256": "40e1828fd49929fad2c178bf39c00afdce9aedacf6ac97046a67e79d4533c0ed"
+      "sha256": "8c236c99e50df6414e92bf336c9724b75b274977296f8320dda51dfd46944539"
     },
     {
       "path": "library/ui/apps/hud/design/popups.tsx",
@@ -17889,11 +17892,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/gallery/GalleryPage.module.css",
-      "sha256": "da33d6884bf38113e6fb01177ff18c4ef4a2e16f156ef605840473566ea0a7e8"
+      "sha256": "9828c37c6aae3beee0d45352bc549ed360391779a1f449b1e433366cff6afc8c"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
-      "sha256": "bf6cf8094db1ce4fe743ca8381b866116e67125599d0fca58a845856738a1273"
+      "sha256": "6dbe27f16d5ea135db6b72f110a93cb3d61f1f10143036abf709c7806c13166b"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/PassportPhotos.module.css",
@@ -17909,19 +17912,19 @@
     },
     {
       "path": "library/ui/apps/hud/features/gallery/PhotoDetail.tsx",
-      "sha256": "0ddcd5e9b4bec64d24f78db2286b770001a69bb49a7fa71c1a691c05390918d9"
+      "sha256": "4c798845b2c6153722cd0d1beaba60f6c595dde0ba83ed534a74d70e2c445272"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/PhotoPersonRow.tsx",
-      "sha256": "4e5fcf787019b92d33f433dc504e08a2888a95641aeb24a2315ba2b0ee6b8249"
+      "sha256": "ff01f88a70557d4938fa3d314457057ae279d22d2b02cdedbfe6831c0eea8511"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/ReelGrid.module.css",
-      "sha256": "bd38fe6b9974ec03d8809cff57ff09b100bc2d5d099b31e8685e4533d85184a7"
+      "sha256": "43a992dca8923019986a0b0494b4e69c649887b355b774d767b19d8b2b50d1d2"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/ReelGrid.tsx",
-      "sha256": "39cd7c814533f49fce0e66b45d6c32a0c0a0c811278ddb87cb79755f0f2970e1"
+      "sha256": "d59569ce5f375dba3d0a8a1e4598572fb857d6667ff5cb024e9e6caa2cd85b6d"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/photoInfoPanel.ts",
@@ -17933,7 +17936,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/gallery/reelActions.ts",
-      "sha256": "bea7720fd0d1d5396c9b9357ffa38088c4b2e0320767e8c7e58a2a09175e20a7"
+      "sha256": "ade283cccb93936ec93f5e5e412895941518b17c5eb6c745c55656368aec5782"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/reelBatch.ts",
@@ -17941,7 +17944,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/gallery/useOwnReelActions.ts",
-      "sha256": "f17653b33d773e54663911d4defd4f38e4a3bb94599ab34db6fe1a13de18f8ae"
+      "sha256": "3b4e89e89a9b325cab6cd61aefb110c8fb4cb49e2101b2a8d29a3dd2e1bf064b"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/usePhotoViewer.tsx",
@@ -18353,11 +18356,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.module.css",
-      "sha256": "f40d4e674dd238720a9ea317018c5de764c6b9945c9e46e322d247d59808f572"
+      "sha256": "4762644d0b125b69f1ec02478b8f0119f5ff2a5cb25ce067978e382d29fea52b"
     },
     {
       "path": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
-      "sha256": "a9659adc12ceb3c37aa27f22a7ab82b95b8bde814f17d1a69054c1cb66b62bba"
+      "sha256": "76b2b457dafcaa98a42754d19b9c1ac299c4c2d6d52e5de2b748c4f09f2982ca"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceActions.tsx",
@@ -18861,7 +18864,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "d61f8e3347dafc12c53b1f8f141b48886e8138c2019d2b6743a216ab9f095e67"
+      "sha256": "82e196f6cf8174f533b7c626c6ec7b213e9ea66ea86fd5f4b998962f0b4c84a1"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -19321,7 +19324,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/gallery.page.test.tsx",
-      "sha256": "4b6c8919b39901f2fe50922d5610f3891df4d6bb9ac0b1bd93bb86411c1efc3a"
+      "sha256": "0723d670077d86feae6e9c4411cb1075e1c67a5b1d3eb05e177a8ea950a7e108"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/gallery.test.tsx",
@@ -19397,7 +19400,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobby.test.tsx",
-      "sha256": "953f2d71a9a57de6e55e9a5ccd5895b6472a801df8b6c57382a29fb85e94025a"
+      "sha256": "97f11567338c95888257b73e4bf407647b4746647c5ee7c51d9f0e060b3614d6"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",
@@ -19509,11 +19512,11 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/photoMode.test.tsx",
-      "sha256": "34a965c7e58609402dfe5a6f7c03e978baa08cc35f705618a519070ac7ccc9da"
+      "sha256": "519ec7ed0218a7ff9e47189d4589135db9d3d2af65d2a12a14b8216b80070009"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/photoModeOverlay.test.tsx",
-      "sha256": "078c4cec4fb76d97278fc56c6936009544302943f83c87d7942d07e18e6b7785"
+      "sha256": "c0e7c4e82ee14188a9efb2c5ec96fc097eb860b83d422e9b8d7b47834e32742a"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/placeCardActions.test.tsx",
@@ -19721,7 +19724,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/photoDetail.test.tsx",
-      "sha256": "c413b8907d5560bbef79311aabee49ddbed71ccb547348ea9d54316a2881a88e"
+      "sha256": "4f1533aa8823b131f874f2a10b583f9546274617d49b2cbaa597b3d9e451128d"
     },
     {
       "path": "library/ui/apps/hud/test/placesBrowser.test.tsx",
@@ -19745,7 +19748,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/profile.passport.test.tsx",
-      "sha256": "9890e6991cc1d85de90cfb220ba18d7e4b73941a46100d277a8e9a44e3861a3e"
+      "sha256": "bda8061b6832833e60c082be70f0e3d1100e0ba152b509578f5df9ca6e4f77db"
     },
     {
       "path": "library/ui/apps/hud/test/profile.passportCreations.test.tsx",
@@ -19769,7 +19772,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/reelActions.test.ts",
-      "sha256": "648693acfc360b80fa54ba0db20ed17204ef999c7439e0f1468648f8926f2164"
+      "sha256": "7af2d9410487727152c62774e969e5e0bdd607cfef790df805b6430cbcf4bbaa"
     },
     {
       "path": "library/ui/apps/hud/test/reelBatch.test.ts",
@@ -19777,7 +19780,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/reelGrid.test.tsx",
-      "sha256": "dc08bc8d2c3f8092fc7648edebf098643d0fefb8e53f321d4f9619847e12d1c4"
+      "sha256": "cdcc28c5a11992efdac9b7e9e661309d29345c69957659ca7d759374b55f4c02"
     },
     {
       "path": "library/ui/apps/hud/test/reelList.test.tsx",
@@ -22757,11 +22760,11 @@
     },
     {
       "path": "library/ui/components/Photo/Photo.module.css",
-      "sha256": "daf1d30581404cbc7fd93e9e6b5327341f79e8935fdcfb26c2e78481051e70af"
+      "sha256": "8b77cf0581c2d973183f34f5cbe876de6ca53d75fe41fb87a9eac27b9c0ef8a4"
     },
     {
       "path": "library/ui/components/Photo/Photo.tsx",
-      "sha256": "8f7c8e7a8d5e6cfee3f2a80eee33138de8c3a43920c2b6a923c87c4756b8ec83"
+      "sha256": "a3a1b48ef6283cd34c8aeb1e938d0e3c7a4e225bdc0f813ce63b738bac224254"
     },
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.module.css",
@@ -28534,6 +28537,51 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/design/GalleryFull.tsx",
+      "to": "library/ui/apps/hud/assets/camera-reel/gallery-full.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/GalleryFull.tsx",
+      "to": "library/ui/apps/hud/assets/camera-reel/gallery-full.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/GalleryFull.tsx",
+      "to": "library/ui/apps/hud/assets/camera-reel/gallery-full.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/GalleryFull.tsx",
+      "to": "library/ui/apps/hud/design/GalleryFull.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/GalleryFull.tsx",
+      "to": "library/ui/apps/hud/design/GalleryFull.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/GalleryFull.tsx",
+      "to": "library/ui/apps/hud/design/GalleryFull.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/GalleryFull.tsx",
+      "to": "library/ui/apps/hud/design/GetNameButton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/GalleryFull.tsx",
+      "to": "library/ui/apps/hud/design/GetNameButton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/GalleryFull.tsx",
+      "to": "library/ui/apps/hud/design/GetNameButton.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/design/GetNameButton.tsx",
       "to": "library/ui/apps/hud/design/GetNameButton.module.css",
       "kind": "native:runtime"
@@ -28950,6 +28998,51 @@
     },
     {
       "from": "library/ui/apps/hud/design/Select.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/ShootButton.tsx",
+      "to": "library/ui/apps/hud/design/ShootButton.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/ShootButton.tsx",
+      "to": "library/ui/apps/hud/design/ShootButton.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/ShootButton.tsx",
+      "to": "library/ui/apps/hud/design/ShootButton.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/ShootButton.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/ShootButton.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/ShootButton.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/ShootButton.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/ShootButton.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/ShootButton.tsx",
       "to": "library/ui/index.ts",
       "kind": "test:runtime"
     },
@@ -29975,6 +30068,21 @@
     },
     {
       "from": "library/ui/apps/hud/design/index.ts",
+      "to": "library/ui/apps/hud/design/GalleryFull.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/index.ts",
+      "to": "library/ui/apps/hud/design/GalleryFull.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/index.ts",
+      "to": "library/ui/apps/hud/design/GalleryFull.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/index.ts",
       "to": "library/ui/apps/hud/design/GetNameButton.tsx",
       "kind": "native:runtime"
     },
@@ -30166,6 +30274,21 @@
     {
       "from": "library/ui/apps/hud/design/index.ts",
       "to": "library/ui/apps/hud/design/Select.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/index.ts",
+      "to": "library/ui/apps/hud/design/ShootButton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/index.ts",
+      "to": "library/ui/apps/hud/design/ShootButton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/index.ts",
+      "to": "library/ui/apps/hud/design/ShootButton.tsx",
       "kind": "test:runtime"
     },
     {
@@ -38435,17 +38558,17 @@
     },
     {
       "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
-      "to": "library/ui/apps/hud/assets/camera-reel/empty.png",
+      "to": "library/explorer-core/lib/prefs.ts",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
-      "to": "library/ui/apps/hud/assets/camera-reel/empty.png",
+      "to": "library/explorer-core/lib/prefs.ts",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
-      "to": "library/ui/apps/hud/assets/camera-reel/empty.png",
+      "to": "library/explorer-core/lib/prefs.ts",
       "kind": "test:runtime"
     },
     {
@@ -38611,6 +38734,21 @@
     {
       "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
       "to": "library/ui/apps/hud/features/menu/MenuBackdrop.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
+      "to": "library/ui/apps/hud/features/shop/whereShopOpens.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
+      "to": "library/ui/apps/hud/features/shop/whereShopOpens.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
+      "to": "library/ui/apps/hud/features/shop/whereShopOpens.ts",
       "kind": "test:runtime"
     },
     {
@@ -39125,6 +39263,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/gallery/PhotoPersonRow.tsx",
+      "to": "library/ui/apps/hud/features/gallery/reelActions.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/PhotoPersonRow.tsx",
+      "to": "library/ui/apps/hud/features/gallery/reelActions.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/PhotoPersonRow.tsx",
+      "to": "library/ui/apps/hud/features/gallery/reelActions.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/PhotoPersonRow.tsx",
       "to": "library/ui/apps/hud/features/session/profileStore.ts",
       "kind": "native:runtime"
     },
@@ -39316,6 +39469,21 @@
     {
       "from": "library/ui/apps/hud/features/gallery/reelActions.ts",
       "to": "library/explorer-core/lib/cefNativeBridge.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/reelActions.ts",
+      "to": "library/ui/apps/hud/assets/confirmation/delete.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/reelActions.ts",
+      "to": "library/ui/apps/hud/assets/confirmation/delete.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/reelActions.ts",
+      "to": "library/ui/apps/hud/assets/confirmation/delete.png",
       "kind": "test:runtime"
     },
     {
@@ -47045,51 +47213,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
-      "to": "library/ui/apps/hud/assets/photo-mode/gallery.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
-      "to": "library/ui/apps/hud/assets/photo-mode/gallery.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
-      "to": "library/ui/apps/hud/assets/photo-mode/gallery.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
-      "to": "library/ui/apps/hud/assets/photo-mode/keyboard.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
-      "to": "library/ui/apps/hud/assets/photo-mode/keyboard.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
-      "to": "library/ui/apps/hud/assets/photo-mode/keyboard.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
-      "to": "library/ui/apps/hud/assets/photo-mode/shoot.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
-      "to": "library/ui/apps/hud/assets/photo-mode/shoot.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
-      "to": "library/ui/apps/hud/assets/photo-mode/shoot.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
       "kind": "native:runtime"
     },
@@ -47120,32 +47243,32 @@
     },
     {
       "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
-      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "to": "library/ui/apps/hud/features/shop/whereShopOpens.ts",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
-      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "to": "library/ui/apps/hud/features/shop/whereShopOpens.ts",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
-      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "to": "library/ui/apps/hud/features/shop/whereShopOpens.ts",
       "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
-      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
-      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
-      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
       "kind": "test:runtime"
     },
     {
@@ -89956,6 +90079,21 @@
     {
       "from": "library/ui/components/PaymentOption/PaymentOption.tsx",
       "to": "library/ui/foundations/icons/shop.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Photo/Photo.tsx",
+      "to": "library/ui/components/Checkbox/Checkbox.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Photo/Photo.tsx",
+      "to": "library/ui/components/Checkbox/Checkbox.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Photo/Photo.tsx",
+      "to": "library/ui/components/Checkbox/Checkbox.tsx",
       "kind": "test:runtime"
     },
     {
@@ -96695,6 +96833,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/design/GalleryFull.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/design/GetNameButton.tsx",
       "kind": "type"
     },
@@ -96756,6 +96899,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/design/Select.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/design/ShootButton.tsx",
       "kind": "type"
     },
     {
@@ -102170,17 +102318,17 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/camera-reel/empty.png",
+      "to": "library/ui/apps/hud/assets/camera-reel/gallery-full.png",
       "kind": "native:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/camera-reel/empty.png",
+      "to": "library/ui/apps/hud/assets/camera-reel/gallery-full.png",
       "kind": "production:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/camera-reel/empty.png",
+      "to": "library/ui/apps/hud/assets/camera-reel/gallery-full.png",
       "kind": "test:asset"
     },
     {
@@ -105556,51 +105704,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/passport/cursor-rotate.png",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/photo-mode/gallery.png",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/photo-mode/gallery.png",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/photo-mode/gallery.png",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/photo-mode/keyboard.png",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/photo-mode/keyboard.png",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/photo-mode/keyboard.png",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/photo-mode/shoot.png",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/photo-mode/shoot.png",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/photo-mode/shoot.png",
       "kind": "test:asset"
     },
     {

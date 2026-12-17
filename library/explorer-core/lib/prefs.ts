@@ -37,7 +37,8 @@ export const PREF = {
   gpuGuideSeen: 'hud.gpuGuideSeen',
   loginMusicMuted: 'hud.loginMusicMuted',
   askBeforeLeaving: 'hud.askBeforeLeaving',
-  launchAllowed: 'hud.launchAllowed'
+  launchAllowed: 'hud.launchAllowed',
+  galleryPublicHintDismissed: 'hud.galleryPublicHintDismissed'
 } as const
 
 const DB = 'hud-prefs'

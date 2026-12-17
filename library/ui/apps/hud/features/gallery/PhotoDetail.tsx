@@ -11,7 +11,7 @@ import { photoTime } from '../session/useEngineSession'
 import { useOptionalSession } from '../session/SessionContext'
 import type { GalleryPhoto, GalleryPhotoMeta, Wearable } from '@explorer-core/engine/protocol'
 import type { ChatUser } from '../chat/ProfileCardPresentation'
-import { copyReelLink, downloadReel, photoDate, placeReelToasts, shareReelToX, viewerToastPlace, type PhotoPlace } from './reelActions'
+import { REEL_MESSAGES, copyReelLink, downloadReel, photoDate, placeReelToasts, reelToast, shareReelToX, viewerToastPlace, type PhotoPlace } from './reelActions'
 import { infoPanelKeptOpen, keepInfoPanelOpen } from './photoInfoPanel'
 import { PhotoPersonRow } from './PhotoPersonRow'
 import shareIcon from '../../assets/camera-reel/share-x.png'
@@ -84,6 +84,8 @@ export function PhotoDetail({
 
   useEffect(() => {
     if (meta === undefined) onLoadMeta(photo.id)
+    // The service answered nothing for it: the panel shows what the reel holds, and says the rest failed.
+    else if (meta === null) reelToast(REEL_MESSAGES.infoFailed, 'error')
   }, [photo.id, meta, onLoadMeta])
 
   useWindowKeyDown(

@@ -97,7 +97,7 @@ describe('Photo', () => {
     expect(outline).toMatch(/border-width: 3px;/)
     expect(outline).not.toMatch(/border-image|border-color/)
     const trigger = rule(".root[data-appearance='hud'] .menu")
-    expect(trigger).toMatch(/background: var\(--dcl-transparencies-black-60\);/)
+    expect(trigger).toMatch(/background: var\(--dcl-transparencies-black-40\);/)
     expect(trigger).not.toMatch(/\b(width|height|top|right):/)
   })
 
@@ -106,6 +106,25 @@ describe('Photo', () => {
     expect(container.firstElementChild).toHaveClass('selected')
     rerender(<Photo appearance="hud" src="/thumbnail.jpg" label="Photo" selected={false} />)
     expect(container.firstElementChild).not.toHaveClass('selected')
+  })
+
+  it('picks the photo from its corner checkbox without opening it', async () => {
+    const onOpen = vi.fn()
+    const onPick = vi.fn()
+    const user = userEvent.setup()
+    const { container, rerender } = render(
+      <Photo appearance="hud" src="/thumbnail.jpg" label="Open photo" onOpen={onOpen} pick={{ label: 'Select photo', checked: false, onChange: onPick }} />
+    )
+    await user.click(screen.getByRole('checkbox', { name: 'Select photo' }))
+    expect(onPick).toHaveBeenCalledWith(true)
+    expect(onOpen).not.toHaveBeenCalled()
+    expect(container.firstElementChild).not.toHaveClass('selected')
+    rerender(
+      <Photo appearance="hud" src="/thumbnail.jpg" label="Open photo" onOpen={onOpen} pick={{ label: 'Select photo', checked: true, shown: true, onChange: onPick }} />
+    )
+    expect(screen.getByRole('checkbox', { name: 'Select photo' })).toBeChecked()
+    expect(container.firstElementChild).toHaveClass('selected')
+    expect(container.firstElementChild).toHaveClass('picking')
   })
 
   it('waits for the new thumbnail if the previous source was already ready', () => {
