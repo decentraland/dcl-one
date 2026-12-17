@@ -471,9 +471,10 @@ describe("CLAIM_NAME: register with MANA on Ethereum", () => {
   describe("once the wallet replaced a transaction at its nonce", () => {
     /**
      * A wallet over a chain of its own: each transaction takes the next nonce and waits for `mine`, which runs the oldest
-     * one, or for `cancel`, which runs an empty one in its place. `forget`: the node no longer knows the replaced one.
+     * one, or for `cancel`, which runs an empty one in its place, so the node forgets it. `sender`: who sends them, when
+     * it isn't the buyer.
      */
-    const chain = (allowance: bigint) => {
+    const chain = (allowance: bigint, sender = BUYER) => {
       const state = { allowance, owner: null as string | null, mined: 0n };
       const reads = controllerReads().map((r) =>
         r.name === "allowance" ? { ...r, answer: () => state.allowance } : r.name === "available" ? { ...r, answer: () => state.owner === null } : r.name === "ownerOf" ? { ...r, answer: () => state.owner ?? OTHER_BUYER } : r,
@@ -484,9 +485,10 @@ describe("CLAIM_NAME: register with MANA on Ethereum", () => {
       const ask = wallet.request.bind(wallet);
       wallet.request = async (req) => {
         const [first] = (req.params ?? []) as string[];
-        if (req.method === "eth_getTransactionByHash") return nonces.has(first!) && !gone.has(first!) ? { hash: first, from: BUYER, nonce: `0x${nonces.get(first!)!.toString(16)}` } : null;
+        if (req.method === "eth_getTransactionByHash") return nonces.has(first!) && !gone.has(first!) ? { hash: first, from: sender, nonce: `0x${nonces.get(first!)!.toString(16)}` } : null;
         if (req.method === "eth_blockNumber") return "0x10";
-        if (req.method === "eth_getTransactionCount") return `0x${state.mined.toString(16)}`;
+        // The buyer's own count, when another account sends for it, is far past the sender's.
+        if (req.method === "eth_getTransactionCount") return first === sender ? `0x${state.mined.toString(16)}` : "0x64";
         const answer = await ask(req);
         if (req.method === "eth_sendTransaction") nonces.set(answer as string, BigInt(nonces.size));
         return answer;
@@ -541,6 +543,15 @@ describe("CLAIM_NAME: register with MANA on Ethereum", () => {
       wallet.request = async (req) => (req.method === "eth_getTransactionByHash" && ++asked <= 2 ? null : ask(req));
       await register(wallet);
       expect(stored()).toMatch(/^0x[0-9a-f]{64}:0$/);
+    });
+
+    it("keeps no nonce of a registration its bundler sent, and follows it after a reload", async () => {
+      const { wallet } = chain(NAME_PRICE_WEI, OTHER_BUYER);
+      const first = await register(wallet);
+      expect(stored()).toBe(first.originTxHash);
+      resetSentForTests();
+      expect(await register(wallet)).toEqual({ status: "unconfirmed", originTxHash: first.originTxHash });
+      expect(wallet.sent).toHaveLength(1);
     });
 
     it("takes the NAME as bought when the wallet sent the registration again under another hash", async () => {

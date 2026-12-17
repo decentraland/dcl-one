@@ -485,7 +485,7 @@ export function pendingNameRegistration(account: string, name: string): string |
 
 function savePending(account: string, name: string, hash: string | null) {
   try {
-    const nonce = hash && nonceOf(hash);
+    const nonce = hash && nonceOf(hash, account);
     if (hash) pendingStore()?.setItem(PENDING_KEY(account, name), nonce === null ? hash : `${hash}:${nonce}`);
     else pendingStore()?.removeItem(PENDING_KEY(account, name));
   } catch {

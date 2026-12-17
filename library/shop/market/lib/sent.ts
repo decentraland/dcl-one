@@ -2,6 +2,8 @@
 // same nonce, and the first never gets a receipt: only the sender's nonce tells that it is over. A node forgets one that was
 // replaced, so its nonce is read early and kept for the page's life.
 
+import { sameAddress } from "../../model/address";
+
 /** Asks a chain one JSON-RPC method: the Shop's own node, or the wallet's. */
 export type Ask = (method: string, params: unknown[]) => Promise<unknown>;
 
@@ -16,8 +18,14 @@ const quantity = (value: unknown): bigint | null => (typeof value === "string" &
 /** Whether this page can tell that `hash` is over without its receipt. */
 export const nonceKnown = (hash: string): boolean => sent.has(hash.toLowerCase());
 
-/** The nonce of `hash`, if it was learnt: kept with the hash, it still tells that one is over after a reload (`keepNonce`). */
-export const nonceOf = (hash: string): bigint | null => sent.get(hash.toLowerCase())?.nonce ?? null;
+/**
+ * The nonce of `hash`, if it was learnt and is `from`'s own: kept with the hash, it still tells that one is over after a
+ * reload (`keepNonce`). A smart wallet's transaction is sent by its bundler, whose nonce says nothing beside the buyer's.
+ */
+export function nonceOf(hash: string, from: string): bigint | null {
+  const tx = sent.get(hash.toLowerCase());
+  return tx && sameAddress(tx.from, from) ? tx.nonce : null;
+}
 
 /** Gives back what `nonceOf` told of a transaction of `from`'s. */
 export function keepNonce(hash: string, from: string, nonce: bigint): void {
