@@ -341,7 +341,7 @@ async fn next_delay(state: &State) -> sqlx::Result<Option<Duration>> {
     )
     .fetch_optional(state.items.pool())
     .await?;
-    Ok(seconds.map(|s| Duration::from_secs(s.max(0) as u64)))
+    Ok(seconds.map(|s| Duration::from_secs(u64::try_from(s).unwrap_or_default())))
 }
 
 /// A wake never overrides the row deadline. Recheck after a pass so a
