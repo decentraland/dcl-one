@@ -9,6 +9,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 // Whether the node sells MANA by card: off unless a test says so, so Buy MANA leads to the wallets by default.
 const byCard = vi.hoisted(() => ({ value: "off" as "pending" | "on" | "off" }));
+const readEstateAsShown = vi.hoisted(() => vi.fn());
+vi.mock("@shop/land/estate", async (original) => ({ ...(await original<object>()), readEstateAsShown }));
 vi.mock("../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => byCard.value }));
 // The card dialog itself is tested in its own file; here only what the notice opens it with matters.
 vi.mock("../mana/BuyManaModal", () => ({
@@ -20,7 +22,6 @@ vi.mock("../mana/BuyManaModal", () => ({
 }));
 
 import { erc20Abi } from "@dcl/one-ui/apps/shop/land/evm";
-import { estateRegistryAbi } from "@shop/land/estate";
 import { estateResult, nameResult, NET, OWNER, parcelResult, rentalListing, sampleTiles, saleOrder, TENANT } from "./fixtures";
 import LandsPage from "./LandsPage";
 import ManageAsset from "./ManageAsset";
@@ -1104,13 +1105,17 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
   });
 
   it("shows a listing whose total no contract can take, and doesn't offer to rent it", async () => {
-    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA }] });
+    // A balance no price it can name is over: what holds the button is the total, not the MANA.
+    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "balanceOf", answer: () => 2n ** 256n - 1n }] });
     const result = renting();
-    const periods = [{ minDays: 30, maxDays: 30, pricePerDay: (10n ** 76n).toString() }];
+    const periods = [{ minDays: 7, maxDays: 7, pricePerDay: MANA.toString() }, { minDays: 30, maxDays: 30, pricePerDay: (10n ** 76n).toString() }];
     renderRent("web3", { ...result, rental: { ...result.rental!, periods } }, { wallet });
-    fireEvent.click(await screen.findByRole("radio", { name: "30 days" }));
-    expect(screen.getByTestId("land-rent-page")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Rent" })?.hasAttribute("disabled") ?? true).toBe(true);
+    fireEvent.click(await screen.findByRole("radio", { name: "7 days" }));
+    await enabledButton("Rent");
+    fireEvent.click(screen.getByRole("radio", { name: "30 days" }));
+    expect(screen.getByRole("button", { name: "Rent" })).toBeDisabled();
+    expect(screen.getByText("This LAND can't be rented: its price is too large.")).toBeInTheDocument();
+    expect(screen.queryByText(/Try again in a moment/)).toBeNull();
   });
 
   it("says a web3 wallet does not hold enough MANA", async () => {
@@ -1174,15 +1179,18 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     expect(screen.getByRole("button", { name: "Rent" })).toBeDisabled();
   });
 
-  it("binds an estate rental to the registry fingerprint", async () => {
+  it.each([
+    ["rents an Estate with the fingerprint of the parcels it shows", true],
+    ["says that an Estate's parcels changed, and asks the wallet for nothing", false],
+  ])("%s", async (_what, asShown) => {
     const fp = `0x${"cd".repeat(32)}`;
+    readEstateAsShown.mockReset().mockResolvedValue({ fingerprint: fp, asShown });
     const wallet = fakeWallet({
       account: TENANT,
       chainId: 1,
       reads: [
         { abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA },
         { abi: erc20Abi, name: "allowance", answer: () => 100n * MANA },
-        { abi: estateRegistryAbi, name: "getFingerprintV2", answer: () => fp },
       ],
       writes: [rentalsAbi],
     });
@@ -1192,8 +1200,14 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     fireEvent.click(await enabledButton("Rent"));
     fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: "14" } });
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    if (!asShown) {
+      expect(await screen.findByText(/This Estate's parcels changed, so it isn't the one this page shows/)).toBeInTheDocument();
+      expect(wallet.sent).toEqual([]);
+      return;
+    }
     await screen.findByRole("heading", { name: "LAND rented" });
     expect((wallet.sent[0]!.args as unknown[])[4]).toBe(fp);
+    expect(readEstateAsShown).toHaveBeenCalledWith(expect.anything(), NET.estate, "4213", [{ x: 10, y: 10 }, { x: 11, y: 10 }, { x: 10, y: 11 }]);
   });
 
   it("shows a declined wallet request as an answer, with a way back", async () => {

@@ -43,8 +43,24 @@ const catalystOwner: readonly (readonly [RegExp, string])[] = [
 const sceneInsights = "creator/sdk7/debugging/scene-insights.md";
 
 const updates: Record<string, readonly (readonly [string | RegExp, string])[]> = {
-  // The hosted pod gauges and query semantics are specific to Scene Insights on ONE.
+  // Hosted lifecycle logs, persistent quotas and pod metrics are specific to Scene Insights on ONE.
   [sceneInsights]: [
+    [
+      "`executionId` identifies a server run; `entityId` identifies the deployed scene version. A new execution can mean an idle stop/start, a rollout, or a crash. Check surrounding logs before concluding that it crashed.",
+      "`executionId` identifies a server run; `entityId` identifies the deployed scene version. A new execution can mean an idle stop/start, a rollout, or a crash. Check surrounding logs before concluding that it crashed.\n\nWhen lifecycle logging is enabled, use `npx sdk-commands scene-insights logs --source engine --query \"[scene controller]\"` to find pod starts, stops, redeployments and failures. A restart summary includes the restart count and the latest known cause, such as a memory limit. The first report can include restarts from before logging was enabled. Several restarts can share one summary. A node drain, eviction or manual deletion can remove a pod before the controller sees its final state. Delivery failures and quota limits can also leave gaps.",
+    ],
+    [
+      "| Daily scene log quota | Soft cap of 500,000 lines or 128 MiB per server process; resets at 00:00 UTC |",
+      "| Daily scene log quota | Where enabled, 500,000 lines, 128 MiB of log text and 128 MiB of metadata per scene, resetting at 00:00 UTC |",
+    ],
+    [
+      "Daily quota counters are kept in memory. A server-process restart or a scene moving to another replica also resets its counters, so the daily quota is an approximate cap across such changes.",
+      "On deployments with collector quotas, usage follows the scene across restarts and redeployments. Where controller logging is enabled, its records count toward the same daily limits. Reaching any limit can prevent further logs from being stored.",
+    ],
+    [
+      "Rate limits and daily quotas drop excess logs; dropped lines cannot be retrieved later. Engine warning messages report drops and quota resets. Reaching the daily quota stops additional log persistence until the reset; the scene keeps running. Reduce repeated per-frame logging so useful messages fit within the budget.",
+      "Rate limits and daily quotas drop excess logs; dropped lines cannot be retrieved later. Check the engine logs for `Rate limit: dropped` warnings to see how many lines and bytes the supervisor discarded. The scene keeps running after reaching the daily quota. Reduce repeated per-frame logging so useful messages fit within the budget.",
+    ],
     [
       "npx sdk-commands scene-insights metrics mem.heap_used --from 2h --step 60 --json",
       [

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { MemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -16,6 +16,7 @@ import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { SellerDiscountModal, salePrice } from "@/features/shop/seller/components/CreatorSales";
 import { IssueModal } from "@/features/shop/seller/components/IssueModal";
 import { PrimaryListModal } from "@/features/shop/seller/components/PrimaryListModal";
+import { oldListingDown, useMovingListings } from "@/features/shop/seller/lib/movingListings";
 import ImportListings, { ImportListingsView } from "@/features/shop/seller/components/ImportListings";
 import { MyStoreView, StoreTiles } from "@/features/shop/seller/pages/MyStore";
 import { hashV1 } from "@/features/shop/seller/lib/entity";
@@ -491,6 +492,10 @@ describe("My store", () => {
     expect(items.find((i) => i.textContent?.includes("Neon Jacket"))).toHaveTextContent(/On sale for\s*25/);
     const boots = items.find((i) => i.textContent?.includes("Cyber Boots"))!;
     expect(boots).toHaveTextContent("Not listed");
+    // What an earlier import left unlisted: the one listed here is no longer told, the other still is.
+    const left = (itemId: string) => ({ id: `old-${itemId}`, name: `Item ${itemId}`, contractAddress: BOOK.collection, itemId });
+    for (const itemId of ["8", "9"]) oldListingDown(wallet.address, left(itemId));
+    onTestFinished(() => localStorage.clear());
     fireEvent.click(within(boots).getByTestId("store-item-list"));
     fireEvent.change(await screen.findByPlaceholderText("10"), { target: { value: "15" } });
     expect(screen.getByText(/\$1\.50/)).toBeInTheDocument();
@@ -500,6 +505,8 @@ describe("My store", () => {
     expect(screen.getByRole("dialog", { name: "On sale" })).toBeInTheDocument();
     expect(posted[0]).toMatchObject({ type: "public_item_order", sent: [{ assetType: 4, itemId: "8" }], received: [{ assetType: 2, amount: "1500000000000000000", beneficiary: wallet.address }] });
     expect((posted[0] as { checks: { uses: number } }).checks.uses).toBe(990);
+    const { result } = renderHook(() => useMovingListings(wallet.address));
+    expect(result.current.map((m) => [m.id, m.told])).toEqual([["old-8", true], ["old-9", false]]);
   });
 
   it("the discounts tab says when the creator's discounts cannot be read, and the tab follows the URL", async () => {

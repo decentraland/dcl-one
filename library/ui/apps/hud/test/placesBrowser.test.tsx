@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
-import { fireEvent, render, screen, within, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, within, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import * as auth from '@explorer-core/features/auth/sso'
 import { PlacesBrowser } from '../features/places/PlacesBrowser'
 import { clearPlacesCache, type DiscoverPlace } from '@explorer-core/features/places/placesApi'
 import { isEditableTarget } from '../lib/bindingLabels'
 import { renderSettled } from './harness'
+import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 
 const place = (id: string, title: string, extra: Partial<DiscoverPlace> = {}): DiscoverPlace => ({
   id,
@@ -18,220 +19,67 @@ const place = (id: string, title: string, extra: Partial<DiscoverPlace> = {}): D
   ...extra
 })
 
-// The empty states' icons, as drawn: a filled heart for Favorites, a map pin for My Places.
-const HEART_PATH = 'M12 20.5S3.5 15.4 3.5 9.2A4.7 4.7 0 0 1 12 6.6a4.7 4.7 0 0 1 8.5 2.6c0 6.2-8.5 11.3-8.5 11.3z'
-const PIN_PATH = 'M12 2a7 7 0 0 0-7 7c0 5 7 13 7 13s7-8 7-13a7 7 0 0 0-7-7Zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5Z'
-const emptyStateIconPaths = (results: HTMLElement): (string | null)[] =>
-  [...results.querySelectorAll('[data-variant="inline"] > [aria-hidden="true"] svg path')].map((path) => path.getAttribute('d'))
-
 const busy = place('busy', 'Busy Club', { user_count: 5 })
 const empty = place('empty', 'Quiet Gallery', { user_count: 0 })
 const curated = place('curated', 'Curated World', { world: true, world_name: 'curated.dcl.eth', highlighted: true })
 const other = place('other', 'Other Scene')
 const junk = place('junk', 'Empty', { image: 'https://api.decentraland.org/v2/map.png' })
+const plaza = place('plaza', 'Genesis Plaza', { base_position: '0,0', positions: ['0,0'] })
 
 function servePlaces(): void {
   vi.stubGlobal(
     'fetch',
     vi.fn((url: string) => {
-      const data = url.includes('only_highlighted=true') ? [curated] : url.includes('limit=40') ? [busy, empty] : [busy, empty, curated, other, junk]
+      const data = url.includes('positions=0,0') ? [plaza] : [busy, empty, curated, other, junk]
       return Promise.resolve(new Response(JSON.stringify({ ok: true, total: data.length, data })))
     })
   )
 }
 
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
+const requests = (): string[] => vi.mocked(fetch).mock.calls.map(([url]) => String(url))
+const section = (name: string): HTMLElement => within(screen.getByRole('group', { name: 'Places sections' })).getByRole('button', { name })
+const filters = (): HTMLElement => screen.getByRole('button', { name: /Filter & Sort/ })
+
+/** jsdom has no IntersectionObserver: this one reports the end of the grid in view when a test says so. */
+class EndObserver {
+  static live = new Set<EndObserver>()
+  constructor(private readonly report: (entries: { isIntersecting: boolean }[]) => void) {}
+  observe(): void { EndObserver.live.add(this) }
+  disconnect(): void { EndObserver.live.delete(this) }
+  static scrollToEnd(): void { for (const observer of [...EndObserver.live]) observer.report([{ isIntersecting: true }]) }
+}
+
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); localStorage.clear() })
 beforeEach(clearPlacesCache)
 
-describe('when a Places section tab is chosen', () => {
+describe('when the Places browser opens', () => {
   beforeEach(servePlaces)
 
-  it('should select the next section with ArrowRight and keep the selected tab in the tab order', async () => {
+  it('should read the trending places built for this client: like score first, SDK 7 only', async () => {
     render(<PlacesBrowser onPick={vi.fn()} />)
-    const user = userEvent.setup()
-    const tabs = within(screen.getByRole('tablist', { name: 'Places sections' }))
-    const explore = tabs.getByRole('tab', { name: 'Explore' })
-    const recent = tabs.getByRole('tab', { name: 'Recent' })
-    explore.focus()
-
-    await user.keyboard('{ArrowRight}')
-
-    expect(recent).toHaveFocus()
-    expect(recent).toHaveAttribute('aria-selected', 'true')
-    expect(recent.tabIndex).toBe(0)
-    expect(explore.tabIndex).toBe(-1)
-  })
-
-  it('should release focus from a section the pointer clicks, so a later ArrowRight switches no section', async () => {
-    render(<PlacesBrowser onPick={vi.fn()} />)
-    const user = userEvent.setup()
-    const tabs = within(screen.getByRole('tablist', { name: 'Places sections' }))
-    const recent = tabs.getByRole('tab', { name: 'Recent' })
-
-    await user.click(recent)
-    await user.keyboard('{ArrowRight}')
-
-    expect(recent).not.toHaveFocus()
-    expect(recent).toHaveAttribute('aria-selected', 'true')
-    expect(tabs.getByRole('tab', { name: 'Favorites' })).toHaveAttribute('aria-selected', 'false')
-  })
-})
-
-describe('when the Places browser shows its category chips', () => {
-  beforeEach(servePlaces)
-
-  it('should list them in the product order, with All first, Featured after it and Shop last', async () => {
-    await renderSettled(<PlacesBrowser onPick={vi.fn()} />)
-
-    const chips = within(screen.getByRole('group', { name: 'Categories' })).getAllByRole('button')
-
-    expect(chips.map((chip) => chip.textContent)).toEqual(['all', 'featured', 'social', 'game', 'music', 'art', 'fashion', 'sports', 'education', 'business', 'shop'])
-  })
-})
-
-describe('when the Featured chip is chosen', () => {
-  const requests = (): string[] => vi.mocked(fetch).mock.calls.map(([url]) => String(url))
-  const chip = (name: string): HTMLElement => within(screen.getByRole('group', { name: 'Categories' })).getByRole('button', { name })
-
-  beforeEach(servePlaces)
-
-  it('should show the curated places only, read from the destinations feed with no category', async () => {
-    render(<PlacesBrowser onPick={vi.fn()} />)
-    const results = screen.getByRole('region', { name: 'Places results' })
-    expect(await within(results).findByRole('button', { name: /Busy Club/ })).toBeInTheDocument()
-
-    await userEvent.click(chip('featured'))
-
-    expect(await within(results).findByRole('button', { name: /Curated World/ })).toBeInTheDocument()
-    expect(within(results).queryByRole('button', { name: /Busy Club/ })).not.toBeInTheDocument()
-    expect(chip('featured')).toHaveAttribute('aria-pressed', 'true')
+    await screen.findByRole('button', { name: /Busy Club/ })
     const read = requests().at(-1)!
     expect(read).toContain('/destinations?')
-    expect(read).toContain('only_highlighted=true')
-    expect(read).not.toContain('categories=')
+    expect(read).toContain('order_by=like_score')
+    expect(read).toContain('only_sdk7=true')
   })
 
-  it('should turn Filter & Sort off, and on again with another chip', async () => {
-    render(<PlacesBrowser onPick={vi.fn()} />)
-    const sort = screen.getByRole('button', { name: /Filter & Sort/ })
-    expect(sort).toBeEnabled()
-
-    await userEvent.click(chip('featured'))
-    expect(sort).toBeDisabled()
-
-    await userEvent.click(chip('all'))
-    expect(sort).toBeEnabled()
+  it('should be headed Places, with the Explore, Recent, Favorites and My Places sections and Explore current', async () => {
+    await renderSettled(<PlacesBrowser onPick={vi.fn()} />)
+    expect(screen.getByRole('heading', { level: 1, name: 'Places' })).toBeInTheDocument()
+    const sections = within(screen.getByRole('group', { name: 'Places sections' })).getAllByRole('button')
+    expect(sections.map((button) => button.textContent)).toEqual(['Explore', 'Recent', 'Favorites', 'My Places'])
+    expect(section('Explore')).toHaveAttribute('aria-current', 'true')
   })
 
-  it('should leave the sort chosen before it aside, and take it up again with another chip', async () => {
-    render(<PlacesBrowser onPick={vi.fn()} />)
-    await userEvent.click(screen.getByRole('button', { name: /Filter & Sort/ }))
-    await userEvent.click(screen.getByRole('option', { name: 'Most liked' }))
-    await waitFor(() => expect(requests().at(-1)).toContain('order_by=like_score_best'))
-
-    await userEvent.click(chip('featured'))
-    await waitFor(() => expect(requests().at(-1)).toContain('only_highlighted=true'))
-    expect(requests().at(-1)).toContain('/destinations?')
-    expect(requests().at(-1)).not.toContain('like_score_best')
-
-    await userEvent.click(chip('art'))
-    await waitFor(() => expect(requests().at(-1)).toContain('categories=art'))
-    expect(requests().at(-1)).toContain('order_by=like_score_best')
+  it('should list the category chips in the product order, All first and no Featured', async () => {
+    await renderSettled(<PlacesBrowser onPick={vi.fn()} />)
+    const chips = within(screen.getByRole('group', { name: 'Categories' })).getAllByRole('button')
+    expect(chips.map((chip) => chip.textContent)).toEqual(['all', 'social', 'game', 'music', 'art', 'fashion', 'sports', 'education', 'business', 'shop'])
+    expect(chips[0]).toHaveAttribute('aria-pressed', 'true')
   })
 
-  it('should leave the Recent section for Explore, and Recent should leave it for All', async () => {
-    render(<PlacesBrowser onPick={vi.fn()} />)
-    const tab = (name: string): HTMLElement => screen.getByRole('tab', { name })
-    await userEvent.click(tab('Recent'))
-    await waitFor(() => expect(requests().at(-1)).toContain('order_by=created_at'))
-
-    await userEvent.click(chip('featured'))
-    expect(tab('Explore')).toHaveAttribute('aria-selected', 'true')
-    await waitFor(() => expect(requests().at(-1)).toContain('only_highlighted=true'))
-
-    const results = screen.getByRole('region', { name: 'Places results' })
-    expect(await within(results).findByRole('button', { name: /Curated World/ })).toBeInTheDocument()
-    expect(within(results).queryByRole('button', { name: /Busy Club/ })).not.toBeInTheDocument()
-
-    await userEvent.click(tab('Recent'))
-    expect(chip('all')).toHaveAttribute('aria-pressed', 'true')
-    expect(chip('featured')).toHaveAttribute('aria-pressed', 'false')
-    // the newest places again, which the cache still holds
-    expect(await within(results).findByRole('button', { name: /Busy Club/ })).toBeInTheDocument()
-  })
-})
-
-describe('places browser', () => {
-  it('shows the places a search finds when the worlds search is down', async () => {
-    const fetchMock = vi.fn((url: string) =>
-      url.includes('/worlds')
-        ? Promise.reject(new Error('worlds down'))
-        : Promise.resolve(new Response(JSON.stringify({ ok: true, total: 1, data: url.includes('search=other') ? [other] : [busy] })))
-    )
-    vi.stubGlobal('fetch', fetchMock)
-    render(<PlacesBrowser onPick={vi.fn()} />)
-    await userEvent.click(screen.getByRole('button', { name: /Filter & Sort/ }))
-    await userEvent.click(await screen.findByRole('option', { name: 'Most liked' }))
-    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'other' } })
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/worlds?'), expect.anything()))
-    expect(await screen.findByRole('button', { name: /Other Scene/ })).toBeInTheDocument()
-    expect(screen.queryByText(/Couldn't load/)).toBeNull()
-  })
-  it('offers Retry when a search finds neither places nor worlds because both are down', async () => {
-    const fetchMock = vi.fn((url: string) =>
-      url.includes('search=')
-        ? Promise.reject(new Error('down'))
-        : Promise.resolve(new Response(JSON.stringify({ ok: true, total: 1, data: [busy] })))
-    )
-    vi.stubGlobal('fetch', fetchMock)
-    render(<PlacesBrowser onPick={vi.fn()} />)
-    await userEvent.click(screen.getByRole('button', { name: /Filter & Sort/ }))
-    await userEvent.click(await screen.findByRole('option', { name: 'Most liked' }))
-    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'other' } })
-    expect(await screen.findByText("Couldn't load places")).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
-  })
-  it('keeps loaded cards visible while Retry requests the failed next page', async () => {
-    let failed = false
-    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
-      const url = new URL(input)
-      if (url.searchParams.has('only_highlighted') || url.searchParams.get('limit') === '40') return new Response(JSON.stringify({ ok: true, total: 0, data: [] }))
-      if (url.searchParams.get('offset') === '48' && !failed) { failed = true; throw new Error('page unavailable') }
-      return new Response(JSON.stringify({ ok: true, total: 49, data: url.searchParams.get('offset') === '48' ? [other] : [busy] }))
-    }))
-    render(<PlacesBrowser onPick={vi.fn()} />)
-    await userEvent.click(await screen.findByRole('button', { name: 'Load more places' }))
-    expect(await screen.findByText("Couldn't load more places")).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Busy Club/ })).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    expect(await screen.findByRole('button', { name: /Other Scene/ })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Load more places' })).toBeNull()
-  })
-
-  it('disables sorting in personal sections and restores it for public discovery', async () => {
-    servePlaces()
-    vi.spyOn(auth, 'getLogin').mockResolvedValue(null)
-    render(<PlacesBrowser onPick={vi.fn()} />)
-    expect(screen.getByRole('button', { name: /Filter & Sort/ })).toBeEnabled()
-    await userEvent.click(screen.getByRole('tab', { name: /Favorites/ }))
-    await waitFor(() => expect(screen.getByRole('button', { name: /Filter & Sort/ })).toBeDisabled())
-    await userEvent.click(screen.getByRole('tab', { name: /Explore/ }))
-    expect(screen.getByRole('button', { name: /Filter & Sort/ })).toBeEnabled()
-  })
-  it('returns to the busiest order when Explore follows Recent through a personal section', async () => {
-    servePlaces()
-    vi.spyOn(auth, 'getLogin').mockResolvedValue(null)
-    render(<PlacesBrowser onPick={vi.fn()} />)
-    await userEvent.click(screen.getByRole('tab', { name: /Recent/ }))
-    await userEvent.click(screen.getByRole('tab', { name: /Favorites/ }))
-    await userEvent.click(screen.getByRole('tab', { name: /Explore/ }))
-    await userEvent.click(screen.getByRole('button', { name: /Filter & Sort/ }))
-    expect(screen.getByRole('option', { name: 'Most active' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByRole('option', { name: 'Newest' })).toHaveAttribute('aria-selected', 'false')
-  })
-  // There are no Live Now or Featured rows: one grid holds every destination once.
-  it('shows every destination once in one grid, without unfinished deploys', async () => {
-    servePlaces()
+  it('should show every destination once in one grid, without unfinished deploys', async () => {
     render(<PlacesBrowser onPick={vi.fn()} />)
     const results = screen.getByRole('region', { name: 'Places results' })
     expect(await within(results).findByRole('button', { name: /Busy Club/ })).toBeInTheDocument()
@@ -240,6 +88,178 @@ describe('places browser', () => {
     expect(within(results).getByRole('button', { name: /Curated World/ })).toBeInTheDocument()
     expect(within(results).getByRole('button', { name: /Other Scene/ })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /\bEmpty\b/ })).not.toBeInTheDocument()
+  })
+})
+
+describe('when Filter & Sort is opened', () => {
+  beforeEach(servePlaces)
+
+  it('should offer Trending, chosen, and Most Active, and Compatible Only, on', async () => {
+    await renderSettled(<PlacesBrowser onPick={vi.fn()} />)
+    await userEvent.click(filters())
+    expect(filters()).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('menuitemradio', { name: 'Trending' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('menuitemradio', { name: 'Most Active' })).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Compatible Only' })).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('should take the keyboard into Filter & Sort, toggle there, and give it back to the button on Cancel', async () => {
+    await renderSettled(<PlacesBrowser onPick={vi.fn()} />)
+    filters().focus()
+    await userEvent.keyboard('{Enter}')
+    expect(screen.getByRole('menuitemradio', { name: 'Trending' })).toHaveFocus()
+    await userEvent.keyboard('{End}')
+    const compatible = screen.getByRole('menuitemcheckbox', { name: 'Compatible Only' })
+    expect(compatible).toHaveFocus()
+    await userEvent.keyboard('{Enter}')
+    expect(compatible).toHaveAttribute('aria-checked', 'false')
+    act(() => void dispatchCancelLayer())
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(filters()).toHaveFocus()
+  })
+
+  it('should leave the focus off Filter & Sort and its list when the pointer opens it and picks a row', async () => {
+    await renderSettled(<PlacesBrowser onPick={vi.fn()} />)
+    await userEvent.click(filters())
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    expect(document.activeElement).toBe(document.body)
+    await userEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Compatible Only' }))
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Compatible Only' })).toHaveAttribute('aria-checked', 'false')
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('should read the busiest places when Most Active is chosen', async () => {
+    render(<PlacesBrowser onPick={vi.fn()} />)
+    await userEvent.click(filters())
+    await userEvent.click(screen.getByRole('menuitemradio', { name: 'Most Active' }))
+    await waitFor(() => expect(requests().at(-1)).toContain('order_by=most_active'))
+  })
+
+  it('should read every scene, older SDKs too, once Compatible Only is turned off', async () => {
+    render(<PlacesBrowser onPick={vi.fn()} />)
+    await userEvent.click(filters())
+    await userEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Compatible Only' }))
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Compatible Only' })).toHaveAttribute('aria-checked', 'false')
+    await waitFor(() => expect(requests().at(-1)).not.toContain('only_sdk7'))
+    expect(requests().at(-1)).toContain('order_by=like_score')
+  })
+
+  it('should keep the sort and the category together in one read', async () => {
+    render(<PlacesBrowser onPick={vi.fn()} />)
+    await userEvent.click(filters())
+    await userEvent.click(screen.getByRole('menuitemradio', { name: 'Most Active' }))
+    await userEvent.click(within(screen.getByRole('group', { name: 'Categories' })).getByRole('button', { name: 'art' }))
+    await waitFor(() => expect(requests().at(-1)).toContain('categories=art'))
+    expect(requests().at(-1)).toContain('order_by=most_active')
+  })
+})
+
+describe('when the Recent section is chosen', () => {
+  beforeEach(servePlaces)
+
+  it('should show the places visited on this device, newest first, with no sort or filter', async () => {
+    localStorage.setItem('lobby.recentPlaces', JSON.stringify(['other', 'busy']))
+    render(<PlacesBrowser onPick={vi.fn()} />)
+    await userEvent.click(section('Recent'))
+    expect(section('Recent')).toHaveAttribute('aria-current', 'true')
+    expect(filters()).toBeDisabled()
+    expect(screen.queryByRole('group', { name: 'Categories' })).toBeNull()
+    expect(await screen.findByRole('heading', { level: 2, name: 'Recent (2)' })).toBeInTheDocument()
+    const results = screen.getByRole('region', { name: 'Places results' })
+    const cards = within(results).getAllByRole('button').filter((button) => /Other Scene|Busy Club/.test(button.textContent ?? ''))
+    expect(cards.map((card) => (card.textContent?.includes('Other Scene') ? 'other' : 'busy'))).toEqual(['other', 'busy'])
+  })
+
+  it('should never be empty: before any visit it holds Genesis Plaza', async () => {
+    render(<PlacesBrowser onPick={vi.fn()} />)
+    await userEvent.click(section('Recent'))
+    const results = screen.getByRole('region', { name: 'Places results' })
+    expect(await within(results).findByRole('button', { name: /Genesis Plaza/ })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 2, name: 'Recent (1)' })).toBeInTheDocument()
+  })
+
+  it('should give Filter & Sort back on Explore', async () => {
+    render(<PlacesBrowser onPick={vi.fn()} />)
+    await userEvent.click(section('Recent'))
+    expect(filters()).toBeDisabled()
+    await userEvent.click(section('Explore'))
+    expect(filters()).toBeEnabled()
+  })
+})
+
+describe('when the player searches', () => {
+  beforeEach(servePlaces)
+
+  it('should search every place from a personal section, and Back should return to that section', async () => {
+    vi.spyOn(auth, 'getLogin').mockResolvedValue(null)
+    render(<PlacesBrowser onPick={vi.fn()} />)
+    await userEvent.click(section('Favorites'))
+    const field = screen.getByRole('searchbox', { name: 'Search places' })
+    await userEvent.type(field, 'club{Enter}')
+    expect(await screen.findByRole('heading', { level: 2, name: 'Results for ‘club’ (5)' })).toBeInTheDocument()
+    const read = requests().at(-1)!
+    expect(read).toContain('search=club')
+    expect(read).not.toContain('only_favorites')
+    expect(section('Explore')).toHaveAttribute('aria-current', 'true')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(field).toHaveValue('')
+    expect(section('Favorites')).toHaveAttribute('aria-current', 'true')
+    expect(await screen.findByRole('heading', { level: 2, name: 'Favorites (0)' })).toBeInTheDocument()
+  })
+
+  it.each([true, false])('says a short search ignores Compatible Only, and a third character applies it again (on: %s)', async (on) => {
+    render(<PlacesBrowser onPick={vi.fn()} />)
+    const field = screen.getByRole('searchbox', { name: 'Search places' })
+    if (!on) {
+      await userEvent.click(filters())
+      await userEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Compatible Only' }))
+      await userEvent.click(filters())
+    }
+    fireEvent.change(field, { target: { value: 'ot' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await waitFor(() => expect(requests().some((url) => url.includes('/worlds?') && url.includes('search=ot'))).toBe(true))
+    await userEvent.click(filters())
+    const short = screen.getByRole('menuitemcheckbox', { name: 'Compatible Only' })
+    expect(short).toHaveAttribute('aria-disabled', 'true')
+    expect(short).toHaveAttribute('aria-checked', 'false')
+    expect(short).toHaveAccessibleDescription('Search 3 or more characters to use it')
+    await userEvent.click(short)
+    await userEvent.click(filters())
+    fireEvent.change(field, { target: { value: 'oth' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await waitFor(() => expect(requests().some((url) => url.includes('search=oth'))).toBe(true))
+    const feed = requests().filter((url) => url.includes('search=oth')).at(-1) ?? ''
+    expect(feed.includes('only_sdk7=true')).toBe(on)
+    await userEvent.click(filters())
+    const full = screen.getByRole('menuitemcheckbox', { name: 'Compatible Only' })
+    expect(full).not.toHaveAttribute('aria-disabled')
+    expect(full).toHaveAttribute('aria-checked', String(on))
+  })
+
+  it('shows the places a short search finds when the worlds search is down', async () => {
+    const fetchMock = vi.fn((url: string) =>
+      url.includes('/worlds')
+        ? Promise.reject(new Error('worlds down'))
+        : Promise.resolve(new Response(JSON.stringify({ ok: true, total: 1, data: url.includes('search=ot') ? [other] : [busy] })))
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    render(<PlacesBrowser onPick={vi.fn()} />)
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'ot' } })
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/worlds?'), expect.anything()))
+    expect(await screen.findByRole('button', { name: /Other Scene/ })).toBeInTheDocument()
+    expect(screen.queryByText(/Couldn't load/)).toBeNull()
+  })
+
+  it('offers Retry when a short search finds neither places nor worlds because both are down', async () => {
+    const fetchMock = vi.fn((url: string) =>
+      url.includes('search=') ? Promise.reject(new Error('down')) : Promise.resolve(new Response(JSON.stringify({ ok: true, total: 1, data: [busy] })))
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    render(<PlacesBrowser onPick={vi.fn()} />)
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'ot' } })
+    expect(await screen.findByText("Couldn't load places")).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
   })
 
   it('shows a search match even when its record looks like an unfinished deploy', async () => {
@@ -289,61 +309,7 @@ describe('places browser', () => {
     expect(results).toHaveAttribute('aria-busy', 'false')
   })
 
-  describe('when a personal section is open', () => {
-    const signedIn: auth.StoredLogin = {
-      address: '0x1111111111111111111111111111111111111111',
-      identity: {
-        ephemeralIdentity: { address: '0x2222222222222222222222222222222222222222', publicKey: '', privateKey: '01'.repeat(32) },
-        expiration: '2099-01-01T00:00:00Z',
-        authChain: [{ type: 'SIGNER', payload: '0x1111111111111111111111111111111111111111', signature: '' }]
-      }
-    }
-    const personalRequests = (fetchMock: ReturnType<typeof vi.fn>): unknown[] =>
-      fetchMock.mock.calls.filter(([url]) => String(url).includes('only_favorites=true') || String(url).includes('owner='))
-
-    async function openSection(name: RegExp): Promise<HTMLElement> {
-      render(<PlacesBrowser onPick={vi.fn()} />)
-      await userEvent.click(screen.getByRole('tab', { name }))
-      const results = screen.getByRole('region', { name: 'Places results' })
-      await waitFor(() => expect(results).toHaveAttribute('aria-busy', 'false'))
-      return results
-    }
-
-    describe.each([
-      ['signed out', null],
-      ['a guest', { ...signedIn, guest: true }]
-    ])('and the player is %s', (_label, login) => {
-      let fetchMock: ReturnType<typeof vi.fn>
-
-      beforeEach(() => {
-        fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify({ ok: true, total: 0, data: [] }))))
-        vi.stubGlobal('fetch', fetchMock)
-        vi.spyOn(auth, 'getLogin').mockResolvedValue(login)
-      })
-
-      it('should ask to sign in on Favorites, with no error and no Retry', async () => {
-        const results = await openSection(/Favorites/)
-        expect(within(results).getByText('No favourites yet')).toBeInTheDocument()
-        expect(within(results).getByText('Sign in and favourite places to find them here.')).toBeInTheDocument()
-        expect(emptyStateIconPaths(results)).toEqual([HEART_PATH])
-        expect(within(results).queryByText("Couldn't load places")).toBeNull()
-        expect(within(results).queryByRole('button', { name: 'Retry' })).toBeNull()
-        expect(personalRequests(fetchMock)).toEqual([])
-      })
-
-      it('should ask to sign in on My Places, with no error and no Retry', async () => {
-        const results = await openSection(/My Places/)
-        expect(within(results).getByText('No places of your own')).toBeInTheDocument()
-        expect(within(results).getByText('Sign in to see the places you created.')).toBeInTheDocument()
-        expect(emptyStateIconPaths(results)).toEqual([PIN_PATH])
-        expect(within(results).queryByText("Couldn't load places")).toBeNull()
-        expect(within(results).queryByRole('button', { name: 'Retry' })).toBeNull()
-        expect(personalRequests(fetchMock)).toEqual([])
-      })
-    })
-  })
-
-  it('should say nothing matched a search with no results, with no error and no Retry', async () => {
+  it('should say no matches were found, with no Retry, and Explore places should go back to Explore', async () => {
     vi.stubGlobal('fetch', vi.fn((url: string) => {
       const data = url.includes('search=zzzz') ? [] : [busy]
       return Promise.resolve(new Response(JSON.stringify({ ok: true, total: data.length, data })))
@@ -352,12 +318,91 @@ describe('places browser', () => {
     const results = screen.getByRole('region', { name: 'Places results' })
     await within(results).findByRole('button', { name: /Busy Club/ })
     fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'zzzz' } })
-    expect(await within(results).findByText('No results', undefined, { timeout: 2000 })).toBeInTheDocument()
-    expect(within(results).getByText('Nothing matched your search.')).toBeInTheDocument()
+    expect(await within(results).findByText('No matches found', undefined, { timeout: 2000 })).toBeInTheDocument()
+    expect(within(results).getByText('Try another search or explore what’s popular right now.')).toBeInTheDocument()
     expect(within(results).queryByRole('button', { name: 'Retry' })).toBeNull()
+    await userEvent.click(within(results).getByRole('button', { name: 'Explore places' }))
+    expect(await within(results).findByRole('button', { name: /Busy Club/ })).toBeInTheDocument()
+    expect(screen.getByRole('searchbox', { name: 'Search places' })).toHaveValue('')
   })
+})
 
-  describe('when the player uses the search field', () => {
+describe('when the grid scrolls to its end', () => {
+  it('should load the next page with a spinner, and wait for Retry after a failed page while keeping the cards', async () => {
+    vi.stubGlobal('IntersectionObserver', EndObserver)
+    let failed = false
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const url = new URL(input)
+      if (url.searchParams.get('offset') === '48' && !failed) { failed = true; throw new Error('page unavailable') }
+      return new Response(JSON.stringify({ ok: true, total: 49, data: url.searchParams.get('offset') === '48' ? [other] : [busy] }))
+    }))
+    render(<PlacesBrowser onPick={vi.fn()} />)
+    await screen.findByRole('button', { name: /Busy Club/ })
+    expect(screen.queryByRole('button', { name: /Load more/ })).toBeNull()
+
+    act(() => EndObserver.scrollToEnd())
+    expect(await screen.findByText("Couldn't load more places")).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Busy Club/ })).toBeInTheDocument()
+    // a failed page does not load itself again as the end stays in view
+    expect(EndObserver.live.size).toBe(0)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByRole('button', { name: /Other Scene/ })).toBeInTheDocument()
+    expect(EndObserver.live.size).toBe(0)
+  })
+})
+
+describe('when a personal section is open', () => {
+  const signedIn: auth.StoredLogin = {
+    address: '0x1111111111111111111111111111111111111111',
+    identity: {
+      ephemeralIdentity: { address: '0x2222222222222222222222222222222222222222', publicKey: '', privateKey: '01'.repeat(32) },
+      expiration: '2099-01-01T00:00:00Z',
+      authChain: [{ type: 'SIGNER', payload: '0x1111111111111111111111111111111111111111', signature: '' }]
+    }
+  }
+  const personalRequests = (fetchMock: ReturnType<typeof vi.fn>): unknown[] =>
+    fetchMock.mock.calls.filter(([url]) => String(url).includes('only_favorites=true') || String(url).includes('owner='))
+
+  async function openSection(name: string): Promise<HTMLElement> {
+    render(<PlacesBrowser onPick={vi.fn()} />)
+    await userEvent.click(section(name))
+    const results = screen.getByRole('region', { name: 'Places results' })
+    await waitFor(() => expect(results).toHaveAttribute('aria-busy', 'false'))
+    return results
+  }
+
+  describe.each([
+    ['signed out', null],
+    ['a guest', { ...signedIn, guest: true }]
+  ])('and the player is %s', (_label, login) => {
+    let fetchMock: ReturnType<typeof vi.fn>
+
+    beforeEach(() => {
+      fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify({ ok: true, total: 0, data: [] }))))
+      vi.stubGlobal('fetch', fetchMock)
+      vi.spyOn(auth, 'getLogin').mockResolvedValue(login)
+    })
+
+    it('should ask to sign in on Favorites, with no error and no Retry', async () => {
+      const results = await openSection('Favorites')
+      expect(within(results).getByText('Sign in to save favorites')).toBeInTheDocument()
+      expect(within(results).queryByText("Couldn't load places")).toBeNull()
+      expect(within(results).queryByRole('button', { name: 'Retry' })).toBeNull()
+      expect(personalRequests(fetchMock)).toEqual([])
+    })
+
+    it('should ask to sign in on My Places, with no error, no Retry and no NAME offer', async () => {
+      const results = await openSection('My Places')
+      expect(within(results).getByText('Sign in to see your places')).toBeInTheDocument()
+      expect(within(results).queryByRole('button', { name: 'Retry' })).toBeNull()
+      expect(within(results).queryByRole('button', { name: /Get a name/i })).toBeNull()
+      expect(personalRequests(fetchMock)).toEqual([])
+    })
+  })
+})
+
+describe('when the player uses the search field', () => {
     let fetchMock: ReturnType<typeof vi.fn>
     const searched = (term: string): unknown[] => fetchMock.mock.calls.filter(([url]) => String(url).includes(`search=${term}`))
 
@@ -463,4 +508,3 @@ describe('places browser', () => {
       expect(within(results).getByRole('button', { name: /Busy Club/ })).toBeInTheDocument()
     })
   })
-})
