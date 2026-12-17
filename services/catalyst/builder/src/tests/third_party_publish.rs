@@ -928,7 +928,7 @@ async fn the_curators_hear_of_each_publish_on_slack_and_in_one_forum_topic() {
             creators_url: Some("https://creators.example.org".into()),
             builder_url: None,
         },
-        builder_public_url: "https://builder-api.example.org".into(),
+        builder_server_url: "https://builder-api.example.org".into(),
         ..crate::Settings::default()
     })
     .await

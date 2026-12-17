@@ -51,7 +51,7 @@ async fn env_with(pool: PgPool, forum_on: bool) -> Env {
                 creators_url: Some("https://creators.example.org".into()),
                 builder_url: None,
             },
-            builder_public_url: "https://builder-api.example.org".into(),
+            builder_server_url: "https://builder-api.example.org".into(),
             ..crate::Settings::default()
         },
         |_| {},
