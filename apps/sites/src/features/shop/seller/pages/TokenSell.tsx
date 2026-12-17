@@ -7,7 +7,7 @@
 // MANA. The wallet may be asked up to three times: to take the current listing down, to let the Marketplace move the collection's items, and to sign the listing.
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
-import { fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopManaAction, ShopManaMark, shopModalIllustrationSuccessUrl } from "@dcl/one-ui";
+import { fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopManaAction, ShopManaMark } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
@@ -17,7 +17,7 @@ import { isShopApiError, raisedBeforeTransport } from "@shop/api/client";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { friendlyError, relayLimitText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
-import { fetchLegacyOrders, fetchToken } from "@shop/market/lib/api";
+import { fetchToken } from "@shop/market/lib/api";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { sameAddress } from "@shop/model/address";
 import { chainLabel, gasTokenSymbol, isPolygon, type ChainId } from "@shop/model/chain";
@@ -43,18 +43,19 @@ import { listingLabel } from "../../market/components/AssetTile";
 import { EnsureQueryClient, formatDate, ManaAmount, manaNetworkOf, useShopProvider } from "../../market/components/kit";
 import { manaInUsd, tomorrow } from "../../market/components/OfferDialog";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
-import { BlockedBody, TokenAsset, TokenDialog, tokenName, TokenNameText, useSignerBlock, type Block } from "../../market/components/tokenDialog";
-import styles from "../../market/components/tokenDialog.module.css";
+import { BlockedBody, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
 import { markListingCancelled } from "../../market/lib/dead-listings";
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
 import { MetaTransactionError } from "../../market/lib/metaTx";
-import { cancelTrade, createManaListing, ensureApproval, fetchTrade } from "../../market/lib/trades";
+import { cancelTrade, createManaListing, ensureApproval } from "../../market/lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
 import { dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
 import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
+import { fetchOwnOrder, fetchOwnTrade, sameToken } from "../../market/purchase/ownListing";
 import { postListingWithRetry } from "../lib/import";
 import { patchManageCaches } from "../lib/manage-cache";
+import styles from "./TokenSell.module.css";
 
 const DAY = 86_400_000;
 const DEFAULT_EXPIRATION_DAYS = 30;
@@ -147,7 +148,7 @@ function useSellBlock(token: TokenRecord, sendsItself: boolean): Block | null {
   return signer;
 }
 
-function SellItem({ token, onClose, wait, now = Date.now }: { token: TokenRecord; onClose: () => void; wait?: WaitOptions; now?: () => number }) {
+function SellItem({ token, keep, onClose, wait, now = Date.now }: { token: TokenRecord; keep: TokenDialogSlot["keep"]; onClose: () => void; wait?: WaitOptions; now?: () => number }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const { account } = useShopWallet();
@@ -168,7 +169,8 @@ function SellItem({ token, onClose, wait, now = Date.now }: { token: TokenRecord
   const isAnother = (live: string | null, down: boolean) => (down ? live !== null && live !== current?.id : live !== (current?.id ?? null));
   const editing = phase.kind === "form" || phase.kind === "review" || phase.kind === "pays";
   const changed = phase.kind === "changed" || (editing && isAnother(listingId(token), removed));
-  const attempts = useReviewAttempts(changed);
+  const moved = useKeptScreen(keep, !editing);
+  const attempts = useReviewAttempts(changed || moved);
   const chainId = token.chainId as ChainId;
   // Off Polygon the wallet sends the approval, and what takes a listing down, itself; a classic order's cancellation, always.
   const classic = replaces && current.id.startsWith("order:");
@@ -198,21 +200,20 @@ function SellItem({ token, onClose, wait, now = Date.now }: { token: TokenRecord
       go(replaces ? "cancel" : "approve");
       // The token as it is now, whatever this page last read.
       const live = await fetchToken(shopClient(), token.contractAddress, token.tokenId);
-      if (!live || !sameAddress(live.owner, account) || isAnother(listingId(live), down)) {
+      if (!live || !sameToken(live, token) || !sameAddress(live.owner, account) || isAnother(listingId(live), down)) {
         if (live) qc.setQueryData(["token", token.contractAddress, token.tokenId], live);
         throw new ListingChangedError();
       }
       if (replaces) {
         const [kind, id] = [current.id.slice(0, current.id.indexOf(":")), current.id.slice(current.id.indexOf(":") + 1)];
         if (kind === "trade") {
-          const old = await fetchTrade(id);
-          const isThis = old.id === id && sameAddress(old.signer, account) && old.sent.some((asset) => sameAddress(asset.contractAddress, token.contractAddress) && "tokenId" in asset && asset.tokenId === token.tokenId);
-          if (!isThis) throw new ListingChangedError();
+          const old = await fetchOwnTrade(id, account, token);
+          if (!old) throw new ListingChangedError();
           await guardStep(provider, (to) => cancelTrade({ ...to, review, trade: old, mode: isPolygon(chainId) && !paid ? "gasless-only" : "direct", wait }));
           setRemoved((down = true));
           markListingCancelled(qc, old.id);
         } else {
-          const order = (await fetchLegacyOrders(shopClient(), { contractAddress: token.contractAddress, tokenId: token.tokenId, owner: token.owner })).find((open) => open.id === id);
+          const order = await fetchOwnOrder(shopClient(), account, token, id);
           if (!order) throw new ListingChangedError();
           await guardStep(provider, (to) => cancelLegacyOrder({ provider: to.provider, review, order, wait }));
           setRemoved((down = true));
@@ -457,17 +458,18 @@ function SellItem({ token, onClose, wait, now = Date.now }: { token: TokenRecord
       {phase.kind === "error" ? <ErrorBody headline="We couldn't list it." message={phase.message} onClose={onClose} onRetry={() => setPhase({ kind: "form" })} /> : null}
 
       {phase.kind === "done" ? (
-        <DialogBody testId="shop-sell-done">
-          <div className={styles.done}>
-            <img className={styles.illustration} src={shopModalIllustrationSuccessUrl} alt="" width={64} height={64} />
-            <p className={styles.doneText}>
+        <TokenDoneBody
+          testId="shop-sell-done"
+          text={
+            <>
               {named} is now on sale for{" "}
               <b className={styles.strong}>
                 <ManaAmount wei={phase.wei} network={network} />
               </b>
               . You can manage it from My items.
-            </p>
-          </div>
+            </>
+          }
+        >
           <DialogCtas>
             <DialogButton variant="secondary" onClick={() => navigate(myItemsRouteFor([token.category]))}>
               My items
@@ -476,7 +478,7 @@ function SellItem({ token, onClose, wait, now = Date.now }: { token: TokenRecord
               Done
             </DialogButton>
           </DialogCtas>
-        </DialogBody>
+        </TokenDoneBody>
       ) : null}
     </DialogShell>
   );
@@ -485,7 +487,7 @@ function SellItem({ token, onClose, wait, now = Date.now }: { token: TokenRecord
 export function SellDialog({ contractAddress, tokenId, onClose, wait, now }: { contractAddress: string; tokenId: string; onClose: () => void; wait?: WaitOptions; now?: () => number }) {
   return (
     <TokenDialog contractAddress={contractAddress} tokenId={tokenId} title="Sell item" testId="shop-sell" onClose={onClose}>
-      {(token, key) => <SellItem key={key} token={token} onClose={onClose} wait={wait} now={now} />}
+      {(token, { key, keep }) => <SellItem key={key} token={token} keep={keep} onClose={onClose} wait={wait} now={now} />}
     </TokenDialog>
   );
 }

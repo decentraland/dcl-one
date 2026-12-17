@@ -9,7 +9,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import { setShopClient } from "@shop/api/document-client";
-import { ERC721_ABI } from "@shop/market/lib/contracts";
+import { COLLECTION_V2_ABI, ERC721_ABI } from "@shop/market/lib/contracts";
 import { BOOK } from "@shop/payment/fixtures";
 import { nftRow } from "../fixtures";
 import { fakeChain, fakeShop, fakeWallet, noWait } from "../testing";
@@ -19,35 +19,37 @@ const TO = `0x${"c3".repeat(20)}`;
 const HASH = `0x${"1".padStart(64, "0")}`;
 const all = { has: () => true } as unknown as Set<string>;
 
-/** A NAME on Ethereum, which the wallet sends itself, up to the last confirmation. */
-async function ready({ chainId = 1, network = {} }: { chainId?: number; network?: Parameters<typeof fakeChain>[0] } = {}) {
-  const wallet = fakeWallet({ chainId });
+/** A NAME on Ethereum, which the wallet sends itself, or `item`, a Polygon collection's, which the relay sends; up to the last confirmation. */
+async function ready({ chainId, network = {}, item = false }: { chainId?: number; network?: Parameters<typeof fakeChain>[0]; item?: boolean } = {}) {
+  const wallet = fakeWallet({ chainId: chainId ?? (item ? 137 : 1) });
   onTestFinished(fakeChain(network));
-  const token = nftRow({ tokenId: "66", name: "pepin", category: "ens", owner: wallet.address });
+  const token = item ? nftRow({ tokenId: "66", name: "Neon Jacket", owner: wallet.address }) : nftRow({ tokenId: "66", name: "pepin", category: "ens", owner: wallet.address });
   setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [token], total: 1 } }) }], { signer: wallet.address }).client);
   onTestFinished(() => setShopClient(null));
   const onClose = vi.fn();
-  const host: ShopWalletHost = {
-    identity: { signer: wallet.address, ephemeral: { address: "0x0000000000000000000000000000000000000001", privateKey: `0x${"11".repeat(32)}` }, expiration: new Date(Date.now() + 3_600_000).toISOString(), authChain: [] },
+  const host = (signer: string): ShopWalletHost => ({
+    identity: { signer, ephemeral: { address: "0x0000000000000000000000000000000000000001", privateKey: `0x${"11".repeat(32)}` }, expiration: new Date(Date.now() + 3_600_000).toISOString(), authChain: [] },
     walletKind: "web3",
     provider: () => wallet,
-  };
-  render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const page = (signer: string) => (
+    <QueryClientProvider client={client}>
       <MemoryRouter>
-        <ShopWalletProvider host={host}>
-          <TransferDialog contractAddress={BOOK.registrar.contract} tokenId="66" onClose={onClose} wait={noWait} />
+        <ShopWalletProvider host={host(signer)}>
+          <TransferDialog contractAddress={item ? BOOK.collection : BOOK.registrar.contract} tokenId="66" onClose={onClose} wait={noWait} />
         </ShopWalletProvider>
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return { wallet, onClose };
+  const { rerender } = render(page(wallet.address));
+  return { wallet, onClose, signInAs: (signer: string) => rerender(page(signer)) };
 }
-async function confirm() {
+async function confirm(fee = "Your wallet pays the network fee on Ethereum.") {
   fireEvent.change(await screen.findByPlaceholderText("0x..."), { target: { value: `  ${TO.toUpperCase().replace("0X", "0x")} ` } });
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   const review = await screen.findByTestId("shop-transfer-confirm");
-  expect(review).toHaveTextContent("Your wallet pays the network fee on Ethereum.");
+  expect(review).toHaveTextContent(fee);
   fireEvent.click(within(review).getByRole("button", { name: "Transfer" }));
 }
 
@@ -124,6 +126,72 @@ describe("TransferDialog", () => {
     await confirm();
     expect(await screen.findByRole("alert")).toHaveTextContent("You don't have enough ETH for the network fee. Nothing was sent.");
     expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+  });
+
+  it("should keep saying how a transfer may have ended when the account changes and comes back, and start over once it is closed or tried again", async () => {
+    const { wallet, signInAs } = await ready();
+    wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
+    await confirm();
+    await screen.findByTestId("shop-transfer-unknown");
+    signInAs(BOOK.reseller);
+    expect(screen.getByTestId("shop-transfer-unknown")).toBeInTheDocument();
+    signInAs(wallet.address);
+    expect(screen.getByTestId("shop-transfer-unknown")).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("0x...")).toBeNull();
+  });
+
+  it("should start over for another account while nothing was sent", async () => {
+    const { signInAs } = await ready();
+    fireEvent.change(await screen.findByPlaceholderText("0x..."), { target: { value: TO } });
+    signInAs(BOOK.reseller);
+    expect(await screen.findByTestId("shop-transfer-blocked")).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("0x...")).toBeNull();
+  });
+
+  describe("when the relay sends a Polygon item", () => {
+    const FREE = "We'll try it with no network fee first. If that isn't available, you can choose to pay one on Polygon.";
+    const network = { contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: () => 0n } } };
+    const relay = (answer: () => Response | Promise<Response>) => {
+      const before = globalThis.fetch;
+      globalThis.fetch = (async () => answer()) as typeof fetch;
+      onTestFinished(() => void (globalThis.fetch = before));
+    };
+    const refusal = () => new Response(JSON.stringify({ ok: false, message: "no", error: "quota_reached", not_sent: true }), { status: 429 });
+
+    it("should ask before the wallet pays the fee once the relay says that it sent nothing", async () => {
+      relay(refusal);
+      const { wallet } = await ready({ item: true, network });
+      await confirm(FREE);
+      const pays = await screen.findByTestId("shop-transfer-pays");
+      expect(pays).toHaveTextContent("nothing was sent");
+      expect(within(pays).getByTestId("shop-transfer-address").textContent!.toLowerCase()).toBe(TO);
+      expect(wallet.sent).toHaveLength(0);
+      fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee and transfer" }));
+      expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
+      expect(wallet.sent).toHaveLength(1);
+    });
+
+    it("should offer the token's network when the wallet that would pay is on another one", async () => {
+      relay(refusal);
+      const { wallet } = await ready({ item: true, network, chainId: 1 });
+      await confirm(FREE);
+      const blocked = await screen.findByTestId("shop-transfer-blocked");
+      expect(blocked).toHaveTextContent("Your wallet is on Ethereum. Transferring Neon Jacket runs on Polygon.");
+      expect(within(blocked).getByTestId("token-dialog-switch")).toBeEnabled();
+      expect(wallet.sent).toHaveLength(0);
+    });
+
+    it.each<[string, () => Response | Promise<Response>]>([
+      ["no answer", () => Promise.reject(new TypeError("Failed to fetch"))],
+      ["a refusal that may have landed", () => new Response(JSON.stringify({ ok: false, error: "relay_unknown", message: "User rejected the request." }), { status: 409 })],
+    ])("should say that it can't tell after %s, with no way to send it again", async (_what, answer) => {
+      relay(answer);
+      const { wallet } = await ready({ item: true, network });
+      await confirm(FREE);
+      expect(await screen.findByTestId("shop-transfer-unknown")).toHaveTextContent("We couldn't tell whether the transfer of Neon Jacket went out.");
+      expect(screen.queryByRole("button", { name: /try again|transfer|fee/i })).toBeNull();
+      expect(wallet.sent).toHaveLength(0);
+    });
   });
 
   it("should ask for the token's network before the address", async () => {

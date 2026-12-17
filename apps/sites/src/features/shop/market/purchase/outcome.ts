@@ -54,10 +54,11 @@ export function watchSends(provider: Eip1193Provider, onAnswered?: () => void): 
 /**
  * One step of a write, with what its failure says: `OutcomeUnknownError` once the relay or the wallet had it and nothing proves
  * that it sent nothing. A receipt, still pending or reverted, is an answer and goes on as it is. Each step is watched on its
- * own: one that ended well says nothing of the next.
+ * own: one that ended well says nothing of the next. A `MetaTransactionError` out of here is the relay's word that it sent
+ * nothing. `onAnswered`: the wallet signed or sent what it was asked.
  */
-export async function guardStep<T>(provider: Eip1193Provider, run: (step: { provider: Eip1193Provider; onPosted: () => void }) => Promise<T>): Promise<T> {
-  const watched = watchSends(provider);
+export async function guardStep<T>(provider: Eip1193Provider, run: (step: { provider: Eip1193Provider; onPosted: () => void }) => Promise<T>, onAnswered?: () => void): Promise<T> {
+  const watched = watchSends(provider, onAnswered);
   let posted = false;
   try {
     return await run({ provider: watched.provider, onPosted: () => void (posted = true) });

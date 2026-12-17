@@ -499,7 +499,7 @@ describe("Transfer", () => {
 
     const review = await address(BOOK.reseller);
     expect(within(review).getByTestId("shop-transfer-address").textContent).toBe(BOOK.reseller);
-    expect(within(review).getByTestId("shop-transfer-warning")).toHaveTextContent("We'll try it with no network fee first. If that isn't available, your wallet may ask you to pay one on Polygon.");
+    expect(within(review).getByTestId("shop-transfer-warning")).toHaveTextContent("We'll try it with no network fee first. If that isn't available, you can choose to pay one on Polygon.");
     expect(within(review).getByTestId("shop-transfer-warning")).toHaveTextContent("It can take a few minutes to show up in their items.");
     // Back keeps what was typed, and nothing went out yet.
     fireEvent.click(within(review).getByRole("button", { name: "Back" }));
