@@ -6539,14 +6539,67 @@ async fn a_multi_accounting_flag_blocks_the_claim_but_not_the_spend_or_the_reser
     db.drop().await;
 }
 
-fn flag_headers(key: &'static str) -> HeaderMap {
+fn flag_headers(key: &str) -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(
         header::AUTHORIZATION,
         HeaderValue::from_static("Bearer test-admin"),
     );
-    headers.insert("Idempotency-Key", HeaderValue::from_static(key));
+    headers.insert("Idempotency-Key", HeaderValue::from_str(key).unwrap());
     headers
+}
+
+#[tokio::test]
+async fn wallet_decision_waits_for_an_inflight_key_then_replays_or_takes_over() {
+    let Some(db) = OwnDatabase::create("flag_inflight").await else {
+        return;
+    };
+    let app = app(test_state(
+        db.another_pool(2).await,
+        StateCfg {
+            admin_token: Some("test-admin"),
+            ..StateCfg::default()
+        },
+    ));
+    let who = scratch_wallet().address;
+    let path = format!("/credits/admin/flags/{who}");
+    for (key, commit) in [("first:commit", true), ("first:rollback", false)] {
+        // Model an uncommitted unflag receipt from a previous writer.
+        // No flag remains, so executing the decision again would return false.
+        let mut tx = db.pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar(
+            "INSERT INTO credits.wallet_flag_receipts (key_hash, decision_hash, deleted) \
+             VALUES (sha256($1), sha256($2), true) RETURNING pg_backend_pid()",
+        )
+        .bind(key.as_bytes())
+        .bind(json!(["unflag", who]).to_string().into_bytes())
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        let release = async {
+            wait_until_blocked_by(&db.pool, pid).await;
+            if commit {
+                tx.commit().await.unwrap();
+            } else {
+                tx.rollback().await.unwrap();
+            }
+        };
+        let retry = send(&app, "DELETE", &path, flag_headers(key), None);
+        let ((), (status, _, result)) = tokio::join!(release, retry);
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(
+            result,
+            json!({"address":who, "deleted":commit, "replayed":commit})
+        );
+    }
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ops.admin_audit WHERE domain = 'credits' AND action = 'user.unflag'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(audited, 1, "only the retry after rollback mutates state");
+    db.drop().await;
 }
 
 #[tokio::test]
@@ -6673,7 +6726,7 @@ async fn wallet_decision_refuses_invalid_keys_and_rolls_back_with_the_audit() {
     let who = scratch_wallet().address;
     let body = json!({"addresses":[who],"source":"detector"});
     let flags = "/credits/admin/flags";
-    let headers = flag_headers("retry-1");
+    let headers = flag_headers(&"a".repeat(200));
     let mut unauthenticated = headers.clone();
     unauthenticated.remove(header::AUTHORIZATION);
     assert_eq!(
@@ -6684,7 +6737,18 @@ async fn wallet_decision_refuses_invalid_keys_and_rolls_back_with_the_audit() {
     );
     let mut duplicate = headers.clone();
     duplicate.append("Idempotency-Key", HeaderValue::from_static("retry-2"));
-    for invalid in [duplicate, flag_headers(""), flag_headers("a,b")] {
+    let mut non_ascii = headers.clone();
+    non_ascii.insert(
+        "Idempotency-Key",
+        HeaderValue::from_bytes(b"retry-\x80").unwrap(),
+    );
+    for invalid in [
+        duplicate,
+        non_ascii,
+        flag_headers(""),
+        flag_headers("a,b"),
+        flag_headers(&"a".repeat(201)),
+    ] {
         assert_eq!(
             send(&app, "POST", flags, invalid, Some(body.clone()))
                 .await
@@ -6713,6 +6777,33 @@ async fn wallet_decision_refuses_invalid_keys_and_rolls_back_with_the_audit() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(result, json!({"flagged":[who],"replayed":false}));
     assert_eq!(flag_count(pool, &who).await, 1);
+
+    // The audit is written after the receipt's deleted field changes.
+    // A failure must undo both the deletion and the receipt update.
+    let path = format!("{flags}/{who}");
+    let key = flag_headers("retry-unflag");
+    sqlx::query(
+        "ALTER TABLE ops.admin_audit ADD CONSTRAINT reject_unflag CHECK (action <> 'user.unflag')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        send(&app, "DELETE", &path, key.clone(), None).await.0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(flag_count(pool, &who).await, 1);
+    sqlx::query("ALTER TABLE ops.admin_audit DROP CONSTRAINT reject_unflag")
+        .execute(pool)
+        .await
+        .unwrap();
+    let (status, _, result) = send(&app, "DELETE", &path, key, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        result,
+        json!({"address":who,"deleted":true,"replayed":false})
+    );
+    assert_eq!(flag_count(pool, &who).await, 0);
     db.drop().await;
 }
 

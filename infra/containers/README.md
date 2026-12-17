@@ -346,6 +346,11 @@ A request also waits those 10 s when every connection of its own pool is in use.
    and send it as a single `Idempotency-Key` header (1–200 ASCII letters,
    digits or `._:-`). Use a UUID or prefix a stable event ID with its
    producer name. Reuse that key only for retries of the same decision.
+   Wallet handlers do not trim the header and reject empty, repeated or
+   invalid values with HTTP 400. Omit the header for an unkeyed operation.
+   Credits grants take `idempotencyKey` in the JSON body instead. The grant
+   handler trims surrounding whitespace, treats an empty result as unkeyed
+   and accepts up to 200 printable, non-space ASCII characters.
 4. Serialize decisions for each affected wallet, including linked wallets.
    Expect HTTP 200 with `replayed: false` on first commit or `replayed: true`
    and the original result on a duplicate. Replay never restores an old

@@ -60,7 +60,10 @@ pub(super) enum WalletDecision<'a> {
 }
 
 impl WalletDecision<'_> {
-    /// Stable ordered fields, independent of how the audit detail is encoded.
+    /// The ordered fields and their normalization are a replay contract.
+    /// Preserve address normalization, sorting, deduplication and the source
+    /// and IP rules in FlagBody::validate across upgrades. Changing them can
+    /// turn a retry of a committed decision into a 409 conflict.
     fn digest(&self) -> Vec<u8> {
         let fields = match self {
             Self::Flag(f) => serde_json::json!(["flag", f.addresses, f.source, f.ip]),

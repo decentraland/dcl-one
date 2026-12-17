@@ -6533,10 +6533,15 @@ listener restarts can submit flags through the admin HTTP endpoint.
 For HTTP callers that can lose a response, one `Idempotency-Key` identifies
 one final wallet decision across both admin route prefixes, all writers and
 both actions. `credits.wallet_flag_receipts` adds one permanent row per keyed
-command. Each row holds the SHA-256 digests of the key and normalized
-decision, plus the original deletion result. No second copy of the IP or
-wallet list is needed. Install the table with the missing object pass of
-`catalyst schema migrate`. Existing wallet and audit rows need no backfill.
+command, regardless of wallet count or retries. For capacity planning,
+1,000 distinct keyed decisions per day would add 365,000 rows and primary
+key entries per year. Actual volume depends on producers. Each row holds
+the SHA-256 digests of the key and normalized decision, the original deletion
+result and a UTC creation timestamp. Use `created_at` to measure growth.
+Deleting old receipts would allow a late retry to apply the command again.
+No second copy of the IP or wallet list is needed. Install the table with
+the missing object pass of `catalyst schema migrate`. Existing wallet and
+audit rows need no backfill.
 
 The primary key serializes retries before a writer touches any wallet.
 The receipt, the flag changes and the audit rows commit together. A rollback

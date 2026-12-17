@@ -139,6 +139,7 @@ CREATE TABLE credits.wallet_flag_receipts (
     key_hash bytea PRIMARY KEY,
     decision_hash bytea NOT NULL,
     deleted boolean NOT NULL DEFAULT false,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     CONSTRAINT wallet_flag_receipts_hashes_check CHECK (
         octet_length(key_hash) = 32 AND octet_length(decision_hash) = 32)
 );
