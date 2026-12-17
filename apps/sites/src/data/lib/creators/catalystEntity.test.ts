@@ -90,6 +90,59 @@ describe('buildItemEntityMetadata', () => {
     expect(Object.keys(metadata.data!)).toEqual(['replaces', 'hides', 'tags', 'category', 'representations'])
   })
 
+  it('writes the vertex colour flag after the outline one, only for an item that has it', () => {
+    const flagged = { ...live, data: { ...live.data, useVertexColor: true, outlineCompatible: true, blockVrmExport: false } }
+    const metadata = buildItemEntityMetadata(collection, flagged, getEntityContent(flagged))
+    expect(Object.keys(metadata.data!)).toEqual([
+      'replaces',
+      'hides',
+      'tags',
+      'category',
+      'representations',
+      'blockVrmExport',
+      'outlineCompatible',
+      'useVertexColor'
+    ])
+    expect(metadata.data).toMatchObject({ useVertexColor: true })
+  })
+
+  // builder-api's items/hash.rs pins the same two hashes for the same item.
+  it('hashes a flagged item to what builder-api stores for it', async () => {
+    const contract = '0x6319d66715faf411f8c37a2f5858e0bce90da5ae'
+    const hat: Item = {
+      ...live,
+      name: 'F 3LAU Hat Blue',
+      rarity: 'unique',
+      urn: `urn:decentraland:amoy:collections-v2:${contract}:0`,
+      contents: {
+        'thumbnail.png': 'QmeSfHFqSk73esyE5ZsW4yRqWsr5eJ8vXLx7v7L2dsXTmM',
+        'male/F_3LAU_Hat_Blue.glb': 'Qmf7dnGi5fyF9AwdJGzVnFCUUGBB8w2mW1v6AZAWh7rJVd',
+        'image.png': 'QmXga5BnDE16XR6UH5Tgw3rDNLgA1RN8PkGZWpw7aQsUyN'
+      },
+      data: {
+        replaces: ['earring'],
+        hides: ['eyewear'],
+        tags: [],
+        category: 'earring',
+        representations: [
+          {
+            bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale'],
+            mainFile: 'male/F_3LAU_Hat_Blue.glb',
+            contents: ['male/F_3LAU_Hat_Blue.glb'],
+            overrideHides: ['eyewear'],
+            overrideReplaces: ['earring']
+          }
+        ]
+      },
+      metrics: { triangles: 468, materials: 2, textures: 2, meshes: 1, bodies: 2, entities: 1 }
+    }
+    const minted = { id: 'c1', contractAddress: contract } as Collection
+    const hash = (item: Item) => computeItemContentHash(minted, item, getEntityContent(item))
+    expect(await hash(hat)).toBe('bafkreigblh3xd4r57xvpvokhyhzydmmb5wt6ri7tyf25hpm7flknjkyqma')
+    const flagged = { ...hat, data: { ...hat.data, useVertexColor: true, outlineCompatible: true, blockVrmExport: false } }
+    expect(await hash(flagged)).toBe('bafkreig6aq6ztsjoitcsmy6owshd6zvpy5cvyl3uak7ijud4jnvbbu56bq')
+  })
+
   it('references only files the entity deploys', () => {
     const item = {
       ...live,

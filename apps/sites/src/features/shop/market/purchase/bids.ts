@@ -7,21 +7,25 @@
 // contract, accepted by sending the token to it and cancelled there. No credit, top-up or credits+MANA
 // option exists anywhere in this module.
 
+import { sameAddress } from "@shop/model/address";
 import type { ReviewToken } from "@shop/model/review";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { isPolygon, type ChainId } from "@shop/model/chain";
-import { parseManaWei } from "@shop/model/money";
-import { LEGACY_ACCEPT_BID_ABI, LEGACY_BID, LEGACY_BID_ABI, latestOffChainMarketplace } from "@shop/market/lib/contracts";
+import { parseManaWei, type ManaWei } from "@shop/model/money";
+import { LEGACY_ACCEPT_BID_ABI, LEGACY_BID, LEGACY_BID_ABI, latestOffChainMarketplace, manaToken, marketplaceForTrade } from "@shop/market/lib/contracts";
+import { ZERO_ADDRESS } from "@shop/market/lib/intentParts";
 import type { Bid } from "@shop/market/lib/api";
 import { ensureManaAllowance } from "../lib/mana";
-import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, postTrade, type CancelMode, type Trade } from "../lib/trades";
-import { sendCall, waitForReceipt, walletAccount, type WaitOptions } from "../lib/tx";
+import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, postTrade, TRADE_ASSET, TradeNotFoundError, type CancelMode, type Trade } from "../lib/trades";
+import { readContract } from "../lib/rpc";
+import { bounded, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, type WaitOptions } from "../lib/tx";
 import { approvingOnly, offerTotal, OfferTermsChangedError, oneOfferAtATime, readOpenOffers, type OfferTerms } from "./offerAllowance";
 
 export type BidTarget = { contractAddress: string; chainId: ChainId } & ({ tokenId: string } | { itemId: string });
 
 /** The progress a bid placement reports, so the page can say which wallet prompt is which. */
-export type BidPhase = "approving" | "signing" | "publishing";
+/** `clearing`: an earlier MANA allowance that falls short goes to zero first, on Ethereum alone. */
+export type BidPhase = "clearing" | "approving" | "signing" | "publishing";
 
 export const DEFAULT_BID_DAYS = 30;
 /** On Ethereum ending an offer before its date costs a network fee, so it lasts less unless the buyer says otherwise. */
@@ -70,7 +74,7 @@ export async function placeBid(opts: {
   };
   if (!isPolygon(chainId)) {
     opts.onPhase?.("approving");
-    await ensureManaAllowance({ ...approval, provider: opts.provider, amount: opts.priceWei });
+    await ensureManaAllowance({ ...approval, provider: opts.provider, amount: opts.priceWei, onStep: (step) => opts.onPhase?.(step === "clear" ? "clearing" : "approving") });
     return publish();
   }
   const { terms } = opts;
@@ -96,6 +100,77 @@ export async function placeBid(opts: {
   });
 }
 
+/** The offer to send isn't the one its owner confirmed. Nothing was asked of the wallet. */
+export class OfferMismatchError extends Error {
+  override name = "OfferMismatchError";
+  constructor() {
+    super("This offer isn't the one you confirmed, so nothing was sent. Go back and review it again.");
+  }
+}
+
+/** The offer can't be accepted any more: it was withdrawn, taken or expired. Nothing was asked of the wallet. */
+export class OfferClosedError extends Error {
+  override name = "OfferClosedError";
+  constructor() {
+    super("This offer isn't open any more, so nothing was sent.");
+  }
+}
+
+/**
+ * Whether `trade` is `bid`, the offer its owner confirmed: the bidder pays its exact price in MANA, once, and gets that one
+ * token. The two are read apart, and the marketplace takes whatever the trade says.
+ */
+function isBidsTrade(trade: Trade, bid: Bid): boolean {
+  const [paid, ...morePaid] = trade.sent;
+  const [given, ...moreGiven] = trade.received;
+  const price = acceptablePrice(bid);
+  return (
+    trade.id === bid.tradeId &&
+    trade.type === "bid" &&
+    trade.chainId === bid.chainId &&
+    sameAddress(trade.signer, bid.bidder) &&
+    !!paid &&
+    morePaid.length === 0 &&
+    paid.assetType === TRADE_ASSET.ERC20 &&
+    sameAddress(paid.contractAddress, manaToken(bid.chainId).address) &&
+    price !== null &&
+    parseManaWei(paid.amount) === price &&
+    !!given &&
+    moreGiven.length === 0 &&
+    given.assetType === TRADE_ASSET.ERC721 &&
+    sameAddress(given.contractAddress, bid.contractAddress) &&
+    given.tokenId === bid.tokenId &&
+    // What an Estate held when the offer was made: the marketplace refuses it over anything else. Other tokens carry none.
+    (given.extra || "0x").toLowerCase() === (bid.fingerprint || "0x").toLowerCase() &&
+    // Without one the marketplace gives it to the signer.
+    (!given.beneficiary || sameAddress(given.beneficiary, ZERO_ADDRESS) || sameAddress(given.beneficiary, bid.bidder))
+  );
+}
+
+/** A time in milliseconds as the contracts hold it. */
+const wholeSeconds = (ms: number) => Math.floor(ms / 1000);
+
+/**
+ * A legacy bid names itself by an id, and the Bid contract pays what it holds under it: that has to be the bidder, the price,
+ * the token and the expiry its owner confirmed, and still open.
+ */
+async function checkLegacyBid(bid: Bid, contract: string): Promise<void> {
+  const read = (functionName: "bidIndexByBidId" | "getBidByToken", args: readonly unknown[]) =>
+    bounded(readContract({ chainId: bid.chainId, address: contract, abi: LEGACY_BID_ABI, functionName, args }), READ_TIMEOUT_MS);
+  let held: readonly [string, string, bigint, bigint];
+  try {
+    const index = await read("bidIndexByBidId", [bid.blockchainId]);
+    held = (await read("getBidByToken", [bid.contractAddress, BigInt(bid.tokenId!), index])) as typeof held;
+  } catch {
+    // The contract refuses an index it doesn't hold the same way a failed read does.
+    throw new Error("We couldn't check this offer on chain, so nothing was sent. Try again in a moment.");
+  }
+  const [id, bidder, price, expiresAt] = held;
+  if (id.toLowerCase() !== bid.blockchainId!.toLowerCase() || !sameAddress(bidder, bid.bidder) || price !== acceptablePrice(bid)) throw new OfferMismatchError();
+  if (expiresAt <= BigInt(wholeSeconds(Date.now()))) throw new OfferClosedError();
+  if (!Number.isSafeInteger(bid.expiresAt) || expiresAt !== BigInt(wholeSeconds(bid.expiresAt))) throw new OfferMismatchError();
+}
+
 /**
  * ACCEPT_BID: the owner sends the token and receives the bid's MANA. An off-chain bid needs the marketplace
  * approved for the collection first (once); a legacy bid is accepted by transferring the token to the Bid
@@ -106,18 +181,35 @@ export async function acceptBid(opts: {
   /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
   review: ReviewToken;
   bid: Bid;
+  /** The token its owner is giving, as the page names it. */
+  token: { contractAddress: string; tokenId: string; chainId: number };
   onSubmitted?: (hash: string) => void;
   wait?: WaitOptions;
 }): Promise<string> {
-  const { bid } = opts;
+  const { bid, token } = opts;
+  if (!sameAddress(bid.contractAddress, token.contractAddress) || bid.tokenId !== token.tokenId || bid.chainId !== token.chainId) throw new OfferMismatchError();
+  // Nobody can have confirmed a price that can't be read.
+  if (acceptablePrice(bid) === null) throw new Error("This offer's price can't be read, so it can't be accepted. Nothing was sent.");
   if (isBidTrade(bid)) {
-    const trade = await fetchTrade(bid.tradeId!);
-    await ensureApproval({ provider: opts.provider, review: opts.review, contractAddress: bid.contractAddress, chainId: bid.chainId, wait: opts.wait });
+    const trade = await fetchTrade(bid.tradeId!).catch((e: unknown) => {
+      throw e instanceof TradeNotFoundError ? new OfferClosedError() : e;
+    });
+    // Offers signed for an older marketplace are still open: that one takes the token, so that one is approved.
+    const marketplace = marketplaceForTrade({ contract: trade.contract, chainId: trade.chainId });
+    if (!marketplace || !sameAddress(marketplace.address, bid.tradeContractAddress) || !isBidsTrade(trade, bid)) throw new OfferMismatchError();
+    // It may have expired while its owner confirmed it: the approval would be for nothing.
+    const { expiration } = trade.checks;
+    if (!Number.isSafeInteger(expiration)) throw new OfferMismatchError();
+    if (wholeSeconds(expiration) <= wholeSeconds(Date.now())) throw new OfferClosedError();
+    await ensureApproval({ provider: opts.provider, review: opts.review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait });
     return acceptTrade({ provider: opts.provider, review: opts.review, trade, onSubmitted: opts.onSubmitted, wait: opts.wait });
   }
   const owner = await walletAccount(opts.provider);
-  const bidContract = bid.bidAddress ?? LEGACY_BID[bid.chainId]?.address;
+  // The token is sent to this contract, so it is the one the Shop knows and never another the bid names.
+  const bidContract = LEGACY_BID[bid.chainId]?.address;
   if (!bidContract || !bid.tokenId || !bid.blockchainId) throw new Error("This bid cannot be accepted from the Shop: it names no Bid contract or bid id.");
+  if (bid.bidAddress && !sameAddress(bid.bidAddress, bidContract)) throw new OfferMismatchError();
+  await checkLegacyBid(bid, bidContract);
   const hash = await sendCall(opts.provider, { review: opts.review,
     chainId: bid.chainId,
     to: bid.contractAddress,
@@ -161,6 +253,12 @@ export function checkFingerprint(bid: Pick<Bid, "fingerprint">, fingerprint: str
 /** The bid's MANA, exactly; null for a malformed row. */
 export function bidPrice(bid: Pick<Bid, "price">) {
   return parseManaWei(bid.price);
+}
+
+/** What its owner gets for accepting a bid: null for one whose price can't be read, or is nothing. It can't be accepted. */
+export function acceptablePrice(bid: Pick<Bid, "price">): ManaWei | null {
+  const price = bidPrice(bid);
+  return price !== null && price > 0n ? price : null;
 }
 
 /** Whether a bid has expired (`expiresAt` is milliseconds on the wire). */

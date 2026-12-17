@@ -339,7 +339,8 @@ async fn idle_committee_renews_publication_without_rewriting_fold_progress() {
 
     // Even a same-height repair must run the acknowledgement trigger.
     sqlx::query(
-        "INSERT INTO shop.projection_write VALUES ('committee', 'matic', 'repair', true, $1)",
+        "INSERT INTO shop.projection_write (indexer, network, projection, pending, written_through)
+         VALUES ('committee', 'matic', 'repair', true, $1)",
     )
     .bind(block as i64)
     .execute(&db.pool)
@@ -399,6 +400,54 @@ async fn idle_committee_renews_publication_without_rewriting_fold_progress() {
         1
     );
     assert_eq!(replay.cursor().await, before);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn cursor_only_publication_wakes_sales_on_renewal_but_not_reuse_or_miss() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let ix = &POLYGON_SALES;
+    let owner = chain_walk::test_owner(pool, ix, &index_settings(100, 100)).await;
+    let block = ix.start_block() as i64;
+    sqlx::query(
+        "UPDATE shop.chain_cursor SET last_block = $1, last_block_hash = '0x' || repeat('1', 64),
+         full_history = true, fold_through = $1 WHERE indexer = $2 AND network = 'matic'",
+    )
+    .bind(block)
+    .bind(ix.indexer())
+    .execute(pool)
+    .await
+    .unwrap();
+    let mut listener = sqlx::postgres::PgListener::connect_with(pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+    let publish = async |height| {
+        chain_walk::mark_folded(pool, ix, &owner, height)
+            .await
+            .unwrap()
+    };
+    assert!(publish(block).await);
+    crate::jobs::notify(pool, "after_renewal").await;
+    assert!(publish(block).await);
+    assert!(!publish(block - 1).await);
+    // A later notification bounds the sequence without a timing-based silence check.
+    crate::jobs::notify(pool, "end_of_test").await;
+    for expected in [
+        crate::shared::notifications::wake::SALES,
+        "after_renewal",
+        "end_of_test",
+    ] {
+        let message = tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(message.payload(), expected);
+    }
+    drop(listener);
     db.drop().await;
 }
 
@@ -469,9 +518,7 @@ async fn cursor_only_publication_fences_stale_owners_and_rejects_ineligible_rows
         ));
     }
 
-    chain_walk::unpublish(&db.pool, &current, block)
-        .await
-        .unwrap();
+    // Leave the recent publication visible to exercise the reuse fence.
     sqlx::query("UPDATE shop.chain_cursor SET quarantine_reason = 'test', quarantined_at = now() WHERE indexer = 'committee'")
         .execute(&db.pool).await.unwrap();
     let quarantined = replay.cursor().await;

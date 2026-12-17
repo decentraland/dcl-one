@@ -206,8 +206,11 @@ Verify the effective set with `POST /dcl-lists/pois` against the destination.
 An empty destination serves `{"data":[]}`. The next full Places derive pass or
 daily POI reconciliation removes stale `poi` tags from enabled, locally derived
 Genesis City places, including when the Lists mirror is disabled. The `lists`
-entry on `/mirrors` tracks banned-name refreshes. Scene deployments and files
-have their own migration steps.
+entry on `/mirrors` tracks banned-name refreshes. A refresh rejects an empty
+list or any name that is empty, has surrounding whitespace or contains Unicode
+control, format or default-ignorable characters. A rejected refresh leaves
+the previous list and local overrides in effect and records the failure in
+`lastError`. Scene deployments and files have their own migration steps.
 
 ## Usage
 

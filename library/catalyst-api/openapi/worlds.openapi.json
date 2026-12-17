@@ -4290,8 +4290,12 @@
             "type": "string"
           },
           "rooms": {
-            "type": "integer",
-            "format": "int64"
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Worlds with at least one player, from the population view; `null` while\nthe population is unavailable (the count is unknown, not zero)."
           },
           "statusUrl": {
             "type": "string"
@@ -4301,8 +4305,12 @@
             "format": "int64"
           },
           "users": {
-            "type": "integer",
-            "format": "int64"
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Players in Worlds, from the population view; `null` while the population\nis unavailable (the count is unknown, not zero)."
           }
         }
       },

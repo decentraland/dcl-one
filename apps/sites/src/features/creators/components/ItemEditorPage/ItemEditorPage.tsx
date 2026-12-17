@@ -505,7 +505,10 @@ const ItemEditorPage = () => {
 
   /** PUTs the built item, refreshes the cached list and toasts. */
   async function commit(item: Item, save: SaveItemVariables): Promise<Item> {
-    const saved = await saveItemAsync({ ...save, previous: item, previousVideo: item.video })
+    const answer = await saveItemAsync({ ...save, previous: item, previousVideo: item.video })
+    // The node answers a linked item's save with its collection's published state, while the list says the item's own,
+    // which decides whether its files are read signed.
+    const saved = { ...answer, isPublished: item.isPublished }
     queryClient.setQueryData<Item[]>(allCollectionItemsKey(address, collectionId ?? undefined), current =>
       current?.map(candidate => (candidate.id === saved.id ? saved : candidate))
     )

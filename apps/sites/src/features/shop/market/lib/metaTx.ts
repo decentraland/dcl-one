@@ -12,7 +12,7 @@ import { encodeFunctionData, parseAbi, recoverTypedDataAddress } from "viem";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { catalystBase } from "@web-core/catalyst/client";
-import { relayRefusal, type RelayRefusal } from "@dcl/one-ui/apps/shop/checkout/chain/metatx";
+import { refusedBeforeBroadcast, relayRefusal, type RelayRefusal } from "@dcl/one-ui/apps/shop/checkout/chain/metatx";
 import { pageOverride } from "@web-core/shop-chain-env";
 import type { ContractData } from "@shop/market/lib/contracts";
 import { rpc } from "./rpc";
@@ -34,6 +34,8 @@ export class MetaTransactionError extends Error {
     readonly refused?: boolean,
     /** The relay's own word for the refusal (its daily limits), when it answered one. */
     readonly refusal: RelayRefusal = {},
+    /** The relay says that nothing was broadcast (`refusedBeforeBroadcast`). Any other answer may have sent it. */
+    readonly notSent = false,
   ) {
     super(message);
   }
@@ -145,7 +147,7 @@ export async function sendMetaTransaction(opts: {
     // The refusal's code: `code` (the upstream transactions-server's, which dcl-one's relay also answers), else
     // dcl-one's own `error` (its only one before), else the status.
     const code = relayRefusal(body).error ?? String(res.status);
-    throw new MetaTransactionError(body?.message ?? `The relay answered ${res.status}`, code, res.status, body?.ok === false, relayRefusal(body));
+    throw new MetaTransactionError(body?.message ?? `The relay answered ${res.status}`, code, res.status, body?.ok === false, relayRefusal(body), refusedBeforeBroadcast(body));
   }
   return body.txHash;
 }
