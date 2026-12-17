@@ -2,14 +2,18 @@
 
 ## Issue
 
-Every configured replica ran a timer each minute to maintain an hourly list, including nodes with no email traffic. A newly started replica could accept an address before its first download completed.
+Each configured replica used to wake every minute to maintain an hourly list, even without email requests. A redeployment during a source outage could leave all replicas without a validated list.
 
 ## Decision
 
-Check the list on set-email and confirm-email after request validation. Clearing an address skips the download. A replica without a configured source keeps the local validation rules. Each configured replica shares one download across concurrent cold requests and refreshes on the first check after an hour. The caller doing the refresh can wait up to the existing 30-second download limit. Other callers can use the last complete list.
+Set-email and confirm-email check a local list. Clearing an address skips the check. Confirmation checks list availability before consuming a Turnstile token. When no source is configured, only the local rules apply.
 
-A failed or undersized download preserves the previous list and delays another attempt for a minute. If a configured replica has never fetched a valid list, it returns HTTP 503 before mutating email state. This deliberately closes the cold-start gap and makes initial validation dependent on the configured source.
+The first request after an hour starts a refresh independent of the request lifetime. Concurrent callers share that work. A usable copy can serve requests immediately. A new replica reads the last validated response from PostgreSQL. Source URL and minimum count are hashed together to isolate policies. No source URL is stored.
+
+Only one replica claims a download at a time. The claim expires after 45 seconds and publication checks ownership. A successful publication signals peers through the shared listener. A missed hint recovers on demand. Download failure retains the prior response and delays another attempt for a minute. Downloads keep the existing 30-second and 4 MiB limits. The whole refresh has a 40-second deadline.
+
+We chose a 24-hour maximum age to tolerate a temporary outage while bounding exposure to outdated rules. With no usable list, the request can wait for the refresh and then returns HTTP 503 if it fails. An expired list never authorizes a change.
 
 ## Reduction and rollout
 
-Remove one periodic job per configured replica. No database migration or leader election is needed. Watch validation latency and 503 responses while replicas warm up. Rolling back restores the periodic fetch.
+Remove one periodic job per configured replica. Apply the additive schema before activating the new readers. Old instances can continue to use their own lists during deployment. The existing `notification-disposable-domains` worker series now records refresh attempts, outcomes and durations on demand. Monitor errors, validation latency and 503s. An idle period can legitimately produce no refreshes.

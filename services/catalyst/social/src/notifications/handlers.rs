@@ -284,6 +284,8 @@ pub async fn put_confirm_email(
         .filter(|c| c.len() == CODE_LEN)
         .ok_or_else(|| ApiError::bad_request("Missing code"))?;
     let is_credits = body.source.as_deref() == Some("credits");
+    // Ensure a usable list before consuming a one-time challenge token.
+    state.email.ensure_domains().await?;
     let (verified, error_codes) = email::verify_turnstile(
         &state.http,
         state.email.turnstile_secret(),
@@ -310,7 +312,7 @@ pub async fn put_confirm_email(
     if !super::signing::constant_time_eq(pending.1.as_bytes(), code.as_bytes()) {
         return Err(ApiError::bad_request("Invalid code").into());
     }
-    if state.email.check_domain(&pending.0).await? {
+    if state.email.is_domain_blacklisted(&pending.0) {
         return Err(ApiError::bad_request(email::INVALID_EMAIL).into());
     }
     if state.store.confirm_email(&address, code).await?.is_none() {

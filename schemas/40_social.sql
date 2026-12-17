@@ -2968,3 +2968,15 @@ CREATE TABLE social.world_lobby_members (
     explicit_at timestamp without time zone,
     PRIMARY KEY (room_name, field, address)
 );
+
+-- One shared, validated response per source URL digest and acceptance policy.
+-- A renewable download claim never holds a database connection during HTTP.
+CREATE TABLE social.disposable_email_domains (
+    source text PRIMARY KEY,
+    body bytea,
+    fetched_at timestamptz,
+    owner uuid,
+    retry_at timestamptz NOT NULL,
+    CHECK ((body IS NULL) = (fetched_at IS NULL)),
+    CHECK (octet_length(body) <= 4194304)
+);

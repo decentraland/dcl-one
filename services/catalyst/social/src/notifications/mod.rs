@@ -22,6 +22,7 @@ pub(crate) mod assets;
 pub mod common_email;
 pub mod community;
 pub mod delivery;
+mod disposable;
 pub mod email;
 pub mod errors;
 mod event_ended;
@@ -170,8 +171,10 @@ impl State {
         eip1654: Option<Arc<dyn Eip1654Validator>>,
     ) -> Self {
         Self {
-            store: NotificationsStore::new(pool).with_broadcast_horizon(settings.broadcast_horizon),
+            store: NotificationsStore::new(pool.clone())
+                .with_broadcast_horizon(settings.broadcast_horizon),
             email: email::EmailSender::new(settings.email.clone(), http.clone())
+                .with_domain_cache(pool)
                 .with_unsubscribe(settings.signing_key.as_deref(), &settings.service_base_url),
             settings,
             http,
@@ -204,6 +207,7 @@ impl State {
     /// Register the inbox email handler even without credentials so that the
     /// dispatcher can expire stale rows and prune completed deliveries.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
+        self.email.watch_domains(jobs);
         let state = self.clone();
         let max_age = self.settings.delivery_max_age;
         let configured = self.email.notifications_configured();

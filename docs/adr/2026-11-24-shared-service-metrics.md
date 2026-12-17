@@ -166,8 +166,9 @@ under its `worker` name.
 
 Notifications: `notifications-workers` declared only the shared families above. The delivery
 and retention jobs report the `dcl_job_*` families as `worker="notification-deliveries"` and
-`worker="notification-broadcast-retention"`. The disposable email domain refresh is not leased.
-It runs on every replica and reports them as `worker="notification-disposable-domains"`. The friend first-wear producer runs as
+`worker="notification-broadcast-retention"`. [Disposable domain validation](2026-12-17-email-domain-validation.md)
+keeps `worker="notification-disposable-domains"` for on-demand attempts, duration and outcomes.
+Idle replicas no longer report a periodic heartbeat. The friend first-wear producer runs as
 `worker="friend-first-wear"` and reports its cursor in the `badges_processor_cursor_*` gauges
 under `source="friend_first_wear"`.
 

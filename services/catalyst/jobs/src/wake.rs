@@ -226,7 +226,7 @@ impl Jobs {
     }
 
     /// A request consumes the pending permit. No observer or timer is needed.
-    pub(super) fn lazy_signal(&self, topic: &'static str) -> Arc<Notify> {
+    pub fn lazy_signal(&self, topic: &'static str) -> Arc<Notify> {
         let signal = self.cache_signal(topic);
         if self.wakes.pool.is_some() {
             self.start_listener();
