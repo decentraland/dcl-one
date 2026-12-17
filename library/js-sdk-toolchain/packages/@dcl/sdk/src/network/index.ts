@@ -26,6 +26,8 @@ const {
   removeParent,
   getFirstChild,
   isStateSyncronized,
+  onServerReady,
+  onServerDisconnected,
   onServerClosing,
   binaryMessageBus,
   eventBus
@@ -45,6 +47,8 @@ export {
   myProfile,
   removeParent,
   isStateSyncronized,
+  onServerReady,
+  onServerDisconnected,
   onServerClosing,
   binaryMessageBus,
   eventBus
