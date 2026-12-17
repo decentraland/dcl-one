@@ -28,7 +28,7 @@ function saleNetwork(chainId: number): "polygon" | "ethereum" {
   return chainId === 1 || chainId === 11_155_111 ? "ethereum" : "polygon";
 }
 
-function saleType(type: string): string {
+export function saleType(type: string): string {
   if (type === "order") return t("history.typeListing");
   if (type === "bid") return t("history.typeBid");
   if (type === "mint") return t("history.typeMint");

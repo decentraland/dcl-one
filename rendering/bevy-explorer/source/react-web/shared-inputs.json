@@ -15449,7 +15449,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "42e868721667add9b286dc0da5ab41edf285903c53af4ac571b9125032f39278"
+      "sha256": "8caa180f1738231f5664bc0c7f929ddfaf39fc17180b6293e0945f17085d4851"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
@@ -19873,7 +19873,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCataloguePrice.tsx",
-      "sha256": "d8b8ca2ed17e06e747cd88c2e1f180e67c77c88f0d36ffeb6ef7aa391ab92fb4"
+      "sha256": "7f7096915acd451c7b4bc4d3b8f4febadb2ee6f3725e627ff86453faf5c3e343"
     },
     {
       "path": "library/ui/apps/shop/ShopCategoryFilter.tsx",
@@ -20021,11 +20021,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopItemActivity.module.css",
-      "sha256": "bb20b1f0f71a3bda72301f8c813568e358c9d54ce8d2a77f7ffae7bf3a937806"
+      "sha256": "4971d37ed854f828d0395b4b3b08320c7abf2dee0eab5c2d5e51d21b1f7e9911"
     },
     {
       "path": "library/ui/apps/shop/ShopItemActivity.tsx",
-      "sha256": "26da89196ce8a16fe16c94d4438927a2fdc76ed89772e9f98d8750ddafc4a9dc"
+      "sha256": "ead6ac6b3c3911044af83865ea558db98ebf4faed96e9a1e977cd0ecc36743b8"
     },
     {
       "path": "library/ui/apps/shop/ShopLandAerial.module.css",
@@ -20433,7 +20433,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "1a6ba5597a34a63459514989dd14a83c1bc773cf0dcb2dffed87ff8e00ccdda2"
+      "sha256": "3768a68dac298bdfd173f779f3a9b37ebcbf41dfe9438a832e77e373612fcff6"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -22949,11 +22949,11 @@
     },
     {
       "path": "library/ui/components/Table/Table.module.css",
-      "sha256": "d14b9e460c0097e635e315d29097514c3d69768f1cd07caee8c2d376bfed9e59"
+      "sha256": "ea7469bc7377a3cb5b6491008631e646b28b67fee9dd97c46897caee05769801"
     },
     {
       "path": "library/ui/components/Table/Table.tsx",
-      "sha256": "4dbfb6be3027a5272e7648d9faa64ecb81ecd3ab4efebd175f113efa2c083837"
+      "sha256": "785079032d2cb5fbe9d1eca479d477cf4b6a9d919b3dc0e86d0871183bf7476a"
     },
     {
       "path": "library/ui/components/Tabs/Tabs.module.css",
