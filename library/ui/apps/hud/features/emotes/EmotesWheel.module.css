@@ -27,10 +27,13 @@
 }
 
 /* Each slot card positioned at its angle; content stays upright (EmoteSlot rotate). A slot that
-   holds an emote grows under the pointer; its thumbnail and rim are EmoteSlot's `highlighted`. */
+   holds an emote grows under the pointer; its thumbnail and rim are EmoteSlot's `highlighted`.
+   The box is the square around the tilted card, which overlaps the next cards: it takes no pointer
+   itself, the tilted card inside it does (EmoteSlot `.hit`), and its events reach this button. */
 .slotPos {
   position: absolute;
   transform: translate(-50%, -50%);
+  pointer-events: none;
   cursor: pointer;
   transition: transform var(--dur-hover) var(--ease-inout);
 }
