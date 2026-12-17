@@ -834,3 +834,21 @@ async fn committed_room_events_wake_once_and_dispatch_recovers_without_the_hint(
     .unwrap();
     assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
 }
+
+#[tokio::test]
+async fn room_hint_advances_a_pass_before_the_recovery_deadline() {
+    let Some(db) = OwnDatabase::create("room_goal_early").await else {
+        return;
+    };
+    let first = seed_room_goals(&db.pool).await;
+    let state = fixture_state(db.pool.clone(), true);
+    let jobs = Jobs::new().with_wake_pool(db.pool.clone());
+    rooms::spawn(&state, &jobs, None, |_, _, _| None);
+    assert_early_goal_pass(&jobs, async {
+        enqueue(&state, world("wake", "sid", WEEKLY_WORLD, first)).await;
+        while count(&db.pool, "SELECT count(*) FROM credits.goal_room_events WHERE event_id='wake' AND processed_at IS NOT NULL").await == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await;
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+}

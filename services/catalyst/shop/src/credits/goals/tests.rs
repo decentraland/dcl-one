@@ -1708,14 +1708,11 @@ async fn backlog_diagnostic_timeout_is_bounded_and_keeps_the_pool_usable() {
 
 mod room_goals;
 
-#[tokio::test]
-async fn photo_hint_advances_a_pass_before_the_recovery_deadline() {
-    let Some(db) = OwnDatabase::create("photo_goal_hint").await else {
-        return;
-    };
-    let state = trial_state(db.pool.clone());
-    let jobs = Jobs::new().with_wake_pool(db.pool.clone());
-    spawn_job(&state, &jobs);
+async fn assert_early_goal_pass(
+    jobs: &Jobs,
+    publish_and_verify: impl std::future::Future<Output = ()>,
+) {
+    assert_eq!(jobs.delivery_names().len(), 1);
     // Let the initial reconnect signal arrive before starting the dispatcher.
     tokio::time::timeout(Duration::from_secs(10), async {
         while !jobs
@@ -1734,13 +1731,27 @@ async fn photo_hint_advances_a_pass_before_the_recovery_deadline() {
         while jobs.delivery_reports()[0].passes == 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        publish_and_verify.await;
+    })
+    .await
+    .expect("the normal five-second timer cannot process this event in time");
+}
+
+#[tokio::test]
+async fn photo_hint_advances_a_pass_before_the_recovery_deadline() {
+    let Some(db) = OwnDatabase::create("photo_goal_hint").await else {
+        return;
+    };
+    let state = trial_state(db.pool.clone());
+    let jobs = Jobs::new().with_wake_pool(db.pool.clone());
+    spawn_job(&state, &jobs);
+    assert_early_goal_pass(&jobs, async {
         photo(&db.pool, OWNER).await;
         crate::jobs::hint(&db.pool, crate::shared::notifications::wake::PHOTO_TAKEN);
         while count(&db.pool, "SELECT count(*) FROM credits.photo_goal_receipts").await == 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
-    .await
-    .expect("the normal five-second timer cannot process this event in time");
+    .await;
     assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
 }
