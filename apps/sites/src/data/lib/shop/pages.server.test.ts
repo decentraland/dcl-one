@@ -7,7 +7,7 @@ import { REMOTE_FLAG, remoteFlagVariant } from "@dcl/one-ui/apps/shop/remote-fla
 import { resetDappsFlags } from "../feature-flags.server";
 import { serverShopApiMode } from "./mode";
 import { defaultShopSeo, type PrimedQuery } from "./pages";
-import { loadShopPage, readBodyThenWait, serverShopClient, SHOP_SSR_SHARE_MS, SHOP_SSR_STALE_MS } from "./pages.server";
+import { loadShopPage, readBodyThenWait, serverShopClient, SHOP_SSR_READ_MS, SHOP_SSR_SHARE_MS, SHOP_SSR_STALE_MS } from "./pages.server";
 import { LAND_NETWORKS } from "@shop/land/contracts";
 
 const C = "0xabc0000000000000000000000000000000000001";
@@ -305,7 +305,8 @@ describe("the item and collection documents' shared reads", () => {
     const before = remote.asked.length;
     expect((await collection()).data.seo.title).toBe("Sea Things");
     expect((await collection()).data.queries).toEqual([[["collection-meta", other], expect.anything(), now()]]);
-    expect(remote.asked.length - before).toBe(1);
+    // The collection and its card's picture, each once for both documents.
+    expect(remote.asked.slice(before).map((u) => u.split("?")[0]).sort()).toEqual(["/shop-api/v1/collections", "/shop-api/v1/items"]);
   });
 
   it("a miss is not served past its share, and a malformed item id is read for its document only", async () => {
@@ -554,6 +555,413 @@ describe("the other pages", () => {
     const { client } = node([]);
     const res = await loadShopPage("names", { request: request("/shop/names?x=1"), params: {}, client, now, env: { PUBLIC_CATALYST_URL: "https://example.org/" } });
     expect(res.data.seo.canonical).toBe("https://example.org/shop/names");
+  });
+});
+
+describe("the cards of the pages people share", () => {
+  const OUTFIT = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const LIST = "0f0e0d0c-0b0a-4908-8706-050403020100";
+  const HASH = "6".repeat(64);
+  const CREATOR = "0x1111111111111111111111111111111111111111";
+  const land = Object.values(LAND_NETWORKS)[0]!;
+  const nft = (over: object) => ({ id: "x", contractAddress: C, tokenId: "1", name: "", image: "", category: "wearable", network: "ETHEREUM", chainId: 1, owner: "0x2", data: {}, ...over });
+  const token = (contract: string, row: object) => {
+    const { client } = node([{ path: "/shop-api/v1/nfts", body: { data: [{ nft: nft({ contractAddress: contract, ...row }), order: null }], total: 1 } }]);
+    return loadShopPage("tokenDetail", { request: request(`/shop/token/${contract}/1`), params: { contractAddress: contract, tokenId: "1" }, client, now, env: {} });
+  };
+
+  it("an unnamed parcel's card names its coordinates, while the tab keeps the index's name", async () => {
+    const res = await token(land.land.toLowerCase(), { name: "Parcel", category: "parcel", image: "https://img.test/map.png", data: { parcel: { x: "-12", y: "40", description: null, estate: null } } });
+    expect(res.data.seo).toMatchObject({
+      title: "Parcel",
+      socialTitle: "Parcel -12,40",
+      description: "LAND parcel -12,40 in Decentraland's Genesis City.",
+      imageAlt: "Parcel -12,40",
+      noindex: true,
+    });
+  });
+
+  it("a named parcel keeps its name beside its coordinates", async () => {
+    const res = await token(land.land.toLowerCase(), { name: "My Plaza", category: "parcel", data: { parcel: { x: "3", y: "4" } } });
+    expect(res.data.seo.socialTitle).toBe("My Plaza (3,4)");
+    // No picture, so nothing to describe.
+    expect(res.data.seo.imageAlt).toBeUndefined();
+  });
+
+  it("a parcel whose row carries no usable coordinates keeps the card it had", async () => {
+    for (const parcel of [{}, { x: "", y: "" }, { x: "3", y: "" }, { x: " ", y: "4" }, { x: "3.5", y: "4" }, { x: "<b>", y: "4" }, { x: "1e3", y: "4" }, { x: 3, y: 4 }]) {
+      const res = await token(land.land.toLowerCase(), { name: "Parcel", category: "parcel", image: "https://img.test/map.png", data: { parcel } });
+      expect(res.data.seo.socialTitle).toBeUndefined();
+      expect(res.data.seo.description).toBe("Parcel in the Decentraland Shop.");
+      expect(res.data.seo.imageAlt).toBe("Parcel");
+    }
+  });
+
+  it("an Estate whose size is not a count of parcels keeps the card it had", async () => {
+    for (const size of [0, -1, 2.5]) {
+      const res = await token(land.estate.toLowerCase(), { name: "Odd", category: "estate", data: { estate: { size, parcels: [] } } });
+      expect(res.data.seo.description).toBe("Odd in the Decentraland Shop.");
+    }
+  });
+
+  it("an Estate says how many parcels it holds", async () => {
+    const one = await token(land.estate.toLowerCase(), { name: "Solo", category: "estate", data: { estate: { size: 1, parcels: [] } } });
+    expect(one.data.seo.description).toBe("Solo, an Estate of 1 parcel in Decentraland's Genesis City.");
+    const five = await token(land.estate.toLowerCase(), { name: "Example Estate", category: "estate", data: { estate: { size: 5, parcels: [] } } });
+    expect(five.data.seo.description).toBe("Example Estate, an Estate of 5 parcels in Decentraland's Genesis City.");
+    expect(five.data.seo.socialTitle).toBeUndefined();
+  });
+
+  it("a NAME reads as its full name and shows the shared image, having none of its own", async () => {
+    const res = await token(C, { name: "ExampleName", category: "ens", image: "", data: { ens: { subdomain: "ExampleName" } } });
+    expect(res.data.seo).toMatchObject({ title: "ExampleName", description: "ExampleName.dcl.eth, a Decentraland NAME.", noindex: false });
+    expect(res.data.seo.image).toBeUndefined();
+    expect(res.data.seo.imageAlt).toBeUndefined();
+  });
+
+  it("an item without a description of its own says what it is; one with a description keeps it", async () => {
+    const routes = (item: object): Route[] => [
+      { path: "/shop-api/v1/items", body: { data: [{ name: "Pirate Hat", thumbnail: "https://img.test/hat.png", rarity: "epic", category: "wearable", ...item }], total: 1 } },
+      { path: "/shop-api/v3/catalog/unified", body: { data: [], total: 0 } },
+      { path: "/shop-api/v1/collections", body: { data: [{ contractAddress: C, name: "Sea Things", creator: "0x1" }], total: 1 } },
+    ];
+    const load = (item: object) => loadShopPage("itemDetail", { request: request(`/shop/item/${C}/7`), params: { contractAddress: C, itemId: "7" }, client: node(routes(item)).client, now, env: {} });
+    expect((await load({})).data.seo).toMatchObject({ description: "Pirate Hat, an epic wearable from Sea Things in the Decentraland Shop.", imageAlt: "Pirate Hat" });
+    expect((await load({ rarity: "rare", category: "emote" })).data.seo.description).toBe("Pirate Hat, a rare emote from Sea Things in the Decentraland Shop.");
+    // A rarity or category the row does not carry is left out, never guessed.
+    expect((await load({ rarity: "<b>", category: "wearable" })).data.seo.description).toBe("Pirate Hat, a wearable from Sea Things in the Decentraland Shop.");
+    expect((await load({ rarity: "epic", category: undefined })).data.seo.description).toBe("Pirate Hat from Sea Things in the Decentraland Shop.");
+    expect((await load({ data: { wearable: { description: "A hat for pirates." } } })).data.seo.description).toBe("A hat for pirates.");
+  });
+
+  it("a collection's card shows its first item, and goes without a picture when that read fails or is empty", async () => {
+    const collections = { path: "/shop-api/v1/collections", body: { data: [{ contractAddress: C, name: "Sea Things", creator: "0x1" }], total: 1 } };
+    const load = (routes: Route[]) => loadShopPage("collection", { request: request(`/shop/collection/${C}`), params: { contractAddress: C }, client: node(routes).client, now, env: {} });
+    const withCover = await load([collections, { path: "/shop-api/v1/items", body: { data: [{ name: "Pirate Hat", thumbnail: "https://img.test/hat.png" }], total: 3 } }]);
+    expect(withCover.data.seo).toMatchObject({ title: "Sea Things", image: "https://img.test/hat.png", imageAlt: "Pirate Hat, from Sea Things" });
+    // The cover is the card's only: the page's own queries are what they were.
+    expect(own(withCover.data.queries).map(([key]) => key)).toEqual([["collection-meta", C]]);
+    for (const routes of [[collections], [collections, { path: "/shop-api/v1/items", body: { data: [], total: 0 } }], [collections, { path: "/shop-api/v1/items", status: 500, body: {} }], [collections, { path: "/shop-api/v1/items", body: { data: [{ name: "Pirate Hat", thumbnail: "javascript:alert(1)" }] } }]]) {
+      const res = await load(routes);
+      expect(res.status).toBe(200);
+      expect(res.data.seo.title).toBe("Sea Things");
+      expect(res.data.seo.image).toBeUndefined();
+      expect(res.data.seo.imageAlt).toBeUndefined();
+    }
+  });
+
+  /** `GET /v1/outfits/{id}` as the node answers a published outfit (shop/src/outfits/mod.rs `one`). */
+  const outfitRow = (over: object = {}) => ({
+    outfit: {
+      authorAddress: CREATOR, bodyShape: "female", createdAt: 1795806953419, gradientFrom: "#050505", gradientTo: "#3d3d3d", id: OUTFIT,
+      items: [{ contractAddress: C, itemId: "1" }, { contractAddress: C, itemId: "0" }, { contractAddress: C, itemId: "2" }],
+      name: "Night Garden", published: true, thumbnailHash: HASH, updatedAt: 1795806953419, ...over,
+    },
+  });
+  /** `GET /v1/lists/{id}` as the node serializes `ListOut` (shop/src/market/lists.rs): no `isDefaultList`. */
+  const listRow = (over: object = {}) => ({
+    ok: true,
+    data: {
+      id: LIST, name: "Summer fits", description: "Light\n\nand bright.", userAddress: "0x3333333333333333333333333333333333333333",
+      createdAt: 1782326697937, updatedAt: 1782326700000, isPrivate: false, previewOfItemIds: [`${C}-15`], itemsCount: 4, ...over,
+    },
+  });
+  /** A node whose answers the test swaps between documents, behind the server's own shared client. */
+  function liveNode(first: Route[]) {
+    let routes = first;
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      asked.push(url.pathname);
+      const hit = routes.find((r) => r.path === url.pathname);
+      return hit ? new Response(JSON.stringify(hit.body), { status: hit.status ?? 200 }) : new Response(JSON.stringify({ error: "not_found" }), { status: 404 });
+    });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    return { asked, answer: (next: Route[]) => (routes = next) };
+  }
+  const shared = { CATALYST_URL: "http://node.test" };
+  const outfitPath = `/shop-api/v1/outfits/${OUTFIT}`;
+  const listPath = `/shop-api/v1/lists/${LIST}`;
+  const loadOutfit = (id = OUTFIT, env: Record<string, string> = shared) => loadShopPage("outfitDetail", { request: request(`/shop/items/outfits/${id}`), params: { id }, now, env, flags: {} });
+  const loadList = (id = LIST) => loadShopPage("favoriteList", { request: request(`/shop/my-favorites/${id}`), params: { listId: id }, now, env: shared, flags: {} });
+
+  it("a published outfit is named, counted and pictured from this site's public address", async () => {
+    const { asked } = liveNode([{ path: outfitPath, body: outfitRow({ name: "  Night\n Garden " }) }]);
+    const res = await loadOutfit(OUTFIT, { ...shared, PUBLIC_CATALYST_URL: "https://example.org" });
+    expect(asked).toEqual([outfitPath]);
+    expect(res.status).toBe(200);
+    expect(res.data.queries).toEqual([]);
+    expect(res.data.seo).toMatchObject({
+      title: "Night Garden",
+      description: "Night Garden, an outfit of 3 items in the Decentraland Shop.",
+      image: `https://example.org/shop-api/v1/outfits/thumbnails/${HASH}`,
+      imageAlt: "Night Garden",
+      canonical: `https://example.org/shop/items/outfits/${OUTFIT}`,
+      noindex: false,
+    });
+    expect(res.data.seo.largeImage).toBeUndefined();
+  });
+
+  it("an outfit unpublished after a document showed it is gone from the very next document", async () => {
+    const node = liveNode([{ path: outfitPath, body: outfitRow() }]);
+    expect((await loadOutfit()).data.seo.title).toBe("Night Garden");
+    // The node answers an unpublished outfit with the 404 of an unknown one.
+    node.answer([]);
+    const after = await loadOutfit();
+    expect(after.data.seo).toEqual(defaultShopSeo("outfitDetail", `https://sites.test/shop/items/outfits/${OUTFIT}`));
+    expect(JSON.stringify(after.data)).not.toContain("Night Garden");
+    expect(JSON.stringify(after.data)).not.toContain(HASH);
+    // Each document asked the node for itself.
+    expect(node.asked).toEqual([outfitPath, outfitPath]);
+    // And back: published again shows at once too.
+    node.answer([{ path: outfitPath, body: outfitRow() }]);
+    expect((await loadOutfit()).data.seo.title).toBe("Night Garden");
+  });
+
+  it("an outfit keeps the default card when the answer is a draft, does not say it is published, names another outfit, is unnamed or fails", async () => {
+    const base = defaultShopSeo("outfitDetail", `https://sites.test/shop/items/outfits/${OUTFIT}`);
+    const node = liveNode([]);
+    for (const routes of [
+      [{ path: outfitPath, body: outfitRow({ published: false }) }],
+      [{ path: outfitPath, body: outfitRow({ published: undefined }) }],
+      [{ path: outfitPath, body: outfitRow({ id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" }) }],
+      [{ path: outfitPath, body: outfitRow({ name: "   " }) }],
+      [{ path: outfitPath, status: 404, body: { error: "not_found" } }],
+      [{ path: outfitPath, status: 500, body: {} }],
+      [{ path: outfitPath, body: {} }],
+    ] as Route[][]) {
+      node.answer(routes);
+      const res = await loadOutfit();
+      expect(res.status).toBe(200);
+      expect(res.data.seo).toEqual(base);
+    }
+  });
+
+  it("an outfit id in another case, or no id at all, is not asked for and never borrows the lowercase outfit's card", async () => {
+    const node = liveNode([{ path: outfitPath, body: outfitRow() }]);
+    expect((await loadOutfit()).data.seo.title).toBe("Night Garden");
+    const before = node.asked.length;
+    for (const id of [OUTFIT.toUpperCase(), "../../v1/lists", ""]) {
+      const res = await loadOutfit(id);
+      expect(res.data.seo.title).toBe("Outfit");
+      expect(res.data.seo.image).toBeUndefined();
+    }
+    expect(node.asked.length).toBe(before);
+  });
+
+  it("an outfit whose picture hash is not a hash is named without a picture", async () => {
+    liveNode([{ path: outfitPath, body: outfitRow({ thumbnailHash: "../../secret", items: [] }) }]);
+    const res = await loadOutfit();
+    expect(res.data.seo).toMatchObject({ title: "Night Garden", description: "Night Garden, an outfit in the Decentraland Shop." });
+    expect(res.data.seo.image).toBeUndefined();
+  });
+
+  it("an outfit read that does not answer in time leaves the default card and lets the document go", async () => {
+    vi.stubGlobal("fetch", (_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true })));
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const started = Date.now();
+    const res = await loadOutfit();
+    expect(Date.now() - started).toBeLessThan(SHOP_SSR_READ_MS + 1_000);
+    expect(res.status).toBe(200);
+    expect(res.data.seo.title).toBe("Outfit");
+  });
+
+  /** A node that never answers a request, and ends it when its signal does. */
+  const silent = (_input: RequestInfo | URL, init?: RequestInit) =>
+    new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true }));
+
+  it("a list read that does not answer in time leaves the default card and lets the document go", async () => {
+    vi.stubGlobal("fetch", silent);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const started = Date.now();
+    const res = await loadList();
+    const took = Date.now() - started;
+    expect(took).toBeGreaterThanOrEqual(SHOP_SSR_READ_MS - 100);
+    expect(took).toBeLessThan(SHOP_SSR_READ_MS + 1_000);
+    expect(res.status).toBe(200);
+    expect(res.data.seo).toEqual(defaultShopSeo("favoriteList"));
+  });
+
+  describe("with the flags read by the server too", () => {
+    const flagless = (id: string, page: "outfitDetail" | "favoriteList") =>
+      loadShopPage(page, { request: request("/shop/x"), params: { id, listId: id }, now, env: shared });
+    const fresh = () => {
+      resetDappsFlags();
+      onTestFinished(() => {
+        resetDappsFlags();
+        vi.unstubAllGlobals();
+      });
+    };
+
+    it("a card's read and the flags share one read's budget when neither answers, instead of waiting for one after the other", async () => {
+      for (const [page, id] of [["outfitDetail", OUTFIT], ["favoriteList", LIST]] as const) {
+        fresh();
+        vi.stubGlobal("fetch", silent);
+        const started = Date.now();
+        const res = await flagless(id, page);
+        const took = Date.now() - started;
+        // One budget (1.5 s), not the flags' and then the card's (3 s).
+        expect(took).toBeLessThan(SHOP_SSR_READ_MS + 1_000);
+        expect(res.status).toBe(200);
+        expect(res.data.seo.title).toBe(page === "outfitDetail" ? "Outfit" : "Favorites list");
+      }
+    });
+
+    it("a card the node answers at once is not lost to flags that never answer", async () => {
+      fresh();
+      vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+        const { pathname } = new URL(input instanceof Request ? input.url : String(input));
+        if (pathname === outfitPath) return Promise.resolve(Response.json(outfitRow()));
+        if (pathname === listPath) return Promise.resolve(Response.json(listRow()));
+        return silent(input, init);
+      });
+      expect((await flagless(OUTFIT, "outfitDetail")).data.seo.title).toBe("Night Garden");
+      resetDappsFlags();
+      expect((await flagless(LIST, "favoriteList")).data.seo.title).toBe("Summer fits");
+    });
+  });
+
+  it("a long name is cut by whole characters: no emoji, flag or accented letter is split", async () => {
+    const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}";
+    const flag = "\u{1F1E6}\u{1F1F7}";
+    const accented = "e\u0301";
+    const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    const node = liveNode([]);
+    for (const glyph of ["\u{1F600}", family, flag, accented]) {
+      // Whatever the offset, the cut lands inside a character for some of them.
+      for (const lead of ["", "a", "ab", "abc"]) {
+        node.answer([{ path: outfitPath, body: outfitRow({ name: lead + glyph.repeat(120) }) }]);
+        const { title } = (await loadOutfit()).data.seo;
+        expect(title.endsWith("…")).toBe(true);
+        expect(lone.test(title)).toBe(false);
+        const kept = title.slice(lead.length, -1);
+        expect(kept.length % glyph.length).toBe(0);
+        expect(kept).toBe(glyph.repeat(kept.length / glyph.length));
+        expect(lead.length + kept.length / glyph.length).toBe(79);
+      }
+    }
+    // Eighty characters that are more than eighty code units are not cut at all.
+    node.answer([{ path: outfitPath, body: outfitRow({ name: "\u{1F600}".repeat(80) }) }]);
+    expect((await loadOutfit()).data.seo.title).toBe("\u{1F600}".repeat(80));
+    node.answer([{ path: outfitPath, body: outfitRow({ name: "x".repeat(81) }) }]);
+    expect((await loadOutfit()).data.seo.title).toBe(`${"x".repeat(79)}…`);
+  });
+
+  it("a public favorites list, as the node answers it, is named and described and stays out of the index", async () => {
+    const node = liveNode([{ path: listPath, body: listRow() }]);
+    const res = await loadList();
+    expect(node.asked).toEqual([listPath]);
+    expect(res.data.seo).toMatchObject({ title: "Summer fits", description: "Light and bright.", noindex: true });
+    expect(res.data.seo.canonical).toBeUndefined();
+    expect(res.data.queries).toEqual([]);
+    node.answer([{ path: listPath, body: listRow({ description: null, itemsCount: 1 }) }]);
+    expect((await loadList()).data.seo.description).toBe("Summer fits, a list of 1 item in the Decentraland Shop.");
+    // The same list under an uppercase id (a uuid, compared without case by the node) is read by its lowercase id.
+    expect((await loadList(LIST.toUpperCase())).data.seo.title).toBe("Summer fits");
+    expect(node.asked.at(-1)).toBe(listPath);
+  });
+
+  it("a list made private after a document showed it is gone from the very next document", async () => {
+    const node = liveNode([{ path: listPath, body: listRow() }]);
+    expect((await loadList()).data.seo.title).toBe("Summer fits");
+    // The node answers anyone but the owner or a grantee with the 404 of an unknown list.
+    node.answer([{ path: listPath, status: 404, body: { ok: false, message: "The list was not found." } }]);
+    const hidden = await loadList();
+    expect(hidden.data.seo).toEqual(defaultShopSeo("favoriteList"));
+    expect(JSON.stringify(hidden.data)).not.toContain("Summer fits");
+    expect(JSON.stringify(hidden.data)).not.toContain("Light");
+    expect(node.asked).toEqual([listPath, listPath]);
+    // An answer that still carries the list but says it is private names nothing either.
+    node.answer([{ path: listPath, body: listRow({ isPrivate: true }) }]);
+    expect((await loadList()).data.seo).toEqual(defaultShopSeo("favoriteList"));
+    node.answer([{ path: listPath, body: listRow() }]);
+    expect((await loadList()).data.seo.title).toBe("Summer fits");
+  });
+
+  it("a list keeps the default card unless the answer is an ok envelope that says it is public and names this list", async () => {
+    const base = defaultShopSeo("favoriteList");
+    const node = liveNode([]);
+    for (const routes of [
+      [{ path: listPath, body: listRow({ isPrivate: undefined }) }],
+      [{ path: listPath, body: listRow({ isPrivate: "false" }) }],
+      [{ path: listPath, body: listRow({ id: "6a0e4b1e-0f6e-4c7a-9d2b-2f1c9a1a0001" }) }],
+      [{ path: listPath, body: listRow({ name: "" }) }],
+      // The list without its envelope is not the route's answer.
+      [{ path: listPath, body: listRow().data }],
+      [{ path: listPath, body: { ...listRow(), ok: false } }],
+      [{ path: listPath, status: 401, body: { ok: false, message: "Invalid Auth Chain" } }],
+      [{ path: listPath, status: 500, body: {} }],
+    ] as Route[][]) {
+      node.answer(routes);
+      const res = await loadList();
+      expect(res.status).toBe(200);
+      expect(res.data.seo).toEqual(base);
+    }
+  });
+
+  it("the default list, which the node answers to anyone, and a malformed id are never read", async () => {
+    const DEFAULT = "70ab6873-4a03-4eb2-b331-4b8be0e0b8af";
+    const node = liveNode([{ path: `/shop-api/v1/lists/${DEFAULT}`, body: listRow({ id: DEFAULT, name: "Favorites" }) }]);
+    for (const id of [DEFAULT, DEFAULT.toUpperCase(), "nope", ""]) expect((await loadList(id)).data.seo).toEqual(defaultShopSeo("favoriteList"));
+    expect(node.asked).toEqual([]);
+  });
+
+  it("a creator's page carries their profile name, and the default card without one", async () => {
+    const { asked, client } = node([]);
+    const load = (readProfileName: (address: string, signal: AbortSignal) => Promise<string | null>, address = CREATOR.toUpperCase().replace("0X", "0x")) =>
+      loadShopPage("creator", { request: request(`/shop/items/creator/${address}`), params: { address }, client, now, env: {}, readProfileName });
+    const read = vi.fn(async () => "  Aurora  ");
+    const named = await load(read);
+    expect(read).toHaveBeenCalledWith(CREATOR, expect.any(AbortSignal));
+    expect(named.data.seo).toMatchObject({
+      title: "Aurora",
+      description: "Wearables and emotes by Aurora in the Decentraland Shop.",
+      canonical: `https://sites.test/shop/items/creator/${CREATOR}`,
+      noindex: false,
+    });
+    for (const failing of [async () => null, async () => "", async () => Promise.reject(new Error("down"))]) {
+      const res = await load(failing);
+      expect(res.status).toBe(200);
+      expect(res.data.seo).toMatchObject({ title: "Creator", description: "The Decentraland Shop: wearables, emotes, NAMEs and LAND." });
+    }
+    const never = vi.fn(async () => "x");
+    await load(never, "not-an-address");
+    expect(never).not.toHaveBeenCalled();
+    expect(asked).toEqual([]);
+  });
+
+  it("without a reader of its own, a creator's name comes from the node's profile, and a profile named after its address has none", async () => {
+    const env = { CATALYST_URL: "http://node.test" };
+    const avatar = (address: string, name: string) => ({ avatars: [{ name, hasClaimedName: true, description: "", ethAddress: address }] });
+    const other = "0x2222222222222222222222222222222222222222";
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      asked.push(url.origin + url.pathname);
+      if (url.pathname === `/lambdas/profile/${CREATOR}`) return Response.json(avatar(CREATOR, "Ada"));
+      if (url.pathname === `/lambdas/profile/${other}`) return Response.json(avatar(other, other.toUpperCase().replace("0X", "0x")));
+      return new Response("{}", { status: 404 });
+    });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const load = (address: string) => loadShopPage("creator", { request: request(`/shop/items/creator/${address}`), params: { address }, now, env, flags: {} });
+    expect((await load(CREATOR)).data.seo.title).toBe("Ada");
+    expect(asked).toContain(`http://node.test/lambdas/profile/${CREATOR}`);
+    expect((await load(other)).data.seo.title).toBe("Creator");
+  });
+
+  it("the NAMEs page's card is titled for NAMEs while its tab keeps the page's own title", async () => {
+    const { client } = node([]);
+    const res = await loadShopPage("names", { request: request("/shop/names"), params: {}, client, now, env: {} });
+    expect(res.data.seo).toMatchObject({ title: "Browse Collectibles", socialTitle: "Decentraland NAMEs", noindex: false });
   });
 });
 
