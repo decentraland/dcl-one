@@ -55,12 +55,12 @@ const INCOMING_DATAGRAM_QUEUE: f64 = 1024.0;
 
 #[wasm_bindgen(module = "/src/pulse/datagram_reader.js")]
 extern "C" {
-    /// Calls `on_datagram` with each datagram until the session closes; see the JS for why the
-    /// loop is there.
+    /// Calls `on_datagram` with each datagram until the session closes or it returns false; see
+    /// the JS for why the loop is there.
     #[wasm_bindgen(js_name = readDatagrams, catch)]
     async fn read_each_datagram(
         reader: &ReadableStreamDefaultReader,
-        on_datagram: &Closure<dyn Fn(Uint8Array)>,
+        on_datagram: &Closure<dyn Fn(Uint8Array) -> bool>,
     ) -> Result<(), JsValue>;
 }
 
@@ -325,18 +325,24 @@ async fn read_stream(
 /// Read inbound datagrams. Server→client datagrams are bare `ServerMessage`s (no transport header —
 /// each already carries its own body sequence), so each chunk is forwarded as-is, stamped with
 /// its read (see `read_stream`). Everything the browser has queued is read in one turn of the event
-/// loop, so a client with long frames does not fall behind. The stop flag is not checked:
-/// once it is set, some task closes the session, which ends the read.
+/// loop, so a client with long frames does not fall behind. Once the stop flag is set, the next
+/// datagram ends the read and closes the session: the outbound pump notices the flag only between
+/// writes, so a stalled reliable write would otherwise keep the session open.
 async fn read_datagrams(
     reader: ReadableStreamDefaultReader,
     inbound: mpsc::Sender<PulseInbound>,
     stop: Arc<AtomicBool>,
     transport: Rc<WebTransport>,
 ) {
-    let on_datagram = Closure::<dyn Fn(Uint8Array)>::new(move |chunk: Uint8Array| {
+    let stopped = stop.clone();
+    let on_datagram = Closure::<dyn Fn(Uint8Array) -> bool>::new(move |chunk: Uint8Array| {
+        if stopped.load(Ordering::Relaxed) {
+            return false;
+        }
         let _ = inbound.try_send(PulseInbound::now(chunk.to_vec(), false));
+        true
     });
-    // Done or errored, the session is going away.
+    // Stopped, done or errored, the session is going away.
     let _ = read_each_datagram(&reader, &on_datagram).await;
 
     teardown(&stop, &transport);
