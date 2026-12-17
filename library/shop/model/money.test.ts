@@ -13,6 +13,7 @@ import {
   discountedMana,
   formatMana,
   formatManaPrice,
+  formatManaShort,
   formatUsd,
   manaForRemainder,
   manaFromUsdCents,
@@ -22,6 +23,8 @@ import {
   manaUsdRate,
   manaWei,
   parseManaInput,
+  parseTypedMana,
+  typedManaProblem,
   parseManaWei,
   splitLeg,
   usdCents,
@@ -176,12 +179,48 @@ describe("bounds and formatting", () => {
     }
   });
 
+  it("reads a MANA field on the way to an amount, and says what is wrong instead of guessing another one", () => {
+    expect(parseTypedMana("2.")).toBe(2n * 10n ** 18n);
+    expect(parseTypedMana(" .5 ")).toBe(5n * 10n ** 17n);
+    for (const amount of ["2.", ".5", "2.5", "1000"]) expect(typedManaProblem(amount), amount).toBeUndefined();
+    // Nothing is wrong yet with a zero on its way to "0.5".
+    for (const started of ["", "0", "0.", ".", "0.0"]) {
+      expect(parseTypedMana(started), started).toBeNull();
+      expect(typedManaProblem(started), started).toBeUndefined();
+    }
+    for (const refused of ["1,5", "1.000,50", "1,000", "1 000", "-1", "1e3", "0x1e", "2.5 MANA"]) {
+      expect(parseTypedMana(refused), refused).toBeNull();
+      expect(typedManaProblem(refused), refused).toBe("Enter a MANA amount, with a point for decimals, such as 2.5.");
+    }
+    expect(typedManaProblem("1.0000000000000000001")).toBe("MANA has up to 18 decimals.");
+    // The most a contract's amount holds, one wei more, and far more.
+    const [whole, fraction] = [U256_MAX / 10n ** 18n, String(U256_MAX % 10n ** 18n).padStart(18, "0")];
+    expect(parseTypedMana(`${whole}.${fraction}`)).toBe(U256_MAX);
+    const oneMore = `${whole}.${String((U256_MAX % 10n ** 18n) + 1n).padStart(18, "0")}`;
+    expect(oneMore).toMatch(/\.584007913129639936$/);
+    for (const over of [oneMore, `${whole + 1n}`, "9".repeat(80), `${"9".repeat(80)}.5`]) {
+      expect(parseTypedMana(over), over).toBeNull();
+      expect(typedManaProblem(over), over).toBe("This amount is too large.");
+    }
+  });
+
   it("MANA is shown in exact units", () => {
     expect(formatMana(manaWei(2_300n * 10n ** 15n))).toBe("2.3");
     expect(formatMana(manaWei(1n))).toBe("0.000000000000000001");
     expect(formatMana(manaFromWhole(4000), { group: true })).toBe("4,000");
     expect(formatMana(manaWei(6_799_999_999_999_999_999n))).toBe("6.799999999999999999");
     expect(formatUsd(c(12_345))).toBe("$123.45");
+  });
+
+  it("shortens a long MANA balance from 10,000, never rounding it up", () => {
+    const short = (cents: bigint) => formatManaShort(manaWei(cents * 10n ** 16n));
+    expect(short(7_121n)).toBe("71.21");
+    expect(short(999_999n)).toBe("9,999.99");
+    expect(short(1_000_000n)).toBe("10K");
+    expect(short(1_234_567n)).toBe("12.34K");
+    expect(short(99_999_999n)).toBe("999.99K");
+    expect(short(123_456_767n)).toBe("1.23M");
+    expect(short(219_999_999_999n)).toBe("2.19B");
   });
 
   it("a MANA price shows two decimals at most, rounded up", () => {

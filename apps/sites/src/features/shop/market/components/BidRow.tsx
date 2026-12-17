@@ -15,12 +15,13 @@ import { sameAddress } from "@shop/model/address";
 import { shopPath } from "@shop/route-pages";
 import type { Bid } from "@shop/market/lib/api";
 import { landChainId } from "@/data/lib/shop/land-chain";
+import { AccountName } from "../../components/AccountName";
 import { useEthereumByEmail } from "../ethereum/capability";
 import { bidPrice, cancelBid, isBidExpired, isBidTrade } from "../purchase/bids";
 import { archiveBid, unarchiveBid } from "../store/archivedBids";
 import { useCancelledOffers } from "../store/cancelledOffers";
 import { CancelEthereumOffer } from "./CancelEthereumOffer";
-import { formatDate, ManaAmount, manaNetworkOf, shortAddr, useShopProvider, useWrite, WriteStatus } from "./kit";
+import { formatDate, ManaAmount, manaNetworkOf, useShopProvider, useWrite, WriteStatus } from "./kit";
 
 export default function BidRow({ bid, viewer, archived = false }: { bid: Bid; viewer: string; archived?: boolean }) {
   const qc = useQueryClient();
@@ -49,7 +50,8 @@ export default function BidRow({ bid, viewer, archived = false }: { bid: Bid; vi
           {bid.tokenId ? `Token #${bid.tokenId}` : `Item ${bid.itemId}`}
         </Link>
         <span className="mk-row__sub">
-          {mine ? `To ${shortAddr(bid.seller)}` : `From ${shortAddr(bid.bidder)}`} · {expired ? "expired" : `until ${formatDate(bid.expiresAt)}`}
+          {mine ? "To " : "From "}
+          <AccountName address={mine ? bid.seller : bid.bidder} /> · {expired ? "expired" : `until ${formatDate(bid.expiresAt)}`}
         </span>
       </div>
       <div className="mk-row__price">{price === null ? "—" : <ManaAmount wei={price} network={manaNetworkOf(bid.chainId)} />}</div>

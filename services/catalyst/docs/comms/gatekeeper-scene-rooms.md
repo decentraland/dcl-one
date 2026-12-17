@@ -5,8 +5,7 @@ room, and the list of occupied scene rooms. The controller holds no LiveKit secr
 read LiveKit itself; the gatekeeper reads it and says so when it cannot. Ownership:
 [comms-crate.md](comms-crate.md). Proposed in this package; the owner accepts it at review.
 
-`GET /scene-participants` is unchanged: it still answers an empty room when LiveKit fails,
-because the presence archive reads it that way.
+`GET /scene-participants` is unchanged: it still answers an empty room when LiveKit fails.
 
 Explore's live counts (`CommsState::live_participants`) read only rooms one shared `ListRooms`
 lists, and are unknown when that listing or a listed room's read fails.

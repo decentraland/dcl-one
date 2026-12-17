@@ -49,7 +49,7 @@ pub async fn owner_sync(
     Signed(signer): Signed,
     Path(id): Path<String>,
 ) -> Result<Json<ApiData<Value>>, ApiError> {
-    let sync = access::sync_collection(&state, &signer, &id).await?;
+    let sync = access::sync_owner(&state, &signer, &id).await?;
     if sync.third_party() {
         return Err(
             ApiError::bad_request("Third party collections have no on-chain owner")

@@ -176,6 +176,27 @@
   grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 
+/* A LAND's rentals, inside a panel that is already the block. */
+.rentals {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--dcl-space-12);
+}
+
+/* A price and what it is for, kept together. */
+.priceFor {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.per {
+  color: var(--dcl-text-secondary);
+  font-size: var(--dcl-font-size-body-sm);
+  font-weight: 400;
+}
+
 /* The sale's accounts: the seller on desktop, "seller → buyer" on a phone. */
 .parties {
   gap: var(--dcl-space-4);
@@ -298,6 +319,12 @@
   }
 
   .row[data-kind="sale"] .parties {
+    min-width: 0;
+  }
+
+  /* Two long names give way together, so neither is left as its first letter. */
+  .row[data-kind="sale"] .parties > .mobileOnly:last-child {
+    display: flex;
     min-width: 0;
   }
 

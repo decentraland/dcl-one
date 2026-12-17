@@ -2103,7 +2103,9 @@ CREATE TABLE social.community_seen_nonces (
     expires_at bigint NOT NULL,
     CONSTRAINT community_seen_nonces_pkey PRIMARY KEY (signer, nonce)
 );
--- The `community-nonce-sweep` job: DELETE ... WHERE expires_at < $1.
+-- The `community-nonce-sweep` handler uses this index every five minutes to
+-- select expires_at < $1 oldest first, skipping locked rows. Each pass
+-- deletes up to 100 batches of 1,000. The primary key serves replay checks.
 CREATE INDEX community_seen_nonces_expires_idx ON social.community_seen_nonces (expires_at);
 
 -- The post bodies of the federation (POST /federation/communities/content):

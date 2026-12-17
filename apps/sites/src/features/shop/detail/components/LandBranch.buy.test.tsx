@@ -341,6 +341,20 @@ describe("an email account on a LAND for sale", () => {
     expect(await screen.findByTestId("ethereum-pay")).toHaveTextContent(`${BOUGHT} for ${PRICE} | This Estate | Estate | order-${BOUGHT} | ${JSON.stringify(parcels)}`);
   });
 
+  it("sells no Estate with no parcels and takes no offer on it, as the registry doesn't transfer one", async () => {
+    capability.on = true;
+    listing = "legacy order";
+    const { nft, order } = parcel(BOUGHT);
+    const estate = landNetwork(1).estate;
+    page({ nft: { ...nft, category: "estate", contractAddress: estate, name: "Dragon City", data: { estate: { size: 0, parcels: [], description: null } } }, order: { ...order, contractAddress: estate }, rental: null }, estate);
+    expect(await screen.findByTestId("land-price")).toBeTruthy();
+    expect(screen.queryByTestId("land-buy")).toBeNull();
+    expect(screen.getByTestId("make-offer")).toHaveAttribute("aria-disabled", "true");
+    const why = "This Estate has no parcels, so it can't be bought or receive offers.";
+    expect(screen.getByTestId("make-offer")).toHaveAccessibleDescription(why);
+    expect(screen.getByText(why, { selector: ".shop-landpdp__note" })).toBeInTheDocument();
+  });
+
   it.each([
     ["nothing else", null],
     ["a rental, which the page would otherwise start on", true],
