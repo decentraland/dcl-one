@@ -684,9 +684,6 @@ const ROWS: &[Row] = &[
         Is("false"),
         Is("true"),
     ),
-    // Forwarding local deploys upstream is the operator's call under every posture.
-    same("upstreams", "CONTENT_FORWARD_UPSTREAM_URL", ""),
-    same("upstreams", "WORLDS_FORWARD_UPSTREAM_URL", ""),
     // The asset-bundle function is the operator's call under every posture.
     same("upstreams", "ABGEN_LAMBDA_FUNCTION", ""),
     same("upstreams", "ABGEN_RESULT_CDN", ""),
@@ -994,26 +991,6 @@ pub fn check(config: &Config, env: &Lookup) -> anyhow::Result<()> {
     };
     if posture == Posture::Mirror {
         refuse_unfiltered_profiles(config, env)?;
-    }
-    if posture != Posture::Mirror {
-        let name = posture.name();
-        for (key, value) in [
-            (
-                "CONTENT_FORWARD_UPSTREAM_URL",
-                &config.writes.content_forward_upstream_url,
-            ),
-            (
-                "WORLDS_FORWARD_UPSTREAM_URL",
-                &config.worlds.worlds_forward_upstream_url,
-            ),
-        ] {
-            if Config::non_empty(value).is_some() {
-                anyhow::bail!(
-                    "{ENV}={name} is its own authority and forwards nothing upstream, but {key} is \
-                     set: use {ENV}=mirror to forward local deploys"
-                );
-            }
-        }
     }
     if posture != Posture::Mirror {
         refuse_followers(posture, env)?;

@@ -160,43 +160,6 @@ pub(super) fn worlds_comms_online(livekit: &shared::livekit::LiveKit) -> bool {
     livekit.configured && !livekit.client_url.is_empty()
 }
 
-/// The upstream forwarder of one lane when `var` names an upstream (a public
-/// http(s) base URL that is not this node), its job spawned; `None` when unset.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the forwarder wires the shared node handles"
-)]
-pub(super) fn forwarder(
-    var: &str,
-    url: Option<&str>,
-    lane: content::forward::Lane,
-    config: &Config,
-    pool: &sqlx::PgPool,
-    storage: &Arc<storage::Storage>,
-    self_hosts: &[String],
-    jobs: &Arc<jobs::Jobs>,
-) -> anyhow::Result<Option<Arc<content::forward::Forwarder>>> {
-    let Some(url) = url.map(str::trim).filter(|u| !u.is_empty()) else {
-        return Ok(None);
-    };
-    crate::shared::upstream::check_upstream(var, url, self_hosts)?;
-    content::forward::check_target(var, url).map_err(anyhow::Error::msg)?;
-    let forwarder = Arc::new(content::forward::Forwarder::new(
-        pool.clone(),
-        storage.clone(),
-        content::forward::client().context("building the forwarding HTTP client")?,
-        lane,
-        url,
-        content::forward::Retry::new(
-            config.writes.forward_max_attempts,
-            config.writes.forward_retry_base_secs,
-        ),
-    ));
-    forwarder.spawn(jobs);
-    tracing::info!(var, lane = lane.job, "forwarding local deploys upstream");
-    Ok(Some(forwarder))
-}
-
 /// The asset-bundle converter `POST /reprocess-ab` hands world scenes to: the
 /// abgen runtime at `ABGEN_ADMIN_URL`, which must be a loopback address (the
 /// operator console's rule). Unset, the route answers 500.
@@ -331,17 +294,7 @@ pub(super) async fn worlds_states(
             ))),
             &config.worlds.builder_url,
         ))
-        .with_converter(reprocess_converter(config, http_client)?)
-        .with_forwarder(forwarder(
-            "WORLDS_FORWARD_UPSTREAM_URL",
-            config.worlds.worlds_forward_upstream_url.as_deref(),
-            worlds::core::forwarding::LANE,
-            config,
-            pool,
-            storage,
-            &content::own_hosts(config),
-            jobs,
-        )?),
+        .with_converter(reprocess_converter(config, http_client)?),
     );
     core.spawn_jobs(jobs);
 

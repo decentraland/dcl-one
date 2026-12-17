@@ -1791,14 +1791,6 @@ fn startup_refuses_the_contradictions() {
     assert!(err.contains("no peer to sync from"), "{err}");
     let err = refused(&[db, (ENV, "island"), ("SYNC_ENABLED", "true")]);
     assert!(err.contains("syncs from no peer"), "{err}");
-    let err = refused(&[
-        db,
-        (ENV, "journey"),
-        ("WORLDS_FORWARD_UPSTREAM_URL", "https://worlds.example.org"),
-    ]);
-    assert!(err.contains("WORLDS_FORWARD_UPSTREAM_URL"), "{err}");
-
-    // A write switch alone opens its plane; a forward URL is a mirror's choice.
     let ok = |pairs: &[(&str, &str)]| {
         let c = parsed(pairs);
         let map = env(pairs);
@@ -1810,12 +1802,6 @@ fn startup_refuses_the_contradictions() {
         (ENV, "mirror"),
         ("CONTENT_WRITES_ENABLED", "true"),
         ("OPS_WRITES_ENABLED", "true"),
-    ])
-    .unwrap();
-    ok(&[
-        db,
-        (ENV, "mirror"),
-        ("CONTENT_FORWARD_UPSTREAM_URL", "https://peer.example.org"),
     ])
     .unwrap();
 }

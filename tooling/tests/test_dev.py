@@ -997,15 +997,13 @@ class DevTest(unittest.TestCase):
     def test_runtime_does_not_inherit_operator_configuration(self):
         with patch.dict(os.environ, {'DATABASE_URL': 'postgresql://production.invalid/db',
                                     'NODE_POSTURE': 'mirror', 'SYNC_ENABLED': 'true',
-                                    'STRIPE_SECRET_KEY': 'not-a-real-key', 'ENCRYPTION_KEY_FILE': '/unused',
-                                    'CONTENT_FORWARD_UPSTREAM_URL': 'https://production.invalid'}):
+                                    'STRIPE_SECRET_KEY': 'not-a-real-key', 'ENCRYPTION_KEY_FILE': '/unused'}):
             env = dev.runtime_env(self.config)
         self.assertEqual(env['DATABASE_URL'], dev.database_url(self.config))
         self.assertEqual(env['CATALYST_DATABASE_URL'], env['DATABASE_URL'])
         self.assertEqual(env['NODE_POSTURE'], 'journey')
         self.assertNotIn('STRIPE_SECRET_KEY', env)
         self.assertNotIn('ENCRYPTION_KEY_FILE', env)
-        self.assertEqual(env['CONTENT_FORWARD_UPSTREAM_URL'], '')
         self.assertEqual(env['SYNC_ENABLED'], 'false')
 
     def test_runtime_takes_only_the_public_sign_in_ids_from_the_shell(self):

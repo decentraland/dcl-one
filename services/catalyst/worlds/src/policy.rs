@@ -1897,6 +1897,19 @@ impl Policy {
 /// each answered by the inherent method of the same name.
 #[async_trait::async_trait]
 impl crate::comms::interfaces::AccessPolicy for Policy {
+    async fn block_candidates(
+        &self,
+        wallets: &[String],
+    ) -> Result<Vec<String>, AuthorityNotEstablished> {
+        sqlx::query_scalar(
+            "SELECT wallet FROM worlds.blocked_wallets WHERE wallet = ANY($1::text[])",
+        )
+        .bind(wallets)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| store_unavailable("worlds.blocked_wallets", &e))
+    }
+
     async fn access_type(
         &self,
         world: &WorldName,

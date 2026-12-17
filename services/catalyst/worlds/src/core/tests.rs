@@ -23,7 +23,6 @@ use crate::auth::hash_bytes_v1;
 use crate::chain_index::ChainIndex;
 use crate::chain_index::graph::test_support::{Names, index_with_names};
 use crate::comms::world_identity::{Parcel, ParcelSet, SceneId, WorldName};
-use crate::content::forward;
 use crate::policy::{Deploy, Permission, PersonalWorldsPolicy, Policy};
 use crate::rooms;
 use crate::shared::identity::Address;
@@ -67,9 +66,8 @@ async fn wait_for_lock(pool: &PgPool, blocker: i32, count: i64) {
 /// personal world in the shared scratch database, so a route test that
 /// leaves one behind would fail `policy::tests`; the cap and the personal
 /// owner rule are covered there.
-/// `forward_to`: the publishes are queued for that (loopback) upstream.
-async fn fixture_with(personal: PersonalWorldsPolicy, forward_to: Option<&str>) -> Option<Fixture> {
-    fixture_full(personal, forward_to, None, test_settings()).await
+async fn fixture_with(personal: PersonalWorldsPolicy) -> Option<Fixture> {
+    fixture_full(personal, None, test_settings()).await
 }
 
 fn test_settings() -> Settings {
@@ -82,7 +80,6 @@ async fn fixture_with_access_caps(wallets: u32, communities: u32) -> Option<Fixt
     fixture_full(
         PersonalWorldsPolicy::disabled(),
         None,
-        None,
         test_settings().with_access_caps(wallets, communities),
     )
     .await
@@ -93,7 +90,6 @@ async fn fixture_with_ens(ens_cap: i64) -> Option<(Fixture, crate::ens::test_sup
     let (resolver, ens) = crate::ens::test_support::resolver().await;
     let f = fixture_full(
         PersonalWorldsPolicy::disabled(),
-        None,
         Some((resolver, ens_cap)),
         test_settings(),
     )
@@ -107,12 +103,11 @@ static GC_RUNS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn fixture_full(
     personal: PersonalWorldsPolicy,
-    forward_to: Option<&str>,
     ens: Option<(Arc<crate::ens::EnsResolver>, i64)>,
     settings: Settings,
 ) -> Option<Fixture> {
     let pool = crate::db::scratch::pool(8).await?;
-    Some(fixture_on_pool(pool, personal, forward_to, ens, settings, "").await)
+    Some(fixture_on_pool(pool, personal, ens, settings, "").await)
 }
 
 /// A fixture on its own scratch database whose name deny list blocks
@@ -123,7 +118,6 @@ async fn fixture_blocking(blocked_world_names: &str) -> Option<Fixture> {
         fixture_on_pool(
             pool,
             PersonalWorldsPolicy::disabled(),
-            None,
             None,
             test_settings(),
             blocked_world_names,
@@ -137,21 +131,11 @@ async fn fixture_blocking(blocked_world_names: &str) -> Option<Fixture> {
 async fn fixture_on_pool(
     pool: PgPool,
     personal: PersonalWorldsPolicy,
-    forward_to: Option<&str>,
     ens: Option<(Arc<crate::ens::EnsResolver>, i64)>,
     settings: Settings,
     blocked_world_names: &str,
 ) -> Fixture {
-    fixture_with_names(
-        pool,
-        personal,
-        forward_to,
-        ens,
-        settings,
-        blocked_world_names,
-        None,
-    )
-    .await
+    fixture_with_names(pool, personal, ens, settings, blocked_world_names, None).await
 }
 
 /// [`fixture_on_pool`] whose policy reads its DCL NAMEs from `name_source`
@@ -159,7 +143,6 @@ async fn fixture_on_pool(
 async fn fixture_with_names(
     pool: PgPool,
     personal: PersonalWorldsPolicy,
-    forward_to: Option<&str>,
     ens: Option<(Arc<crate::ens::EnsResolver>, i64)>,
     settings: Settings,
     blocked_world_names: &str,
@@ -183,15 +166,6 @@ async fn fixture_with_names(
     if let Some((resolver, cap)) = ens {
         policy = policy.with_ens(Some(resolver), cap);
     }
-    let forwarder = forward_to.map(|target| {
-        forward::test_support::forwarder(
-            pool.clone(),
-            storage.clone(),
-            super::forwarding::LANE,
-            target,
-            3,
-        )
-    });
     let allowance = Arc::new(super::quota::test_support::FixedAllowance::default());
     let social = Arc::new(crate::comms::interfaces::test_support::StubDirectory::default());
     let state = Arc::new(
@@ -202,7 +176,6 @@ async fn fixture_with_names(
             settings,
             None,
         )
-        .with_forwarder(forwarder)
         .with_allowance(allowance.clone())
         .with_notices(super::notices::Notices::new(
             Some(social.clone()),
@@ -223,7 +196,7 @@ async fn fixture_with_names(
 }
 
 async fn fixture() -> Option<Fixture> {
-    fixture_with(PersonalWorldsPolicy::disabled(), None).await
+    fixture_with(PersonalWorldsPolicy::disabled()).await
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -576,7 +549,6 @@ async fn deploy(
             parcels: &parcels(footprint),
             size: 1,
             replacement,
-            forward_to: None,
             quota: None,
             name_check: None,
         },
@@ -2250,7 +2222,6 @@ async fn thumbnail_publication_reuses_one_connection_and_propagates_authority_fa
         database.pool.clone(),
         PersonalWorldsPolicy::disabled(),
         None,
-        None,
         test_settings(),
         "",
     )
@@ -2299,7 +2270,6 @@ async fn thumbnail_publication_reuses_one_connection_and_propagates_authority_fa
         .await
         .unwrap(),
         PersonalWorldsPolicy::disabled(),
-        None,
         None,
         test_settings(),
         "",
@@ -3754,7 +3724,6 @@ async fn a_community_closure_rechecks_livekit_when_its_queue_insert_fails() {
         let f = fixture_on_pool(
             pool,
             PersonalWorldsPolicy::disabled(),
-            None,
             None,
             test_settings(),
             "",
@@ -5499,424 +5468,31 @@ async fn owner_gated_permission_routes_verify_the_bare_path_through_the_gateway_
     assert_eq!(perms["permissions"]["streaming"]["wallets"], json!([]));
 }
 
-/// A worlds upstream applies the last publish it receives, so a world's rows
-/// go one at a time: while one is being sent, no other row of that world is
-/// claimed, for half the upstream's window at most. A worker whose lease
-/// another process took claims and sends nothing.
 #[tokio::test]
-async fn a_worlds_rows_wait_for_a_send_in_flight_and_a_superseded_worker_claims_nothing() {
-    use tokio_util::sync::CancellationToken;
-
-    let upstream = forward::test_support::FakeUpstream::start("").await;
-    let Some(f) = fixture_with(PersonalWorldsPolicy::disabled(), Some(&upstream.base)).await else {
-        return;
-    };
-    let forwarder = f.state.forwarder.clone().unwrap();
+async fn local_publication_never_queues_a_forward_or_allows_retry() {
+    let Some(f) = fixture().await else { return };
     let world = world_name();
     let owner = Wallet::random();
     f.names.set(&owner.address, world.label());
-    let first = deployment(&owner, &world, "First", "0,0", &["0,0"]).await;
-    post_entity(&f.app, &first, 200).await;
-    let second = deployment(&owner, &world, "Second", "1,0", &["1,0"]).await;
-    post_entity(&f.app, &second, 200).await;
-    let statuses = async || -> Vec<(String, i32)> {
-        sqlx::query_as(
-            "SELECT status, attempts FROM worlds.forward_outbox WHERE entity_id = ANY($1) ORDER BY id",
-        )
-        .bind(vec![first.entity_id.clone(), second.entity_id.clone()])
-        .fetch_all(&f.pool)
-        .await
-        .unwrap()
-    };
-    let cancel = CancellationToken::new();
-
-    // Another worker is sending the first row.
-    sqlx::query(
-        "UPDATE worlds.forward_outbox SET status = 'sending', attempts = 1, \
-             next_attempt_at = timezone('UTC', now()) + interval '5 minutes' WHERE entity_id = $1",
-    )
-    .bind(&first.entity_id)
-    .execute(&f.pool)
-    .await
-    .unwrap();
-    assert_eq!(forwarder.run_pass(&cancel).await.unwrap().total(), 0);
-    assert!(upstream.posts().is_empty(), "the world's next row waits");
-    assert_eq!(
-        statuses().await,
-        vec![("sending".to_string(), 1), ("queued".to_string(), 0)]
-    );
-
-    // That worker died with its claim, which still has minutes to run. Past
-    // half the upstream's window the world's next publish no longer waits
-    // for it: waiting out the claim would leave it too old to be accepted.
-    sqlx::query(
-        "UPDATE worlds.forward_outbox SET updated_at = timezone('UTC', now()) - $2 * interval '1 millisecond' \
-         WHERE entity_id = $1",
-    )
-    .bind(&first.entity_id)
-    .bind(super::forwarding::LANE.in_flight_block_ms() + 1000)
-    .execute(&f.pool)
-    .await
-    .unwrap();
-    let report = forwarder.run_pass(&cancel).await.unwrap();
-    assert_eq!((report.accepted, report.total()), (1, 1));
-    assert_eq!(
-        statuses().await,
-        vec![("sending".to_string(), 1), ("accepted".to_string(), 1)]
-    );
-    assert_eq!(upstream.posts().len(), 1);
-
-    // The dead worker's claim ran out: its row is due again.
-    sqlx::query(
-        "UPDATE worlds.forward_outbox SET next_attempt_at = timezone('UTC', now()) - interval '1 second' \
-         WHERE entity_id = $1",
-    )
-    .bind(&first.entity_id)
-    .execute(&f.pool)
-    .await
-    .unwrap();
-
-    // A worker whose lease moved claims nothing and sends nothing.
-    let namespace = format!("test-{}", uuid::Uuid::new_v4().simple());
-    let leases = Arc::new(crate::jobs::Leases::new(
-        f.pool.clone(),
-        crate::jobs::LeaseSettings {
-            namespace: namespace.clone(),
-            ..Default::default()
-        },
-    ));
-    let held = leases.try_acquire("worlds-forward").await.unwrap().unwrap();
-    sqlx::query("UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE namespace = $1")
-        .bind(&namespace)
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    let stale = forwarder
-        .run_pass_fenced(&cancel, Some(held.fence()))
-        .await
-        .unwrap();
-    assert_eq!(stale.total(), 0);
-    assert_eq!(upstream.posts().len(), 1, "nothing more was sent");
-    assert_eq!(
-        statuses().await,
-        vec![("sending".to_string(), 1), ("accepted".to_string(), 1)],
-        "the row was not claimed"
-    );
-    held.release().await;
-
-    // The fenced claim dropped its transaction rather than rolling it back:
-    // sqlx sends that ROLLBACK as the connection returns to the pool, so the
-    // row it locked stays locked a moment longer, and a claim, which skips
-    // locked rows, would pass it over until then. Wait for the lock to go.
-    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        let mut probe = f.pool.begin().await.unwrap();
-        let read = sqlx::query(
-            "SELECT 1 FROM worlds.forward_outbox WHERE entity_id = $1 FOR UPDATE NOWAIT",
-        )
-        .bind(&first.entity_id)
-        .fetch_optional(&mut *probe)
-        .await;
-        probe.rollback().await.unwrap();
-        match read {
-            Ok(_) => break,
-            Err(e) if e.as_database_error().and_then(|d| d.code()).as_deref() == Some("55P03") => {
-                assert!(
-                    tokio::time::Instant::now() < until,
-                    "the fenced claim's row lock outlived 5 s"
-                );
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-            Err(e) => panic!("probing the first row's lock: {e}"),
-        }
-    }
-    let report = forwarder.run_pass(&cancel).await.unwrap();
-    assert_eq!((report.accepted, report.total()), (1, 1));
-    let mut sent = Vec::new();
-    for post in &upstream.posts() {
-        sent.push(forward::test_support::parse(post).await.fields["entityId"].clone());
-    }
-    assert_eq!(
-        sent,
-        vec![second.entity_id.clone(), first.entity_id.clone()],
-        "each once: the second while the first was held, then the first"
-    );
-}
-
-/// A local publish is queued in its transaction and sent, unchanged, to the
-/// upstream's `POST /entities` with only the files it lacks; a scene
-/// replaced before its send is superseded, never sent (the upstream applies
-/// the last publish it receives); a refused publish is never queued.
-#[tokio::test]
-async fn local_publishes_are_forwarded_unchanged_and_replaced_ones_superseded() {
-    use crate::auth::{AuthChain, verify::verify_auth_chain_async};
-    use crate::content::create_entity::extract_auth_chain_from_fields;
-    use tokio_util::sync::CancellationToken;
-
-    let upstream = forward::test_support::FakeUpstream::start("").await;
-    let Some(f) = fixture_with(PersonalWorldsPolicy::disabled(), Some(&upstream.base)).await else {
-        return;
-    };
-    let forwarder = f.state.forwarder.clone().unwrap();
-    let world = world_name();
-    let owner = Wallet::random();
-    let stranger = Wallet::random();
-    f.names.set(&owner.address, world.label());
-
-    let refused = deployment(&stranger, &world, "Stranger", "0,0", &["0,0"]).await;
-    let (status, _) = hit(
-        &f.app,
-        Case::new("post", "/entities").body(refused.body.clone(), &refused.content_type),
-    )
-    .await;
-    assert_ne!(status, StatusCode::OK);
-    let first = deployment(&owner, &world, "First", "0,0", &["0,0"]).await;
-    post_entity(&f.app, &first, 200).await;
-    let second = deployment(&owner, &world, "Second", "0,0", &["0,0"]).await;
-    post_entity(&f.app, &second, 200).await;
-    let other = deployment(&owner, &world, "Other", "1,0", &["1,0"]).await;
-    upstream.hold(&other.thumb_hash);
-    post_entity(&f.app, &other, 200).await;
-
-    let ids = [
-        refused.entity_id.clone(),
-        first.entity_id.clone(),
-        second.entity_id.clone(),
-        other.entity_id.clone(),
-    ];
-    let queued: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT entity_id, world_name, status FROM worlds.forward_outbox WHERE entity_id = ANY($1) ORDER BY id",
-    )
-    .bind(&ids[..])
-    .fetch_all(&f.pool)
-    .await
-    .unwrap();
-    let key = world.key().to_string();
-    assert_eq!(
-        queued,
-        [&first, &second, &other]
-            .iter()
-            .map(|d| (d.entity_id.clone(), key.clone(), "queued".to_string()))
-            .collect::<Vec<_>>()
-    );
-
-    let report = forwarder.run_pass(&CancellationToken::new()).await.unwrap();
-    assert_eq!(
-        (report.accepted, report.superseded, report.total()),
-        (2, 1, 3)
-    );
-
-    let posts = upstream.posts();
-    assert_eq!(posts.len(), 2);
-    for (post, d, lacking) in [(&posts[0], &second, true), (&posts[1], &other, false)] {
-        assert_eq!(post.content_length, Some(post.body.len() as u64));
-        let form = forward::test_support::parse(post).await;
-        assert_eq!(form.fields["entityId"], d.entity_id);
-        let sent: AuthChain = serde_json::from_value(
-            extract_auth_chain_from_fields(&form.fields)
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap();
-        verify_auth_chain_async(&sent, &d.entity_id, None, None)
-            .await
-            .expect("the forwarded chain signs the forwarded entity");
-        let stored: Value = sqlx::query_scalar(
-            "SELECT deployment_auth_chain FROM worlds.world_scenes WHERE entity_id = $1",
-        )
-        .bind(&d.entity_id)
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
-        let stored: AuthChain = serde_json::from_value(stored).unwrap();
-        assert_eq!(sent.len(), stored.len());
-        for (sent, stored) in sent.iter().zip(&stored) {
-            assert_eq!(
-                (&sent.link_type, &sent.payload),
-                (&stored.link_type, &stored.payload)
-            );
-            assert_eq!(
-                sent.signature.as_deref().unwrap_or_default(),
-                stored.signature.as_deref().unwrap_or_default()
-            );
-        }
-        let entity = f.storage.retrieve(&d.entity_id).await.unwrap().unwrap();
-        assert_eq!(
-            hash_bytes_v1(&entity),
-            d.entity_id,
-            "the client's entity bytes"
-        );
-        let mut expected = vec![(d.entity_id.clone(), entity)];
-        if lacking {
-            let thumb = f.storage.retrieve(&d.thumb_hash).await.unwrap().unwrap();
-            expected.push((d.thumb_hash.clone(), thumb));
-        }
-        assert_eq!(form.files, expected);
-    }
-
-    let record = expect(
-        &f.app,
-        Case::new("get", format!("/admin/forwarding/{}", first.entity_id)).bearer(ADMIN_TOKEN),
-        200,
-    )
-    .await;
-    assert_eq!(record["status"], json!("superseded"));
-    assert_eq!(record["worldName"], json!(key));
-    assert_eq!(record["target"], json!(upstream.base));
-    expect(
-        &f.app,
-        Case::new("get", format!("/admin/forwarding/{}", first.entity_id)),
-        401,
-    )
-    .await;
-    expect(
-        &f.app,
-        Case::new("get", format!("/admin/forwarding/{}", refused.entity_id)).bearer(ADMIN_TOKEN),
-        404,
-    )
-    .await;
-    // Paged from just past each row, the newest accepted record is that
-    // one, whatever other tests queue on the shared database meanwhile.
-    for entity_id in [&second.entity_id, &other.entity_id] {
-        let id: i64 =
-            sqlx::query_scalar("SELECT id FROM worlds.forward_outbox WHERE entity_id = $1")
-                .bind(entity_id)
-                .fetch_one(&f.pool)
-                .await
-                .unwrap();
-        let page = expect(
-            &f.app,
-            Case::new(
-                "get",
-                format!(
-                    "/admin/forwarding?status=accepted&before={}&limit=1",
-                    id + 1
-                ),
-            )
-            .bearer(ADMIN_TOKEN),
-            200,
-        )
-        .await;
-        assert_eq!(page["forwards"].as_array().unwrap().len(), 1, "{page}");
-        assert_eq!(page["forwards"][0]["entityId"], json!(entity_id));
-    }
-    expect(
-        &f.app,
-        Case::new("get", "/admin/forwarding?status=bogus").bearer(ADMIN_TOKEN),
-        400,
-    )
-    .await;
-
-    // A re-publish of an accepted scene is a fresh record, queued again.
-    sqlx::query("DELETE FROM worlds.world_scenes WHERE entity_id = $1")
-        .bind(&other.entity_id)
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    post_entity(&f.app, &other, 200).await;
-    let again: (String, i32) =
-        sqlx::query_as("SELECT status, attempts FROM worlds.forward_outbox WHERE entity_id = $1")
-            .bind(&other.entity_id)
-            .fetch_one(&f.pool)
-            .await
-            .unwrap();
-    assert_eq!(again, ("queued".to_string(), 0));
-
-    // The upstream refuses it; the operator requeues it once the cause is
-    // fixed. A superseded record is not requeued: the scene is gone here.
-    upstream.answer(400, "refused upstream");
-    let report = forwarder.run_pass(&CancellationToken::new()).await.unwrap();
-    assert_eq!((report.rejected, report.total()), (1, 1));
-    let retry = format!("/admin/forwarding/{}/retry", other.entity_id);
-    expect(&f.app, Case::new("post", retry.clone()), 401).await;
-    let record = expect(&f.app, Case::new("post", retry).bearer(ADMIN_TOKEN), 200).await;
-    assert_eq!(
-        (&record["status"], &record["attempts"], &record["worldName"]),
-        (&json!("queued"), &json!(0), &json!(key))
-    );
-    let report = forwarder.run_pass(&CancellationToken::new()).await.unwrap();
-    assert_eq!((report.accepted, report.total()), (1, 1));
-    expect(
-        &f.app,
-        Case::new(
-            "post",
-            format!("/admin/forwarding/{}/retry", first.entity_id),
-        )
-        .bearer(ADMIN_TOKEN),
-        409,
-    )
-    .await;
-    expect(
-        &f.app,
-        Case::new(
-            "post",
-            format!("/admin/forwarding/{}/retry", refused.entity_id),
-        )
-        .bearer(ADMIN_TOKEN),
-        404,
-    )
-    .await;
-
-    sqlx::query("DELETE FROM worlds.forward_outbox WHERE entity_id = ANY($1)")
-        .bind(&ids[..])
-        .execute(&f.pool)
-        .await
-        .unwrap();
-}
-
-/// A publish the mirror took over before its send (the scene row now has a
-/// `mirror_source`) is no longer this node's: superseded, never sent. The
-/// requeue route answers 503 while no upstream is named, and the lane keeps
-/// a worlds server's window (`DEPLOYMENT_TTL`, five minutes).
-#[tokio::test]
-async fn a_publish_mirrored_over_before_its_send_is_superseded() {
-    use tokio_util::sync::CancellationToken;
-
-    assert_eq!(
-        (
-            super::forwarding::LANE.max_age_ms,
-            super::forwarding::LANE.max_ahead_ms
-        ),
-        (5 * 60_000, 15 * 60_000)
-    );
-    let upstream = forward::test_support::FakeUpstream::start("").await;
-    let Some(f) = fixture_with(PersonalWorldsPolicy::disabled(), Some(&upstream.base)).await else {
-        return;
-    };
-    let forwarder = f.state.forwarder.clone().unwrap();
-    let world = world_name();
-    let owner = Wallet::random();
-    f.names.set(&owner.address, world.label());
-    let d = deployment(&owner, &world, "Mirrored", "0,0", &["0,0"]).await;
+    let d = deployment(&owner, &world, "Local", "0,0", &["0,0"]).await;
     post_entity(&f.app, &d, 200).await;
-    sqlx::query(
-        "UPDATE worlds.world_scenes SET mirror_source = 'https://mirror.example' WHERE entity_id = $1",
-    )
-    .bind(&d.entity_id)
-    .execute(&f.pool)
-    .await
-    .unwrap();
-
-    let report = forwarder.run_pass(&CancellationToken::new()).await.unwrap();
-    assert_eq!((report.superseded, report.total()), (1, 1));
-    assert!(upstream.posts().is_empty() && upstream.probed().is_empty());
-    let record = expect(
-        &f.app,
-        Case::new("get", format!("/admin/forwarding/{}", d.entity_id)).bearer(ADMIN_TOKEN),
-        200,
-    )
-    .await;
-    assert_eq!(record["status"], json!("superseded"));
-
-    let off = fixture().await.unwrap();
+    let record = format!("/admin/forwarding/{}", d.entity_id);
+    expect(&f.app, Case::new("get", &record).bearer(ADMIN_TOKEN), 404).await;
+    sqlx::query("INSERT INTO worlds.forward_outbox (entity_id, world_name, target, status) VALUES ($1, 'legacy.dcl.eth', 'https://example.org', 'queued')")
+        .bind(&d.entity_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
     expect(
-        &off.app,
-        Case::new("post", format!("/admin/forwarding/{}/retry", d.entity_id)).bearer(ADMIN_TOKEN),
+        &f.app,
+        Case::new("post", format!("{record}/retry")).bearer(ADMIN_TOKEN),
         503,
     )
     .await;
-
-    sqlx::query("DELETE FROM worlds.forward_outbox WHERE entity_id = $1")
+    let old = expect(&f.app, Case::new("get", record).bearer(ADMIN_TOKEN), 200).await;
+    assert_eq!(old["status"], "queued");
+    assert_eq!(old["nextAttemptAt"], serde_json::Value::Null);
+    sqlx::query("DELETE FROM worlds.forward_outbox WHERE entity_id=$1")
         .bind(&d.entity_id)
         .execute(&f.pool)
         .await
@@ -7303,7 +6879,6 @@ async fn active_entities_skip_a_blocked_world_name() {
         f.pool.clone(),
         PersonalWorldsPolicy::disabled(),
         None,
-        None,
         test_settings(),
         &format!(" , {} ", blocked.display().to_uppercase()),
     )
@@ -7353,7 +6928,6 @@ async fn configured_world_names_are_hidden_from_the_world_reads() {
     let blocking = fixture_on_pool(
         f.pool.clone(),
         PersonalWorldsPolicy::disabled(),
-        None,
         None,
         test_settings(),
         &configured,
@@ -7461,7 +7035,6 @@ async fn configured_world_names_are_invalid_on_the_permission_routes() {
     let blocking = fixture_on_pool(
         f.pool.clone(),
         PersonalWorldsPolicy::disabled(),
-        None,
         None,
         test_settings(),
         &format!(" , {} ", world.display().to_uppercase()),
@@ -8298,7 +7871,7 @@ async fn a_publish_past_the_upload_slots_gets_the_byte_budget_503() {
     settings.upload_limits.max_concurrent_uploads = 1;
     // The slot counter is process-wide: other tests' uploads only make the shed more certain.
     let _held = super::upload_limits::try_acquire_upload_slot(u64::MAX).expect("a slot");
-    let Some(f) = fixture_full(PersonalWorldsPolicy::disabled(), None, None, settings).await else {
+    let Some(f) = fixture_full(PersonalWorldsPolicy::disabled(), None, settings).await else {
         return;
     };
     let world = world_name();
@@ -8409,7 +7982,6 @@ async fn a_deploy_reusing_a_blob_the_collector_removed_is_deferred_under_the_sto
                     parcels: &parcels(&["0,0"]),
                     size: 1,
                     replacement: &Deploy::Owner,
-                    forward_to: None,
                     quota: None,
                     name_check: None,
                 },
@@ -8882,7 +8454,6 @@ async fn unlimited_quota_skips_the_catalogue_only_while_there_are_no_blocks() {
         database.pool.clone(),
         PersonalWorldsPolicy::disabled(),
         None,
-        None,
         test_settings(),
         "",
     )
@@ -9224,7 +8795,6 @@ async fn concurrent_first_publishes_by_different_holders_report_the_replaced_own
                     parcels: &parcels(&[base]),
                     size: 1,
                     replacement: &Deploy::Owner,
-                    forward_to: None,
                     quota: None,
                     name_check: None,
                 },
@@ -9841,7 +9411,6 @@ async fn concurrent_publishes_cannot_overrun_the_allowance_together() {
                     parcels: &parcels(&["0,0"]),
                     size: 100,
                     replacement: &Deploy::Owner,
-                    forward_to: None,
                     quota: Some(&charge),
                     name_check: None,
                 },

@@ -1,4 +1,4 @@
-//! The LiveKit participant removal the `/ws` connector's ban sweep performs, over this state's
+//! The LiveKit participant removal the `/ws` connector performs on a ban, over this state's
 //! credentials and RoomService client: the gatekeeper is the one holder of the LiveKit secret, and
 //! it mints every island token itself (`cluster::gateway::island`). LiveKit not configured, or the
 //! `devkey`/`devsecret` placeholder on either credential, evicts nobody.
