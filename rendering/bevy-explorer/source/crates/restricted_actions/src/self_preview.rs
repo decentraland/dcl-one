@@ -8,7 +8,11 @@ mod builder;
 use bevy::prelude::*;
 use bevy_console::ConsoleCommand;
 use builder::PreviewCollections;
-use collectibles::{emotes::EmoteUrn, wearables::WearableUrn};
+use collectibles::{
+    emotes::EmoteUrn,
+    wearables::{Wearable, WearableUrn},
+    Collectibles,
+};
 use common::self_preview::SelfPreview;
 use comms::profile::{outfits::OutfitsState, CurrentUserProfile};
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
@@ -66,9 +70,13 @@ impl Plugin for SelfPreviewPlugin {
                                 .and(resource_changed::<HudFullscreen>),
                         )
                         .after(track_explorer_ui),
-                    builder::set_preview_collection,
-                    builder::drive_grants,
-                    builder::answer_thumbnails,
+                    // a headless server shows no collectibles, so it registers no draft and signs nothing
+                    (
+                        builder::set_preview_collection,
+                        builder::drive_grants,
+                        builder::answer_thumbnails,
+                    )
+                        .run_if(resource_exists::<Collectibles<Wearable>>),
                 ),
             );
     }
