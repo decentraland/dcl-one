@@ -20,8 +20,9 @@ use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, PostParams};
 
 use crate::assignment::{
-    ANNOTATION_ENGINE_IMAGE, ANNOTATION_FAILED_AT, ANNOTATION_ROOM_EMPTY_SINCE,
-    ANNOTATION_SCENE_HOST_SANDBOX, ANNOTATION_SUPERVISOR_IMAGE, Assignment,
+    ANNOTATION_DO_NOT_DISRUPT, ANNOTATION_ENGINE_IMAGE, ANNOTATION_FAILED_AT,
+    ANNOTATION_ROOM_EMPTY_SINCE, ANNOTATION_SCENE_HOST_SANDBOX, ANNOTATION_SUPERVISOR_IMAGE,
+    Assignment,
 };
 use crate::config::Cli;
 use crate::content::{default_genesis_about, realm_of_about};
@@ -352,8 +353,10 @@ impl PodTemplate {
             },
         ];
         let mut annotations = assignment.annotations();
-        // During a node drain, let the controller stop the scene when its room empties.
-        annotations.insert("karpenter.sh/do-not-disrupt".into(), "true".into());
+        // This blocks Karpenter consolidation. Drift can still start when the NodeClaim
+        // has a terminationGracePeriod. During a drain, the controller can stop an empty
+        // room as usual, and Karpenter can delete the pod to meet the node deadline.
+        annotations.insert(ANNOTATION_DO_NOT_DISRUPT.into(), "true".into());
         if let Some(mode) = self.scene_host_sandbox {
             annotations.insert(ANNOTATION_SCENE_HOST_SANDBOX.into(), mode.into());
         }
@@ -738,7 +741,7 @@ mod tests {
     fn scene_pods_request_protection_from_karpenter_eviction() {
         let pod = template().pod(&assignment());
         assert_eq!(
-            pod.metadata.annotations.unwrap()["karpenter.sh/do-not-disrupt"],
+            pod.metadata.annotations.unwrap()[ANNOTATION_DO_NOT_DISRUPT],
             "true"
         );
     }

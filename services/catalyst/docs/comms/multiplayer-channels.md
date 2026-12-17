@@ -45,10 +45,10 @@ Annotations (all strings):
 | `multiplayer.decentraland.org/base-parcel` | `x,y` | supervisor (telemetry), collector |
 | `multiplayer.decentraland.org/parcels` | the scene's parcels, `x,y` joined by `;`: where the server holds it (Genesis `pointers`, or the world scene entry's `parcels`), never the metadata's list | controller (grant scope) |
 | `multiplayer.decentraland.org/execution-id` | UUID, new for every pod | supervisor, collector |
-| `karpenter.sh/do-not-disrupt` | `"true"` from pod creation until deletion | Karpenter (defers eviction during a drain up to the node termination deadline) |
 | `multiplayer.decentraland.org/room-empty-since` | RFC 3339 time the room emptied, absent while occupied | controller (stop deadline) |
 | `multiplayer.decentraland.org/engine-image` | the engine image, the full digest-pinned reference, written at creation, never patched | controller (credentials image check) |
 | `multiplayer.decentraland.org/supervisor-image` | the supervisor image, the full digest-pinned reference, written at creation, never patched | controller (credentials image check) |
+| `karpenter.sh/do-not-disrupt` | `"true"` from pod creation until deletion | Karpenter (blocks consolidation and defers eviction within any configured NodeClaim termination deadline) |
 | `multiplayer.decentraland.org/logged-restarts` | engine and supervisor restart counts as two decimal integers separated by a comma | controller (claim a restart summary across replicas) |
 | `multiplayer.decentraland.org/failed-at` | RFC 3339 time, in milliseconds, the controller found the pod failed or stuck; added once, never changed, absent on a healthy pod | controller (failure cooldown, credentials refusal) |
 
