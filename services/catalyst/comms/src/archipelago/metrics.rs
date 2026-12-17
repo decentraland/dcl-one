@@ -2,7 +2,6 @@
 use super::AppState;
 use dcl_metrics::{CounterFamily, Descriptor, GaugeFamily};
 use serde::Serialize;
-use std::time::Duration;
 
 const UPTIME_SECONDS: GaugeFamily<0> = GaugeFamily::new(
     "dcl_connector_uptime_seconds",
@@ -106,7 +105,7 @@ pub const FAMILIES: &[Descriptor] = &[
     ISLAND_CHANGED_DROPPED_CLOSE.descriptor,
 ];
 
-pub(super) fn record_diagnostics(state: &AppState) {
+pub(crate) fn record_diagnostics(state: &AppState) {
     let snapshot = health(state);
     UPTIME_SECONDS
         .handle([])
@@ -149,20 +148,6 @@ pub(super) fn record_diagnostics(state: &AppState) {
         .handle([])
         .absolute(state.feed.dropped_close_count());
 }
-/// Emit the same snapshot as the public JSON diagnostics on the process recorder.
-/// Sampling runs independently of Prometheus scrape timing.
-pub(super) fn start_metrics(state: &AppState, jobs: &crate::jobs::Jobs) {
-    let state = state.clone();
-    jobs.spawn_periodic(
-        "archipelago-metrics",
-        crate::jobs::PeriodicCfg::every(Duration::from_secs(15)),
-        move |_| {
-            record_diagnostics(&state);
-            std::future::ready(Ok(()))
-        },
-    );
-}
-
 /// The feed counters are appended, never reordered: the byte-exact shape assertions upstream
 /// parity keeps are written against the first four fields.
 #[derive(Serialize)]

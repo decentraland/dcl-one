@@ -168,12 +168,11 @@ pub async fn build_state_for_role(
     Ok(state)
 }
 
-/// Record feed metrics everywhere and watch connected-wallet bans on the primary.
+/// Watch connected-wallet bans on the primary.
 pub fn spawn_jobs(state: &AppState, jobs: &Jobs) {
     if state.primary {
         state.enforcement.spawn_jobs(jobs);
     }
-    metrics::start_metrics(state, jobs);
 }
 
 /// Routes for the shared root, complete Stats host, and distinct connector host.
@@ -331,7 +330,7 @@ pub(crate) mod test_support {
         Arc::new(comms_state(lazy_pool()))
     }
 
-    pub(super) fn lazy_pool() -> PgPool {
+    pub(crate) fn lazy_pool() -> PgPool {
         PgPoolOptions::new()
             .max_connections(1)
             .acquire_timeout(Duration::from_millis(500))
@@ -391,7 +390,7 @@ mod tests {
             let report = jobs.report();
             let registered = |name: &str| report.iter().any(|job| job.name == name);
             assert!(registered("archipelago-feed"));
-            assert!(registered("archipelago-metrics"));
+            assert!(!registered("archipelago-metrics"));
             assert!(!registered("archipelago-ban-sweep"));
             assert_eq!(
                 jobs.cache_reports()

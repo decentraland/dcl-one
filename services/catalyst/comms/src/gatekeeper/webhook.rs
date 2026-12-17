@@ -587,15 +587,6 @@ pub(super) fn spawn_recovery(state: &SharedState, jobs: &crate::jobs::Jobs) {
             async move { pass.await.map(drop) }
         });
     }
-    let pool = state.pool.clone();
-    jobs.spawn_periodic(
-        "comms-webhook-budget-sample",
-        cadence.clone(),
-        move |_ctx| {
-            let pool = pool.clone();
-            async move { Ok(durable::sample_budget(&pool).await?) }
-        },
-    );
     let state = state.clone();
     jobs.spawn_periodic(
         "comms-webhook-recovery",

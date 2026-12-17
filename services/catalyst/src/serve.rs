@@ -303,7 +303,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     config.validate_serve_messaging()?;
     config.node.init_tracing();
     let sync_status = Arc::new(content::SyncStatus::default());
-    install_metrics(&config.node.serve_metrics_bind, sync_status.clone())?;
+    let samples = install_metrics(&config.node.serve_metrics_bind, sync_status.clone())?;
     shop::market::lambdas_metrics::record_build_info(&config.commit_hash().unwrap_or_default());
     tracing::info!("{}", catalyst_config::posture::startup_line(&config));
     if let Some(line) = catalyst_config::posture::subgraph_fallbacks_line(&config) {
@@ -1357,6 +1357,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     )
     .await?;
 
+    samples
+        .get_or_init(|| comms::metrics::ServeSample::new(&comms_stage.archipelago, pool.clone()));
     match about_comms {
         Some(about) => {
             about.attach_core(comms_stage.archipelago.statistics.clone());

@@ -4,6 +4,11 @@
 The ownership boundary is the [root AGENTS.md "Ownership → comms" bullet](../../../../AGENTS.md#ownership);
 this file adds modules, interfaces and channel contracts. Decisions, findings and acceptance evidence live in the task report; use the [record workflow](README.md).
 
+The serve exporter calls `comms::metrics::ServeSample` on each metrics scrape once the connector is ready.
+Connector counters are local to that replica. The shared LiveKit webhook budget gets at most one query
+per replica every five seconds, bounded to 500 ms. Check sample success before interpreting counts.
+Recovery and compaction continue if scraping stops.
+
 For the C# responsibility map and Rust ownership/threading migration instructions, read the
 [Pulse to Rust migration guide](pulse-rust-migration.md). Its proposed worker structure is
 separate from the current runtime described here.
