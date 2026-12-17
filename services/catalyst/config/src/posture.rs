@@ -319,22 +319,14 @@ const ROWS: &[Row] = &[
     // Independent of CONTENT_WRITES_ENABLED: local deploys are never pruned.
     mirrored("sync", "CONTENT_HISTORY_PRUNE_ENABLED"),
     mirrored("mirrors", "EXPLORER_MIRRORS_ENABLED"),
-    mirrored("mirrors", "PLACES_MIRROR_UPSTREAM"),
+    same("mirrors", "PLACES_MIRROR_UPSTREAM", "false"),
     mirrored("mirrors", "EVENTS_MIRROR_UPSTREAM"),
-    mirrored("mirrors", "WORLDS_MIRROR_UPSTREAM"),
+    same("mirrors", "WORLDS_MIRROR_UPSTREAM", "false"),
     mirrored("mirrors", "WORLDS_CONTENT_MIRROR_ENABLED"),
     mirrored("mirrors", "WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS"),
     mirrored("mirrors", "COMMUNITIES_MIRROR_UPSTREAM"),
-    upstream(
-        "mirrors",
-        "PLACES_UPSTREAM_URL",
-        "https://places.decentraland.org",
-    ),
-    upstream(
-        "mirrors",
-        "WORLDS_UPSTREAM_URL",
-        "https://places.decentraland.org",
-    ),
+    same("mirrors", "PLACES_UPSTREAM_URL", ""),
+    same("mirrors", "WORLDS_UPSTREAM_URL", ""),
     upstream(
         "mirrors",
         "EVENTS_UPSTREAM_URL",
@@ -425,11 +417,7 @@ const ROWS: &[Row] = &[
         "DISPOSABLE_EMAIL_DOMAINS_URL",
         "https://raw.githubusercontent.com/disposable-email-domains/disposable-email-domains/main/disposable_email_blocklist.conf",
     ),
-    upstream(
-        "mirrors",
-        "WORLD_MANIFEST_UPSTREAM_URL",
-        "https://places-dcf8abb.s3.amazonaws.com/WorldManifest.json",
-    ),
+    same("mirrors", "WORLD_MANIFEST_UPSTREAM_URL", ""),
     upstream(
         "mirrors",
         "TRADES_SYNC_UPSTREAM_URL",
@@ -1272,19 +1260,26 @@ fn refuse_unwalkable_polygon(config: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The follower switches, in table order: the keys island and journey
-/// refuse switched on.
+/// The follower switches that island and journey refuse switched on.
 pub fn followers() -> impl Iterator<Item = &'static str> {
     ROWS.iter()
         .filter(|row| follows(row))
         .map(|row| row.key)
         .chain(COMPUTED_FOLLOWERS.iter().copied())
+        .chain(OPT_IN_FOLLOWERS.iter().copied())
 }
 
 /// Follower switches whose mirror value is computed (on unless something
 /// else fills their data) rather than a plain `true`: island and journey
 /// refuse them switched on all the same.
 const COMPUTED_FOLLOWERS: &[&str] = &["MARKETPLACE_MIRRORS_ENABLED"];
+
+/// External followers whose mirror default is off.
+const OPT_IN_FOLLOWERS: &[&str] = &[
+    "PLACES_MIRROR_UPSTREAM",
+    "WORLDS_MIRROR_UPSTREAM",
+    "MARKETPLACE_MANA_TRANSFERS_INDEX_ENABLED",
+];
 
 /// A follower switch: on under mirror, off under island and journey.
 fn follows(row: &Row) -> bool {
@@ -1303,16 +1298,9 @@ pub fn switched_on(value: &str) -> bool {
 }
 
 /// Island and journey read from no Decentraland or third-party host: every
-/// follower switch of the table stays off (`deploy/check-topology.sh` refuses
-/// the same on an island), and the MANA transfer walk and the worlds
-/// federation's peer polling with them.
+/// follower switch stays off, as does the worlds federation's peer polling.
 fn refuse_followers(posture: Posture, env: &Lookup) -> anyhow::Result<()> {
-    let on: Vec<&str> = ROWS
-        .iter()
-        .filter(|row| follows(row))
-        .map(|row| row.key)
-        .chain(COMPUTED_FOLLOWERS.iter().copied())
-        .chain(["MARKETPLACE_MANA_TRANSFERS_INDEX_ENABLED"])
+    let on: Vec<&str> = followers()
         .filter(|key| env(key).is_some_and(|v| switched_on(&v)))
         .collect();
     if !on.is_empty() {
