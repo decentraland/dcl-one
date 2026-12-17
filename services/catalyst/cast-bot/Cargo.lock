@@ -144,6 +144,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "futures-util",
+ "libc",
  "livekit",
  "livekit-api",
  "serde",

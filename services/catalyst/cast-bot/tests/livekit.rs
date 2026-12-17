@@ -14,6 +14,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use futures_util::StreamExt;
 use livekit::prelude::*;
+use livekit::webrtc::audio_stream::native::NativeAudioStream;
 use livekit::webrtc::video_stream::native::NativeVideoStream;
 use livekit_api::access_token::{AccessToken, VideoGrants};
 use serde_json::{Value, json};
@@ -159,6 +160,30 @@ async fn until<T>(
     })
     .await
     .expect("viewer sees it in time")
+}
+
+async fn both_tracks_muted(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<RoomEvent>,
+    identity: &str,
+) {
+    let mut video = false;
+    let mut audio = false;
+    until(events, |event| {
+        if let RoomEvent::TrackMuted {
+            publication,
+            participant,
+        } = event
+            && participant.identity().to_string() == identity
+        {
+            match publication.name().as_str() {
+                "presentation-video" => video = true,
+                "presentation-audio" => audio = true,
+                _ => {}
+            }
+        }
+        (audio && video).then_some(())
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -324,27 +349,34 @@ async fn the_bot_publishes_slides_and_carries_data_both_ways() {
         bot.command(json!({"type":"mediaResume"})).await["type"],
         "ack"
     );
-    let mut has_audio = false;
-    let mut has_video = false;
+    let mut audio = None;
+    let mut video = None;
     until(&mut events, |event| {
         if let RoomEvent::TrackSubscribed {
             publication,
             participant,
+            track,
             ..
         } = event
             && participant.identity().to_string() == identity
         {
             match publication.name().as_str() {
                 "presentation-video" => {
-                    has_video = publication.source() == TrackSource::Screenshare
+                    assert_eq!(publication.source(), TrackSource::Screenshare);
+                    if let RemoteTrack::Video(track) = track {
+                        video = Some(NativeVideoStream::new(track.rtc_track()));
+                    }
                 }
                 "presentation-audio" => {
-                    has_audio = publication.source() == TrackSource::ScreenshareAudio
+                    assert_eq!(publication.source(), TrackSource::ScreenshareAudio);
+                    if let RemoteTrack::Audio(track) = track {
+                        audio = Some(NativeAudioStream::new(track.rtc_track(), 48_000, 1));
+                    }
                 }
                 _ => {}
             }
         }
-        (has_audio && has_video).then_some(())
+        (audio.is_some() && video.is_some()).then_some(())
     })
     .await;
     // The viewer never switches its chosen track. The blue movie differs
@@ -363,24 +395,29 @@ async fn the_bot_publishes_slides_and_carries_data_both_ways() {
         .expect("expected frame on original track");
     }
     see_frame(&mut original, true).await;
+    see_frame(&mut video.unwrap(), true).await;
+    let mut audio = audio.unwrap();
+    tokio::time::timeout(WAIT, async {
+        while let Some(frame) = audio.next().await {
+            if frame.data.iter().any(|sample| sample.unsigned_abs() > 100) {
+                return;
+            }
+        }
+        panic!("audio track closed");
+    })
+    .await
+    .expect("expected decoded tone");
     let ended = bot.answer().await;
     assert_eq!(
         ended,
         json!({"type":"mediaEnded","id":play["id"],"ok":true})
     );
     see_frame(&mut original, false).await;
-    until(&mut events, |event| match event {
-        RoomEvent::TrackMuted {
-            publication,
-            participant,
-        } if publication.name() == "presentation-video"
-            && participant.identity().to_string() == identity =>
-        {
-            Some(())
-        }
-        _ => None,
-    })
-    .await;
+    both_tracks_muted(&mut events, identity).await;
+    // The node may already have sent controls while EOF was in flight.
+    for control in ["mediaPause", "mediaResume"] {
+        assert_eq!(bot.command(json!({"type": control})).await["type"], "ack");
+    }
     assert_eq!(
         bot.command(json!({"type":"mediaStop"})).await["type"],
         "ack"
@@ -411,18 +448,7 @@ async fn the_bot_publishes_slides_and_carries_data_both_ways() {
         "ack"
     );
     see_frame(&mut original, false).await;
-    until(&mut events, |event| match event {
-        RoomEvent::TrackMuted {
-            publication,
-            participant,
-        } if publication.name() == "presentation-video"
-            && participant.identity().to_string() == identity =>
-        {
-            Some(())
-        }
-        _ => None,
-    })
-    .await;
+    both_tracks_muted(&mut events, identity).await;
     assert_eq!(
         bot.command(json!({"type":"mediaResume"})).await["type"],
         "error"

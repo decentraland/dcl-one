@@ -2,6 +2,7 @@
 //! receives an anonymous regular file as fd 0 so a MOV can seek to its
 //! trailer. No URL, path, credentials or environment from the deck reach it.
 use std::io::Seek;
+use std::os::fd::AsRawFd;
 use std::process::Stdio;
 
 use anyhow::{Context, Result, ensure};
@@ -15,6 +16,7 @@ use livekit::webrtc::video_source::native::NativeVideoSource;
 use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::net::unix::pipe::Receiver;
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
 use tokio::time::{Duration, Instant, timeout};
@@ -32,6 +34,7 @@ struct Tracks {
     video: NativeVideoSource,
     track: LocalVideoTrack,
     audio: NativeAudioSource,
+    audio_track: LocalAudioTrack,
 }
 
 impl Tracks {
@@ -71,7 +74,7 @@ impl Tracks {
         );
         if let Err(error) = local
             .publish_track(
-                LocalTrack::Audio(audio_track),
+                LocalTrack::Audio(audio_track.clone()),
                 TrackPublishOptions {
                     source: TrackSource::ScreenshareAudio,
                     stream: "presentation-video".into(),
@@ -83,7 +86,9 @@ impl Tracks {
             let _ = local.unpublish_track(&published.sid()).await;
             return Err(error.into());
         }
+        audio_track.mute();
         Ok(Self {
+            audio_track,
             video,
             audio,
             track,
@@ -91,13 +96,21 @@ impl Tracks {
     }
 }
 
-fn input(name: &str, file: std::fs::File) -> Command {
+fn input(name: &str, file: std::fs::File) -> Result<Command> {
     let path = std::env::var_os(if name == "ffmpeg" {
         "CAST_FFMPEG_BIN"
     } else {
         "CAST_FFPROBE_BIN"
     })
-    .unwrap_or_else(|| name.into());
+    .map(std::path::PathBuf::from)
+    .or_else(|| {
+        // Resolve tools in the development shell before clearing the child
+        // environment. The deployed bot receives absolute paths.
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|dir| dir.join(name))
+            .find(|file| file.is_file())
+    })
+    .with_context(|| format!("missing {name} binary"))?;
     let mut cmd = Command::new(path);
     cmd.kill_on_drop(true)
         .env_clear()
@@ -118,12 +131,17 @@ fn input(name: &str, file: std::fs::File) -> Command {
             "-analyzeduration",
             "5000000",
         ]);
-    cmd
+    Ok(cmd)
 }
 
-async fn decoder(mut file: std::fs::File) -> Result<Child> {
+struct Decoder {
+    child: Child,
+    audio: Option<Receiver>,
+}
+
+async fn decoder(mut file: std::fs::File) -> Result<Decoder> {
     file.rewind()?;
-    let check = input("ffprobe", file.try_clone()?)
+    let check = input("ffprobe", file.try_clone()?)?
         .args([
             "-select_streams",
             "a:0",
@@ -140,7 +158,7 @@ async fn decoder(mut file: std::fs::File) -> Result<Child> {
         .await?;
     ensure!(check.status.success(), "unsupported media");
     file.rewind()?;
-    let mut cmd = input("ffmpeg", file);
+    let mut cmd = input("ffmpeg", file)?;
     let fit = format!(
         "fps=25,scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2"
     );
@@ -168,13 +186,41 @@ async fn decoder(mut file: std::fs::File) -> Result<Child> {
         "rawvideo",
         "pipe:1",
     ]);
-    // No log messages at quiet level. The second pipe carries only raw PCM.
-    if !check.stdout.is_empty() {
-        cmd.stderr(Stdio::piped()).args([
-            "-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "s16le", "pipe:2",
+    // Keep stderr separate so decoder diagnostics cannot corrupt the PCM stream.
+    let audio = if check.stdout.is_empty() {
+        None
+    } else {
+        let (reader, writer) = std::io::pipe()?;
+        let fd = writer.as_raw_fd();
+        ensure!(fd > 2, "audio pipe collides with standard I/O");
+        cmd.args([
+            "-map",
+            "0:a:0",
+            "-ac",
+            "1",
+            "-ar",
+            "48000",
+            "-f",
+            "s16le",
+            &format!("pipe:{fd}"),
         ]);
-    }
-    Ok(cmd.spawn()?)
+        // SAFETY: only the child clears close-on-exec on its own pipe end.
+        // The closure owns the writer through spawn and only uses async-signal-safe
+        // fcntl and errno. No descriptor is made inheritable in the parent.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::fcntl(writer.as_raw_fd(), libc::F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        Some(Receiver::from_owned_fd(reader.into())?)
+    };
+    Ok(Decoder {
+        child: cmd.spawn()?,
+        audio,
+    })
 }
 
 async fn packet(reader: &mut (impl AsyncRead + Unpin), bytes: &mut [u8]) -> Result<bool> {
@@ -191,14 +237,21 @@ async fn watchdog(
     mut paused: watch::Receiver<bool>,
     progress: &tokio::sync::Notify,
     stall: Duration,
+    mut remaining: Duration,
 ) -> Result<()> {
     loop {
+        let start = Instant::now();
         let running = !*paused.borrow_and_update();
         tokio::select! {
             biased;
             change=paused.changed()=>change?,
+            _=tokio::time::sleep(remaining), if running=>anyhow::bail!("media runtime exceeded"),
             _=progress.notified()=>{},
             _=tokio::time::sleep(stall), if running=>anyhow::bail!("media decoder stalled"),
+        }
+        if running {
+            remaining = remaining.saturating_sub(start.elapsed());
+            ensure!(!remaining.is_zero(), "media runtime exceeded");
         }
     }
 }
@@ -220,6 +273,7 @@ async fn pace(paused: &mut watch::Receiver<bool>, due: &mut Instant, step: Durat
 struct Mirror {
     slides: Video,
     track: LocalVideoTrack,
+    audio_track: LocalAudioTrack,
 }
 
 impl Drop for Mirror {
@@ -231,25 +285,30 @@ impl Drop for Mirror {
             .clip = None;
         capture(&self.slides);
         self.track.mute();
+        self.audio_track.mute();
     }
 }
 
 async fn stream(
-    mut child: Child,
+    decoder: Decoder,
     slides: Video,
     tracks: Tracks,
     mut paused: watch::Receiver<bool>,
 ) -> Result<()> {
+    let Decoder { mut child, audio } = decoder;
     let mirror = Mirror {
         slides,
         track: tracks.track,
+        audio_track: tracks.audio_track,
     };
     mirror.track.unmute();
     let mut frames = child.stdout.take().context("missing video pipe")?;
-    let audio = child.stderr.take();
+    if audio.is_some() {
+        mirror.audio_track.unmute();
+    }
     let mut audio_pause = paused.clone();
     let progress = tokio::sync::Notify::new();
-    let watch = watchdog(paused.clone(), &progress, STALL);
+    let watch = watchdog(paused.clone(), &progress, STALL, MAX_RUNTIME);
     let video = async {
         let mut rgba = vec![0; (WIDTH * HEIGHT * 4) as usize];
         let mut due = Instant::now();
@@ -374,20 +433,19 @@ impl Media {
         let (tx, rx) = watch::channel(false);
         self.paused = Some(tx);
         self.runner = Some(tokio::spawn(async move {
-            let ok = matches!(
-                timeout(MAX_RUNTIME, stream(child, slides, tracks, rx)).await,
-                Ok(Ok(()))
-            );
+            let ok = stream(child, slides, tracks, rx).await.is_ok();
             out.send(json!({"type":"mediaEnded","id":id,"ok":ok})).await;
         }));
         Ok(())
     }
 
     pub fn pause(&self, paused: bool) -> Result<()> {
+        // A completed runner already sent (or is sending) mediaEnded. An
+        // in-flight pause or resume is then a successful no-op until stop.
         self.paused
             .as_ref()
             .context("no clip playing")?
-            .send(paused)?;
+            .send_replace(paused);
         Ok(())
     }
 }
@@ -397,11 +455,24 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn runtime_budget_is_spent_only_during_playback() {
+        let (tx, rx) = watch::channel(true);
+        let progress = tokio::sync::Notify::new();
+        let budget = Duration::from_millis(100);
+        let watcher = watchdog(rx, &progress, STALL, budget);
+        tokio::pin!(watcher);
+        assert!(timeout(2 * budget, &mut watcher).await.is_err());
+        tx.send(false).unwrap();
+        assert!(timeout(budget / 2, &mut watcher).await.is_err());
+        assert!(timeout(2 * budget, &mut watcher).await.unwrap().is_err());
+    }
+
+    #[tokio::test]
     async fn pause_suspends_the_shared_decoder_watchdog() {
         let (tx, rx) = watch::channel(true);
         let progress = tokio::sync::Notify::new();
         let stall = Duration::from_millis(100);
-        let watcher = watchdog(rx, &progress, stall);
+        let watcher = watchdog(rx, &progress, stall, MAX_RUNTIME);
         tokio::pin!(watcher);
         assert!(timeout(2 * stall, &mut watcher).await.is_err());
         tx.send(false).unwrap();
