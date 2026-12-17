@@ -25,12 +25,19 @@ const invented: TitleBarProps = {
   sections,
   activeId: 'graphics',
   onSelect: () => {},
-  // @ts-expect-error Settings has no captured right-side control region.
+  // @ts-expect-error Settings' right-side region holds only its reset.
   controls: { search: null }
+}
+const reset: TitleBarProps = {
+  variant: 'settings',
+  sections,
+  activeId: 'graphics',
+  onSelect: () => {},
+  controls: { reset: <button>Reset to default</button> }
 }
 // @ts-expect-error Native section identity and visible name are required.
 const unnamed: TitleBarSection = { id: 'empty', icon: null }
-export const fixtures = { settings, backpack, missing, invented, unnamed }
+export const fixtures = { settings, reset, backpack, missing, invented, unnamed }
 export const rendered = <TitleBar {...settings} />
 
 export const pageTitle = (

@@ -18569,11 +18569,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/settings/SettingsPanel.module.css",
-      "sha256": "6cff3ea0e9d247f50b69f506a93025681cdff3bfbd640ecca0e844e08239e318"
+      "sha256": "186ebeaaa0dcb0179114ac5dbb754986e932bc1c17d18bd13e4c508159f2bb56"
     },
     {
       "path": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
-      "sha256": "6c0e17a33e1de4e87f915df0a8089a823f087f2e188da8ace9fa8c6f2bce171b"
+      "sha256": "6aa6d89ed4934ec2719badab7c8c83f8faeaae1688ee3d952db96d8289a304b3"
     },
     {
       "path": "library/ui/apps/hud/features/settings/allowedLaunchValues.ts",
@@ -19181,7 +19181,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chatTranslation.test.tsx",
-      "sha256": "c6597211d7ccc489eeaff885b0ff6aef92d4228d9221eb57bd38301672dd2117"
+      "sha256": "6bb8440d866d57c16411c791b58a0b10984e3a2de085b6c3322959ee1ea85b72"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/clicks.test.tsx",
@@ -19397,7 +19397,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobby.test.tsx",
-      "sha256": "953f2d71a9a57de6e55e9a5ccd5895b6472a801df8b6c57382a29fb85e94025a"
+      "sha256": "2f55465fdcc79c8a82800ab49ccc92c78fa9733a6b13a88eb4c6c0db8150ae68"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",
@@ -19569,7 +19569,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/settings.clicks.test.tsx",
-      "sha256": "783d5c55f8ddf1895b89ace1adb2040ede4ac81ad0da2f209f392592ed8bb885"
+      "sha256": "6e599a19d2ccd8df3abea313702620d92c8666edba02b662922df251e07513f0"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/settings.test.tsx",
@@ -22949,7 +22949,7 @@
     },
     {
       "path": "library/ui/components/Slider/Slider.module.css",
-      "sha256": "1b60e17273179442ff4274ceb2d884ba0f086a40792a86dab4dcaa6c521d188d"
+      "sha256": "56478af5a8f387b1213d45e118df87c774cf9cf2dd733ac623903cab6da4f828"
     },
     {
       "path": "library/ui/components/Slider/Slider.tsx",
@@ -23069,7 +23069,7 @@
     },
     {
       "path": "library/ui/components/TitleBar/TitleBar.tsx",
-      "sha256": "96037be8560a8d27a4f5c6305fb226d2556c4eb5484f1e5163e5eaa916de8964"
+      "sha256": "9dbc2cbf6e259614479ce02a60ea46cf0ebd199ce88878ba782ff755916d2f64"
     },
     {
       "path": "library/ui/components/Toast/Toast.module.css",
@@ -51605,32 +51605,32 @@
     },
     {
       "from": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
-      "to": "library/explorer-core/lib/launchAllowed.ts",
+      "to": "library/explorer-core/lib/cancelLayers.ts",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
-      "to": "library/explorer-core/lib/launchAllowed.ts",
+      "to": "library/explorer-core/lib/cancelLayers.ts",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
-      "to": "library/explorer-core/lib/launchAllowed.ts",
+      "to": "library/explorer-core/lib/cancelLayers.ts",
       "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
-      "to": "library/ui/apps/hud/design/Glyphs.tsx",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
-      "to": "library/ui/apps/hud/design/Glyphs.tsx",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
-      "to": "library/ui/apps/hud/design/Glyphs.tsx",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
       "kind": "test:runtime"
     },
     {

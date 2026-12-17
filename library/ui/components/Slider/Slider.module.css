@@ -106,8 +106,9 @@
 .pin {
   height: 30px;
   margin: 0;
-  border-radius: var(--dcl-radius-xs);
-  background: linear-gradient(to right, var(--dcl-brand-ruby) var(--pct), rgba(255, 255, 255, 0.42) var(--pct)); /* = HUD --control-track */
+  /* the Settings design's slider bar: an 8px-cornered track, White 10 where it is not filled */
+  border-radius: var(--dcl-radius-sm);
+  background: linear-gradient(to right, var(--dcl-brand-ruby) var(--pct), var(--dcl-transparencies-white-10) var(--pct));
 }
 .pin::-webkit-slider-thumb {
   width: 22px;

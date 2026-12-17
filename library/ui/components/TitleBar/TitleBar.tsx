@@ -40,7 +40,11 @@ type SharedProps = Omit<
 }
 export type TitleBarProps = SharedProps &
   (
-    | { variant: 'settings'; controls?: never }
+    | {
+        variant: 'settings'
+        /** Figma's Settings title bar ends in a reset-to-defaults button; a page that resets nothing leaves it out. */
+        controls?: { reset?: ReactNode }
+      }
     | {
         variant: 'backpack'
         controls: { filters: ReactNode; search: ReactNode }
@@ -64,7 +68,7 @@ const titles = {
 } as const
 const controlOrder = {
   backpack: ['filters', 'search'],
-  settings: [],
+  settings: ['reset'],
   events: ['date', 'create'],
   places: ['filters', 'search'],
   shop: ['filters', 'sort', 'search', 'cart']
@@ -107,8 +111,11 @@ export function TitleBar({
     throw new Error('TitleBar requires a controlled section callback')
   const Sections = routed ? 'nav' : 'div'
   const fields = (controls ?? {}) as Record<string, ReactNode>
-  for (const field of controlOrder[variant])
-    if (!Object.hasOwn(fields, field)) throw new Error('Missing TitleBar control: ' + field)
+  // Settings' one control is optional; every other variant's are required.
+  if (variant !== 'settings')
+    for (const field of controlOrder[variant])
+      if (!Object.hasOwn(fields, field)) throw new Error('Missing TitleBar control: ' + field)
+  const shownControls = controlOrder[variant].filter((field) => hasRenderableContent(fields[field]))
   const heading = title?.trim() ? title : titles[variant]
   const Heading = `h${headingLevel}` as 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6'
   return (
@@ -176,10 +183,10 @@ export function TitleBar({
         </Sections>
         )}
       </div>
-      {variant !== 'settings' ? (
+      {variant !== 'settings' || shownControls.length > 0 ? (
         <div className={styles.controls} data-region="controls">
           {/* a control left empty (a host that offers no create, say) draws no slot */}
-          {controlOrder[variant].filter((field) => hasRenderableContent(fields[field])).map((field) => (
+          {shownControls.map((field) => (
             <div key={field} className={styles.slot} data-control={field}>
               {fields[field]}
               {field === 'filters' &&

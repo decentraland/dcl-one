@@ -1076,7 +1076,7 @@ describe('lobby profile menu and visit', () => {
     fireEvent.click(screen.getByRole('button', { name: /guest|test/i, expanded: false }))
     fireEvent.click(within(screen.getByRole('menu', { name: 'Profile menu' })).getByRole('menuitem', { name: 'Settings' }))
     const dialog = screen.getByRole('dialog', { name: 'Settings' })
-    expect(within(dialog).getByRole('tablist', { name: 'Settings categories' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('group', { name: 'Settings categories' })).toBeInTheDocument()
     expect(session.settings.toggle).not.toHaveBeenCalled()
     expect(session.settings.refresh).toHaveBeenCalledOnce()
     fireEvent.click(screen.getByRole('button', { name: 'Close Settings' }))

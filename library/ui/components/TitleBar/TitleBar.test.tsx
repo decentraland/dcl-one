@@ -298,6 +298,28 @@ describe('when a section is supplied by the app router', () => {
   })
 })
 
+describe('when the settings bar is given a reset control', () => {
+  it('should draw it in the controls region after the sections', () => {
+    render(
+      <TitleBar
+        variant="settings"
+        sections={sections}
+        activeId="one"
+        onSelect={() => {}}
+        controls={{ reset: <button>Reset to default</button> }}
+      />
+    )
+    const region = document.querySelector('[data-region="controls"]')
+    expect(region).toContainElement(screen.getByRole('button', { name: 'Reset to default' }))
+    expect(region?.querySelector('[data-control="reset"]')).not.toBeNull()
+  })
+
+  it('should draw no controls region while it has none', () => {
+    render(<TitleBar variant="settings" sections={sections} activeId="one" onSelect={() => {}} />)
+    expect(document.querySelector('[data-region="controls"]')).toBeNull()
+  })
+})
+
 describe('when untyped section configuration is malformed', () => {
   describe.each([{ label: undefined }, { label: 12 }, { href: null }, { href: 12 }])(
     'and the section carries %j',
