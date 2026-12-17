@@ -107,6 +107,7 @@ impl Sender {
             rotation: Quat::from_rotation_y(frame.yaw),
             dynamics: &dynamics,
             scene_anim: scene_anim.as_ref(),
+            local_clip: None,
             head_sync: HeadSync::default(),
             point_at: PointAtSync::default(),
             speeds: LocomotionSpeeds::default(),

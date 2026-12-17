@@ -26,8 +26,6 @@ export function ShopFilters({ children, className, 'data-testid': testId }: Shop
 
 export type FilterSectionProps = {
   title: string
-  /** Shown under the closed header: what the section has picked. Nothing while it picks nothing. */
-  summary?: string
   /** Ends the section with the filter-section's divider (Transparencies/White 20). */
   divider?: boolean
   /** `label` writes the title in body/xs-caps and text/secondary: the name of the panel over its sections (My Items). */
@@ -49,8 +47,8 @@ export type FilterSectionProps = {
 
 /**
  * Figma's `filter-section`: a body/sm-strong header button (space/8 and space/12 insets, radius/sm, bg/hover under the
- * pointer) with a 16px chevron, down while closed and up while open, and its content space/8 under it. The title, the
- * closed summary and every section's content start space/12 in, on the line of the category rows' icons, so the whole
+ * pointer) with a 16px chevron, down while closed and up while open, and its content space/8 under it. The title and
+ * every section's content start space/12 in, on the line of the category rows' icons, so the whole
  * column reads from one left edge. The header names the content it controls (`aria-expanded`, `aria-controls`);
  * closed content is inert, so Tab skips it. With no `onToggle` the section is always open and its header has no
  * chevron: a title that assistive technology reads as a level-2 heading over its rows, or with `onPick` a button that
@@ -62,7 +60,6 @@ export function FilterSection({
   onToggle,
   onPick,
   picked = false,
-  summary,
   divider = false,
   titleStyle = 'section',
   testId,
@@ -86,7 +83,6 @@ export function FilterSection({
               {name}
               <GeneralDownArrow size={16} aria-hidden="true" className={styles.chevron} />
             </button>
-            {!open && summary ? <p className={styles.summary}>{summary}</p> : null}
             <div id={id} inert={!open || undefined} className={styles.collapse} data-open={open || undefined}>
               <div className={styles.inner}>{children}</div>
             </div>
@@ -166,7 +162,7 @@ export function ShopFiltersSheet({ title, actionLabel, onAction, onClose, childr
   return (
     <Modal
       {...modal}
-      className={[styles.sheet, className].filter(Boolean).join(' ')}
+      className={className}
       layout="sheet"
       title={title}
       onClose={onClose}

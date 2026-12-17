@@ -247,7 +247,7 @@ export function fakeSession(): EngineSession {
       capture: vi.fn(() => ({ input: new Promise<string>(() => {}), cancel: vi.fn() }))
     },
     profile: fakeProfileState(),
-    notifications: { list: [], unread: 0, open: false, toggle: vi.fn(), markAllRead: vi.fn() },
+    notifications: { list: [], unread: 0, open: false, toggle: vi.fn(), close: vi.fn(), markAllRead: vi.fn() },
     runDebugCommand: vi.fn(),
     skybox: { open: false, toggle: vi.fn(), watch: vi.fn(() => () => {}), hours: 10, progressing: true, sceneLocked: false, setHours: vi.fn(), setProgressing: vi.fn() },
     emotes: { list: [], open: false, toggle: vi.fn(), play: vi.fn(), equip: vi.fn() },
@@ -258,7 +258,7 @@ export function fakeSession(): EngineSession {
     places: { open: false, toggle: vi.fn(), close: vi.fn(), readSigned: vi.fn(async () => null), worldAccess: vi.fn(async () => 'allowed' as const) },
     events: { open: false, toggle: vi.fn(), close: vi.fn(), data: { store: emptyEventsStore(), loadCalendar: vi.fn(), loadDay: vi.fn(), loadLobby: vi.fn(), setAttending: vi.fn(), holdCommunity: vi.fn(), clear: vi.fn(), resetAll: vi.fn() }, memberOf: [] },
     shop: { open: false, toggle: vi.fn() },
-    gallery: { open: false, toggle: vi.fn(), fetchPage: vi.fn(async () => ({ ok: true, photos: [], total: 0, max: 0 })), metas: {}, loadPhoto: vi.fn(), loadWearables: vi.fn(async () => []), setPublic: vi.fn(async () => ({ ok: true })), remove: vi.fn(async () => ({ ok: true })) },
+    gallery: { open: false, toggle: vi.fn(), show: vi.fn(), fetchPage: vi.fn(async () => ({ ok: true, photos: [], total: 0, max: 0 })), metas: {}, loadPhoto: vi.fn(), loadWearables: vi.fn(async () => []), setPublic: vi.fn(async () => ({ ok: true })), remove: vi.fn(async () => ({ ok: true })) },
     photoMode: { snapshot: null, active: false, capture: null, set: vi.fn(), take: vi.fn() },
     permissions: { pending: [], visit: [], triggered: [], inForce: [], scene: 'bafkscenehash', unseenDenied: 0, markSeen: vi.fn(), rules: null, loadRules: vi.fn(), setRule: vi.fn(), clearRule: vi.fn(), resetDefaults: vi.fn(), resolve: vi.fn() },
     worldPassword: { pending: null, resolve: vi.fn() },

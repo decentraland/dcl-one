@@ -7,7 +7,7 @@
 //! `from` is the signer, and its `to` is told `tip_received`. The forward
 //! arrives before the index reaches the transaction, so it is kept as a
 //! claim (`shop.tip_claim`) and resolved then, by the request itself or the
-//! `tip-notifications` job. A claim is kept until the published index can
+//! `tip-notifications` handler. A claim is kept until the published index can
 //! decide it, through any outage or lag: it expires only once the published
 //! head's block time is [`CLAIM_WINDOW_SECS`] past the claim with no transfer
 //! of the signer in that transaction, so the transaction was not mined within
@@ -74,7 +74,7 @@ use crate::jobs::{Jobs, PeriodicCfg};
 use crate::shared::fleet_limit::FleetLimiter;
 use crate::shared::identity::Address;
 use crate::shared::limits::{KeyedLimiter, preauth_keys};
-use crate::shared::notifications::{NewNotification, insert_notifications};
+use crate::shared::notifications::{NewNotification, queue_notifications};
 use crate::shared::signed_fetch::{self, PayloadPolicy, SignedPath};
 
 pub const KIND: &str = "tip_received";
@@ -623,7 +623,9 @@ async fn resolve_unstored(
         .collect();
     Ok(Some(match judge(settings, first, &transfers) {
         Ok(n) => {
-            insert_notifications(pool, &[n]).await?;
+            if queue_notifications(pool, &[n]).await?.1 {
+                crate::jobs::notify(pool, crate::shared::notifications::wake::DELIVERY).await;
+            }
             Outcome::Notified
         }
         Err(why) => Outcome::Rejected(why),
@@ -725,7 +727,7 @@ pub async fn resolve(
         settled.push((first.transaction_hash.clone(), first.sender.clone()));
         outcomes.push((first.transaction_hash.clone(), outcome));
     }
-    insert_notifications(&mut *txn, &notifications).await?;
+    let (_, pending) = queue_notifications(&mut *txn, &notifications).await?;
     let (txs, senders): (Vec<String>, Vec<String>) = settled.into_iter().unzip();
     sqlx::query(
         "DELETE FROM shop.tip_claim c USING UNNEST($1::text[], $2::text[]) AS s(tx, sender) \
@@ -736,6 +738,9 @@ pub async fn resolve(
     .execute(&mut *txn)
     .await?;
     txn.commit().await?;
+    if pending {
+        crate::jobs::notify(pool, crate::shared::notifications::wake::DELIVERY).await;
+    }
     Ok(outcomes)
 }
 
@@ -812,9 +817,10 @@ pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
         );
     }
     let pool = state.pool.clone();
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "tip-notifications",
         PeriodicCfg::every(Duration::from_secs(POLL_SECS))
+            .with_batched_wakes().with_wake(crate::shared::notifications::wake::TIPS)
             .with_jitter(Duration::from_secs(5))
             .with_error_backoff(Duration::from_secs(300)),
         move |ctx| {

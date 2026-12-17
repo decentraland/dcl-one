@@ -343,9 +343,10 @@ and `AutopilotPhase`.
 - No lobby, destination picker, welcome page or sign-in screen. Scene permission prompts are
   answered without UI by a fixed table (`common::autopilot::permission`): Fetch and Websocket
   allowed, since scenes need them for their workload; Teleport, ChangeRealm, portables, Web3,
-  clipboard and OpenUrl denied, so the player stays at spawn. What the normal rules would ask a
-  person for a scene the player is not in is denied; Fetch, Websocket and HideAvatarsNametags,
-  which any scene may use, follow the table. Stored rules are ignored, so every machine runs the
+  clipboard and OpenUrl denied, so the player stays at spawn; SendLocalFilePaths denied, so no
+  local portable's file path reaches other players. What the normal rules would ask a person for a scene the
+  player is not in is denied; Fetch, Websocket and HideAvatarsNametags, which any scene may use,
+  follow the table. Stored rules are ignored, so every machine runs the
   same policy.
 - On web, when the engine ends its own run (`AppExit`), it tells the page (`__engineExit`, with or
   without a stream), and the crash watchdog and the bridge-readiness banner stand down
@@ -694,7 +695,7 @@ reads without variants; with variants on a `glb` model variant embeds its images
 original model's texture reads do not happen and the load count is lower. A variant that fails
 to load and falls back counts as a read of its original only. A `glb-br` variant is the original
 model byte for byte, fetched as its Brotli copy, so its read counts as a read of the original,
-as does a failed `glb` whose reload takes its `glb-br`. A content type well below full coverage names
+as does a failed `glb` whose reload takes its `glb-br`. On web, audio clips count too: an `ogg-mono` variant is a read from a variant, and a clip requested by content hash is not counted. A content type well below full coverage names
 where the variants fall short in `/bevy_variants` (`manifests`: each scene, wearable and emote
 whose manifest abgen has none of or that failed; `recentFallbacks`: files whose variant was
 refused or failed) and in the debug panel's

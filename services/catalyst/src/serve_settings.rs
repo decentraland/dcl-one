@@ -50,12 +50,12 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
     }
     shop::credits::Settings::parse(shop::credits::RawSettings {
         goal_flags_source: shop::credits::goals::flags::Source {
-            url: config.shop.credits_feature_flags_url.clone(),
-            origin: config.shop.credits_server_url.clone(),
+            enabled: !config.shop.credits_feature_flags_url.trim().is_empty(),
             refresh: Duration::from_secs(config.shop.credits_feature_flags_refresh_secs),
         },
         writes_enabled: config.ops.ops_writes_enabled,
         admin_token: non_empty(&config.shop.catalyrst_credits_admin_token),
+        wallet_flags_api_only: config.shop.credits_wallet_flags_api_only,
         read_admin_addresses: config.shop.credits_read_admin_addresses.clone(),
         write_admin_addresses: config.shop.credits_write_admin_addresses.clone(),
         admin_writes_require_bound_body: config.shop.credits_admin_writes_require_bound_body,
@@ -140,9 +140,18 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         trial_mode: config.shop.credits_trial_mode,
         trial_buyers: non_empty(&config.shop.credits_trial_buyers),
         shop_base_url: config.shop.shop_base_url.clone(),
-        notifications_cdn_url: config.stored_notification_icon_base().into(),
+        iap: shop::credits::iap::RawSettings {
+            bundle_id: non_empty(&config.shop.apple_bundle_id),
+            app_apple_id: config.shop.apple_app_apple_id,
+            environment: non_empty(&config.shop.apple_environment),
+            root_certs_dir: non_empty(&config.shop.apple_root_certs_dir),
+            catalog: non_empty(&config.shop.iap_product_catalog_usd),
+            wallet_total_limit_cents: config.shop.iap_wallet_total_limit_cents,
+            wallet_daily_limit_cents: config.shop.iap_wallet_daily_limit_cents,
+            daily_limit_cents: config.shop.iap_daily_limit_cents,
+        },
     })
-    .context("CREDITS_* / STRIPE_* / CHECKOUT_* configuration")
+    .context("CREDITS_* / STRIPE_* / CHECKOUT_* / APPLE_* / IAP_* configuration")
 }
 
 pub(super) fn comms_settings(config: &Config) -> anyhow::Result<comms::gatekeeper::Settings> {
@@ -360,12 +369,6 @@ mod tests {
             ("PUBLIC_URL", "https://node.example.org"),
         ])
         .unwrap();
-        assert_eq!(
-            super::credits_settings(&config)
-                .unwrap()
-                .notifications_cdn_url,
-            DEFAULT_CDN_URL
-        );
         assert_eq!(super::referral_settings(&config).cdn_url, DEFAULT_CDN_URL);
     }
 

@@ -41,8 +41,9 @@
 //!   `errorMessage`), the Shop UI's `TransakOrderStatus` (how much, and the
 //!   network it lands on), and upstream's declared `OrderResponse`.
 //!   `cryptoCurrency` is there so a client can tell an ETH order from a MANA
-//!   one; no client reads it yet. Upstream passes Transak's whole order, with
-//!   its payment and personal fields.
+//!   one: the web Shop says that ETH arrived only when it reads `ETH` here.
+//!   Upstream passes Transak's whole order, with its payment and personal
+//!   fields.
 //! - The widget sells ETH, on Ethereum alone and only to buy, to a caller that
 //!   asks for exactly `cryptoCurrencyCode: "ETH"` in a plain buy (no NFT
 //!   checkout, and no contract call, trade type or gas limit): the network fee

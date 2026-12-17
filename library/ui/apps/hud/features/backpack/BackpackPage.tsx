@@ -8,8 +8,9 @@ import { Button, EmptyState, KeyCap, MaskIcon, Skeleton, Tooltip } from '@dcl/on
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { track } from '@explorer-core/lib/analytics'
 import { useOptionalSession } from '../session/SessionContext'
-import { Chip, ColorPicker, HintsButton, OptionMenu, Pager, SearchField, Tabs, WearableCard, showConfirm, preloadRarityPanels, rarityPanel, rarityTile, type Rarity, type TabItem, NameSeal } from '../../design'
+import { Chip, ColorPicker, HintsButton, OptionMenu, Pager, SearchField, Tabs, WearableCard, showConfirmation, preloadRarityPanels, rarityPanel, rarityTile, type Rarity, type TabItem, NameSeal } from '../../design'
 import allIcon from '../../assets/category-icons/all.png'
+import deleteImage from '../../assets/confirmation/delete.png'
 import arrowLeftIcon from '../../assets/backpack/icon-arrow-left.webp'
 import emptySearchArt from '../../assets/backpack/empty-search.webp'
 import emptyCategoryArt from '../../assets/backpack/empty-category.webp'
@@ -47,10 +48,8 @@ import { orderEmotes } from './emoteOrder'
 import type { AvatarColorTarget, EngineViewportRegion, Emote, Outfit, Wearable } from '@explorer-core/engine/protocol'
 import type { BackpackState, EmotesState, OutfitHistory, ProfileState } from '../session/useEngineSession'
 import styles from './BackpackPage.module.css'
-import { withUtm } from '@explorer-core/lib/utm'
 import { siteUrl } from '@hud-host'
-
-const NAMES_URL = siteUrl('/marketplace/names/claim')
+import { WEB_NAMES_URL, useShopLinks } from '../shop/whereShopOpens'
 
 type BackpackTab = 'wearables' | 'emotes'
 const BACKPACK_TABS: TabItem<BackpackTab>[] = [
@@ -86,7 +85,6 @@ const HINTS = [HINT_ROTATE, ...HINTS_CAMERA, { icon: <MaskIcon src={leftClickIco
 const HINTS_MODAL = [HINT_ROTATE, ...HINTS_CAMERA, { icon: <MaskIcon src={leftClickIcon} size={20} />, text: 'Double-click items to equip.' }, HINT_EMOTE]
 
 const RARITIES: Rarity[] = ['base', 'common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic', 'unique', 'exotic']
-const SHOP_URL = siteUrl('/shop')
 const MARKETPLACE_URL = siteUrl('/marketplace')
 
 type Section = 'categories' | 'outfits'
@@ -207,6 +205,7 @@ function CategoryTile({
 }
 
 function EmptyResults({ search }: { search: boolean }): React.JSX.Element {
+  const shop = useShopLinks()
   return (
     <div className={styles.emptyState}>
       <img src={search ? emptySearchArt : emptyCategoryArt} alt="" width={100} height={100} />
@@ -214,7 +213,12 @@ function EmptyResults({ search }: { search: boolean }): React.JSX.Element {
         {search ? 'You do not have any wearable that meets this category or search criteria.' : 'There are no items in this category.'}
         <br />
         If you want you can find the ideal one for you in the{' '}
-        <a className={styles.emptyLink} href={MARKETPLACE_URL} target="_blank" rel="noopener noreferrer">Marketplace</a>.
+        {/* The in-world Shop where this HUD runs it; otherwise the Marketplace on the web. */}
+        {shop.inWorld ? (
+          <Button variant="inline" className={styles.emptyLink} onClick={shop.home}>Shop</Button>
+        ) : (
+          <a className={styles.emptyLink} href={MARKETPLACE_URL} target="_blank" rel="noopener noreferrer">Marketplace</a>
+        )}.
       </p>
     </div>
   )
@@ -269,6 +273,7 @@ function DetailPanel({ item }: { item: Wearable | Emote | null }): React.JSX.Ele
 
 // The outlined seal with a tick on the NAME buttons.
 function NameBanner(): React.JSX.Element {
+  const shop = useShopLinks()
   return (
     <div className={styles.nameBanner}>
       <div className={styles.nameBannerText}>
@@ -278,10 +283,27 @@ function NameBanner(): React.JSX.Element {
           and 100 Voting Power in the DAO.
         </p>
         <p className={styles.nameBannerBody}>Get your own for the full Decentraland experience!</p>
-        <a className={styles.nameBannerCta} href={NAMES_URL} target="_blank" rel="noopener noreferrer" onClick={() => track('outfit_click_name')}>
-          <NameSeal />
-          GET A NAME
-        </a>
+        {/* The in-world Shop's Names where this HUD runs it; otherwise the claim page on the web. */}
+        {shop.inWorld ? (
+          <Button
+            appearance="hud"
+            size="bare"
+            variant="clear"
+            className={styles.nameBannerCta}
+            onClick={() => {
+              track('outfit_click_name')
+              shop.names()
+            }}
+          >
+            <NameSeal />
+            GET A NAME
+          </Button>
+        ) : (
+          <a className={styles.nameBannerCta} href={WEB_NAMES_URL} target="_blank" rel="noopener noreferrer" onClick={() => track('outfit_click_name')}>
+            <NameSeal />
+            GET A NAME
+          </a>
+        )}
       </div>
       <img className={styles.nameBannerArt} src={nameBannerArt} alt="" />
     </div>
@@ -371,6 +393,7 @@ export function BackpackPage({
   // The EQUIP and UNEQUIP buttons say their sounds (`data-ui-sound`, ../sound/uiSounds). An item
   // put on by a double click or a key has no button to sound it.
   const playSound = useOptionalSession()?.playSound
+  const shop = useShopLinks()
   // Filter & sort (client-side, on the loaded catalog).
   const [showFilter, setShowFilter] = useState(false)
   const [sortKey, setSortKey] = useState<SortKey>('newest')
@@ -592,7 +615,7 @@ export function BackpackPage({
   }
 
   const confirmDeleteOutfit = (slot: number): void => {
-    void showConfirm({ title: 'Are you sure you want to delete this Outfit?', cancelLabel: 'CANCEL', confirmLabel: 'YES' }).then((yes) => {
+    void showConfirmation({ text: 'Are you sure you want to delete this Outfit?', image: deleteImage, cancelLabel: 'CANCEL', confirmLabel: 'YES' }).then((yes) => {
       if (yes) backpack.deleteOutfit(slot)
     })
   }
@@ -671,7 +694,7 @@ export function BackpackPage({
             {tab === 'wearables' && (
               <div className={styles.contentHead}>
                 <Tabs variant="subtab" className={styles.sectionTabs} items={SECTION_TABS} value={section} onChange={setSection} aria-label="Wearables sections" />
-                <Button appearance="hud" variant="outline" className={styles.shop} onClick={() => window.open(withUtm(SHOP_URL), '_blank', 'noopener,noreferrer')}>
+                <Button appearance="hud" variant="outline" className={styles.shop} onClick={shop.home}>
                   <MaskIcon src={marketplaceIcon} />
                   SHOP
                 </Button>

@@ -75,16 +75,6 @@
   .head[aria-expanded='true'] .chevron {
     transform: rotate(180deg);
   }
-  /* body/xs, on the line height and in the capitals the summary has always had. */
-  .summary {
-    composes: text626f64792f7873 from '../../foundations/typography/text-styles.module.css';
-
-    margin: 0;
-    padding: 0 var(--dcl-space-12);
-    color: var(--shop-filters-summary-color, var(--dcl-text-secondary));
-    line-height: normal;
-    text-transform: capitalize;
-  }
   /* The content's height animates open and closed; its first block starts space/8 under the header, inside the
      collapse, so a closed section keeps no gap. */
   .collapse {
@@ -158,10 +148,6 @@
     --toggle-knob-shadow: none;
   }
 
-  /* The sheet's bg/surface-brand takes the on-brand secondary text, as Modal's own texts there do (7.85:1 vs 4.56:1). */
-  .sheet {
-    --shop-filters-summary-color: var(--dcl-text-secondary-on-brand);
-  }
   .sheetAction {
     width: 100%;
   }

@@ -12,8 +12,8 @@ use bevy::{
             binding_types::{storage_buffer_sized, uniform_buffer},
             BindGroup, BindGroupEntries, BindGroupLayout, BindGroupLayoutEntries, BufferId,
             CachedComputePipelineId, ComputePassDescriptor, ComputePipelineDescriptor,
-            DynamicUniformBuffer, PipelineCache, ShaderStages, SpecializedComputePipeline,
-            SpecializedComputePipelines,
+            DynamicUniformBuffer, PipelineCache, ShaderStages, ShaderType,
+            SpecializedComputePipeline, SpecializedComputePipelines,
         },
         renderer::{RenderContext, RenderDevice, RenderQueue},
         storage::{GpuShaderStorageBuffer, ShaderStorageBuffer},
@@ -131,9 +131,37 @@ struct SimBatch {
 #[derive(Resource, Default)]
 struct ParticleSimBatches {
     uniforms: DynamicUniformBuffer<SimParams>,
+    usage: UniformUsage,
     /// keyed by (uniform buffer, particle buffer); either reallocating invalidates it
     bind_groups: HashMap<(BufferId, BufferId), BindGroup>,
     batches: Vec<SimBatch>,
+}
+
+// Prewarming many emitters can leave several MiB of CPU scratch and a large
+// GPU buffer behind. Keep short pauses and ordinary frame variation cheap.
+const SHRINK_MIN_PEAK_BYTES: u64 = 1024 * 1024;
+const SHRINK_RATIO: u64 = 4;
+const SHRINK_QUIET_FRAMES: u32 = 120;
+
+#[derive(Default)]
+struct UniformUsage {
+    peak_bytes: u64,
+    quiet_frames: u32,
+}
+
+impl UniformUsage {
+    fn record_frame(&mut self, bytes: u64) {
+        self.peak_bytes = self.peak_bytes.max(bytes);
+        if self.peak_bytes >= SHRINK_MIN_PEAK_BYTES && bytes <= self.peak_bytes / SHRINK_RATIO {
+            self.quiet_frames += 1;
+        } else {
+            self.quiet_frames = 0;
+        }
+    }
+
+    fn should_reset(&self) -> bool {
+        self.quiet_frames >= SHRINK_QUIET_FRAMES
+    }
 }
 
 fn prepare_particle_sims(
@@ -148,11 +176,17 @@ fn prepare_particle_sims(
 ) {
     let ParticleSimBatches {
         uniforms,
+        usage,
         bind_groups,
         batches,
     } = &mut *batches;
     batches.clear();
-    uniforms.clear();
+    if usage.should_reset() {
+        *usage = UniformUsage::default();
+        *uniforms = DynamicUniformBuffer::default();
+    } else {
+        uniforms.clear();
+    }
 
     let mut pending = Vec::new();
     for emitter in &emitters {
@@ -176,6 +210,14 @@ fn prepare_particle_sims(
         let pipeline_id = pipelines.specialize(&pipeline_cache, &pipeline, emitter.features);
         pending.push((gpu_buffer.buffer.clone(), pipeline_id, steps));
     }
+    // The last pushed offset accounts for alignment between steps.
+    let bytes = pending
+        .last()
+        .and_then(|(_, _, steps)| steps.last())
+        .map_or(0, |(offset, _)| {
+            u64::from(*offset) + SimParams::min_size().get()
+        });
+    usage.record_frame(bytes);
     if pending.is_empty() {
         bind_groups.clear();
         return;
@@ -247,5 +289,110 @@ impl render_graph::Node for ParticleSimNode {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs a GPU; run with --ignored"]
+    fn active_emitter_rebinds_after_a_burst_and_can_grow_again() {
+        let mut app = pipeline_test::web_limited_app();
+        crate::embed_shaders(&mut app);
+        app.add_plugins(ParticleSimulatePlugin);
+        app.finish();
+        app.cleanup();
+        let errors = pipeline_test::gpu_errors(&app);
+        let buffer = app
+            .world_mut()
+            .resource_mut::<Assets<ShaderStorageBuffer>>()
+            .add(super::super::particle_buffer(1));
+        app.update();
+
+        let world = app.sub_app_mut(RenderApp).world_mut();
+        let step = SimParams {
+            slot_count: 1,
+            ..default()
+        };
+        let emitter = world
+            .spawn(ExtractedEmitter {
+                buffer,
+                features: 0,
+                capacity: 1,
+                steps: vec![step; 4096],
+            })
+            .id();
+        let prepare = world.register_system(prepare_particle_sims);
+        let uniform = |world: &World| {
+            let sim = world.resource::<ParticleSimBatches>();
+            let buffer = sim.uniforms.buffer().unwrap();
+            assert!(!sim.batches.is_empty());
+            assert!(sim
+                .bind_groups
+                .keys()
+                .all(|(uniform, _)| *uniform == buffer.id()));
+            (buffer.id(), buffer.size())
+        };
+        world.run_system(prepare).unwrap();
+        let peak = uniform(world);
+        assert!(peak.1 >= SHRINK_MIN_PEAK_BYTES);
+        world
+            .get_mut::<ExtractedEmitter>(emitter)
+            .unwrap()
+            .steps
+            .truncate(1);
+        for _ in 0..SHRINK_QUIET_FRAMES {
+            world.run_system(prepare).unwrap();
+            assert_eq!(uniform(world), peak);
+        }
+        world.run_system(prepare).unwrap();
+        let small = uniform(world);
+        assert_ne!(small.0, peak.0);
+        assert!(small.1 < peak.1 / SHRINK_RATIO);
+
+        world
+            .get_mut::<ExtractedEmitter>(emitter)
+            .unwrap()
+            .steps
+            .resize(4096, step);
+        world.run_system(prepare).unwrap();
+        let next = uniform(world);
+        assert_ne!(next.0, small.0);
+        assert_eq!(next.1, peak.1);
+        assert!(errors.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_large_peaks_trigger_a_reset_after_idle_frames() {
+        for (peak, expected) in [
+            (SHRINK_MIN_PEAK_BYTES - 1, false),
+            (SHRINK_MIN_PEAK_BYTES, true),
+        ] {
+            let mut usage = UniformUsage::default();
+            usage.record_frame(peak);
+            for _ in 0..SHRINK_QUIET_FRAMES {
+                usage.record_frame(0);
+            }
+            assert_eq!(usage.should_reset(), expected);
+        }
+    }
+
+    #[test]
+    fn renewed_demand_restarts_the_quiet_period() {
+        let mut usage = UniformUsage::default();
+        let quiet = SHRINK_MIN_PEAK_BYTES / SHRINK_RATIO;
+        usage.record_frame(SHRINK_MIN_PEAK_BYTES);
+        for _ in 1..SHRINK_QUIET_FRAMES {
+            usage.record_frame(quiet);
+        }
+        usage.record_frame(quiet + 1);
+        for _ in 1..SHRINK_QUIET_FRAMES {
+            usage.record_frame(quiet);
+            assert!(!usage.should_reset());
+        }
+        usage.record_frame(quiet);
+        assert!(usage.should_reset());
     }
 }

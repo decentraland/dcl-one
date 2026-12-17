@@ -1089,9 +1089,10 @@ describe("when the notifications include a community event and a sale", () => {
     expect(event.querySelector("img")?.getAttribute("src")).toBe("https://example.org/item.png");
   });
 
-  it("should show a badged thumbnail for the sale", () => {
-    expect(sale.querySelectorAll("img")).toHaveLength(2);
+  it("should show the sold item's image with the type icon as its badge", () => {
+    expect(sale.querySelectorAll("img")).toHaveLength(1);
     expect(sale.querySelector("img")?.getAttribute("src")).toBe("https://example.org/item.png");
+    expect(sale.querySelectorAll("svg")).toHaveLength(1);
   });
 });
 
@@ -1198,6 +1199,44 @@ describe("when a signed-in visitor has an unread notification", () => {
     it("should show the unread notice", async () => {
       expect(await screen.findByText("Seeded notice")).toBeTruthy();
     });
+  });
+});
+
+describe("when the bell is opened on a Shop page", () => {
+  let bell: HTMLElement;
+  let showModal: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(async () => {
+    showModal = vi.spyOn(HTMLDialogElement.prototype, "showModal");
+    render(
+      <Host
+        pathname="/shop"
+        auth={{
+          ...baseAuth,
+          signedIn: true,
+          account: "0xa",
+          fetchNotifications: async () => ({ notifications: [] }),
+        }}
+      />,
+    );
+    bell = screen.getByRole("button", { name: "Notifications" });
+    fireEvent.click(bell);
+    await screen.findByText("No Notifications Yet");
+  });
+
+  afterEach(() => {
+    showModal.mockRestore();
+  });
+
+  it("should hang the panel from the bell inside the bar, not open a modal in the middle of the page", () => {
+    const panel = screen.getByRole("dialog", { name: "Notifications" });
+    expect(panel.closest("header")).not.toBeNull();
+    expect(panel.getAttribute("data-presentation")).toBe("popover");
+    expect(showModal).not.toHaveBeenCalled();
+  });
+
+  it("should mark the bell expanded", () => {
+    expect(bell.getAttribute("aria-expanded")).toBe("true");
   });
 });
 

@@ -168,17 +168,13 @@
   border-color: #fcfcfc;
   background: rgba(255, 255, 255, 0.16);
 }
-.shop-pay__option input {
-  margin: 0;
-  accent-color: #ff2d55;
-}
 .shop-pay__label {
   font-weight: 600;
 }
+.shop-pay__optionprice { margin-left: auto; }
 .shop-pay__option .shop-price__credits,
 .shop-pay__option .shop-price__mana,
 .shop-pay__option .shop-pay__noprice {
-  margin-left: auto;
   font-size: 14px;
   font-weight: 600;
 }

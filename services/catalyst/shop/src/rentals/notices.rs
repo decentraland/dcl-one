@@ -30,7 +30,7 @@ use crate::market::chain_walk::{self, ChainNet};
 use crate::market::notice_cursor::{self, advance, lock, seed};
 use crate::market::transfer_notices::Pass;
 use crate::shared::identity::Address;
-use crate::shared::notifications::{NewNotification, insert_notifications};
+use crate::shared::notifications::{NewNotification, queue_notifications};
 
 pub const KIND_STARTED: &str = notice_cursor::RENTAL_STARTED;
 pub const KIND_ENDED: &str = notice_cursor::RENTAL_ENDED;
@@ -248,9 +248,13 @@ pub async fn run_started(pool: &PgPool, base: &str) -> anyhow::Result<Pass> {
                 notification(id, KIND_STARTED, r, base, r.started_at)
             })
             .collect();
-        emitted += insert_notifications(&mut *txn, &batch).await?;
+        let (added, pending) = queue_notifications(&mut *txn, &batch).await?;
+        emitted += added;
         advance(&mut txn, KIND_STARTED, None, last_block, last_log).await?;
         txn.commit().await?;
+        if pending {
+            crate::jobs::notify(pool, crate::shared::notifications::wake::DELIVERY).await;
+        }
         if i64::try_from(rows.len()).is_ok_and(|n| n < PAGE_SIZE) {
             break;
         }
@@ -311,9 +315,13 @@ pub async fn run_ended(pool: &PgPool, base: &str) -> anyhow::Result<Pass> {
                 notification(id, KIND_ENDED, r, base, r.ends_at)
             })
             .collect();
-        emitted += insert_notifications(&mut *txn, &batch).await?;
+        let (added, pending) = queue_notifications(&mut *txn, &batch).await?;
+        emitted += added;
         advance(&mut txn, KIND_ENDED, Some(last_end), last_block, last_log).await?;
         txn.commit().await?;
+        if pending {
+            crate::jobs::notify(pool, crate::shared::notifications::wake::DELIVERY).await;
+        }
         if i64::try_from(rows.len()).is_ok_and(|n| n < PAGE_SIZE) {
             break;
         }
@@ -328,9 +336,11 @@ pub fn spawn(state: &Arc<MarketplaceState>, jobs: &Jobs) {
     );
     let pool = state.pool.clone();
     let base = state.settings.market.marketplace_base_url.clone();
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "rental-notifications",
         PeriodicCfg::every(Duration::from_secs(POLL_SECS))
+            .with_batched_wakes()
+            .with_wake(crate::shared::notifications::wake::RENTALS)
             .with_jitter(Duration::from_secs(10))
             .with_error_backoff(Duration::from_secs(600)),
         move |ctx| {

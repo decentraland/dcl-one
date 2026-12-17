@@ -745,7 +745,7 @@ fn worlds_cards(n: &mut usize) -> String {
         n,
     ) + &card(
         "Explorer overlays",
-        "Local overrides over the mirrored dcl-lists POIs, feature flags and denylist (OPS_WRITES_ENABLED); reloads rebuild what is served.",
+        "Edit local points of interest and override mirrored feature flags and the wallet denylist (OPS_WRITES_ENABLED).",
         &[
             Form {
                 pre: true,

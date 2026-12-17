@@ -56,6 +56,62 @@
     }
   }
 
+  /* The confirmation dialog's card. Its two glows are the mythic pink at 10% off the top-right corner and 15% under
+     the bottom edge, defined in linear light: the stops are the colour and alpha that give the same result over
+     Brand/Purple Dark in a browser's sRGB blending. They are computed values with no token. */
+  .card[data-look='confirmation'] {
+    position: relative;
+    box-sizing: border-box;
+    width: 600px;
+    padding: 69px 102px 68px;
+    color: var(--dcl-text-primary);
+    background:
+      radial-gradient(
+        212.16px 158.76px at calc(100% + 71.84px) -27.24px,
+        rgb(255 70 201 / 0.1903) 0%,
+        rgb(255 70 201 / 0.1903) 6.25%,
+        rgb(255 70 201 / 0.1813) 12.5%,
+        rgb(255 70 201 / 0.1735) 18.75%,
+        rgb(255 70 201 / 0.1576) 25%,
+        rgb(255 70 201 / 0.1431) 31.25%,
+        rgb(255 70 201 / 0.1257) 37.5%,
+        rgb(255 70 201 / 0.1048) 43.75%,
+        rgb(255 70 201 / 0.0845) 50%,
+        rgb(255 70 201 / 0.0659) 56.25%,
+        rgb(255 70 201 / 0.0455) 62.5%,
+        rgb(255 70 201 / 0.0309) 68.75%,
+        rgb(255 70 201 / 0.0189) 75%,
+        rgb(255 70 201 / 0.0085) 81.25%,
+        rgb(255 70 201 / 0.0064) 87.5%,
+        rgb(255 70 201 / 0) 93.75%
+      ),
+      radial-gradient(
+        328.82px 128.04px at 50% calc(100% + 41.96px),
+        rgb(255 70 201 / 0.2573) 0%,
+        rgb(255 70 201 / 0.2573) 6.25%,
+        rgb(255 70 201 / 0.2457) 12.5%,
+        rgb(255 70 201 / 0.2357) 18.75%,
+        rgb(255 70 201 / 0.2151) 25%,
+        rgb(255 70 201 / 0.1961) 31.25%,
+        rgb(255 70 201 / 0.1733) 37.5%,
+        rgb(255 70 201 / 0.1455) 43.75%,
+        rgb(255 70 201 / 0.1183) 50%,
+        rgb(255 70 201 / 0.093) 56.25%,
+        rgb(255 70 201 / 0.0648) 62.5%,
+        rgb(255 70 201 / 0.0444) 68.75%,
+        rgb(255 70 201 / 0.0273) 75%,
+        rgb(255 70 201 / 0.0124) 81.25%,
+        rgb(255 70 201 / 0.0093) 87.5%,
+        rgb(255 70 201 / 0) 93.75%
+      ),
+      var(--dcl-bg-surface-brand);
+  }
+  @media (max-width: 639.98px) {
+    .card[data-look='confirmation'] {
+      padding-inline: var(--dcl-space-24);
+    }
+  }
+
   /* ---- ModalShell ---- */
   .shell {
     display: flex;

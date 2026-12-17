@@ -165,6 +165,55 @@ describe('the Pulse host behind the gateway', () => {
   })
 })
 
+describe("abgen's CDN behind the gateway", () => {
+  const load = async (abgenCdn: string | undefined, search = '/') => {
+    vi.resetModules()
+    window.__DCL_PUBLIC__ = abgenCdn == null ? {} : { abgenCdn }
+    window.history.replaceState(null, '', search)
+    return import('../lib/baseDomain')
+  }
+  afterEach(() => {
+    delete window.__DCL_PUBLIC__
+    window.history.replaceState(null, '', '/')
+    vi.restoreAllMocks()
+  })
+
+  it('is the base the deployment names, sub-path included', async () => {
+    const m = await load('https://abgen-cdn.example.test/node-a/')
+    expect(m.engineServiceOptions().abgenCdn).toBe('https://abgen-cdn.example.test/node-a')
+    expect(m.serviceUrl('abgenCdn')).toBe('https://abgen-cdn.example.test/node-a')
+  })
+
+  it('is not repeated into the address bar', async () => {
+    const m = await load('https://abgen-cdn.example.test/node-a')
+    expect(m.hostDefaultOption('abgenCdn')).toBe('https://abgen-cdn.example.test/node-a')
+  })
+
+  it.each([undefined, ''])("is Decentraland's, silently, when the deployment names none (%j)", async (abgenCdn) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const m = await load(abgenCdn)
+    expect(m.engineServiceOptions().abgenCdn).toBe('https://abgen-cdn.decentraland.org')
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it("is Decentraland's, with a warning, when the deployment names an invalid one", async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const m = await load('abgen-cdn.example.test/node-a')
+    expect(m.engineServiceOptions().abgenCdn).toBe('https://abgen-cdn.decentraland.org')
+    expect(warn).toHaveBeenCalledOnce()
+  })
+
+  it('yields to an entry-url override', async () => {
+    const m = await load('https://abgen-cdn.example.test/node-a', '/?abgenCdn=https%3A%2F%2Fother.example.test')
+    expect(m.engineServiceOptions().abgenCdn).toBe('https://other.example.test')
+  })
+
+  it('plays no part under ?baseDomain=, where the CDN composes from the base domain', async () => {
+    const m = await load('https://abgen-cdn.example.test/node-a', '/?baseDomain=decentraland.zone')
+    expect(m.serviceUrl('abgenCdn')).toBe('https://abgen-cdn.decentraland.zone')
+  })
+})
+
 describe('the site a link opens', () => {
   const load = async (onSites: boolean, search: string) => {
     vi.resetModules()

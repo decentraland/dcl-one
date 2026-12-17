@@ -1063,6 +1063,8 @@ class DevTest(unittest.TestCase):
         self.assertNotIn('MEDIA_CONVERT_REMOTE_SOURCES', dev.runtime_env(self.config))
         self.assertEqual(env['PROFILE_IMAGES_ORIGIN_URL'], 'https://profile-images.decentraland.org')
         self.assertNotIn('PROFILE_IMAGES_ORIGIN_URL', offline)
+        self.assertEqual(env['SATELLITE_MAPS_UPSTREAM_URL'], 'https://abgen-cdn.decentraland.org/dcl-dev/SatelliteMaps')
+        self.assertNotIn('SATELLITE_MAPS_UPSTREAM_URL', offline)
         # The map grid is built from the node's own indexes, not copied from api.decentraland.org.
         self.assertNotIn('EXPLORER_MAP_SOURCE_URL', env)
         self.assertEqual(env['PRICE_POLL_ENABLED'], 'true')
@@ -1074,6 +1076,7 @@ class DevTest(unittest.TestCase):
     def test_the_testnet_profile_trades_and_relays_on_amoy(self):
         env = dev.runtime_env({**self.config, 'profile': 'testnet'})
         mirror = dev.runtime_env({**self.config, 'profile': 'mirror'})
+        self.assertEqual(env['SATELLITE_MAPS_UPSTREAM_URL'], mirror['SATELLITE_MAPS_UPSTREAM_URL'])
         self.assertEqual(env['VITE_SHOP_CHAIN_ID'], '80002')
         self.assertEqual(env['COLLECTIONS_CHAIN_ID'], '80002')
         self.assertEqual(env['CONTRACT_ADDRESSES_CHAIN_KEY'], 'amoy')
@@ -1156,6 +1159,13 @@ class DevTest(unittest.TestCase):
             # Never on the mirror profile, which settles on Polygon, even when the shell's environment has it.
             self.assertNotIn('VITE_SHOP_NAME_SIMULATION', dev.runtime_env({**self.config, 'profile': 'mirror'}))
 
+    def test_online_profiles_leave_fleet_requirements_to_the_operator(self):
+        for profile in ('mirror', 'testnet'):
+            env = dev.runtime_env({**self.config, 'profile': profile})
+            self.assertNotIn('FLEET_JOBS_REQUIRE', env)
+            self.assertTrue(env['MARKETPLACE_SUBGRAPH_URL'])
+        self.assertNotIn('FLEET_JOBS_REQUIRE', dev.runtime_env({**self.config, 'profile': 'offline'}))
+
     def test_the_testnet_profile_settles_credits_on_amoy(self):
         env = dev.runtime_env({**self.config, 'profile': 'testnet'})
         mirror = dev.runtime_env({**self.config, 'profile': 'mirror'})
@@ -1232,6 +1242,24 @@ class DevTest(unittest.TestCase):
         mirror = dev.runtime_env({**self.config, 'profile': 'mirror'})
         for name in relayer:
             self.assertNotIn(name, mirror, name)
+
+    def test_testnet_only_configures_forwarding_without_a_local_relayer_key(self):
+        config = {**self.config, 'profile': 'testnet'}
+        key = self.state / 'relayer.key'
+        upstream = 'TRANSACTIONS_UPSTREAM_URL'
+        with patch.dict(os.environ, {upstream: 'https://ignored.example.test'}):
+            key.write_text('  \n')
+            self.assertEqual(dev.runtime_env(config)[upstream], 'https://transactions-api.decentraland.zone')
+            key.write_text('fixture key')
+            exposed = {**config, 'public_origin': 'https://dev.example.test'}
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertNotIn(upstream, dev.runtime_env(config).keys())
+                # The diagnostic command may read a keyed environment for a public origin.
+                inspected = dev.runtime_env(exposed, refuse_exposed_relayer=False)
+            self.assertNotIn(upstream, inspected.keys())
+            self.assertEqual(inspected['RELAYER_PRIVATE_KEY_FILE'], str(key))
+            key.unlink()
+            self.assertEqual(dev.runtime_env(config)[upstream], 'https://transactions-api.decentraland.zone')
 
     def test_a_testnet_stack_behind_a_public_origin_never_starts_with_a_relayer_key(self):
         exposed = {**self.config, 'profile': 'testnet', 'public_origin': 'https://dev.example.test'}

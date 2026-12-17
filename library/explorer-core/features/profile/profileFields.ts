@@ -15,17 +15,17 @@ export interface ProfileField {
 
 /** Order is the render order in both the read-only grid and the edit grid, four to a row. */
 export const PROFILE_FIELDS: ProfileField[] = [
-  { key: 'gender', label: 'Gender', kind: 'select' },
   { key: 'country', label: 'Country', kind: 'select' },
-  { key: 'birthdate', label: 'Birth Date', kind: 'date' },
+  { key: 'language', label: 'Language', kind: 'select' },
   { key: 'pronouns', label: 'Pronouns', kind: 'select' },
+  { key: 'gender', label: 'Gender', kind: 'select' },
   { key: 'relationship', label: 'Relationship Status', kind: 'select' },
   { key: 'sexualOrientation', label: 'Sexual Orientation', kind: 'select' },
-  { key: 'language', label: 'Language', kind: 'select' },
-  { key: 'profession', label: 'Profession', kind: 'text' },
   { key: 'employment', label: 'Employment Status', kind: 'select' },
-  { key: 'hobby', label: 'Favorite Hobby', kind: 'text' },
-  { key: 'realName', label: 'Real Name', kind: 'text' }
+  { key: 'profession', label: 'Profession', kind: 'text' },
+  { key: 'birthdate', label: 'Birth Date', kind: 'date' },
+  { key: 'realName', label: 'Real Name', kind: 'text' },
+  { key: 'hobby', label: 'Favorite Hobby', kind: 'text' }
 ]
 
 /** A field's value as the passport writes it: a date (`YYYY-MM-DD` in the profile) reads DD/MM/YYYY. */

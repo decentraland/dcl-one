@@ -384,6 +384,9 @@ pub async fn admin_set_world_blocked(
         crate::explore::places::derive::mark_world_dirty(&mut tx, world.key()).await?;
     }
     tx.commit().await?;
+    if res.rows_affected() > 0 {
+        crate::jobs::shared_cache::hint(pool, "world-index-reload");
+    }
     Ok(res.rows_affected() > 0)
 }
 

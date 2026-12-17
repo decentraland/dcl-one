@@ -11,6 +11,21 @@ function file(name) {
 }
 let start;
 let preview_command;
+
+// Shop embeds the preview on its own origin. A tab can opt in before opening an item.
+const flags = new URLSearchParams(location.search).get('flags')?.split(',') ?? [];
+try {
+  if (!flags.includes('timings') && window.sessionStorage?.getItem('avatar-preview-timings') === '1') flags.push('timings');
+} catch { /* Storage can be unavailable in an embedded preview. */ }
+const timings = flags.includes('timings');
+function mark(stage) {
+  if (!timings) return;
+  // Keep the latest occurrence of each stage even when a host reuses this frame.
+  const name = `avatar-preview:${stage}`;
+  performance.clearMarks(name);
+  performance.mark(name);
+}
+
 // The browser backend: one module per backend, as the engine cannot hold both. WebGPU where the
 // browser offers an adapter, else WebGL2 (`pkg-gl/`); `backend=webgpu|webgl2` forces one.
 async function backend() {
@@ -140,11 +155,15 @@ export function parseOptions(search) {
 // --- state ---
 const state = {
   options: parseOptions(location.search),
+  // Keep the random stock id for this marketplace frame. Explicit profiles are
+  // still read on each update so a shopper can change their outfit.
+  guestProfile: null,
   overrides: {},
   engineReady: false,
   // the engine has reported `started` (its render device exists and its frames run), and the
   // content errors that came before it, posted right after `started`
   started: false,
+  parked: false,
   heldErrors: [],
   applying: null,
   // `apply` runs not yet settled: until they have sent their commands the engine still shows the
@@ -182,8 +201,9 @@ const nextId = (() => { let n = 0; return () => `p${++n}`; })();
 // it has (`apply`), so a controller call in between is dropped
 function command(cmd) {
   if (typeof preview_command !== 'function') return;
-  state.log(`-> ${JSON.stringify(cmd)}`);
-  preview_command(JSON.stringify(cmd));
+  const json = JSON.stringify(cmd);
+  state.log(`-> ${json}`);
+  preview_command(json);
 }
 
 function request(op, extra = {}) {
@@ -205,18 +225,21 @@ function request(op, extra = {}) {
 // --- engine events ---
 function onEngineEvent(json) {
   const event = JSON.parse(json);
+  if (event.type === 'timing') return mark(event.name);
   state.log(`<- ${json.length > 200 ? json.slice(0, 200) + '…' : json}`);
   switch (event.type) {
     case 'started':
       // once per page; never after a start failure was posted
       if (state.started || reportedFatal) break;
       state.started = true;
+      mark('started');
       send('started', null);
       for (const message of state.heldErrors.splice(0)) send('error', { message });
       break;
     case 'load':
+      mark('load');
       ui.loading(false);
-      send('load', { renderer: RENDERER });
+      send('load', { renderer: RENDERER, canPark: true });
       state.loadSent = true;
       for (const held of state.heldEvents.splice(0)) send('emote_event', held);
       break;
@@ -313,10 +336,13 @@ function stockFor(id) {
 // no avatar), an address or a hash alike, draws the stock profile `stockFor` picks for it: a host
 // showing a person's avatar still has one to show, and always the same one. A lookup that fails any
 // other way is an error. With `fallback: false` a missing profile gives null instead.
-async function fetchProfile(peer, profile, { fallback = true } = {}) {
+async function fetchProfile(peer, profile, { fallback = true, marketplace = false } = {}) {
   // only `default` and the stock ids end the fallback; any other id the catalyst does not know falls back
   const stock = isStock(profile);
-  if (profile === 'default') profile = `default${Math.floor(Math.random() * STOCK_PROFILES) + 1}`;
+  if (profile === 'default') {
+    const pick = () => `default${Math.floor(Math.random() * STOCK_PROFILES) + 1}`;
+    profile = marketplace ? (state.guestProfile ??= pick()) : pick();
+  }
   let avatar;
   try {
     const json = /^(bafy|Qm)/.test(profile)
@@ -347,7 +373,7 @@ async function profileBodyShape(peer, profile) {
 // a representation for. Hosts pass emote items by urn (the shop does), and only the catalyst knows
 // what a urn names; a urn it does not answer for stays a wearable, as before.
 async function describe(peer, urns) {
-  const found = new Map(); // lowercased pointer -> { isEmote, category, bodyShapes }
+  const found = new Map(); // lowercased pointer -> { entity, isEmote, category, bodyShapes }
   if (!urns.length) return found;
   try {
     const response = await fetch(`${peer}/content/entities/active`, {
@@ -358,6 +384,7 @@ async function describe(peer, urns) {
       const isEmote = entity.type === 'emote';
       const data = isEmote ? entity.metadata?.emoteDataADR74 : entity.metadata?.data;
       const info = {
+        entity,
         isEmote,
         category: data?.category ?? null,
         bodyShapes: (data?.representations || []).flatMap((r) => r.bodyShapes || []),
@@ -563,10 +590,15 @@ async function resolveOutfit(o) {
   // looked up first, added after the profile, which replaces the outfit's wearables
   const item = o.contractAddress && (o.itemId || o.tokenId) ? await fetchItem(o) : null;
   const urns = [...(item ? [item.urn] : []), ...(o.urns || [])];
+  // Only hosts that explicitly request marketplace mode opt into the stable
+  // guest pick and earlier framing. Embeds without a mode keep their defaults.
+  const marketplace = o.mode === 'marketplace';
+  if (marketplace) outfit.marketplace = true;
   const [avatar, described] = await Promise.all([
-    o.profile ? fetchProfile(peer, o.profile) : null,
+    o.profile ? fetchProfile(peer, o.profile, { marketplace }) : null,
     describe(peer, urns),
   ]);
+  mark('metadata');
   if (avatar) {
     outfit.bodyShape = o.bodyShape || avatar.bodyShape || null;
     // `disableDefaultWearables` leaves the profile's wearables off: only the requested items are
@@ -593,6 +625,12 @@ async function resolveOutfit(o) {
   // locked to it when the item has no representation for the avatar's body shape
   const solo = modeOf(o) === 'marketplace' && !itemEmote && wearables.length === 1 ? wearables[0] : null;
   const locked = !!solo && !fits(solo);
+  // Only the explicit marketplace view can supply a published wearable. Drafts,
+  // profiles, custom peers and unsupported body shapes keep their own resolution.
+  if (marketplace && solo && !locked && !drafts.length && !o.peerUrl &&
+      solo.entity?.type === 'wearable' && solo.urn.startsWith('urn:decentraland:matic:collections-v2:')) {
+    outfit.resolved = { peer, entity: solo.entity };
+  }
   const worn = wearables.filter(fits);
   outfit.wearables = [...worn.map((i) => i.urn), ...outfit.wearables];
   outfit.requested = ownItems(own, named, worn);
@@ -817,6 +855,7 @@ async function apply(prepared) {
       ...(shadow === undefined ? {} : { shadow }),
     });
     command({ op: 'background', color: o.disableBackground ? null : (o.background ? (o.background.startsWith('#') ? o.background : '#' + o.background) : DEFAULT_BACKGROUND) });
+    mark('dispatch');
     command(outfit);
     command(solo
       ? {
@@ -1099,23 +1138,41 @@ const ui = (() => {
 window.addEventListener('message', async (event) => {
   const data = event.data;
   if (!data || typeof data !== 'object') return;
-  if (data.type === 'update' && data.payload && typeof data.payload.options === 'object') {
+  const fromHost = event.source === parent && event.origin === location.origin;
+  const options = data.payload?.options;
+  const isUpdate = data.type === 'update' && typeof options === 'object';
+  // Active embeds can reset their options with null. Only a host update with options can wake the renderer.
+  if (state.parked && (!fromHost || !isUpdate || !options || Array.isArray(options))) return;
+  if (data.type === 'park' && fromHost && state.started) {
+    state.parked = true;
+    command({ op: 'park' });
+    return;
+  }
+  if (isUpdate) {
+    if (state.parked) {
+      // A capture can hold this update until it receives another rendered frame.
+      state.parked = false;
+      command({ op: 'resume' });
+    }
+    mark('update');
     // each update is the host's whole set: a key it leaves out falls back to the URL's value, and a
     // key sent as undefined clears it
     // during a sized capture it waits for the capture to end (only the latest one is applied)
     if (state.captures > 0) {
       state.heldUpdate = true;
-      state.heldOverrides = data.payload.options;
+      state.heldOverrides = options;
     } else {
-      state.overrides = data.payload.options;
+      state.overrides = options;
       apply();
     }
   } else if (data.type === 'bevy_effect' && data.payload && typeof data.payload === 'object') {
     // not part of the preview protocol: web/compare.html tunes the jesus particles with it
-    command({ op: 'effect', ...data.payload });
+    const { shown, rate, lifeMin, lifeMax, velocityMin, velocityMax, sizeMin, sizeMax, color, intensity } = data.payload;
+    command({ op: 'effect', shown, rate, lifeMin, lifeMax, velocityMin, velocityMax, sizeMin, sizeMax, color, intensity });
   } else if (data.type === 'bevy_light' && data.payload && typeof data.payload === 'object') {
     // not part of the preview protocol: web/compare.html tunes the light rig with it
-    command({ op: 'light', ...data.payload });
+    const { illuminance, ambient, yaw, pitch, shadow, shadowReach, exposure, glow, platformBase, platformEmission } = data.payload;
+    command({ op: 'light', illuminance, ambient, yaw, pitch, shadow, shadowReach, exposure, glow, platformBase, platformEmission });
   } else if (data.type === 'controller_request' && data.payload && typeof data.payload.id === 'string') {
     const { id, namespace, method, params } = data.payload;
     const ns = controller[namespace];
@@ -1176,6 +1233,7 @@ window.addEventListener('unhandledrejection', (e) => {
 });
 
 export async function boot({ canvas, baseDomain = null, log = () => {} } = {}) {
+  mark('boot');
   state.log = log;
   send('ready', null);
   // A Shop URN only needs network reads. Inline definitions register collectibles with the
@@ -1192,9 +1250,10 @@ export async function boot({ canvas, baseDomain = null, log = () => {} } = {}) {
   }
   try {
     await loadModule();
+    mark('module');
     // the engine's module is downloaded and compiled: a host may time the engine's start from here
     send('module_loaded', null);
-    start(canvas, baseDomain || baseDomainFor(options()), onEngineEvent, new URLSearchParams(location.search).get('flags'));
+    start(canvas, baseDomain || baseDomainFor(options()), onEngineEvent, flags.join(',') || null);
   } catch (e) {
     reportFatal(`renderer failed to start: ${e?.message ?? e}`);
     throw e;

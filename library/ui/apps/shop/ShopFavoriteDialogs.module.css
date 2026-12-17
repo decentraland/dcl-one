@@ -1,0 +1,104 @@
+/* The favorites dialogs' bodies, inside the titled Modal (its padding and title bar are the Modal's own). */
+
+.form,
+.picks,
+.fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-24);
+  width: 100%;
+  min-width: 0;
+}
+.picks {
+  gap: var(--dcl-space-16);
+}
+
+.privacy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-8);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.legend {
+  margin-bottom: var(--dcl-space-8);
+  padding: 0;
+  color: var(--dcl-text-primary);
+  font-size: var(--dcl-font-size-body-sm);
+  font-weight: 600;
+}
+/* A choice's name, then what it means, on one line. */
+.choice {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--dcl-space-8);
+}
+.choiceName {
+  color: var(--dcl-text-primary);
+  font-weight: 600;
+}
+.choiceHint {
+  color: var(--dcl-text-secondary);
+  font-size: var(--dcl-font-size-body-sm);
+}
+
+/* The account's lists, one row each: the box and the name, then the privacy and the count at the end. Long lists scroll
+   inside the dialog. */
+.rows {
+  display: flex;
+  flex-direction: column;
+  max-height: min(360px, 50vh);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dcl-space-12);
+  min-height: 48px;
+  border-bottom: 1px solid var(--dcl-border-subtle);
+}
+.row:last-child {
+  border-bottom: 0;
+}
+.rowCheck {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rowMeta {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--dcl-space-12);
+}
+.rowCount {
+  min-width: 56px;
+  color: var(--dcl-text-secondary);
+  font-size: var(--dcl-font-size-body-sm);
+  text-align: right;
+}
+@media (max-width: 599px) {
+  .rowCount {
+    display: none;
+  }
+}
+
+.loading {
+  display: flex;
+  align-items: center;
+  gap: var(--dcl-space-12);
+  color: var(--dcl-text-secondary);
+}
+
+.body {
+  margin: 0;
+  color: var(--dcl-text-primary);
+  font-size: var(--dcl-font-size-body-md);
+  line-height: 1.5;
+}

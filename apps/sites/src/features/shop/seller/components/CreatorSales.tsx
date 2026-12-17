@@ -6,9 +6,9 @@
 // listing is left alone and the review says so. A node without its coupons index explains the outage.
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 
-import { Button, EmptyState } from "@dcl/one-ui";
+import { Button, Chip, EmptyState, FieldError, GeneralVerified, InputWebCreatorTools, Modal, WebSelect } from "@dcl/one-ui";
 import type { ChainId } from "@shop/model/chain";
 import { CENTS_PER_CREDIT, COUPON_PPM, creditsCeil, discountedCents, usdCents } from "@shop/model/money";
 import { dataUnavailable } from "@shop/market/lib/api";
@@ -28,6 +28,8 @@ import {
 } from "../lib/coupons";
 import type { SaleableCollection } from "@shop/market/saleableCollections";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
+import { t } from "@shop/discovery/intl";
+import styles from "./SellerForms.module.css";
 
 const DAY = 86_400_000;
 const PRESETS = [10, 20, 30, 50];
@@ -41,147 +43,231 @@ const PROBLEM_TEXT: Record<SaleInputProblem, string> = {
   uses: "The unit limit is a whole number, at least 1.",
 };
 
+/** A discount's target: the collection on its chain, so a review is never carried to another collection. */
+function saleTarget(chainId: ChainId, contractAddress: string): string {
+  return `${chainId}:${contractAddress.toLowerCase()}`;
+}
+
+/** The terms a review showed and a submission publishes, kept for the result whatever the page does meanwhile. */
+type SubmittedSale = { target: string; contractAddress: string; name: string; pct: number; endsAtMs: number; cap: string; discounted: number; classic: number; unlisted: number };
+
 /** The sale price of `credits` under `pct` off, rounded up to whole credits as a charge is. */
 export function salePrice(credits: number, pct: number): number {
   const cents = discountedCents(usdCents(credits * CENTS_PER_CREDIT), (pct * COUPON_PPM) / 100);
   return cents === null ? credits : creditsCeil(cents);
 }
 
-export function CreatorSaleForm({ collection, chainId = settlementChainId(), onClose, now = Date.now }: { collection: SaleableCollection; chainId?: ChainId; onClose: () => void; now?: () => number }) {
+/**
+ * The discount dialog, the Shop's purchase modal: the discount in its body, Cancel and Review (then Back and Start) in
+ * its actions. `picker` goes at the top of the body, for a page that lets the creator choose the collection there;
+ * until one is chosen (`collection` null) only the picker shows.
+ */
+export function SellerDiscountModal({
+  collection,
+  picker,
+  chainId = settlementChainId(),
+  onClose,
+  now = Date.now,
+}: {
+  collection: SaleableCollection | null;
+  picker?: ReactNode;
+  chainId?: ChainId;
+  onClose: () => void;
+  now?: () => number;
+}) {
   const qc = useQueryClient();
   const provider = useShopProvider();
   const block = useWalletBlock("Starting a discount");
   const [pct, setPct] = useState(20);
   const [days, setDays] = useState(7);
   const [cap, setCap] = useState("");
-  const [reviewing, setReviewing] = useState(false);
   const write = useWrite();
-  const example = collection.examplePriceCredits;
-  const discounted = collection.items.filter((i) => i.state === "discounted").length;
-  const classic = collection.items.filter((i) => i.state === "classic").length;
-  const unlisted = collection.items.filter((i) => i.state === "unlisted").length;
+  // The review belongs to the collection (and chain) it was made for: a page that swaps or loses the collection, even
+  // for a moment, sends the creator back to the form, and a review never comes back for a collection that returns.
+  const target = collection ? saleTarget(chainId, collection.contractAddress) : null;
+  // The review's collection and the moment it was opened: the end date it shows is the one the signature publishes.
+  const [reviewed, setReviewed] = useState<{ target: string; at: number } | null>(null);
+  const [submitted, setSubmitted] = useState<SubmittedSale | null>(null);
+  const [lastTarget, setLastTarget] = useState(target);
+  if (lastTarget !== target) {
+    setLastTarget(target);
+    setReviewed(null);
+    // A failure belongs to the collection it was for; a write still running keeps its own terms (below).
+    if (!write.busy && write.state.kind !== "done") write.reset();
+  }
+  const reviewing = reviewed !== null && reviewed.target === target;
+  // A write that failed after the page swapped the collection under it: its terms and error stay on screen until the
+  // creator goes back, rather than vanishing into the new collection's form.
+  const staleFailure = !write.busy && write.state.kind === "failed" && submitted !== null && submitted.target !== target;
+  const items = collection?.items ?? [];
+  const example = collection?.examplePriceCredits ?? null;
+  const counts = {
+    discounted: items.filter((i) => i.state === "discounted").length,
+    classic: items.filter((i) => i.state === "classic").length,
+    unlisted: items.filter((i) => i.state === "unlisted").length,
+  };
   const problem = useMemo(() => {
     if (!Number.isInteger(pct) || pct < MIN_SALE_PCT || pct > MAX_SALE_PCT) return "pct" as const;
     if (days * DAY > MAX_SALE_DURATION_MS) return "duration" as const;
     if (cap && (!/^\d+$/.test(cap) || Number(cap) < 1)) return "uses" as const;
     return null;
   }, [pct, days, cap]);
+  const subtitle = collection ? `${collection.name} · ${collection.listedCount} ${collection.listedCount === 1 ? "item" : "items"} listed` : undefined;
 
-  if (block || !provider) return block;
-  if (write.state.kind === "done")
+  // A wallet that changes mid-write keeps the dialog open on the write's progress: closing it would end the write.
+  if (block || !provider)
     return (
-      <div className="mk-section" data-testid="shop-sale-started">
-        <p role="status">
-          {pct}% off “{collection.name}” until {formatDate(now() + days * DAY)}.
+      <Modal layout="purchase" title={t("myStore.newDiscount")} subtitle={subtitle} dismissible={!write.busy} closeButton={!write.busy} closeOnBackdrop={false} onClose={onClose}>
+        {block}
+        {write.busy ? <WriteStatus state={write.state} /> : null}
+      </Modal>
+    );
+  if (write.state.kind === "done" && submitted)
+    return (
+      <Modal
+        layout="purchase"
+        title="Discount started"
+        titleIcon={<GeneralVerified size={32} />}
+        onClose={onClose}
+        actions={
+          <Button size="lg" viewport="responsive" onClick={onClose}>
+            Close
+          </Button>
+        }
+      >
+        <p className={styles.lead} role="status" data-testid="shop-sale-started">
+          {submitted.pct}% off “{submitted.name}” until {formatDate(submitted.endsAtMs)}.
         </p>
-        <Button size="sm" variant="outline" onClick={onClose}>
-          Close
-        </Button>
-      </div>
+      </Modal>
     );
 
-  const submit = () =>
+  // What the review shows: the terms being published while a write runs, or whose write failed after a swap, whatever
+  // the page does meanwhile; otherwise the form's own, ending a whole number of days after the review opened.
+  const shown: SubmittedSale | null =
+    write.busy || staleFailure
+      ? submitted
+      : reviewing && collection
+        ? { target: target!, contractAddress: collection.contractAddress, name: collection.name, pct, endsAtMs: reviewed!.at + days * DAY, cap, ...counts }
+        : null;
+
+  const back = () => {
+    setReviewed(null);
+    if (staleFailure) {
+      write.reset();
+      setSubmitted(null);
+    }
+  };
+
+  const submit = () => {
+    // Only the reviewed collection, on the reviewed chain, with the terms on screen.
+    if (!shown || write.busy || staleFailure) return;
+    const sale = shown;
+    setSubmitted(sale);
     void write.run("Sign the discount in your wallet…", "Discount started.", async (progress, review) => {
-      const payload = await createCollectionSale({ provider, review, chainId, collections: [collection.contractAddress], discountPct: pct, endsAtMs: now() + days * DAY, uses: cap ? Number(cap) : undefined });
+      const payload = await createCollectionSale({ provider, review, chainId, collections: [sale.contractAddress], discountPct: sale.pct, endsAtMs: sale.endsAtMs, uses: sale.cap ? Number(sale.cap) : undefined });
       progress("Publishing the discount…");
       try {
-        const sale = await postCoupon(payload, review);
+        const published = await postCoupon(payload, review);
         await qc.invalidateQueries({ queryKey: ["creator-sales"] });
-        return sale.id;
+        return published.id;
       } catch (e) {
         const outage = dataUnavailable(e);
         if (outage) throw new Error("Discounts are not available on this node yet: its coupons index is still being built. Nothing was published.");
         throw e;
       }
     });
+  };
 
   return (
-    <div className="mk-panel mk-form" role="group" aria-label={`Discount ${collection.name}`}>
-      <h2 className="mk-panel__title">{reviewing ? "Review your discount" : "Discount this collection"}</h2>
-      {!reviewing ? (
-        <>
-          <p className="mk-hint">Your listed items show the lower price until it ends, then go back to their regular price by themselves.</p>
-          <p>
-            <strong>{collection.name}</strong> · {collection.listedCount} {collection.listedCount === 1 ? "item" : "items"} listed
-          </p>
-          <fieldset className="mk-field">
-            <legend className="mk-field__label">Discount</legend>
-            <div className="mk-toolbar__filters">
-              {PRESETS.map((p) => (
-                <button key={p} type="button" className="mk-chip" aria-pressed={pct === p} onClick={() => setPct(p)}>
-                  {p}%
-                </button>
-              ))}
-              <label className="mk-inline-check">
-                Custom
-                <input type="number" min={MIN_SALE_PCT} max={MAX_SALE_PCT} value={pct} onChange={(e) => setPct(Number(e.target.value))} aria-label="Discount percentage" />
-              </label>
-            </div>
-          </fieldset>
-          <label className="mk-field">
-            <span className="mk-field__label">Runs for</span>
-            <select value={days} onChange={(e) => setDays(Number(e.target.value))}>
-              {DURATIONS.map((d) => (
-                <option key={d} value={d}>
-                  {d === 1 ? "1 day" : `${d} days`}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="mk-field">
-            <span className="mk-field__label">Units at the discounted price (optional)</span>
-            <input inputMode="numeric" value={cap} onChange={(e) => setCap(e.target.value)} placeholder="No limit" />
-          </label>
-          {example !== null && !problem ? (
-            <p className="mk-hint" data-testid="shop-sale-preview">
-              {salePrice(example, pct) < example
-                ? `Example: an item priced ${example} credits sells for ${salePrice(example, pct)} credits while the discount runs.`
-                : `An item priced ${example} credits would still sell for the same price: prices are whole Credits, so pick a bigger discount.`}
-            </p>
-          ) : null}
-          {problem ? <p className="mk-field__error">{PROBLEM_TEXT[problem]}</p> : null}
-          <div className="mk-actions">
-            <Button size="md" disabled={!!problem} onClick={() => setReviewing(true)}>
-              Review discount
+    <Modal
+      layout="purchase"
+      title={shown ? "Review your discount" : t("myStore.newDiscount")}
+      subtitle={shown ? shown.name : subtitle}
+      dismissible={!write.busy}
+      closeButton={!write.busy}
+      closeOnBackdrop={false}
+      onClose={onClose}
+      actions={
+        shown ? (
+          <>
+            <Button size="lg" viewport="responsive" variant="secondary" disabled={write.busy} onClick={back}>
+              Back
             </Button>
-            <Button size="md" variant="outline" onClick={onClose}>
+            <Button size="lg" viewport="responsive" disabled={write.busy || staleFailure || shown.discounted === 0} onClick={submit}>
+              {write.busy ? "Starting…" : "Start"}
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button size="lg" viewport="responsive" variant="secondary" onClick={onClose}>
               Cancel
             </Button>
-          </div>
-        </>
-      ) : (
-        <>
-          <ul className="mk-steps">
+            <Button size="lg" viewport="responsive" disabled={!collection || !!problem} onClick={() => target && setReviewed({ target, at: now() })}>
+              Review
+            </Button>
+          </>
+        )
+      }
+    >
+      <div className={styles.body} role="group" aria-label={shown ? `Discount ${shown.name}` : collection ? `Discount ${collection.name}` : "New discount"}>
+        {!shown ? (
+          <>
+            {picker}
+            {collection ? (
+              <>
+                <p className={styles.lead}>Your listed items show the lower price until it ends, then go back to their regular price by themselves.</p>
+                <fieldset className={styles.fieldset}>
+                  <legend className={styles.legend}>Discount</legend>
+                  <div className={styles.presets}>
+                    {PRESETS.map((p) => (
+                      <Chip key={p} variant="filter" labelStyle="plain" label={`${p}%`} selected={pct === p} onClick={() => setPct(p)} />
+                    ))}
+                  </div>
+                </fieldset>
+                <InputWebCreatorTools label="Discount percentage" type="number" min={MIN_SALE_PCT} max={MAX_SALE_PCT} value={pct} onChange={(e) => setPct(Number(e.target.value))} />
+                <WebSelect label="Runs for" value={days} onChange={(e) => setDays(Number(e.target.value))}>
+                  {DURATIONS.map((d) => (
+                    <option key={d} value={d}>
+                      {d === 1 ? "1 day" : `${d} days`}
+                    </option>
+                  ))}
+                </WebSelect>
+                <InputWebCreatorTools label="Units at the discounted price (optional)" inputMode="numeric" value={cap} onChange={(e) => setCap(e.target.value)} placeholder="No limit" />
+                {example !== null && !problem ? (
+                  <p className={styles.note} data-testid="shop-sale-preview">
+                    {salePrice(example, pct) < example
+                      ? `Example: an item priced ${example} credits sells for ${salePrice(example, pct)} credits while the discount runs.`
+                      : `An item priced ${example} credits would still sell for the same price: prices are whole Credits, so pick a bigger discount.`}
+                  </p>
+                ) : null}
+                {problem ? <FieldError>{PROBLEM_TEXT[problem]}</FieldError> : null}
+              </>
+            ) : null}
+          </>
+        ) : (
+          <ul className={styles.steps}>
             <li data-state="done">
-              {pct}% off, starts now, ends {formatDate(now() + days * DAY)}
-              {cap ? `, for ${cap} units` : ""}
+              {shown.pct}% off, starts now, ends {formatDate(shown.endsAtMs)}
+              {shown.cap ? `, for ${shown.cap} units` : ""}
             </li>
             <li data-state="done">
-              {discounted} {discounted === 1 ? "item gets" : "items get"} the discount
+              {shown.discounted} {shown.discounted === 1 ? "item gets" : "items get"} the discount
             </li>
-            {classic > 0 ? (
+            {shown.classic > 0 ? (
               <li data-state="todo">
-                {classic} {classic === 1 ? "item is" : "items are"} listed in MANA only and {classic === 1 ? "is" : "are"} not discounted; move {classic === 1 ? "it" : "them"} into the Shop first.
+                {shown.classic} {shown.classic === 1 ? "item is" : "items are"} listed in MANA only and {shown.classic === 1 ? "is" : "are"} not discounted; move {shown.classic === 1 ? "it" : "them"} into the Shop first.
               </li>
             ) : null}
-            {unlisted > 0 ? (
+            {shown.unlisted > 0 ? (
               <li data-state="todo">
-                {unlisted} {unlisted === 1 ? "item is" : "items are"} not listed and {unlisted === 1 ? "stays" : "stay"} as {unlisted === 1 ? "it is" : "they are"}
+                {shown.unlisted} {shown.unlisted === 1 ? "item is" : "items are"} not listed and {shown.unlisted === 1 ? "stays" : "stay"} as {shown.unlisted === 1 ? "it is" : "they are"}
               </li>
             ) : null}
           </ul>
-          <div className="mk-actions">
-            <Button size="md" disabled={write.busy || discounted === 0} onClick={submit}>
-              {write.busy ? "Starting…" : "Start discount"}
-            </Button>
-            <Button size="md" variant="outline" disabled={write.busy} onClick={() => setReviewing(false)}>
-              Back
-            </Button>
-          </div>
-        </>
-      )}
-      <WriteStatus state={write.state} />
-    </div>
+        )}
+        {write.busy || staleFailure || submitted?.target === target ? <WriteStatus state={write.state} /> : null}
+      </div>
+    </Modal>
   );
 }
 
@@ -233,7 +319,7 @@ export default function CreatorSales({ address, saleable, names }: { address: st
   return (
     <section className="mk-panel" aria-label="Discounts">
       <h2 className="mk-panel__title">Discounts</h2>
-      {collection ? <CreatorSaleForm collection={collection} onClose={() => setOpenFor(null)} /> : null}
+      {collection ? <SellerDiscountModal collection={collection} onClose={() => setOpenFor(null)} /> : null}
       {sales.isPending ? (
         <Loading label="Loading your discounts…" />
       ) : sales.isError ? (

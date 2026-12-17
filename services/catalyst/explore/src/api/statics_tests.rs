@@ -629,12 +629,22 @@ async fn a_failed_satellite_pass_resumes_from_its_stamps_and_pruning_has_a_fuse(
     let node = node_at(settings, db.pool.clone(), &dir.0).await;
     let (jobs, ctx) = job_ctx().await;
 
+    let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
     let t0 = now();
     let err = satellite::run_pass(&node, &ctx, t0)
         .await
         .unwrap_err()
         .to_string();
     assert!(err.contains("1 region fetches failed"), "{err}");
+    let hint = tokio::time::timeout(Duration::from_secs(5), listener.recv())
+        .await
+        .expect("a partially committed pass should wake the other replicas")
+        .unwrap();
+    assert_eq!(hint.payload(), "explorer-satellite-reload");
+    drop(listener);
     let (passes, started, completed, last_error) = pass_row(&db.pool, satellite::MIRROR).await;
     assert_eq!((passes, completed), (0, None));
     assert!(last_error.unwrap().contains("51,0 full"));
@@ -1258,6 +1268,16 @@ async fn opensea_resolves_on_chain_caches_falls_back_and_serves_stale() {
     );
 
     // The expiry job drops rows past twice the freshness window.
+    sqlx::query("UPDATE explore.opensea_nft SET resolved_at = resolved_at - interval '61 days' WHERE token_id = '9'").execute(&db.pool).await.unwrap();
+    let mut refresh = db.pool.begin().await.unwrap();
+    sqlx::query("UPDATE explore.opensea_nft SET resolved_at = $1 WHERE token_id = '9'")
+        .bind(now())
+        .execute(&mut *refresh)
+        .await
+        .unwrap();
+    assert_eq!(opensea::expire(&db.pool, now()).await.unwrap(), 0);
+    refresh.commit().await.unwrap();
+    assert_eq!(opensea::expire(&db.pool, now()).await.unwrap(), 0);
     sqlx::query("UPDATE explore.opensea_nft SET resolved_at = resolved_at - interval '61 days' WHERE token_id = '9'").execute(&db.pool).await.unwrap();
     assert_eq!(opensea::expire(&db.pool, now()).await.unwrap(), 1);
     let left: Vec<String> =

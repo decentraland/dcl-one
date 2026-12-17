@@ -3,7 +3,7 @@
  * at 20%), radius/sm, 12px of padding top and bottom and 8px at the sides, the 20px general/alert icon in
  * System/Orange (feedback/warning) 8px before the content, the label/tag title 2px above the body/xs message, both in
  * Text/Primary. The error, info and success tones are not drawn in the frames this follows: they take the same 20%
- * tint and icon colour of their feedback colour. */
+ * tint and icon colour of their feedback colour, and a success its check, as the purchase's notice draws it. */
 @layer dcl.components {
   .root {
     --alert-surface: color-mix(in srgb, var(--dcl-feedback-info) 20%, transparent);
@@ -53,6 +53,13 @@
     mask: url('../../assets/general-alert.svg') center / contain no-repeat;
   }
 
+  .check {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    color: var(--alert-ink);
+  }
+
   .content {
     display: flex;
     flex: 1;
@@ -74,6 +81,42 @@
 
   .text a {
     color: inherit;
+  }
+
+  .custom {
+    display: flex;
+    flex: none;
+  }
+
+  .root[data-size='lg'] {
+    gap: var(--dcl-space-16);
+    align-items: center;
+    /* The design draws the rim inside the box, over its padding. */
+    padding: calc(var(--dcl-space-24) - 2px) calc(var(--dcl-space-16) - 2px);
+    border: 2px solid var(--alert-ink);
+    border-radius: var(--dcl-radius-lg);
+  }
+
+  .root[data-size='lg'] :is(.icon, .check) {
+    width: 44px;
+    height: 44px;
+  }
+
+  .root[data-size='lg'] .text {
+    font-weight: 500;
+    font-size: var(--dcl-font-size-heading-4);
+    line-height: 1.334;
+  }
+
+  @media (max-width: 767px) {
+    .root[data-size='lg'] {
+      gap: var(--dcl-space-12);
+      padding: calc(var(--dcl-space-16) - 2px);
+    }
+
+    .root[data-size='lg'] .text {
+      font-size: var(--dcl-font-size-body-md);
+    }
   }
 
   @media (forced-colors: active) {

@@ -1,10 +1,9 @@
 //! The explorer-api surface unity-explorer hits at boot, served in-process:
 //! the realm-provider about doc over this node's own sync status
 //! ([`realm_provider`]), the asset-bundle Registry gateway
-//! ([`registry`]), three mirrors with a local overlay and a persisted
-//! pass marker: dcl-lists ([`lists`]), the config denylist ([`denylist`])
-//! and the feature flags ([`feature_flags`]), and the tile grid behind the
-//! api.decentraland.org map routes, built from this node's own LAND and
+//! ([`registry`]), banned names and local POIs ([`lists`]), the config denylist
+//! ([`denylist`]), feature flags ([`feature_flags`]), and the
+//! tile grid behind the api.decentraland.org map routes, built from this node's own LAND and
 //! marketplace indexes ([`map`]), plus the
 //! asset-bundle CDN as a bounded read-through cache of upstream's
 //! ([`ab_cdn`]), and the explorer statics the old gateway served beside
@@ -18,6 +17,9 @@
 //! service answers under its gateway prefix ([`router`]) or as its own
 //! vhost router ([`service_routers`]).
 //!
+//! The banned-name, config-denylist and feature-flag mirrors have a local
+//! overlay and a persisted pass marker. POIs come from stored rows and operator edits.
+//!
 //! Sources are explicit upstream endpoints ([`Sources`]); a private, local or
 //! self-referential source is refused at startup ([`Settings::validate`]),
 //! and every upstream call re-checks the SSRF guard ([`mirror::fetch`]).
@@ -28,6 +30,7 @@ mod ab_cdn_e2e;
 pub mod auth_api;
 pub mod denylist;
 pub mod feature_flags;
+pub mod flag_publisher;
 pub mod lists;
 pub mod map;
 pub mod mirror;
@@ -65,7 +68,7 @@ use crate::opensea;
 /// a trailing slash, except the two that name one document.
 #[derive(Clone, Debug)]
 pub struct Sources {
-    /// dcl-lists: `POST {lists}/pois`, `POST {lists}/banned-names`.
+    /// dcl-lists banned-name policy: `POST {lists}/banned-names`.
     pub lists: String,
     /// The denylist document itself.
     pub denylist: String,
@@ -714,6 +717,11 @@ pub struct State {
 
 pub type Shared = Arc<State>;
 
+// Each new owner must make progress even when all lifetimes are shorter than an hour.
+fn opensea_expiry_schedule() -> PeriodicCfg {
+    PeriodicCfg::every(Duration::from_secs(3600))
+}
+
 impl State {
     /// Validates the sources, then loads what the mirrors last persisted so
     /// every route answers from the database before the first pass.
@@ -813,14 +821,30 @@ impl State {
         projection_reload::spawn(self, jobs, every, projection_reload::RELOAD_TIMEOUT);
     }
 
+    pub fn register_file_maintenance(
+        &self,
+        files: &mut crate::jobs::file_maintenance::FileMaintenance,
+    ) {
+        if self.settings.ab_cdn_enabled {
+            if let Some(store) = &self.ab_cdn.store {
+                store.register_maintenance(files, "ab-cdn-maintenance");
+            }
+            if let Some(store) = self.satellite_maps.supply.store() {
+                store.register_maintenance(files, "satellite-maps-maintenance");
+            }
+        }
+        // Conversion publishes even when the CDN route is disabled.
+        self.ab_cdn.register_cleanup(files);
+    }
+
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         auth_api::spawn_identity_sweeper(self, jobs);
         self.auth_sockets.spawn(self, jobs);
         self.spawn_projection_reload(jobs, projection_reload::RELOAD_INTERVAL);
         let pool = self.pool.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_expiry(
             "opensea-cache-expiry",
-            PeriodicCfg::every(Duration::from_secs(3600)).after_first_interval(),
+            opensea_expiry_schedule(),
             move |ctx| {
                 let pool = pool.clone();
                 async move {
@@ -853,53 +877,10 @@ impl State {
                 async move { map::follow(&s).await }
             },
         );
-        let stores = [
-            self.ab_cdn.store.clone(),
-            self.satellite_maps.supply.store().cloned(),
-        ];
-        if self.settings.ab_cdn_enabled && stores.iter().any(Option::is_some) {
-            jobs.spawn_periodic(
-                "ab-cdn-maintenance",
-                PeriodicCfg::every(ab_cdn::MAINTENANCE_INTERVAL).after_first_interval(),
-                move |_ctx| {
-                    let stores = stores.clone();
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            for store in stores.iter().flatten() {
-                                store.maintenance_pass();
-                            }
-                        })
-                        .await
-                        .context("ab-cdn cache maintenance")?;
-                        Ok(())
-                    }
-                },
-            );
-        }
-        // The conversion job publishes here too, so these run whatever `ab_cdn_enabled` says.
         ab_cdn::spawn_jobs(self, jobs);
-        // The Foundation names follow the flags service whatever the mirror switch says.
-        if !self.settings.events_flags_url.is_empty() {
-            let s = self.clone();
-            jobs.spawn_periodic_leased(
-                feature_flags::EVENTS_JOB,
-                PeriodicCfg::every(crate::events::foundation::REFRESH_INTERVAL)
-                    .with_jitter(Duration::from_secs(30)),
-                move |_ctx| {
-                    let s = s.clone();
-                    async move { feature_flags::refresh_events(&s).await }
-                },
-            );
-        } else if self.settings.mirrors_enabled && !self.settings.sources.feature_flags.is_empty() {
-            tracing::warn!(
-                "EXPLORER_MIRRORS_ENABLED=true with EXPLORER_FEATURE_FLAGS_SOURCE_URL set but EVENTS_FEATURE_FLAGS_URL \
-                 empty: the explorer flags mirror no longer reads events.json, so the Foundation event creators \
-                 stay at the last stored list; set EVENTS_FEATURE_FLAGS_URL"
-            );
-        }
         if !self.settings.mirrors_enabled {
             tracing::info!(
-                "EXPLORER_MIRRORS_ENABLED=false: no explorer mirrors; dcl-lists, the denylist, the feature \
+                "EXPLORER_MIRRORS_ENABLED=false: no explorer mirrors; banned names, the denylist, the feature \
                  flags, the satellite regions and a copied world manifest stay at their last mirrored state"
             );
             return;
@@ -940,17 +921,6 @@ impl State {
             jobs.spawn_periodic_leased("explorer-denylist-mirror", cfg(300, 30), move |ctx| {
                 let s = s.clone();
                 async move { denylist::run_pass(&s, &ctx).await }
-            });
-        }
-        if named(
-            "EXPLORER_FEATURE_FLAGS_SOURCE_URL",
-            &sources.feature_flags,
-            "explorer-flags-mirror",
-        ) {
-            let s = self.clone();
-            jobs.spawn_periodic_leased("explorer-flags-mirror", cfg(300, 30), move |ctx| {
-                let s = s.clone();
-                async move { feature_flags::run_pass(&s, &ctx).await }
             });
         }
         if self.settings.satellite_upstream.is_some() {

@@ -71,6 +71,14 @@ describe('new-notification toasts', () => {
     }
   })
 
+  it('a Credits toast, which carries no picture, draws the type icon', () => {
+    host()
+    act(() => queueNotificationToasts([notif('grant', { type: 'credits_on_demand_granted' }), notif('sold')]))
+    expect(screen.getByRole('button', { name: /Title grant/ }).querySelector('svg')).toHaveAttribute('width', '40')
+    act(() => vi.advanceTimersByTime(TOAST_MS))
+    expect(screen.getByRole('button', { name: /Title sold/ }).querySelector('svg')).toBeNull()
+  })
+
   it('shows one toast at a time, in the order queued, each for TOAST_MS', () => {
     host()
     act(() => queueNotificationToasts([notif('a'), notif('b')]))

@@ -70,7 +70,8 @@ class AuthStressTests(unittest.TestCase):
                     guard.validate_auth_stress_workflow(changed)
 
     def test_auth_stress_compiles_same_graph_and_runs_exact_ignored_body_once(self):
-        with mock.patch.object(guard, 'compiled_targets', return_value={'dcl_auth': 'fixture'}) as compile, \
+        with mock.patch.dict(guard.os.environ, {}, clear=True), \
+                mock.patch.object(guard, 'compiled_targets', return_value={'dcl_auth': 'fixture'}) as compile, \
                 mock.patch.object(guard, 'run_external') as execute:
             guard.check_auth_stress()
         compile.assert_called_once_with(guard.SELECTION.split(), ROOT / 'services/catalyst',
@@ -92,7 +93,8 @@ class AuthStressTests(unittest.TestCase):
                 mock.patch.object(guard.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, output)) as execute:
             guard.run_external('fixture', name, show_output=True)
         self.assertIn('--show-output', execute.call_args.args[0])
-        with mock.patch.object(guard, 'compiled_targets', return_value={}), \
+        with mock.patch.dict(guard.os.environ, {}, clear=True), \
+                mock.patch.object(guard, 'compiled_targets', return_value={}), \
                 mock.patch.object(guard, 'run_external') as execute, \
                 self.assertRaisesRegex(ValueError, 'auth stress library target missing'):
             guard.check_auth_stress()
@@ -452,6 +454,7 @@ class InventoryTests(unittest.TestCase):
         def check(environment, listed):
             with mock.patch.object(guard, "MANDATORY_ARCHIPELAGO", {("catalyst_comms", "lib"): ["required"]}), \
                  mock.patch.dict(guard.os.environ, environment, clear=True), \
+                 mock.patch.object(guard, "provisioned_selection", return_value=guard.SELECTION.split()), \
                  mock.patch.object(guard, "external_prerequisites", return_value="nats"), \
                  mock.patch.object(guard.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "nats fixture")) as process, \
                  mock.patch.object(guard, "run", side_effect=lambda command, *rest: output if command[0] == "cargo" else listed) as called, \
@@ -1086,6 +1089,29 @@ class InventoryTests(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 1)
             self.assertIn("catalyst-test: hang_slice[2/2] ran past the 1s deadline; unfinished tests: b::hang", res.stdout)
+
+    def test_zero_second_binaries_share_the_link_work(self):
+        rows = [(f"tests/{i}.rs", "test", f"test/{i}") for i in range(30)]
+        table = "".join(f"{source}\ttest\t0\n" for source, _, _ in rows)
+        shards = [cut_shard(rows, f"{i}/3", table)[1] for i in (1, 2, 3)]
+        self.assertEqual([len(shard) for shard in shards], [10, 10, 10])
+
+    def test_empty_shard_uses_unsharded_builds(self):
+        with mock.patch.dict(os.environ, {"CATALYST_TEST_SHARD": ""}), \
+                mock.patch.object(guard, "run") as planner, mock.patch.object(guard, "compiled_targets") as build:
+            self.assertEqual(guard.provisioned_selection(), guard.SELECTION.split())
+            planner.assert_not_called()
+            self.assertIs(guard.regression_targets({"required"}), build.return_value)
+            build.assert_called_once_with(guard.SELECTION.split(), ROOT / "services/catalyst",
+                                          selected={"required"}, kind="test")
+
+    def test_provisioned_build_keeps_every_required_target(self):
+        with mock.patch.dict(os.environ, {"CATALYST_TEST_SHARD": "2/3"}), \
+                mock.patch.object(guard, "run", return_value="--exclude\ncatalyst-social\n") as planner:
+            self.assertEqual(guard.provisioned_selection(), [*guard.SELECTION.split(), "--exclude", "catalyst-social"])
+        command = planner.call_args.args[0]
+        self.assertEqual(set(command[command.index("--") + 1:]),
+                         {f"{kind}/{name}" for name, kind in guard.external_targets()} | {"lib/dcl_auth"})
 
     def test_actual_test_script_rejects_filters_skipped_binaries_and_early_exit(self):
         script = (ROOT / "tooling/catalyst-test.sh").read_text()

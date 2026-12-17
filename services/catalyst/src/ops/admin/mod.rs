@@ -87,7 +87,7 @@ use crate::content::sync::orchestrator::SyncControl;
 use crate::jobs::Jobs;
 
 /// The environment as `config.rs` carries it; [`Settings::parse`] normalises.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct RawSettings {
     /// `SESSION_SECRET` (or `SESSION_SECRET_FILE`): the cookie and nonce HMAC key.
     pub session_secret: Option<String>,
@@ -103,7 +103,13 @@ pub struct RawSettings {
     pub writes_enabled: bool,
 }
 
-#[derive(Debug, Clone)]
+impl std::fmt::Debug for RawSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RawSettings").finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone)]
 pub struct Settings {
     pub session_secret: Option<String>,
     pub admin_addresses: HashSet<String>,
@@ -111,6 +117,12 @@ pub struct Settings {
     pub cookie_insecure: bool,
     pub eth_network: String,
     pub writes_enabled: bool,
+}
+
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings").finish_non_exhaustive()
+    }
 }
 
 impl Settings {

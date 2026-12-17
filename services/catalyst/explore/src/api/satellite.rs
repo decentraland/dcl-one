@@ -954,6 +954,7 @@ pub struct PassCounts {
     pub not_modified: usize,
     pub resumed_skips: usize,
     pub missing_thumbs: usize,
+    pub removed_thumbs: usize,
     pub retained_thumbs: usize,
     pub denied_absent: usize,
     pub denied_expired: usize,
@@ -1058,6 +1059,7 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext, now: NaiveDateTime) -> a
             not_modified = counts.not_modified,
             resumed_skips = counts.resumed_skips,
             thumbs_absent = counts.missing_thumbs,
+            thumbs_removed = counts.removed_thumbs,
             thumbs_retained = counts.retained_thumbs,
             denied_absent = counts.denied_absent,
             denied_expired = counts.denied_expired,
@@ -1067,8 +1069,8 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext, now: NaiveDateTime) -> a
             "satellite regions mirrored"
         );
         ctx.progress(format!(
-            "{MIRROR}: {} regions listed, {} fetched, {} unchanged, {} resumed, {} thumbs absent, {} denied thumbs retained, {} pruned",
-            counts.listed, counts.fetched, counts.not_modified, counts.resumed_skips, counts.missing_thumbs, counts.retained_thumbs, counts.pruned
+            "{MIRROR}: {} regions listed, {} fetched, {} unchanged, {} resumed, {} thumbs absent, {} thumbs removed, {} denied thumbs retained, {} pruned",
+            counts.listed, counts.fetched, counts.not_modified, counts.resumed_skips, counts.missing_thumbs, counts.removed_thumbs, counts.retained_thumbs, counts.pruned
         ));
         Ok(mirror::PassOutcome { items: casts::len_i64(counts.listed), cursor: None })
     })
@@ -1084,6 +1086,29 @@ pub async fn pass_body(
     now: NaiveDateTime,
     manifest: Vec<(i32, i32)>,
 ) -> anyhow::Result<PassCounts> {
+    let mut counts = PassCounts {
+        listed: manifest.len(),
+        ..Default::default()
+    };
+    let result = mirror_regions(state, ctx, started_at, now, &manifest, &mut counts).await;
+    // Regions commit independently. Even a cancelled or incomplete pass can
+    // leave a new revision that the other replicas should observe promptly.
+    if counts.fetched > 0 || counts.removed_thumbs > 0 || counts.pruned > 0 {
+        crate::jobs::notify(&state.pool, "explorer-satellite-reload").await;
+    }
+    result?;
+    state.satellite.load(&state.pool).await?;
+    Ok(counts)
+}
+
+async fn mirror_regions(
+    state: &Shared,
+    ctx: &JobContext,
+    started_at: NaiveDateTime,
+    now: NaiveDateTime,
+    manifest: &[(i32, i32)],
+    counts: &mut PassCounts,
+) -> anyhow::Result<()> {
     let base = upstream_base(state)?;
     anyhow::ensure!(
         !manifest.is_empty(),
@@ -1111,10 +1136,6 @@ pub async fn pass_body(
         }
     }
 
-    let mut counts = PassCounts {
-        listed: manifest.len(),
-        ..Default::default()
-    };
     // Use this attempt's clock even when the pass resumes an older start.
     let denial_grace = state
         .settings
@@ -1122,7 +1143,7 @@ pub async fn pass_body(
         .max(Duration::from_secs(60))
         .saturating_mul(4);
     let mut last_error: Option<String> = None;
-    for &(cx, cy) in &manifest {
+    for &(cx, cy) in manifest {
         for variant in Variant::ALL {
             anyhow::ensure!(
                 !ctx.is_cancelled(),
@@ -1140,7 +1161,10 @@ pub async fn pass_body(
                 Ok(RegionOutcome::Fetched) => counts.fetched += 1,
                 Ok(RegionOutcome::NotModified) => counts.not_modified += 1,
                 Ok(RegionOutcome::ThumbRetained) => counts.retained_thumbs += 1,
-                Ok(RegionOutcome::ThumbAbsent) => counts.missing_thumbs += 1,
+                Ok(RegionOutcome::ThumbAbsent { removed }) => {
+                    counts.missing_thumbs += 1;
+                    counts.removed_thumbs += usize::from(removed);
+                }
                 Ok(RegionOutcome::ThumbDeniedAbsent) => {
                     counts.missing_thumbs += 1;
                     counts.denied_absent += 1;
@@ -1148,10 +1172,12 @@ pub async fn pass_body(
                 Ok(RegionOutcome::ThumbExpired) => {
                     counts.missing_thumbs += 1;
                     counts.denied_expired += 1;
+                    counts.removed_thumbs += 1;
                 }
                 Ok(RegionOutcome::ThumbBlobLost) => {
                     counts.missing_thumbs += 1;
                     counts.denied_missing_blob += 1;
+                    counts.removed_thumbs += 1;
                 }
                 Err(e) => {
                     counts.failed += 1;
@@ -1223,14 +1249,13 @@ pub async fn pass_body(
             .rows_affected();
         }
     }
-    state.satellite.load(&state.pool).await?;
-    Ok(counts)
+    Ok(())
 }
 
 enum RegionOutcome {
     Fetched,
     NotModified,
-    ThumbAbsent,
+    ThumbAbsent { removed: bool },
     ThumbRetained,
     ThumbDeniedAbsent,
     ThumbExpired,
@@ -1314,7 +1339,7 @@ async fn mirror_region(
                     RegionOutcome::ThumbBlobLost
                 });
             }
-            sqlx::query(
+            let dropped = sqlx::query(
                 "DELETE FROM explore.satellite_region WHERE cx = $1 AND cy = $2 AND variant = 'thumb'",
             )
             .bind(cx)
@@ -1323,7 +1348,9 @@ async fn mirror_region(
             .await
             .context("dropping an absent thumbnail")?;
             tracing::debug!(cx, cy, %status, "no thumbnail upstream");
-            Ok(RegionOutcome::ThumbAbsent)
+            Ok(RegionOutcome::ThumbAbsent {
+                removed: dropped.rows_affected() > 0,
+            })
         }
         Conditional::Missing(status) => anyhow::bail!("{} answered {status}", mirror::shown(&url)),
         Conditional::Fetched {

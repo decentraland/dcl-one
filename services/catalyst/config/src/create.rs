@@ -3,7 +3,7 @@
 use clap::Args;
 
 /// The creator plane: builder and camera_reel.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct CreateConfig {
     /// Opens the creator plane's writes; off, each builder and camera reel
     /// write answers 503 with `Retry-After`.

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useDrag } from 'react-dnd';
 import { EditorNodeTypeGuiroot } from '@dcl/one-ui';
 import { cx } from '../../../lib/utils/cx';
+import { Alert } from '../../ui';
 
 import { useAppDispatch, useAppSelector } from '../../../redux/hooks';
 import { getMobileHudSelected, selectMobileHud, selectNode } from '../../../redux/ui-designer';
@@ -225,11 +226,8 @@ export const CodeRootsList: React.FC<{ filter?: string }> = ({ filter = '' }) =>
   return (
     <div className="ui-designer-roots-list">
       {error ? (
-        <div
-          className="ui-designer-roots-error"
-          role="alert"
-        >
-          {error}
+        <div className="ui-designer-roots-error">
+          <Alert severity="error">{error}</Alert>
         </div>
       ) : null}
       <div className="ui-designer-roots-tree">

@@ -781,7 +781,7 @@ fn connect_scene_room(
         }
         return;
     }
-    let preview = ev.scene_id.starts_with("b64-");
+    let preview = common::structs::names_local_file_paths(&ev.scene_id);
     let world = (!common::structs::server_mode() && !preview)
         .then(|| ipfs::world_access::world_name(&current_realm.about_url))
         .flatten();

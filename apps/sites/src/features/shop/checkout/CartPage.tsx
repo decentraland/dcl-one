@@ -7,7 +7,7 @@ import accessibility from "../ShopAccessibility.module.css";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 
-import { Button, useShopQuery, ShopGlyph as Icon } from "@dcl/one-ui";
+import { Button, useShopQuery, ShopGlyph as Icon, GeneralLeftArrow } from "@dcl/one-ui";
 import Rail from "../discovery/components/Rail";
 import SuggestedForYouRow, { RAIL_SIZE as CART_RAIL_SIZE, useSuggestedForYou } from "../discovery/components/SuggestedForYouRow";
 import { fetchCatalogByIds, fetchListings } from "@shop/discovery/api";
@@ -99,10 +99,9 @@ function CartUpsell({ exclude }: { exclude: string[] }) {
 function CartCrumbs({ onBack }: { onBack: () => void }) {
   return (
     <div className="shop-cart__crumbs">
-      <button type="button" className="shop-cart__back" onClick={onBack} aria-label="Back from the Cart">
-        <Icon name="arrow-left" size={18} />
+      <Button variant="secondary" size="md" leadingIcon={<GeneralLeftArrow size={16} />} onClick={onBack} aria-label="Back from the Cart">
         Cart
-      </button>
+      </Button>
     </div>
   );
 }
@@ -241,6 +240,10 @@ function CartScreen() {
 
   const working = co.running || rails.paying;
   const ctaLabel = working ? "Working…" : "Checkout";
+  // The cart's total in whole Credits, for the red button to show, while it is also what a confirmation would charge: every
+  // line paid in Credits, and none of them bought already by a checkout that stopped halfway. Signed out or short of
+  // Credits the press charges nothing yet (it asks for sign-in, or opens the top-up); the figure is the cart's total.
+  const creditsOnly = co.buysWholeCart && co.partition && co.partition.groups.length > 0 && co.partition.groups.every((g) => g.total.method === "credits") ? creditsFloor(co.partition.totals.credits.charged) : null;
   // A balance that could not be read prices no credits rail; the fallback would only guess, so it waits.
   const balanceUnknown = !signedOut && co.balanceError;
   const shownBlockers = co.blockers.filter((b) => b !== CREDITS_SHORT);
@@ -337,17 +340,16 @@ function CartScreen() {
             <div className="shop-cart__left">
               <section className="shop-cart__panel" aria-labelledby="shop-cart-title">
                 <div className="shop-cart__panelhead">
-                  <button type="button" className="shop-cart__panelback" onClick={goBack} aria-label="Go back">
-                    <Icon name="arrow-left" size={20} />
-                  </button>
+                  <Button className="shop-cart__panelback" variant="text" iconOnly round={32} iconSize={20} onClick={goBack} aria-label="Go back">
+                    <GeneralLeftArrow aria-hidden="true" />
+                  </Button>
                   <h1 id="shop-cart-title" className="shop-cart__title">
                     Cart: {units} {units === 1 ? "Item" : "Items"}
                   </h1>
                   {wearableKeys.length > 0 ? (
-                    <button type="button" className="shop-cart__fitting" onClick={() => void openFitting()} disabled={co.running || fittingBusy}>
-                      <Icon name="fitting-room" size={20} />
+                    <Button variant="secondary" size="md" leadingIcon={<Icon name="fitting-room" size={20} />} onClick={() => void openFitting()} disabled={co.running || fittingBusy}>
                       Fitting Room
-                    </button>
+                    </Button>
                   ) : null}
                 </div>
 
@@ -372,9 +374,9 @@ function CartScreen() {
                 </div>
 
                 <div className="shop-cart__utils">
-                  <button type="button" className="shop-cart__clear" onClick={co.clear} disabled={co.running || rails.paying}>
+                  <Button variant="text" size="sm" onClick={co.clear} disabled={co.running || rails.paying}>
                     Clear cart
-                  </button>
+                  </Button>
                 </div>
               </section>
             </div>
@@ -396,6 +398,7 @@ function CartScreen() {
                 )}
                 <PaymentCtas
                   rails={signedOut ? [] : summaryRails.rails}
+                  creditsPrice={working ? null : creditsOnly}
                   creditsLabel={summaryRails.rails.length > 1 ? (working ? "Working…" : "Buy with Credits") : ctaLabel}
                   // Signed out it asks for sign-in first; otherwise each line goes back on its default way to pay.
                   creditsFallback={balanceUnknown ? null : { label: ctaLabel, onClick: () => (signedOut ? void co.confirm() : rails.fallback()) }}

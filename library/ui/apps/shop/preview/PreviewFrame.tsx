@@ -173,8 +173,10 @@ const liveFor = (n: number, serialized: string, options: PreviewFrameOptions): L
 });
 
 // A product change remounts the purchase UI. Keep only a finished Bevy frame across
-// that transition. The host belongs to the detail route and goes away on exit.
+// that transition. The web Shop can also hold one suspended frame between visits.
+// A renderer without suspension support gets only the short product handoff.
 const HANDOFF_MS = 500;
+const CATALOG_MS = 15_000;
 const MAX_SCENES_PER_FRAME = 8;
 
 type Parked = {
@@ -183,14 +185,54 @@ type Parked = {
   held: Set<string>;
   account: string | null;
   scenes: number;
+  deadline: number;
   timer: number;
 };
-type Handoff = { host: RefObject<HTMLDivElement | null>; parked?: Parked };
+type Handoff = { catalog: boolean; host: RefObject<HTMLDivElement | null>; parked?: Parked };
 const DetailFrame = createContext<RefObject<Handoff> | null>(null);
 
-export function ItemPreviewSession({ children }: { children: ReactNode }) {
+function discardParked(stash: Handoff) {
+  if (!stash.parked) return;
+  window.clearTimeout(stash.parked.timer);
+  stash.parked.node.remove();
+  stash.parked = undefined;
+}
+
+export function ItemPreviewSession({ children, account }: { children: ReactNode; account?: string | null }) {
+  if (useContext(DetailFrame)) return <>{children}</>;
+  return <SessionHost account={account}>{children}</SessionHost>;
+}
+
+function SessionHost({ children, account }: { children: ReactNode; account: string | null | undefined }) {
   const host = useRef<HTMLDivElement>(null);
-  const session = useRef<Handoff>({ host });
+  const session = useRef<Handoff>({ host, catalog: account !== undefined });
+  useLayoutEffect(() => {
+    const stash = session.current;
+    if (account !== undefined && stash.parked && stash.parked.account !== account) discardParked(stash);
+  }, [account]);
+  useLayoutEffect(() => {
+    const stash = session.current;
+    const discard = () => discardParked(stash);
+    const check = () => {
+      if (document.hidden) discard();
+    };
+    // A renderer that loses its device while parked reports the failure only once.
+    const onMessage = (event: MessageEvent) => {
+      const parked = stash.parked;
+      if (parked && event.source === parked.node.contentWindow && event.origin === new URL(parked.mount.base).origin && event.data?.type === "error") {
+        discard();
+      }
+    };
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("pagehide", discard);
+    window.addEventListener("message", onMessage);
+    return () => {
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("pagehide", discard);
+      window.removeEventListener("message", onMessage);
+      discard();
+    };
+  }, []);
   return (
     <DetailFrame.Provider value={session}>
       <div ref={host} className={styles.parking} inert aria-hidden="true" />
@@ -245,6 +287,7 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
     ? session
     : null;
   const drawn = useRef(false);
+  const canPark = useRef(false);
   const serialized = JSON.stringify(options);
   // The iframe keeps the URL it mounted with: a new `src` reloads the whole preview, not only its scene. It mounts again
   // only for a change an update cannot carry (needsMount).
@@ -314,7 +357,7 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
     // React can reconnect this layout effect with its refs intact after hiding
     // a product. Neither a new boot nor a reused frame has answered this load.
     live.current = liveFor(mount.n, mount.serialized, mount.options);
-    if (previous && previous.account === detailAccount && previous.node.isConnected && !needsMount(previous.mount, previous.held, mount.options)) {
+    if (previous && performance.now() < previous.deadline && previous.account === detailAccount && previous.node.isConnected && !needsMount(previous.mount, previous.held, mount.options)) {
       node = previous.node;
       target.moveBefore(node, null);
       scenes = previous.scenes + 1;
@@ -339,28 +382,31 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
       frame.current = null;
       const host = stash.host.current;
       // Bound retained engine assets even on a long run through the carousel.
-      if (!host?.isConnected || !node.isConnected || !drawn.current || live.current.awaiting !== null || scenes >= MAX_SCENES_PER_FRAME) {
+      if (document.hidden || !host?.isConnected || !node.isConnected || !drawn.current || live.current.awaiting !== null || scenes >= MAX_SCENES_PER_FRAME) {
         node.remove();
         return;
       }
-      // Stop any audio while the next product resolves. Its emote starts unpaused.
-      node.contentWindow?.postMessage({ type: "controller_request", payload: { id: "shop-handoff", namespace: "emote", method: "pause", params: [] } }, origin);
-      if (stash.parked) {
-        window.clearTimeout(stash.parked.timer);
-        stash.parked.node.remove();
+      const suspend = stash.catalog && canPark.current;
+      const duration = suspend ? CATALOG_MS : HANDOFF_MS;
+      if (suspend) {
+        node.contentWindow?.postMessage({ type: "park" }, origin);
+      } else {
+        node.contentWindow?.postMessage({ type: "controller_request", payload: { id: "shop-handoff", namespace: "emote", method: "pause", params: [] } }, origin);
       }
+      discardParked(stash);
       // WebGPU can draw between products. A display:none host would give it a zero-sized viewport.
       const { width, height } = node.getBoundingClientRect();
       host.style.width = `${width}px`;
       host.style.height = `${height}px`;
+      if (document.activeElement === node) node.blur();
       host.moveBefore(node, null);
       const timer = window.setTimeout(() => {
         if (stash.parked?.node === node) {
           stash.parked = undefined;
           node.remove();
         }
-      }, HANDOFF_MS);
-      stash.parked = { node, mount, held: live.current.held, account: detailAccount, scenes, timer };
+      }, duration);
+      stash.parked = { node, mount, deadline: performance.now() + duration, held: live.current.held, account: detailAccount, scenes, timer };
     };
   }, [handoff, mount, origin, detailAccount]);
 
@@ -369,7 +415,7 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
       // Another preview on the page speaks the same protocol: only this iframe's messages count.
       const now = live.current;
       if (now.n !== mount.n || event.source !== frame.current?.contentWindow || event.origin !== origin) return;
-      const { type, payload } = (event.data ?? {}) as { type?: string; payload?: { renderer?: string; message?: string; type?: string; fatal?: boolean } };
+      const { type, payload } = (event.data ?? {}) as { type?: string; payload?: { renderer?: string; message?: string; type?: string; fatal?: boolean; canPark?: boolean } };
       if (type === "emote_event") {
         if (callbacks.current.ambient && payload?.type === "animation_end") control("play");
       } else if (type === "started") {
@@ -392,6 +438,7 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
         push.current();
       } else if (type === "load" || type === "error") {
         drawn.current = type === "load";
+        canPark.current = payload?.canPark === true;
         const first = !now.answered;
         now.answered = true;
         // Under Unity or Bevy an answer is for the scene it was drawing; one for options the page has moved on from is not

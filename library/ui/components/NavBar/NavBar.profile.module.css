@@ -118,7 +118,7 @@
     color: var(--dcl-brand-ruby);
   }
 
-  .balances svg {
+  .balances :is(svg, img) {
     width: 16px;
     height: 16px;
   }

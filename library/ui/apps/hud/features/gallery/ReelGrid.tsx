@@ -8,12 +8,8 @@ import type { GalleryPhoto } from '@explorer-core/engine/protocol'
 import { copyReelLink, downloadReel, shareReelToX } from './reelActions'
 import { track } from '@explorer-core/lib/analytics'
 import { releasePointerFocus, useMenuOpener, type PressedWith } from '../../lib/pressedWith'
-import shareIcon from '../../assets/camera-reel/share-x.png'
-import linkIcon from '../../assets/camera-reel/copy-link.png'
-import downloadIcon from '../../assets/camera-reel/download.png'
-import deleteIcon from '../../assets/camera-reel/delete.png'
 import styles from './ReelGrid.module.css'
-import { Button, Checkbox, MaskIcon, Photo, ScrollThumb } from '@dcl/one-ui'
+import { Button, Checkbox, MenusDelete, MenusDownload, MenusLink, MenusX, Photo, ScrollThumb } from '@dcl/one-ui'
 
 export interface ReelGridLayout {
   columns: number
@@ -30,8 +26,8 @@ export interface ReelGridLayout {
   /** The scroller fades out over this many px at its top and bottom. */
   edgeFade?: number
   /** Draw the scroll handle down the right edge, in place of the browser's scrollbar: the white pill, or
-   *  with `outline` the rimmed one, which `thumbClassName` places. */
-  scrollThumb?: boolean | 'outline'
+   *  with `dark` the dark 12px one, which `thumbClassName` places. */
+  scrollThumb?: boolean | 'dark'
   thumbClassName?: string
 }
 
@@ -229,8 +225,8 @@ export function ReelGrid({
           <ReelMenu key={openPhoto.id} photo={openPhoto} anchor={menuFor.anchor} trigger={menuFor.trigger} openedWith={photoMenu.openedWith ?? 'pointer'} menu={menu} onClose={closeMenu} />
         )}
       </div>
-      {layout.scrollThumb === 'outline' ? (
-        <ScrollThumb target={scrollRef} className={layout.thumbClassName} />
+      {layout.scrollThumb === 'dark' ? (
+        <ScrollThumb target={scrollRef} tone="dark" size="md" className={layout.thumbClassName} />
       ) : (
         layout.scrollThumb && <ScrollThumb target={scrollRef} tone="solid" className={styles.thumb} />
       )}
@@ -266,8 +262,8 @@ function Thumbnail({
     // photo whose thumbnail failed can still be picked: it is the full image that is downloaded, and
     // the photo that is deleted.
     return (
-      <label className={`${styles.pickTile} ${selected ? styles.picked : ''}`.trim()} style={{ width, height }}>
-        <Photo appearance="hud" src={src} label="Photo" style={{ width, height }} />
+      <label className={styles.pickTile} style={{ width, height }}>
+        <Photo appearance="hud" src={src} label="Photo" style={{ width, height }} selected={selected} />
         <Checkbox appearance="hud" className={styles.pick} aria-label={reelPickLabel(photo.dateTime)} checked={selected === true} onCheckedChange={onToggle} />
       </label>
     )
@@ -311,11 +307,10 @@ function ReelMenu({
   const [choice, setChoice] = useState<{ isPublic: boolean; turn: number } | null>(null)
   const choiceTurn = useRef(0)
   const openExternalUrl = useOptionalSession()?.openExternalUrl
-  const icon = (src: string): React.JSX.Element => <MaskIcon src={src} size={MENU_ICON} />
   const items: ContextMenuItem[] = [
     {
       kind: 'toggle',
-      label: 'Set as Public',
+      label: 'Make public',
       checked: choice?.isPublic ?? photo.isPublic === true,
       onChange: (next) => {
         const turn = ++choiceTurn.current
@@ -326,16 +321,16 @@ function ReelMenu({
     { kind: 'separator' },
     {
       label: 'Share on X',
-      icon: icon(shareIcon),
+      icon: <MenusX size={MENU_ICON} />,
       onClick: () => {
         shareReelToX(photo.id, openExternalUrl)
         track('share_photo')
       }
     },
-    { label: 'Copy Link', icon: icon(linkIcon), onClick: () => copyReelLink(photo.id) },
+    { label: 'Copy link', icon: <MenusLink size={MENU_ICON} />, onClick: () => copyReelLink(photo.id) },
     {
       label: 'Download',
-      icon: icon(downloadIcon),
+      icon: <MenusDownload size={MENU_ICON} />,
       onClick: () => void downloadReel(photo.url).then((saved) => {
         if (saved) track('download_photo')
       })
@@ -343,7 +338,7 @@ function ReelMenu({
   ]
   if (menu.showDelete && menu.onDelete != null) {
     const onDelete = menu.onDelete
-    items.push({ label: 'Delete', icon: icon(deleteIcon), onClick: () => onDelete(photo) })
+    items.push({ label: 'Delete', icon: <MenusDelete size={MENU_ICON} />, onClick: () => onDelete(photo) })
   }
   return <AnchoredMenu anchor={anchor} items={items} onClose={onClose} ignore={trigger} openedWith={openedWith} width={MENU_WIDTH} aria-label="Photo options" />
 }

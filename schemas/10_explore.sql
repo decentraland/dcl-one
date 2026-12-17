@@ -718,9 +718,9 @@ CREATE TABLE explore.seen_nonces (
     expires_at bigint NOT NULL,
     PRIMARY KEY (signer, nonce)
 );
--- The replay store's expiry sweep (`explore-nonce-sweep`, every 5 min):
--- `DELETE FROM explore.seen_nonces WHERE expires_at < $1`; the PK serves the
--- replay probe.
+-- The `explore-nonce-sweep` handler uses this index every five minutes to
+-- select expires_at < $1 oldest first, skipping locked rows. Each pass
+-- deletes up to 100 batches of 1,000. The primary key serves replay checks.
 CREATE INDEX idx_seen_nonces_expires ON explore.seen_nonces (expires_at);
 
 -- ── mirror cursors and pass markers ────────────────────────────────────────
@@ -1362,8 +1362,9 @@ CREATE TABLE explore.opensea_nft (
     CONSTRAINT opensea_nft_token_digits CHECK (token_id ~ '^[0-9]{1,78}$'),
     CONSTRAINT opensea_nft_source_known CHECK (source IN ('local', 'cryptokitties', 'chain', 'fallback'))
 );
--- The hourly expiry job's `DELETE ... WHERE ctid IN (SELECT ctid ... WHERE
--- resolved_at < $1 LIMIT 1000)` (rows past twice the freshness window).
+-- On acquisition and hourly thereafter, `opensea-cache-expiry` selects rows
+-- past twice the freshness window, skipping locked rows and rechecking
+-- resolved_at on deletion. Each pass deletes up to 50 batches of 1,000.
 CREATE INDEX opensea_nft_resolved_at_idx ON explore.opensea_nft (resolved_at);
 
 -- A sparse removal outbox. Catalogue triggers preserve the place context before

@@ -14,6 +14,31 @@ use uuid::Uuid;
 use crate::identity::Address;
 use crate::now_utc;
 
+/// Hints to re-read committed work. No addresses, event data or permissions
+/// cross the channel. The consumer still checks its own cursor and readiness.
+pub mod wake {
+    // Preserve wire spellings across mixed-version rollouts.
+    pub const DEPLOYMENT: &str = "new_deployment";
+    pub const PROFILE: &str = "profile_deployment";
+    pub const MODERATION: &str = "moderation_hook";
+    pub const RECEIPTS: &str = "credits-receipts";
+    pub const ALERTS: &str = "credits-alerts";
+    pub const AVAILABILITY: &str = "shop-availability-delivery";
+    pub const LAND: &str = "land_fold";
+    pub const NFT: &str = "polygon_nft";
+    pub const SALES: &str = "polygon_sales";
+    pub const TRADES: &str = "trades";
+    pub const CATALOGUE: &str = "catalogue";
+    pub const RENTALS: &str = "rentals";
+    pub const TIPS: &str = "tips";
+    pub const COUPONS: &str = "coupons";
+    pub const EVENTS: &str = "event_intents";
+    pub const DELIVERY: &str = "notification_delivery";
+    pub const VOICE: &str = "voice_closed";
+    pub const REFERRAL: &str = "referral_tier";
+    pub const PRESENCE: &str = "badge_presence";
+}
+
 /// Calls `$callback!` with every notification type that has an email
 /// template, so this list and social's templates are one list.
 #[macro_export]
@@ -136,6 +161,7 @@ pub static DELIVERY_ROWS_SQL: LazyLock<String> = LazyLock::new(|| {
         END AS reason
     ) d
     ON CONFLICT (notification_id, channel) DO NOTHING
+    RETURNING state
 "#,
         EMAILABLE_SQL_LIST,
         details_flag("->'ignore_all_email'", false),
@@ -143,14 +169,18 @@ pub static DELIVERY_ROWS_SQL: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
+/// Return the wake decision with the durable write. Only the caller that
+/// owns the outer commit may signal the dispatcher.
+pub const DELIVERY_PENDING_SQL: &str = "EXISTS (SELECT 1 FROM delivered WHERE state = 'pending')";
+
 /// Follows an `ups` CTE (`id, address, type, inserted`): delivery rows for the
 /// new rows only, then the count of new rows.
 pub static UPSERT_TAIL: LazyLock<String> = LazyLock::new(|| {
     format!(
         "ins AS (SELECT id, address, type FROM ups WHERE inserted),
         delivered AS ({})
-        SELECT count(*) FROM ins",
-        *DELIVERY_ROWS_SQL
+        SELECT count(*), {} FROM ins",
+        *DELIVERY_ROWS_SQL, DELIVERY_PENDING_SQL
     )
 });
 
@@ -185,20 +215,35 @@ impl NewNotification {
     }
 }
 
+/// This helper sends no wake. Producers that may queue mail can use
+/// [`queue_notifications`] to signal only pending delivery, or call this
+/// helper and send [`wake::DELIVERY`] unconditionally after the outer commit.
+///
 /// Inserts the batch with its delivery rows in one statement; returns how
 /// many were new. A repeated id refreshes metadata and time and keeps the
 /// read state; only a new row gets a delivery row, so a repeat never emails.
-pub async fn insert_notifications<'e, E>(
+pub async fn insert_notifications_without_wake<'e, E>(
     executor: E,
     batch: &[NewNotification],
 ) -> Result<u64, sqlx::Error>
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
+    queue_notifications(executor, batch).await.map(|(n, _)| n)
+}
+
+/// Return the insert count and whether new mail is pending for the post-commit hint.
+pub async fn queue_notifications<'e, E>(
+    executor: E,
+    batch: &[NewNotification],
+) -> Result<(u64, bool), sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
     insert_batch(executor, batch, false).await
 }
 
-/// Social's event notices only; other producers use [`insert_notifications`].
+/// Social's event notices only; other producers use [`queue_notifications`].
 /// Event delivery opts into in-app preferences without silently changing the
 /// established behavior of other producers. Hidden rows are already read so
 /// they never enter the bell's partial unread index; email remains independent.
@@ -252,12 +297,12 @@ pub async fn insert_event_notifications(
     .bind(&events)
     .execute(&mut **tx)
     .await?;
-    insert_batch(&mut **tx, batch, true).await
+    insert_batch(&mut **tx, batch, true).await.map(|(n, _)| n)
 }
 
 /// One notification deduplicated per `(address, broadcast_key)` (the
 /// source's event key) instead of its id, with its delivery row. A repeat of
-/// the same type refreshes metadata and time like [`insert_notifications`].
+/// the same type refreshes metadata and time like [`insert_notifications_without_wake`].
 pub async fn insert_keyed_notification<'e, E>(
     executor: E,
     broadcast_key: &str,
@@ -352,12 +397,12 @@ async fn insert_batch<'e, E>(
     executor: E,
     batch: &[NewNotification],
     event_preferences: bool,
-) -> Result<u64, sqlx::Error>
+) -> Result<(u64, bool), sqlx::Error>
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
     if batch.is_empty() {
-        return Ok(0);
+        return Ok((0, false));
     }
     // Each statement touches one identity once: the newest source event or
     // the last ordinary producer entry. ID order keeps row locking consistent.
@@ -433,7 +478,7 @@ where
         ignore_all = details_flag("->'ignore_all_in_app'", false),
         in_app = details_flag("->'message_type'->n.type->'in_app'", true),
     );
-    let inserted: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+    let (inserted, pending): (i64, bool) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(&ids)
         .bind(&addresses)
         .bind(&kinds)
@@ -442,7 +487,7 @@ where
         .bind(event_preferences)
         .fetch_one(executor)
         .await?;
-    Ok(crate::casts::count_u64(inserted))
+    Ok((crate::casts::count_u64(inserted), pending))
 }
 
 /// `(Number(mana || '0') / 1e18).toFixed(2)`.

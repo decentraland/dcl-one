@@ -90,6 +90,7 @@ struct Session {
     commands: Commands,
     address: Option<String>,
     started: bool,
+    sandbox_reported: bool,
     added: bool,
     initial: Option<AbortHandle>,
     storage: Renewal,
@@ -241,6 +242,7 @@ impl Supervisor {
                     commands,
                     address: None,
                     started: false,
+                    sandbox_reported: false,
                     added: false,
                     initial: None,
                     storage: Renewal::default(),
@@ -313,6 +315,25 @@ impl Supervisor {
                     want.push(Kind::PulseGrant);
                 }
                 s.initial = Some(self.spawn_mint(s, Purpose::Initial, want, mint_tx));
+                Step::Continue
+            }
+            Event::Sandbox {
+                mode,
+                landlock,
+                seccomp,
+                no_new_privs,
+            } if s.started && !s.sandbox_reported => {
+                s.sandbox_reported = true;
+                crate::metrics::sandbox_report(mode, landlock, seccomp, no_new_privs);
+                tracing::info!(
+                    incarnation = s.incarnation,
+                    engine_start = s.engine_start,
+                    mode,
+                    landlock,
+                    seccomp,
+                    no_new_privs,
+                    "scene host sandbox report"
+                );
                 Step::Continue
             }
             Event::SceneLive { scene } if self.ours(&scene) => {
@@ -713,13 +734,11 @@ mod tests {
         format!("http://{addr}/mint").parse().unwrap()
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn add_scenes_the_engine_cannot_take_yet_are_retried() {
-        let dir = std::env::temp_dir().join(format!("ssv-add-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+    async fn test_supervisor(dir: &std::path::Path) -> Supervisor {
+        std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join("token"), "t").unwrap();
         let meta = SceneMeta::parse(&sample_file(HASH)).unwrap();
-        let supervisor = Supervisor {
+        Supervisor {
             telemetry: Telemetry::new(
                 &meta,
                 Config {
@@ -741,7 +760,90 @@ mod tests {
                 drain: Duration::from_millis(100),
                 ..Throttles::default()
             },
-        };
+        }
+    }
+
+    #[tokio::test]
+    async fn sandbox_report_counts_once_per_session_and_preserves_readiness_and_mint() {
+        let dir = std::env::temp_dir().join(format!("ssv-report-{}", uuid::Uuid::new_v4()));
+        let supervisor = test_supervisor(&dir).await;
+        let recorder = crate::metrics::test_recorder();
+        let mut session = None;
+        let (mint_tx, _rx) = mpsc::channel(2);
+        let report = Event::parse(
+            r#"{"type":"scene-host-sandbox","mode":"require",
+                "landlock":"partiallyEnforced","noNewPrivs":true,"seccomp":true}"#,
+        )
+        .unwrap();
+        dcl_metrics::with_local_recorder(&recorder, || {
+            for incarnation in [1, 2] {
+                let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+                supervisor.on_bridge(
+                    BridgeEvent::Connected {
+                        incarnation,
+                        commands: Commands::new(tx),
+                    },
+                    &mut session,
+                    &mint_tx,
+                );
+                for event in [
+                    Event::Sandbox {
+                        mode: "on",
+                        landlock: "notEnforced",
+                        seccomp: false,
+                        no_new_privs: false,
+                    },
+                    Event::Starting { address: None },
+                ] {
+                    supervisor.on_bridge(
+                        BridgeEvent::Control { incarnation, event },
+                        &mut session,
+                        &mint_tx,
+                    );
+                }
+                let initial = session.as_ref().unwrap().initial.as_ref().unwrap().id();
+                let initially_ready = incarnation == 2;
+                for ready in [initially_ready, !initially_ready] {
+                    supervisor.readiness.set(ready);
+                    assert!(matches!(
+                        supervisor.on_bridge(
+                            BridgeEvent::Control {
+                                incarnation,
+                                event: report.clone()
+                            },
+                            &mut session,
+                            &mint_tx,
+                        ),
+                        Step::Continue
+                    ));
+                    assert_eq!(supervisor.readiness.get(), ready);
+                    assert_eq!(
+                        session.as_ref().unwrap().initial.as_ref().unwrap().id(),
+                        initial
+                    );
+                }
+                supervisor.on_bridge(
+                    BridgeEvent::Disconnected { incarnation },
+                    &mut session,
+                    &mint_tx,
+                );
+                assert!(session.is_none());
+            }
+        });
+        let text = recorder.handle().render();
+        let expected = concat!(
+            r#"scene_supervisor_sandbox_reports_total{mode="require",landlock="partiallyEnforced","#,
+            r#"seccomp="true",no_new_privs="true"} 2"#,
+        );
+        assert!(text.contains(expected), "{text}");
+        assert!(!text.contains("notEnforced"), "{text}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn add_scenes_the_engine_cannot_take_yet_are_retried() {
+        let dir = std::env::temp_dir().join(format!("ssv-add-{}", uuid::Uuid::new_v4()));
+        let supervisor = test_supervisor(&dir).await;
         // a rendezvous channel nobody reads: every send fails as a full queue would
         let (tx, rx) = std::sync::mpsc::sync_channel(0);
         let (events_tx, events_rx) = mpsc::channel(8);

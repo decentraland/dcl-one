@@ -2,12 +2,22 @@
 // depends on the code alone. Add a view where a screen or a state is built, beside the flow it belongs to.
 import type { ReactNode } from 'react'
 import {
+  ShopBuyManaDialog,
+  ShopApproveOffers,
+  ShopOffersUnauthorized,
+  ShopCancelOffer,
+  ShopOfferCancelled,
   ShopEthereumChecks,
+  ShopEthereumNotice,
   ShopEthereumReview,
   ShopEthereumSend,
+  ShopManaAmount,
+  ShopSendOffer,
   type ShopEthereumFunds,
-  type ShopEthereumItem
+  type ShopEthereumItem,
+  type ShopSendOfferStep
 } from '@dcl/one-ui'
+import type { ManaWei } from '../../shop/model/money'
 
 export type CaptureView = {
   /** `<area>/<flow>/<state>`, in lowercase words joined by hyphens: the file's name and what `--views` matches. */
@@ -28,6 +38,7 @@ const micro = (n: number) => BigInt(n) * 10n ** 12n
 const PRICE = 13_500n * MANA
 // Cards load only https or root-relative images: the capture page serves the gallery's pictures
 // (gallery/src/examples/assets) at /assets/.
+const ACCOUNT = '0x1234567890abcdef1234567890abcdef12345678'
 const ITEM: ShopEthereumItem = {
   name: 'Sunset Estate',
   kind: 'Estate',
@@ -110,6 +121,113 @@ const SHOP_ETHEREUM: CaptureView[] = [
     )
   },
   {
+    id: 'shop/ethereum/checks-no-eth',
+    title: 'Checks: no ETH for the fee, and nothing here sells it: where to send some',
+    shows: ['Add ETH to your account', 'Copy address', 'Check again'],
+    render: () => (
+      <ShopEthereumChecks
+        subject={SUBJECT}
+        funds={funds(15_000n * MANA, 0n)}
+        address={ACCOUNT}
+        onContinue={noop}
+        onBuyMana={noop}
+        onRetry={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/checks-buy-both',
+    title: 'Checks: short of both, with a way to buy each and to send them',
+    shows: ['Buy MANA', 'Buy ETH', 'Already have MANA and ETH?', 'Copy address'],
+    render: () => (
+      <ShopEthereumChecks
+        subject={SUBJECT}
+        funds={funds(4_000n * MANA, 0n)}
+        address={ACCOUNT}
+        onContinue={noop}
+        onBuyMana={noop}
+        onBuyEth={noop}
+        onRetry={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/checks-eth-on-its-way',
+    title: 'Checks: the ETH was bought and is on its way',
+    shows: ['13,500 needed · you have 15,000 Ready', 'View status'],
+    render: () => (
+      <ShopEthereumChecks
+        subject={SUBJECT}
+        funds={funds(15_000n * MANA, 0n)}
+        address={ACCOUNT}
+        onContinue={noop}
+        onBuyMana={noop}
+        onBuyEth={noop}
+        onItsWay={{ eth: true }}
+        onRetry={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/buy-eth-intro',
+    title: 'Buy ETH: the introduction',
+    shows: ['Buy ETH', 'ETH is added directly to your account', 'Continue to Transak'],
+    render: () => (
+      <ShopBuyManaDialog currency="ETH" step={{ kind: 'intro', onContinue: noop }} onClose={noop} />
+    )
+  },
+  {
+    id: 'shop/ethereum/buy-eth-processing',
+    title: 'Buy ETH: on its way',
+    shows: ['Your ETH is on its way!', '0.0123', 'Back to your purchase'],
+    render: () => (
+      <ShopBuyManaDialog
+        currency="ETH"
+        step={{ kind: 'status', outcome: 'pending', network: 'ethereum', amount: 0.0123 }}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/buy-eth-done',
+    title: 'Buy ETH: it arrived',
+    shows: ["You're all set!", '+0.0123', 'Back to your purchase'],
+    render: () => (
+      <ShopBuyManaDialog
+        currency="ETH"
+        step={{ kind: 'status', outcome: 'completed', network: 'ethereum', amount: 0.0123 }}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/buy-eth-failed',
+    title: 'Buy ETH: the payment failed',
+    shows: ["The payment didn't go through", 'No ETH was sent.', 'Try again'],
+    render: () => (
+      <ShopBuyManaDialog
+        currency="ETH"
+        step={{ kind: 'status', outcome: 'failed', network: 'ethereum', onRetry: noop }}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/buy-eth-unconfirmed',
+    title: "Buy ETH: complete, but what it bought isn't known",
+    shows: ['This purchase is complete', "We couldn't confirm what it bought."],
+    render: () => (
+      <ShopBuyManaDialog
+        currency="ETH"
+        step={{ kind: 'status', outcome: 'unconfirmed', network: 'ethereum' }}
+        onClose={noop}
+      />
+    )
+  },
+  {
     id: 'shop/ethereum/review',
     title: 'Review: authorize the MANA, then buy',
     shows: ['Authorize MANA: lets the Marketplace spend the 13,500 MANA.', 'Authorize and buy'],
@@ -118,6 +236,60 @@ const SHOP_ETHEREUM: CaptureView[] = [
         item={ITEM}
         spender="the Marketplace"
         price={PRICE}
+        fee={{ likely: micro(1200), max: micro(3800) }}
+        steps={['approve', 'buy']}
+        usd={USD}
+        onConfirm={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/review-price-moved',
+    title: 'Review: the price is not the one the page showed',
+    shows: ['It was 13,500 MANA and it is now 14,000 MANA.', 'Buy at the new price'],
+    render: () => (
+      <ShopEthereumReview
+        item={ITEM}
+        spender="the Marketplace"
+        price={14_000n * MANA}
+        quoted={PRICE}
+        fee={{ likely: micro(1200), max: micro(3800) }}
+        steps={['approve', 'buy']}
+        usd={USD}
+        onConfirm={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/review-changed',
+    title: 'Review: the listing changed while it was open',
+    shows: ['This listing changed', 'Close this and review it again.'],
+    render: () => (
+      <ShopEthereumReview
+        item={ITEM}
+        spender="the Marketplace"
+        price={PRICE}
+        blocked="changed"
+        fee={{ likely: micro(1200), max: micro(3800) }}
+        steps={['approve', 'buy']}
+        usd={USD}
+        onConfirm={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/review-no-history',
+    title: 'Review: the browser cannot keep what is sent',
+    shows: ["This browser can't keep your purchases", 'Allow site data for this page'],
+    render: () => (
+      <ShopEthereumReview
+        item={ITEM}
+        spender="the Marketplace"
+        price={PRICE}
+        blocked="history"
         fee={{ likely: micro(1200), max: micro(3800) }}
         steps={['approve', 'buy']}
         usd={USD}
@@ -293,6 +465,21 @@ const SHOP_ETHEREUM: CaptureView[] = [
     )
   },
   {
+    id: 'shop/ethereum/notice-estate-changed',
+    title: "Notice: the Estate doesn't hold the parcels the page shows",
+    shows: [
+      "This Estate's parcels changed, so it isn't the one this page shows.",
+      'Nothing was sent.'
+    ],
+    render: () => <ShopEthereumNotice reason="estate-changed" onClose={noop} />
+  },
+  {
+    id: 'shop/ethereum/notice-unread',
+    title: 'The listing could not be read',
+    shows: ["This listing couldn't be read", 'Try again'],
+    render: () => <ShopEthereumNotice reason="listing-unread" onRetry={noop} onClose={noop} />
+  },
+  {
     id: 'shop/ethereum/failed',
     title: 'The purchase failed on the network',
     shows: ['Buy turned down fee spent · 0.0011 ETH'],
@@ -342,10 +529,221 @@ const SHOP_ETHEREUM: CaptureView[] = [
   },
   {
     id: 'shop/ethereum/unconfirmed',
-    title: 'Sent, but not confirmed yet',
-    shows: ["Ethereum hasn't confirmed your purchase yet."],
-    render: () => <ShopEthereumSend state={{ kind: 'unconfirmed' }} txUrl={TX} onClose={noop} />
+    title: 'Not confirmed yet: look for it again',
+    shows: ['It can still go through', 'Check again'],
+    render: () => (
+      <ShopEthereumSend
+        state={{ kind: 'unconfirmed' }}
+        txUrl={TX}
+        onCheckAgain={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/unconfirmed-lost',
+    title: 'Ethereum no longer knows the purchase: try again in its place',
+    shows: ["you can't be charged for both", 'Try again'],
+    render: () => (
+      <ShopEthereumSend
+        state={{ kind: 'unconfirmed' }}
+        txUrl={TX}
+        onTryAgain={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/unconfirmed-lost-not-on-sale',
+    title: 'Ethereum no longer knows the purchase and nothing is on sale: dismiss it',
+    shows: ['nothing on sale here to try again with', 'Dismiss'],
+    render: () => (
+      <ShopEthereumSend
+        state={{ kind: 'unconfirmed' }}
+        txUrl={TX}
+        onDismiss={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/notice-waits',
+    title: 'Another purchase of the account is on its way',
+    shows: ['Another purchase is on its way', 'Check again'],
+    render: () => <ShopEthereumNotice reason="waits" txUrl={TX} onRetry={noop} onClose={noop} />
   }
 ]
 
-export const CAPTURE_VIEWS: readonly CaptureView[] = [...SHOP_ETHEREUM]
+const OFFERED = {
+  name: 'Riverside Estate',
+  kind: 'Estate',
+  image: '/assets/place-thumbnail.webp'
+} as const
+const OFFERED_ESTATE = { ...OFFERED, detail: 'Estate · 3 parcels' } as const
+const OFFER_NOTE =
+  'Offers last 7 days unless you pick another date. Your MANA stays in your account until the seller accepts. Cancelling sooner costs a network fee.'
+const APPROVAL = {
+  contract: { name: 'DecentralandMarketplaceEthereum', href: TX },
+  chain: 'Ethereum'
+}
+const FEE = { likelyFee: 1_200_000_000_000_000n, maxFee: 3_800_000_000_000_000n }
+const offerForm = (
+  over: Partial<Extract<ShopSendOfferStep, { kind: 'form' }>>
+): ShopSendOfferStep => ({
+  kind: 'form',
+  network: 'ethereum',
+  price: '12000',
+  onPrice: noop,
+  priceInUsd: '≈ $6,000.00',
+  expiresAt: '2026-12-23',
+  minExpiresAt: '2026-12-17',
+  onExpiresAt: noop,
+  expiryNote: OFFER_NOTE,
+  amount: '12,000',
+  canSend: true,
+  onSend: noop,
+  ...over
+})
+const held = (mana: bigint, eth: bigint) => ({
+  kind: 'pays' as const,
+  funds: { mana: { needed: 12_000n * 10n ** 18n, balance: mana }, eth: { ...FEE, balance: eth } },
+  address: ACCOUNT,
+  onRetry: noop
+})
+
+/** An offer on Ethereum by an email account, from its own address. */
+const SHOP_OFFERS: readonly CaptureView[] = [
+  {
+    id: 'shop/offers/ethereum-pays',
+    title: 'An offer on Ethereum: the MANA and the fee it needs',
+    shows: ['Offers last 7 days', 'ETH for the network fee', 'take up to'],
+    render: () => (
+      <ShopSendOffer
+        item={OFFERED_ESTATE}
+        step={offerForm({
+          ethereum: held(50_000n * 10n ** 18n, 20_000_000_000_000_000n),
+          approval: { ...APPROVAL, total: '12,000' }
+        })}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/offers/ethereum-covered',
+    title: 'An offer on Ethereum whose MANA is already authorized: no fee',
+    shows: ['costs no network fee'],
+    render: () => (
+      <ShopSendOffer
+        item={OFFERED_ESTATE}
+        step={offerForm({ ethereum: { kind: 'covered' } })}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/offers/ethereum-short',
+    title: 'An offer on Ethereum without the MANA and the ETH it needs',
+    shows: ['Add MANA and ETH to your account', 'Copy address'],
+    render: () => (
+      <ShopSendOffer
+        item={OFFERED_ESTATE}
+        step={offerForm({ ethereum: held(4_000n * 10n ** 18n, 0n), canSend: false })}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/offers/ethereum-authorizing',
+    title: 'An offer on Ethereum: its MANA being authorized',
+    shows: ['Authorizing your MANA', 'waiting for the network'],
+    render: () => (
+      <ShopEthereumSend
+        purpose="offer"
+        state={{ kind: 'sending', steps: [{ step: 'approve', state: 'sent' }] }}
+        txUrl={TX}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/offers/ethereum-cancel',
+    title: 'Cancelling an offer on Ethereum: its fee, and the free way out',
+    shows: ['Cancel your offer', 'at no cost'],
+    render: () => (
+      <ShopCancelOffer
+        item={OFFERED}
+        offered={<ShopManaAmount wei={(12_000n * 10n ** 18n) as ManaWei} chainId={1} />}
+        expires="December 23"
+        funds={held(0n, 20_000_000_000_000_000n).funds}
+        onRetry={noop}
+        onConfirm={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/offers/ethereum-half-authorized',
+    title: 'An offer on Ethereum: the fee moved with the old authorization already cleared',
+    shows: ['Nothing else was sent', "sellers can't accept the offers you have open"],
+    render: () => (
+      <ShopEthereumSend
+        purpose="offer"
+        state={{
+          kind: 'fee-moved',
+          steps: [{ step: 'approve', state: 'waiting', cleared: true, fee: 400_000_000_000_000n }],
+          confirmedMax: 2_000_000_000_000_000n,
+          fee: { likely: 2_400_000_000_000_000n, max: 4_100_000_000_000_000n },
+          ethBalance: 20_000_000_000_000_000n
+        }}
+        onConfirmFee={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/offers/ethereum-cancelled',
+    title: 'An offer on Ethereum, cancelled',
+    shows: ['Offer cancelled', 'Nobody can accept it any more'],
+    render: () => <ShopOfferCancelled onClose={noop} />
+  },
+  {
+    id: 'shop/offers/ethereum-unauthorized',
+    title: 'Over My items, Bids: the open offers are no longer authorized in full',
+    shows: ["Some of your offers can't be accepted", 'Authorize again'],
+    render: () => <ShopOffersUnauthorized total="180" onOpen={noop} />
+  },
+  {
+    id: 'shop/offers/ethereum-approve-again',
+    title: 'Authorizing the open offers again, after a purchase used their MANA',
+    shows: ['Authorize your offers again', 'stays in your account'],
+    render: () => (
+      <ShopApproveOffers
+        total="180"
+        contract={{ name: 'the Marketplace', href: 'https://etherscan.io/' }}
+        funds={held(0n, 20_000_000_000_000_000n).funds}
+        onRetry={noop}
+        onConfirm={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/review-open-offers',
+    title: 'A purchase that uses the MANA authorized for open offers',
+    shows: ['in My items, under Bids'],
+    render: () => (
+      <ShopEthereumReview
+        item={OFFERED}
+        spender="the Marketplace"
+        price={12_000n * 10n ** 18n}
+        fee={{ likely: FEE.likelyFee, max: FEE.maxFee }}
+        steps={['buy']}
+        openOffers={180n * 10n ** 18n}
+        onConfirm={noop}
+        onClose={noop}
+      />
+    )
+  }
+]
+
+export const CAPTURE_VIEWS: readonly CaptureView[] = [...SHOP_ETHEREUM, ...SHOP_OFFERS]

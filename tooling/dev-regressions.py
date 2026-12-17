@@ -319,7 +319,7 @@ MANDATORY_ARCHIPELAGO = {
 TEST_SCRIPT = [
     'durations="$root/tooling/catalyst-test-durations.tsv"',
     'inventory=',
-    'targets=(--lib --bins)',
+    'targets=(--lib)',
     'if [ "${1:-}" = "--write-inventory" ]; then',
     'inventory="$2"',
     'cargo test --locked "$@" --no-run --message-format=json-render-diagnostics | tee "${inventory:-/dev/null}" | python3 -c \'',
@@ -351,13 +351,14 @@ TEST_SCRIPT = [
     '\' "$index" "$total" "$durations" > "$logs/shard"',
     '*) targets+=(--test "${target#test/}") ;;',
     'done < "$logs/shard"',
+    'python3 "$root/tooling/catalyst-test-targets.py" exclude "$@" -- "${needed[@]:-}" > "$logs/exclusions"',
     'build_targets "$@" "${targets[@]}" > "$logs/artifacts"',
     'python3 "$root/tooling/catalyst-test-targets.py" resolve "$logs/shard" "$logs/binaries" "$logs/artifacts" > "$logs/executables"',
     'mv "$logs/executables" "$logs/shard"',
     'if [ -n "$inventory" ]; then exit 0; fi',
     'grep -E \'/sockets_[^/]*$\' "$logs/shard" > "$logs/sockets" || [ $? -eq 1 ]',
     'grep -v -E \'/sockets_[^/]*$\' "$logs/shard" > "$logs/others" || [ $? -eq 1 ]',
-    'xargs -P "$1" -I{} "$root/tooling/catalyst-test-binary.sh" {} "$logs" "$group_threads" "$socket_threads"',
+    r'''tr '\n' '\0' | xargs -0 -P "$1" -I{} "$root/tooling/catalyst-test-binary.sh" {} "$logs" "$group_threads" "$socket_threads"''',
     'run "$jobs" < "$logs/others"',
     'run "$socket_jobs" < "$logs/sockets"',
     'if [ "$doc" -eq "$index" ]; then',
@@ -623,6 +624,17 @@ def external_targets():
     return set(MANDATORY_ARCHIPELAGO) | {(target, kind) for target, kind, _ in EXTERNAL}
 
 
+def provisioned_selection():
+    arguments = SELECTION.split()
+    if (os.environ.get("CATALYST_TEST_SHARD") or "1/1") != "1/1":
+        # A later workspace-wide --lib would rebuild every skipped test harness.
+        needed = {f"{kind}/{name}" for name, kind in external_targets()} | {"lib/dcl_auth"}
+        extra = run([sys.executable, str(ROOT / "tooling/catalyst-test-targets.py"),
+                     "exclude", *arguments, "--", *sorted(needed)], ROOT / "services/catalyst")
+        arguments.extend(extra.splitlines())
+    return arguments
+
+
 def check_external():
     binary = external_prerequisites(os.environ)
     execute, owner = external_shard(os.environ)
@@ -635,7 +647,7 @@ def check_external():
     for name, kind in sorted(selected):
         if kind != "lib":
             filters.extend([f"--{kind}", name])
-    output = run(["cargo", "test", "--locked", *SELECTION.split(), *filters, "--no-run",
+    output = run(["cargo", "test", "--locked", *provisioned_selection(), *filters, "--no-run",
                   "--message-format=json-render-diagnostics"], ROOT / "services/catalyst")
     targets = {kind: artifact_targets(output, {target for target, selected_kind in selected
                                               if selected_kind == kind}, kind=kind)
@@ -712,14 +724,14 @@ def check_executable(required, executable, label, required_ignored=()):
 
 
 def check_auth_stress():
-    targets = compiled_targets(SELECTION.split(), ROOT / "services/catalyst",
+    targets = compiled_targets(provisioned_selection(), ROOT / "services/catalyst",
                                selected={"dcl_auth"}, kind="lib")
     require("dcl_auth" in targets, "auth stress library target missing")
     run_external(targets["dcl_auth"], AUTH_STRESS, show_output=True)
 
 
 def regression_targets(required):
-    if os.environ.get("CATALYST_TEST_SHARD", "1/1") == "1/1":
+    if (os.environ.get("CATALYST_TEST_SHARD") or "1/1") == "1/1":
         return compiled_targets(SELECTION.split(), ROOT / "services/catalyst", selected=required, kind="test")
     names = set(required) | {name for name, kind in external_targets() if kind == "test"}
     with tempfile.TemporaryDirectory() as temporary:

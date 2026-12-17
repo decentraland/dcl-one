@@ -11,13 +11,13 @@ import './InfoTooltip.css';
 type Side = 'top' | 'bottom' | 'left' | 'right';
 
 const MAX_WIDTH = 250;
-const GAP = 8;
+/** Distance between the tip and its trigger, in pixels. */
+export const INFO_TOOLTIP_GAP = 8;
 
 const getSide = (position: Position): Side => position.split(' ')[0] as Side;
 
 const InfoTooltip: React.FC<Props> = ({
   className,
-  arrow = false,
   text,
   link,
   trigger,
@@ -108,9 +108,9 @@ const InfoTooltip: React.FC<Props> = ({
         interactive={hoverable}
         closeOnScroll={hideOnScroll}
         maxWidth={MAX_WIDTH}
-        gap={GAP}
+        gap={INFO_TOOLTIP_GAP}
         keepInViewport
-        arrow={arrow}
+        surface="dark-bold"
       />
     </>
   );

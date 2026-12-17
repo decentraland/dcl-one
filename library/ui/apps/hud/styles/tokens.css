@@ -65,6 +65,8 @@
   --blocked-plate: #5e0004; /* a blocked person's button at rest (the community card's member row) */
   --black-50: rgba(0, 0, 0, 0.5);
   --black-90: rgba(0, 0, 0, 0.9); /* the Shop's dialog scrim */
+  --confirmation-scrim: rgba(0, 0, 0, 0.72); /* the confirmation dialog's scrim: black at 90% in linear light, which reads as 69 to 80% in sRGB blending */
+  --confirmation-link: #d5a5e2; /* the confirmation dialog's link (Contact Support) */
   --black-60: var(--dcl-transparencies-black-60); /* the camera-reel options button */
   --black-10: var(--dcl-transparencies-black-10); /* the Shop toast's shadow */
   --black-55: rgba(0, 0, 0, 0.55); /* the minimap's compass badges */
@@ -128,16 +130,13 @@
     rgba(0, 0, 0, 0.01) 90%,
     transparent 100%
   );
-  /* Connection Lost modal colors, shared by both HUD builds. */
-  --connection-modal-bg: var(--dcl-brand-purple-dark);
+  /* The Connection Lost modal's scrim and the glow the community form borrows, shared by both HUD builds. */
   --connection-modal-scrim: rgba(0, 0, 0, 0.8);
   --connection-modal-glow: #ff4bed;
   --connection-modal-glow-top: 0.101960786;
   --connection-modal-glow-bottom: 0.14901961;
-  --connection-modal-floor-opacity: 0.29803923;
-  --connection-modal-radius: 48px;
-  /* The NAME upsell panel at the foot of the name editor. */
-  --promo-bg: linear-gradient(105deg, #7b2ea8 0%, #a92e93 100%);
+  /* The Get a NAME banner at the foot of the name dialog. */
+  --name-banner: linear-gradient(110deg, #ffb875 -55%, #d02ac0 22%, #691fa9 100%);
   /* ---- radii ---- */
   --r-control: 10px;
   --r-card: 14px;
@@ -516,11 +515,6 @@
   --tint-faint-hover: rgba(255, 255, 255, 0.176);
   --events-day-bar-top: var(--dcl-brand-melon); /* the day bar, top to bottom; design assigned the brand melon */
   --events-day-bar-bottom: #ff6257;
-  --events-day-today-top: rgba(255, 234, 128, 0.99); /* the "Today" pill, top to bottom */
-  --events-day-today-bottom: rgba(255, 228, 128, 0.7);
-  --events-day-today-ink: #9a524b; /* "Today" on its yellow pill */
-  --events-day-today-hover: #ffeddf;
-  --events-day-today-press: #ffdec9;
   --tint-clear-hover: rgba(255, 241, 164, 0.275); /* a day pill, the range arrows */
   --tint-clear-press: rgba(255, 241, 164, 0.147);
   --events-column: rgba(179, 47, 255, 0.072);
@@ -549,15 +543,15 @@
   --events-detail-line: rgba(255, 255, 255, 0.155);
   --events-detail-icon: #d28dff;
   --events-schedule-hover: var(--dcl-brand-orange);
-  --place-access-restricted: #c2b8ca; /* the place detail's INVITE ONLY and PASSWORD REQUIRED */
-  --place-access-open: #33cc33; /* the place detail's YOU ARE INVITED */
+  --place-access-restricted: var(--dcl-transparencies-white-60); /* the place detail's INVITE ONLY and PASSWORD REQUIRED */
+  --place-access-open: var(--green); /* the place detail's YOU ARE INVITED */
   --place-chip: var(--dcl-transparencies-white-10); /* a category on the place detail */
   --explore-modal-scrim: rgba(0, 0, 0, 0.85); /* behind the lobby's Map, Places and Events modal */
   --passport-scrim: rgba(0, 0, 0, 0.98); /* the passport's backdrop */
   /* These passport overlays are designed for linear-space blending, which reads lighter than the same
      alpha here: black at 40% comes to about 22%, and white at 3%, 10% and 20% to about 15%, 26% and 40%.
-     The Overview's cards (About, Equipped Items, Badges) are plain black at 40% (--black-40). */
-  --passport-card-light: rgba(20, 2, 34, 0.22); /* the one card of the Badges, Photos and Creations tabs, a badge's card, a tier button: black at 40% */
+     Every tab's cards and a badge's card are plain black at 40% (--black-40). */
+  --passport-card-light: rgba(20, 2, 34, 0.22); /* a badge tier's button */
   --passport-film: rgba(255, 255, 255, 0.15); /* a badge card or tier under the pointer: white at 3% */
   --passport-rule: rgba(255, 255, 255, 0.4); /* the line under a badge category: white at 20% */
   --passport-divider: rgba(255, 255, 255, 0.26); /* the line over an editor's CANCEL and SAVE: white at 10%, worked out over the card */

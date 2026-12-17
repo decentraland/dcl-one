@@ -452,9 +452,6 @@ export function registerBevyRenderer(): void {
           cameraBridge.setEditingEnabled(bevy.interaction.isEditingEnabled());
           // Its boot also pinned the day clock at noon, which a running scene must not keep.
           forwardBridge?.syncSceneClock();
-          // The scene is pinned now: re-read what its code made, in case the read when
-          // forwarding armed came too early (a reboot while stopped, during agent login).
-          forwardBridge?.refreshEngineScene();
         },
       });
       // The player's avatar is hidden while the scene is stopped and the user drives

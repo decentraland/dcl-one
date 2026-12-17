@@ -25,7 +25,7 @@ use crate::jobs::{Jobs, PeriodicCfg};
 use crate::market::MarketplaceState;
 use crate::market::shop::{SHOP_MAX_PAGE_SIZE, ShopCatalogFilters, ShopListingType, ShopSortBy};
 use crate::shared::identity::Address;
-use crate::shared::notifications::{NewNotification, insert_notifications};
+use crate::shared::notifications::{NewNotification, insert_notifications_without_wake};
 
 pub const KIND: &str = "item_discounted";
 const INTERVAL: Duration = Duration::from_secs(5 * 60);
@@ -319,7 +319,7 @@ async fn announce(
             })
         })
         .collect();
-    let inserted = insert_notifications(&mut *txn, &batch).await?;
+    let inserted = insert_notifications_without_wake(&mut *txn, &batch).await?;
     sqlx::query(
         "INSERT INTO shop.coupon_favorites_announcement (coupon_id, notified_at) VALUES ($1, $2) \
          ON CONFLICT (coupon_id) DO UPDATE SET notified_at = EXCLUDED.notified_at",
@@ -410,9 +410,12 @@ async fn catalogue_listings(
 
 pub fn spawn_job(state: &Arc<MarketplaceState>, shop_base_url: String, jobs: &Jobs) {
     let state = state.clone();
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "favorite-discount-notifications",
         PeriodicCfg::every(INTERVAL)
+            .with_batched_wakes()
+            .with_wake(crate::shared::notifications::wake::COUPONS)
+            .with_wake(crate::shared::notifications::wake::CATALOGUE)
             .with_jitter(Duration::from_secs(30))
             .with_error_backoff(Duration::from_secs(1800)),
         move |ctx| {
@@ -724,7 +727,12 @@ mod tests {
                 occurred_at: t1,
             })
             .collect();
-        assert_eq!(insert_notifications(&mut *other, &spent).await.unwrap(), 3);
+        assert_eq!(
+            insert_notifications_without_wake(&mut *other, &spent)
+                .await
+                .unwrap(),
+            3
+        );
         other.commit().await.unwrap();
 
         assert_eq!(waiting.await.unwrap().unwrap(), (1, 0), "the day is spent");

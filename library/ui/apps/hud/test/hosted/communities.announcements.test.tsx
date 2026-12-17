@@ -226,6 +226,7 @@ describe('announcements tab', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Delete announcement' }))
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('Are you sure you want to delete this Announcement?')).toBeInTheDocument()
+    expect(dialog.querySelector('img')?.getAttribute('src')).toMatch(/delete/)
     await userEvent.click(within(dialog).getByRole('button', { name: 'DELETE' }))
     expect(card.onDeletePost).toHaveBeenCalledWith('p1')
   })

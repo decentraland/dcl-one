@@ -3,7 +3,7 @@
 // below (PaymentCtas) are the choice, and the credits fallback opens the top-up.
 import { ShopManaAmount } from './ShopCurrencyAmount'
 import { chainLabel } from '../../../shop/model/chain'
-import { creditsFloor, formatUsd, type ManaWei, type UsdCents } from '../../../shop/model/money'
+import { creditsFloor, type ManaWei, type UsdCents } from '../../../shop/model/money'
 
 import { ShopCatalogueCreditsAmount as ShopCredits } from './ShopCataloguePrice'
 import styles from './ShopCartSummary.module.css'
@@ -19,6 +19,7 @@ export type CartSummaryProps = {
   units: number
 }
 
+/** The cart's total (Figma `order-total`): the count, then each currency's total. The caller draws the rule over it. */
 export function ShopCartSummary({ partition, units }: CartSummaryProps) {
   const credits = partition?.totals.credits
   const manaByChain = new Map<number, bigint>()
@@ -36,24 +37,18 @@ export function ShopCartSummary({ partition, units }: CartSummaryProps) {
         <dd className={styles.values}>
           {credits && credits.charged > 0 ? (
             <span className={styles.value} data-testid="total-credits">
-              <ShopCredits
-                credits={creditsFloor(credits.charged)}
-                className={styles.amount}
-                coinClassName={styles.coin}
-              />
-              {credits.quoted !== credits.charged ? (
-                <span className={styles.sub}>priced {formatUsd(credits.quoted)}</span>
-              ) : null}
+              <ShopCredits credits={creditsFloor(credits.charged)} colour size="lg" full />
             </span>
           ) : null}
           {[...manaByChain].map(([chainId, wei]) => (
             <span key={chainId} className={styles.value} data-testid={`total-mana-${chainId}`}>
-              <span className={styles.sub}>MANA on {chainLabel(chainId)}</span>
-              <ShopManaAmount className={styles.mana} wei={wei} chainId={chainId} size={24} />
+              <ShopManaAmount className={styles.mana} wei={wei} chainId={chainId} size={20} />
+              {' '}
+              <span className={styles.caption}>on {chainLabel(chainId)}</span>
             </span>
           ))}
           {!(credits && credits.charged > 0) && manaByChain.size === 0 ? (
-            <span className={`${styles.value} ${styles.na}`} aria-label="Total not priced yet">
+            <span className={styles.value} aria-label="Total not priced yet">
               —
             </span>
           ) : null}
