@@ -350,7 +350,9 @@ A request also waits those 10 s when every connection of its own pool is in use.
    invalid values with HTTP 400. Omit the header for an unkeyed operation.
    Credits grants take `idempotencyKey` in the JSON body instead. The grant
    handler trims surrounding whitespace, treats an empty result as unkeyed
-   and accepts up to 200 printable, non-space ASCII characters.
+   and accepts up to 200 printable, non-space ASCII characters. Grants
+   reserve the case-insensitive `mana-topup:` prefix for recovery. It
+   requires a valid transaction hash and records a purchase.
 4. Serialize decisions for each affected wallet, including linked wallets.
    Expect HTTP 200 with `replayed: false` on first commit or `replayed: true`
    and the original result on a duplicate. Replay never restores an old
