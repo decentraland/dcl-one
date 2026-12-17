@@ -618,8 +618,11 @@ pub async fn store_remote(
         sqlx::query("UPDATE content.denylist_remote_source SET fetched_at = timezone('UTC', now()) WHERE source = $1")
             .bind(&source).execute(&mut *tx).await?;
     }
+    // Let PostgreSQL plan with the current array. A generic plan can
+    // scan the entire incoming list for every retained ID.
     let removed =
         sqlx::query("DELETE FROM content.denylist_remote WHERE source = $1 AND id <> ALL($2)")
+            .persistent(false)
             .bind(&source)
             .bind(ids)
             .execute(&mut *tx)
@@ -1212,6 +1215,89 @@ mod tests {
         assert!(edited > populated);
         assert!(store_remote(&pool, url, &[], None).await.unwrap());
         assert!(revision().await.unwrap() > edited);
+        let cleared = revision().await.unwrap();
+        sqlx::query("DELETE FROM content.denylist_remote_source")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let deleted = revision().await.unwrap();
+        assert!(deleted > cleared, "removing an empty source is a change");
+        store_remote(&pool, url, &["one".into()], None)
+            .await
+            .unwrap();
+        let before = revision().await.unwrap();
+        sqlx::query("TRUNCATE content.denylist_remote")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(revision().await.unwrap() > before);
+        let before = revision().await.unwrap();
+        sqlx::query("TRUNCATE content.denylist_remote_source, content.denylist_remote")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(revision().await.unwrap() > before);
+    }
+
+    #[tokio::test]
+    async fn remote_probe_skips_unchanged_rows_then_observes_a_direct_delete_without_a_hint() {
+        require_test_db!(Some((pool, [_, reader])) = two_nodes("remote-probe").await);
+        let url = "https://example.org/list";
+        store_remote(&pool, url, &[ABR_FIRST.to_owned()], None)
+            .await
+            .unwrap();
+        // No wake pool or fetch lease. Only the shared probe can update this reader.
+        let jobs = Jobs::new().with_fleet_jobs(false);
+        reader.state.spawn_remote_denylist_every(
+            &jobs,
+            Outbound::for_tests(),
+            vec![url.to_owned()],
+            Duration::from_secs(120),
+            Duration::from_millis(50),
+        );
+        let passes = || {
+            jobs.cache_reports()
+                .into_iter()
+                .find(|r| r.name == "content-denylist-remote-reload")
+                .unwrap()
+                .passes
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !reader.state.denylist.contains(ABR_FIRST) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // A full reload would block on this lock. An unchanged revision must
+        // allow repeated successful passes without touching the ID table.
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE content.denylist_remote IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let start = passes();
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while passes() < start + 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("unchanged revision blocked on the ID table");
+        sqlx::query("DELETE FROM content.denylist_remote")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while reader.state.denylist.contains(ABR_FIRST) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        jobs.shutdown(Duration::from_secs(5)).await;
     }
 
     /// The list one process fetched reaches a process that fetched nothing,

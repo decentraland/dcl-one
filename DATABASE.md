@@ -287,8 +287,9 @@ area's schema is an edge in `[edges]` like any other.
 | `land_authz.token_right`, `authz_event`, `estate_land`, `index_cursor` | `shop.account_listing_guard_reset` | a truncate |
 | `content.denylist`, `content.denylist_remote_source`, `content.denylist_remote`, `explore.satellite_region`, `explore_api.feature_flags`, `feature_flags_local`, `denylist_users`, `denylist_users_local` | `meta.advance_projection_revision` | each statement |
 
-The time these functions add to their writes is not measured. Measure the
-write with and without the trigger before changing one.
+See [Remote content deny lists](#remote-content-deny-lists) for the remote
+projection write measurements. Measure each affected write with and without
+its trigger before changing it.
 
 ## Periodic job wake-ups
 
@@ -1773,6 +1774,27 @@ a reader sees a list whole, the one fetch that stored it. A process that starts
 before a URL has a source row fetches that URL once into its own memory and
 stores nothing. The tables arrive through the additive object pass, and the TS
 importer does not read or write them.
+
+The delete in `store_remote` uses a fresh statement plan so PostgreSQL can
+see the size and contents of the incoming array. On local PostgreSQL 18,
+two unchanged 100,000-ID stores with a cached statement took 36.9 and 37.1
+seconds. In a separate 10,000-ID delete check, forcing a generic plan took
+351–383 ms versus 5–6 ms with a custom plan.
+
+With per-call planning, the following are median elapsed milliseconds for
+`store_remote` through commit in a temporary PostgreSQL 18 database with
+fsync disabled. Each of six paired rounds alternated trigger order. Each
+pair used the same 100,000 synthetic 59-character IDs, first with empty
+tables and then with identical input. Only the remote projection triggers
+were toggled. Foreign keys stayed enabled.
+
+| Write | Triggers enabled | Triggers disabled |
+| --- | ---: | ---: |
+| Initial population | 364 | 369.5 |
+| Identical list | 173.5 | 173.5 |
+
+The initial population timings overlap. These local measurements do not
+establish a speedup from enabling triggers or predict production latency.
 
 ## Shared feature flag documents
 
@@ -16819,16 +16841,19 @@ query cost and complete-pass age remain unmeasured.
 Every `serve`, including replicas with `FLEET_JOBS_ENABLED=false` and disabled
 mirrors, runs the display followers. Explorer flags, satellite regions and the
 world manifest are checked every 5 seconds. Read and installation share a domain
-mutex with startup and manual reload. The flags, satellite regions, content
-denylist and Explorer wallet denylist
-each have a row in `meta.projection_revisions`. Statement triggers advance the
+mutex with startup and manual reload. The flags, satellite regions, local Content denylist, remote Content denylist
+(`content-denylist-remote`) and Explorer wallet denylist each have a row
+in `meta.projection_revisions`. The deployment cache reads its own epoch
+from `content.deployment_cache_control`. Statement triggers advance the
 generation when the selected columns change, including directly issued SQL and
 TRUNCATE. Empty mutations and updates to mirror timestamps leave it unchanged.
-The local `shared_cache` module uses the existing `job-wakes` listener for
-seven topics. Five readers refresh in the background. World index pages
-and active credit packs refresh on demand. Selected application writers
-publish best-effort hints on `catalyst_jobs` after commit. Camera verdicts, credit
-pack edits, local denylist edits and world deployments, removals, settings
+The local `shared_cache` module uses the existing `job-wakes` listener.
+Seven readers can share the background probe, including the remote denylist
+and deployment epoch. World index pages and active credit packs refresh on
+demand. Selected application writers
+publish best-effort hints on `catalyst_jobs` after commit. Deployment cache
+flushes, remote list changes, camera verdicts, credit pack edits, local
+denylist edits and world deployments, removals, settings
 and admin blocks send hints outside the request path. Each pool and topic
 has at most one sender. Writes before dispatch share a send. Writes during
 a send request one follow-up at the back of the queue. Up to four sends
