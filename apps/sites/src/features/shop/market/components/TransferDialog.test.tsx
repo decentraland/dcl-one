@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { decodeFunctionData, type Hex } from "viem";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -43,7 +43,7 @@ async function ready({ chainId, network = {}, item = false, managed = false }: {
     </QueryClientProvider>
   );
   const { rerender } = render(page(wallet.address));
-  return { wallet, onClose, signInAs: (signer: string) => rerender(page(signer)) };
+  return { wallet, onClose, client, signInAs: (signer: string) => rerender(page(signer)) };
 }
 async function confirm(fee = "Your wallet pays the network fee on Ethereum.") {
   fireEvent.change(await screen.findByPlaceholderText("0x..."), { target: { value: `  ${TO.toUpperCase().replace("0X", "0x")} ` } });
@@ -148,6 +148,19 @@ describe("TransferDialog", () => {
     fireEvent.change(await screen.findByPlaceholderText("0x..."), { target: { value: address } });
     expect(screen.getByText(says)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+  });
+
+  it("should say why the review can't go on, with the way out, when the token was put on sale meanwhile", async () => {
+    const { wallet, client } = await ready();
+    fireEvent.change(await screen.findByPlaceholderText("0x..."), { target: { value: TO } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findByTestId("shop-transfer-confirm");
+    act(() => void client.setQueriesData({ queryKey: ["token"] }, (token: object) => ({ ...token, isOnSale: true })));
+    const blocked = await screen.findByTestId("shop-transfer-blocked");
+    expect(blocked).toHaveTextContent("pepin.dcl.eth is on sale. Remove the listing to transfer it.");
+    expect(within(blocked).getByRole("button", { name: "Remove listing" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Transfer" })).toBeNull();
+    expect(wallet.sent).toHaveLength(0);
   });
 
   it("should start over for another account while nothing was sent", async () => {
