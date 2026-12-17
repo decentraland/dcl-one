@@ -3846,7 +3846,7 @@ dependencies = [
 [[package]]
 name = "device-info"
 version = "0.1.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=b2f8bc84000333ea843578959c9d11caccaa9474#b2f8bc84000333ea843578959c9d11caccaa9474"
+source = "git+https://github.com/decentraland/dcl-one?rev=82d5908c83d28eb5bb60394ddabd9409163215c0#82d5908c83d28eb5bb60394ddabd9409163215c0"
 dependencies = [
  "core-foundation",
  "jni 0.21.1",
@@ -6789,7 +6789,7 @@ dependencies = [
 [[package]]
 name = "libwebrtc"
 version = "0.3.54"
-source = "git+https://github.com/decentraland/dcl-one?rev=b2f8bc84000333ea843578959c9d11caccaa9474#b2f8bc84000333ea843578959c9d11caccaa9474"
+source = "git+https://github.com/decentraland/dcl-one?rev=82d5908c83d28eb5bb60394ddabd9409163215c0#82d5908c83d28eb5bb60394ddabd9409163215c0"
 dependencies = [
  "cxx",
  "jni 0.21.1",
@@ -6845,7 +6845,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 [[package]]
 name = "livekit"
 version = "0.9.7"
-source = "git+https://github.com/decentraland/dcl-one?rev=b2f8bc84000333ea843578959c9d11caccaa9474#b2f8bc84000333ea843578959c9d11caccaa9474"
+source = "git+https://github.com/decentraland/dcl-one?rev=82d5908c83d28eb5bb60394ddabd9409163215c0#82d5908c83d28eb5bb60394ddabd9409163215c0"
 dependencies = [
  "bmrng",
  "bytes",
@@ -6873,7 +6873,7 @@ dependencies = [
 [[package]]
 name = "livekit-common"
 version = "0.1.6"
-source = "git+https://github.com/decentraland/dcl-one?rev=b2f8bc84000333ea843578959c9d11caccaa9474#b2f8bc84000333ea843578959c9d11caccaa9474"
+source = "git+https://github.com/decentraland/dcl-one?rev=82d5908c83d28eb5bb60394ddabd9409163215c0#82d5908c83d28eb5bb60394ddabd9409163215c0"
 dependencies = [
  "livekit-protocol",
 ]
@@ -6881,7 +6881,7 @@ dependencies = [
 [[package]]
 name = "livekit-data-stream"
 version = "0.1.9"
-source = "git+https://github.com/decentraland/dcl-one?rev=b2f8bc84000333ea843578959c9d11caccaa9474#b2f8bc84000333ea843578959c9d11caccaa9474"
+source = "git+https://github.com/decentraland/dcl-one?rev=82d5908c83d28eb5bb60394ddabd9409163215c0#82d5908c83d28eb5bb60394ddabd9409163215c0"
 dependencies = [
  "async-compression",
  "bmrng",
@@ -6903,7 +6903,7 @@ dependencies = [
 [[package]]
 name = "livekit-datatrack"
 version = "0.2.4"
-source = "git+https://github.com/decentraland/dcl-one?rev=b2f8bc84000333ea843578959c9d11caccaa9474#b2f8bc84000333ea843578959c9d11caccaa9474"
+source = "git+https://github.com/decentraland/dcl-one?rev=82d5908c83d28eb5bb60394ddabd9409163215c0#82d5908c83d28eb5bb60394ddabd9409163215c0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -6921,7 +6921,7 @@ dependencies = [
 [[package]]
 name = "livekit-net"
 version = "0.1.4"
-source = "git+https://github.com/decentraland/dcl-one?rev=b2f8bc84000333ea843578959c9d11caccaa9474#b2f8bc84000333ea843578959c9d11caccaa9474"
+source = "git+https://github.com/decentraland/dcl-one?rev=82d5908c83d28eb5bb60394ddabd9409163215c0#82d5908c83d28eb5bb60394ddabd9409163215c0"
 dependencies = [
  "async-trait",
  "base64 0.21.7",
@@ -6938,7 +6938,7 @@ dependencies = [
 [[package]]
 name = "livekit-protocol"
 version = "0.8.2"
-source = "git+https://github.com/decentraland/dcl-one?rev=b2f8bc84000333ea843578959c9d11caccaa9474#b2f8bc84000333ea843578959c9d11caccaa9474"
+source = "git+https://github.com/decentraland/dcl-one?rev=82d5908c83d28eb5bb60394ddabd9409163215c0#82d5908c83d28eb5bb60394ddabd9409163215c0"
 dependencies = [
  "pbjson",
  "pbjson-types",
@@ -6949,7 +6949,7 @@ dependencies = [
 [[package]]
 name = "livekit-region"
 version = "0.1.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=b2f8bc84000333ea843578959c9d11caccaa9474#b2f8bc84000333ea843578959c9d11caccaa9474"
+source = "git+https://github.com/decentraland/dcl-one?rev=82d5908c83d28eb5bb60394ddabd9409163215c0#82d5908c83d28eb5bb60394ddabd9409163215c0"
 dependencies = [
  "serde",
 ]
@@ -6957,7 +6957,7 @@ dependencies = [
 [[package]]
 name = "livekit-rpc"
 version = "0.1.5"
-source = "git+https://github.com/decentraland/dcl-one?rev=b2f8bc84000333ea843578959c9d11caccaa9474#b2f8bc84000333ea843578959c9d11caccaa9474"
+source = "git+https://github.com/decentraland/dcl-one?rev=82d5908c83d28eb5bb60394ddabd9409163215c0#82d5908c83d28eb5bb60394ddabd9409163215c0"
 dependencies = [
  "livekit-common",
  "livekit-data-stream",
@@ -6973,7 +6973,7 @@ dependencies = [
 [[package]]
 name = "livekit-signaling"
 version = "0.1.7"
-source = "git+https://github.com/decentraland/dcl-one?rev=b2f8bc84000333ea843578959c9d11caccaa9474#b2f8bc84000333ea843578959c9d11caccaa9474"
+source = "git+https://github.com/decentraland/dcl-one?rev=82d5908c83d28eb5bb60394ddabd9409163215c0#82d5908c83d28eb5bb60394ddabd9409163215c0"
 dependencies = [
  "base64 0.21.7",
  "device-info",
@@ -13248,7 +13248,7 @@ dependencies = [
 [[package]]
 name = "webrtc-sys"
 version = "0.3.51"
-source = "git+https://github.com/decentraland/dcl-one?rev=b2f8bc84000333ea843578959c9d11caccaa9474#b2f8bc84000333ea843578959c9d11caccaa9474"
+source = "git+https://github.com/decentraland/dcl-one?rev=82d5908c83d28eb5bb60394ddabd9409163215c0#82d5908c83d28eb5bb60394ddabd9409163215c0"
 dependencies = [
  "cc",
  "cxx",
@@ -13262,7 +13262,7 @@ dependencies = [
 [[package]]
 name = "webrtc-sys-build"
 version = "0.3.21"
-source = "git+https://github.com/decentraland/dcl-one?rev=b2f8bc84000333ea843578959c9d11caccaa9474#b2f8bc84000333ea843578959c9d11caccaa9474"
+source = "git+https://github.com/decentraland/dcl-one?rev=82d5908c83d28eb5bb60394ddabd9409163215c0#82d5908c83d28eb5bb60394ddabd9409163215c0"
 dependencies = [
  "anyhow",
  "fs2",
