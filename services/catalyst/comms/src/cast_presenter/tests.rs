@@ -99,6 +99,13 @@ impl BotLink for FakeBot {
         self.sent.lock().push(Sent::Metadata(metadata));
         Ok(())
     }
+    async fn play_clip(&self, _: bytes::Bytes) -> anyhow::Result<u64> {
+        Ok(1)
+    }
+    async fn control_clip(&self, _: super::bot::ClipControl) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     async fn shutdown(&self) {
         let gate = self.shutdown_gate.lock().clone();
         if let Some(gate) = gate {
@@ -194,6 +201,7 @@ impl BotLauncher for FakeLauncher {
             sid: "RM_test".to_owned(),
             metadata: self.room_metadata.clone(),
             participants: 1,
+            media_ended: None,
         });
         let state = Arc::new(state_tx);
         if let Some(metadata) = self.metadata_on_first_data.clone() {
@@ -291,6 +299,10 @@ fn guest_token() -> String {
 /// A PDF of `pages` 400x300 pages; the first carries a link to a video at
 /// [40 30 240 150] and one to a web page.
 fn test_pdf(pages: usize) -> Vec<u8> {
+    pdf_with_video(pages, "https://www.youtube.com/watch?v=abc")
+}
+
+fn pdf_with_video(pages: usize, url: &str) -> Vec<u8> {
     let mut objects: Vec<String> = Vec::new();
     objects.push("<< /Type /Catalog /Pages 2 0 R >>".into());
     let kids: Vec<String> = (0..pages).map(|i| format!("{} 0 R", 3 + i * 2)).collect();
@@ -306,6 +318,7 @@ fn test_pdf(pages: usize) -> Vec<u8> {
         } else {
             ""
         };
+        let annots = annots.replace("https://www.youtube.com/watch?v=abc", url);
         objects.push(format!(
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents {content} 0 R {annots} >>"
         ));
@@ -473,16 +486,21 @@ fn sample_state() -> PresentationState {
         video_state: VideoState::Idle,
         overlay: DEFAULT_OVERLAY,
         composition: None,
+        playing_video_index: None,
+        video_position_ms: None,
+        video_position_at: None,
+        video_error_code: None,
+        video_error_reason: None,
     }
 }
 
 #[test]
-fn the_state_broadcast_and_bot_metadata_match_upstream_byte_for_byte() {
+fn the_state_broadcast_and_bot_metadata_include_video_sources_without_slide_pictures() {
     // component.ts:320-335, 1432-1448; livekit-publisher/component.ts:62, 208-211.
     let state = sample_state();
     assert_eq!(
         state_message(&state),
-        r#"{"type":"presentation:state","id":"11111111-2222-3333-4444-555555555555","fileName":"Quarterly Review","slideCount":15,"currentSlide":2,"fileType":"pdf","slideVideos":[{"url":"https://drive.google.com/x","geometry":{"x":100,"y":200,"width":640,"height":360}}],"videoState":"idle","overlay":{"x":0,"y":1,"size":"small"}}"#
+        r#"{"type":"presentation:state","id":"11111111-2222-3333-4444-555555555555","fileName":"Quarterly Review","slideCount":15,"currentSlide":2,"fileType":"pdf","slideVideos":[{"url":"https://drive.google.com/x","geometry":{"x":100,"y":200,"width":640,"height":360},"source":"stream"}],"videoState":"idle","overlay":{"x":0,"y":1,"size":"small"},"playingVideoIndex":null,"videoPositionMs":null,"videoPositionAt":null}"#
     );
     assert_eq!(
         bot_metadata(&state.id, None),
@@ -490,7 +508,7 @@ fn the_state_broadcast_and_bot_metadata_match_upstream_byte_for_byte() {
     );
     assert_eq!(
         bot_metadata(&state.id, Some(&state)),
-        r#"{"role":"presentation","presentationId":"11111111-2222-3333-4444-555555555555","id":"11111111-2222-3333-4444-555555555555","fileName":"Quarterly Review","slideCount":15,"currentSlide":2,"fileType":"pdf","slideVideos":[{"url":"https://drive.google.com/x","geometry":{"x":100,"y":200,"width":640,"height":360}}],"videoState":"idle","overlay":{"x":0,"y":1,"size":"small"}}"#
+        r#"{"role":"presentation","presentationId":"11111111-2222-3333-4444-555555555555","id":"11111111-2222-3333-4444-555555555555","fileName":"Quarterly Review","slideCount":15,"currentSlide":2,"fileType":"pdf","slideVideos":[{"url":"https://drive.google.com/x","geometry":{"x":100,"y":200,"width":640,"height":360},"source":"stream"}],"videoState":"idle","overlay":{"x":0,"y":1,"size":"small"},"playingVideoIndex":null,"videoPositionMs":null,"videoPositionAt":null}"#
     );
     assert_eq!(
         stopped_message("abc"),
@@ -574,7 +592,7 @@ fn commands_parse_as_upstream_reads_them() {
     );
     assert_eq!(
         parse(json!({"type": "presentation:video:pause"})),
-        Some(Command::Unsupported("presentation:video:pause".into()))
+        Some(Command::VideoPause)
     );
     assert_eq!(
         parse(json!({"type": "presentation:presenter:claim"})),
@@ -585,7 +603,7 @@ fn commands_parse_as_upstream_reads_them() {
         json!({
             "type": "presentation:error",
             "code": "video-playback-failed",
-            "message": "Video playback is not available on this server",
+            "message": "Video unavailable",
             "videoIndex": 2
         })
     );
@@ -2749,7 +2767,7 @@ async fn malformed_or_unsupported_cast_commands_skip_authority_and_scene_mutatio
         json!({"type":"presentation:unknown"}),
         json!({"type":"presentation:navigate","action":"broken"}),
         json!({"type":"presentation:overlay:update"}),
-        json!({"type":"presentation:video:pause"}),
+        json!({"type":"presentation:video:unknown"}),
     ] {
         events
             .data(PRESENTER, command_packet(message, "invalid-scene"))
@@ -2799,4 +2817,99 @@ async fn recognized_video_without_index_keeps_sql_check_and_unavailable_response
     .await;
     assert_eq!(authority.authority_calls.load(Ordering::SeqCst), before + 1);
     assert_eq!(data_messages(&bot).last().unwrap().1, "video-scene");
+}
+
+#[test]
+fn video_sources_are_limited_to_supported_providers_and_paths() {
+    for (input, canonical) in [
+        (
+            "http://youtu.be/aBcdEF01234?t=2",
+            "https://www.youtube.com/watch?v=aBcdEF01234",
+        ),
+        (
+            "https://www.youtube.com/shorts/aBcdEF01234",
+            "https://www.youtube.com/watch?v=aBcdEF01234",
+        ),
+        (
+            "https://player.vimeo.com/external/999.m3u8?sig=abc#x",
+            "https://player.vimeo.com/external/999.m3u8?sig=abc",
+        ),
+        (
+            "https://docs.google.com/file/d/abcdefghijkl/view",
+            "https://drive.google.com/file/d/abcdefghijkl/view",
+        ),
+    ] {
+        assert_eq!(client_video(input).unwrap().url, canonical);
+    }
+    for raw in [
+        "https://drive.google.com.evil.example/file/d/abcdefghijkl/view",
+        "https://user@youtube.com/watch?v=aBcdEF01234",
+        "https://youtu.be:5010/aBcdEF01234",
+        "https://unsupported.example/clip.mp4",
+        "embedded:clip",
+        "https://drive.google.com/file/d/tiny/view",
+    ] {
+        assert!(client_video(raw).is_none(), "{raw}");
+    }
+}
+
+#[tokio::test]
+async fn drive_access_and_position_follow_authorized_playback_without_slide_composition() {
+    let launcher = FakeLauncher::new(json!({"presenters":[PRESENTER]}));
+    let presenter = Presenter::new(launcher.clone(), target(), 10, None);
+    presenter.set_room_service(TestRooms::offline());
+    let file = "Abc_def-1234";
+    let deck = pdf_with_video(2, &format!("https://drive.google.com/file/d/{file}/view"));
+    let info = presenter
+        .create(deck, &GOOD, "Video.pdf", None)
+        .await
+        .unwrap();
+    let (bot, events) = launcher.last();
+    let play = json!({"type":"presentation:video:play","videoIndex":0});
+    events
+        .data("0xIntruder", command_packet(play.clone(), "scene"))
+        .await;
+    settle().await;
+    assert!(!presenter.is_drive_file_playing(file));
+    let mut count = data_messages(&bot).len();
+    let mut paused_at = None;
+    for (command, expected) in [
+        (play.clone(), "playing"),
+        (json!({"type":"presentation:video:pause"}), "paused"),
+        (play.clone(), "playing"),
+        (json!({"type":"presentation:video:stop"}), "idle"),
+        (play, "playing"),
+        (
+            json!({"type":"presentation:navigate","action":"next"}),
+            "idle",
+        ),
+    ] {
+        events
+            .data(PRESENTER, command_packet(command, "scene"))
+            .await;
+        settle_until(|| data_messages(&bot).len() > count).await;
+        let messages = data_messages(&bot);
+        count = messages.len();
+        let state = &messages.last().unwrap().0;
+        assert_eq!(state["videoState"], expected);
+        assert_eq!(presenter.is_drive_file_playing(file), expected != "idle");
+        assert!(!presenter.is_drive_file_playing("other-file-id"));
+        if expected == "idle" {
+            assert!(state["playingVideoIndex"].is_null());
+            assert!(state["videoPositionAt"].is_null());
+            paused_at = None;
+        } else {
+            assert_eq!(state["playingVideoIndex"], 0);
+            assert_eq!(state["slideVideos"][0]["source"], "client");
+            assert!(state["videoPositionAt"].as_i64().unwrap() > 0);
+            let pos = state["videoPositionMs"].as_i64().unwrap();
+            if expected == "paused" {
+                assert!(pos > 0);
+                paused_at = Some(pos);
+            } else {
+                assert_eq!(pos, paused_at.unwrap_or(0));
+            }
+        }
+    }
+    presenter.stop(&info.id).await;
 }

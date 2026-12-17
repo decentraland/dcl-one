@@ -60,7 +60,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
-use super::bot::{BotLauncher, BotLink, ConnectError, RoomData, RoomState};
+use super::bot::{BotLauncher, BotLink, ClipControl, ConnectError, RoomData, RoomState};
 use super::render::{Frame, PdfDocument, Picture};
 use super::wire::{
     self, Command, Composition, DEFAULT_OVERLAY, FileType, Navigate, Overlay, PresentationInfo,
@@ -238,6 +238,18 @@ impl LiveKitTarget {
     }
 }
 
+/// An embedded track is identified by the play command it acknowledges.
+/// Only the matching completion may reset this state.
+#[derive(Default, Clone)]
+struct Playback {
+    state: VideoState,
+    index: Option<usize>,
+    clip: Option<u64>,
+    client: Option<wire::ClientVideo>,
+    elapsed_ms: i64,
+    anchor_ms: i64,
+}
+
 struct SessionState {
     current_slide: usize,
     slide_videos: Vec<SlideVideo>,
@@ -268,6 +280,7 @@ struct Session {
     room_sid: String,
     authority: Option<Arc<dyn super::bot::Rooms>>,
     state: tokio::sync::Mutex<SessionState>,
+    playback: Mutex<Playback>,
     /// The room's metadata and participant count, as the bot reports them.
     room: watch::Receiver<RoomState>,
     /// When the reaper last saw a participant.
@@ -448,7 +461,9 @@ impl RenderPool {
     }
 
     async fn load(&self, file: Vec<u8>) -> Result<PdfDocument, CreateError> {
+        let pptx = file.starts_with(b"PK\x03\x04");
         match self.run(move || PdfDocument::load(file)).await {
+            Ok(result) if pptx => result.map_err(CreateError::SlideRender),
             Ok(result) => result.map_err(CreateError::Internal),
             Err(RenderError::Failed(e)) => Err(CreateError::Internal(e)),
             Err(RenderError::TimedOut) => Err(CreateError::Internal(format!(
@@ -834,7 +849,8 @@ impl Presenter {
         Ok(Arc::new(Session {
             id: id.to_string(),
             file_name: super::files::presentation_name(file_name),
-            file_type: FileType::Pdf,
+            file_type: doc.file_type(),
+            playback: Mutex::default(),
             slide_count,
             public_url: self.public_url.clone(),
             doc,
@@ -873,9 +889,13 @@ impl Presenter {
                         self.stop(&session.id).await;
                         break;
                     }
-                    if room.borrow_and_update().sid != session.room_sid {
+                    let state = room.borrow_and_update().clone();
+                    if state.sid != session.room_sid {
                         self.stop(&session.id).await;
                         break;
+                    }
+                    if let Some((id, ok)) = state.media_ended {
+                        session.clip_ended(id, ok).await;
                     }
                     continue;
                 }
@@ -926,6 +946,20 @@ impl Presenter {
                 }
             }
         }
+    }
+
+    /// The range proxy can serve only the active Drive video. Paused
+    /// playback keeps access so a client can buffer before resuming.
+    pub fn is_drive_file_playing(&self, id: &str) -> bool {
+        self.sessions.lock().values().any(|session| {
+            let video = session.playback.lock();
+            matches!(video.state, VideoState::Playing | VideoState::Paused)
+                && video
+                    .client
+                    .as_ref()
+                    .and_then(|client| client.drive_id.as_deref())
+                    == Some(id)
+        })
     }
 
     fn is_live(&self, id: &str) -> bool {
@@ -1023,6 +1057,9 @@ impl Presenter {
 
 impl Session {
     fn snapshot(&self, state: &SessionState) -> PresentationState {
+        let video = self.playback.lock();
+        let timed = video.client.is_some();
+        let failed = video.state == VideoState::Error;
         PresentationState {
             id: self.id.clone(),
             file_name: self.file_name.clone(),
@@ -1030,7 +1067,12 @@ impl Session {
             current_slide: state.current_slide,
             file_type: self.file_type,
             slide_videos: state.slide_videos.clone(),
-            video_state: VideoState::Idle,
+            video_state: video.state,
+            playing_video_index: video.index,
+            video_position_ms: timed.then_some(video.elapsed_ms),
+            video_position_at: timed.then_some(video.anchor_ms),
+            video_error_code: failed.then_some("video-playback-failed"),
+            video_error_reason: failed.then_some("Video unavailable"),
             overlay: state.overlay,
             composition: self.public_url.as_ref().zip(state.pictures.back()).map(
                 |(base, (hash, _))| Composition {
@@ -1040,9 +1082,6 @@ impl Session {
                         height: state.last_frame.height,
                     },
                     presenter_identity: state.presenter_identity.clone(),
-                    playing_video_index: (),
-                    video_position_ms: (),
-                    video_position_at: (),
                 },
             ),
         }
@@ -1076,9 +1115,6 @@ impl Session {
         let incoming = wire::decode_packet(payload)?;
         let kind = incoming.message.get("type").and_then(|t| t.as_str())?;
         let command = wire::parse_command(&incoming.message)?;
-        if matches!(command, Command::Unsupported(_)) {
-            return None;
-        }
         let authority = self.authority.as_ref()?;
         let allowed = tokio::time::timeout(
             Duration::from_secs(3),
@@ -1116,23 +1152,127 @@ impl Session {
                     tracing::warn!(presentation = %self.id, "navigate dropped: no render thread free");
                 }
             },
-            Command::VideoPlay(video_index) => {
-                // The slide still lists its videos, so the play control is
-                // live in the clients: answer it instead of staying silent.
-                let scene_id = self.state.lock().await.scene_id.clone();
-                let packet =
-                    wire::encode_packet(&wire::video_unavailable_message(video_index), &scene_id);
-                if let Err(e) = self.bot.publish_data(packet).await {
-                    tracing::warn!(presentation = %self.id, "error broadcast failed: {e}");
+            Command::VideoPlay(index) => self.play(index).await,
+            Command::VideoPause => self.pause().await,
+            Command::VideoStop => {
+                if self.clear_video().await {
+                    self.broadcast_state().await;
                 }
-            }
-            Command::Unsupported(kind) => {
-                tracing::info!(presentation = %self.id, kind, "command not supported by this node");
             }
             // Handled by the session loop.
             Command::Stop | Command::Overlay(_) | Command::Claim => {}
         }
         true
+    }
+
+    async fn clear_video(&self) -> bool {
+        let previous = std::mem::take(&mut *self.playback.lock());
+        if previous.clip.is_some() {
+            let _ = self.bot.control_clip(ClipControl::Stop).await;
+        }
+        previous.state != VideoState::Idle
+    }
+
+    async fn playback_error(&self, index: Option<u64>) {
+        *self.playback.lock() = Playback {
+            state: VideoState::Error,
+            ..Default::default()
+        };
+        self.broadcast_state().await;
+        let ended = self.ended.lock().await;
+        if !*ended {
+            let scene = self.state.lock().await.scene_id.clone();
+            let packet = wire::encode_packet(&wire::video_unavailable_message(index), &scene);
+            let _ = self.bot.publish_data(packet).await;
+        }
+    }
+
+    async fn clip_ended(&self, id: u64, ok: bool) {
+        let video = self.playback.lock().clone();
+        if video.clip != Some(id) {
+            return;
+        }
+        if ok {
+            *self.playback.lock() = Playback::default();
+            self.broadcast_state().await;
+        } else {
+            self.playback_error(video.index.and_then(|i| u64::try_from(i).ok()))
+                .await;
+        }
+    }
+
+    async fn play(&self, index: Option<u64>) {
+        let previous = self.playback.lock().clone();
+        if matches!(previous.state, VideoState::Playing | VideoState::Loading) {
+            return;
+        }
+        let selected = index.and_then(|i| usize::try_from(i).ok());
+        let url = {
+            let state = self.state.lock().await;
+            selected
+                .and_then(|i| state.slide_videos.get(i))
+                .map(|v| v.url.clone())
+        };
+        let Some(url) = url else {
+            self.clear_video().await;
+            return self.playback_error(index).await;
+        };
+        let mut next = if previous.state == VideoState::Paused && previous.index == selected {
+            if previous.clip.is_some() && self.bot.control_clip(ClipControl::Resume).await.is_err()
+            {
+                self.clear_video().await;
+                return self.playback_error(index).await;
+            }
+            previous
+        } else {
+            self.clear_video().await;
+            let mut video = Playback {
+                index: selected,
+                client: wire::client_video(&url),
+                ..Default::default()
+            };
+            if video.client.is_none() {
+                let Some(bytes) = self.doc.embedded_video(&url) else {
+                    return self.playback_error(index).await;
+                };
+                video.state = VideoState::Loading;
+                *self.playback.lock() = video.clone();
+                self.broadcast_state().await;
+                match self.bot.play_clip(bytes).await {
+                    Ok(id) => video.clip = Some(id),
+                    Err(_) => {
+                        let _ = self.bot.control_clip(ClipControl::Stop).await;
+                        return self.playback_error(index).await;
+                    }
+                }
+            }
+            video
+        };
+        next.state = VideoState::Playing;
+        next.anchor_ms = chrono::Utc::now().timestamp_millis();
+        *self.playback.lock() = next;
+        self.broadcast_state().await;
+    }
+
+    async fn pause(&self) {
+        let mut video = self.playback.lock().clone();
+        if video.state != VideoState::Playing {
+            return;
+        }
+        if video.clip.is_some() && self.bot.control_clip(ClipControl::Pause).await.is_err() {
+            self.clear_video().await;
+            return self
+                .playback_error(video.index.and_then(|i| u64::try_from(i).ok()))
+                .await;
+        }
+        video.state = VideoState::Paused;
+        let now = chrono::Utc::now().timestamp_millis();
+        video.elapsed_ms = video
+            .elapsed_ms
+            .saturating_add(now.saturating_sub(video.anchor_ms).max(0));
+        video.anchor_ms = now;
+        *self.playback.lock() = video;
+        self.broadcast_state().await;
     }
 
     async fn navigate(&self, navigate: Navigate) -> Result<(), RenderError> {
@@ -1160,6 +1300,7 @@ impl Session {
             .await;
         match rendered {
             Ok((frame, videos, picture)) => {
+                self.clear_video().await;
                 if let Err(e) = self.bot.push_frame(&frame).await {
                     tracing::warn!(presentation = %self.id, "frame push failed: {e}");
                 }

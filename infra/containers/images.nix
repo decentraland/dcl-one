@@ -33,6 +33,8 @@ let
     Cmd = [ "serve" ];
     Env = [
       "CAST_BOT_BIN=${lib.getExe cast-bot}"
+      "CAST_FFMPEG_BIN=${lib.getExe' pkgs.ffmpeg-headless "ffmpeg"}"
+      "CAST_FFPROBE_BIN=${lib.getExe' pkgs.ffmpeg-headless "ffprobe"}"
       "HOME=/data" "SSL_CERT_FILE=/etc/ssl/certs/ca-bundle.crt"
       "HTTP_SERVER_HOST=0.0.0.0" "HTTP_SERVER_PORT=5210"
       "STORAGE_ROOT_FOLDER=/data/content" "AB_CDN_CACHE_DIR=/data/ab-cdn"

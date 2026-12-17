@@ -11,6 +11,8 @@
 //! (movement, chat) never reaches the node. Events queue at most
 //! [`OUT_QUEUE`] lines; a data packet that finds the queue full is dropped.
 
+mod media;
+
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -379,6 +381,7 @@ async fn run(out: Out) -> anyhow::Result<()> {
     let mut lost = forward_events(room.clone(), events, out.clone());
 
     let mut video: Option<Video> = None;
+    let mut media = media::Media::default();
     loop {
         let read = tokio::select! {
             read = read_line(&mut stdin) => read,
@@ -446,6 +449,23 @@ async fn run(out: Out) -> anyhow::Result<()> {
                     set_metadata(&room, command.metadata.unwrap_or_default()).await?;
                     Ok(())
                 }
+                "mediaBegin" => media.begin().await,
+                "mediaChunk" => {
+                    media
+                        .append(&BASE64.decode(command.data.unwrap_or_default())?)
+                        .await
+                }
+                "mediaPlay" => {
+                    media
+                        .play(&room, out.clone(), id.context("missing media id")?)
+                        .await
+                }
+                "mediaPause" => media.pause(true),
+                "mediaResume" => media.pause(false),
+                "mediaStop" => {
+                    media.stop().await;
+                    Ok(())
+                }
                 "shutdown" => Ok(()),
                 other => Err(anyhow!("unknown command {other}")),
             }
@@ -453,6 +473,7 @@ async fn run(out: Out) -> anyhow::Result<()> {
         .await;
         let shutdown = command.kind == "shutdown";
         if shutdown {
+            media.stop().await;
             let _ = room.close().await;
         }
         match result {
@@ -466,6 +487,7 @@ async fn run(out: Out) -> anyhow::Result<()> {
             break;
         }
     }
+    media.stop().await;
     let _ = room.close().await;
     Ok(())
 }

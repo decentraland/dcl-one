@@ -18,6 +18,9 @@
 //!   (base64 RGBA; the bot repeats the last frame every 500 ms),
 //!   `publishData {data}` (base64 bytes, reliable), `updateMetadata
 //!   {metadata}` and `shutdown`. A command without an answer in 10 s fails.
+//! - `mediaBegin`, `mediaChunk {data}` (base64), `mediaPlay` start a clip.
+//!   `mediaPause`, `mediaResume`, `mediaStop` control that clip. `mediaEnded`
+//!   carries the play command id and success flag so stale events can be ignored.
 //! - Events: `dataReceived {identity, payload}` (base64 packet; only from
 //!   the room metadata's presenters and carrying `presentation:`, so scene
 //!   traffic never crosses), `roomMetadata {metadata}`, `participantCount
@@ -68,6 +71,7 @@ pub struct RoomState {
     pub metadata: String,
     /// The room's audience: no presentation bot, no RTMP ingress.
     pub participants: usize,
+    pub media_ended: Option<(u64, bool)>,
 }
 
 /// A failed connect: the bot refused the token, or it did not start or answer.
@@ -81,6 +85,13 @@ pub enum ConnectError {
     Unavailable(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipControl {
+    Pause,
+    Resume,
+    Stop,
+}
+
 /// A connected bot.
 #[async_trait::async_trait]
 pub trait BotLink: Send + Sync {
@@ -88,6 +99,8 @@ pub trait BotLink: Send + Sync {
     async fn push_frame(&self, frame: &Frame) -> anyhow::Result<()>;
     async fn publish_data(&self, packet: Vec<u8>) -> anyhow::Result<()>;
     async fn update_metadata(&self, metadata: String) -> anyhow::Result<()>;
+    async fn play_clip(&self, bytes: bytes::Bytes) -> anyhow::Result<u64>;
+    async fn control_clip(&self, action: ClipControl) -> anyhow::Result<()>;
     /// Disconnects and releases the bot; never fails.
     async fn shutdown(&self);
 }
@@ -164,6 +177,7 @@ struct Line {
     participant_count: Option<usize>,
     count: Option<usize>,
     reason: Option<String>,
+    ok: Option<bool>,
 }
 
 async fn write_line(stdin: &Mutex<Option<ChildStdin>>, line: &[u8]) -> anyhow::Result<()> {
@@ -256,6 +270,26 @@ impl BotLink for ProcessLink {
             .await
     }
 
+    async fn play_clip(&self, bytes: bytes::Bytes) -> anyhow::Result<u64> {
+        self.command(json!({"type":"mediaBegin"})).await?;
+        for chunk in bytes.chunks(256 * 1024) {
+            self.command(json!({"type":"mediaChunk", "data":BASE64.encode(chunk)}))
+                .await?;
+        }
+        let id = self.next_id();
+        self.request(id, &json_line(&json!({"type":"mediaPlay","id":id}))?)
+            .await?;
+        Ok(id)
+    }
+    async fn control_clip(&self, action: ClipControl) -> anyhow::Result<()> {
+        let kind = match action {
+            ClipControl::Pause => "mediaPause",
+            ClipControl::Resume => "mediaResume",
+            ClipControl::Stop => "mediaStop",
+        };
+        self.command(json!({"type":kind})).await
+    }
+
     async fn shutdown(&self) {
         let _ =
             tokio::time::timeout(SHUTDOWN_TIMEOUT, self.command(json!({"type": "shutdown"}))).await;
@@ -303,10 +337,16 @@ fn spawn_reader(
                         sid,
                         metadata: line.room_metadata.unwrap_or_default(),
                         participants: line.participant_count.unwrap_or(0),
+                        media_ended: None,
                     });
                     if let Some(tx) = ready_tx.take() {
                         let _ = tx.send(Ok(()));
                     }
+                }
+                ("mediaEnded", Some(id)) => {
+                    room_tx.send_modify(|room| {
+                        room.media_ended = Some((id, line.ok.unwrap_or(false)))
+                    });
                 }
                 ("ack", Some(id)) => {
                     if let Some(tx) = pending.lock().remove(&id) {

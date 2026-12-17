@@ -267,6 +267,90 @@ async fn the_bot_publishes_slides_and_carries_data_both_ways() {
     assert_eq!(source, TrackSource::Screenshare);
     assert_eq!(name, "presentation");
     assert_eq!(publisher, identity);
+    // A seekable clip has its index at the end. Generate it locally,
+    // upload it over the same IPC as a deck, and observe both publications.
+    let clip = tempfile::NamedTempFile::new().unwrap();
+    let generated =
+        Command::new(std::env::var_os("CAST_FFMPEG_BIN").unwrap_or_else(|| "ffmpeg".into()))
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=blue:size=96x64:duration=2",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=2",
+                "-c:v",
+                "mpeg4",
+                "-c:a",
+                "aac",
+                "-f",
+                "mp4",
+                "-y",
+            ])
+            .arg(clip.path())
+            .status()
+            .await
+            .unwrap();
+    assert!(generated.success());
+    let bytes = std::fs::read(clip.path()).unwrap();
+    assert_eq!(
+        bot.command(json!({"type":"mediaBegin"})).await["type"],
+        "ack"
+    );
+    for part in bytes.chunks(8192) {
+        assert_eq!(
+            bot.command(json!({"type":"mediaChunk","data":BASE64.encode(part)}))
+                .await["type"],
+            "ack"
+        );
+    }
+    let play = bot.command(json!({"type":"mediaPlay"})).await;
+    assert_eq!(play["type"], "ack", "{play}");
+    assert_eq!(
+        bot.command(json!({"type":"mediaPause"})).await["type"],
+        "ack"
+    );
+    assert_eq!(
+        bot.command(json!({"type":"mediaResume"})).await["type"],
+        "ack"
+    );
+    let mut has_audio = false;
+    let mut has_video = false;
+    until(&mut events, |event| {
+        if let RoomEvent::TrackSubscribed {
+            publication,
+            participant,
+            ..
+        } = event
+            && participant.identity().to_string() == identity
+        {
+            match publication.name().as_str() {
+                "presentation-video" => {
+                    has_video = publication.source() == TrackSource::Screenshare
+                }
+                "presentation-audio" => {
+                    has_audio = publication.source() == TrackSource::ScreenshareAudio
+                }
+                _ => {}
+            }
+        }
+        (has_audio && has_video).then_some(())
+    })
+    .await;
+    let ended = bot.answer().await;
+    assert_eq!(
+        ended,
+        json!({"type":"mediaEnded","id":play["id"],"ok":true})
+    );
+    assert_eq!(
+        bot.command(json!({"type":"mediaStop"})).await["type"],
+        "ack"
+    );
 
     let metadata = r#"{"role":"presentation","presentationId":"p1"}"#;
     assert_eq!(
