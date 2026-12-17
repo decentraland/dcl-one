@@ -1063,6 +1063,8 @@ class DevTest(unittest.TestCase):
         self.assertNotIn('MEDIA_CONVERT_REMOTE_SOURCES', dev.runtime_env(self.config))
         self.assertEqual(env['PROFILE_IMAGES_ORIGIN_URL'], 'https://profile-images.decentraland.org')
         self.assertNotIn('PROFILE_IMAGES_ORIGIN_URL', offline)
+        self.assertEqual(env['SATELLITE_MAPS_UPSTREAM_URL'], 'https://abgen-cdn.decentraland.org/dcl-dev/SatelliteMaps')
+        self.assertNotIn('SATELLITE_MAPS_UPSTREAM_URL', offline)
         # The map grid is built from the node's own indexes, not copied from api.decentraland.org.
         self.assertNotIn('EXPLORER_MAP_SOURCE_URL', env)
         self.assertEqual(env['PRICE_POLL_ENABLED'], 'true')
@@ -1074,6 +1076,7 @@ class DevTest(unittest.TestCase):
     def test_the_testnet_profile_trades_and_relays_on_amoy(self):
         env = dev.runtime_env({**self.config, 'profile': 'testnet'})
         mirror = dev.runtime_env({**self.config, 'profile': 'mirror'})
+        self.assertEqual(env['SATELLITE_MAPS_UPSTREAM_URL'], mirror['SATELLITE_MAPS_UPSTREAM_URL'])
         self.assertEqual(env['VITE_SHOP_CHAIN_ID'], '80002')
         self.assertEqual(env['COLLECTIONS_CHAIN_ID'], '80002')
         self.assertEqual(env['CONTRACT_ADDRESSES_CHAIN_KEY'], 'amoy')

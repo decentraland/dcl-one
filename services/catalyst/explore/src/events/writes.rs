@@ -47,6 +47,7 @@ use super::moderation::{
 use super::profiles::EventPermissions;
 use super::{EventAttendeeRecord, EventRecord};
 use crate::SharedState;
+use crate::node_assets::{PosterInput, event_poster_input};
 use crate::shared::errors::{ApiData, ApiError};
 use crate::validate::{self, Flavour};
 
@@ -202,19 +203,61 @@ fn normalize_integers(body: &mut Map<String, Value>) {
 const POSTER_FIELDS: [(&str, &str); 2] =
     [("image", "poster"), ("image_vertical", "poster-vertical")];
 
-fn absolute_schema_posters(raw: &mut Map<String, Value>, settings: &crate::Settings) {
+fn validate_event_schema(
+    mut echo: Map<String, Value>,
+    settings: &crate::Settings,
+    previous: Option<&Map<String, Value>>,
+) -> Result<Value, ApiError> {
+    let mut relative_defaults = Vec::new();
     for (field, _) in POSTER_FIELDS {
-        if let Some(path) = raw.get(field).and_then(Value::as_str)
-            && path.starts_with('/')
-            && !path.starts_with("//")
-        {
-            let absolute = format!(
-                "{}{path}",
-                settings.events_asset_base_url.trim_end_matches('/')
-            );
-            raw.insert(field.into(), json!(absolute));
+        let Some(value) = echo.get_mut(field) else {
+            continue;
+        };
+        let Some(source) = value.as_str() else {
+            continue;
+        };
+        // Reads trim stored artwork. Keep the original validation for new artwork.
+        let trimmed = source.trim();
+        let path = if previous.is_some_and(|before| {
+            before.get(field) == Some(&*value)
+                || crate::node_assets::is_legacy_event_default(trimmed)
+        }) {
+            trimmed
+        } else {
+            source
+        };
+        if path.starts_with('/') && !path.starts_with("//") {
+            let path = path
+                .strip_prefix(crate::node_assets::EVENTS_MOUNT)
+                .filter(|path| *path == crate::node_assets::DEFAULT_EVENT_IMAGE)
+                .unwrap_or(path);
+            let asset_base = settings.events_asset_base_url.trim_end_matches('/');
+            if path == crate::node_assets::DEFAULT_EVENT_IMAGE
+                && settings.configured_public_base.is_none()
+            {
+                // The schema accepts a null poster. Authoring still checks the original asset.
+                relative_defaults.push(field);
+                *value = Value::Null;
+            } else {
+                *value = json!(format!("{asset_base}{path}"));
+            }
+        } else if path != source {
+            *value = json!(path);
         }
     }
+    let mut echo = Value::Object(echo);
+    let errors = validate::errors(&validate::NEW_EVENT_BODY, &echo);
+    for field in relative_defaults {
+        echo[field] = json!(format!(
+            "{}{}",
+            crate::node_assets::EVENTS_MOUNT,
+            crate::node_assets::DEFAULT_EVENT_IMAGE
+        ));
+    }
+    if !errors.is_empty() {
+        return Err(validate::validation_error(errors, &echo, Flavour::Gatsby));
+    }
+    Ok(echo)
 }
 
 fn same_form_value(field: &str, value: &Value, stored: Option<&Value>) -> bool {
@@ -438,13 +481,7 @@ pub async fn create_event(
             )),
         );
     }
-    let mut schema_body = data.clone();
-    absolute_schema_posters(&mut schema_body, &state.settings);
-    validate::validate(
-        &validate::NEW_EVENT_BODY,
-        &Value::Object(schema_body),
-        Flavour::Gatsby,
-    )?;
+    validate_event_schema(data.clone(), &state.settings, None)?;
     validate::validate(
         &validate::EVENT_INTEGER_FIELDS,
         &Value::Object(data.clone()),
@@ -460,18 +497,20 @@ pub async fn create_event(
         .map_err(|_| ApiError::bad_request(validate::GATSBY_INVALID_DATA))?;
     // createEvent.ts:260: schedules are never taken from the body.
     event.schedules = None;
-    if state.storage.is_none()
-        && (event.image.as_deref().is_some_and(|i| !i.is_empty())
-            || event
-                .image_vertical
-                .as_deref()
-                .is_some_and(|i| !i.is_empty()))
-    {
-        // validateImageUrl without a bucket (`Event/utils.ts:838-843`): this
-        // node has no blob store to hold the poster.
-        return Err(ApiError::service_unavailable(
-            "Poster uploads are unavailable because this node has no blob store configured",
-        ));
+    if state.storage.is_none() {
+        for (image, kind) in [
+            (event.image.as_deref(), "poster"),
+            (event.image_vertical.as_deref(), "poster-vertical"),
+        ] {
+            if let Some(image) = image.filter(|image| !image.is_empty())
+                && event_poster_input(image, &state.settings, kind) != Some(PosterInput::Default)
+            {
+                // Keep the missing bucket response for other artwork (Event/utils.ts:838-843).
+                return Err(ApiError::service_unavailable(
+                    "Poster uploads are unavailable because this node has no blob store configured",
+                ));
+            }
+        }
     }
     let id = moderation::create_with_url_source(
         &state.pool,
@@ -979,18 +1018,8 @@ async fn update_event(
     let mut echo = updated.clone();
     echo.remove("_image_source");
     echo.remove(super::metadata::JUMP_URL_SOURCE);
-    absolute_schema_posters(&mut echo, &state.settings);
-    validate::validate(
-        &validate::NEW_EVENT_BODY,
-        &Value::Object(echo.clone()),
-        Flavour::Gatsby,
-    )?;
-    validate::validate(
-        &validate::EVENT_INTEGER_FIELDS,
-        &Value::Object(echo.clone()),
-        Flavour::Gatsby,
-    )?;
-    let echo = Value::Object(echo);
+    let echo = validate_event_schema(echo, &state.settings, Some(&before))?;
+    validate::validate(&validate::EVENT_INTEGER_FIELDS, &echo, Flavour::Gatsby)?;
     let refuse = |message: &str| ApiError::with_data(400, message, json!({ "body": echo }));
 
     // updateEvent.ts:256-258
@@ -2614,13 +2643,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn generated_defaults_use_the_node_asset_mount_without_persisting_its_origin() {
+    async fn the_bundled_poster_round_trips_with_a_malformed_public_base() {
         let Some(pool) = crate::db::scratch::pool(4).await else {
             return;
         };
         ensure_profile(&pool).await;
         let settings = Settings {
-            events_asset_base_url: Settings::events_asset_base_for("http://localhost:8080"),
+            events_asset_base_url: Settings::events_asset_base_for("node.example.org"),
             user_writes_enabled: true,
             operator_writes_enabled: true,
             events_admin_token: Some("admin-test".into()),
@@ -2648,16 +2677,11 @@ mod tests {
             created["data"]["image"], "https://api.decentraland.org/v1/parcels/10/-20/map.png",
             "createEvent.ts:215-219: the parcel map is the default poster"
         );
-        let expected = "http://localhost:8080/events/assets/event-default.webp";
-        assert_eq!(
-            expected,
-            super::super::posters::default_image_url(&settings)
-        );
-        let image_path = url::Url::parse(expected).unwrap();
+        let expected = "/events/assets/event-default.webp";
         let asset = app
             .clone()
             .oneshot(
-                Request::get(image_path.path())
+                Request::get(expected)
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -2683,6 +2707,20 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::CREATED, "{projected}");
         assert_eq!(projected["data"]["image_vertical"], expected);
+        for (invalid, message) in [
+            (json!({"name":42}), validate::GATSBY_INVALID_DATA.to_owned()),
+            (
+                json!({"duration":MAX_EVENT_DURATION_MS + 1}),
+                max_duration_message(),
+            ),
+        ] {
+            let (status, rejected) =
+                call(&app, "PATCH", &path, Some("signed"), Some(invalid)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+            assert_eq!(rejected["error"], message);
+            assert_eq!(rejected["data"]["body"]["image"], expected);
+            assert_eq!(rejected["data"]["body"]["image_vertical"], expected);
+        }
         let (status, approved) = call(
             &app,
             "PATCH",
@@ -2704,10 +2742,14 @@ mod tests {
         );
         let image: String = sqlx::query_scalar("SELECT event->>'image' FROM social.event_notification_intents WHERE event_id=$1 AND kind='event_approved'").bind(id).fetch_one(&pool).await.unwrap();
         assert_eq!(image, super::super::posters::DEFAULT_EVENT_IMAGE);
+        let moved_base = "https://node.example/prefix";
+        let projected_default = "https://node.example/prefix/events/assets/event-default.webp";
         let changed = router(Arc::new(ExploreState::new(
             pool.clone(),
             Settings {
-                events_asset_base_url: Settings::events_asset_base_for("http://localhost:9090"),
+                asset_rewrite_base: Settings::asset_rewrite_base_for(Some(moved_base)),
+                configured_public_base: Settings::configured_public_base_for(Some(moved_base)),
+                events_asset_base_url: Settings::events_asset_base_for(moved_base),
                 ..settings
             },
             None,
@@ -2721,14 +2763,8 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{response}");
-        assert_eq!(
-            response["data"]["image"],
-            "http://localhost:9090/events/assets/event-default.webp"
-        );
-        assert_eq!(
-            response["data"]["image_vertical"],
-            "http://localhost:9090/events/assets/event-default.webp"
-        );
+        assert_eq!(response["data"]["image"], projected_default);
+        assert_eq!(response["data"]["image_vertical"], projected_default);
         let unchanged: Value = sqlx::query_scalar("SELECT raw FROM explore.event WHERE id=$1")
             .bind(id)
             .fetch_one(&pool)
@@ -2738,6 +2774,300 @@ mod tests {
             unchanged, raw,
             "a read/base change must not rewrite authoring data"
         );
+    }
+
+    #[tokio::test]
+    async fn an_explicit_bundled_poster_needs_no_blob_store_and_survives_a_move_to_land() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        ensure_profile(&pool).await;
+        let app = axum::Router::new().nest(
+            "/events",
+            router(Arc::new(ExploreState::new(
+                pool,
+                Settings {
+                    user_writes_enabled: true,
+                    ..Settings::for_tests()
+                },
+                None,
+            ))),
+        );
+        let bundle = "/events/assets/event-default.webp";
+        let mut world = new_event();
+        world["world"] = json!(true);
+        world["server"] = json!("native-world.dcl.eth");
+        world["image"] = json!(bundle);
+        world["image_vertical"] = json!("/events-assets-099ac00/poster-vertical/upload.webp");
+        let (status, rejected) = call(
+            &app,
+            "POST",
+            "/events/api/events",
+            Some("signed"),
+            Some(world.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{rejected}");
+
+        world["image_vertical"] = json!(bundle);
+        let (status, created) = call(
+            &app,
+            "POST",
+            "/events/api/events",
+            Some("signed"),
+            Some(world),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(created["data"]["image"], bundle);
+        assert_eq!(created["data"]["image_vertical"], bundle);
+        let id = created["data"]["id"].as_str().unwrap();
+        let path = format!("/events/api/events/{id}");
+        let (status, rejected) = call(
+            &app,
+            "PATCH",
+            &path,
+            Some("signed"),
+            Some(json!({"name":42})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+        assert_eq!(rejected["error"], validate::GATSBY_INVALID_DATA);
+        assert_eq!(rejected["data"]["body"]["image"], bundle);
+        assert_eq!(rejected["data"]["body"]["image_vertical"], bundle);
+        let (status, moved) = call(
+            &app,
+            "PATCH",
+            &path,
+            Some("signed"),
+            Some(json!({"world":false,"server":null})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{moved}");
+        assert_eq!(moved["data"]["world"], false);
+        assert_eq!(moved["data"]["image"], bundle);
+        assert_eq!(moved["data"]["image_vertical"], bundle);
+    }
+
+    #[tokio::test]
+    async fn generated_world_defaults_survive_legacy_echoes_and_follow_location() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        ensure_profile(&pool).await;
+        let base = "https://node.example/prefix";
+        let projected_default = "https://node.example/prefix/events/assets/event-default.webp";
+        let changed = router(Arc::new(ExploreState::new(
+            pool.clone(),
+            Settings {
+                user_writes_enabled: true,
+                operator_writes_enabled: true,
+                events_base_url: "https://decentraland.org/events".into(),
+                configured_public_base: Settings::configured_public_base_for(Some(base)),
+                events_asset_base_url: Settings::events_asset_base_for(base),
+                ..Settings::for_tests()
+            },
+            None,
+        )));
+        let mut world = new_event();
+        world["world"] = json!(true);
+        world["server"] = json!("native-world.dcl.eth");
+        let (status, created) =
+            call(&changed, "POST", "/api/events", Some("signed"), Some(world)).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(created["data"]["image"], projected_default);
+        let id = created["data"]["id"].as_str().unwrap();
+        let read_poster = || {
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT raw->>'image', raw->>'_image_source' FROM explore.event WHERE id=$1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+        };
+        let (stored_image, source) = read_poster().await.unwrap();
+        assert_eq!(stored_image, super::super::posters::DEFAULT_EVENT_IMAGE);
+        assert_eq!(source, "generated");
+
+        let legacy = "https://events.decentraland.org/images/event-default.jpg";
+        let store_legacy = |stored: &str| {
+            sqlx::query("UPDATE explore.event SET raw = raw || $2 WHERE id=$1")
+                .bind(id)
+                .bind(json!({ "image": stored }))
+                .execute(&pool)
+        };
+        let path = format!("/api/events/{id}");
+        let (status, stale_client) = call(
+            &changed,
+            "PATCH",
+            &path,
+            Some("signed"),
+            Some(json!({"image":legacy})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{stale_client}");
+        assert_eq!(stale_client["data"]["image"], projected_default);
+        let (_, source_after_stale_echo) = read_poster().await.unwrap();
+        assert_eq!(source_after_stale_echo, "generated");
+        assert_eq!(
+            resolve_poster(
+                &pool,
+                legacy,
+                &Settings::for_tests(),
+                "poster-vertical",
+                super::super::posters::PosterWrite::Replace(Some(
+                    super::super::posters::DEFAULT_EVENT_IMAGE,
+                )),
+            )
+            .await
+            .unwrap(),
+            super::super::posters::DEFAULT_EVENT_IMAGE
+        );
+        store_legacy(legacy).await.unwrap();
+        let (status, hidden) = call(&changed, "GET", &path, None, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{hidden}");
+        let (status, restored) = call(&changed, "GET", &path, Some("signed"), None).await;
+        assert_eq!(status, StatusCode::OK, "{restored}");
+        assert_eq!(restored["data"]["image"], projected_default);
+        let (status, echoed_absolute) = call(
+            &changed,
+            "PATCH",
+            &path,
+            Some("signed"),
+            Some(json!({"image":projected_default})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{echoed_absolute}");
+        assert_eq!(echoed_absolute["data"]["image"], projected_default);
+        let (stored_image, source) = read_poster().await.unwrap();
+        assert_eq!(stored_image, legacy);
+        assert_eq!(source, "generated");
+        let (status, moved) = call(
+            &changed,
+            "PATCH",
+            &path,
+            Some("signed"),
+            Some(json!({"server":"moved-world.dcl.eth"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{moved}");
+        assert_eq!(moved["data"]["server"], "moved-world.dcl.eth");
+        assert_eq!(moved["data"]["image"], restored["data"]["image"]);
+        let stored_after_move: String =
+            sqlx::query_scalar("SELECT raw->>'image' FROM explore.event WHERE id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            stored_after_move,
+            super::super::posters::DEFAULT_EVENT_IMAGE
+        );
+
+        store_legacy(legacy).await.unwrap();
+        let (status, cleared) = call(
+            &changed,
+            "PATCH",
+            &path,
+            Some("signed"),
+            Some(json!({"image":null})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{cleared}");
+        assert_eq!(cleared["data"]["image"], restored["data"]["image"]);
+        let (stored_image, source) = read_poster().await.unwrap();
+        assert_eq!(stored_image, super::super::posters::DEFAULT_EVENT_IMAGE);
+        assert_eq!(source, "generated");
+
+        let padded = format!(" {legacy} ");
+        store_legacy(&padded).await.unwrap();
+        let (status, echoed) = call(
+            &changed,
+            "PATCH",
+            &path,
+            Some("signed"),
+            Some(json!({"image":super::super::posters::DEFAULT_EVENT_IMAGE})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{echoed}");
+        assert_eq!(echoed["data"]["image"], restored["data"]["image"]);
+        let (stored_image, source) = read_poster().await.unwrap();
+        assert_eq!(stored_image, padded);
+        assert_eq!(source, "generated");
+        let (status, moved_to_land) = call(
+            &changed,
+            "PATCH",
+            &path,
+            Some("signed"),
+            Some(json!({"world":false,"server":null})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{moved_to_land}");
+        assert_eq!(moved_to_land["data"]["world"], false);
+        assert_eq!(
+            moved_to_land["data"]["image"],
+            "https://api.decentraland.org/v1/parcels/10/-20/map.png"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unrelated_edit_refreshes_the_default_when_the_world_place_exists() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        ensure_profile(&pool).await;
+        let app = router(Arc::new(ExploreState::new(
+            pool.clone(),
+            Settings {
+                user_writes_enabled: true,
+                ..Settings::for_tests()
+            },
+            None,
+        )));
+        let mut world = new_event();
+        world["world"] = json!(true);
+        world["server"] = json!("present-world.dcl.eth");
+        let (status, created) =
+            call(&app, "POST", "/api/events", Some("signed"), Some(world)).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let id = created["data"]["id"].as_str().unwrap();
+        let place_id = "present-world.dcl.eth";
+        sqlx::query("INSERT INTO explore.place (id, base_position, raw) VALUES ($1, '0,0', $2)")
+            .bind(place_id)
+            .bind(json!({"world": true, "world_name": place_id, "title": "This World"}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let vertical = " https://images.example.org/vertical.webp ";
+        sqlx::query("UPDATE explore.event SET raw = raw || $2 WHERE id = $1")
+            .bind(id)
+            .bind(json!({
+                "place_id": place_id,
+                "image": " https://decentraland.org/events/images/event-default.jpg ",
+                "image_vertical": vertical
+            }))
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let (status, saved) = call(
+            &app,
+            "PATCH",
+            &format!("/api/events/{id}"),
+            Some("signed"),
+            Some(json!({"description": "Updated summary"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{saved}");
+        assert_eq!(saved["data"]["image"], "/events/assets/event-default.webp");
+        let raw: Value = sqlx::query_scalar("SELECT raw FROM explore.event WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(raw["scene_name"], "This World");
+        assert_eq!(raw["image"], crate::node_assets::DEFAULT_EVENT_IMAGE);
+        assert_eq!(raw["_image_source"], "generated");
+        assert_eq!(raw["image_vertical"], vertical);
     }
 
     #[tokio::test]
@@ -2829,6 +3159,10 @@ mod tests {
         .await
         .unwrap();
 
+        let retired = "https://events.decentraland.org/images/event-default.jpg";
+        let invalid = format!(
+            "Invalid image url {retired}, please upload the image through the upload poster endpoint (POST /poster)"
+        );
         for public_url in super::super::POSTER_PUBLIC_URLS {
             let settings = Settings {
                 asset_rewrite_base: Settings::asset_rewrite_base_for(public_url),
@@ -2844,6 +3178,20 @@ mod tests {
             let app = router(Arc::new(
                 ExploreState::new(pool.clone(), settings, None).with_storage(storage.clone()),
             ));
+            let mut rejected_create = new_event();
+            rejected_create["world"] = json!(true);
+            rejected_create["server"] = json!("native-world.dcl.eth");
+            rejected_create["image"] = json!(retired);
+            let (status, rejected) = call(
+                &app,
+                "POST",
+                "/api/events",
+                Some("signed"),
+                Some(rejected_create),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+            assert_eq!(rejected["error"], invalid);
             let (uploaded, _, _) = upload_native_poster(&pool, &app, false, public_url).await;
             let (vertical, _, _) = upload_native_poster(&pool, &app, true, public_url).await;
             let mounted =
@@ -2893,6 +3241,17 @@ mod tests {
                 let raw: Value = serde_json::from_str(&before).unwrap();
                 assert_eq!(raw["raw"]["image"], key);
                 assert_eq!(raw["raw"]["image_vertical"], vertical_key);
+                let (status, rejected) = call(
+                    &app,
+                    "PATCH",
+                    &path,
+                    Some("signed"),
+                    Some(json!({"image":retired})),
+                )
+                .await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+                assert_eq!(rejected["error"], invalid);
+                assert_eq!(stored().await, before, "{public_url:?}");
                 let (status, view) = call(&app, "GET", &path, Some("signed"), None).await;
                 assert_eq!(status, StatusCode::OK, "{view}");
                 for envelope in [&created, &view] {
@@ -3179,8 +3538,8 @@ mod tests {
             call(&app, "POST", "/api/events", Some("signed"), Some(world)).await;
         assert_eq!(status, StatusCode::CREATED, "{default}");
         assert_eq!(
-            default["data"]["image"], "https://events.decentraland.org/images/event-default.jpg",
-            "createEvent.ts:223: the events site's default for a world event"
+            default["data"]["image"], "/events/assets/event-default.webp",
+            "without a public base the bundled poster stays on the client origin"
         );
         let default = app
             .clone()

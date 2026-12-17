@@ -874,7 +874,7 @@
         "envelope": ["ok", "data"], "item_keys": "events.$defs.event_record_created",
         "invariants": [
           "data.world == true", "data.server == 'myworld.dcl.eth'",
-          "data.image == 'https://events.decentraland.org/images/event-default.jpg' (EVENTS_BASE_URL default)",
+          "data.image == '/events/assets/event-default.webp' (the bundled poster on the fixture node)",
           "data.url == 'https://decentraland.org/jump/events?position=0%2C0&realm=myworld.dcl.eth'",
           "data.place_id == null (myworld.dcl.eth is not a seeded world; Places getWorldByName(server).id when it exists)",
           "data.estate_id == null", "data.estate_name == null"
@@ -884,7 +884,8 @@
     "source": {
       "kind": "source", "repo": "decentraland/events@b60d5bbd",
       "refs": ["src/entities/Event/routes/createEvent.ts:40-43,95-103,221-225", "src/entities/Event/utils.ts:65-76"]
-    }
+    },
+    "notes": "The upstream default is https://events.decentraland.org/images/event-default.jpg. dcl-one answers with the fixture node's bundled World poster and keeps the other creation invariants."
   },
   {
     "id": "events.create.recurrent_success_dates_capped", "area": "events",
