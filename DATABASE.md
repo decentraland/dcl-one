@@ -5148,8 +5148,12 @@ never holding a connection across a Slack call:
   with its `shop.collections` row (primary key), under the review flow
   switch read as the listing reads it; the copy is read as it stands, with
   no readiness check, since it only decides a reaction. The reactions those
-  call for are diffed against the row's `reactions`, and the row is updated
-  by primary key only when Slack took a change.
+  call for are diffed against the row's `reactions`, read by primary key
+  right before, and the row is updated by primary key, only when Slack took
+  a change and only while it still holds the reactions read
+  (`AND reactions = $3`). A sync that changed anything reads both again, at
+  most 4 times, so a sync that waited on a claim or on uploads, or one
+  another replica overtook, ends on the state as it stands.
 - Reaction syncs also follow a first review request, a retry and every item
   curation write; a curator decision, assignment, comment, appeal and
   validator verdict reach it through their notice or report.
@@ -5176,7 +5180,7 @@ Invariants:
 
 Size: a few rows per collection, one per review (a publication or changes
 submitted after an approval), so at most a few thousand rows, never updated
-more than twice per notice (its record and its reactions).
+more than 5 times per notice (its record and up to 4 reaction rounds).
 
 ## Email outbox claims
 

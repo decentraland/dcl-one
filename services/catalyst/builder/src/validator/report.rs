@@ -253,7 +253,7 @@ impl Bot {
     /// Posts `report` in the collection's review thread, then sets its
     /// reactions.
     pub(crate) async fn report(&self, collection: Uuid, report: &Report) -> sqlx::Result<()> {
-        let Some((collection, state)) = self.collection(collection).await? else {
+        let Some((collection, _)) = self.collection(collection).await? else {
             return Ok(());
         };
         let Some(thread) = self
@@ -265,7 +265,7 @@ impl Bot {
         for (name, item) in &report.items {
             self.item_reply(&thread, name, item).await;
         }
-        self.sync_thread(&collection, thread, &state).await
+        self.sync_thread(&collection, thread).await
     }
 
     /// One message per item: its text as the upload's comment, its

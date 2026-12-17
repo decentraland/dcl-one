@@ -8,8 +8,9 @@
 //! notice replies in the current one, which starts with a short root when
 //! there is none, when its root is gone or when it is in another channel
 //! than the configured one. After every notice, report and sync the root's
-//! reactions are set to the review's state ([`reactions`]) and diffed
-//! against the ones the bot set before, which the row keeps. The root shows
+//! reactions are set to the review's state ([`reactions`]) as it stands then
+//! and diffed against the ones the bot set before, which the row keeps and
+//! replicas store under a compare-and-set. The root shows
 //! `review-pls` exactly while the committee's queue lists the collection to
 //! review, so the two never disagree.
 //!
@@ -33,7 +34,6 @@ pub(crate) struct Thread {
     id: Uuid,
     pub channel_id: String,
     pub ts: String,
-    reactions: Vec<String>,
 }
 
 /// How long a claim keeps other notices from posting a root: longer than
@@ -41,6 +41,8 @@ pub(crate) struct Thread {
 /// the database around it.
 pub(crate) const CLAIM_HOLDS: TimeDelta = TimeDelta::seconds(60);
 const CLAIM_POLL: Duration = Duration::from_millis(100);
+/// How many times one sync reads the state again after changing the root's reactions.
+const SYNC_ROUNDS: usize = 4;
 
 /// What opens a thread.
 enum Root<'a> {
@@ -59,8 +61,8 @@ struct Opened {
 }
 
 /// A row as a waiting start reads it: its channel and `ts` once recorded,
-/// its reactions and whether its claim is older than [`CLAIM_HOLDS`].
-type ClaimRow = (Option<String>, Option<String>, Vec<String>, bool);
+/// and whether its claim is older than [`CLAIM_HOLDS`].
+type ClaimRow = (Option<String>, Option<String>, bool);
 
 /// What a thread's root says of its collection.
 pub(crate) struct Collection {
@@ -123,24 +125,27 @@ const FINAL_ERRORS: [&str; 2] = ["sweep_exhausted", "too_large"];
 /// curator and one for the automated review.
 pub(crate) fn reactions(state: &ReviewState<'_>) -> Vec<&'static str> {
     let automated = automated(state);
-    let curator = match state.curation {
-        Some(Curation {
-            status: "approved", ..
-        }) => Some(APPROVED),
-        // The validator's rejection is the automated review's reaction.
-        Some(Curation {
-            status: "rejected",
-            by_validator,
-            ..
-        }) => (!by_validator).then_some(REJECTED),
-        Some(Curation {
-            status: "pending",
-            assigned: true,
-            ..
-        }) => Some(ASSIGNED),
-        _ => None,
-    }
-    .or(state.awaiting.then_some(AWAITING_CURATOR));
+    // The queue lists a third-party collection by its request, whatever its items' curations say.
+    let curator = state
+        .awaiting
+        .then_some(AWAITING_CURATOR)
+        .or(match state.curation {
+            Some(Curation {
+                status: "approved", ..
+            }) => Some(APPROVED),
+            // The validator's rejection is the automated review's reaction.
+            Some(Curation {
+                status: "rejected",
+                by_validator,
+                ..
+            }) => (!by_validator).then_some(REJECTED),
+            Some(Curation {
+                status: "pending",
+                assigned: true,
+                ..
+            }) => Some(ASSIGNED),
+            _ => None,
+        });
     curator.into_iter().chain(automated).collect()
 }
 
@@ -216,7 +221,7 @@ impl Bot {
         text: &str,
         new_review: bool,
     ) -> sqlx::Result<()> {
-        let Some((collection, state)) = self.collection(collection).await? else {
+        let Some((collection, _)) = self.collection(collection).await? else {
             return Ok(());
         };
         let thread = if new_review {
@@ -230,18 +235,18 @@ impl Bot {
             self.reply(&collection, text).await?
         };
         if let Some(thread) = thread {
-            self.sync_thread(&collection, thread, &state).await?;
+            self.sync_thread(&collection, thread).await?;
         }
         Ok(())
     }
 
     /// Sets the reactions of the collection's current thread.
     pub(crate) async fn sync(&self, collection: Uuid) -> sqlx::Result<()> {
-        let Some((collection, state)) = self.collection(collection).await? else {
+        let Some((collection, _)) = self.collection(collection).await? else {
             return Ok(());
         };
         if let Some(thread) = self.latest(collection.id).await? {
-            self.sync_thread(&collection, thread, &state).await?;
+            self.sync_thread(&collection, thread).await?;
         }
         Ok(())
     }
@@ -255,12 +260,14 @@ impl Bot {
         let flow = crate::review::enabled_with(&mut conn, self.validator)
             .await
             .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
-        let awaiting: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(
+        // The condition is NULL while the catalogue holds no row of the collection yet.
+        let awaiting = sqlx::query_scalar::<_, Option<bool>>(sqlx::AssertSqlSafe(
             crate::collections::listing::to_review(flow),
         ))
         .bind(collection)
         .fetch_optional(&mut *conn)
         .await?
+        .flatten()
         .unwrap_or(false);
         let row: Option<CollectionRow> = sqlx::query_as(
             "SELECT c.name, c.eth_address, c.third_party_id IS NOT NULL, \
@@ -332,19 +339,14 @@ impl Bot {
     }
 
     async fn latest(&self, collection: Uuid) -> sqlx::Result<Option<Thread>> {
-        let row: Option<(Uuid, String, String, Vec<String>)> = sqlx::query_as(
-            "SELECT id, channel_id, ts, reactions FROM builder.collection_slack_threads \
+        let row: Option<(Uuid, String, String)> = sqlx::query_as(
+            "SELECT id, channel_id, ts FROM builder.collection_slack_threads \
              WHERE collection_id = $1 AND ts IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1",
         )
         .bind(collection)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(row.map(|(id, channel_id, ts, reactions)| Thread {
-            id,
-            channel_id,
-            ts,
-            reactions,
-        }))
+        Ok(row.map(|(id, channel_id, ts)| Thread { id, channel_id, ts }))
     }
 
     /// The newest thread, unless it is known to be in another channel than
@@ -454,7 +456,6 @@ impl Bot {
                 id: claim,
                 channel_id: posted.channel,
                 ts: posted.ts,
-                reactions: Vec::new(),
             },
             ours: true,
         }))
@@ -473,7 +474,7 @@ impl Bot {
     async fn await_claim(&self, claim: Uuid) -> sqlx::Result<Option<Thread>> {
         loop {
             let row: Option<ClaimRow> = sqlx::query_as(
-                "SELECT channel_id, ts, reactions, \
+                "SELECT channel_id, ts, \
                    COALESCE(claimed_at < timezone('UTC', clock_timestamp()) - $2::interval, false) \
                  FROM builder.collection_slack_threads WHERE id = $1",
             )
@@ -482,15 +483,14 @@ impl Bot {
             .fetch_optional(&self.pool)
             .await?;
             match row {
-                Some((Some(channel_id), Some(ts), reactions, _)) => {
+                Some((Some(channel_id), Some(ts), _)) => {
                     return Ok(Some(Thread {
                         id: claim,
                         channel_id,
                         ts,
-                        reactions,
                     }));
                 }
-                Some((_, _, _, false)) => tokio::time::sleep(CLAIM_POLL).await,
+                Some((_, _, false)) => tokio::time::sleep(CLAIM_POLL).await,
                 _ => return Ok(None),
             }
         }
@@ -560,68 +560,91 @@ impl Bot {
         }
     }
 
-    /// Diffs the reactions the review's state calls for against the ones
-    /// the bot set, and stores what Slack took.
+    /// Sets the root's reactions to the review's state as it stands now,
+    /// and stores what Slack took.
+    ///
+    /// Replicas sync the same root at once, and a caller may have waited on
+    /// a claim or on uploads: each round reads the state and the stored
+    /// reactions again, stores under a compare-and-set, and a round that
+    /// changed anything is followed by another.
     pub(crate) async fn sync_thread(
         &self,
         collection: &Collection,
         thread: Thread,
-        state: &OwnedState,
     ) -> sqlx::Result<()> {
-        let wanted = reactions(&state.borrowed());
-        let current = &thread.reactions;
-        let mut kept: Vec<String> = current
-            .iter()
-            .filter(|name| wanted.contains(&name.as_str()))
-            .cloned()
-            .collect();
-        let target = |name: &str| json!({ "channel": thread.channel_id, "timestamp": thread.ts, "name": name });
-        for name in current
-            .iter()
-            .filter(|name| !wanted.contains(&name.as_str()))
-        {
-            if let Err(error) = self
-                .call(
-                    "reactions.remove",
-                    Body::Json(target(name)),
-                    &["no_reaction"],
-                )
-                .await
+        for _ in 0..SYNC_ROUNDS {
+            let Some((_, state)) = self.collection(collection.id).await? else {
+                return Ok(());
+            };
+            let current: Option<Vec<String>> = sqlx::query_scalar(
+                "SELECT reactions FROM builder.collection_slack_threads WHERE id = $1",
+            )
+            .bind(thread.id)
+            .fetch_optional(&self.pool)
+            .await?;
+            let Some(current) = current else {
+                return Ok(());
+            };
+            let wanted = reactions(&state.borrowed());
+            let mut kept: Vec<String> = current
+                .iter()
+                .filter(|name| wanted.contains(&name.as_str()))
+                .cloned()
+                .collect();
+            let target = |name: &str| json!({ "channel": thread.channel_id, "timestamp": thread.ts, "name": name });
+            for name in current
+                .iter()
+                .filter(|name| !wanted.contains(&name.as_str()))
             {
-                if missing_message(&error) {
-                    return self.drop_thread(collection, &thread, &error).await;
+                if let Err(error) = self
+                    .call(
+                        "reactions.remove",
+                        Body::Json(target(name)),
+                        &["no_reaction"],
+                    )
+                    .await
+                {
+                    if missing_message(&error) {
+                        return self.drop_thread(collection, &thread, &error).await;
+                    }
+                    kept.push(name.clone());
                 }
-                kept.push(name.clone());
             }
-        }
-        for name in wanted
-            .iter()
-            .filter(|name| !current.iter().any(|c| c == *name))
-        {
-            match self
-                .call(
-                    "reactions.add",
-                    Body::Json(target(name)),
-                    &["already_reacted"],
-                )
-                .await
+            for name in wanted
+                .iter()
+                .filter(|name| !current.iter().any(|c| c == *name))
             {
-                Ok(_) => kept.push((*name).to_string()),
-                Err(error) if missing_message(&error) => {
-                    return self.drop_thread(collection, &thread, &error).await;
+                match self
+                    .call(
+                        "reactions.add",
+                        Body::Json(target(name)),
+                        &["already_reacted"],
+                    )
+                    .await
+                {
+                    Ok(_) => kept.push((*name).to_string()),
+                    Err(error) if missing_message(&error) => {
+                        return self.drop_thread(collection, &thread, &error).await;
+                    }
+                    Err(_) => {}
                 }
-                Err(_) => {}
             }
+            let changed =
+                kept.len() != current.len() || kept.iter().any(|name| !current.contains(name));
+            if !changed {
+                return Ok(());
+            }
+            sqlx::query(
+                "UPDATE builder.collection_slack_threads SET reactions = $2 \
+                 WHERE id = $1 AND reactions = $3",
+            )
+            .bind(thread.id)
+            .bind(&kept)
+            .bind(&current)
+            .execute(&self.pool)
+            .await?;
         }
-        let changed =
-            kept.len() != current.len() || kept.iter().any(|name| !current.contains(name));
-        if changed {
-            sqlx::query("UPDATE builder.collection_slack_threads SET reactions = $2 WHERE id = $1")
-                .bind(thread.id)
-                .bind(&kept)
-                .execute(&self.pool)
-                .await?;
-        }
+        tracing::warn!(collection = %collection.id, ts = %thread.ts, "a curation thread's reactions did not settle");
         Ok(())
     }
 }
@@ -810,6 +833,15 @@ mod tests {
         assert_eq!(summarized(&statuses(&["approved", "pending"])), "pending");
         assert_eq!(summarized(&statuses(&["approved", "rejected"])), "rejected");
         assert_eq!(summarized(&statuses(&["approved"])), "approved");
+        assert_eq!(
+            reactions(&ReviewState {
+                curation: curation("approved"),
+                awaiting: true,
+                ..Default::default()
+            }),
+            [AWAITING_CURATOR],
+            "its request keeps it in the queue once every item is approved"
+        );
     }
 
     #[test]

@@ -1565,6 +1565,7 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
         "curation::slack::MAX_QUOTE",
         "curation::slack_threads::CLAIM_HOLDS",
         "curation::slack_threads::CLAIM_POLL",
+        "curation::slack_threads::SYNC_ROUNDS",
         "validator::report::MAX_TEXT",
         "validator::report::MAX_ALT",
         "validator::report::SHARE_WAIT",
