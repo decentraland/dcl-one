@@ -8,7 +8,7 @@ import { BevyApi } from '../bevy-api'
 import { HttpError, serviceBase, signedBody } from '../http'
 import { identity } from '../identity'
 import { relay, waitMs } from '../system-helpers'
-import { primeDefs, type ItemDef } from './collections'
+import { dropDefs, primeDefs, type ItemDef } from './collections'
 import type { PreviewItem, PreviewItemKind } from '@explorer-core/engine/generated'
 import type { SelfPreviewFailure } from '@explorer-core/engine/protocol'
 
@@ -162,9 +162,13 @@ let changed: (() => void) | null = null
 // data URLs by item id and thumbnail hash, so an edited thumbnail is read again
 const thumbnails = new Map<string, string | null>()
 const fetchingThumbnails = new Map<string, Promise<void>>()
+const primed = new Set<string>()
 
 identity.onChange(() => {
   generation += 1
+  dropDefs('wearables', [...primed])
+  dropDefs('emotes', [...primed])
+  primed.clear()
   loaded = []
   failures = []
   loading = null
@@ -179,6 +183,7 @@ function fail(id: string, reason: SelfPreviewFailure['reason']): void {
 }
 
 function prime(collection: Loaded): void {
+  for (const m of collection.mapped) primed.add(m.draft.urn)
   primeDefs('wearables', collection.mapped.filter((m) => m.draft.kind === 'wearable').map((m) => m.draft.def))
   primeDefs('emotes', collection.mapped.filter((m) => m.draft.kind === 'emote').map((m) => m.draft.def))
 }

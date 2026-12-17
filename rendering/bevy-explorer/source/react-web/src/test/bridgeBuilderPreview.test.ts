@@ -409,7 +409,7 @@ describe('the Backpack in a builder session', () => {
     expect(none).toEqual({ items: [], total: 0, failed: true })
   })
 
-  it('keeps the randomizer on the owned and base catalogs, and drops base drafts for collectibles only', async () => {
+  it('keeps the randomizer on the owned and base catalogs, and a draft with no rarity yet is a collectible', async () => {
     const { wearables } = await load({ ...NONE, builderCollections: [C1] })
     builderAnswers({
       [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat'), { ...wearable(ITEM_B, 'Rare Hat'), rarity: 'epic' })
@@ -419,7 +419,11 @@ describe('the Backpack in a builder session', () => {
     expect(randomizer.items.map((w) => w.urn)).toEqual(['urn:o1'])
     expect(http.signedBody).not.toHaveBeenCalled()
     const collectibles = await wearables.fetchWearablesPage('0xme', { page: 0, pageSize: 10, collectiblesOnly: true })
-    expect(collectibles.items.map((w) => w.urn)).toEqual([`urn:decentraland:off-chain:builder-preview:${ITEM_B}`, 'urn:o1'])
+    expect(collectibles.items.map((w) => w.urn)).toEqual([
+      `urn:decentraland:off-chain:builder-preview:${ITEM_A}`,
+      `urn:decentraland:off-chain:builder-preview:${ITEM_B}`,
+      'urn:o1'
+    ])
   })
 
   it('lists the drafts before a launch URN list, in place of the owned catalog', async () => {
@@ -431,13 +435,18 @@ describe('the Backpack in a builder session', () => {
     expect(http.getJson.mock.calls.some(([url]) => url.includes('/explorer/0xme/wearables'))).toBe(false)
   })
 
-  it('resolves an equipped draft from memory', async () => {
+  it('resolves an equipped draft from memory until the account changes', async () => {
     const { wearables, builder } = await load(NONE)
     builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat'))})
     await builder.loadBuilderCollections([C1])
     const [resolved] = await wearables.resolveWearables([`urn:decentraland:off-chain:builder-preview:${ITEM_A}`])
     expect(resolved).toMatchObject({ name: 'Hat', category: 'hat' })
     expect(http.getJson).not.toHaveBeenCalled()
+
+    for (const listener of account.listeners) listener()
+    http.getJson.mockResolvedValue({ wearables: [] })
+    await wearables.resolveWearables([`urn:decentraland:off-chain:builder-preview:${ITEM_A}`])
+    expect(http.getJson).toHaveBeenCalled()
   })
 
   it('lists the base emotes and the drafts, with no owned catalog read', async () => {

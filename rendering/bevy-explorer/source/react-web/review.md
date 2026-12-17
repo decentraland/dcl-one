@@ -547,7 +547,7 @@ with the failures once the builder collections have loaded (`bridge-scene/src/do
 - **Grid**: with a wearables list the grid lists those URNs, resolved from the catalyst, filtered by
   the category and search and paged locally; smart-only shows none. With builder collections the
   drafts come first, then the wearables list or, with none, the owned items, one entry per URN;
-  collectibles-only drops base items. With an emotes list or builder collections the Emotes tab
+  collectibles-only drops base items and keeps every draft. With an emotes list or builder collections the Emotes tab
   lists the base emotes, the drafts and those URNs; no owned emote fetch runs. The randomizer keeps
   the owned and base catalogs (`ownedOnly`). While the engine can't answer `getSelfPreview`, the
   grid fails with Retry and the Emotes tab lists the base emotes alone.

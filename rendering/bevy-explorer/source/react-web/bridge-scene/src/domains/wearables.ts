@@ -198,8 +198,7 @@ async function fetchSessionWearablesPage(
     (d) =>
       (categories.size === 0 || categories.has(d.category)) &&
       (search === '' || d.name.toLowerCase().includes(search)) &&
-      (p.smartOnly !== true || d.isSmart) &&
-      (p.collectiblesOnly !== true || d.rarity !== 'base')
+      (p.smartOnly !== true || d.isSmart)
   )
   const draftItems = drafts.map(
     (d): Wearable => ({

@@ -44,6 +44,11 @@ export function primeDefs(kind: ItemKind, defs: ItemDef[]): void {
   for (const def of defs) defByItemUrn[kind].set(def.id, def)
 }
 
+/** Forgets primed definitions, so nothing resolves them any more. */
+export function dropDefs(kind: ItemKind, urns: string[]): void {
+  for (const urn of urns) defByItemUrn[kind].delete(urn)
+}
+
 /** Resolve item definitions by item urn. Cached hits skip the network; only misses are fetched,
  *  batched. An empty input costs nothing. */
 export async function resolveDefsByUrn(kind: ItemKind, baseUrl: string, itemUrns: string[]): Promise<Map<string, ItemDef>> {
