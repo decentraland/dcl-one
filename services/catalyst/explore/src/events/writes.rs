@@ -351,7 +351,7 @@ async fn answer(
         .get_for_viewer(id, viewer)
         .await?
         .ok_or_else(|| not_found(id))?;
-    Ok(Json(ApiData::ok(record.api_shape())))
+    Ok(Json(ApiData::ok(record)))
 }
 
 /// `toPublic(event, adminServiceProfile(event.user))` (`admin.ts:100-102`):
@@ -365,7 +365,7 @@ async fn answer_admin(
         .get_for_admin(id)
         .await?
         .ok_or_else(|| not_found(id))?;
-    Ok(Json(ApiData::ok(record.api_shape())))
+    Ok(Json(ApiData::ok(record)))
 }
 
 // ---------------------------------------------------------------------------
@@ -2027,7 +2027,7 @@ mod tests {
         assert_eq!(created["data"]["url"], body["url"]);
         assert_eq!(created["data"]["schedules"], json!([]));
         assert_eq!(created["data"]["user"], address);
-        assert!(created["data"].get("previous_place_id").is_none());
+        assert_eq!(created["data"].get("previous_place_id"), Some(&Value::Null));
         body["url"] = json!("http://127.0.0.1/admin");
         let (status, unsafe_url) = call_as(&app, "POST", "/api/events", &owner, body.clone()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -4971,6 +4971,7 @@ mod tests {
             (status, body["data"]["id"].clone()),
             (StatusCode::OK, json!(id))
         );
+        assert_eq!(body["data"].get("previous_place_id"), Some(&Value::Null));
         let (status, body) = call(&app, "GET", "/v1/events/not-a-uuid", None, None).await;
         assert_eq!(
             (status, body["error"].clone()),
@@ -5045,6 +5046,79 @@ mod tests {
         assert_eq!(overlay, address());
         let (status, body) = call(&app, "GET", "/api/profiles/subscriptions", None, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    }
+
+    #[tokio::test]
+    async fn adopted_event_keeps_its_previous_place_and_rsvp_through_an_owner_edit() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        ensure_profile(&pool).await;
+        let app = router(Arc::new(ExploreState::new(
+            pool.clone(),
+            Settings {
+                user_writes_enabled: true,
+                ..Settings::for_tests()
+            },
+            None,
+        )));
+        let id = uuid::Uuid::new_v4().to_string();
+        let previous = uuid::Uuid::new_v4().to_string();
+        let path = format!("/api/events/{id}");
+        let doc = json!({
+            "id": id, "name": "An event", "user": address(), "approved": true,
+            "previous_place_id": previous, "start_at": "2099-06-01T18:00:00Z",
+            "finish_at": "2099-06-01T19:00:00Z", "duration": 3_600_000,
+            "x": 0, "y": 0, "contact": "private", "details": "private"
+        });
+        assert!(
+            super::super::mirror::upsert_event(&pool, &doc)
+                .await
+                .unwrap()
+        );
+        let (status, list) = call(&app, "GET", "/api/events?list=all", None, None).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        let public = &list["data"][0];
+        assert_eq!(public["previous_place_id"], previous);
+        assert!(public.get("contact").is_none() && public.get("details").is_none());
+        let (status, search) =
+            call(&app, "POST", "/api/events/search", None, Some(json!({}))).await;
+        assert_eq!(status, StatusCode::CREATED, "{search}");
+        assert_eq!(search["data"][0]["previous_place_id"], previous);
+        let edit = json!({ "name": "Edited here" });
+        let (status, _) = call(&app, "PATCH", &path, Some("signed"), Some(edit.clone())).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, body) = call(
+            &app,
+            "POST",
+            &format!("{path}/attendees"),
+            Some("signed"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(
+            super::super::mirror::adopt_upstream(&pool).await.unwrap(),
+            Some(1)
+        );
+        let (status, body) = call(&app, "PATCH", &path, Some("signed"), Some(edit)).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["data"]["previous_place_id"], previous);
+        assert_eq!(
+            super::super::mirror::adopt_upstream(&pool).await.unwrap(),
+            None
+        );
+        let (status, body) = call(&app, "GET", &path, Some("signed"), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"]["name"], "Edited here");
+        assert_eq!(body["data"]["previous_place_id"], previous);
+        assert_eq!(body["data"]["total_attendees"], 1);
+        assert_eq!(body["data"]["attending"], true);
+        let (status, attending) =
+            call(&app, "GET", "/api/events/attending", Some("signed"), None).await;
+        assert_eq!(status, StatusCode::OK, "{attending}");
+        assert_eq!(attending["data"][0]["id"], id);
+        assert_eq!(attending["data"][0]["previous_place_id"], previous);
     }
 
     /// A mirrored event is the upstream's: its owner's edit and delete (and

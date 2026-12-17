@@ -55,6 +55,11 @@ describe('NavArrow', () => {
       expect(button).toHaveAttribute('data-appearance', 'none')
       expect(button).toHaveAttribute('data-viewport', 'mobile')
     })
+
+    it('should take the gold day bar arrow', () => {
+      render(<NavArrow direction="left" appearance="gold" aria-label="Previous days" />)
+      expect(screen.getByRole('button', { name: 'Previous days' })).toHaveAttribute('data-appearance', 'gold')
+    })
   })
 
   describe('when the caller asks for the responsive arrow', () => {

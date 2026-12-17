@@ -109,7 +109,7 @@ Auth: none. Rate limit: none (C4).
 | Bad `direction` without `orderBy` | 200 (both) | — | — | utils.ts:45-48 | user_items.rs `validate_and_sort` | MATCH |
 | Invalid address | 200 empty (both) | — | — | (no check) | user_items.rs `owned_items_response` | MATCH (LI-16) |
 | Marketplace and subgraph both fail | 502 (C3), both | — | — | elements-fetcher.ts:272-273 | user_items.rs `owned_items_response` | MATCH (dcl-one has no marketplace leg: a failed index read is the 502) |
-| The nft index is not published within 30 minutes on a network the route reads, or the items mirror has no complete pass | dcl-one only: 503 envelope `{"error":"Service Unavailable","message":"the <net> nft index is not published ...","source":"nft-index","configure":"MARKETPLACE_NFT_INDEX_ENABLED"}`, `Retry-After: 60` | — | — | n/a | services/catalyst/shop/src/market/owned_items.rs `require_inventory` | dcl-one only |
+| The nft index is not published within 30 minutes on a network the route reads, or the items mirror has no complete pass | dcl-one only: 503 envelope `{"error":"Service Unavailable","message":"the <net> nft index is not published ...","source":"nft-index","configure":"MARKETPLACE_NFT_INDEX_ENABLED"}`, `Retry-After: 60`; while a late collection's backfill is owed the message names it and `configure` is left out | — | — | n/a | services/catalyst/shop/src/market/owned_items.rs `require_inventory` | dcl-one only |
 | Marketplace bulkhead saturated | upstream 503 (C4) | — | — | marketplace-api-fetcher.ts:307-318 | — | MISSING in dcl-one (P2) |
 | Unhandled | 500 (C5) | — | — | errorHandler.ts:66-76 | — | C5 |
 
@@ -416,11 +416,11 @@ Data dependency: as in §1. For `collectionId`, as in §3.
 
 ### Request
 
-| Param | Upstream (decentraland/lamb2:src/controllers/handlers/wearables-catalog-handler.ts:26-76; decentraland/lamb2:src/logic/items-catalog.ts:14-43) | dcl-one (services/catalyst/shop/src/market/lambdas_catalog.rs:227-383, 875-955) | Verdict |
+| Param | Upstream (decentraland/lamb2:src/controllers/handlers/wearables-catalog-handler.ts:26-76; decentraland/lamb2:src/logic/items-catalog.ts:14-43) | dcl-one (services/catalyst/shop/src/market/lambdas_catalog.rs `wearables_query` and `parse_catalog_query`) | Verdict |
 |---|---|---|---|
 | `collectionId` | `getAll`, lowercased | `qs_get_array`, lowercased | MATCH |
 | `wearableId` | `getAll`, lowercased | Same | MATCH |
-| `textSearch` | `get`, lowercased; an empty string means absent; a value shorter than 3 (UTF-16 length) gives 400 `The text search must be at least 3 characters long` | Same message, but counts **chars** (lambdas_catalog.rs:353-357) | MATCH (P2 for astral characters) |
+| `textSearch` | Lowercase the first value and treat an empty string as absent. A nonempty search shorter than 3 UTF-16 code units returns 400 `The text search must be at least 3 characters long`. | `parse_catalog_query` checks the lowercased value in UTF-16 code units and returns the same error. See `catalogue_text_search_counts_utf16_code_units`. | MATCH |
 | No filter | 400 `You must use one of the filters: 'textSearch', 'collectionId' or 'wearableId'` | Same message. With `LAMBDAS_CATALOG_EXTENSIONS_ENABLED` (opt-in) any **extended** filter (`collectionType`, `category`, `rarity`, `name`) also satisfies the requirement (lambdas_catalog.rs `parse_catalog_query`) | MATCH by default (LI-22) |
 | More than 500 ids | 400 `You can't ask for more than 500 wearables` / `You can't filter for more than 500 collection ids` | Same | MATCH |
 | `limit` | `parseInt`; NaN, ≤0 or >500 give 500 (items-catalog.ts:88-97) | `parse_int_js`, same clamp (lambdas_catalog.rs `clamp_limit`) | MATCH (LI-26) |

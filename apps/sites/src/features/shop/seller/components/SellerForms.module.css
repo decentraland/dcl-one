@@ -147,6 +147,22 @@ label.importItem {
   }
 }
 
+/* What an earlier import left for its creator to check, over the panel. */
+.unlisted {
+  margin-bottom: var(--dcl-space-16);
+}
+
+.unlistedActions {
+  display: flex;
+  gap: var(--dcl-space-8);
+}
+
+@media (max-width: 599.95px) {
+  .unlistedActions {
+    flex-direction: column;
+  }
+}
+
 /* The panel's way into the import dialog: what there is to move, then the button. */
 .launcher {
   display: flex;

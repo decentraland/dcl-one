@@ -47,7 +47,7 @@ These routes answer the old events service (`decentraland/events@b60d5bbd`) for 
 - A moderator (`explore.moderators`, gatsby's `isAdmin`) or a wallet granted `edit_any_event` or `approve_any_event` gets `allow_pending` (`getEventList.ts:166-171`): pending events of every creator in lists, pending and rejected ones by id; rejected rows stay out of their lists and the `approved`/`rejected`/`deleted` query filters are not honoured for them.
 - The admin bearer (`EVENTS_ADMIN_AUTH_TOKEN`; a signed chain wins over it, a non-`Bearer` header is anonymous, a `Bearer` while the token is unset is 503, a wrong one 401) lists pending and rejected rows by default, honours `approved`, `rejected` and `deleted` (`?deleted=true` lists the soft-deleted rows), and its reads by id and its PATCH/DELETE answers carry `contact` and `details` (`adminServiceProfile`, `admin.ts:37-42`) with `attending: false`; its lists carry neither. It is not honoured on `POST /api/events`, `GET /api/events/attending` or the attendee routes (401).
 - `GET /api/events/attending` answers every event that has not finished, is not rejected and not deleted, pending events of other creators included, each with the signer's `attending` flag (`Event/model.ts:461-480`).
-- Records carry the old service's keys: `contact`/`details` only in the owner's and the bearer's views, `connected_addresses` on every item when `with_connected_users` is set (an empty array when the room is unknown), no `previous_place_id` on `/api/*` (the `/v1/*` routes keep it). `recurrent_dates` lists the next occurrences that have not ended, at most ten (`MAX_EVENT_RECURRENT`); `/v1/events?with_recurrent_dates=true` answers the stored window. `recurrent_interval` defaults to 1.
+- Records carry the old service's keys: `contact`/`details` only in the owner's and the bearer's views, `connected_addresses` on every item when `with_connected_users` is set (an empty array when the room is unknown), `previous_place_id` with the original world place identifier retained by the import or `null` when absent. Editing the event preserves that historical value. `recurrent_dates` lists the next occurrences that have not ended, at most ten (`MAX_EVENT_RECURRENT`); `/v1/events?with_recurrent_dates=true` answers the stored window. `recurrent_interval` defaults to 1.
 - `user_name` answers `Decentraland Foundation` for wallets in the enabled `events-decentraland-foundation-addresses` variant. The [shared flag publisher](../../../docs/adr/2026-12-15-shared-feature-flags.md) fetches `<EVENTS_FEATURE_FLAGS_URL>/events.json` even with Explorer mirrors off. The mirror posture sets the URL and the common site origin to ask for the Foundation variant. Only this file receives the optional `X-Address-Hash` from `EVENTS_FEATURE_FLAGS_USER_ID` or `EVENTS_FEATURE_FLAGS_USER_ID_FILE`. Leaving the URL empty disables this fetch. Event reads consult the stored `events` document at most once every five minutes. A missing row or a database error keeps the current list. A disabled or invalid variant clears it.
 - Text search weighs name `A`, creator name `B`, estate name `B`, description `C` (`Event/model.ts:35-48`).
 
@@ -148,6 +148,62 @@ SELECT (SELECT adopted_at FROM explore.mirror_state WHERE mirror = 'events') AS 
 ```
 
 After adoption, require a non-null receipt and zero remaining rows. Restart the runner with `EVENTS_MIRROR_ADOPT=false` and keep `EVENTS_MIRROR_UPSTREAM=false`. A full import without adoption requires zero remaining rows and needs no receipt.
+
+### Check attendance and notice identities
+
+Use the same frozen sources as the final import. A catalogue count cannot
+establish whether reminder recipients survived or an inbox row will be reused.
+Run the following from the repository root after the attendance reconciliation
+and any notification repair. Use a private working directory for the temporary
+keys. They include wallet addresses.
+
+```sh
+(
+  set -eu
+  check="$PWD/tooling/migration/check-event-history.sql"
+  umask 077
+  work=$(mktemp -d)
+  cd "$work"
+  trap 'rm -f events.keys attendance.keys notices.keys; cd /; rmdir "$work"' EXIT
+  psql "$EVENTS_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c \
+    '\copy (SELECT id::text, previous_place_id FROM events) TO events.keys'
+  psql "$EVENTS_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c \
+    '\copy (SELECT DISTINCT a.event_id::text, lower(a."user") FROM event_attendees a JOIN events e ON e.id = a.event_id) TO attendance.keys'
+  psql "$NOTIFICATIONS_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c \
+    "\\copy (SELECT DISTINCT lower(address), type, event_key FROM notifications WHERE lower(address) ~ '^0x[0-9a-f]{40}$' AND type IN ('events_starts_soon','events_started','event_created','event_approved','event_rejected','event_deleted')) TO notices.keys"
+  psql "$TARGET_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+    -c 'CREATE TEMP TABLE source_events(id text, previous_place_id text)' \
+    -c '\copy source_events FROM events.keys' \
+    -c 'CREATE TEMP TABLE source_attendance(event_id text, signer text); CREATE TEMP TABLE source_notices(address text, type text, event_id text)' \
+    -c '\copy source_attendance FROM attendance.keys' \
+    -c '\copy source_notices FROM notices.keys' \
+    -f "$check"
+)
+```
+
+- Require zero `missing_events` and `place_history_mismatches`. The latter
+  compares the historical place ID, including null, for every source event.
+  Reimport missing history from the frozen source where safe. The importer
+  preserves locally edited events, which may require separate reconciliation.
+- Require zero `missing_attendance`, `stale_receipts` and `unresolved_notices`.
+  The last compares both the delivery key and the event ID in the stored
+  document for each recipient and notice type. A different notification UUID
+  is valid when the import reused an existing inbox row.
+- Review `keyless_notices` separately at the source. These distinct recipient,
+  type and key combinations have a null or empty event key. The importer
+  cannot match them to an event, so they do not count as `unresolved_notices`.
+  Recover the original keys where possible and document any exclusions.
+- Investigate `review_attendance` against the signed local changes and import
+  receipts. It counts cancellations, missing receipts and changes to an
+  imported timestamp or payload. Preserve later local decisions.
+- `mirrors_outside_source` is the subset of `still_mirrored` absent from the
+  frozen export. Review these before adoption to avoid making a deleted
+  event local. Refresh the remaining matches through the event import. Stop
+  the cutover if the remaining set mixes wanted and unwanted rows because
+  the adoption job takes all of them.
+- A source export taken after deletions cannot
+  verify cancellations that predate attendance receipts. For that case,
+  follow [Activation with imported event history](#activation-with-imported-event-history).
 
 ### Events moderators
 

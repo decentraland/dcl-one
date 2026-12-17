@@ -12,7 +12,7 @@
           "recurrent_weekday_mask", "recurrent_month_mask", "recurrent_interval", "recurrent_count",
           "recurrent_until", "recurrent_dates", "total_attendees", "latest_attendees", "categories",
           "schedules", "approved_by", "rejected_by", "rejection_reason", "deleted_by_user",
-          "deleted_by_admin", "deleted_by", "deleted_at", "deleted_reason", "world", "place_id",
+          "deleted_by_admin", "deleted_by", "deleted_at", "deleted_reason", "world", "place_id", "previous_place_id",
           "community_id", "featured_item", "scene_name", "coordinates", "attending", "position", "live"
         ],
         "owner_only_keys": ["contact", "details"],
@@ -50,7 +50,7 @@
           "recurrent_weekday_mask", "recurrent_month_mask", "recurrent_interval", "recurrent_count",
           "recurrent_until", "recurrent_dates", "total_attendees", "latest_attendees", "categories",
           "schedules", "approved_by", "rejected_by", "rejection_reason", "deleted_by_user",
-          "deleted_by_admin", "deleted_by", "deleted_at", "deleted_reason", "world", "place_id",
+          "deleted_by_admin", "deleted_by", "deleted_at", "deleted_reason", "world", "place_id", "previous_place_id",
           "community_id", "featured_item", "scene_name", "coordinates", "attending", "position", "live",
           "contact", "details"
         ]
@@ -82,7 +82,7 @@
           "recurrent_weekday_mask", "recurrent_month_mask", "recurrent_interval", "recurrent_count",
           "recurrent_until", "recurrent_dates", "total_attendees", "latest_attendees", "categories",
           "schedules", "approved_by", "rejected_by", "rejection_reason", "deleted_by_user",
-          "deleted_by_admin", "deleted_by", "deleted_at", "deleted_reason", "world", "place_id",
+          "deleted_by_admin", "deleted_by", "deleted_at", "deleted_reason", "world", "place_id", "previous_place_id",
           "community_id", "featured_item", "scene_name", "coordinates", "attending", "position", "live",
           "contact", "details"
         ]

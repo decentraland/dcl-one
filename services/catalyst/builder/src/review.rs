@@ -59,11 +59,11 @@ pub const MAX_PAGE: i64 = 10_000;
 /// The most a verdict keeps on the timeline. A verdict's body may be 5 MiB
 /// and a page may ask for [`MAX_EVENTS`] of them, so a verdict past this
 /// keeps what the node itself reads of each item (its id, the content hash
-/// judged and whether it passed) and drops the findings, the visual
+/// judged and whether it passed) with the pictures it names, and drops the findings, the visual
 /// summaries and the validator's error texts, marked `truncated`.
 pub const MAX_VERDICT_PAYLOAD: usize = 64 << 10;
 /// The fields of a judged item a truncated verdict keeps.
-const KEPT_ITEM_FIELDS: [&str; 3] = ["itemId", "contentHash", "passed"];
+const KEPT_ITEM_FIELDS: [&str; 4] = ["itemId", "contentHash", "passed", "pictures"];
 /// The validator's name where it decides a curation.
 pub const VALIDATOR: &str = "validator";
 

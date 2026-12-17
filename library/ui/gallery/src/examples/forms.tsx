@@ -188,6 +188,29 @@ function SingleDropdownDemo({
   )
 }
 
+const plots = Array.from({ length: 24 }, (_, index) => ({
+  value: `plot-${index + 1}`,
+  label: `Plot ${index + 1}`
+}))
+
+function CompactDropdownDemo() {
+  const [value, setValue] = useState<string | null>('plot-3')
+  return (
+    <div className={layout.field}>
+      <Dropdown
+        variant="white"
+        size="compact"
+        label="Plot"
+        labelHidden
+        placeholder="Select an option"
+        options={plots}
+        value={value}
+        onChange={setValue}
+      />
+    </div>
+  )
+}
+
 const languages = [
   { code: 'en', label: 'English', flag: flagEn },
   { code: 'es', label: 'Español', flag: flagEs },
@@ -371,7 +394,7 @@ function StartingDayDemo() {
         previousMonth: 'Previous month',
         nextMonth: 'Next month',
         keyboardHint:
-          'Arrow keys move between days, Home and End to the start and end of the week, Page Up and Page Down between months.'
+          'Arrow keys move between days, Home and End to the start and end of the week, Page Up and Page Down between months, or between years with Shift.'
       }}
       onSelect={setValue}
     />
@@ -1364,6 +1387,13 @@ export const formEntries: GalleryEntry[] = [
             description="The network the purchase settles on."
           />
         )
+      },
+      {
+        id: 'white-compact',
+        title:
+          'White, compact, with more options than its panel holds (the Explorer profile editor)',
+        note: "Not in the design system: a 36px trigger in regular type for a dense form. Its panel is the White dropdown-panel, whose options scroll beside the dark Scrollbar at size sm, 4px from the panel's edge.",
+        render: () => <CompactDropdownDemo />
       },
       {
         id: 'semi-transparent',

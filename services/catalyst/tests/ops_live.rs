@@ -602,11 +602,7 @@ async fn the_operator_plane_end_to_end_against_a_running_node() {
         .iter()
         .filter_map(|j| j["name"].as_str().map(str::to_string))
         .collect();
-    for job in [
-        "credits-fulfillment-maintenance",
-        "imposters-maintenance",
-        "ab-cdn-maintenance",
-    ] {
+    for job in ["credits-fulfillment-maintenance", "file-maintenance"] {
         assert!(
             names.iter().any(|n| n == job),
             "{job} in the job report: {names:?}"
