@@ -64,7 +64,7 @@ impl ServeSample {
                 .set(if ok { 1.0 } else { 0.0 });
         };
         // Only the first scrape needs to wait for an initial observation.
-        let task = tokio::spawn(refresh);
+        let task = crate::shared::task::spawn(refresh);
         if cold && let Err(error) = task.await {
             tracing::warn!(%error, "webhook budget sampling task failed");
         }
