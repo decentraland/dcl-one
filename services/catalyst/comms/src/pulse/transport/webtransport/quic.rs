@@ -12,6 +12,7 @@ use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
@@ -58,6 +59,8 @@ pub struct HostConfig {
     /// How long a connection may stay silent before it is closed; [`IDLE_TIMEOUT`] in
     /// production.
     pub idle_timeout: Duration,
+    /// Counts reliable-stream writes that failed after they were queued, which close the session.
+    pub stream_write_failures: Arc<AtomicU64>,
 }
 
 /// Errors returned by [`Host::new`].
@@ -149,6 +152,7 @@ impl Host {
         let (events_tx, events_rx) = std::sync::mpsc::channel::<Event>();
         let peers: Arc<Mutex<HashMap<u64, PeerHandle>>> = Arc::new(Mutex::new(HashMap::new()));
         let accept_peers = peers.clone();
+        let write_failures = config.stream_write_failures;
 
         // Accept loop: assign sequential peer ids and serve each session on its own task.
         crate::shared::task::spawn_on(runtime.handle(), async move {
@@ -162,6 +166,7 @@ impl Host {
                     peer_id,
                     events_tx.clone(),
                     accept_peers.clone(),
+                    write_failures.clone(),
                 ));
             }
         });
@@ -251,6 +256,7 @@ async fn serve_connection(
     peer_id: u64,
     events_tx: Sender<Event>,
     peers: Arc<Mutex<HashMap<u64, PeerHandle>>>,
+    write_failures: Arc<AtomicU64>,
 ) {
     let session = match request.ok().await {
         Ok(session) => session,
@@ -280,6 +286,7 @@ async fn serve_connection(
         peer_id,
         events_tx.clone(),
         cmd_rx,
+        write_failures,
     ));
 
     // This task is the disconnect monitor.
@@ -304,6 +311,7 @@ async fn stream_loop(
     peer_id: u64,
     events_tx: Sender<Event>,
     mut cmd_rx: UnboundedReceiver<PeerCommand>,
+    write_failures: Arc<AtomicU64>,
 ) {
     let (mut send, mut recv) = match tokio::select! {
         stream = session.accept_bi() => stream,
@@ -339,6 +347,7 @@ async fn stream_loop(
             _ = session.closed() => false,
         };
         if !written {
+            write_failures.fetch_add(1, Ordering::Relaxed);
             session.close(0, b"stream write failed");
             break;
         }
@@ -461,6 +470,7 @@ mod tests {
             cert_pem: cert.cert.pem(),
             key_pem: cert.signing_key.serialize_pem(),
             idle_timeout,
+            stream_write_failures: Arc::default(),
         })
         .unwrap();
         (host, hash)

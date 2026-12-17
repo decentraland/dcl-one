@@ -1,5 +1,6 @@
 use super::*;
 use crate::pulse::application_relay::state::Delivery;
+use crate::pulse::metrics::traffic::SendFailure;
 use std::collections::{HashSet, VecDeque};
 
 impl PulseServer {
@@ -99,6 +100,10 @@ impl PulseServer {
             let Err(error) = sent else {
                 continue;
             };
+            self.traffic.send_failed(
+                Transport::of(transports, delivery.target),
+                SendFailure::Application,
+            );
             if delivery.unreliable {
                 continue;
             }

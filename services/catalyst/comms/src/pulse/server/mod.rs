@@ -28,6 +28,7 @@ use crate::pulse::interest::{
 use crate::pulse::ip_limiter::{IpLimiter, IpLimiterOptions};
 use crate::pulse::metrics::labels::Transport;
 use crate::pulse::metrics::lifecycle::{self, HardeningTallies, IgnoredReason};
+use crate::pulse::metrics::traffic::TrafficTallies;
 use crate::pulse::realm_grids::RealmSpatialGrids;
 use crate::pulse::simulation::{
     HandshakeProtocol, OutgoingMessage, PacketMode, PeerConnectionState, PeerSimulation, PeerState,
@@ -282,6 +283,9 @@ pub struct PulseServer {
     /// Ignored messages and corrupt packets since the last flush, and the WebTransport drops
     /// already recorded.
     hardening: HardeningTallies,
+    /// Packets received, send failures and outbox flush times since the last flush, and the
+    /// transports' traffic already recorded.
+    traffic: TrafficTallies,
     /// Admitted peers whose disconnect the server already counted, so a repeat request or an
     /// event queued behind it counts nothing; cleared when the connection is released.
     disconnects_counted: HashSet<u32>,
@@ -392,6 +396,7 @@ impl PulseServer {
             connection_transports: HashMap::new(),
             open_connections: [0; 2],
             hardening: HardeningTallies::default(),
+            traffic: TrafficTallies::default(),
             disconnects_counted: HashSet::new(),
             max_admitted_connections: DEFAULT_MAX_PEERS,
             pre_auth: PreAuthAdmission::new(
@@ -1637,6 +1642,7 @@ impl PulseServer {
         transports: &mut Transports,
         outbox: Vec<OutgoingMessage>,
     ) -> anyhow::Result<()> {
+        let drain_started = (!outbox.is_empty()).then(std::time::Instant::now);
         for out in outbox {
             let channel = match out.mode {
                 PacketMode::Reliable => channel::RELIABLE,
@@ -1647,6 +1653,9 @@ impl PulseServer {
                 .await?;
         }
         transports.flush();
+        if let Some(started) = drain_started {
+            self.traffic.server_drain(started.elapsed().as_secs_f64());
+        }
         Ok(())
     }
 
@@ -1803,7 +1812,7 @@ impl PulseServer {
                         Some(Event::Receive { peer, channel, packet }) => {
                             let now_ms = chrono::Utc::now().timestamp_millis();
                             let now = elapsed_tick(started);
-                            self.receive(&mut transports, peer as u32, channel, &packet.data, now_ms, now).await?;
+                            self.on_receive(&mut transports, peer as u32, channel, &packet.data, now_ms, now).await?;
                         }
                         Some(Event::Corrupt { peer }) => {
                             let now = elapsed_tick(started);
@@ -1859,7 +1868,7 @@ impl PulseServer {
                         self.admitted_connections.len(),
                         self.pre_auth.in_flight(),
                     );
-                    self.flush_metrics(&transports);
+                    self.flush_metrics(&mut transports);
                 }
                 _ = self.replay_policy.journal_progressed() => {
                     self.release_journaled(&mut transports).await?;
@@ -1945,6 +1954,23 @@ impl PulseServer {
                 .await?;
         }
         Ok(())
+    }
+
+    /// A packet arrived from the transport: counted here, once, then handled. Packets held behind
+    /// a pending handshake are replayed through [`Self::receive`] and not counted again.
+    async fn on_receive(
+        &mut self,
+        transports: &mut Transports,
+        peer: u32,
+        channel: u8,
+        data: &[u8],
+        now_ms: i64,
+        now: u32,
+    ) -> anyhow::Result<()> {
+        self.traffic
+            .received(Transport::of(transports, peer), data.len());
+        self.receive(transports, peer, channel, data, now_ms, now)
+            .await
     }
 
     async fn receive(
@@ -2328,11 +2354,13 @@ impl PulseServer {
     }
 
     /// Records the tallies and gauges kept between ticks; called once per base tick.
-    pub(crate) fn flush_metrics(&mut self, transports: &Transports) {
+    pub(crate) fn flush_metrics(&mut self, transports: &mut Transports) {
         for transport in Transport::ALL {
             lifecycle::connections(transport, self.open_connections[transport.index()]);
         }
         self.hardening.flush(transports.wt_metrics());
+        let enet = transports.take_enet_traffic();
+        self.traffic.flush(enet, transports.wt_metrics());
     }
 
     fn peer_transport(&self, peer: u32) -> Transport {

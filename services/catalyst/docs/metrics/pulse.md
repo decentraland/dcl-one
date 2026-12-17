@@ -76,6 +76,38 @@ without being counted here.
 full, which also counts as `pulse_disconnects_total{reason="server_full"}`. These series are
 recorded once per base tick.
 
+## Transport traffic
+
+`pulse_transport_received_bytes_total{transport}` and `pulse_transport_received_packets_total{transport}`
+count the payload of every packet a transport delivers to the server, when it arrives: a packet held
+behind a pending handshake is counted on arrival, not again when it is replayed. This includes
+packets the server then drops or treats as corrupt. `pulse_transport_sent_bytes_total{transport}` and
+`pulse_transport_sent_packets_total{transport}` count the payload of packets handed to a transport.
+For ENet that is a packet ENet accepted into a peer's queue, for WebTransport a packet the
+WebTransport thread handed to the session. A packet that failed to send counts as a failure, not as
+a sent packet.
+
+Bytes are payload: they exclude ENet and QUIC headers and the 4-byte WebTransport stream frame
+header. To estimate wire traffic, use bytes + K x packets, with K = 38 for ENet, 57 for WebTransport
+out and 62 for WebTransport in (the constants the C# server's wire estimate used; they are
+approximate, for example they understate a WebTransport reliable stream packet).
+
+`pulse_transport_send_failures_total{transport,kind}` counts packets the server meant to send and the
+transport could not. `kind` is `rejected` (ENet refused to queue the packet; a WebTransport session
+refused it, or a queued reliable write failed on the wire), `would_block` (the ENet socket had no
+room for a datagram), `unknown_peer` (the WebTransport host had no session for the peer),
+`host_stopped` (the WebTransport thread had stopped) or `application` (an application relay delivery
+could not be queued; counted once there, not again under another kind). Sending to an ENet peer that
+is not connected is not a send and is not counted.
+
+`pulse_outgoing_drain_cycle_seconds{loop}` is a histogram of the time to drain outgoing messages,
+for non-empty passes only: `server` is one flush of the server's outbox to the transports, and
+`webtransport` is one pass over the WebTransport thread's command queue that drained at least one
+command. Buckets run from 50 microseconds to 100 milliseconds. If the WebTransport thread takes more
+than 4096 samples between two base ticks, it drops the extra ones.
+
+All of these are recorded once per base tick.
+
 ## Legacy series
 
 | Legacy series | dcl-one series | Status | Notes |
@@ -96,6 +128,11 @@ recorded once per base tick.
 | `handshake_attempts_exceeded_total` | `pulse_handshakes_total{outcome="attempts_exceeded"}` | replaced | The peer is then disconnected with `auth_failed`; the outcome tells this cause apart from the others. |
 | `corrupted_packet_total` | `pulse_corrupted_packets_total` | replaced | Per transport. Counts every packet charged to the corruption budget (a decode failure, a 4097 to 8192 byte ENet packet, a WebTransport frame that failed to decode) and every ENet packet over the receive limit, whether or not it ends the connection. |
 | `unauth_messages_skipped_total` | `pulse_messages_ignored_total{reason="unauthenticated"}` | replaced | Per transport. The same family counts the other reasons a message is dropped. |
+| `bytes_received_total`, `packets_received_total` | `pulse_transport_received_bytes_total`, `pulse_transport_received_packets_total` | replaced | Per transport, payload only. Wider than the C# counters, which skipped an ENet packet over the receive limit and a packet from an unknown slot; these count every packet delivered. |
+| `bytes_sent_total`, `packets_sent_total` | `pulse_transport_sent_bytes_total`, `pulse_transport_sent_packets_total` | replaced | Per transport, payload only. The C# counters also counted a packet whose send failed; these count only packets handed to the transport. |
+| `send_failures_total` | `pulse_transport_send_failures_total{kind}` | replaced | Per transport and kind. The C# counter was one number per transport; it counted an ENet send error, an oversized WebTransport message and a WebTransport send that returned false. An oversized message is now `pulse_webtransport_drops_total{kind="message_oversize"}` or `{kind="datagram_oversize"}`, not a send failure. |
+| `incoming_queue_depth`, `outgoing_queue_depth` | none | not carried | The server has no message pipe between the transports and the simulation to measure. |
+| `outgoing_drain_cycle_us` | `pulse_outgoing_drain_cycle_seconds{loop}` | replaced | Seconds, not microseconds, with the same non-empty-only rule; one series for the server's outbox flush and one for the WebTransport thread's queue. |
 | `wt_datagrams_dropped_stale_total` | `pulse_webtransport_drops_total{kind="datagram_stale"}` | replaced | |
 | `wt_datagrams_dropped_oversize_total` | `pulse_webtransport_drops_total{kind="datagram_oversize"}` | replaced | |
 | (none) | `pulse_webtransport_drops_total{kind="message_oversize"}` and `{kind="refused_full"}` | new | |

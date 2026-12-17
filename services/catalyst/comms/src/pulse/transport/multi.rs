@@ -1,6 +1,6 @@
 use crate::pulse::hardening::DisconnectReason;
 use crate::pulse::transport::Packet;
-use crate::pulse::transport::host::{Event, Host};
+use crate::pulse::transport::host::{Event, Host, HostTraffic};
 use crate::pulse::transport::silence::RelaySilence;
 use crate::pulse::transport::webtransport::{WtHost, WtMetrics};
 
@@ -44,6 +44,11 @@ impl Transports {
     /// The WebTransport host's cumulative drop counters, when one is configured.
     pub(crate) fn wt_metrics(&self) -> Option<&WtMetrics> {
         self.wt.as_ref().map(WtHost::counters)
+    }
+
+    /// What the ENet host sent and failed to send since the last call.
+    pub(crate) fn take_enet_traffic(&mut self) -> HostTraffic {
+        self.enet.take_traffic()
     }
 
     pub(crate) fn owns_wt(&self, peer: u32) -> bool {

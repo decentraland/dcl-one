@@ -25,12 +25,78 @@ use crate::pulse::transport::webtransport::framing::{
 };
 use crate::pulse::transport::{Event, Packet};
 
-#[derive(Debug, Default)]
+/// Cumulative counters of the WebTransport host, never reset: tests and the server each keep
+/// their own last reading. The drain samples are the exception, consumed by their one reader.
+#[derive(Debug)]
 pub struct WtMetrics {
     pub datagrams_dropped_stale: AtomicU64,
     pub datagrams_dropped_oversize: AtomicU64,
     pub messages_dropped_oversize: AtomicU64,
     pub peers_refused_full: AtomicU64,
+    /// Payload bytes of packets handed to a session.
+    pub sent_bytes: AtomicU64,
+    /// Packets handed to a session.
+    pub sent_packets: AtomicU64,
+    /// Sends a session refused.
+    pub send_failures_rejected: AtomicU64,
+    /// Sends for a peer that has no session.
+    pub send_failures_unknown_peer: AtomicU64,
+    /// Sends after the WebTransport thread had stopped.
+    pub send_failures_host_stopped: AtomicU64,
+    /// Queued reliable writes that failed on the wire, which also count as rejected sends.
+    pub stream_write_failures: Arc<AtomicU64>,
+    /// Microseconds each pass that drained the command queue took, kept until the server takes
+    /// them.
+    pub drain_samples: Mutex<Vec<u32>>,
+    /// Samples dropped because the buffer was full.
+    pub drain_samples_dropped: AtomicU64,
+}
+
+impl Default for WtMetrics {
+    fn default() -> Self {
+        Self {
+            datagrams_dropped_stale: AtomicU64::default(),
+            datagrams_dropped_oversize: AtomicU64::default(),
+            messages_dropped_oversize: AtomicU64::default(),
+            peers_refused_full: AtomicU64::default(),
+            sent_bytes: AtomicU64::default(),
+            sent_packets: AtomicU64::default(),
+            send_failures_rejected: AtomicU64::default(),
+            send_failures_unknown_peer: AtomicU64::default(),
+            send_failures_host_stopped: AtomicU64::default(),
+            stream_write_failures: Arc::default(),
+            drain_samples: Mutex::new(Vec::with_capacity(Self::DRAIN_SAMPLES)),
+            drain_samples_dropped: AtomicU64::default(),
+        }
+    }
+}
+
+impl WtMetrics {
+    /// Drain samples held between the server's reads.
+    pub const DRAIN_SAMPLES: usize = 4096;
+
+    /// Counts one sent packet of `bytes` payload.
+    fn sent(&self, bytes: usize) {
+        self.sent_bytes
+            .fetch_add(crate::casts::usize_u64(bytes), Ordering::Relaxed);
+        self.sent_packets.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Keeps a drain pass's duration for the server to record; a full buffer drops it.
+    pub(crate) fn record_drain(&self, micros: u32) {
+        let mut samples = self.drain_samples.lock();
+        if samples.len() < Self::DRAIN_SAMPLES {
+            samples.push(micros);
+        } else {
+            self.drain_samples_dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Moves the samples into `into` (which must be empty) and leaves the buffer empty with its
+    /// capacity, so neither side allocates.
+    pub(crate) fn take_drain_samples(&self, into: &mut Vec<u32>) {
+        std::mem::swap(&mut *self.drain_samples.lock(), into);
+    }
 }
 
 enum Outbound {
@@ -103,18 +169,19 @@ impl WtHost {
             );
         }
 
+        let metrics = Arc::new(WtMetrics::default());
         let quic = QuicHost::new(QuicConfig {
             bind_addr: config.bind_addr,
             cert_pem: config.cert_pem.clone(),
             key_pem: config.key_pem.clone(),
             idle_timeout: QUIC_IDLE_TIMEOUT,
+            stream_write_failures: metrics.stream_write_failures.clone(),
         })
         .map_err(|e| anyhow::anyhow!("webtransport host bind: {e}"))?;
         let local_addr = quic.local_addr();
 
         let (events_tx, events_rx) = unbounded_channel::<Event>();
         let (outbound_tx, outbound_rx) = std::sync::mpsc::channel::<Outbound>();
-        let metrics = Arc::new(WtMetrics::default());
         let thread_metrics = metrics.clone();
         let application = Arc::new(ApplicationSenders {
             global: ApplicationBudget::global(),
@@ -151,7 +218,15 @@ impl WtHost {
     }
 
     pub fn send(&self, peer: u32, packet: Packet) {
-        let _ = self.outbound_tx.send(Outbound::Send { peer, packet });
+        if self
+            .outbound_tx
+            .send(Outbound::Send { peer, packet })
+            .is_err()
+        {
+            self.metrics
+                .send_failures_host_stopped
+                .fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     pub fn send_application(&self, peer: u32, packet: Packet) -> std::io::Result<()> {
@@ -252,7 +327,9 @@ fn run_loop(
     let timeout = Duration::from_millis(config.service_timeout_ms);
 
     loop {
+        let mut drain_started = None;
         while let Ok(cmd) = outbound_rx.try_recv() {
+            drain_started.get_or_insert_with(std::time::Instant::now);
             match cmd {
                 Outbound::Application {
                     peer,
@@ -261,19 +338,25 @@ fn run_loop(
                     permit,
                 } => {
                     if sessions.quic_by_peer.get(&peer) != Some(&connection) {
+                        metrics
+                            .send_failures_unknown_peer
+                            .fetch_add(1, Ordering::Relaxed);
                         continue;
                     }
-                    if packet.channel == CHANNEL_RELIABLE {
+                    let sent = if packet.channel == CHANNEL_RELIABLE {
                         let bytes = bytes::Bytes::from_owner(ApplicationPayload {
                             bytes: stream_frame(&packet.data).into(),
                             _permit: permit,
                         });
-                        if !quic.send_stream_bytes(connection, bytes) {
+                        let queued = quic.send_stream_bytes(connection, bytes);
+                        if !queued {
                             quic.disconnect(connection, DisconnectReason::Graceful.code());
                         }
+                        queued
                     } else {
-                        quic.send_datagram(connection, &packet.data);
-                    }
+                        quic.send_datagram(connection, &packet.data)
+                    };
+                    count_send(&metrics, sent, packet.data.len());
                 }
                 Outbound::Disconnect { peer, reason } => {
                     if let Some(&qid) = sessions.quic_by_peer.get(&peer) {
@@ -285,6 +368,9 @@ fn run_loop(
                 }
                 Outbound::Send { peer, packet } => {
                     let Some(&qid) = sessions.quic_by_peer.get(&peer) else {
+                        metrics
+                            .send_failures_unknown_peer
+                            .fetch_add(1, Ordering::Relaxed);
                         continue;
                     };
                     if packet.channel == CHANNEL_RELIABLE {
@@ -299,7 +385,8 @@ fn run_loop(
                                 "webtransport: reliable message exceeds max_message_bytes -- dropped"
                             );
                         } else {
-                            quic.send_stream(qid, &stream_frame(&packet.data));
+                            let sent = quic.send_stream(qid, &stream_frame(&packet.data));
+                            count_send(&metrics, sent, packet.data.len());
                         }
                     } else if packet.data.len() > config.max_datagram_bytes {
                         metrics
@@ -312,10 +399,14 @@ fn run_loop(
                             "webtransport: unreliable message exceeds datagram cap -- dropped"
                         );
                     } else {
-                        quic.send_datagram(qid, &packet.data);
+                        let sent = quic.send_datagram(qid, &packet.data);
+                        count_send(&metrics, sent, packet.data.len());
                     }
                 }
             }
+        }
+        if let Some(started) = drain_started {
+            metrics.record_drain(crate::casts::micros_u32(started.elapsed()));
         }
 
         let Some(event) = quic.service(timeout) else {
@@ -354,6 +445,17 @@ fn run_loop(
             shutdown_graceful(&quic, &sessions.by_quic);
             return;
         }
+    }
+}
+
+/// Counts a packet handed to a session, or the refusal of one.
+fn count_send(metrics: &WtMetrics, sent: bool, payload_bytes: usize) {
+    if sent {
+        metrics.sent(payload_bytes);
+    } else {
+        metrics
+            .send_failures_rejected
+            .fetch_add(1, Ordering::Relaxed);
     }
 }
 

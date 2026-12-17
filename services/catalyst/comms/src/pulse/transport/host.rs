@@ -73,15 +73,31 @@ pub enum Event {
     },
 }
 
+/// What the ENet host sent, and what it could not send, since the last [`Host::take_traffic`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct HostTraffic {
+    /// Payload bytes of packets ENet accepted for sending.
+    pub sent_bytes: u64,
+    /// Packets ENet accepted for sending.
+    pub sent_packets: u64,
+    /// Packets ENet refused to queue.
+    pub rejected: u64,
+    /// Datagrams the socket had no room for.
+    pub would_block: u64,
+}
+
 pub struct Host {
     inner: enet::Host<ReadySocket>,
     application_global: ApplicationGlobal,
     application_peers: HashMap<PeerId, ApplicationBudget>,
+    traffic: HostTraffic,
 }
 
 struct ReadySocket {
     socket: UdpSocket,
     warnings: WarningThrottle,
+    /// Datagrams the socket had no room for since the last [`Host::take_traffic`].
+    would_block: u64,
     #[cfg(test)]
     faults: SocketFaults,
 }
@@ -91,6 +107,7 @@ impl ReadySocket {
         Self {
             socket,
             warnings: WarningThrottle::default(),
+            would_block: 0,
             #[cfg(test)]
             faults: SocketFaults::default(),
         }
@@ -141,7 +158,10 @@ impl enet::Socket for ReadySocket {
     fn send(&mut self, address: SocketAddr, buffer: &[u8]) -> std::io::Result<usize> {
         match self.try_send_to(buffer, address) {
             Ok(sent) => Ok(sent),
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(0),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                self.would_block += 1;
+                Ok(0)
+            }
             Err(error) => {
                 self.lost("send", &error);
                 Ok(0)
@@ -362,7 +382,17 @@ impl Host {
             inner,
             application_global: ApplicationBudget::global(),
             application_peers: HashMap::new(),
+            traffic: HostTraffic::default(),
         })
+    }
+
+    /// The traffic counted since the last call.
+    pub fn take_traffic(&mut self) -> HostTraffic {
+        let would_block = std::mem::take(&mut self.inner.socket_mut().would_block);
+        HostTraffic {
+            would_block,
+            ..std::mem::take(&mut self.traffic)
+        }
     }
 
     pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
@@ -466,6 +496,7 @@ impl Host {
 
     pub async fn send(&mut self, peer: PeerId, packet: Packet) -> std::io::Result<()> {
         let kind = packet_kind(&packet);
+        let sent_bytes = packet.data.len();
         let raw = if packet.flags.is_unthrottled() {
             enet::Packet::new_unthrottled(packet.data.as_ref(), kind)
         } else {
@@ -477,7 +508,10 @@ impl Host {
         if p.state() != enet::PeerState::Connected {
             return Ok(());
         }
-        let _ = p.send(packet.channel, &raw);
+        match p.send(packet.channel, &raw) {
+            Ok(()) => self.count_sent(sent_bytes),
+            Err(_) => self.traffic.rejected += 1,
+        }
         Ok(())
     }
 
@@ -492,6 +526,7 @@ impl Host {
         control: bool,
     ) -> std::io::Result<()> {
         let kind = packet_kind(&packet);
+        let sent_bytes = packet.data.len();
         let p = self
             .inner
             .get_peer_mut(to_enet_peer(peer))
@@ -516,8 +551,19 @@ impl Host {
         } else {
             enet::Packet::new(payload, kind)
         };
+        // A failure is the caller's to count: it is the relay's delivery that failed.
         p.send(packet.channel, &raw)
-            .map_err(|error| std::io::Error::other(format!("application send: {error:?}")))
+            .map_err(|error| std::io::Error::other(format!("application send: {error:?}")))?;
+        self.count_sent(sent_bytes);
+        Ok(())
+    }
+
+    fn count_sent(&mut self, bytes: usize) {
+        self.traffic.sent_bytes = self
+            .traffic
+            .sent_bytes
+            .saturating_add(crate::casts::usize_u64(bytes));
+        self.traffic.sent_packets += 1;
     }
 
     #[cfg(test)]
