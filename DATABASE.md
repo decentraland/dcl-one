@@ -636,7 +636,9 @@ backlog or repeated failure extends retention.
 
 `POST /translate` probes the primary key of `social.translation_cache` for
 the requested hashes in one statement. A positive `TRANSLATE_CACHE_TTL_DAYS`
-makes an older answer a miss immediately, even between cleanup passes. A
+makes an older answer a miss immediately, even between cleanup passes.
+Both reads and cleanup compare age using the PostgreSQL statement clock
+and a signed 32-bit day count. Startup rejects larger settings. A
 successful engine response refreshes the answer and its timestamp together.
 A failed request leaves stale rows ineligible. Zero keeps cached answers
 indefinitely and disables that cleanup handler. Reads and writes still

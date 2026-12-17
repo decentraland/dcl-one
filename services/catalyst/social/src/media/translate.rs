@@ -182,7 +182,7 @@ async fn run(
         backend_label,
         &target,
         &hashes,
-        state.settings.cache_ttl,
+        state.settings.cache_ttl_days,
     )
     .await
     {
@@ -448,6 +448,62 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_failed_refresh_leaves_the_expired_translation_due_for_retry() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let addr = spawn(
+            "/translate",
+            post(move || {
+                let seen = seen.clone();
+                async move {
+                    if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                        (StatusCode::BAD_GATEWAY, Json(json!({ "error": "offline" })))
+                    } else {
+                        (StatusCode::OK, Json(json!({ "translatedText": "fresh" })))
+                    }
+                }
+            }),
+        )
+        .await;
+        let backend = Backend::Http(HttpBackend::new(client(), format!("http://{addr}"), None));
+        let mut settings = Settings::for_tests(BackendKind::Http);
+        settings.cache_ttl_days = Some(1);
+        let app = router(Arc::new(MediaState::with_backend(
+            pool.clone(),
+            settings,
+            backend,
+        )));
+        let text = uuid::Uuid::new_v4().simple().to_string();
+        let hash = cache::hash_text(&text);
+        sqlx::query(
+            "INSERT INTO social.translation_cache \
+             (backend, target_lang, text_sha256, translated_text, created_at) \
+             VALUES ('http', 'en', $1, 'stale', timezone('UTC', now()) - interval '2 days')",
+        )
+        .bind(&hash)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let request = json!({ "q": text, "target": "en" });
+        let (status, _) = post_json(&app, request.clone()).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        for _ in 0..2 {
+            let (status, body) = post_json(&app, request.clone()).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["translatedText"], "fresh");
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+        }
+        sqlx::query("DELETE FROM social.translation_cache WHERE backend='http' AND target_lang='en' AND text_sha256=$1")
+            .bind(hash)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
     /// The contract the cache exists for: a second request with the same
     /// texts never reaches the engine, and a batch mixing hits and misses
     /// sends only the misses (deduplicated) while answering in input order.
@@ -490,7 +546,7 @@ mod tests {
         .await;
         let backend = Backend::Http(HttpBackend::new(client(), format!("http://{addr}"), None));
         let mut settings = Settings::for_tests(BackendKind::Http);
-        settings.cache_ttl = Some(std::time::Duration::from_secs(86_400));
+        settings.cache_ttl_days = Some(1);
         let state = Arc::new(MediaState::with_backend(pool.clone(), settings, backend));
         let jobs = crate::jobs::Jobs::new();
         state.spawn_jobs(&jobs);

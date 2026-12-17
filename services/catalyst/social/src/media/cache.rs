@@ -3,9 +3,6 @@
 //! primary key, written with one `UNNEST` upsert for the misses, pruned in
 //! bounded batches when a TTL is configured.
 
-use std::time::Duration;
-
-use chrono::NaiveDateTime;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
@@ -28,7 +25,7 @@ pub async fn fetch(
     backend: &str,
     target: &str,
     hashes: &[Vec<u8>],
-    ttl: Option<Duration>,
+    ttl_days: Option<i32>,
 ) -> Result<Vec<CachedRow>, sqlx::Error> {
     if hashes.is_empty() {
         return Ok(Vec::new());
@@ -37,13 +34,13 @@ pub async fn fetch(
         "SELECT text_sha256, translated_text, detected_language, detected_confidence \
          FROM social.translation_cache \
          WHERE backend = $1 AND target_lang = $2 AND text_sha256 = ANY($3) \
-           AND ($4::bigint IS NULL OR \
-                extract(epoch FROM timezone('UTC', statement_timestamp()) - created_at) <= $4)",
+           AND ($4::integer IS NULL OR \
+                timezone('UTC', statement_timestamp()) - created_at <= make_interval(days => $4))",
     )
     .bind(backend)
     .bind(target)
     .bind(hashes)
-    .bind(ttl.map(|age| i64::try_from(age.as_secs()).unwrap_or(i64::MAX)))
+    .bind(ttl_days)
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -105,20 +102,14 @@ pub const PRUNE_BATCH: i64 = 1000;
 /// Statements per pass, so a huge backlog is drained over passes, never in one.
 const PRUNE_MAX_BATCHES: usize = 200;
 
-/// Deletes rows whose `created_at` is older than `now - ttl`, [`PRUNE_BATCH`]
-/// at a time, until a batch comes back short, the batch cap is reached or the
-/// job is cancelled. The cutoff is a bind: the cache table has no time index
-/// (the prune is a rare sequential pass over a cache),
-/// so this is a measured candidate, not an indexed due set.
+/// Use the database clock and the same age comparison as fetch. Comparing
+/// elapsed intervals avoids subtracting a large TTL from a timestamp.
+/// Pruning limits deletions per batch and can scan the entire cache.
 pub async fn prune_older_than(
     pool: &PgPool,
-    now: NaiveDateTime,
-    ttl: Duration,
+    ttl_days: i32,
     ctx: &JobContext,
 ) -> anyhow::Result<u64> {
-    let Some(cutoff) = now.checked_sub_signed(chrono::Duration::from_std(ttl)?) else {
-        return Ok(0);
-    };
     let mut total = 0u64;
     for _ in 0..PRUNE_MAX_BATCHES {
         if ctx.is_cancelled() {
@@ -126,11 +117,13 @@ pub async fn prune_older_than(
         }
         let deleted = sqlx::query(
             "WITH victims AS (\
-               SELECT ctid FROM social.translation_cache WHERE created_at < $1 LIMIT $2 FOR UPDATE SKIP LOCKED\
+               SELECT ctid FROM social.translation_cache \
+               WHERE timezone('UTC', statement_timestamp()) - created_at > make_interval(days => $1) \
+               LIMIT $2 FOR UPDATE SKIP LOCKED\
              ) \
-             DELETE FROM social.translation_cache t USING victims WHERE t.ctid = victims.ctid AND t.created_at < $1",
+             DELETE FROM social.translation_cache t USING victims WHERE t.ctid = victims.ctid",
         )
-        .bind(cutoff)
+        .bind(ttl_days)
         .bind(PRUNE_BATCH)
         .execute(pool)
         .await?
@@ -145,6 +138,8 @@ pub async fn prune_older_than(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     fn item(text: &str) -> TranslatedItem {
@@ -176,9 +171,7 @@ mod tests {
         );
     }
 
-    /// Store, fetch back, upsert over the same key, and a prune with the
-    /// current time as a bind that removes the aged row and keeps the fresh
-    /// one; rows are scoped by a uuid engine label and deleted at the end.
+    /// Pruning skips locked entries and removes only stale rows on retry.
     #[tokio::test]
     async fn store_fetch_upsert_and_prune_on_the_scratch_database() {
         let Some(pool) = crate::db::scratch::pool(2).await else {
@@ -246,8 +239,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(stale.len(), 1, "without a TTL old translations remain hits");
-        let now = chrono::Utc::now().naive_utc();
-        let ttl = Duration::from_secs(30 * 86_400);
+        let ttl_days = 30;
         let ctx = ctx().await;
         let mut lock = pool.begin().await.unwrap();
         sqlx::query(
@@ -261,13 +253,13 @@ mod tests {
         .unwrap();
         tokio::time::timeout(
             Duration::from_secs(5),
-            prune_older_than(&pool, now, ttl, &ctx),
+            prune_older_than(&pool, ttl_days, &ctx),
         )
         .await
         .expect("a refresh in progress must not block cleanup")
         .unwrap();
         lock.rollback().await.unwrap();
-        let deleted = prune_older_than(&pool, now, ttl, &ctx).await.unwrap();
+        let deleted = prune_older_than(&pool, ttl_days, &ctx).await.unwrap();
         assert!(deleted >= 1, "the aged row is pruned ({deleted})");
         let left: Vec<CachedRow> = fetch(&pool, &backend, "es", &[a.clone(), b.clone()], None)
             .await

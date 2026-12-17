@@ -582,7 +582,7 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     .await
     .unwrap_or_else(|_| {
         panic!(
-            "standby PID {successor} failed to advance both fences past {generations:?}, \
+            "standby PID {successor} failed to advance all fences past {generations:?}, \
              last (PID, generations) was {last:?}"
         )
     });
