@@ -29,7 +29,13 @@ function findMainFile(contents: Record<string, Blob>): string {
 
 // WearablePreview diffs its options with deep-equal, which sees every Blob as equal to any other, so a
 // reused iframe only notices a new model when the wrapper carries a distinct `id`.
-export function toWearableWithBlobs(contents: Record<string, Blob>, id = 'preview-item'): WearableWithBlobs {
+export function toWearableWithBlobs(
+  contents: Record<string, Blob>,
+  id = 'preview-item',
+  { useVertexColor = false }: { useVertexColor?: boolean } = {}
+): WearableWithBlobs {
+  // Spread in below: this @dcl/schemas type has no `useVertexColor`.
+  const flags = { blockVrmExport: false, outlineCompatible: true, useVertexColor }
   return {
     id,
     name: '',
@@ -52,8 +58,7 @@ export function toWearableWithBlobs(contents: Record<string, Blob>, id = 'previe
           overrideReplaces: []
         }
       ],
-      blockVrmExport: false,
-      outlineCompatible: true
+      ...flags
     }
   }
 }

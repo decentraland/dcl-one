@@ -26,7 +26,7 @@ import { useEthereumFunding } from "../../mana/useEthereumFunding";
 import { oneAtATime, TurnTakenError } from "../ethereum/lock";
 import { useEthereumPurchase, type EthereumPurchaseEnv, type EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import type { EthereumPurchase } from "../ethereum/venue";
-import { createBidTrade, postTrade, type TradeCreation } from "../lib/trades";
+import { createBidTrade, fetchTrade, postTrade, type TradeCreation } from "../lib/trades";
 import { dateInputMs, dateInputValue } from "../pages/tokenActionUi";
 import { DEFAULT_ETHEREUM_BID_DAYS } from "../purchase/bids";
 import { OfferRefusedError, OfferStoppedError, sendAgain, sendEthereumOffer, type EthereumOfferEnd } from "../purchase/ethereumOffer";
@@ -209,13 +209,17 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
       turn: oneAtATime,
       closed: signal,
       trade,
-      isOut: async () => (await qc.fetchQuery({ ...mineRead, staleTime: 0 })).total > 0,
+      held: async () => {
+        const [own] = (await qc.fetchQuery({ ...mineRead, staleTime: 0 })).results;
+        if (!own) return "none";
+        return own.tradeId && (await fetchTrade(own.tradeId)).signature === trade.signature ? "this" : "another";
+      },
       // The request is signed before it goes: closed by then, it doesn't.
       post: (signed) => postTrade(signed, { review: { live: () => !signal.aborted } }),
     }).then(finish, (error: unknown) => {
       if (closed.current!.signal.aborted) return;
-      // Only the node's refusal of this very offer says that it isn't out.
-      if (error instanceof OfferRefusedError) return setStage({ kind: "form", error: failureText(error) });
+      // Only the node's refusal of this very offer, or another one in its place, says that it isn't out.
+      if (error instanceof OfferRefusedError || error instanceof OfferStoppedError) return setStage({ kind: "form", error: failureText(error) });
       setStage({ kind: "unsure", trade, error: error instanceof TurnTakenError ? error.message : "We couldn't check, so it may still be out. Try again in a moment." });
     });
   };

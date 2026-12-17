@@ -13,7 +13,9 @@ import type { ShopClient } from "@shop/api/shop";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { chainLabel, gasTokenSymbol } from "@shop/model/chain";
 import { reasonText } from "@shop/payment/copy";
+import { REMOTE_FLAG, useRemoteFlag } from "@dcl/one-ui/apps/shop/remote-flags";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { useEthereumByEmail } from "../market/ethereum/capability";
 import {
   fetchLandNfts,
   fetchOwnedLand,
@@ -48,14 +50,19 @@ export type LandsPageProps = {
   loadTiles?: (signal: AbortSignal) => Promise<TilesResult>;
 };
 
-export function LandWalletNotice() {
+export function LandWalletNotice({ rentals }: { rentals: boolean }) {
   const { session, host } = useShopWallet();
-  if (session.kind === "web3") return null;
+  // An email account that may pay on Ethereum buys LAND too, and a visitor may sign in as one: the purchase says what it takes.
+  // Renting still needs a wallet, so whoever is looking at rentals is told.
+  const byEmail = useEthereumByEmail();
+  const switchedOn = useRemoteFlag(REMOTE_FLAG.ethereumByEmail);
+  const buys = byEmail || (switchedOn && session.kind === "signedOut");
+  if (session.kind === "web3" || (buys && !rentals)) return null;
   const chainId = landChainId();
   return (
     <div className="shop-land-note shop-land-note--warn shop-lb-note" role="note">
       <p>
-        {reasonText("landOrRental")} Buying or renting LAND needs a web3 wallet holding MANA on {chainLabel(chainId)}, and some{" "}
+        {reasonText("landOrRental")} {buys ? "Renting" : "Buying or renting"} LAND needs a web3 wallet holding MANA on {chainLabel(chainId)}, and some{" "}
         {gasTokenSymbol(chainId)} there to pay the network fee.
       </p>
       {session.kind === "signedOut" ? (
@@ -364,7 +371,7 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
             </p>
           ) : null}
         </section>
-        <LandWalletNotice />
+        <LandWalletNotice rentals={params.get("onlyOnRent") === "true"} />
       </div>
     );
   }
@@ -382,7 +389,7 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
             </Button>
           </div>
           <ShopLandFilters filters={filters} onChange={(patch, how) => update(patch, {}, how)} rentalPeriods={RENTAL_PERIODS} />
-          {wide ? <LandWalletNotice /> : null}
+          {wide ? <LandWalletNotice rentals={params.get("onlyOnRent") === "true"} /> : null}
         </div>
         <section className="shop-lb__main" aria-label="LAND results" aria-busy={listing.status === "loading"}>
           <LandManaNotice className="shop-lb-mananote" />
@@ -423,7 +430,7 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
               </div>
             }
           />
-          {wide ? null : <LandWalletNotice />}
+          {wide ? null : <LandWalletNotice rentals={params.get("onlyOnRent") === "true"} />}
           {listing.status === "loading" && !listing.data ? (
             <ul className="shop-lb-grid" aria-hidden="true">
               {Array.from({ length: 12 }, (_, i) => (

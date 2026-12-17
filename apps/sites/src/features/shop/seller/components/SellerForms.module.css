@@ -147,7 +147,7 @@ label.importItem {
   }
 }
 
-/* The panel's way into the import dialog: what there is to move, then the button. */
+/* What an earlier import left for its creator to check, over the panel. */
 .unlisted {
   margin-bottom: var(--dcl-space-16);
 }
@@ -163,6 +163,7 @@ label.importItem {
   }
 }
 
+/* The panel's way into the import dialog: what there is to move, then the button. */
 .launcher {
   display: flex;
   flex-wrap: wrap;

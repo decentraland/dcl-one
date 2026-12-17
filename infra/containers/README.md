@@ -10,6 +10,7 @@ are external. Explorer images: pipeline.
 | `image-sites-polygon-credits` (`foundation-sites-polygon-credits:nix`) | `sites-server`, its Shop settling credits on Polygon through dcl-one's own CreditsManager | `/data` |
 | `image-gateway` (`foundation-gateway:nix`) | `gateway` (8080) | `/tmp` |
 | `image-profile-images` (`foundation-profile-images:nix`, in `legacyPackages`) | `catalyst profile-images`; `avatar_render` under lavapipe | `/data` (`serve`'s blobs), `/tmp`; PostgreSQL |
+| `image-wearable-validator` (`foundation-wearable-validator:nix`, in `legacyPackages`) | the wearable validator job and `item_render` under lavapipe | `/tmp`; the node's builder API and root |
 | `image-multiplayer` (`foundation-multiplayer:nix`) | `catalyst-multiplayer`: the scene pod controller and its mint endpoint (5213, `/metrics` on 5009) | none |
 | `services/catalyst/scene-supervisor/Dockerfile` | `catalyst-scene-supervisor` (9090), the scene pod's sidecar | `/run/scene-control`, `/run/scene-supervisor` |
 | `image-scene-insights` (`foundation-scene-insights:nix`) | `catalyst-scene-insights`: the creator read API over the scene telemetry store (5000; `/health/live`, `/health/ready` on 5001) | none |
@@ -155,6 +156,19 @@ are external. Explorer images: pipeline.
   On a stop signal the worker lets its renderer finish for 20 s and then gives its jobs back, so
   allow it at least 30 s before it is killed (scaling in included): a killed worker's jobs wait for their
   leases, the renderer's time limit plus a minute.
+- The wearable validator runs from its own image (`.#image-wearable-validator`,
+  `infra/containers/wearable-validator.nix`): the job (`infra/packages/wearable-validator.nix`, Node 24 with the job,
+  its rule book and their production dependencies) and the Explorer's `item_render` from the same renderer build as
+  the profile-images image (its `item` output, so neither image carries the other's renderer), under lavapipe. Its entrypoint is `tini` and its command `wearable-validator-job`;
+  `/bin/wearable-validator-self-test` checks a deployed container (services/wearable-validator/docs/deployment.md).
+  The job runs as root so it can start `item_render` as the image's unprivileged account (`ITEM_RENDER_USER`,
+  1000:1000), which parses creators' files and cannot read the job's secrets; its home, downloads and Mesa shader
+  cache are under `/tmp`, so it runs with a read-only root and a writable `/tmp`. Set `LP_NUM_THREADS` (4 by default)
+  to the container's CPU limit as for the profile-images image. `profile-images-images.yml` builds it in a job of its own
+  after that image, for linux/arm64, runs the self-test's render part in it (a fixture hat drawn on its own for both
+  body shapes, no secrets) and publishes it to `QUAY_WEARABLE_VALIDATOR_REPOSITORY` when that variable is set; its
+  failure neither holds nor fails the profile-images image. Pair it
+  with the APIs image of the same commit: the job speaks the builder's validator routes.
 - The APIs image carries `cast-bot` (`.#cast-bot`, `infra/packages/cast-bot.nix`), the LiveKit
   participant `serve` starts once per Cast presentation, and sets `CAST_BOT_BIN` to it, so
   `POST /cast-presenter-service/presentations` does not answer 503

@@ -17,6 +17,12 @@ const SESSION_FAULTS: CounterFamily<1> = CounterFamily::new(
     None,
     &["reason"],
 );
+const CACHE_FALLBACKS: CounterFamily<0> = CounterFamily::new(
+    "dcl_shared_cache_fallback_batches_total",
+    "Failed shared cache batches that requested independent reader checks.",
+    None,
+    &[],
+);
 const RUNS: CounterFamily<2> = CounterFamily::new(
     "dcl_job_runs_total",
     "Periodic job passes by outcome.",
@@ -53,12 +59,17 @@ const FAILURE: GaugeFamily<1> = GaugeFamily::new(
 pub const FAMILIES: &[Descriptor] = &[
     LEASES.descriptor,
     SESSION_FAULTS.descriptor,
+    CACHE_FALLBACKS.descriptor,
     RUNS.descriptor,
     DURATION.descriptor,
     ACTIVE.descriptor,
     SUCCESS.descriptor,
     FAILURE.descriptor,
 ];
+
+pub(super) fn cache_fallback() {
+    CACHE_FALLBACKS.handle([]).increment(1);
+}
 
 /// `reason`: `backend_changed` or `lock_missing`.
 pub(super) fn session_fault(reason: &'static str) {

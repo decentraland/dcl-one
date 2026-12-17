@@ -6,7 +6,7 @@
 //! [`super::Denylist`] is its projection: loaded at boot
 //! ([`ContentState::load_denylist`]), replaced after every console edit
 //! (in the edit's transaction's wake, [`add`]/[`remove`]) and by the
-//! `content-denylist-reload` job every [`RELOAD_INTERVAL`] (the freshness
+//! `content-denylist-reload` observer on a wake and every [`RELOAD_INTERVAL`] (the freshness
 //! budget for an edit made outside this process, `psql` or a second node on
 //! the same database). Public metadata reads consult the projection;
 //! blob reads and redirects use the shared SQL authority. The active-entity
@@ -362,6 +362,9 @@ async fn import(
         .collect();
     catalyst_shared::audit::record_all(&mut *tx, &entries).await?;
     tx.commit().await?;
+    if !added.is_empty() {
+        crate::jobs::notify(pool, "content-denylist-reload").await;
+    }
     Ok(FileImport {
         lines: file.lines,
         blank: file.blank,
@@ -814,15 +817,23 @@ impl ContentState {
     /// freshness budget). A failed pass keeps the previous projection.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         let state = self.clone();
-        jobs.spawn_periodic(
+        jobs.watch_cache_with_progress(
+            &self.pool,
             "content-denylist-reload",
-            PeriodicCfg::every(RELOAD_INTERVAL).after_first_interval(),
-            move |ctx| {
+            crate::shared::cache::CONTENT_DENYLIST_REVISION,
+            RELOAD_INTERVAL,
+            move |seen: Option<i64>| {
                 let state = state.clone();
                 async move {
-                    let n = state.load_denylist().await?;
-                    ctx.progress(format!("{n} operator ids"));
-                    Ok(())
+                    tokio::time::timeout(RELOAD_INTERVAL, async {
+                        let installed = *state.denylist.operator_reload.lock().await;
+                        let n = match installed {
+                            Some((revision, count)) if seen == Some(revision) => count,
+                            _ => state.load_denylist().await?,
+                        };
+                        Ok(Some(format!("{n} operator ids")))
+                    })
+                    .await?
                 }
             },
         );

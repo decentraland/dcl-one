@@ -389,7 +389,7 @@ describe('when the startup lobby opens the recent Places grid', () => {
   })
 
   it('should attribute direct travel to the lobby section without recording a detail open', async () => {
-    await userEvent.click(screen.getByRole('tab', { name: 'Recent' }))
+    await userEvent.click(within(screen.getByRole('group', { name: 'Places sections' })).getByRole('button', { name: 'Recent' }))
     await userEvent.click(await screen.findByRole('button', { name: 'Jump in to Plaza' }))
     expect(teleport).toHaveBeenCalledOnce()
     expect(closeLobbyPlaces).toHaveBeenCalledOnce()

@@ -420,6 +420,7 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
             .env("JOBS_FIRST_PASS_NOW", "true")
             .env("NATS_URL", &nats_url)
             .env("ARCHIPELAGO_CONTROL_V4_AUDIENCE", "jobs-standby-fixture")
+            .env("TRANSLATE_CACHE_TTL_DAYS", "1")
             .env("LIVEKIT_HOST", "http://127.0.0.1:1")
             .env("LIVEKIT_LIVE_PARTICIPANTS_API_URL", "http://127.0.0.1:1")
             .env("LIVEKIT_API_KEY", "jobs-standby-fixture")
@@ -433,8 +434,17 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     };
     // SQL-only jobs that no cleanup standby list names and whose pass cannot
     // fail in this fixture, so their lease stays where it was first taken.
-    let jobs = ["fleet-rate-limit-sweep", "storage-staging-sweep"];
-    // The backend holding both leases, and their generations in job name order.
+    // Each expiry handler must still move under its own lease alongside
+    // the independent storage sweep.
+    let jobs = [
+        "fleet-rate-limit-sweep",
+        "friendship-mutation-limit-expiry",
+        "community-compliance-cache",
+        "comms-secret-attempts-sweep",
+        "translation-cache-prune",
+        "storage-staging-sweep",
+    ];
+    // The backend holding all leases, and their generations in job name order.
     let holder = || async {
         sqlx::query_as::<_, (i32, Vec<i64>)>(
             "SELECT l.pid, array_agg(f.generation ORDER BY f.name) FROM pg_locks l
@@ -572,7 +582,7 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     .await
     .unwrap_or_else(|_| {
         panic!(
-            "standby PID {successor} failed to advance both fences past {generations:?}, \
+            "standby PID {successor} failed to advance all fences past {generations:?}, \
              last (PID, generations) was {last:?}"
         )
     });

@@ -40,6 +40,7 @@ export interface EventsData {
 }
 
 type Pending = { request: number; timer: ReturnType<typeof setTimeout> | null }
+type Reminder = { event: EventData; confirmed: boolean; wanted: boolean; sent: boolean | null; timer: ReturnType<typeof setTimeout> | null }
 
 export function useEventsData(driverRef: React.RefObject<LoginDriver | null>, onReminderSet?: (event: EventData) => void): EventsData & { onMessage: (msg: SceneToPage) => void } {
   const [store, dispatch] = useReducer(eventsReducer, undefined, emptyEventsStore)
@@ -48,10 +49,10 @@ export function useEventsData(driverRef: React.RefObject<LoginDriver | null>, on
   const waiting = useRef<Partial<Record<EventsQuery, Pending>>>({})
   // the calendar's error is on screen until its next read: a carousel arriving now would move its Retry
   const rangeFailed = useRef(false)
-  // a reminder in flight outlives the page that sent it, which can drop its event from the store
-  const reminderTimers = useRef(new Map<string, { timer: ReturnType<typeof setTimeout>; event: EventData }>())
-  // reminders that ran out of time: the service may still confirm them
-  const reminderLate = useRef(new Map<string, EventData>())
+  // One record per event whose reminder the player changed: it outlives the page that sent it, which can drop
+  // its event from the store. The card shows `wanted` at once; `confirmed` is what the service last said;
+  // `sent` is the answer awaited, while a request is out.
+  const reminders = useRef(new Map<string, Reminder>())
   const onReminderSetRef = useRef(onReminderSet)
   onReminderSetRef.current = onReminderSet
 
@@ -103,39 +104,69 @@ export function useEventsData(driverRef: React.RefObject<LoginDriver | null>, on
   const loadDay = useCallback((day: Date): void => read('day', dayRange(day)), [read])
   const loadLobby = useCallback((): void => read('lobby', {}), [read])
 
-  const settleReminder = useCallback((eventId: string, attending: boolean, failed: boolean, timedOut = false): void => {
-    const sent = reminderTimers.current.get(eventId)
-    let event: EventData
-    if (sent == null) {
-      // the answer to a reminder that timed out: its error has shown, a success still applies
-      const late = reminderLate.current.get(eventId)
-      reminderLate.current.delete(eventId)
-      if (late == null || failed) return
-      event = late
-    } else {
-      clearTimeout(sent.timer)
-      reminderTimers.current.delete(eventId)
-      if (timedOut) reminderLate.current.set(eventId, sent.event)
-      event = sent.event
-    }
-    const before = storeRef.current.byId[eventId] ?? event
-    dispatch({ type: 'attendingDone', eventId, attending, failed })
-    if (failed) showToast(REMINDER_ERROR, { tone: 'error' })
-    else onReminderSetRef.current?.({ ...before, attending })
-  }, [])
+  // the request's timeout settles it through the latest settleReminder, declared below
+  const settleRef = useRef<(eventId: string, attending: boolean, failed: boolean, timedOut?: boolean) => void>(() => undefined)
+  const sendReminder = useCallback(
+    (reminder: Reminder): void => {
+      const { event, wanted } = reminder
+      reminder.sent = wanted
+      reminder.timer = setTimeout(() => settleRef.current(event.id, wanted, true, true), EVENTS_REPLY_TIMEOUT_MS)
+      dispatch({ type: 'attendingSent', eventId: event.id })
+      driverRef.current?.send({ kind: 'setEventAttending', eventId: event.id, attending: wanted })
+    },
+    [driverRef]
+  )
 
+  // The service's answer. A failure (or no answer in time) puts the reminder back to what the service last
+  // confirmed; a success becomes the confirmed state, and sends again when the player changed it meanwhile.
+  // An answer to a request that already ran out of time still counts when it confirms.
+  const settleReminder = useCallback((eventId: string, attending: boolean, failed: boolean, timedOut = false): void => {
+    const reminder = reminders.current.get(eventId)
+    if (reminder == null) return
+    const late = reminder.sent == null
+    if (late) {
+      if (failed) return
+      reminder.confirmed = attending
+      reminder.wanted = attending
+      dispatch({ type: 'attendingShown', eventId, attending })
+      onReminderSetRef.current?.({ ...(storeRef.current.byId[eventId] ?? reminder.event), attending })
+      reminders.current.delete(eventId)
+      return
+    }
+    if (reminder.timer != null) clearTimeout(reminder.timer)
+    reminder.timer = null
+    reminder.sent = null
+    dispatch({ type: 'attendingDone', eventId })
+    if (failed) {
+      reminder.wanted = reminder.confirmed
+      dispatch({ type: 'attendingShown', eventId, attending: reminder.confirmed })
+      showToast(REMINDER_ERROR, { tone: 'error' })
+      // a request that ran out of time may still be confirmed: keep its record for that answer
+      if (!timedOut) reminders.current.delete(eventId)
+      return
+    }
+    reminder.confirmed = attending
+    onReminderSetRef.current?.({ ...(storeRef.current.byId[eventId] ?? reminder.event), attending })
+    if (reminder.wanted !== attending) sendReminder(reminder)
+    else reminders.current.delete(eventId)
+  }, [sendReminder])
+  settleRef.current = settleReminder
+
+  // Shows the change at once; one request is out per event at a time, and a change made while it is out is
+  // sent when it settles.
   const setAttending = useCallback(
     (event: EventData, attending: boolean): void => {
-      if (reminderTimers.current.has(event.id)) return
-      reminderLate.current.delete(event.id)
-      reminderTimers.current.set(event.id, {
-        timer: setTimeout(() => settleReminder(event.id, attending, true, true), EVENTS_REPLY_TIMEOUT_MS),
-        event
-      })
-      dispatch({ type: 'attendingSent', eventId: event.id })
-      driverRef.current?.send({ kind: 'setEventAttending', eventId: event.id, attending })
+      // a record with nothing out is one kept for a late answer: the change starts again from what is shown
+      let reminder = reminders.current.get(event.id)
+      if (reminder == null || reminder.sent == null) {
+        reminder = { event, confirmed: event.attending === true, wanted: attending, sent: null, timer: null }
+        reminders.current.set(event.id, reminder)
+      }
+      reminder.wanted = attending
+      dispatch({ type: 'attendingShown', eventId: event.id, attending })
+      if (reminder.sent == null) sendReminder(reminder)
     },
-    [driverRef, settleReminder]
+    [sendReminder]
   )
 
   const readPlaces = useCallback(
@@ -161,9 +192,8 @@ export function useEventsData(driverRef: React.RefObject<LoginDriver | null>, on
   }, [stop])
   const dispose = useCallback((): void => {
     for (const query of Object.keys(waiting.current) as EventsQuery[]) stop(query)
-    reminderTimers.current.forEach(({ timer }) => clearTimeout(timer))
-    reminderTimers.current.clear()
-    reminderLate.current.clear()
+    reminders.current.forEach(({ timer }) => timer != null && clearTimeout(timer))
+    reminders.current.clear()
     rangeFailed.current = false
   }, [stop])
   const resetAll = useCallback((): void => {

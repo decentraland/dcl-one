@@ -689,8 +689,8 @@ def runtime_env(config, refuse_exposed_relayer=True):
             'EVENTS_FEATURE_FLAGS_URL': 'https://feature-flags.decentraland.org',
             'EXPLORER_REGISTRY_SOURCE_URL': 'https://asset-bundle-registry.decentraland.org',
             'ABGEN_UPSTREAM_AB_CDN': 'https://ab-cdn.decentraland.org',
-            # The satellite map's KTX2 tiles, served as JPEG at /satellite-maps (the web Shop's LAND map).
-            'SATELLITE_MAPS_UPSTREAM_URL': 'https://abgen-cdn.decentraland.org/SatelliteMaps',
+            # The dcl-dev satellite map's KTX2 tiles, served as JPEG for the HUD and Shop's LAND map.
+            'SATELLITE_MAPS_UPSTREAM_URL': 'https://abgen-cdn.decentraland.org/dcl-dev/SatelliteMaps',
             # Temporary: imposter tiles read through from the community CDN until the node bakes
             # its own (decentraland/dcl-one#1711).
             'BVIMPOSTERS_UPSTREAM_URL': 'https://bevy-imposters.dclregenesislabs.xyz',
@@ -737,6 +737,10 @@ def runtime_env(config, refuse_exposed_relayer=True):
         })
     if config['profile'] == 'testnet':
         env.update(testnet_env(config, refuse_exposed_relayer))
+    if config.get('collections_index') and config['profile'] in ('mirror', 'testnet'):
+        # The builder then reads Polygon chain changes within seconds, as under the mirror posture, instead of
+        # from the collections mirror's 5-minute passes. Opt-in: the first walk takes hours.
+        env.update(MARKETPLACE_COLLECTIONS_INDEX_ENABLED='true', MARKETPLACE_COLLECTIONS_INDEX_OWNS='matic')
     return env
 
 
@@ -767,7 +771,6 @@ def testnet_env(config, refuse_exposed_relayer=True):
         # COLLECTIONS_CHAIN_ID also keys the chain the relay verifies signatures and collections on.
         'COLLECTIONS_CHAIN_ID': '80002',
         'CONTRACT_ADDRESSES_CHAIN_KEY': 'amoy',
-        'TRANSACTIONS_UPSTREAM_URL': 'https://transactions-api.decentraland.zone',
         # Cancels and executions on chain close local trades: the trade-events index on the testnets,
         # through TRADE_RPC_URLS' 80002 and 11155111 entries (it checks each endpoint's eth_chainId).
         'MARKETPLACE_TRADE_EVENTS_INDEX_ENABLED': 'true',
@@ -854,7 +857,10 @@ def relayer_env(config, refuse_exposed_relayer=True):
     it (refuse_an_exposed_relayer), unless the caller only reads the environment."""
     key = relayer_key()
     if key is None:
-        return {'CONTRACT_ADDRESSES_URL': PUBLISHED_CONTRACT_ADDRESSES_URL}
+        return {
+            'CONTRACT_ADDRESSES_URL': PUBLISHED_CONTRACT_ADDRESSES_URL,
+            'TRANSACTIONS_UPSTREAM_URL': 'https://transactions-api.decentraland.zone',
+        }
     if refuse_exposed_relayer:
         refuse_an_exposed_relayer(config, lambda: key)
     if key.stat().st_mode & 0o077:
