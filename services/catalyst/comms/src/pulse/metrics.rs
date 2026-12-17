@@ -8,6 +8,7 @@ mod declarations;
 pub use declarations::FAMILIES;
 pub mod labels;
 pub mod lifecycle;
+pub mod tally;
 
 use dcl_metrics::Descriptor;
 
@@ -18,7 +19,47 @@ pub const FAMILY_SETS: &[&[Descriptor]] = &[FAMILIES, lifecycle::FAMILIES];
 /// Makes every labelled series render at zero from process start; call once at startup.
 pub fn register_all_series() {
     register_resync_seq_gap_series();
+    register_handshake_series();
     lifecycle::register_series();
+}
+
+/// Handshake outcomes that record a connection's admission or refusal, each recorded once.
+pub(crate) const NEW_HANDSHAKE_OUTCOMES: [&str; 9] = [
+    "player_accepted",
+    "listener_accepted",
+    "verify_failed",
+    "replay_forgotten",
+    "replay_future_dated",
+    "attempts_exceeded",
+    "replay_capacity",
+    "replay_storage",
+    "listener_build_failed",
+];
+
+/// Every other outcome the handshake path records, all under the `legacy` protocol. The grant
+/// outcomes are the labels of `listener_grant::GrantError`.
+const HANDSHAKE_OUTCOMES: [&str; 15] = [
+    "player_attempt",
+    "listener_attempt",
+    "replay_source_quota",
+    "replay_whitelisted_quota",
+    "replay_wallet_quota",
+    "listener_not_allowed",
+    "grant_out_of_scope",
+    "grant_overlap_over_area",
+    "grant_session_expired",
+    "held_packets_overflow",
+    "grant_malformed",
+    "grant_signature",
+    "grant_signer",
+    "grant_expired",
+    "grant_session",
+];
+
+fn register_handshake_series() {
+    for outcome in NEW_HANDSHAKE_OUTCOMES.into_iter().chain(HANDSHAKE_OUTCOMES) {
+        let _ = counter!(HANDSHAKES, "protocol" => "legacy", "outcome" => outcome);
+    }
 }
 
 use std::{net::SocketAddr, time::Duration};
@@ -302,6 +343,24 @@ pub fn resync_seq_gap(outcome: &'static str, latest_seq: u32, last_known_seq: u3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_grant_outcome_is_registered() {
+        use crate::pulse::listener_grant::GrantError;
+        for error in [
+            GrantError::Malformed,
+            GrantError::Signature,
+            GrantError::Signer,
+            GrantError::Expired,
+            GrantError::Session,
+        ] {
+            assert!(
+                HANDSHAKE_OUTCOMES.contains(&error.label()),
+                "{} is recorded but not registered",
+                error.label()
+            );
+        }
+    }
 
     #[test]
     fn the_connection_gauge_renders_at_zero_before_any_connection() {

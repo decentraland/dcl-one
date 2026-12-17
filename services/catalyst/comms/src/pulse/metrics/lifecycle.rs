@@ -1,14 +1,169 @@
-//! Connection lifecycle metrics: why the server ended connections, and how many are open.
+//! Connection lifecycle and hardening metrics: why the server ended connections, how many are
+//! open, and which messages and packets it dropped.
 
 use dcl_metrics::{Descriptor, Unit, counter, gauge};
 
+use std::sync::atomic::Ordering;
+
 use super::labels::Transport;
+use super::tally::Tally;
 use crate::pulse::hardening::DisconnectReason;
+use crate::pulse::transport::webtransport::WtMetrics;
 
 const DISCONNECTS: &str = "pulse_disconnects_total";
 const CONNECTIONS_OPENED: &str = "pulse_connections_opened_total";
 const CONNECTIONS_CLOSED: &str = "pulse_connections_closed_total";
 const CONNECTIONS: &str = "pulse_connections";
+const IGNORED: &str = "pulse_messages_ignored_total";
+const CORRUPTED: &str = "pulse_corrupted_packets_total";
+const WT_DROPS: &str = "pulse_webtransport_drops_total";
+
+/// Why a message from a connected peer was dropped without a reply or a disconnect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IgnoredReason {
+    Unauthenticated,
+    PendingDisconnect,
+    RelayNotEnabled,
+    NotPendingAuth,
+    AlreadyAuthenticated,
+    WrongChannel,
+    SceneContentRate,
+    AvatarNotAdmitted,
+    EmptyMessage,
+}
+
+impl IgnoredReason {
+    pub const ALL: [IgnoredReason; 9] = [
+        IgnoredReason::Unauthenticated,
+        IgnoredReason::PendingDisconnect,
+        IgnoredReason::RelayNotEnabled,
+        IgnoredReason::NotPendingAuth,
+        IgnoredReason::AlreadyAuthenticated,
+        IgnoredReason::WrongChannel,
+        IgnoredReason::SceneContentRate,
+        IgnoredReason::AvatarNotAdmitted,
+        IgnoredReason::EmptyMessage,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            IgnoredReason::Unauthenticated => "unauthenticated",
+            IgnoredReason::PendingDisconnect => "pending_disconnect",
+            IgnoredReason::RelayNotEnabled => "relay_not_enabled",
+            IgnoredReason::NotPendingAuth => "not_pending_auth",
+            IgnoredReason::AlreadyAuthenticated => "already_authenticated",
+            IgnoredReason::WrongChannel => "wrong_channel",
+            IgnoredReason::SceneContentRate => "scene_content_rate",
+            IgnoredReason::AvatarNotAdmitted => "avatar_not_admitted",
+            IgnoredReason::EmptyMessage => "empty_message",
+        }
+    }
+
+    /// Position in [`IgnoredReason::ALL`].
+    fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|reason| *reason == self)
+            .expect("every reason is listed in ALL")
+    }
+}
+
+/// What the WebTransport host dropped before the server saw it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WtDrop {
+    DatagramStale,
+    DatagramOversize,
+    MessageOversize,
+    RefusedFull,
+}
+
+impl WtDrop {
+    pub const ALL: [WtDrop; 4] = [
+        WtDrop::DatagramStale,
+        WtDrop::DatagramOversize,
+        WtDrop::MessageOversize,
+        WtDrop::RefusedFull,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WtDrop::DatagramStale => "datagram_stale",
+            WtDrop::DatagramOversize => "datagram_oversize",
+            WtDrop::MessageOversize => "message_oversize",
+            WtDrop::RefusedFull => "refused_full",
+        }
+    }
+
+    /// The host's cumulative count of this kind.
+    fn total(self, host: &WtMetrics) -> u64 {
+        match self {
+            WtDrop::DatagramStale => host.datagrams_dropped_stale.load(Ordering::Relaxed),
+            WtDrop::DatagramOversize => host.datagrams_dropped_oversize.load(Ordering::Relaxed),
+            WtDrop::MessageOversize => host.messages_dropped_oversize.load(Ordering::Relaxed),
+            WtDrop::RefusedFull => host.peers_refused_full.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// Events too frequent to record one by one: added per message, recorded once per base tick.
+#[derive(Debug, Default)]
+pub struct HardeningTallies {
+    ignored: Tally<{ 2 * IgnoredReason::ALL.len() }>,
+    corrupted: Tally<2>,
+    wt_seen: [u64; WtDrop::ALL.len()],
+}
+
+impl HardeningTallies {
+    pub fn ignored(&mut self, transport: Transport, reason: IgnoredReason) {
+        self.ignored.add(
+            transport.index() * IgnoredReason::ALL.len() + reason.index(),
+            1,
+        );
+    }
+
+    pub fn corrupted(&mut self, transport: Transport) {
+        self.corrupted.add(transport.index(), 1);
+    }
+
+    /// Records what was tallied since the last call, and the WebTransport host's drops since the
+    /// last call. The host's counters are cumulative and read by others, so they are only read;
+    /// the last reading is kept here and each call records the difference.
+    pub fn flush(&mut self, wt: Option<&WtMetrics>) {
+        let ignored = self.ignored.take();
+        let corrupted = self.corrupted.take();
+        for transport in Transport::ALL {
+            for reason in IgnoredReason::ALL {
+                let n = ignored[transport.index() * IgnoredReason::ALL.len() + reason.index()];
+                if n > 0 {
+                    counter!(IGNORED, "transport" => transport.label(), "reason" => reason.label())
+                        .increment(n);
+                }
+            }
+            let n = corrupted[transport.index()];
+            if n > 0 {
+                counter!(CORRUPTED, "transport" => transport.label()).increment(n);
+            }
+        }
+        let Some(wt) = wt else {
+            return;
+        };
+        for (seen, kind) in self.wt_seen.iter_mut().zip(WtDrop::ALL) {
+            let total = kind.total(wt);
+            let delta = total.saturating_sub(*seen);
+            *seen = total;
+            if delta == 0 {
+                continue;
+            }
+            counter!(WT_DROPS, "kind" => kind.label()).increment(delta);
+            if kind == WtDrop::RefusedFull {
+                // Refused by the host before the server saw a connection, so no admitted
+                // connection counts it.
+                counter!(DISCONNECTS, "reason" => DisconnectReason::ServerFull.label())
+                    .increment(delta);
+            }
+        }
+    }
+}
 
 pub const FAMILIES: &[Descriptor] = &[
     Descriptor::counter(
@@ -36,6 +191,26 @@ pub const FAMILIES: &[Descriptor] = &[
         None,
         &["transport"],
     ),
+    Descriptor::counter(
+        IGNORED,
+        "Messages from a connected peer dropped without a reply or a disconnect, by transport \
+         and reason.",
+        Some(Unit::Count),
+        &["transport", "reason"],
+    ),
+    Descriptor::counter(
+        CORRUPTED,
+        "Packets that failed to decode or exceeded the receive size and were charged to the \
+         corruption budget, by transport. Counted whether or not the budget disconnected the peer.",
+        Some(Unit::Count),
+        &["transport"],
+    ),
+    Descriptor::counter(
+        WT_DROPS,
+        "Datagrams, messages and sessions the WebTransport host dropped or refused, by kind.",
+        Some(Unit::Count),
+        &["kind"],
+    ),
 ];
 
 /// Makes every series of this module render at zero from process start.
@@ -47,6 +222,13 @@ pub fn register_series() {
         let _ = counter!(CONNECTIONS_OPENED, "transport" => transport.label());
         let _ = counter!(CONNECTIONS_CLOSED, "transport" => transport.label());
         connections(transport, 0);
+        for reason in IgnoredReason::ALL {
+            let _ = counter!(IGNORED, "transport" => transport.label(), "reason" => reason.label());
+        }
+        let _ = counter!(CORRUPTED, "transport" => transport.label());
+    }
+    for kind in WtDrop::ALL {
+        let _ = counter!(WT_DROPS, "kind" => kind.label());
     }
 }
 
@@ -109,5 +291,38 @@ mod tests {
         labels.sort_unstable();
         labels.dedup();
         assert_eq!(labels.len(), 20);
+    }
+
+    #[test]
+    fn hardening_series_render_at_zero_before_any_event() {
+        let rendered = render_recorded(crate::pulse::metrics::register_all_series);
+        let mut expected = Vec::new();
+        for transport in Transport::ALL {
+            for reason in IgnoredReason::ALL {
+                expected.push(format!(
+                    "{IGNORED}{{transport=\"{}\",reason=\"{}\"}} 0",
+                    transport.label(),
+                    reason.label()
+                ));
+            }
+            expected.push(format!(
+                "{CORRUPTED}{{transport=\"{}\"}} 0",
+                transport.label()
+            ));
+        }
+        for kind in WtDrop::ALL {
+            expected.push(format!("{WT_DROPS}{{kind=\"{}\"}} 0", kind.label()));
+        }
+        for outcome in crate::pulse::metrics::NEW_HANDSHAKE_OUTCOMES {
+            expected.push(format!(
+                "pulse_handshakes_total{{protocol=\"legacy\",outcome=\"{outcome}\"}} 0"
+            ));
+        }
+        for series in expected {
+            assert!(
+                rendered.contains(&series),
+                "{series} missing in `{rendered}`"
+            );
+        }
     }
 }

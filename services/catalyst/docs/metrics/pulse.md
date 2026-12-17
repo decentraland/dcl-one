@@ -34,6 +34,35 @@ server did not choose to end; it is exact for no single reason.
 | `pulse_connections_closed_total` | counter `transport` | An admitted connection released. |
 | `pulse_connections` | gauge `transport` | Opened minus closed, set once per base tick. |
 
+## Handshakes and dropped input
+
+`pulse_handshakes_total{protocol,outcome}` counts handshake steps; `protocol` is `legacy`. One
+admission records `player_attempt` or `listener_attempt`, then one of the outcomes below. A repeated
+identical handshake from an admitted peer is answered again and is not a new acceptance.
+
+| Outcome | Meaning |
+|---|---|
+| `player_accepted`, `listener_accepted` | The peer was admitted as a player or as a scene listener. |
+| `verify_failed` | The auth chain did not verify; the peer gets a failure reply and may retry. |
+| `attempts_exceeded` | The peer used its handshake attempts; it is disconnected with `auth_failed`. |
+| `replay_forgotten`, `replay_future_dated` | The signature is older than the replay window, or dated ahead of the server clock; the peer gets a failure reply. |
+| `replay_capacity`, `replay_storage` | The replay table is full, or its journal failed; the peer is disconnected with `server_full`. |
+| `replay_source_quota`, `replay_whitelisted_quota`, `replay_wallet_quota` | A replay-table quota refused the handshake. |
+| `listener_build_failed` | The scene listener's area of interest could not be built. |
+| `listener_not_allowed`, `grant_out_of_scope`, `grant_overlap_over_area`, `grant_malformed`, `grant_signature`, `grant_signer`, `grant_expired`, `grant_session`, `grant_session_expired` | A scene listener was refused or ended on its grant or allow list. |
+| `held_packets_overflow` | A peer sent too much while its handshake awaited the replay journal. |
+
+`pulse_messages_ignored_total{transport,reason}` counts messages from a connected peer that the
+server dropped without a reply or a disconnect. `reason` is `unauthenticated`, `pending_disconnect`
+(the peer is already being ended), `relay_not_enabled`, `not_pending_auth`, `already_authenticated`,
+`wrong_channel`, `scene_content_rate`, `avatar_not_admitted` or `empty_message`.
+
+`pulse_corrupted_packets_total{transport}` counts packets charged to the corruption budget.
+`pulse_webtransport_drops_total{kind}` counts what the WebTransport host dropped: `datagram_stale`,
+`datagram_oversize`, `message_oversize`, and `refused_full`, a session refused because the host was
+full, which also counts as `pulse_disconnects_total{reason="server_full"}`. These series are
+recorded once per base tick.
+
 ## Legacy series
 
 | Legacy series | dcl-one series | Status | Notes |
@@ -51,7 +80,12 @@ server did not choose to end; it is exact for no single reason.
 | `input_rate_throttled_total` | `pulse_disconnects_total{reason="input_rate_exceeded"}` | replaced | |
 | `discrete_event_throttled_total` | `pulse_disconnects_total{reason="discrete_event_rate_exceeded"}` | replaced | |
 | `field_validation_failed_total` | `pulse_disconnects_total{reason=~"invalid_.*_field"}` | replaced | Matches the input, emote, teleport, handshake and scene-listener reasons. |
-| `handshake_attempts_exceeded_total` | none | not carried | The attempt limit disconnects with `auth_failed`, a reason shared with other causes (grant expiry, a relay retire, a listener that is not allowed), so it cannot be told apart. |
+| `handshake_attempts_exceeded_total` | `pulse_handshakes_total{outcome="attempts_exceeded"}` | replaced | The peer is then disconnected with `auth_failed`; the outcome tells this cause apart from the others. |
+| `corrupted_packet_total` | `pulse_corrupted_packets_total` | replaced | Per transport. Counts every packet charged to the corruption budget (a decode failure, a 4097 to 8192 byte ENet packet, a WebTransport frame that failed to decode) and every ENet packet over the receive limit, whether or not it ends the connection. |
+| `unauth_messages_skipped_total` | `pulse_messages_ignored_total{reason="unauthenticated"}` | replaced | Per transport. The same family counts the other reasons a message is dropped. |
+| `wt_datagrams_dropped_stale_total` | `pulse_webtransport_drops_total{kind="datagram_stale"}` | replaced | |
+| `wt_datagrams_dropped_oversize_total` | `pulse_webtransport_drops_total{kind="datagram_oversize"}` | replaced | |
+| (none) | `pulse_webtransport_drops_total{kind="message_oversize"}` and `{kind="refused_full"}` | new | |
 | `scene_listener_connected`, `scene_listener_forbidden_messages_dropped_total`, `scene_listener_visible_subjects` | `pulse_scene_listener_connected`, `pulse_scene_listener_forbidden_messages_dropped_total`, `pulse_scene_listener_visible_subjects` | same meaning | Same names with the `pulse_` prefix. |
 | `clusters`, `cluster_peers`, `cluster_size`, `cluster_size_max`, `cluster_passes_total`, `cluster_pass_duration_us_total`, `cluster_reassignments_total`, `cluster_takeovers_total` | `pulse_` plus the same name | same meaning | |
 | `cluster_recovery_retained_wallets` | `pulse_recovery_wallets` | replaced | Renamed. |

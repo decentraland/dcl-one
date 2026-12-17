@@ -14,6 +14,7 @@ use crate::pulse::interest::{
     InterestCollector, InterestEntry, PeerViewSimulationTier, SceneListenerState,
     SpatialAreaOfInterest,
 };
+use crate::pulse::metrics::labels::Transport;
 use crate::pulse::realm_grids::RealmSpatialGrids;
 use crate::pulse::snapshot::{
     ChangeMoment, EmoteState, IdentityBoard, PeerSnapshot, ProfileBoard, SceneAnimationState,
@@ -53,6 +54,8 @@ pub struct PeerState {
     pub wallet_id: Option<String>,
     pub connection_state: PeerConnectionState,
     pub connection_time: u32,
+    /// The transport the connection arrived on.
+    pub transport: Transport,
     pub disconnection_time: u32,
 
     pub handshake_attempts: u8,
@@ -82,6 +85,7 @@ impl PeerState {
             wallet_id: None,
             connection_state,
             connection_time: now,
+            transport: Transport::Enet,
             disconnection_time: 0,
             handshake_attempts: 0,
             handshake_fingerprint: None,

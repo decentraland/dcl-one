@@ -2,7 +2,7 @@ use crate::pulse::hardening::DisconnectReason;
 use crate::pulse::transport::Packet;
 use crate::pulse::transport::host::{Event, Host};
 use crate::pulse::transport::silence::RelaySilence;
-use crate::pulse::transport::webtransport::WtHost;
+use crate::pulse::transport::webtransport::{WtHost, WtMetrics};
 
 use std::time::Instant;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -39,6 +39,11 @@ impl Transports {
             enet_capacity,
             silence: RelaySilence::default(),
         }
+    }
+
+    /// The WebTransport host's cumulative drop counters, when one is configured.
+    pub(crate) fn wt_metrics(&self) -> Option<&WtMetrics> {
+        self.wt.as_ref().map(WtHost::counters)
     }
 
     pub(crate) fn owns_wt(&self, peer: u32) -> bool {

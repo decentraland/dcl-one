@@ -1,6 +1,7 @@
 //! Disconnect reasons and per-transport connection counts, read from a recorder the test owns.
 
 use super::*;
+use crate::protocol::pulse::decentraland::pulse::{HandshakeRequest, ParcelRect};
 use crate::pulse::metrics::register_all_series;
 use crate::pulse::transport::multi::testing;
 use dcl_metrics::PrometheusHandle;
@@ -9,7 +10,7 @@ const IP: &str = "192.0.2.1";
 
 /// A recorder local to this thread for the life of the guard, which a test holds across awaits
 /// (the test runtime is single-threaded).
-fn recorder() -> (PrometheusHandle, impl Drop) {
+pub(super) fn recorder() -> (PrometheusHandle, impl Drop) {
     // Leaked so the guard can outlive this function; a test process is short-lived.
     let recorder = Box::leak(Box::new(
         crate::metrics::prometheus_builder()
@@ -186,5 +187,297 @@ fn open_and_closed_connections_are_counted_per_transport() {
                 "{series} missing in `{rendered}`"
             );
         }
+    });
+}
+
+/// The value of one rendered series, `series` being the name with its label set.
+pub(super) fn reading(rendered: &str, series: &str) -> u64 {
+    let prefix = format!("{series} ");
+    rendered
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .unwrap_or_else(|| panic!("{series} missing in `{rendered}`"))
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+fn handshake_outcome(rendered: &str, outcome: &str) -> u64 {
+    reading(
+        rendered,
+        &format!("pulse_handshakes_total{{protocol=\"legacy\",outcome=\"{outcome}\"}}"),
+    )
+}
+
+/// Asserts that each of the new handshake outcomes reads as listed and every other reads 0.
+fn assert_outcomes(rendered: &str, expected: &[(&str, u64)]) {
+    for outcome in crate::pulse::metrics::NEW_HANDSHAKE_OUTCOMES {
+        let want = expected
+            .iter()
+            .find(|(name, _)| *name == outcome)
+            .map_or(0, |(_, count)| *count);
+        assert_eq!(
+            handshake_outcome(rendered, outcome),
+            want,
+            "outcome {outcome} in `{rendered}`"
+        );
+    }
+}
+
+fn player_handshake(auth_chain: &[u8]) -> Vec<u8> {
+    client_msg(client_message::Message::Handshake(HandshakeRequest {
+        auth_chain: auth_chain.to_vec(),
+        ..Default::default()
+    }))
+}
+
+fn listener_handshake(base: &[u8]) -> Vec<u8> {
+    let auth_chain = match ClientMessage::decode(base).unwrap().message {
+        Some(client_message::Message::Handshake(h)) => h.auth_chain,
+        _ => panic!("base must be a player handshake"),
+    };
+    client_msg(client_message::Message::SceneListenerHandshake(
+        SceneListenerHandshakeRequest {
+            auth_chain,
+            aoi: vec![SceneListenerAoi {
+                realm: "realm".into(),
+                parcel_rects: vec![ParcelRect {
+                    min_x: 0,
+                    min_z: 0,
+                    max_x: 1,
+                    max_z: 1,
+                }],
+            }],
+            protocol_features: 0,
+            grant: None,
+        },
+    ))
+}
+
+#[tokio::test]
+async fn a_bad_signature_counts_verify_failed() {
+    let (handle, _guard) = recorder();
+    let mut transports = enet_transports(4).await;
+    let mut server = PulseServer::new();
+    server
+        .on_connect(&mut transports, 1, Some(IP.into()), None, 0)
+        .await
+        .unwrap();
+
+    let action = server.dispatch(1, channel::RELIABLE, &player_handshake(b"{}"), 1000, 0);
+    assert!(matches!(action, Action::Reply(_)));
+    server.apply(&mut transports, 1, action, 0).await.unwrap();
+    server.flush_metrics(&transports);
+
+    let rendered = handle.render();
+    assert_outcomes(&rendered, &[("verify_failed", 1)]);
+    assert_only(&rendered, DisconnectReason::AuthFailed, 0);
+}
+
+#[tokio::test]
+async fn an_accepted_player_and_listener_count_once_each() {
+    let (handle, _guard) = recorder();
+    let (bytes, _, now_ms) = signed_handshake_request().await;
+
+    let mut transports = enet_transports(4).await;
+    let mut server = PulseServer::new();
+    server
+        .on_connect(&mut transports, 1, Some(IP.into()), None, 0)
+        .await
+        .unwrap();
+    let action = server.dispatch(1, channel::RELIABLE, &bytes, now_ms, 0);
+    assert!(matches!(action, Action::Authenticated { .. }));
+    server.apply(&mut transports, 1, action, 0).await.unwrap();
+    // The same handshake again is answered from the first admission, not admitted anew.
+    let again = server.dispatch(1, channel::RELIABLE, &bytes, now_ms, 0);
+    assert!(matches!(again, Action::Reply(_)));
+    server.apply(&mut transports, 1, again, 0).await.unwrap();
+
+    let mut other = PulseServer::new();
+    other
+        .on_connect(&mut transports, 2, Some("192.0.2.2".into()), None, 0)
+        .await
+        .unwrap();
+    let listener = listener_handshake(&bytes);
+    let action = other.dispatch(2, channel::RELIABLE, &listener, now_ms, 0);
+    assert!(matches!(action, Action::AuthenticatedListener { .. }));
+    other.apply(&mut transports, 2, action, 0).await.unwrap();
+    let again = other.dispatch(2, channel::RELIABLE, &listener, now_ms, 0);
+    assert!(matches!(again, Action::Reply(_)));
+    other.apply(&mut transports, 2, again, 0).await.unwrap();
+
+    let rendered = handle.render();
+    assert_outcomes(
+        &rendered,
+        &[("player_accepted", 1), ("listener_accepted", 1)],
+    );
+}
+
+#[tokio::test]
+async fn replay_capacity_and_storage_are_counted_apart() {
+    let (handle, _guard) = recorder();
+    let (bytes, _, timestamp) = signed_handshake_request().await;
+
+    let mut full = PulseServer::with_config(4, 2, &[50], false);
+    full.replay_policy =
+        HandshakeReplayPolicy::new(true, crate::pulse::handshake::MAX_TIMESTAMP_SKEW_MS, 1);
+    let other = timestamp.to_string();
+    assert_eq!(
+        full.replay_policy
+            .try_admit(timestamp, None, "other-wallet", &other),
+        Ok(())
+    );
+    full.peers
+        .insert(1, PeerState::new(PeerConnectionState::PendingAuth, 0));
+    assert!(matches!(
+        full.dispatch(1, channel::RELIABLE, &bytes, timestamp, 1),
+        Action::Reject {
+            reason: DisconnectReason::ServerFull,
+            ..
+        }
+    ));
+    assert_outcomes(
+        &handle.render(),
+        &[("replay_capacity", 1), ("replay_storage", 0)],
+    );
+
+    let path = JournalPath::new("metrics-storage");
+    let (mut failing, gate) = journaled_server(&path.0, timestamp);
+    assert!(
+        failing
+            .dispatch_or_hold(1, channel::RELIABLE, &bytes, timestamp, 1)
+            .is_none()
+    );
+    gate.send(WriterStep::Fail).unwrap();
+    journal_settled(&mut failing).await;
+    failing
+        .peers
+        .insert(2, PeerState::new(PeerConnectionState::PendingAuth, 0));
+    assert!(matches!(
+        failing.dispatch(2, channel::RELIABLE, &bytes, timestamp, 2),
+        Action::Reject {
+            reason: DisconnectReason::ServerFull,
+            ..
+        }
+    ));
+    assert_outcomes(
+        &handle.render(),
+        &[("replay_capacity", 1), ("replay_storage", 1)],
+    );
+}
+
+#[tokio::test]
+async fn unauthenticated_input_counts_ignored_unauthenticated() {
+    let (handle, _guard) = recorder();
+    let mut transports = enet_transports(4).await;
+    let mut server = PulseServer::new();
+    server
+        .on_connect(&mut transports, 1, Some(IP.into()), None, 0)
+        .await
+        .unwrap();
+    let input = client_msg(client_message::Message::Input(PlayerStateInput {
+        state: Some(PlayerState::default()),
+    }));
+    for _ in 0..2 {
+        assert_eq!(
+            server.dispatch(1, channel::UNRELIABLE_SEQUENCED, &input, 0, 0),
+            Action::Ignore
+        );
+    }
+    server.flush_metrics(&transports);
+
+    let rendered = handle.render();
+    for transport in ["enet", "webtransport"] {
+        for reason in ["unauthenticated", "pending_disconnect", "empty_message"] {
+            let want = u64::from(transport == "enet" && reason == "unauthenticated") * 2;
+            let series = format!(
+                "pulse_messages_ignored_total{{transport=\"{transport}\",reason=\"{reason}\"}}"
+            );
+            assert_eq!(reading(&rendered, &series), want, "{series}");
+        }
+    }
+    // A second flush adds nothing: the tally was taken.
+    server.flush_metrics(&transports);
+    assert_eq!(
+        reading(
+            &handle.render(),
+            "pulse_messages_ignored_total{transport=\"enet\",reason=\"unauthenticated\"}"
+        ),
+        2
+    );
+}
+
+#[tokio::test]
+async fn corrupt_packets_are_counted_before_the_budget_disconnects() {
+    let (handle, _guard) = recorder();
+    let mut transports = enet_transports(4).await;
+    let mut server = PulseServer::new();
+    server
+        .on_connect(&mut transports, 1, Some(IP.into()), None, 0)
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        assert_eq!(
+            server.dispatch(1, channel::RELIABLE, &[0x0A, 0xFF], 1000, 1000),
+            Action::Ignore
+        );
+    }
+    server.flush_metrics(&transports);
+
+    let rendered = handle.render();
+    assert_eq!(
+        reading(
+            &rendered,
+            "pulse_corrupted_packets_total{transport=\"enet\"}"
+        ),
+        3
+    );
+    assert_eq!(
+        reading(
+            &rendered,
+            "pulse_corrupted_packets_total{transport=\"webtransport\"}"
+        ),
+        0
+    );
+    assert_only(&rendered, DisconnectReason::PacketCorrupted, 0);
+}
+
+#[test]
+fn webtransport_drops_record_deltas_across_flushes() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let (handle, _guard) = recorder();
+    let listening = testing::listen(1);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async move {
+        let (transports, _connected) = testing::connect(listening, 1).await;
+        let atomics = transports.wt_metrics().expect("a WebTransport host");
+        let mut server = PulseServer::new();
+        let stale = "pulse_webtransport_drops_total{kind=\"datagram_stale\"}";
+
+        atomics.datagrams_dropped_stale.fetch_add(3, Relaxed);
+        server.flush_metrics(&transports);
+        assert_eq!(reading(&handle.render(), stale), 3);
+        atomics.datagrams_dropped_stale.fetch_add(2, Relaxed);
+        server.flush_metrics(&transports);
+        server.flush_metrics(&transports);
+        assert_eq!(reading(&handle.render(), stale), 5);
+        // The atomics stay cumulative: other readers still see every drop.
+        assert_eq!(atomics.datagrams_dropped_stale.load(Relaxed), 5);
+
+        atomics.peers_refused_full.fetch_add(1, Relaxed);
+        server.flush_metrics(&transports);
+        let rendered = handle.render();
+        assert_eq!(
+            reading(
+                &rendered,
+                "pulse_webtransport_drops_total{kind=\"refused_full\"}"
+            ),
+            1
+        );
+        assert_eq!(
+            reading(&rendered, "pulse_disconnects_total{reason=\"server_full\"}"),
+            1
+        );
     });
 }
