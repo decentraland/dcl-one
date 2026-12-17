@@ -81,7 +81,7 @@ describe('native HUD snapshot presentation', () => {
       metadata: { sender: { name: 'Friend', address: '0x1234', profileImageUrl: image } }
     }
     const { container } = render(<NotificationsPanel notifications={{
-      open: true, list: [notification], unread: 1, toggle: vi.fn(), markAllRead: vi.fn()
+      open: true, list: [notification], unread: 1, toggle: vi.fn(), close: vi.fn(), markAllRead: vi.fn()
     }} />)
     expect(container.querySelector('img')).toHaveAttribute('src', base + '/avatar%2Fface?q=1')
     expect(notification.metadata.sender.profileImageUrl).toBe(image)
@@ -95,7 +95,7 @@ describe('native HUD snapshot presentation', () => {
     const sold = { id: 'sale', type: 'item_sold', read: true, timestamp: '2026-01-01T00:00:00Z', metadata: { title: 'Item sold', image } }
     const other = { ...sold, id: 'other', metadata: { thumbnailUrl: 'https://cdn.example.org/promo.png' } }
     const { container } = render(<NotificationsPanel notifications={{
-      open: true, list: [sold, other], unread: 0, toggle: vi.fn(), markAllRead: vi.fn()
+      open: true, list: [sold, other], unread: 0, toggle: vi.fn(), close: vi.fn(), markAllRead: vi.fn()
     }} />)
     const [sale, promo] = container.querySelectorAll('img')
     expect(sale).toHaveAttribute('src', base + '/avatar%2Fface?q=1')

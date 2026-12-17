@@ -870,6 +870,8 @@ export interface NotificationsState {
   unread: number
   open: boolean
   toggle: () => void
+  /** Closes the panel and leaves every other panel as it is (toggle opens exclusively). */
+  close: () => void
   markAllRead: () => void
 }
 
@@ -4072,6 +4074,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   )
   const toggleProfile = useCallback(() => exclusive(setProfileOpen, () => ensure('getProfile')), [exclusive, ensure])
   const toggleNotifications = useCallback(() => exclusive(setNotificationsOpen, () => send('getNotifications')), [exclusive, send])
+  const closeNotifications = useCallback(() => setNotificationsOpen(false), [])
   const toggleEmotes = useCallback(() => exclusive(setEmotesOpen, () => ensure('getEmotes')), [exclusive, ensure])
   const loadLook = useCallback(() => ensure('getWearables'), [ensure])
   const loadBackpack = useCallback(() => {
@@ -6610,6 +6613,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       unread: notifications.reduce((n, x) => n + (x.read ? 0 : 1), 0),
       open: notificationsOpen,
       toggle: toggleNotifications,
+      close: closeNotifications,
       markAllRead: markNotificationsRead
     },
     emotes: { list: emotes, open: emotesOpen, toggle: toggleEmotes, play: playEmote, equip: equipEmote },

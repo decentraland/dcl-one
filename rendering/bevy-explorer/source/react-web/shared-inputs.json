@@ -6905,6 +6905,10 @@
           "kind": "regular"
         },
         {
+          "name": "notificationsChrome.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "passport.container.test.tsx",
           "kind": "regular"
         },
@@ -14382,7 +14386,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/nativeProfileImage.test.tsx",
-      "sha256": "c3add5dc5ae86626f4e8fd2cbf6505159da17d327360b2fc26fb9c4388633d5b"
+      "sha256": "4972e55604162483a06aafab1cef6921159d0898e82f05e56ab37b2102bbb984"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/perfStream.test.ts",
@@ -15521,7 +15525,7 @@
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
-      "sha256": "4093a8718fb594acaa19bdc248fb6943802756a6a8e78d8a36a5ebb074778b34"
+      "sha256": "5167d410498a7468e15da91c4a6d4e8e17f8e48f8cd60456d4fc45638daade41"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
@@ -18057,7 +18061,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
-      "sha256": "55aeddcd2214d2fa1f2d863f73741df72f2e7ac48c6e2e65a215e46e2e5d8b78"
+      "sha256": "debef0ed18d4622201ecd5c00c5956ef3f4965229cbf8db6c0bf57744e0d0c4c"
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.module.css",
@@ -18513,7 +18517,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "78715989790b142f935381e7c57eafe193d764cab0d2db1a714ff15267b32693"
+      "sha256": "e876d4520243c6c5a60b0e8b61828dbb7631be8cf4135ff833f1b3e87c9e3165"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -18577,7 +18581,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/Sidebar.tsx",
-      "sha256": "b51432a0e2d4514fcca3774a81f46d247497fcc0b88530cf9488562eac0874e3"
+      "sha256": "96b68d5136d9f4d0288380ef3f282736562bf4e6fce90bf8d3bbaef1368d68c5"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/inviteLink.ts",
@@ -18989,7 +18993,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/harness.tsx",
-      "sha256": "bb3e9be2626454a69f964affbbd6e6be0b2415f72f9b5d34896bd0bccc35ba3e"
+      "sha256": "6959d7d66ee4a9f6d1e8812a3af72307575b8953de0c0b66a6b81fa166101e3c"
     },
     {
       "path": "library/ui/apps/hud/test/hintsButton.test.tsx",
@@ -19349,7 +19353,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobby.test.tsx",
-      "sha256": "bfcfd7885be5139d9a1a43712e1d177014ca7b8f9de088f986aacb243d3c4077"
+      "sha256": "953f2d71a9a57de6e55e9a5ccd5895b6472a801df8b6c57382a29fb85e94025a"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",
@@ -19433,7 +19437,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/notifications.render.test.tsx",
-      "sha256": "2ce2a99dec6c8c469f5fee8d4266f5ac708b800745400c3f2824c4456664abb2"
+      "sha256": "7c7e561d4b87b848f6024ba6b0b1a43444ba53fa786c686d187db8df6b503426"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/notifications.test.tsx",
@@ -19442,6 +19446,10 @@
     {
       "path": "library/ui/apps/hud/test/hosted/notifications.toast.test.tsx",
       "sha256": "774aca11825c802bdd6b36b5ce58bcba103a4a877a61ca81b88acb1a2b51edce"
+    },
+    {
+      "path": "library/ui/apps/hud/test/hosted/notificationsChrome.test.tsx",
+      "sha256": "408f38b09116e4967c1276d457e8357cbecdb760863dd2073f065ce30106fb18"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/passport.container.test.tsx",
@@ -19541,11 +19549,11 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/sidebar.test.tsx",
-      "sha256": "f98c65765934001f647a9b234779e0f000d1d6978f701921fd758bbae64ca60a"
+      "sha256": "6c0eb7a641ff9e8e9edccae4e7984264c4b0aecf3fa68fc6b636e078f242b6dd"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/sidebarAutoHide.test.tsx",
-      "sha256": "0b2b19a0fe576bfac60c908845efd1df4debf4f9596659b31aef61b8271d9a48"
+      "sha256": "8d0d872152b9d7fe5338272c2c21de490d1a1c8ad70d302a2617492c35d4243b"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/signIn.clicks.test.tsx",
@@ -64110,6 +64118,51 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/test/hosted/notificationsChrome.test.tsx",
+      "to": "library/ui/apps/hud/App.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/notificationsChrome.test.tsx",
+      "to": "library/ui/apps/hud/App.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/notificationsChrome.test.tsx",
+      "to": "library/ui/apps/hud/App.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/notificationsChrome.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/notificationsChrome.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/notificationsChrome.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/notificationsChrome.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/notificationsChrome.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/notificationsChrome.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/test/hosted/passport.container.test.tsx",
       "to": "library/explorer-core/lib/analytics.ts",
       "kind": "native:runtime"
@@ -98567,6 +98620,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/hosted/notifications.toast.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/hosted/notificationsChrome.test.tsx",
       "kind": "type"
     },
     {

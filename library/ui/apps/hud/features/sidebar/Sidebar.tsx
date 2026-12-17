@@ -143,7 +143,8 @@ export function Sidebar({
   const [voiceAnchor, setVoiceAnchor] = useState<HTMLElement | null>(null)
   const [permissionsAnchor, setPermissionsAnchor] = useState<HTMLElement | null>(null)
   const [portablesAnchor, setPortablesAnchor] = useState<HTMLElement | null>(null)
-  const autoHide = useAutoHide(configOpen || panel != null || voiceAnchor != null || permissionsAnchor != null || portablesAnchor != null)
+  // the notifications lie beside the column too, so they hold it out as its own popovers do
+  const autoHide = useAutoHide(configOpen || panel != null || voiceAnchor != null || permissionsAnchor != null || portablesAnchor != null || session.notifications.open)
   const nearby = useNearbyVoice(session)
   const closePanel = useCallback(() => setPanel(null), [])
   const closeVoice = useCallback(() => setVoiceAnchor(null), [])
@@ -163,14 +164,21 @@ export function Sidebar({
   const closePortables = useCallback(() => setPortablesAnchor(null), [])
   const isOpen = (id: PanelId): boolean => panel?.id === id
   const [shopHere] = useState(shopInWorld)
-  // The notifications lie where the top panels and the minimap open, and no outside press closes
-  // them: whichever of those opens next takes their place.
-  const closeNotifications = (): void => {
-    if (session.notifications.open) session.notifications.toggle()
-  }
+  // The notifications are one of the column's panels: no outside press closes them, but any panel,
+  // popover or menu the column opens takes their place, and they close whatever the column has open.
+  const closeNotifications = session.notifications.close
+  const notificationsOpen = session.notifications.open
+  useEffect(() => {
+    if (!notificationsOpen) return
+    setPanel(null)
+    setVoiceAnchor(null)
+    setPermissionsAnchor(null)
+    setPortablesAnchor(null)
+    setConfigOpen(false)
+  }, [notificationsOpen])
   const togglePanel = (id: PanelId) => (e: React.MouseEvent<HTMLElement>): void => {
     const anchor = e.currentTarget
-    if (panel?.id !== id && OVER_MAP.has(id)) closeNotifications()
+    if (panel?.id !== id) closeNotifications()
     setPanel((p) => (p?.id === id ? null : { id, anchor }))
   }
   // The Backpack opens over everything, as the Shop does, so a panel open beside the column closes first.
@@ -250,7 +258,10 @@ export function Sidebar({
             aria-expanded={configOpen}
             active={configOpen}
             title="Sidebar settings"
-            onClick={() => setConfigOpen((o) => !o)}
+            onClick={() => {
+              if (!configOpen) closeNotifications()
+              setConfigOpen((o) => !o)
+            }}
           >
             <span className={styles.handlePill}>
               <DotsGlyph />
@@ -329,6 +340,7 @@ export function Sidebar({
               const button = e.currentTarget
               session.permissions.markSeen()
               session.permissions.loadRules()
+              if (permissionsAnchor == null) closeNotifications()
               setPermissionsAnchor((a) => (a == null ? button : null))
             }}
           />
@@ -343,6 +355,7 @@ export function Sidebar({
               quiet={portablesAnchor != null}
               onClick={(e) => {
                 const button = e.currentTarget
+                if (portablesAnchor == null) closeNotifications()
                 setPortablesAnchor((a) => (a == null ? button : null))
               }}
             />
@@ -395,6 +408,7 @@ export function Sidebar({
             quiet={voiceAnchor != null}
             onClick={(e) => {
               const button = e.currentTarget
+              if (voiceAnchor == null) closeNotifications()
               setVoiceAnchor((a) => (a == null ? button : null))
             }}
           >
