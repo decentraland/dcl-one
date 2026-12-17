@@ -6155,6 +6155,10 @@
           "kind": "regular"
         },
         {
+          "name": "emoteSlot.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "enginePreload.test.ts",
           "kind": "regular"
         },
@@ -17645,7 +17649,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/emotes/EmoteSlot.tsx",
-      "sha256": "11550636ed86f0d75b1b709b17c96551bbd963756607ffe29b0438fa71ca6d34"
+      "sha256": "3ccd30110eb8e9cf5baea909954c20c215b46ac9fead288fb7d663ee13033f03"
     },
     {
       "path": "library/ui/apps/hud/features/emotes/EmotesWheel.module.css",
@@ -18954,6 +18958,10 @@
     {
       "path": "library/ui/apps/hud/test/editableTarget.test.ts",
       "sha256": "f62a29884b9830158ce26508a9416d6820d710ac1f3745a8dc2f65e9852bd0d1"
+    },
+    {
+      "path": "library/ui/apps/hud/test/emoteSlot.test.tsx",
+      "sha256": "4b85f8e5c8de5487ef854abb9475fe086cd0b635c7cbbe3c4166a193b979ad5e"
     },
     {
       "path": "library/ui/apps/hud/test/enginePreload.test.ts",
@@ -57372,6 +57380,21 @@
     {
       "from": "library/ui/apps/hud/test/editableTarget.test.ts",
       "to": "library/ui/apps/hud/test/sliderKeys.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/emoteSlot.test.tsx",
+      "to": "library/ui/apps/hud/features/emotes/EmoteSlot.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/emoteSlot.test.tsx",
+      "to": "library/ui/apps/hud/features/emotes/EmoteSlot.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/emoteSlot.test.tsx",
+      "to": "library/ui/apps/hud/features/emotes/EmoteSlot.tsx",
       "kind": "test:runtime"
     },
     {
@@ -97957,6 +97980,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/editableTarget.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/emoteSlot.test.tsx",
       "kind": "type"
     },
     {

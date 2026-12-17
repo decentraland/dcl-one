@@ -5,7 +5,7 @@
 //   • the exact folded corner flap (rarity colour) with its shadow and the detailed icon
 //   • the emote silhouette image (catalyst thumbnail), clipped to the card
 //   • a light border
-// `rotate` tilts the card for the wheel while counter-rotating the silhouette + number.
+// `rotate` tilts the card for the wheel; the silhouette is counter-rotated and the number is placed upright.
 //
 // The tilt is an SVG transform inside the drawing, never a CSS transform on the box, and the
 // card's own shapes go through no filter. A CSS-rotated element with a filter (the old
@@ -34,6 +34,11 @@ const TILTED_SIDE = Math.ceil(Math.hypot(VB_W, VB_H))
 const SHADOW_DY = 6
 const SHADOW_BLUR = 5 // stdDeviation: half the CSS blur radius
 const SHADOW_OPACITY = 0.28
+// The rim's stroke width: the shadow is cast by the rim too, as the old drop-shadow was.
+const RIM_WIDTH = 4
+// The slot number's line height in em (Inter's `normal`), set on the number itself so its centring
+// does not depend on which font renders it.
+const NUM_LINE_HEIGHT = 1.22
 
 // Per-rarity glows + flap, transcribed from the Figma EmoteWheelSlot variants. Figma ellipse
 // coordinates are in the 174×160 card frame; mapped to this 182×168 viewBox with a +4,+4
@@ -127,29 +132,33 @@ export function EmoteSlot({
   // The number scales with the card and sits upright at the card's inner edge: its centre is
   // turned with the card about the card's centre, the text itself is never rotated.
   const fontSize = Math.round(width * (wheel ? 0.15 : 0.19))
-  // its line box ends 9% (7% off the wheel) above the card's bottom edge, and Inter's normal line
-  // is 1.22 em tall, so its centre is 0.61 em above that
-  const numDy = VB_H * (1 - (wheel ? 0.09 : 0.07)) - 0.61 * fontSize * unit - CARD_CY
+  // its line box ends 9% (7% off the wheel) above the card's bottom edge and is NUM_LINE_HEIGHT em
+  // tall whatever the font, so its centre is half that above
+  const numDy = VB_H * (1 - (wheel ? 0.09 : 0.07)) - (NUM_LINE_HEIGHT / 2) * fontSize * unit - CARD_CY
   const rad = (rotate * Math.PI) / 180
   const numStyle: React.CSSProperties = {
     fontSize,
+    lineHeight: NUM_LINE_HEIGHT,
     left: (CARD_CX - Math.sin(rad) * numDy - vbX) / unit,
     top: (CARD_CY + Math.cos(rad) * numDy - vbY) / unit
   }
+  // The shadow's blur, and the filter region around the card that holds it at any card size.
+  const shadowBlur = SHADOW_BLUR * unit
+  const shadowMargin = Math.max(60, Math.ceil(3 * shadowBlur + SHADOW_DY * unit + RIM_WIDTH / 2))
   return (
     <div className={styles.slot} style={{ width: vbW / unit, height: vbH / unit }}>
       <svg className={styles.bg} viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}>
         <defs>
           <filter
             id={`shadow-${id}`}
-            x="-60"
-            y="-60"
-            width={VB_W + 120}
-            height={VB_H + 120}
+            x={-shadowMargin}
+            y={-shadowMargin}
+            width={VB_W + 2 * shadowMargin}
+            height={VB_H + 2 * shadowMargin}
             filterUnits="userSpaceOnUse"
             colorInterpolationFilters="sRGB"
           >
-            <feGaussianBlur stdDeviation={SHADOW_BLUR * unit} />
+            <feGaussianBlur stdDeviation={shadowBlur} />
           </filter>
           {spec.glows.map((g, i) => (
             <filter key={i} id={`blur-${id}-${i}`} x="-120" y="-120" width="420" height="420" filterUnits="userSpaceOnUse" colorInterpolationFilters="sRGB">
@@ -167,14 +176,19 @@ export function EmoteSlot({
         </defs>
 
         <g transform={rotate ? `rotate(${rotate} ${CARD_CX} ${CARD_CY})` : undefined}>
-          {/* The shadow: the card's outline, blurred, below it. */}
-          <path
-            d={BORDER_PATH}
+          {/* The shadow: the card's outline with its rim, blurred, below it. The opacity is the
+              group's, so the stroke and the fill under it do not darken each other; the paint is on
+              the group too, so the rim stays the only stroked path. */}
+          <g
             fill="black"
-            fillOpacity={SHADOW_OPACITY}
+            stroke="black"
+            strokeWidth={RIM_WIDTH}
+            opacity={SHADOW_OPACITY}
             transform={`translate(0 ${SHADOW_DY * unit})`}
             filter={`url(#shadow-${id})`}
-          />
+          >
+            <path d={BORDER_PATH} />
+          </g>
           {/* The rim's paint under the fill too, so the seam between the fill's edge and the rim's
               inner edge shows the rim, not the shadow under the card. */}
           <path d={BORDER_PATH} fill={rim} />
@@ -200,7 +214,7 @@ export function EmoteSlot({
             <circle cx="16.2543" cy="21.5305" r="1.87704" transform="rotate(-16 16.2543 21.5305)" fill="#FCFCFC" />
           </g>
 
-          <path d={BORDER_PATH} fill="none" stroke={rim} strokeWidth="4" />
+          <path d={BORDER_PATH} fill="none" stroke={rim} strokeWidth={RIM_WIDTH} />
           {/* The card takes the pointer on its own (tilted) box, not on the square around it. */}
           <rect className={styles.hit} width={VB_W} height={VB_H} fill="none" />
         </g>
