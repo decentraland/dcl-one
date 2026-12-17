@@ -72,7 +72,7 @@ describe("TransferDialog", () => {
     const { wallet } = await ready({ network: { pending: all } });
     await confirm();
     const pending = await screen.findByTestId("shop-transfer-pending");
-    expect(pending).toHaveTextContent("It wasn't sent twice");
+    expect(pending).toHaveTextContent("Check the transaction before you try again.");
     expect(within(pending).getByRole("link", { name: /View transaction/ })).toHaveAttribute("href", expect.stringContaining(HASH));
     expect(screen.queryByRole("button", { name: /try again|transfer/i })).toBeNull();
     expect(wallet.sent).toHaveLength(1);
@@ -94,11 +94,36 @@ describe("TransferDialog", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("The network rejected it, so pepin.dcl.eth is still yours.");
   });
 
+  it.each<[string, (wallet: ReturnType<typeof fakeWallet>) => void]>([
+    ["its answer is lost", (wallet) => wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."))],
+    [
+      "it gives no hash",
+      (wallet) => {
+        const ask = wallet.request.bind(wallet);
+        wallet.request = async (request: { method: string; params?: unknown }) => (request.method === "eth_sendTransaction" ? null : ask(request as never));
+      },
+    ],
+  ])("should not say that it failed, nor offer another try, when the wallet was asked and %s", async (_when, arrange) => {
+    const { wallet } = await ready();
+    arrange(wallet);
+    await confirm();
+    expect(await screen.findByTestId("shop-transfer-unknown")).toHaveTextContent("We couldn't tell whether the transfer of pepin.dcl.eth went out.");
+    expect(screen.queryByRole("button", { name: /try again|transfer/i })).toBeNull();
+  });
+
+  it("should say which coin is short for the fee, with nothing sent", async () => {
+    const { wallet } = await ready();
+    wallet.failNext("eth_sendTransaction", Object.assign(new Error("insufficient funds for gas * price + value"), { code: -32000 }));
+    await confirm();
+    expect(await screen.findByRole("alert")).toHaveTextContent("You don't have enough ETH for the network fee. Nothing was sent.");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+  });
+
   it("should ask for the token's network before the address", async () => {
     await ready({ chainId: 137 });
     const blocked = await screen.findByTestId("shop-transfer-blocked");
-    expect(blocked).toHaveTextContent("Your wallet is on Polygon. This transfer runs on Ethereum.");
+    expect(blocked).toHaveTextContent("Your wallet is on Polygon. Transferring pepin.dcl.eth runs on Ethereum.");
     expect(screen.queryByPlaceholderText("0x...")).toBeNull();
-    expect(within(blocked).getByTestId("transfer-switch")).toBeEnabled();
+    expect(within(blocked).getByTestId("token-dialog-switch")).toBeEnabled();
   });
 });

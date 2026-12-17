@@ -575,7 +575,7 @@ export function LoadingBody() {
 }
 
 /** A purchase sent and not confirmed yet: the logo, what to expect, and the screen's buttons. */
-export function PendingBody({ text, testId, children }: { text: string; testId?: string; children: ReactNode }) {
+export function PendingBody({ text, testId, children }: { text: ReactNode; testId?: string; children: ReactNode }) {
   return (
     <DialogBody testId={testId}>
       <div className={styles.outcome}>
@@ -647,7 +647,7 @@ export function CompleteBody({ testId, lines, children, ctas }: { testId?: strin
  * generic line only when the cause is unknown), and a retry when there is one to make; `link`, a page that can clear it (another item whose purchase holds
  * this one, say).
  */
-export function ErrorBody({ headline = TEXT.errorHeadline, message, onClose, onRetry, link }: { headline?: string; message: string | null; onClose(): void; onRetry?: () => void; link?: { href: string; label: string } }) {
+export function ErrorBody({ headline = TEXT.errorHeadline, message, onClose, onRetry, link }: { headline?: string; message: ReactNode; onClose(): void; onRetry?: () => void; link?: { href: string; label: string } }) {
   return (
     <DialogBody>
       <div className={styles.outcome} data-testid="buy-error">

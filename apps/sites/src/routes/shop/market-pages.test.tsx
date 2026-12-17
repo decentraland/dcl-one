@@ -499,7 +499,8 @@ describe("Transfer", () => {
 
     const review = await address(BOOK.reseller);
     expect(within(review).getByTestId("shop-transfer-address").textContent).toBe(BOOK.reseller);
-    expect(review).toHaveTextContent("There is no network fee.");
+    expect(within(review).getByTestId("shop-transfer-warning")).toHaveTextContent("We'll try it with no network fee first. If that isn't available, your wallet may ask you to pay one on Polygon.");
+    expect(within(review).getByTestId("shop-transfer-warning")).toHaveTextContent("It can take a few minutes to show up in their items.");
     // Back keeps what was typed, and nothing went out yet.
     fireEvent.click(within(review).getByRole("button", { name: "Back" }));
     expect(await screen.findByPlaceholderText("0x...")).toHaveValue(BOOK.reseller);
@@ -557,11 +558,28 @@ describe("Transfer", () => {
     expect(screen.queryByPlaceholderText("0x...")).toBeNull();
   });
 
+  it("names whose profile the address is, and tells an unclaimed name by the end of the address", async () => {
+    const wallet = fakeWallet();
+    chain();
+    profilesNamed({ [BOOK.reseller.toLowerCase()]: "Ada" });
+    mountShop({ path, who: "web3", wallet, routes: [nfts([owned(wallet.address)])] });
+    const review = await address(BOOK.reseller);
+    expect(await within(review).findByTestId("shop-transfer-address-name")).toHaveTextContent(/^Ada$/);
+    // The address itself is still there to check.
+    expect(within(review).getByTestId("shop-transfer-address").textContent).toBe(BOOK.reseller);
+    fireEvent.click(within(review).getByRole("button", { name: "Transfer" }));
+    const done = await screen.findByTestId("shop-transfer-done");
+    expect(done).toHaveTextContent("Neon Jacket is on its way to Ada.");
+    expect(within(done).getByTitle(BOOK.reseller)).toHaveTextContent("Ada");
+  });
+
   it("a web2 owner transfers a Polygon wearable through the relay, signing with its in-app wallet", async () => {
     const wallet = fakeWallet();
     chain();
     mountShop({ path, who: "web2", wallet, host: { provider: () => wallet }, routes: [nfts([owned(wallet.address)])] });
-    fireEvent.click(within(await address(BOOK.reseller)).getByRole("button", { name: "Transfer" }));
+    const review = await address(BOOK.reseller);
+    expect(within(review).getByTestId("shop-transfer-warning")).toHaveTextContent("There is no network fee.");
+    fireEvent.click(within(review).getByRole("button", { name: "Transfer" }));
     expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
     const inner = decodeFunctionData({ abi: COLLECTION_V2_ABI, data: relayed[0]! }).args![1] as Hex;
     expect(decodeFunctionData({ abi: ERC721_ABI, data: inner }).functionName).toBe("transferFrom");
@@ -571,7 +589,7 @@ describe("Transfer", () => {
     const wallet = fakeWallet();
     const name = nftRow({ tokenId: "105312", name: "nacho", category: "ens", owner: wallet.address });
     mountShop({ path, who: "web2", wallet, host: { provider: () => wallet }, routes: [nfts([name])] });
-    expect(await screen.findByTestId("shop-transfer-blocked")).toHaveTextContent("Transferring nacho.dcl.eth runs on Ethereum and needs a web3 wallet.");
+    expect(await screen.findByTestId("shop-transfer-blocked")).toHaveTextContent("Transferring nacho.dcl.eth needs a web3 wallet.");
     expect(screen.queryByPlaceholderText("0x...")).toBeNull();
   });
 });

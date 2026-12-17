@@ -20229,7 +20229,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopSellForm.tsx",
-      "sha256": "b516e00e8707ce26714cadb11cd27b134256cd6fe8e1c7b73826800e097743db"
+      "sha256": "0509453d76527b2b604a8d6a930aaa01d1df5a9a8e59e2a478ae737b7359cdc2"
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.module.css",
@@ -20293,7 +20293,7 @@
     },
     {
       "path": "library/ui/apps/shop/assets/modal/illustration-success.png",
-      "sha256": "5403c2b15738a02dca50c385e4b72c6b3a6e9abdb65113c2d608b7d4825d3e40"
+      "sha256": "01a5d2356c303cea4e598bfcb5bc9478aa8a93946440d851a6ca11544be227c6"
     },
     {
       "path": "library/ui/apps/shop/assets/names/card/flap-shadow.svg",
@@ -20465,7 +20465,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "38622876763ef30f89b7572b80f654823763db86a43f4fc2822d62be101ea89b"
+      "sha256": "266f951822e4e55587e3777fb9778571fddc8d145ab37f375bf4509ce0b79743"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
