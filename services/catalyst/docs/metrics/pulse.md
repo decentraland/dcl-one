@@ -22,9 +22,10 @@ when it first decided to. `reason` is the disconnect code the client receives, o
 
 A server shutdown closes its connections without counting them, and a connection the client or
 the transport ended counts as closed but not as a disconnect. A refusal at connect time counts as a
-disconnect for a connection that was never opened, so compare closes with disconnects only for the
-reasons that end an admitted connection (everything but the pre-auth, IP limit and `server_full`
-refusals).
+disconnect for a connection that was never opened. Several reasons can end either kind of
+connection: the pre-auth, IP limit and `server_full` reasons are also used at handshake time, on a
+connection that was admitted. So closes minus disconnects is only an estimate of the connections the
+server did not choose to end; it is exact for no single reason.
 
 | Series | Type and labels | Notes |
 |---|---|---|
@@ -40,8 +41,9 @@ refusals).
 | `active_peers` | `pulse_connections` | replaced | Per transport; sum over `transport` for the old total. |
 | `peers_connected_total` | `pulse_connections_opened_total` | replaced | Per transport. |
 | `peers_disconnected_total` | `pulse_connections_closed_total` | replaced | Counts every release, the server's choice or not. |
-| `pre_auth_ip_limit_refused_total` | `pulse_disconnects_total{reason="pre_auth_ip_limit_exhausted"}` | replaced | |
-| `pre_auth_refused_total` | `pulse_disconnects_total{reason="pre_auth_budget_exhausted"}` | replaced | |
+| `pre_auth_ip_limit_refused_total` | `pulse_disconnects_total{reason="pre_auth_ip_limit_exhausted"}` | replaced | Wider than the C# counter, which counted only the pre-auth admission check: this reason also counts handshake replay-table quota refusals. |
+| `pre_auth_refused_total` | `pulse_disconnects_total{reason="pre_auth_budget_exhausted"}` | replaced | Wider than the C# counter, for the same reason. |
+| (none) | `pulse_disconnects_total{reason="server_full"}` | new | Admission capacity, and also handshake replay capacity or storage and held-handshake overflow. |
 | `pre_auth_in_flight` | `pulse_pending_auth_connections` | same meaning | |
 | `ip_limit_refused_total{class}` | `pulse_disconnects_total{reason="ip_connection_limit_exceeded"}` and `{reason="scene_listener_ip_limit_exceeded"}` | replaced | One reason for each class. |
 | `banned_refused_total` | `pulse_disconnects_total{reason="banned"}` | replaced | Also counts a connected wallet banned later. |
@@ -49,10 +51,15 @@ refusals).
 | `input_rate_throttled_total` | `pulse_disconnects_total{reason="input_rate_exceeded"}` | replaced | |
 | `discrete_event_throttled_total` | `pulse_disconnects_total{reason="discrete_event_rate_exceeded"}` | replaced | |
 | `field_validation_failed_total` | `pulse_disconnects_total{reason=~"invalid_.*_field"}` | replaced | Matches the input, emote, teleport, handshake and scene-listener reasons. |
-| `handshake_attempts_exceeded_total` | `pulse_handshakes_total` | same meaning | An outcome of the existing handshake series. |
-| Scene-listener families | `pulse_scene_listener_*` | same meaning | Same names with the `pulse_` prefix. |
-| Cluster families | `pulse_cluster_*`, `pulse_clusters` | same meaning | Same names with the `pulse_` prefix. |
-| NATS families | `pulse_nats_*` | same meaning | Same names with the `pulse_` prefix. |
+| `handshake_attempts_exceeded_total` | none | not carried | The attempt limit disconnects with `auth_failed`, a reason shared with other causes (grant expiry, a relay retire, a listener that is not allowed), so it cannot be told apart. |
+| `scene_listener_connected`, `scene_listener_forbidden_messages_dropped_total`, `scene_listener_visible_subjects` | `pulse_scene_listener_connected`, `pulse_scene_listener_forbidden_messages_dropped_total`, `pulse_scene_listener_visible_subjects` | same meaning | Same names with the `pulse_` prefix. |
+| `clusters`, `cluster_peers`, `cluster_size`, `cluster_size_max`, `cluster_passes_total`, `cluster_pass_duration_us_total`, `cluster_reassignments_total`, `cluster_takeovers_total` | `pulse_` plus the same name | same meaning | |
+| `cluster_recovery_retained_wallets` | `pulse_recovery_wallets` | replaced | Renamed. |
+| `cluster_recovery_pending_operations` | none | not carried | |
+| `cluster_recovery_capacity_blocked` | none | not carried | `pulse_recovery_refused_total` counts the admissions refused for capacity. |
+| `nats_published_total`, `nats_publish_failed_total`, `nats_dropped_total`, `nats_superseded_total`, `nats_reconnects_total`, `nats_connected` | `pulse_` plus the same name | same meaning | |
+| `nats_assignment_requests_rejected_total` | none | not carried | |
+| `nats_assignment_requests_throttled_total` | none | not carried | |
 | `resync_seq_gap` | `pulse_resync_seq_gap` | same meaning | Same buckets. |
 
 Disconnects now carry a reason the C# series lacked: one family, split by `reason`, replaces the
