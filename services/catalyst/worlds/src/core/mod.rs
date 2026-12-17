@@ -317,9 +317,6 @@ pub struct CoreState {
     access_log_rx: Mutex<Option<mpsc::UnboundedReceiver<store::AccessLogEntry>>>,
     /// The running rooms a revocation reaches ([`CoreState::add_revocation_sink`]).
     revocation_sinks: parking_lot::RwLock<Vec<Arc<dyn RevocationSink>>>,
-    /// `WORLDS_FORWARD_UPSTREAM_URL`: every local publish is queued for it in
-    /// the publish transaction and sent by the `worlds-forward` job.
-    pub forwarder: Option<Arc<crate::content::forward::Forwarder>>,
     /// The per-wallet storage allowance (unlimited without chain reads).
     pub allowance: Arc<dyn quota::SpaceAllowance>,
     /// The user notices (permission grants, storage quota) and their links.
@@ -360,7 +357,6 @@ impl CoreState {
             access_log_tx,
             access_log_rx: Mutex::new(Some(access_log_rx)),
             revocation_sinks: parking_lot::RwLock::new(Vec::new()),
-            forwarder: None,
             allowance: Arc::new(quota::Unlimited),
             notices: Arc::new(notices::Notices::default()),
             converter: None,
@@ -382,15 +378,6 @@ impl CoreState {
     /// Where user notices go (social's directory) and the Builder they link.
     pub fn with_notices(mut self, notices: notices::Notices) -> Self {
         self.notices = Arc::new(notices);
-        self
-    }
-
-    /// Turns on upstream forwarding ([`forwarding::LANE`]); `serve` spawns its job.
-    pub fn with_forwarder(
-        mut self,
-        forwarder: Option<Arc<crate::content::forward::Forwarder>>,
-    ) -> Self {
-        self.forwarder = forwarder;
         self
     }
 

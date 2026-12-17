@@ -142,7 +142,6 @@ pub async fn deploy_scene_with_on(
         parcels,
         size,
         replacement,
-        forward_to,
         quota,
         name_check,
     } = deployment;
@@ -373,24 +372,6 @@ pub async fn deploy_scene_with_on(
             "Deployment failed: {}",
             crate::core::quota::too_big(max, size)
         )));
-    }
-
-    if let Some(target) = forward_to {
-        // A re-publish of the same entity replaces its record: the new id
-        // keeps a send still in flight for the old one from finishing it.
-        // The world row's lock above serializes publishes of one world.
-        sqlx::query("DELETE FROM worlds.forward_outbox WHERE entity_id = $1")
-            .bind(entity_id)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query(
-            "INSERT INTO worlds.forward_outbox (entity_id, world_name, target) VALUES ($1, $2, $3)",
-        )
-        .bind(entity_id)
-        .bind(world.key())
-        .bind(target)
-        .execute(&mut *tx)
-        .await?;
     }
 
     // Any publish of the entity supersedes its partial upload; only the completing one keeps a receipt.

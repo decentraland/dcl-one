@@ -312,15 +312,16 @@ impl TradeAssetInput {
             ASSET_TYPE_ERC20 | ASSET_TYPE_USD_PEGGED_MANA
         )
     }
-    /// Settles in MANA: USD-pegged MANA always does, an ERC-20 only when it
-    /// is the chain's MANA token (marketplace-server ae872a4a `isValidPriceAsset`).
-    fn is_mana_price(&self, chain_id: i64) -> bool {
-        match self.asset_type {
-            ASSET_TYPE_USD_PEGGED_MANA => true,
-            ASSET_TYPE_ERC20 => mana_token(chain_id)
-                .is_some_and(|mana| mana.eq_ignore_ascii_case(self.contract_address.trim())),
-            _ => false,
-        }
+}
+
+/// Settles in MANA: USD-pegged MANA always does, an ERC-20 only when it
+/// is the chain's MANA token (marketplace-server ae872a4a `isValidPriceAsset`).
+pub(super) fn is_mana_price(asset_type: i32, contract_address: &str, chain_id: i64) -> bool {
+    match asset_type {
+        ASSET_TYPE_USD_PEGGED_MANA => true,
+        ASSET_TYPE_ERC20 => mana_token(chain_id)
+            .is_some_and(|mana| mana.eq_ignore_ascii_case(contract_address.trim())),
+        _ => false,
     }
 }
 
@@ -918,7 +919,7 @@ fn validate_structure(trade: &TradeCreation) -> Result<(), TradeCreationError> {
     if is_estate_chain(trade.chain_id) && (sent.is_item() || received.is_item()) {
         return invalid("collection items are not tradeable on an estate chain");
     }
-    if !price.is_mana_price(trade.chain_id) {
+    if !is_mana_price(price.asset_type, &price.contract_address, trade.chain_id) {
         return Err(TradeCreationError::InvalidPriceAsset);
     }
     Ok(())

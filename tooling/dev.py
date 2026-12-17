@@ -615,7 +615,6 @@ def runtime_env(config, refuse_exposed_relayer=True):
         'SHOP_RENTALS_INDEX_ENABLED': 'false', 'PRICE_POLL_ENABLED': 'false',
         'COMMUNITIES_MIRROR_UPSTREAM': 'false', 'SCENE_HOST_ENABLED': 'false',
         'PRESENCE_COLLECTOR_ENABLED': 'false', 'JOBS_FIRST_PASS_NOW': 'true',
-        'CONTENT_FORWARD_UPSTREAM_URL': '', 'WORLDS_FORWARD_UPSTREAM_URL': '',
         'STORAGE_ROOT_FOLDER': str(STATE / 'content'),
         'AB_CDN_CACHE_DIR': str(STATE / 'ab-cdn'), 'AB_CDN_CACHE_MAX_BYTES': '536870912',
         'SATELLITE_MAPS_CACHE_MAX_BYTES': '268435456',
@@ -739,6 +738,9 @@ def runtime_env(config, refuse_exposed_relayer=True):
         # The builder then reads Polygon chain changes within seconds, as under the mirror posture, instead of
         # from the collections mirror's 5-minute passes. Opt-in: the first walk takes hours.
         env.update(MARKETPLACE_COLLECTIONS_INDEX_ENABLED='true', MARKETPLACE_COLLECTIONS_INDEX_OWNS='matic')
+    if config.get('registry_index') and config['profile'] in ('mirror', 'testnet'):
+        # The builder reads the third-party registry only from this index; without it /create/collections answers 503.
+        env['MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED'] = 'true'
     return env
 
 

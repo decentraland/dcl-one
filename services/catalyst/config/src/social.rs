@@ -618,6 +618,10 @@ pub struct SocialConfig {
     #[arg(long, env = "SENDGRID_API_KEY", hide_env_values = true)]
     pub sendgrid_api_key: Option<String>,
 
+    /// Optional key only for Account confirmation. Without it the shared key applies.
+    #[arg(long, env = "SENDGRID_ACCOUNT_API_KEY", hide_env_values = true)]
+    pub sendgrid_account_api_key: Option<String>,
+
     /// SendGrid's API origin; `/v3/mail/send` is appended. Empty means no SendGrid.
     #[arg(
         long,

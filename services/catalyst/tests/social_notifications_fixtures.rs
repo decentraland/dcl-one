@@ -297,3 +297,128 @@ async fn the_notification_fixtures_replay_against_the_mounted_router() {
 
     scratch.teardown().await;
 }
+
+async fn unread(app: &Router, wallet: &Wallet) -> Vec<Value> {
+    let path = "/notifications/notifications";
+    let (status, body) = send(
+        app,
+        "GET",
+        "/notifications/notifications?onlyUnread=true",
+        wallet.headers("get", path).await,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["notifications"].as_array().unwrap().clone()
+}
+
+#[tokio::test]
+async fn a_paid_signed_bid_reaches_both_inboxes_but_only_the_bidder_can_get_mail() {
+    use catalyst::shop::market::{listings, nft_index::DCL_REGISTRAR, sale_notices};
+    let Some(scratch) = db::scratch_database().await else {
+        return;
+    };
+    let pool = &scratch.pool;
+    let app = Router::new().nest(
+        "/notifications",
+        router(Arc::new(State::new(
+            pool.clone(),
+            Settings::default(),
+            Outbound::for_tests(),
+            None,
+        ))),
+    );
+    let seller = Wallet(PrivateKeySigner::random());
+    let bidder = Wallet(PrivateKeySigner::random());
+    let other = Wallet(PrivateKeySigner::random());
+    let links = sale_notices::Links {
+        marketplace: "https://decentraland.org/marketplace".into(),
+        land_images: "https://api.example".into(),
+        items_mirror_enabled: false,
+        trade_chains: (1, 137),
+    };
+    sqlx::query("INSERT INTO social.subscriptions (address,email) VALUES ($1,'seller@example.org'), ($2,'bidder@example.org')")
+        .bind(seller.address()).bind(bidder.address()).execute(pool).await.unwrap();
+    // The NFT index already reflects another transfer after the sale.
+    sqlx::query("INSERT INTO shop.nft (network, contract_address, token_id, owner, ens_subdomain, minted_block, minted_at, transferred_block, transferred_log, transferred_at)
+                 VALUES ('ethereum', $1, 7, $2, 'Moon', 1, 1, 102, 1, 2)")
+        .bind(DCL_REGISTRAR).bind(other.address()).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, fold_through, folded_block, folded_at, full_history, chain_id)
+                 VALUES ('trade_events', 'ethereum', 1, 100, 100, 100, now(), true, 1)")
+        .execute(pool).await.unwrap();
+    let pass = || sale_notices::run_once(pool, &links, chrono::Utc::now());
+    assert_eq!(pass().await.unwrap().emitted, 0);
+    let assets = json!({
+        "sent": [{"assetType": "1", "contractAddress": listings::mana_token(1).unwrap(), "value": "1500000000000000000", "beneficiary": seller.address()}],
+        "received": [{"assetType": "3", "contractAddress": DCL_REGISTRAR, "value": "7", "beneficiary": bidder.address()}],
+        "uses": "1"
+    });
+    sqlx::query("INSERT INTO shop.trade_event (network, block_number, log_index, block_time, marketplace_address, kind, caller, hashed_signature, signer, assets, tx_hash)
+                 VALUES ('ethereum',101,0,1700000000,$1,'traded',$2,'0x01',$3,$4,'0xabc')")
+        .bind(listings::offchain_marketplace_v3(1).unwrap().address)
+        .bind(seller.address()).bind(bidder.address()).bind(assets).execute(pool).await.unwrap();
+    assert_eq!(pass().await.unwrap().emitted, 0, "unpublished trade");
+    sqlx::query("UPDATE shop.chain_cursor SET last_block=101, fold_through=101, folded_block=101 WHERE indexer='trade_events'")
+        .execute(pool).await.unwrap();
+    assert_eq!(pass().await.unwrap().emitted, 2);
+    for (wallet, kind) in [(&seller, "item_sold"), (&bidder, "bid_accepted")] {
+        let rows = unread(&app, wallet).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["address"], wallet.address());
+        assert_eq!(rows[0]["type"], kind);
+        let meta = &rows[0]["metadata"];
+        assert_eq!(meta["seller"], seller.address());
+        assert_eq!(meta["network"], "ETHEREUM");
+        assert_eq!(
+            meta["link"],
+            format!("{}/contracts/{DCL_REGISTRAR}/tokens/7", links.marketplace)
+        );
+    }
+    assert!(unread(&app, &other).await.is_empty());
+    let decisions: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT n.type, d.state, d.last_error FROM social.notifications n
+         JOIN social.notification_deliveries d ON d.notification_id=n.id WHERE d.channel='email' ORDER BY n.type")
+        .fetch_all(pool).await.unwrap();
+    assert_eq!(
+        decisions,
+        vec![
+            ("bid_accepted".into(), "pending".into(), None),
+            (
+                "item_sold".into(),
+                "skipped".into(),
+                Some("in-app only".into())
+            ),
+        ]
+    );
+
+    // Another execution for this token has its own identity and decisions.
+    sqlx::query("UPDATE social.subscriptions SET details=$2 WHERE address=$1")
+        .bind(seller.address())
+        .bind(json!({"message_type":{"item_sold":{"in_app":false}}}))
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE social.subscriptions SET details=$2 WHERE address=$1")
+        .bind(bidder.address())
+        .bind(json!({"ignore_all_email":true}))
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO shop.trade_event (network, block_number, log_index, block_time, marketplace_address, kind, caller, hashed_signature, signer, assets, tx_hash)
+                 SELECT network,102,0,block_time+1,marketplace_address,kind,caller,'0x02',signer,assets,'0xdef'
+                 FROM shop.trade_event WHERE block_number=101")
+        .execute(pool).await.unwrap();
+    sqlx::query("UPDATE shop.chain_cursor SET last_block=102, fold_through=102, folded_block=102 WHERE indexer='trade_events'")
+        .execute(pool).await.unwrap();
+    assert_eq!(pass().await.unwrap().emitted, 2);
+    sqlx::query("UPDATE shop.notification_cursor SET block_number=100, log_index=2147483647 WHERE producer='sales:traded:ethereum'")
+        .execute(pool).await.unwrap();
+    assert_eq!(pass().await.unwrap().emitted, 0);
+    assert_eq!(unread(&app, &seller).await.len(), 1);
+    assert_eq!(unread(&app, &bidder).await.len(), 2);
+    let deliveries: (i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(*) FILTER (WHERE state='pending') FROM social.notification_deliveries")
+        .fetch_one(pool).await.unwrap();
+    assert_eq!(deliveries, (4, 1));
+    scratch.teardown().await;
+}
