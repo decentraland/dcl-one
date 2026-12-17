@@ -47,11 +47,13 @@ fn value(handle: &dcl_metrics::PrometheusHandle, series: &str) -> f64 {
 }
 
 #[test]
-fn wallet_flags_count_every_ignored_message() {
+fn wallet_flags_distinguish_legacy_ingress_from_ignored_messages() {
     let (recorder, handle) = recorder();
     let _local = dcl_metrics::set_default_local_recorder(&recorder);
+    metrics::received_wallet_flag();
     super::wallet_flags::observe_stray();
     super::wallet_flags::observe_stray();
+    assert_eq!(value(&handle, "credits_wallet_flags_received_total"), 1.0);
     assert_eq!(value(&handle, "credits_wallet_flags_ignored_total"), 2.0);
 }
 

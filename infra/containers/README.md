@@ -330,6 +330,20 @@ A request also waits those 10 s when every connection of its own pool is in use.
 
 ## Switching wallet flags to the admin API
 
+Before switching, inspect the multi-accounting detector as well as manual
+scripts. Its PostgreSQL transport sends both flags and unflags in the
+detector transaction. For the API transport, persist each outgoing decision
+and its key atomically with that transaction, then send after commit. Give
+each batch of up to 100 addresses a separate key. Retain pending decisions
+across restarts until acknowledged and preserve order for overlapping wallets.
+
+Monitor `credits_wallet_flags_received_total` on all writers before cutover.
+An increase on any replica means the channel was still in use. The leased
+listener counts each received message before validation, once across internal
+retries. This measures traffic, including malformed messages. Use the audit
+history to verify applied decisions. A quiet period alone cannot establish
+that producers have switched, particularly during listener downtime.
+
 1. Inventory all producers, including manual scripts. Keep detection policy,
    exemptions and enrollment checks upstream. A raw `addressesLinked`
    report may require no action. Send only a final decision through an
