@@ -7,15 +7,17 @@ pub mod crash;
 pub mod data_definition;
 pub mod feature_flags;
 pub mod frame;
+mod home_directory;
 pub mod in_world;
 pub mod loading;
-pub mod log_tail;
 pub mod metrics;
 pub mod page_events;
 pub mod primary_player_parcel_position;
 mod reactions;
 mod runtime;
 pub mod segment_system;
+pub mod sentry_dsn;
+mod session_details;
 mod settings_snapshot;
 mod startup;
 

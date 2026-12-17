@@ -23,8 +23,6 @@ chrono = { workspace = true }
 uuid = { workspace = true }
 wallet = { workspace = true }
 system_bridge = { workspace = true }
-# its log layer and credential scrub, for the log tail a bug report takes off the device
-perf_output = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 sysinfo = { workspace = true }

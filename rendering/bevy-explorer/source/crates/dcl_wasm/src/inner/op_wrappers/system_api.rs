@@ -237,7 +237,6 @@ pub async fn op_send_bug_report(
     state: &WorkerContext,
     report: JsValue,
 ) -> Result<JsValue, WasmError> {
-    // a malformed report surfaces as a catchable JS error, not a worker panic
     let report = serde_wasm_bindgen::from_value(report)
         .map_err(|e| WasmError::from(anyhow::anyhow!("sendBugReport: {e}")))?;
     serde_result!(dcl_js::system_api::op_send_bug_report(state.rc(), report).await)

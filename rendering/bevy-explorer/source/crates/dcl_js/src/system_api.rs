@@ -535,10 +535,22 @@ pub async fn op_get_world_access(
     rx.await.map_err(|e| anyhow::anyhow!(e))
 }
 
+/// The report, or the refusal of one this engine cannot read (a newer HUD's entry point): sending it
+/// again cannot help.
+fn read_bug_report(report: serde_json::Value) -> Result<BugReport, BugReportResult> {
+    serde_json::from_value(report).map_err(|e| BugReportResult::Refused {
+        reason: format!("this engine cannot read the report: {e}"),
+    })
+}
+
 pub async fn op_send_bug_report(
     state: Rc<RefCell<impl State>>,
-    report: BugReport,
+    report: serde_json::Value,
 ) -> Result<BugReportResult, anyhow::Error> {
+    let report = match read_bug_report(report) {
+        Ok(report) => report,
+        Err(refused) => return Ok(refused),
+    };
     let (sx, rx) = RpcResultSender::channel();
 
     state
@@ -2287,5 +2299,28 @@ mod stream_tests {
         op_close_dm_user_state_stream(state.clone(), rid);
         assert!(block_on(parked).unwrap().is_none());
         assert!(sender.is_closed());
+    }
+}
+
+#[cfg(test)]
+mod bug_report_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_report_from_an_unknown_entry_is_refused_and_unknown_fields_are_ignored() {
+        let report = |source: &str| {
+            read_bug_report(json!({
+                "message": "stuck",
+                "includeSessionDetails": false,
+                "source": source,
+                "screenshot": "later",
+            }))
+        };
+        assert_eq!(report("system").unwrap().message, "stuck");
+        assert!(matches!(
+            report("performance"),
+            Err(BugReportResult::Refused { .. })
+        ));
     }
 }

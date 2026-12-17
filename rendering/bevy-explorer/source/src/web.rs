@@ -617,14 +617,13 @@ pub fn engine_run(options: JsValue) -> Result<(), JsValue> {
     let decentraland_app = DecentralandApp::new(crate::logging::Logging {
         filter,
         record_layer: {
-            // the benchmark log when the page streams it, the ring `/scene_logs` reads, and the
-            // tail a bug report attaches
+            // the benchmark log when the page streams it, and the ring `/scene_logs` and a bug
+            // report read
             let benchmark_log = perf_output::stream::log_sink().map(PerfLogLayer::new);
             let layer = <Option<PerfLogLayer> as Layer<Registry>>::and_then(
                 benchmark_log,
                 LogRingLayer::new(),
-            )
-            .and_then(analytics::log_tail::layer());
+            );
             // and in a `performance-profiler` build the scope profiler's layer
             #[cfg(feature = "performance-profiler")]
             let layer = layer.and_then(crate::perf::profiled_scopes::profiled_scopes_layer());

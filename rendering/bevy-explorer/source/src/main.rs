@@ -217,12 +217,11 @@ fn main() {
                     .to_owned()
             }),
         record_layer: {
-            // the benchmark log, the ring `/scene_logs` reads, and the tail a bug report attaches
+            // the benchmark log, and the ring `/scene_logs` and a bug report read
             let layer = <PerfLogLayer as Layer<Registry>>::and_then(
                 PerfLogLayer::new(&BENCHMARK_LOG),
                 LogRingLayer::new(),
-            )
-            .and_then(analytics::log_tail::layer());
+            );
             #[cfg(feature = "performance-profiler")]
             let layer = Layer::<Registry>::and_then(
                 layer,

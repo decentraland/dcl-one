@@ -718,7 +718,6 @@ dependencies = [
  "comms",
  "console 0.1.0",
  "js-sys",
- "perf_output",
  "serde",
  "serde_json",
  "sysinfo",

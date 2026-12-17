@@ -11,9 +11,9 @@ use deno_core::{op2, OpDecl, OpState};
 use std::{cell::RefCell, rc::Rc};
 use system_bridge::{
     settings::SettingInfo, AnalyticsEvent, AutoGraphicsNotice, AvatarModifierState,
-    AvatarShapeNametag, BlockUpdateData, BlockedUserData, BlockingStatusData, BugReport,
-    BugReportResult, ChatMessage, ChatReactionData, CommunityMemberConnectivityData,
-    CommunityVoiceUpdate, ConnectivitySnapshot, DmHistoryEntryData, DmUserStateData, FeatureFlag,
+    AvatarShapeNametag, BlockUpdateData, BlockedUserData, BlockingStatusData, BugReportResult,
+    ChatMessage, ChatReactionData, CommunityMemberConnectivityData, CommunityVoiceUpdate,
+    ConnectivitySnapshot, DmHistoryEntryData, DmUserStateData, FeatureFlag,
     FriendConnectivityEvent, FriendData, FriendRequestData, FriendStatusData,
     FriendshipEventUpdate, HomeScene, HoverEvent, ItemPurchaseRequest, ItemPurchaseState,
     ListenedCommunity, LiveSceneInfo, LobbyStage, MapPinInfo, OutfitsData, PermanentPermissionItem,
@@ -399,7 +399,7 @@ pub async fn op_get_world_access(
 #[op2]
 pub async fn op_send_bug_report(
     state: Rc<RefCell<OpState>>,
-    #[serde] report: BugReport,
+    #[serde] report: serde_json::Value,
 ) -> Result<JsPlain<BugReportResult>, OpError> {
     Ok(JsPlain(
         dcl_js::system_api::op_send_bug_report(state, report).await?,

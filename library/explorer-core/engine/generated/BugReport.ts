@@ -7,16 +7,18 @@ import type { BugReportSource } from "./BugReportSource";
  */
 export type BugReport = { 
 /**
- * What happened, in the player's words: at most 4096 characters, Sentry's limit.
+ * What happened, in the player's words: at most `BUG_REPORT_MESSAGE_MAX` characters.
  */
 message: string, 
 /**
- * An email the team may answer to: at most 254 characters.
+ * An email the team may answer to: at most `BUG_REPORT_CONTACT_MAX` characters, none of them a
+ * control or text direction one.
  */
 contact?: string, 
 /**
- * The player's consent to send the session's details with the report: the wallet, realm,
- * position, session id, feature flags, changed settings and the newest lines of its log.
+ * The player's consent to send the session's details with the report: the wallet, whether it
+ * is a guest's, the realm, position, session id, feature flags, changed settings and the
+ * newest lines of the log. The engine sends none of them before the terms are accepted.
  */
 includeSessionDetails: boolean, 
 /**
