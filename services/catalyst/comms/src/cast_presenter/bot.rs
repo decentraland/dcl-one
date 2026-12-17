@@ -154,13 +154,6 @@ pub struct ProcessLauncher {
 
 type Pending = Arc<parking_lot::Mutex<HashMap<u64, oneshot::Sender<Result<(), String>>>>>;
 
-/// A cancelled upload can leave a partial JSON line. Keep the unsent bytes
-/// with the pipe so the next command can finish the line before mediaStop.
-struct BotInput {
-    pipe: ChildStdin,
-    remaining: bytes::Bytes,
-}
-
 /// Reclaim the acknowledgement slot even when a session drops its upload.
 struct PendingAck<'a>(&'a Pending, u64);
 
@@ -171,7 +164,7 @@ impl Drop for PendingAck<'_> {
 }
 
 struct ProcessLink {
-    stdin: Mutex<Option<BotInput>>,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
     child: Mutex<Option<Child>>,
     pending: Pending,
     next_id: AtomicU64,
@@ -196,25 +189,33 @@ struct Line {
     ok: Option<bool>,
 }
 
-async fn write_line(stdin: &Mutex<Option<BotInput>>, line: Vec<u8>) -> anyhow::Result<()> {
+/// Reserve the pipe in command order, then let the writer own this one
+/// complete line. A stalled upload future cannot hold the mutex while the
+/// session awaits get-state or mediaStop. Cancelling the caller never starts
+/// another chunk and never leaves an incomplete line in front of the stop.
+async fn write_line<W>(stdin: &Arc<Mutex<Option<W>>>, line: Vec<u8>) -> anyhow::Result<()>
+where
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let deadline = tokio::time::Instant::now() + COMMAND_TIMEOUT;
-    let mut guard = tokio::time::timeout_at(deadline, stdin.lock()).await?;
-    let BotInput { pipe, remaining } = guard
-        .as_mut()
-        .ok_or_else(|| anyhow::anyhow!("bot stdin closed"))?;
-    let write = async {
-        pipe.write_all_buf(remaining).await?;
-        *remaining = line.into();
-        pipe.write_all_buf(remaining).await?;
-        pipe.flush().await
-    };
-    let written = tokio::time::timeout_at(deadline, write).await;
-    if !matches!(written, Ok(Ok(()))) {
-        // A partial JSON command must never prefix the next command.
-        guard.take();
-    }
-    written??;
-    Ok(())
+    let mut guard = tokio::time::timeout_at(deadline, stdin.clone().lock_owned()).await?;
+    crate::shared::task::spawn_with(async move {
+        let pipe = guard
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("bot stdin closed"))?;
+        let write = async {
+            pipe.write_all(&line).await?;
+            pipe.flush().await
+        };
+        let written = tokio::time::timeout_at(deadline, write).await;
+        if !matches!(written, Ok(Ok(()))) {
+            // Never prefix another command with a partial line after failure.
+            guard.take();
+        }
+        written??;
+        Ok(())
+    })
+    .await?
 }
 
 fn json_line(value: &Value) -> anyhow::Result<Vec<u8>> {
@@ -448,10 +449,7 @@ impl BotLauncher for ProcessLauncher {
             .kill_on_drop(true)
             .spawn()
             .map_err(|e| ConnectError::Unavailable(format!("cannot start the bot: {e}")))?;
-        let stdin = Mutex::new(child.stdin.take().map(|pipe| BotInput {
-            pipe,
-            remaining: bytes::Bytes::new(),
-        }));
+        let stdin = Arc::new(Mutex::new(child.stdin.take()));
         let stdout = child.stdout.take().expect("piped stdout");
         if let Some(stderr) = child.stderr.take() {
             crate::shared::task::spawn(async move {
@@ -506,6 +504,30 @@ impl BotLauncher for ProcessLauncher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_unpolled_upload_cannot_block_the_following_stop() {
+        use tokio::io::AsyncReadExt;
+
+        let (pipe, mut reader) = tokio::io::duplex(1);
+        let stdin = Arc::new(Mutex::new(Some(pipe)));
+        let mut upload = Box::pin(write_line(&stdin, b"chunk\n".to_vec()));
+        assert!(futures::poll!(&mut upload).is_pending());
+        // The session is handling another command and cannot poll the upload.
+        let mut output = [0; 11];
+        let (stop, received) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(
+                write_line(&stdin, b"stop\n".to_vec()),
+                reader.read_exact(&mut output)
+            )
+        })
+        .await
+        .expect("writer failed to make progress");
+        stop.unwrap();
+        received.unwrap();
+        drop(upload);
+        assert_eq!(&output, b"chunk\nstop\n");
+    }
 
     #[test]
     fn a_frame_line_is_the_json_command() {
