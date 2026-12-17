@@ -6,6 +6,20 @@
 
 mod declarations;
 pub use declarations::FAMILIES;
+pub mod labels;
+pub mod lifecycle;
+
+use dcl_metrics::Descriptor;
+
+/// Every family Pulse records, one entry per module; the exporter and the test registry build
+/// from this list.
+pub const FAMILY_SETS: &[&[Descriptor]] = &[FAMILIES, lifecycle::FAMILIES];
+
+/// Makes every labelled series render at zero from process start; call once at startup.
+pub fn register_all_series() {
+    register_resync_seq_gap_series();
+    lifecycle::register_series();
+}
 
 use std::{net::SocketAddr, time::Duration};
 

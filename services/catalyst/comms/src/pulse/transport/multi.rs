@@ -1,3 +1,4 @@
+use crate::pulse::hardening::DisconnectReason;
 use crate::pulse::transport::Packet;
 use crate::pulse::transport::host::{Event, Host};
 use crate::pulse::transport::silence::RelaySilence;
@@ -139,33 +140,39 @@ impl Transports {
         self.enet.disconnect_connected(reason);
     }
 
-    pub async fn disconnect(&mut self, peer: u32, reason: u32) -> std::io::Result<()> {
+    pub async fn disconnect(&mut self, peer: u32, reason: DisconnectReason) -> std::io::Result<()> {
         self.silence.forget(peer);
         if self.owns_wt(peer) {
             if let Some(wt) = &self.wt {
-                wt.disconnect(peer, reason);
+                wt.disconnect(peer, reason.code());
             }
             Ok(())
         } else {
-            self.enet.disconnect(enet_peer(peer), reason).await
+            self.enet.disconnect(enet_peer(peer), reason.code()).await
         }
     }
 
-    pub(crate) fn refuse_webtransport_connection(&self, connection: u64, reason: u32) {
+    pub(crate) fn refuse_webtransport_connection(&self, connection: u64, reason: DisconnectReason) {
         if let Some(wt) = &self.wt {
-            wt.refuse_connection(connection, reason);
+            wt.refuse_connection(connection, reason.code());
         }
     }
 
-    pub async fn disconnect_now(&mut self, peer: u32, reason: u32) -> std::io::Result<()> {
+    pub async fn disconnect_now(
+        &mut self,
+        peer: u32,
+        reason: DisconnectReason,
+    ) -> std::io::Result<()> {
         self.silence.forget(peer);
         if self.owns_wt(peer) {
             if let Some(wt) = &self.wt {
-                wt.disconnect(peer, reason);
+                wt.disconnect(peer, reason.code());
             }
             Ok(())
         } else {
-            self.enet.disconnect_now(enet_peer(peer), reason).await
+            self.enet
+                .disconnect_now(enet_peer(peer), reason.code())
+                .await
         }
     }
 }
@@ -281,7 +288,10 @@ mod tests {
                 transports.silent_relay_peers(heard + RELAY_SILENCE),
                 vec![talking]
             );
-            transports.disconnect_now(talking, 3).await.unwrap();
+            transports
+                .disconnect_now(talking, DisconnectReason::AuthFailed)
+                .await
+                .unwrap();
             assert_eq!(
                 transports.silent_relay_peers(heard + RELAY_SILENCE),
                 Vec::<u32>::new()

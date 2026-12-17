@@ -26,6 +26,8 @@ use crate::pulse::interest::{
     SceneListenerState, SpatialAreaOfInterest, SpatialAreaOfInterestOptions,
 };
 use crate::pulse::ip_limiter::{IpLimiter, IpLimiterOptions};
+use crate::pulse::metrics::labels::Transport;
+use crate::pulse::metrics::lifecycle;
 use crate::pulse::realm_grids::RealmSpatialGrids;
 use crate::pulse::simulation::{
     HandshakeProtocol, OutgoingMessage, PacketMode, PeerConnectionState, PeerSimulation, PeerState,
@@ -271,6 +273,11 @@ pub struct PulseServer {
     // Keep the transport reservation after early application cleanup, until the
     // driver actually releases the peer ID.
     admitted_connections: HashSet<u32>,
+    /// Admitted connections per transport, indexed by [`Transport::index`].
+    open_connections: [usize; 2],
+    /// Admitted peers whose disconnect the server already counted, so a repeat request or an
+    /// event queued behind it counts nothing; cleared when the connection is released.
+    disconnects_counted: HashSet<u32>,
     pub(super) max_admitted_connections: usize,
     pre_auth: PreAuthAdmission,
 
@@ -377,6 +384,8 @@ impl PulseServer {
             ban_snapshots: None,
             attempt_policy: HandshakeAttemptPolicy::new(DEFAULT_MAX_HANDSHAKE_ATTEMPTS),
             admitted_connections: HashSet::new(),
+            open_connections: [0; 2],
+            disconnects_counted: HashSet::new(),
             max_admitted_connections: DEFAULT_MAX_PEERS,
             pre_auth: PreAuthAdmission::new(
                 DEFAULT_MAX_CONCURRENT_PRE_AUTH_PER_IP,
@@ -1309,7 +1318,7 @@ impl PulseServer {
                     self.send(transports, peer, channel::RELIABLE, &msg).await?;
                 }
                 self.pre_auth.release_on_disconnect(peer);
-                transports.disconnect(peer, reason.code()).await?;
+                self.end_connection(transports, peer, reason).await?;
                 tracing::info!(peer, ?reason, "peer rejected by hardening");
             }
             Action::Authenticated {
@@ -1324,8 +1333,7 @@ impl PulseServer {
                 }
                 if let Some(dup) = duplicate_of {
                     self.pre_auth.release_on_disconnect(dup);
-                    transports
-                        .disconnect(dup, DisconnectReason::DuplicateSession.code())
+                    self.end_connection(transports, dup, DisconnectReason::DuplicateSession)
                         .await?;
                     self.begin_disconnect(transports, dup).await?;
                 }
@@ -1360,8 +1368,7 @@ impl PulseServer {
                 }
                 if let Some(dup) = duplicate_of {
                     self.pre_auth.release_on_disconnect(dup);
-                    transports
-                        .disconnect(dup, DisconnectReason::DuplicateSession.code())
+                    self.end_connection(transports, dup, DisconnectReason::DuplicateSession)
                         .await?;
                     self.begin_disconnect(transports, dup).await?;
                 }
@@ -1551,8 +1558,7 @@ impl PulseServer {
             tracing::info!(peer = e.peer, reason = ?e.reason, "reaping peer");
             if e.reason == crate::pulse::simulation::ExpiredReason::AuthTimeout {
                 self.pre_auth.release_on_disconnect(e.peer);
-                transports
-                    .disconnect(e.peer, DisconnectReason::AuthTimeout.code())
+                self.end_connection(transports, e.peer, DisconnectReason::AuthTimeout)
                     .await?;
             }
             self.cleanup_peer(transports, e.peer).await?;
@@ -1726,17 +1732,7 @@ impl PulseServer {
                         }
                         Some(Event::Connect { peer, ip, webtransport_connection }) => {
                             let now = elapsed_tick(started);
-
-                            let ip = ip
-                                .or_else(|| transports.peer_ip(peer as u32))
-                                .unwrap_or_default();
-                            if let Err(reason) = self.connect_pending(peer as u32, ip, now) {
-                                if let Some(connection) = webtransport_connection {
-                                    transports.refuse_webtransport_connection(connection, reason.code());
-                                } else {
-                                    self.disconnect_now(&mut transports, peer as u32, reason).await?;
-                                }
-                            }
+                            self.on_connect(&mut transports, peer as u32, ip, webtransport_connection, now).await?;
                         }
                         Some(Event::Receive { peer, channel, packet }) => {
                             let now_ms = chrono::Utc::now().timestamp_millis();
@@ -1745,23 +1741,10 @@ impl PulseServer {
                         }
                         Some(Event::Corrupt { peer }) => {
                             let now = elapsed_tick(started);
-                            if self
-                                .corrupted_limiter
-                                .register_and_check_exhausted(peer as u32, now)
-                            {
-                                self.pre_auth.release_on_disconnect(peer as u32);
-                                transports
-                                    .disconnect(peer as u32, DisconnectReason::PacketCorrupted.code())
-                                    .await?;
-                                tracing::info!(peer, "webtransport peer disconnected (corrupt budget)");
-                            }
+                            self.on_corrupt_frame(&mut transports, peer as u32, now).await?;
                         }
                         Some(Event::Oversized { peer }) => {
-                            self.pre_auth.release_on_disconnect(peer as u32);
-                            transports
-                                .disconnect(peer as u32, DisconnectReason::PacketCorrupted.code())
-                                .await?;
-                            tracing::info!(peer, "webtransport peer disconnected (stream frame over twice the message cap)");
+                            self.on_oversized_frame(&mut transports, peer as u32).await?;
                         }
                         Some(Event::Disconnect { peer }) => {
                             self.on_disconnect(&mut transports, peer as u32).await?;
@@ -1810,6 +1793,7 @@ impl PulseServer {
                         self.admitted_connections.len(),
                         self.pre_auth.in_flight(),
                     );
+                    self.flush_metrics(&transports);
                 }
                 _ = self.replay_policy.journal_progressed() => {
                     self.release_journaled(&mut transports).await?;
@@ -1822,6 +1806,64 @@ impl PulseServer {
                 }
             }
         }
+    }
+
+    /// A transport slot was allocated for a new connection: admit it or refuse it by reason.
+    async fn on_connect(
+        &mut self,
+        transports: &mut Transports,
+        peer: u32,
+        ip: Option<String>,
+        webtransport_connection: Option<u64>,
+        now: u32,
+    ) -> anyhow::Result<()> {
+        let ip = ip.or_else(|| transports.peer_ip(peer)).unwrap_or_default();
+        let transport = Transport::of(transports, peer);
+        if let Err(reason) = self.connect_pending(peer, ip, now, transport) {
+            lifecycle::disconnect(reason);
+            if let Some(connection) = webtransport_connection {
+                transports.refuse_webtransport_connection(connection, reason);
+            } else {
+                self.end_now(transports, peer, reason).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A WebTransport frame that failed to decode; the peer is disconnected once its corruption
+    /// budget is spent.
+    async fn on_corrupt_frame(
+        &mut self,
+        transports: &mut Transports,
+        peer: u32,
+        now: u32,
+    ) -> anyhow::Result<()> {
+        if self
+            .corrupted_limiter
+            .register_and_check_exhausted(peer, now)
+        {
+            self.pre_auth.release_on_disconnect(peer);
+            self.end_connection(transports, peer, DisconnectReason::PacketCorrupted)
+                .await?;
+            tracing::info!(peer, "webtransport peer disconnected (corrupt budget)");
+        }
+        Ok(())
+    }
+
+    /// A WebTransport stream frame over twice the message cap; the peer is disconnected.
+    async fn on_oversized_frame(
+        &mut self,
+        transports: &mut Transports,
+        peer: u32,
+    ) -> anyhow::Result<()> {
+        self.pre_auth.release_on_disconnect(peer);
+        self.end_connection(transports, peer, DisconnectReason::PacketCorrupted)
+            .await?;
+        tracing::info!(
+            peer,
+            "webtransport peer disconnected (stream frame over twice the message cap)"
+        );
+        Ok(())
     }
 
     async fn receive_limit(
@@ -2006,7 +2048,13 @@ impl PulseServer {
         }
         Ok(())
     }
-    fn connect_pending(&mut self, peer: u32, ip: String, now: u32) -> Result<(), DisconnectReason> {
+    fn connect_pending(
+        &mut self,
+        peer: u32,
+        ip: String,
+        now: u32,
+        transport: Transport,
+    ) -> Result<(), DisconnectReason> {
         // A transport slot is already allocated, but no application admission work has run.
         // Preserve a live reservation even if application state was cleaned up before its
         // eventual transport Disconnect. Native slot reuse must follow that event.
@@ -2027,6 +2075,9 @@ impl PulseServer {
             return Err(reason);
         }
         self.admitted_connections.insert(peer);
+        self.disconnects_counted.remove(&peer);
+        self.open_connections[transport.index()] += 1;
+        lifecycle::connection_opened(transport);
         let mut state = PeerState::new(PeerConnectionState::PendingAuth, now);
         state.ip = Some(ip);
         self.peers.insert(peer, state);
@@ -2061,8 +2112,7 @@ impl PulseServer {
             })
             .collect();
         for peer in peers {
-            transports
-                .disconnect(peer, DisconnectReason::Banned.code())
+            self.end_connection(transports, peer, DisconnectReason::Banned)
                 .await?;
             self.cleanup_peer(transports, peer).await?;
         }
@@ -2109,8 +2159,7 @@ impl PulseServer {
             crate::pulse::metrics::handshake("legacy", "grant_session_expired");
             tracing::info!(peer, "scene listener grant expired; ending its session");
             self.pre_auth.release_on_disconnect(peer);
-            transports
-                .disconnect(peer, DisconnectReason::AuthFailed.code())
+            self.end_connection(transports, peer, DisconnectReason::AuthFailed)
                 .await?;
             self.begin_disconnect(transports, peer).await?;
         }
@@ -2125,13 +2174,42 @@ impl PulseServer {
         self.cleanup_peer(transports, peer).await
     }
 
+    /// Records the server's decision to end `peer` and asks the transport to close it. A peer
+    /// already counted for this connection, or not admitted, adds nothing to the metric.
+    async fn end_connection(
+        &mut self,
+        transports: &mut Transports,
+        peer: u32,
+        reason: DisconnectReason,
+    ) -> std::io::Result<()> {
+        self.count_disconnect(peer, reason);
+        transports.disconnect(peer, reason).await
+    }
+
+    pub(super) fn count_disconnect(&mut self, peer: u32, reason: DisconnectReason) {
+        if self.admitted_connections.contains(&peer) && self.disconnects_counted.insert(peer) {
+            lifecycle::disconnect(reason);
+        }
+    }
+
     async fn disconnect_now(
         &mut self,
         transports: &mut Transports,
         peer: u32,
         reason: DisconnectReason,
     ) -> anyhow::Result<()> {
-        transports.disconnect_now(peer, reason.code()).await?;
+        self.count_disconnect(peer, reason);
+        self.end_now(transports, peer, reason).await
+    }
+
+    /// Closes `peer` at once without counting it: a refused connection counts itself.
+    async fn end_now(
+        &mut self,
+        transports: &mut Transports,
+        peer: u32,
+        reason: DisconnectReason,
+    ) -> anyhow::Result<()> {
+        transports.disconnect_now(peer, reason).await?;
         // WebTransport returns the slot through its queued Disconnect event.
         if !transports.owns_wt(peer) {
             self.on_disconnect(transports, peer).await?;
@@ -2144,15 +2222,27 @@ impl PulseServer {
         transports: &mut Transports,
         peer: u32,
     ) -> anyhow::Result<()> {
-        self.release_connection(peer);
+        self.release_connection(peer, Transport::of(transports, peer));
         self.pre_auth.release_on_disconnect(peer);
         self.corrupted_limiter.release(peer);
         self.cleanup_peer(transports, peer).await
     }
 
-    fn release_connection(&mut self, peer: u32) {
-        self.admitted_connections.remove(&peer);
+    fn release_connection(&mut self, peer: u32, transport: Transport) {
+        self.disconnects_counted.remove(&peer);
+        if self.admitted_connections.remove(&peer) {
+            let open = &mut self.open_connections[transport.index()];
+            *open = open.saturating_sub(1);
+            lifecycle::connection_closed(transport);
+        }
         self.ip_limiter.release(peer);
+    }
+
+    /// Records the tallies and gauges kept between ticks; called once per base tick.
+    pub(crate) fn flush_metrics(&mut self, _transports: &Transports) {
+        for transport in Transport::ALL {
+            lifecycle::connections(transport, self.open_connections[transport.index()]);
+        }
     }
 
     fn remove_peer_state(&mut self, peer: u32) -> Vec<u32> {
