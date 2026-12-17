@@ -955,9 +955,18 @@ engine refuses a credits delegation until its parser accepts the claim's `Assign
   policy that admits only the credentials endpoint, the telemetry collector, public addresses
   (LiveKit, Pulse, the node's public APIs, whatever the scene fetches) and DNS on port 53 at any
   address; non-root, read-only root filesystem, no capabilities,
-  no privilege escalation. Confining the scene host process with Landlock and seccomp is planned,
-  not in place. Scenes on one node share
-  its kernel, an accepted limit to revisit before hosting arbitrary creators' scenes.
+  no privilege escalation. After the [scene-node preflight](../../../../apps/bevy-explorer/README.md#scene-node-preflight),
+  set `MULTIPLAYER_REQUIRE_SCENE_HOST_SANDBOX=true` on the controller to pass
+  `--scene-host-sandbox require` to new engines. The flag defaults to false. In required mode the
+  engine must confine its scene host with Landlock and seccomp. During scene host startup,
+  the engine exits with code 78 for an explicit sandbox refusal and 1 for any other failure.
+  Examples include a 30-second readiness timeout, a signal that kills the host, a host exit
+  code other than 78, or a socket or handshake error.
+  Repeated engine exits lead to `CrashLoopBackOff`. The controller reports the crash loop and
+  leaves restarts to the kubelet while the room is occupied. A persistent refusal on that node
+  leaves the scene unavailable until an operator intervenes or the room drains. Only a
+  **supervisor** exit of 78 triggers the fatal-exit cooldown and replacement path.
+  Scenes on one node share its kernel, an accepted limit to revisit before hosting arbitrary creators' scenes.
 - Sizing: request 384 MiB and 0.25 CPU, limit 512 MiB, from a one-scene idle run on ARM64 (flat
   300 to 370 MiB, about 0.11 core); a run with players is pending. One-scene pods pass
   `--scene-threads 2` (`MULTIPLAYER_SCENE_THREADS`).
