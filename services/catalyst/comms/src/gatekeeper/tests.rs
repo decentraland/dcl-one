@@ -3389,7 +3389,7 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
         post_webhook(&app, Some(&first_jwt), &joined)
     );
     assert_eq!((first, duplicate), (StatusCode::OK, StatusCode::OK));
-    assert_eq!(state.presence.world_participant_count("alice.dcl.eth"), 0);
+    assert_eq!(state.presence.livekit_lobby_count("alice.dcl.eth"), 0);
     assert_eq!(sink.0.lock().as_slice(), &[row("join", "0xabc")]);
     // Concurrent redelivery of one verified event applies no second access row.
     let jwt = webhook_jwt(&joined, &key, &secret);
@@ -3407,7 +3407,7 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
             post_webhook(&app, Some(&webhook_jwt(&body, &key, &secret)), &body).await,
             StatusCode::OK
         );
-        assert_eq!(state.presence.world_participant_count("alice.dcl.eth"), 0);
+        assert_eq!(state.presence.livekit_lobby_count("alice.dcl.eth"), 0);
     }
     assert_eq!(
         sink.0.lock().as_slice(),
@@ -3423,7 +3423,7 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
         post_webhook(&app, Some(&webhook_jwt(&left, &key, &secret)), &left).await,
         StatusCode::OK
     );
-    assert_eq!(state.presence.world_participant_count("alice.dcl.eth"), 0);
+    assert_eq!(state.presence.livekit_lobby_count("alice.dcl.eth"), 0);
     assert_eq!(
         sink.0.lock().as_slice(),
         &[
@@ -3451,7 +3451,7 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
             row("leave", "0xabc")
         ]
     );
-    assert_eq!(state.presence.world_participant_count("alice.dcl.eth"), 0);
+    assert_eq!(state.presence.livekit_lobby_count("alice.dcl.eth"), 0);
     let invalid = br#"{"event":"participant_joined"}"#;
     assert_eq!(
         post_webhook(&app, Some(&webhook_jwt(invalid, &key, &secret)), invalid).await,
@@ -3532,7 +3532,7 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
                 post_webhook(&app, Some(&webhook_jwt(&body, &key, &secret)), &body).await,
                 StatusCode::OK
             );
-            assert_eq!(state.presence.world_participant_count("alice.dcl.eth"), 0);
+            assert_eq!(state.presence.livekit_lobby_count("alice.dcl.eth"), 0);
         }
         let end = serde_json::to_vec(&serde_json::json!({"id": format!("end{case}"), "createdAt": 500,
             "event": "participant_left", "room": {"name": room,"sid":"RM_occupancy"}, "participant": {"identity": format!("wallet{case}"), "sid": format!("PA_B-{case}")}})).unwrap();
@@ -3540,7 +3540,7 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
             post_webhook(&app, Some(&webhook_jwt(&end, &key, &secret)), &end).await,
             StatusCode::OK
         );
-        assert_eq!(state.presence.world_participant_count("alice.dcl.eth"), 0);
+        assert_eq!(state.presence.livekit_lobby_count("alice.dcl.eth"), 0);
     }
     // Exact host exclusion also separates coordinator keys from retained case variants.
     let before = sink.0.lock().len();
@@ -3563,7 +3563,7 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
             StatusCode::OK
         );
         assert_eq!(
-            state.presence.world_participant_count("alice.dcl.eth"),
+            state.presence.livekit_lobby_count("alice.dcl.eth"),
             expected
         );
     }

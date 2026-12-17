@@ -143,27 +143,31 @@ pub async fn observe(
         }
         hot_scenes.push(hot_scene);
     }
+    let listed = stats::render::genesis_peers(population.members(), population.genesis_realm());
+    let roster = stats::render::Roster {
+        islands: stats::render::islands_of_listed(&snapshot.islands, &listed),
+        peers: listed,
+    };
     Ok(Some(Observation {
         realm: population.genesis_realm().to_string(),
         peers: peers(&population),
-        // The islands of the Genesis members, as `/islands` lists them.
-        islands: stats::render::public_islands(&stats::render::Roster::genesis(
-            &snapshot,
-            population.genesis_realm(),
-        ))
-        .into_iter()
-        .map(|island| {
-            Ok(Island {
-                island_id: island.id,
-                peer_count: i32::try_from(island.peers.len())?,
-                max_peers: Some(i32::try_from(island.max_peers)?),
-                center_x: island.center[0].is_finite().then_some(island.center[0]),
-                center_y: island.center[1].is_finite().then_some(island.center[1]),
-                center_z: island.center[2].is_finite().then_some(island.center[2]),
-                radius: island.radius.is_finite().then_some(island.radius),
+        // The islands of the Genesis members, as `/islands` lists them (placed members
+        // only). The roster is read from the same population state as `peers`; only the
+        // topology comes from the snapshot.
+        islands: stats::render::public_islands(&roster)
+            .into_iter()
+            .map(|island| {
+                Ok(Island {
+                    island_id: island.id,
+                    peer_count: i32::try_from(island.peers.len())?,
+                    max_peers: Some(i32::try_from(island.max_peers)?),
+                    center_x: island.center[0].is_finite().then_some(island.center[0]),
+                    center_y: island.center[1].is_finite().then_some(island.center[1]),
+                    center_z: island.center[2].is_finite().then_some(island.center[2]),
+                    radius: island.radius.is_finite().then_some(island.radius),
+                })
             })
-        })
-        .collect::<anyhow::Result<Vec<_>>>()?,
+            .collect::<anyhow::Result<Vec<_>>>()?,
         hot_scenes,
         occupancy,
         worlds: worlds(&population),

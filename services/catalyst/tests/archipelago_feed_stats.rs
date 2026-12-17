@@ -160,6 +160,10 @@ async fn core_status_reports_the_population_pulse_published() {
 #[tokio::test]
 async fn stats_health_counts_listed_members_and_announced_islands() {
     let (port, state) = start_server().await;
+    // Before the first snapshot the population is unknown: `null`, not zero.
+    let (status, body) = get_json(port, "/stats/health").await;
+    assert_eq!(status, 200);
+    assert!(body["peers_total"].is_null(), "{body}");
     // `peers_total` counts what `/comms/peers` lists: the Genesis members, not the World one.
     archipelago::member(&state, A, "main", [0.0; 3]).await;
     archipelago::member(&state, &format!("0x{:040x}", 9), "world.dcl.eth", [0.0; 3]).await;

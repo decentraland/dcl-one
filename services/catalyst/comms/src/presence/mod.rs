@@ -29,7 +29,7 @@ pub(crate) const ADMISSION_TTL: Duration = Duration::from_secs(5);
 const AUTHORITATIVE_SERVER_IDENTITY: &str = "authoritative-server";
 
 /// The LiveKit World rooms and players [`Presence::comms_stats`] reads.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 #[derive(Debug, Clone, Copy)]
 pub struct CommsStats {
     pub rooms: i64,
@@ -484,7 +484,7 @@ impl Presence {
 
     /// LiveKit lobby occupancy per World.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn world_counts(&self) -> Vec<(String, i64)> {
+    pub fn livekit_lobby_counts(&self) -> Vec<(String, i64)> {
         self.visible()
             .map_or_else(|_| Vec::new(), |view| Self::counts_of(&view))
     }
@@ -501,7 +501,7 @@ impl Presence {
         out
     }
     /// LiveKit World rooms with a player, and their distinct players.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn comms_stats(&self) -> CommsStats {
         let Ok(view) = self.visible() else {
             return CommsStats { rooms: 0, users: 0 };
@@ -522,8 +522,8 @@ impl Presence {
     }
     /// LiveKit lobby occupancy of one World.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn world_participant_count(&self, world: &str) -> i64 {
-        self.world_counts()
+    pub fn livekit_lobby_count(&self, world: &str) -> i64 {
+        self.livekit_lobby_counts()
             .into_iter()
             .find(|(w, _)| w == &world.to_lowercase())
             .map_or(0, |(_, n)| n)

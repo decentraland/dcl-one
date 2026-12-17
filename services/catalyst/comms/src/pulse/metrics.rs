@@ -102,7 +102,7 @@ pub fn cluster_lookup_submitted() {
 }
 
 /// Expose the statistics member and recovery series before any member.
-pub fn register_statistics_capacity_series() {
+pub fn register_statistics_series() {
     statistics_members(0);
     for reason in [RECOVERY_BACKLOG, RECOVERY_TRANSFER] {
         let _ = counter!(STATISTICS_FORCED_RECOVERIES, "reason" => reason);

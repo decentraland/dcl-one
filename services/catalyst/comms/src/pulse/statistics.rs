@@ -33,7 +33,7 @@ pub struct Statistics {
 }
 impl Statistics {
     pub fn new() -> Self {
-        crate::pulse::metrics::register_statistics_capacity_series();
+        crate::pulse::metrics::register_statistics_series();
         Self::default()
     }
     fn changed(&mut self, change: Change) {

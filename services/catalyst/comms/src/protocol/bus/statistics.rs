@@ -65,6 +65,20 @@ fn retain_removes(removes: &mut Vec<String>, upserts: &[Member]) -> usize {
 }
 const DROP_WARNING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Count a complete update that does not decode or is not valid (a producer on another
+/// wire, such as a snapshot without a member table), and warn at most once per interval on
+/// this reader.
+fn report_refused(last_warning: &mut Option<std::time::Instant>) {
+    crate::metrics::declarations::STATISTICS_UPDATES_REFUSED
+        .handle([])
+        .increment(1);
+    let now = std::time::Instant::now();
+    if last_warning.is_none_or(|last| now.duration_since(last) >= DROP_WARNING_INTERVAL) {
+        *last_warning = Some(now);
+        tracing::warn!("statistics update refused: it does not decode or is not valid");
+    }
+}
+
 /// Count member records and removals dropped as malformed, repeated or overridden, and warn at most once per interval on this
 /// reader.
 fn report_dropped(dropped: usize, last_warning: &mut Option<std::time::Instant>) {
@@ -290,6 +304,7 @@ pub struct Assembler {
     last_valid: Option<std::time::Instant>,
     pending: [Option<Transfer>; 2],
     last_drop_warning: Option<std::time::Instant>,
+    last_refusal_warning: Option<std::time::Instant>,
 }
 impl Assembler {
     pub fn expire(&mut self, now: std::time::Instant) {
@@ -387,9 +402,16 @@ impl Assembler {
             return None;
         }
         let completed = slot.take()?;
-        let mut update: Update = serde_json::from_slice(&completed.bytes).ok()?;
+        let Ok(mut update) = serde_json::from_slice::<Update>(&completed.bytes) else {
+            report_refused(&mut self.last_refusal_warning);
+            return None;
+        };
         let dropped = update.sanitize();
-        if !update.valid() || (!active && !matches!(update, Update::Snapshot { .. })) {
+        if !update.valid() {
+            report_refused(&mut self.last_refusal_warning);
+            return None;
+        }
+        if !active && !matches!(update, Update::Snapshot { .. }) {
             return None;
         }
         if dropped > 0 {

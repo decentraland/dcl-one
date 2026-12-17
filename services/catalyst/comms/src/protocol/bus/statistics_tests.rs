@@ -319,6 +319,34 @@ fn a_5000_member_checkpoint_transfers_in_chunks() {
 fn a_snapshot_without_a_member_table_is_refused() {
     let old = r#"{"Snapshot":{"revision":3,"state":{"peers":[],"islands":[],"discovery":[]}}}"#;
     assert!(serde_json::from_str::<Update>(old).is_err());
+    // The reader refuses the complete transfer and counts it, so a producer on the
+    // retired wire shows on the scrape rather than only as a view going stale.
+    let mut frame = Vec::new();
+    frame.extend_from_slice(MAGIC);
+    frame.extend_from_slice(uuid::Uuid::from_u128(7).as_bytes());
+    for field in [3_u64, 0, 1] {
+        frame.extend_from_slice(&field.to_le_bytes());
+    }
+    frame.extend_from_slice(old.as_bytes());
+    let recorder = dcl_metrics::Registry::new(&[crate::metrics::FAMILIES])
+        .unwrap()
+        .builder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap()
+        .build_recorder();
+    let handle = recorder.handle();
+    let mut assembler = Assembler::default();
+    dcl_metrics::with_local_recorder(&recorder, || {
+        assert!(
+            assembler
+                .receive_update(&frame, std::time::Instant::now())
+                .is_none()
+        );
+    });
+    let rendered = handle.render();
+    assert!(
+        rendered.contains("comms_statistics_updates_refused_total 1"),
+        "{rendered}"
+    );
 }
 fn sanitized(update: &Update) -> (Update, usize) {
     let mut copy = update.clone();

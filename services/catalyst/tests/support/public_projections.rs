@@ -453,7 +453,7 @@ async fn baseline_livekit_only_client_has_expected_online_projection() {
             .state
             .gatekeeper
             .presence
-            .world_participant_count("foo.dcl.eth"),
+            .livekit_lobby_count("foo.dcl.eth"),
         1
     );
     assert_eq!(
@@ -587,7 +587,7 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
             .state
             .gatekeeper
             .presence
-            .world_participant_count("foo.dcl.eth"),
+            .livekit_lobby_count("foo.dcl.eth"),
         1
     );
     assert_eq!(

@@ -194,9 +194,13 @@ fn health(s: &AppState) -> HealthResp {
     HealthResp {
         healthy: true,
         uptime_secs: uptime,
+        // The placed Genesis members, one per wallet: what `/comms/peers` lists.
         peers_total: (population.state() != crate::population::State::Unavailable).then(|| {
-            crate::stats::render::genesis_peers(population.members(), population.genesis_realm())
-                .len()
+            population
+                .parcel_counts(&crate::population::Realm::Genesis)
+                .iter()
+                .map(|(_, count)| count)
+                .sum()
         }),
         islands_total: crate::stats::render::public_island_count(&snapshot.islands),
         feed_connected: s.outbox.is_linked(),

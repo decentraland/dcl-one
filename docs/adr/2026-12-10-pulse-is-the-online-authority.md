@@ -181,8 +181,10 @@ reader swap.
 protocol are unchanged, and the pinned Archipelago statistics shapes stay byte for
 byte, except what this ADR lists: the `Unavailable` answers in the table above (the
 503 on the legacy statistics routes, the `X-Population-State` header, `null`
-`connected_addresses` on events and `null` counts on world scenes) and the
-Genesis-only rosters below. What changes is what the numbers mean: the legacy
+`connected_addresses` on events and `null` counts on world scenes), the
+Genesis-only rosters below and the connector's diagnostic `/stats/health`, whose
+`peers_total` counts what `/comms/peers` lists (`null` while the view is
+`Unavailable`) and which no longer reports `statistics_publish_dropped`. What changes is what the numbers mean: the legacy
 statistics routes list native Pulse members instead of heartbeat peers. Every peer
 and island route, under every prefix the stats router mounts (`/` and `/comms`,
 and `/stats` only with `shared_root`), lists Genesis members only, the same set, and
@@ -265,9 +267,12 @@ throughout, except what "Public shapes stay" lists.
   whole, and this stage accepts what a mixed deployment shows: while some process
   still runs the old code, counts may be stale, missing or zero, and social may mark
   players offline for a moment. Players dropping during a deploy is accepted. No
-  gate, deploy order or optional member table is added to avoid that. An absent
-  member table reads as no members, because Pulse always publishes it once this
-  lands.
+  gate, deploy order or optional member table is added to avoid that. Since the
+  heartbeat population was retired, the member table is required: a reader refuses
+  a snapshot without one and counts it (`comms_statistics_updates_refused_total`),
+  so an old `serve` beside a new Pulse, or the reverse, keeps its last state until
+  it reads `Unavailable`, and a change in the retired peer forms is refused the same
+  way.
 - **Restart and lease.** A restarted Pulse publishes under a new producer. Readers
   keep serving the old producer's last state as `Stale` until 15 s of silence and a
   complete snapshot from the new one, then switch to a view that is low until clients

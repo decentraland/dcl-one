@@ -1,9 +1,9 @@
 //! Public JSON retains field order and JavaScript number/parcel semantics.
 use crate::population::{Population, Realm, State, classify};
 use crate::protocol::bus::statistics::{Member, Snapshot};
-use crate::protocol::pulse::decentraland::kernel::comms::v3::{
-    IslandStatusMessage, ServiceDiscoveryMessage,
-};
+use crate::protocol::pulse::decentraland::kernel::comms::v3::IslandStatusMessage;
+#[cfg(test)]
+use crate::protocol::pulse::decentraland::kernel::comms::v3::ServiceDiscoveryMessage;
 use prost::Message;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -320,6 +320,12 @@ pub fn island(roster: &Roster, id: &str) -> Option<String> {
         .find(|island| island.id == id)
         .map(|island| json(&island))
 }
+/// The archipelago statistics service's `/core-status` rule, kept for the shape tests and the
+/// source fixtures: healthy while the discovery beacon is this recent. Production renders
+/// [`population_core`].
+#[cfg(test)]
+const BEACON_FRESH_WITHIN_MS: f64 = 90_000.;
+#[cfg(test)]
 pub fn core_status(discovery: &[u8], now: i64) -> String {
     json(&core(discovery, now))
 }
@@ -329,13 +335,15 @@ pub struct Core {
     #[serde(rename = "userCount")]
     pub user_count: u32,
 }
+#[cfg(test)]
 pub fn core(discovery: &[u8], now: i64) -> Core {
     let status = ServiceDiscoveryMessage::decode(discovery)
         .ok()
         .and_then(|d| d.status);
     Core {
         healthy: status.as_ref().is_some_and(|s| {
-            (crate::casts::i64_f64(now) - crate::casts::u64_f64(s.current_time)).abs() < 90000.
+            (crate::casts::i64_f64(now) - crate::casts::u64_f64(s.current_time)).abs()
+                < BEACON_FRESH_WITHIN_MS
         }),
         user_count: status.map_or(0, |s| s.user_count),
     }

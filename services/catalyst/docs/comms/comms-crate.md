@@ -413,6 +413,12 @@ changes passed 4,096 or 8 MiB, `transfer` when an interrupted, oversized or link
 transfer forced a snapshot). The size histograms span 256 B to the 64 MiB transfer cap, so
 `rate(..._sum)` gives bytes per second.
 
+Each reader counts what it cannot use: `comms_statistics_updates_refused_total` counts
+complete updates that do not decode or are not valid (a producer on another wire, such as a
+snapshot without a member table, during a mixed deploy), and
+`comms_statistics_member_records_dropped_total` counts member records and removals dropped
+from an accepted update. Both warn at most once every 10 s.
+
 Every `serve` holds one population view (`comms::population`), fed by the statistics reader's
 single subscription to this stream; `archipelago.statistics.population()` reaches it. It keeps
 the members indexed by wallet, by realm and by `(realm, parcel)`, and each snapshot or members
