@@ -3,30 +3,28 @@
 //! count restarts after [`HEALTHY_PLAYBACK`] of playback since the last failure, so a source that
 //! fails again at the same point gives up. A pause keeps the count.
 
-use std::{
-    sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
-};
+#[cfg(target_arch = "wasm32")]
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 /// Reopens after which a still failing source gives up.
 pub const MAX_REOPENS: u32 = 5;
-/// The wait before the first reopen, unless [`set_first_reopen_delay`] changed it.
+/// The wait before the first reopen, unless `set_first_reopen_delay` changed it.
 pub const FIRST_REOPEN_DELAY: Duration = Duration::from_secs(2);
 /// Playback since the last failure after which the count restarts.
 pub const HEALTHY_PLAYBACK: Duration = Duration::from_secs(5);
 
+#[cfg(target_arch = "wasm32")]
 static FIRST_REOPEN_DELAY_MS: AtomicU64 = AtomicU64::new(FIRST_REOPEN_DELAY.as_millis() as u64);
 
 /// The wait before the first reopen of every source failing from now on.
-// the web backend's; native builds compile this module only for its tests
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[cfg(target_arch = "wasm32")]
 pub fn first_reopen_delay() -> Duration {
     Duration::from_millis(FIRST_REOPEN_DELAY_MS.load(Ordering::Relaxed))
 }
 
 /// Sets [`first_reopen_delay`]; later waits double from it.
-// the web backend's; native builds compile this module only for its tests
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[cfg(target_arch = "wasm32")]
 pub fn set_first_reopen_delay(delay: Duration) {
     FIRST_REOPEN_DELAY_MS.store(delay.as_millis() as u64, Ordering::Relaxed);
 }

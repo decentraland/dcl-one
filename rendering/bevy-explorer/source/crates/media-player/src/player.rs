@@ -134,7 +134,7 @@ enum ImageResize {
     /// A scene source: at least 16×16, uploaded at once.
     SceneSource,
     /// An adopted page element: its exact size.
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    #[cfg(target_arch = "wasm32")]
     ExactSize,
 }
 
@@ -336,6 +336,7 @@ impl MediaPlayer {
                 height: info.height.max(16),
                 depth_or_array_layers: 1,
             },
+            #[cfg(target_arch = "wasm32")]
             ImageResize::ExactSize => Extent3d {
                 width: info.width,
                 height: info.height,
