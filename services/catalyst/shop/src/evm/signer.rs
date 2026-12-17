@@ -25,6 +25,7 @@ use super::chain::{ChainComponent, ChainError};
 use super::errors::ApiError;
 use super::rpc::{RpcError, decode_hex, parse_quantity_u64, parse_quantity_u128};
 use super::transaction::TransactionData;
+use crate::shared::auth_relays::recovery::{ClaimRef, Evidence};
 
 fn within_gas_cap(estimate: u64, cap: u64) -> bool {
     cap == 0 || estimate <= cap
@@ -342,17 +343,35 @@ impl DirectSigner {
     }
 
     pub async fn send_meta_transaction(&self, tx: &TransactionData) -> Result<String, ApiError> {
+        self.send_with_claim(tx, None).await
+    }
+
+    pub(super) async fn send_with_claim(
+        &self,
+        tx: &TransactionData,
+        claim: Option<ClaimRef<'_>>,
+    ) -> Result<String, ApiError> {
         let to = Address::from_str(tx.params[0].trim())
             .map_err(|e| ApiError::InvalidTransaction(format!("invalid `to` address: {e}")))?;
         let data = Bytes::from_str(tx.params[1].trim())
             .map_err(|e| ApiError::InvalidTransaction(format!("invalid call data: {e}")))?;
-        self.broadcast(to, data, "broadcast meta-transaction via direct JSON-RPC")
-            .await
+        self.broadcast(
+            to,
+            data,
+            "broadcast meta-transaction via direct JSON-RPC",
+            claim,
+        )
+        .await
     }
 
     pub async fn send_direct_call(&self, to: Address, data: Bytes) -> Result<String, ApiError> {
-        self.broadcast(to, data, "broadcast direct contract call via JSON-RPC")
-            .await
+        self.broadcast(
+            to,
+            data,
+            "broadcast direct contract call via JSON-RPC",
+            None,
+        )
+        .await
     }
 
     async fn broadcast(
@@ -360,12 +379,35 @@ impl DirectSigner {
         to: Address,
         data: Bytes,
         log_msg: &'static str,
+        claim: Option<ClaimRef<'_>>,
     ) -> Result<String, ApiError> {
         let guard = self.send_lock.clone().lock_owned().await;
         let mut lock = self.lock_nonce().await?;
         let wallet = self.wallet();
         let prepared = async {
             let (signed, allocation) = self.sign_call(to, data, &mut lock).await?;
+            if let Some(claim) = claim {
+                // A separate committed transaction must survive loss of this
+                // nonce-lock session during eth_sendRawTransaction.
+                let refused = || {
+                    ApiError::RelayerFailed(
+                        "could not checkpoint the approval before sending".into(),
+                    )
+                };
+                let signer = format!("{:#x}", self.relayer_address);
+                let checkpoint = claim.save(Evidence::Direct {
+                    hash: &signed.hash,
+                    signer: &signer,
+                    chain_id: i64::try_from(self.chain_id).map_err(|_| refused())?,
+                    nonce: i64::try_from(allocation.nonce).map_err(|_| refused())?,
+                });
+                if !matches!(
+                    tokio::time::timeout(Duration::from_secs(2), checkpoint).await,
+                    Ok(Ok(()))
+                ) {
+                    return Err(refused());
+                }
+            }
             if !self.still_holds(&mut lock).await {
                 return Err(ApiError::RelayerFailed(format!(
                     "{NONCE_LOCK_LOST}; transaction {} was not sent",
@@ -417,6 +459,11 @@ impl DirectSigner {
             sent
         })
         .await?;
+        if claim.is_some() && !sent.eq_ignore_ascii_case(&tx_hash) {
+            return Err(ApiError::RelayerTimeout(
+                "mismatched approval transaction hash".into(),
+            ));
+        }
         Ok(sent)
     }
 

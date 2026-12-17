@@ -15,6 +15,7 @@ use crate::evm::transaction::{
     reservation_disposition,
 };
 use crate::evm::upstream::UpstreamForwarder;
+use crate::shared::auth_relays::recovery::{self, ClaimRef, Evidence};
 use crate::shared::auth_relays::{
     self, Claim, Lookup, Refusal, RelayClaim, RelayState, RelayedCall, Settled,
 };
@@ -190,7 +191,12 @@ async fn relay(
             .await;
     }
 
-    let tx_hash = match authorized.send(&tx).await {
+    let checkpoint = claim.map(|claim| ClaimRef {
+        pool: &state.pool,
+        request_id: &claim.request_id,
+        token: &claim.token,
+    });
+    let tx_hash = match authorized.send(&tx, checkpoint).await {
         Ok(hash) => hash,
         Err(err) => return Err(failed_send(state, &session_id, &sender, claim, err).await),
     };
@@ -552,6 +558,23 @@ async fn settle_named_sent(
     claim: &RequestClaim,
     hash: &str,
 ) {
+    // A provider response is independent of the final multi-table write.
+    // Retain its validated result if that write or this process fails.
+    let checkpoint = ClaimRef {
+        pool,
+        request_id: &claim.request_id,
+        token: &claim.token,
+    };
+    if !matches!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            checkpoint.save(Evidence::Accepted(hash))
+        )
+        .await,
+        Ok(Ok(()))
+    ) {
+        tracing::warn!(request_id = %claim.request_id, "could not checkpoint an observed approval result");
+    }
     for attempt in 0..SETTLE_ATTEMPTS {
         match try_settle_named_sent(pool, session_id, claim, hash).await {
             Ok(()) => {
@@ -658,6 +681,58 @@ async fn try_settle_named_sent(
         return Err(sqlx::Error::PoolTimedOut);
     }
     settlement.finish(Settled::Sent(hash)).await
+}
+
+/// Resume only the database side of a named relay. Two owners can observe
+/// the same provider response, but only the original token can commit it.
+pub(crate) async fn recover_approvals(
+    state: &SharedState,
+    ctx: &crate::jobs::JobContext,
+) -> anyhow::Result<std::time::Duration> {
+    use std::time::Duration;
+    let pending = recovery::take_due(&state.pool).await?;
+    let mut unresolved = 0;
+    let mut oldest = 0;
+    for item in &pending {
+        let attempt = async {
+            let Some(hash) = state.transaction.recovery_hash(item).await else {
+                return Ok(false);
+            };
+            let mut settlement =
+                auth_relays::begin_settlement(&state.pool, &item.request_id, &item.token).await?;
+            if !settlement.owns_unsettled() {
+                return Ok(true);
+            }
+            if !confirm_reservation_with(settlement.conn(), &item.token, &hash).await? {
+                // E.g. a terminal OZ failure already consumed the reservation.
+                return Ok(false);
+            }
+            settlement.finish(Settled::Sent(&hash)).await?;
+            Ok::<_, sqlx::Error>(true)
+        };
+        let result = tokio::select! {
+            biased;
+            _ = ctx.cancel.cancelled() => break,
+            result = tokio::time::timeout(Duration::from_secs(4), attempt) => result,
+        };
+        if !matches!(result, Ok(Ok(true))) {
+            unresolved += 1;
+            let age = (chrono::Utc::now().naive_utc() - item.claimed_at).num_seconds();
+            oldest = oldest.max(age);
+            if item.attempts == 1 || item.attempts % 10 == 0 {
+                tracing::warn!(request_id = %item.request_id, age, attempts = item.attempts, "approval settlement unresolved, will retry without sending");
+            }
+        }
+    }
+    ctx.progress(format!(
+        "checked {}, unresolved {unresolved}, oldest unresolved {oldest}s",
+        pending.len()
+    ));
+    Ok(Duration::from_secs(if pending.len() == recovery::LIMIT {
+        1
+    } else {
+        15
+    }))
 }
 
 /// Transient settlement failures a test injects, per approval request.

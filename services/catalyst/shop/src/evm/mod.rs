@@ -482,6 +482,17 @@ pub type SharedState = Arc<State>;
 /// Starts this process's `relayer-accounts` job, which keeps the OZ relayer's account list (the
 /// accounts a relay refuses as the user) current, so a relay request never waits for that read.
 pub fn spawn_jobs(state: &SharedState, jobs: &crate::jobs::Jobs) {
+    // Recovery can finish a provider-confirmed result even after the relay
+    // is disabled. It never submits a transaction or reads a signing key.
+    let recovery = state.clone();
+    jobs.register_delivery_with_delay(
+        "approval-settlement-recovery",
+        crate::jobs::PeriodicCfg::every(Duration::from_secs(15)),
+        move |ctx| {
+            let state = recovery.clone();
+            async move { handlers::transactions::recover_approvals(&state, &ctx).await }
+        },
+    );
     if !state.transaction.has_oz_relayer() {
         return;
     }

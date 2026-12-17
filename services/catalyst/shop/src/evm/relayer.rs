@@ -14,6 +14,7 @@ use serde::de::DeserializeOwned;
 use super::errors::ApiError;
 use super::transaction::TransactionData;
 use crate::http::{Outbound, SendError, read_body_capped};
+use crate::shared::auth_relays::recovery::{ClaimRef, Evidence};
 
 const CANCEL_REQUEST_TIMEOUT: Duration = Duration::from_millis(5000);
 const OZ_BODY_CAP: usize = 256 * 1024;
@@ -429,6 +430,14 @@ impl Relayer {
     /// keeps the buyer's quota slot, which also counts against the shared daily relay budget until
     /// it ages out, so a long relayer outage can use that budget up: watch the rate of 504s.
     pub async fn send_meta_transaction(&self, tx: &TransactionData) -> Result<String, ApiError> {
+        self.send_with_claim(tx, None).await
+    }
+
+    pub(super) async fn send_with_claim(
+        &self,
+        tx: &TransactionData,
+        claim: Option<ClaimRef<'_>>,
+    ) -> Result<String, ApiError> {
         let resp = self
             .http
             .post(self.transactions_url())
@@ -493,7 +502,42 @@ impl Relayer {
         {
             return Ok(hash);
         }
+        // Pending OZ submissions can only be looked up after the service
+        // returns an ID. Never store a bearer token, URL or unchecked path.
+        if let Some(claim) = claim
+            && valid_lookup_id(&tx_data.id)
+        {
+            let provider = alloy_primitives::keccak256(self.transactions_url());
+            let save = claim.save(Evidence::Oz {
+                provider: provider.as_slice(),
+                id: &tx_data.id,
+            });
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(1), save).await,
+                Ok(Ok(()))
+            ) {
+                tracing::warn!(
+                    request_id = claim.request_id,
+                    "could not checkpoint hosted approval lookup"
+                );
+            }
+        }
         self.wait_for_broadcast(&tx_data.id, signed).await
+    }
+
+    /// Recovery only reads a matching transaction at the original provider.
+    /// In particular it never invokes the live poller's cancellation path.
+    pub(super) async fn recover_hash(&self, provider: &[u8], id: &str) -> Option<String> {
+        if provider != alloy_primitives::keccak256(self.transactions_url()).as_slice()
+            || !valid_lookup_id(id)
+        {
+            return None;
+        }
+        let reply: OzResponse = self.get_json(self.transaction_url(id)).await.ok()?;
+        let data = reply.data.filter(|data| {
+            reply.success && data.id == id && BROADCAST_STATUSES.contains(&data.status.as_str())
+        })?;
+        crate::shared::auth_relays::tx_hash(&data.hash.flatten()?)
     }
 
     /// Polls `tx_id` until it has a hash in a broadcast status, a terminal status, or the budget
@@ -615,6 +659,13 @@ impl Relayer {
             tracing::warn!(tx_id, error = %e, "relayer cancel request failed");
         }
     }
+}
+
+fn valid_lookup_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 fn broadcaster_unknown() -> ApiError {

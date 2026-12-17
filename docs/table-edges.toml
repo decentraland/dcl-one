@@ -193,6 +193,7 @@ root = [
   "worlds.worlds",
 ]
 shared = [
+  "explore_api.auth_relay_recovery",
   "explore_api.auth_request_relays",
   "explore_api.auth_requests",
   "explore_api.feature_flags",

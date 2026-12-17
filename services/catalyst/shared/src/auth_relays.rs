@@ -21,6 +21,8 @@
 //! claim, its settlement and an outcome for one request are ordered by that
 //! lock, and see each other's writes.
 
+pub mod recovery;
+
 use alloy_primitives::keccak256;
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
 use serde_json::{Value, json};
@@ -710,6 +712,16 @@ pub async fn begin_settlement(
 }
 
 impl Settlement {
+    /// Check under the same request lock used to settle the quota and claim.
+    pub fn owns_unsettled(&self) -> bool {
+        self.locked
+            .as_ref()
+            .and_then(|row| row.claim.as_ref())
+            .is_some_and(|claim| {
+                claim.token == self.token && matches!(claim.state.as_str(), "in_flight" | "unknown")
+            })
+    }
+
     /// The settlement's transaction, for what must commit with it.
     pub fn conn(&mut self) -> &mut PgConnection {
         &mut self.tx
@@ -739,6 +751,10 @@ impl Settlement {
                 .bind(hash)
                 .execute(&mut *self.tx)
                 .await?;
+                sqlx::query("DELETE FROM explore_api.auth_relay_recovery WHERE request_id = $1")
+                    .bind(request_id)
+                    .execute(&mut *self.tx)
+                    .await?;
                 store_node_outcome(&mut self.tx, request_id, locked, Some(hash)).await?;
             }
             Settled::Unknown if state == "in_flight" => {

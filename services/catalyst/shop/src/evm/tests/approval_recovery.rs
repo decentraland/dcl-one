@@ -1,0 +1,317 @@
+//! Replacement replicas recover durable evidence without a second submission.
+use super::*;
+use crate::jobs::Jobs;
+use std::sync::atomic::Ordering;
+
+async fn due(pool: &PgPool) {
+    sqlx::query("UPDATE explore_api.auth_relay_recovery SET next_attempt = timezone('UTC', now()) - interval '1 minute'")
+        .execute(pool).await.unwrap();
+}
+
+async fn recover(state: &SharedState) {
+    let jobs = Jobs::new();
+    super::super::spawn_jobs(state, &jobs);
+    jobs.start_notification_dispatcher();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let report = jobs
+                .delivery_reports()
+                .into_iter()
+                .find(|r| r.name == "approval-settlement-recovery")
+                .unwrap();
+            if report.passes > 0 {
+                assert!(report.last_error.is_none(), "{:?}", report.last_error);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+}
+
+async fn approval(pool: &PgPool) -> (String, String, String) {
+    seed_collection(pool, COLLECTION).await;
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let id = seed_auth_request(
+        pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::minutes(5),
+    )
+    .await;
+    (user, id, signed_split_calldata(&key, FS))
+}
+
+#[tokio::test]
+async fn replacement_requires_positive_evidence_for_a_direct_send() {
+    let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
+        return;
+    };
+    let (user, id, call) = approval(&pool).await;
+    let gate = Arc::new(BroadcastGate::default());
+    let (chain, raws) = spawn_fake_chain_with_gate(Default::default(), Some(gate.clone())).await;
+    let signer = PrivateKeySigner::random();
+    let app = router(state(
+        pool.clone(),
+        Settings {
+            polygon_rpc_url: Some(chain.clone()),
+            meta_tx_broadcast_enabled: true,
+            relayer_private_key: Some(hex::encode(signer.to_bytes())),
+            ..Settings::for_tests()
+        },
+    ));
+    let post = tokio::spawn({
+        let (user, id, call) = (user.clone(), id.clone(), call.clone());
+        async move { post_for_request(&app, &user, COLLECTION, &call, &id).await }
+    });
+    // The fake RPC holds the answer. No response carrying a hash has arrived.
+    tokio::time::timeout(Duration::from_secs(8), gate.sent.notified())
+        .await
+        .unwrap();
+    let hash = format!(
+        "{:#x}",
+        alloy_primitives::keccak256(&raws.lock().unwrap()[0])
+    );
+    let saved: String = sqlx::query_scalar("SELECT signed_hash FROM explore_api.auth_relay_recovery WHERE request_id = $1 AND accepted_hash IS NULL")
+        .bind(&id).fetch_one(&pool).await.unwrap();
+    assert_eq!(saved, hash);
+    post.abort();
+    assert!(post.await.unwrap_err().is_cancelled());
+    gate.release.notify_one();
+
+    // The replacement needs read access only. Missing or mismatched RPC
+    // evidence can never turn a signed candidate into an app result.
+    let replacement = state(
+        pool.clone(),
+        Settings {
+            polygon_rpc_url: Some(chain),
+            ..Settings::for_tests()
+        },
+    );
+    let app = router(replacement.clone());
+    for reply in [
+        Value::Null,
+        json!({"hash":hash, "from":VICTIM, "nonce":"0x5"}),
+    ] {
+        *gate.lookup.lock().unwrap() = reply;
+        due(&pool).await;
+        recover(&replacement).await;
+        assert!(confirmed_hash(&pool, &user).await.is_none());
+        assert_eq!(
+            post_for_request(&app, &user, COLLECTION, &call, &id)
+                .await
+                .0,
+            409
+        );
+    }
+    *gate.lookup.lock().unwrap() =
+        json!({"hash":hash, "from":format!("{:#x}", signer.address()), "nonce":"0x5"});
+    due(&pool).await;
+    tokio::join!(recover(&replacement), recover(&replacement));
+    assert_eq!(confirmed_hash(&pool, &user).await.as_ref(), Some(&hash));
+    let (status, body) = post_for_request(&app, &user, COLLECTION, &call, &id).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["deduplicated"], true);
+    assert_eq!(body["txHash"], hash);
+    assert_eq!(raws.lock().unwrap().len(), 1);
+    assert_eq!(row_count(&pool, &user).await, 1);
+    let result: String = sqlx::query_scalar(
+        "SELECT outcome->>'result' FROM explore_api.auth_requests WHERE request_id = $1",
+    )
+    .bind(&id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(result, hash);
+    assert!(
+        crate::shared::auth_relays::recovery::take_due(&pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn replacement_finishes_a_forwarded_result_after_the_post_disappears() {
+    let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
+        return;
+    };
+    let (user, id, call) = approval(&pool).await;
+    let (upstream, forwards) = spawn_counting_upstream(
+        r#"{"ok":true,"txHash":"0x00000000000000000000000000000000000000000000000000000000000000ab"}"#,
+    ).await;
+    let (chain, _) = spawn_fake_chain().await;
+    let app = router(state(
+        pool.clone(),
+        Settings {
+            transactions_upstream_url: Some(upstream),
+            polygon_rpc_url: Some(chain),
+            ..Settings::for_tests()
+        },
+    ));
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(87654)")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    sqlx::raw_sql("CREATE FUNCTION economy.pause_quota() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN PERFORM pg_advisory_xact_lock(87654); RETURN NEW; END $$;
+        CREATE TRIGGER pause_quota BEFORE UPDATE OF tx_hash ON economy.transactions FOR EACH ROW EXECUTE FUNCTION economy.pause_quota()")
+        .execute(&pool).await.unwrap();
+    let first = tokio::spawn({
+        let (id, user) = (id.clone(), user.clone());
+        async move {
+            send(
+                &app,
+                "POST",
+                "/v1/transactions",
+                Some(tx_body(&user, COLLECTION, &call)),
+                &[
+                    ("authorization", "Bearer loki-local-secret"),
+                    (crate::shared::auth_relays::HEADER, &id),
+                ],
+            )
+            .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT FROM explore_api.auth_relay_recovery WHERE request_id = $1 AND accepted_hash IS NOT NULL)")
+            .bind(&id).fetch_one(&pool).await.unwrap() {
+            assert!(!first.is_finished());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    first.abort();
+    assert!(first.await.unwrap_err().is_cancelled());
+    blocker.rollback().await.unwrap();
+    due(&pool).await;
+    recover(&state(pool.clone(), Settings::for_tests())).await;
+    assert_eq!(
+        confirmed_hash(&pool, &user).await,
+        Some(format!("0x{:064x}", 0xab))
+    );
+    assert_eq!(forwards.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn direct_submission_requires_a_durable_checkpoint() {
+    let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
+        return;
+    };
+    let (user, id, call) = approval(&pool).await;
+    let (chain, raws) = spawn_fake_chain().await;
+    let app = router(state(
+        pool.clone(),
+        Settings {
+            polygon_rpc_url: Some(chain),
+            meta_tx_broadcast_enabled: true,
+            relayer_private_key: Some(hex::encode(PrivateKeySigner::random().to_bytes())),
+            ..Settings::for_tests()
+        },
+    ));
+    sqlx::raw_sql(
+        "CREATE FUNCTION explore_api.reject_checkpoint() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'checkpoint unavailable'; END $$;
+        CREATE TRIGGER reject_checkpoint BEFORE INSERT ON explore_api.auth_relay_recovery
+            FOR EACH ROW EXECUTE FUNCTION explore_api.reject_checkpoint()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, body) = post_for_request(&app, &user, COLLECTION, &call, &id).await;
+    assert_ne!(status, 200, "{body}");
+    assert_eq!(body["not_sent"], true, "{body}");
+    assert!(raws.lock().unwrap().is_empty());
+    assert!(relay_claim_row(&pool, &id).await.is_none());
+    assert_eq!(row_count(&pool, &user).await, 0);
+}
+
+#[tokio::test]
+async fn hosted_lookup_uses_the_original_provider_and_submission_id_only() {
+    use std::sync::atomic::AtomicUsize;
+    let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
+        return;
+    };
+    let (user, id, call) = approval(&pool).await;
+    let gate = Arc::new(BroadcastGate::default());
+    let pending = gate.clone();
+    let sends = Arc::new(AtomicUsize::new(0));
+    let count = sends.clone();
+    let rpc = empty_relayer_list(axum::Router::new())
+        .route(
+            "/api/v1/relayers/{relayer_id}/transactions",
+            post(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                async {
+                    Json(json!({"success":true,"data":{"id":"original-1","status":"pending"}}))
+                }
+            }),
+        )
+        .route(
+            "/api/v1/relayers/{relayer_id}/transactions/original-1",
+            axum::routing::get(move || {
+                let pending = pending.clone();
+                async move {
+                    let reply = pending.lookup.lock().unwrap().clone();
+                    if reply.is_null() {
+                        pending.sent.notify_one();
+                        pending.release.notified().await;
+                    }
+                    Json(reply)
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, rpc).await.unwrap() });
+    let (chain, _) = spawn_fake_chain().await;
+    let settings = Settings {
+        polygon_rpc_url: Some(chain),
+        oz_relayer_url: Some(url),
+        oz_relayer_id: Some("test-relayer".into()),
+        oz_relayer_api_key: Some("test-only".into()),
+        oz_sleep_between_checks: Duration::from_secs(5),
+        ..Settings::for_tests()
+    };
+    let app = router(state(pool.clone(), settings.clone()));
+    let first = tokio::spawn({
+        let user = user.clone();
+        async move { post_for_request(&app, &user, COLLECTION, &call, &id).await }
+    });
+    tokio::time::timeout(Duration::from_secs(8), gate.sent.notified())
+        .await
+        .unwrap();
+    first.abort();
+    assert!(first.await.unwrap_err().is_cancelled());
+    gate.release.notify_one();
+
+    let hash = format!("0x{:064x}", 0xbeef);
+    let reply =
+        |id: &str| json!({"success":true,"data":{"id":id,"hash":hash,"status":"submitted"}});
+    *gate.lookup.lock().unwrap() = reply("original-1");
+    due(&pool).await;
+    recover(&state(
+        pool.clone(),
+        Settings {
+            oz_relayer_id: Some("another".into()),
+            ..settings.clone()
+        },
+    ))
+    .await;
+    assert!(confirmed_hash(&pool, &user).await.is_none());
+    let replacement = state(pool.clone(), settings);
+    *gate.lookup.lock().unwrap() = reply("unrelated");
+    due(&pool).await;
+    recover(&replacement).await;
+    assert!(confirmed_hash(&pool, &user).await.is_none());
+    *gate.lookup.lock().unwrap() = reply("original-1");
+    due(&pool).await;
+    recover(&replacement).await;
+    assert_eq!(confirmed_hash(&pool, &user).await, Some(hash));
+    assert_eq!(sends.load(Ordering::SeqCst), 1);
+}

@@ -146,6 +146,27 @@ CREATE TABLE explore_api.auth_request_relays (
     CHECK ((state = 'sent') = (tx_hash IS NOT NULL))
 );
 
+-- Recovery input for one named relay. A candidate signed hash is never
+-- returned to the app until the provider independently confirms it.
+CREATE TABLE explore_api.auth_relay_recovery (
+    request_id text PRIMARY KEY REFERENCES explore_api.auth_request_relays (request_id) ON DELETE CASCADE,
+    next_attempt timestamp without time zone NOT NULL,
+    attempts integer NOT NULL DEFAULT 0,
+    accepted_hash text CHECK (accepted_hash ~ '^0x[0-9a-f]{64}$'),
+    signed_hash text CHECK (signed_hash ~ '^0x[0-9a-f]{64}$'),
+    signer text CHECK (signer ~ '^0x[0-9a-f]{40}$'),
+    chain_id bigint CHECK (chain_id > 0),
+    nonce bigint CHECK (nonce >= 0),
+    oz_provider bytea CHECK (octet_length(oz_provider) = 32),
+    oz_id text CHECK (oz_id ~ '^[A-Za-z0-9_-]{1,128}$'),
+    CHECK (num_nonnulls(accepted_hash, signed_hash, oz_id) = 1),
+    CHECK ((signed_hash IS NOT NULL) = (signer IS NOT NULL)
+       AND (signed_hash IS NOT NULL) = (chain_id IS NOT NULL)
+       AND (signed_hash IS NOT NULL) = (nonce IS NOT NULL)
+       AND (oz_id IS NOT NULL) = (oz_provider IS NOT NULL))
+);
+CREATE INDEX auth_relay_recovery_due_idx ON explore_api.auth_relay_recovery (next_attempt, request_id);
+
 -- A signed identity parked for one pickup within an hour; the pickup deletes
 -- the row. It holds an ephemeral private key, never logged: like every row it
 -- reaches the WAL, the replicas and the backups (DATABASE.md, "Auth API relay
