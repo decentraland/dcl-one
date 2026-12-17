@@ -224,7 +224,6 @@
           "kind": "enum-string",
           "values": [
             "approve",
-            "changed",
             "deploy",
             "prepare",
             "rescue"

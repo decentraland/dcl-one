@@ -2264,9 +2264,17 @@ async fn a_linked_items_unsent_files_are_sent_by_its_managers_requests_alone() {
             body["curation"]["contentHash"] = json!(hash);
         }
         let (answered, answer) = send(&w.app, COMMITTEE_KEY, "PATCH", &curation, body).await;
-        assert_eq!(answered, 200, "{answer}");
+        let expected = if status == "approved" { 409 } else { 200 };
+        assert_eq!(answered, expected, "{status}: {answer}");
         assert_eq!(sent_files(&w.pool, item).await, held, "{status}");
     }
+    edit(&w, id, item, &urn, "unsent in the curator's review").await;
+    assert_eq!(sent_files(&w.pool, item).await, held, "still not sent");
+    let operated = format!("/v1/collections/{id}/items/{item}/status");
+    let (_, newest) = newest_curation(&w, item).await;
+    let approve = json!({ "status": "approved", "contentHash": newest });
+    let (status, answer) = operate(&w, operated, approve).await;
+    assert_eq!(status, 409, "{answer}");
     let pending = json!({ "curation": { "status": "pending" } });
     let (status, answer) = send(&w.app, MANAGER_KEY, "PATCH", &curation, pending).await;
     assert_eq!(status, 200, "{answer}");
@@ -2325,15 +2333,9 @@ async fn a_linked_items_unsent_files_are_sent_by_its_managers_requests_alone() {
                 sent_files(&w.pool, item).await.is_some(),
                 "a curator's POST sends nothing"
             );
-            let (_, newest) = newest_curation(&w, item).await;
-            send(
-                &w.app,
-                COMMITTEE_KEY,
-                "PATCH",
-                &curation,
-                to("approved", &newest),
-            )
-            .await;
+            let reject = json!({ "curation": { "status": "rejected" } });
+            let (status, answer) = send(&w.app, COMMITTEE_KEY, "PATCH", &curation, reject).await;
+            assert_eq!(status, 200, "{answer}");
             let (status, answer) = send(&w.app, MANAGER_KEY, "POST", &curation, json!({})).await;
             assert_eq!(status, 200, "{answer}");
         }
@@ -2425,6 +2427,21 @@ async fn who_cant_edit_a_linked_item_reads_its_approved_version_whole() {
                 assert_eq!(shown["local_content_hash"], json!(first), "{what}");
             }
         }
+    }
+    sqlx::query("UPDATE builder.items SET mappings = NULL WHERE id = $1")
+        .bind(item)
+        .execute(&w.pool)
+        .await
+        .unwrap();
+    for (key, missing) in [(MANAGER_KEY, 1), (COMMITTEE_KEY, 0), (STRANGER_KEY, 0)] {
+        let path = format!("/v1/collections/{id}/items?mappingStatus=missing_mapping");
+        let (status, body) = get(&w.app, Some(key), path).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            body["data"].as_array().unwrap().len(),
+            missing,
+            "filtered by the mappings it shows: {body}"
+        );
     }
     w.state.denylist.operator_insert(&entity);
     for key in [COMMITTEE_KEY, STRANGER_KEY] {

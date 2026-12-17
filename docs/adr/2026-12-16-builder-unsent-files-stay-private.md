@@ -21,8 +21,9 @@ to keep a new version to themselves until it was ready couldn't.
   a public item has nothing unsent. The first save that changes its text, its
   data, its mappings or its files with no review open stores the hashes the
   item named until then. A review request of someone with a role on the
-  collection, or a save while a review is open, clears it. `DATABASE.md`,
-  "Unsent item changes", lists every write.
+  collection clears it. A save under an open review with nothing unsent is part
+  of that review, so it records nothing. `DATABASE.md`, "Unsent item changes",
+  lists every write.
 - **Who edits the item reads its latest version.** That is the creator and
   managers the chain gives a standard collection, and the managers of a linked
   collection's provider.
@@ -55,9 +56,11 @@ to keep a new version to themselves until it was ready couldn't.
   to a curator, since the desktop client reads the same two routes.
 - **An approval takes only what was sent.** When a curator opens a review, the
   creator's changes stay private, the curator sees the approved version, and
-  `/create` refuses the approval before any signature while there is any
-  unsent change. An approval pins a smart wearable's new video only once it was
-  sent.
+  `/create` refuses the approval before any signature while there is any unsent
+  change. Later saves don't send them either. The node refuses an item's
+  approval too, since it attests the item's latest content hash. It records a
+  standard collection's approval, which the chain has already made. An approval
+  pins a smart wearable's new video only once it was sent.
 - **The validator reviews only what was sent.** A claim leaves out an item
   changed since and not sent. A request left with none settles as superseded.
 
@@ -66,6 +69,12 @@ to keep a new version to themselves until it was ready couldn't.
 - A creator who undoes a change still has it marked as unsent until the next
   review request. Everyone else reads the approved version, which is the same;
   only the approval of a review a curator opened is refused.
+- A creator can't ask for a review while one is open. So with unsent changes
+  under a review a curator opened on a standard collection, the curator
+  rejects it first, and then the creator sends them. A linked item's manager
+  can send them at once.
+- A change first made under a review a curator opened, with nothing unsent
+  before, joins that review and is public.
 - An unsent file counts toward its uploader's unpublished uploads.
 - A chain copy that is behind shows a collection's first approval late. A save
   until then counts as part of the first review, so it is public.

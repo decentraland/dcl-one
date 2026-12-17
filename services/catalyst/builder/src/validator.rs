@@ -173,6 +173,8 @@ pub(crate) struct Saved {
     data: JsJson,
     metrics: JsJson,
     contents: Vec<(String, String)>,
+    /// Whether it holds a change nobody sent to review.
+    pub unsent: bool,
 }
 
 type SavedRow = (
@@ -185,6 +187,7 @@ type SavedRow = (
     String,
     Option<String>,
     String,
+    bool,
 );
 
 impl Saved {
@@ -232,7 +235,8 @@ pub(crate) async fn saved_items(
     let rows: Vec<SavedRow> = sqlx::query_as(
         "SELECT i.id, i.blockchain_item_id, i.name, i.description, i.rarity, i.type, i.data::text, i.metrics::text, \
            COALESCE((SELECT json_agg(json_build_array(f.file, f.hash) ORDER BY f.position, f.file) \
-             FROM builder.item_contents f WHERE f.item_id = i.id), '[]'::json)::text \
+             FROM builder.item_contents f WHERE f.item_id = i.id), '[]'::json)::text, \
+           i.sent_files IS NOT NULL \
          FROM builder.items i \
          WHERE i.collection_id = $1 AND i.blockchain_item_id IS NOT NULL AND ($2::uuid[] IS NULL OR i.id = ANY($2)) \
          ORDER BY i.created_at, i.id",
@@ -243,7 +247,18 @@ pub(crate) async fn saved_items(
     .await?;
     rows.into_iter()
         .map(
-            |(id, blockchain_item_id, name, description, rarity, kind, data, metrics, contents)| {
+            |(
+                id,
+                blockchain_item_id,
+                name,
+                description,
+                rarity,
+                kind,
+                data,
+                metrics,
+                contents,
+                unsent,
+            )| {
                 let invalid =
                     |what: &str| ApiError::internal(format!("item {id}: stored {what} unreadable"));
                 let mut data: JsJson = serde_json::from_str(&data).map_err(|_| invalid("data"))?;
@@ -270,6 +285,7 @@ pub(crate) async fn saved_items(
                     data,
                     metrics,
                     contents,
+                    unsent,
                 })
             },
         )

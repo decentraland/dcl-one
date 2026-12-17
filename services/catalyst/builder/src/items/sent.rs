@@ -9,9 +9,13 @@ use crate::content::JsJson;
 use crate::curation::{ITEM_CURATED, newest_item_curation};
 use crate::http::ApiError;
 
-/// Whether a save changes what a review reads of an item's `data`: anything
-/// but its tags, live without a review, and its permissions, which no entity
+/// The `data` keys that never count as a change and that every reader gets
+/// live: the tags, which need no review, and the permissions, which no entity
 /// holds, so nothing could send them.
+pub(crate) const LIVE_DATA: [&str; 2] = ["tags", "requiredPermissions"];
+
+/// Whether a save changes what a review reads of an item's `data`: anything
+/// but [`LIVE_DATA`].
 pub(crate) fn data_changed(before: &str, after: &JsJson) -> Result<bool, ApiError> {
     let before: JsJson = serde_json::from_str(before)
         .map_err(|e| ApiError::internal(format!("stored item data: {e}")))?;
@@ -19,7 +23,7 @@ pub(crate) fn data_changed(before: &str, after: &JsJson) -> Result<bool, ApiErro
         data.as_object()
             .unwrap_or_default()
             .iter()
-            .filter(|(key, _)| !["tags", "requiredPermissions"].contains(&key.as_str()))
+            .filter(|(key, _)| !LIVE_DATA.contains(&key.as_str()))
             .cloned()
             .collect()
     };
@@ -28,8 +32,10 @@ pub(crate) fn data_changed(before: &str, after: &JsJson) -> Result<bool, ApiErro
 
 /// Records a save of `item` on the save's transaction, once its new names are
 /// written. A public item with no review open keeps the first `replaced`, the
-/// hashes it named before a save that changed it (`None`: unchanged); any
-/// other item has nothing unsent, since an open review takes the saved files.
+/// hashes it named before a save that changed it (`None`: unchanged). Under an
+/// open review a save adds no set, since it joins the review, and drops none:
+/// a set still there is a change its creator had not sent when the committee
+/// opened the review. Any other item has nothing unsent.
 pub(crate) async fn on_save(
     conn: &mut PgConnection,
     view: &DecisionView,
@@ -39,13 +45,13 @@ pub(crate) async fn on_save(
     // With no curation, a published standard collection is in its first review until the chain approves it.
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE builder.items saved SET sent_files = next.sent_files FROM ( \
-           SELECT CASE WHEN CASE WHEN c.third_party_id IS NOT NULL \
-               THEN {ITEM_CURATED} AND {item_status} <> 'pending' \
-               ELSE {published} AND COALESCE( \
+           SELECT CASE WHEN CASE WHEN c.third_party_id IS NOT NULL THEN {ITEM_CURATED} ELSE {published} END \
+             THEN COALESCE(i.sent_files, CASE WHEN CASE WHEN c.third_party_id IS NOT NULL THEN {item_status} \
+               ELSE COALESCE( \
                  (SELECT k.status FROM builder.collection_curations k WHERE k.collection_id = c.id \
                    ORDER BY k.created_at DESC LIMIT 1), \
-                 CASE WHEN {approved} THEN 'approved' ELSE 'pending' END) <> 'pending' END \
-             THEN COALESCE(i.sent_files, $2) END AS sent_files \
+                 CASE WHEN {approved} THEN 'approved' ELSE 'pending' END) END <> 'pending' \
+               THEN $2 END) END AS sent_files \
            FROM builder.items i JOIN builder.collections c ON c.id = i.collection_id {chain_join} \
            WHERE i.id = $1) next \
          WHERE saved.id = $1 AND saved.sent_files IS DISTINCT FROM next.sent_files",
@@ -86,4 +92,22 @@ pub(crate) async fn items_sent(conn: &mut PgConnection, items: &[Uuid]) -> Resul
     .execute(conn)
     .await?;
     Ok(())
+}
+
+/// 409 while one of `items` has a change nobody sent: an item's approval
+/// attests its latest content hash, which would be the unsent one.
+pub(crate) async fn all_sent(conn: &mut PgConnection, items: &[Uuid]) -> Result<(), ApiError> {
+    let unsent: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM builder.items WHERE id = ANY($1) AND sent_files IS NOT NULL ORDER BY id",
+    )
+    .bind(items)
+    .fetch_all(conn)
+    .await?;
+    if unsent.is_empty() {
+        return Ok(());
+    }
+    Err(
+        ApiError::conflict("The items have changes that were not submitted for review")
+            .with_data(serde_json::json!({ "itemIds": unsent })),
+    )
 }

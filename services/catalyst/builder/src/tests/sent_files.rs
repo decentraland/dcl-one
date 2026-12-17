@@ -136,11 +136,22 @@ async fn the_first_unsent_change_keeps_the_files_it_replaced_until_the_next_send
             "undone: the set stays, with every file it names"
         );
         curated(&node, id, "pending").await;
+        save(&node, id, item, &[("model.glb", "x"), ("texture.png", "t")]).await;
+        assert_eq!(
+            sent_files(&node.pool, item).await,
+            set(&["b", "t"]),
+            "a save under a review someone else opened sends nothing"
+        );
+        let mut conn = node.pool.acquire().await.unwrap();
+        crate::items::sent::collection_sent(&mut conn, id)
+            .await
+            .unwrap();
+        drop(conn);
         save(&node, id, item, &[("model.glb", "e"), ("texture.png", "t")]).await;
         assert_eq!(
             sent_files(&node.pool, item).await,
             None,
-            "a save under an open review is part of it"
+            "a save under the review its creator asked for is part of it"
         );
         save(&node, id, item, &[("model.glb", "b"), ("texture.png", "t")]).await;
     }
@@ -165,7 +176,40 @@ async fn a_collection_approved_on_chain_with_no_curation_is_settled() {
         .await
         .unwrap();
     save(&node, id, items[0], &[("model.glb", "b")]).await;
-    assert_eq!(sent_files(&node.pool, items[0]).await, None);
+    assert_eq!(
+        sent_files(&node.pool, items[0]).await,
+        first,
+        "a first review open again sends nothing"
+    );
+}
+
+/// The unpublished uploads of the owner count a file nobody sent to review,
+/// and no longer once it was sent.
+#[tokio::test]
+async fn an_unsent_file_counts_toward_its_uploaders_unpublished_uploads() {
+    let Some(node) = flow_node().await else {
+        return;
+    };
+    let files = |model| [("model.glb", model), ("thumbnail.png", "t")];
+    let (id, items) = draft(&node, "Counted", 1).await;
+    filled(&node, id, items[0], "Hat", &files("sent")).await;
+    assert_eq!(publish(&node, id, 1).await.0, 200);
+    curated(&node, id, "approved").await;
+    let owner = address(OWNER_KEY);
+    let count = async || {
+        crate::access::unpublished(&node.pool, &owner)
+            .await
+            .unwrap()
+            .files
+    };
+    let before = count().await;
+    filled(&node, id, items[0], "Hat", &files("unsent")).await;
+    assert_eq!(count().await, before + 1);
+    settle_validations(&node.pool).await;
+    advance(chrono::Duration::seconds(1));
+    let (status, body) = post(&node, OWNER_KEY, id, "curation", json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(count().await, before);
 }
 
 #[tokio::test]
@@ -289,8 +333,8 @@ async fn the_committee_and_the_validator_send_nothing() {
     resave(&node, id, item, 0, &unique("under the curator's review")).await;
     assert_eq!(
         sent_files(&node.pool, item).await,
-        None,
-        "the owner's next save joins the review the curator opened"
+        held,
+        "the owner's next save keeps what they never sent"
     );
 
     settle_validations(&node.pool).await;

@@ -172,7 +172,6 @@ describe('an item with changes its creator has not sent to review', () => {
     expect(await page.locator('[data-testid="avatar-preview-loading"]').count()).toBe(0)
     expect(await page.locator('[data-testid="properties-panel-category"]').count()).toBe(0)
     expect(await page.locator('[data-testid="editor-preview"]').count()).toBe(0)
-    expect(await page.locator('[data-testid="properties-panel-category"]').count()).toBe(0)
     await capture(`message-${who.replace(/\W+/g, '-')}`)
     expect(requested.filter(url => /\/storage\/contents\/(undefined|null)?$/.test(url))).toEqual([])
   })

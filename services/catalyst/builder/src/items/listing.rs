@@ -331,10 +331,22 @@ impl ItemsComponent {
                 }
             }
             if let Some(with_mappings) = mapping {
-                scope.push(if with_mappings {
-                    " AND i.mappings IS NOT NULL AND NOT COALESCE(nk.is_mapping_complete, false)"
+                scope.push(" AND (");
+                if read.view() == View::Team {
+                    scope.push("i.mappings IS NOT NULL");
                 } else {
-                    " AND i.mappings IS NULL"
+                    // By the mappings this reader is shown, as the name above.
+                    scope
+                        .push("CASE WHEN i.sent_files IS NULL THEN i.mappings IS NOT NULL ELSE i.id IN (SELECT i.id FROM ")
+                        .push(FROM)
+                        .push(" WHERE i.collection_id = ")
+                        .push_bind(read.id())
+                        .push(" AND cat.metadata ->> 'mappings' IS NOT NULL) END");
+                }
+                scope.push(if with_mappings {
+                    ") AND NOT COALESCE(nk.is_mapping_complete, false)"
+                } else {
+                    ") IS FALSE"
                 });
             }
             if !read.full() {

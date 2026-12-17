@@ -333,7 +333,7 @@ impl ItemRow {
             let name = version.metadata.get("name")?.as_str()?;
             Some((version, name, version.data()?))
         });
-        let live = ["tags", "requiredPermissions"]
+        let live = super::sent::LIVE_DATA
             .into_iter()
             .filter_map(|key| Some((key.to_string(), latest.get(key)?.clone())));
         let Some((version, name, data)) = version else {

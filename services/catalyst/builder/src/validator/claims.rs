@@ -44,8 +44,7 @@ pub async fn claim(
     let now = state.now();
     loop {
         let claimable: Option<ClaimableRow> = sqlx::query_as(
-            "SELECT r.id, r.collection_id, ARRAY(SELECT i.id FROM builder.items i \
-                 WHERE i.id = ANY(r.item_ids) AND i.sent_files IS NULL), c.contract_address \
+            "SELECT r.id, r.collection_id, r.item_ids, c.contract_address \
              FROM builder.validation_requests r JOIN builder.collections c ON c.id = r.collection_id \
              WHERE r.settled_at IS NULL AND r.claims < $2 AND (r.lease_until IS NULL OR r.lease_until < $1) \
                AND (c.lock IS NULL OR c.lock <= $3) \
@@ -59,10 +58,11 @@ pub async fn claim(
         let Some((validation_id, collection_id, item_ids, contract)) = claimable else {
             return Ok(None);
         };
-        let items = match &contract {
+        let mut items = match &contract {
             Some(_) => saved_items(tx, collection_id, Some(&item_ids)).await?,
             None => Vec::new(),
         };
+        items.retain(|item| !item.unsent);
         let Some(contract) = contract.filter(|_| !items.is_empty()) else {
             sqlx::query(
                 "UPDATE builder.validation_requests SET settled_at = $2, outcome = 'superseded' WHERE id = $1",

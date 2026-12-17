@@ -803,6 +803,9 @@ async fn set_item_curation(
     approves: Option<&str>,
 ) -> Result<(ItemCurationOut, String), ApiError> {
     let (hash, mapped) = submitted(&mut *conn, item).await?;
+    if status == Some(Status::Approved) {
+        sent::all_sent(&mut *conn, &[item]).await?;
+    }
     if approves.is_some_and(|approved| approved != hash) {
         return Err(content_changed(item, &hash));
     }
@@ -864,6 +867,10 @@ pub async fn operate_items(
     let newest = rows::newest_of_each_item(&mut tx, &members).await?;
     let submitted = submitted_of_each(&mut tx, &members).await?;
     let approves = status == Status::Approved;
+    if approves {
+        let curated: Vec<Uuid> = newest.keys().copied().collect();
+        sent::all_sent(&mut tx, &curated).await?;
+    }
     let mut moves: Vec<(Uuid, Option<&'static str>, String, bool)> = Vec::new();
     let mut details: Vec<(String, Value)> = Vec::new();
     for item in &members {

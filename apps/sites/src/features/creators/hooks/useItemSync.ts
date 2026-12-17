@@ -12,7 +12,7 @@ export function itemEntitiesKey(collectionId: string | undefined, pointers: stri
 }
 
 /** The entities of the collection's items; only published items have anything deployed, so drafts cost no request. */
-function useItemEntities(collection: Collection | undefined, items: Item[], enabled = true) {
+function useItemEntities(collection: Collection | undefined, items: Item[]) {
   const isPublished = !!collection?.isPublished
   const pointers = useMemo(
     () => (isPublished ? items.flatMap(item => (item.isPublished && item.urn ? [item.urn] : [])) : []),
@@ -21,7 +21,7 @@ function useItemEntities(collection: Collection | undefined, items: Item[], enab
   const query = useQuery({
     queryKey: itemEntitiesKey(collection?.id, pointers),
     queryFn: () => fetchEntitiesByPointers(pointers),
-    enabled: enabled && pointers.length > 0,
+    enabled: pointers.length > 0,
     staleTime: 30_000
   })
   return { pointers, query }

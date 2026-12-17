@@ -477,7 +477,8 @@ describe('useApprovalFlow', () => {
 
     it('refuses the approval before any step, signature or upload', async () => {
       api.fetchAllCollectionItems.mockResolvedValue([unsent])
-      flow.findItemsToRescue.mockResolvedValue([{ item: unsent, contentHash: 'h' }])
+      // What planning a rescue does with an item that was never approved: it carries no files to hash.
+      flow.findItemsToRescue.mockRejectedValue(new Error('Not a content hash: undefined'))
       const { result } = renderUnsent(collection, 'approve')
       await act(() => result.current.start())
       expect(result.current.view).toMatchObject({ kind: 'error', step: 'unsubmitted' })

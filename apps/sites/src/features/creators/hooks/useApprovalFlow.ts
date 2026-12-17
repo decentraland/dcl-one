@@ -323,6 +323,12 @@ export function useApprovalFlow(
       if (items.some(item => !item.urn || !item.isPublished)) {
         throw new Error('The items were loaded without their on-chain data; reload the collection and try again')
       }
+      const refuseUnsent = (approved: Item[]) => {
+        const unsent = approved.find(item => item.unsentChanges)
+        if (unsent) throw new UnsentChangesError(unsent)
+      }
+      // Before the rescue plan, which can't hash an item whose files this reader isn't given.
+      if (mode === 'approve') refuseUnsent(items)
       // Rescuing rewrites only on-chain hashes, so what to deploy is known before it runs. When the Catalyst can't be
       // reached, the entities the review bar already looked up (the same key) stand in, as legacy plans from its own.
       const pointers = items.flatMap(item => (item.urn ? [item.urn] : []))
@@ -339,8 +345,7 @@ export function useApprovalFlow(
       ])
       if (token !== run.current) return
       const deploy = findItemsToDeploy(items, entities, mode === 'deploy_missing')
-      const unsent = (mode === 'approve' ? items : deploy).find(item => item.unsentChanges)
-      if (unsent) throw new UnsentChangesError(unsent)
+      refuseUnsent(deploy)
       const steps: ApprovalStep[] = [
         ...(rescue.length > 0 ? ['rescue' as const] : []),
         ...(deploy.length > 0 ? ['deploy' as const] : []),

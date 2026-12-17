@@ -4227,10 +4227,12 @@ import, which clears it on an item whose files it replaces). Its readers:
 - An item's body (`items/body.rs`): while it is not NULL, a reader who can't
   edit the item gets the approved version, read from the active entity the
   body already joins and its `content.content_files` rows by `deployment`.
-- A search by name in a collection's items, which matches the name each reader
-  is shown.
+- A search by name in a collection's items, and its filter by mappings, which
+  match what each reader is shown.
 - A validator's claim, which leaves the item out.
-- An approval, which pins a video only when the set doesn't leave it out.
+- An approval, which pins a video only when the set doesn't leave it out. An
+  item's approval, by the committee or the operator, answers 409 while the item
+  has a set.
 
 Invariants:
 
@@ -4239,12 +4241,13 @@ Invariants:
   the item is public, no review of it is open and `sent_files` is NULL. Tags
   and `requiredPermissions` in the data, the metrics and `utility` don't
   count. A set already there stays, also when the change is undone.
-- A save of an item whose review is open writes NULL, as that review covers
-  the new files. A standard item's review is its collection's and a
-  third-party item's is its own; a standard collection with no curation is
-  under its first review until the chain approves it. A chain copy that is
-  behind shows that approval late, and a save until then counts as part of
-  the first review.
+- A save of an item whose review is open leaves the column as it is. NULL stays
+  NULL, as that review covers the new files; a set stays too, since it is a
+  change the creator had not sent when the committee opened the review. A
+  standard item's review is its collection's and a third-party item's is its
+  own; a standard collection with no curation is under its first review until
+  the chain approves it. A chain copy that is behind shows that approval late,
+  and a save until then counts as part of the first review.
 - A request of a wallet with a role on the collection that opens or repeats a
   review writes NULL: a changes submission, a curation set back to pending,
   an appeal and an automated review asked for again, for every item of a
