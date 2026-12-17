@@ -39,6 +39,8 @@ impl Plugin for SegmentMetricPlugin {
                 ("Deployment", "deployment"),
                 ("Terms accepted", "consent"),
                 ("Events queued", "queued"),
+                ("Queue storage", "storage"),
+                ("Batches queued", "batches"),
                 ("Pointer summaries pending", "pointerSummaries"),
             ],
             actions: &[("Flush queued events", "/debug_analytics flush")],
@@ -86,6 +88,7 @@ fn analytics_debug(
     config: Res<AppConfig>,
     segment: Res<SegmentConfig>,
     mut timer: ResMut<SegmentMetricTimer>,
+    queue: Res<SegmentQueue>,
 ) {
     let Some(Ok(args)) = cmd.take() else { return };
     if args.action.is_some() {
@@ -104,6 +107,11 @@ fn analytics_debug(
             "environment": common.environment, "deployment": deployment,
             "pointerSummaries": events.pointer_requests.iter().flatten().count()
         });
+        if let (Some(status), serde_json::Value::Object(queue)) =
+            (status.as_object_mut(), queue.status())
+        {
+            status.extend(queue);
+        }
         if deployment.is_none() {
             let reason = if common.dcl_dev_deployment {
                 "The current scene is local or in preview."
